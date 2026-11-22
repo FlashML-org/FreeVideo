@@ -7,6 +7,7 @@ Every failure returns an empty list: this is a hint for the error text, not a st
 """
 import ctypes
 import os
+import re
 import threading
 
 from .long_paths import io_path
@@ -77,6 +78,12 @@ def _query(paths, library):
         library.RmEndSession(session)
 
 
+def _program_name(name):
+    """The program's name only: no folders (a user name can be one), no control characters, at most 64 characters."""
+    last = re.split(r'[\\/]', str(name).strip())[-1]
+    return ''.join(ch for ch in last if ch.isprintable())[:64].strip()
+
+
 def holders(paths, library=None):
     """[(pid, name)] of the programs using any of the existing files in paths; [] when unknown."""
     if os.name != 'nt' and library is None:
@@ -99,7 +106,7 @@ def holders(paths, library=None):
         for pid, name in found:
             if pid not in seen and pid != os.getpid():
                 seen.add(pid)
-                unique.append((pid, name))
+                unique.append((pid, _program_name(name)))
         return unique[:LIMIT]
     except Exception:
         return []
