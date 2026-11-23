@@ -1697,8 +1697,9 @@ class Controller:
                        custom_nodes='FreeVideo' if scoped else 'all')
         if selected.get('portable') and not selected['separate']:
             command.append('--windows-standalone-build')
-        from .comfy_environment import configure_control
+        from .comfy_environment import configure_control, drop_unwritable_ssl_keylog
         command, env = configure_control(command, env)
+        ignored_keylog = drop_unwritable_ssl_keylog(env)
         view = launch_view.for_engine(selected['engine'])
         started = command
         if view.used:
@@ -1717,6 +1718,10 @@ class Controller:
         with self._server_lock, external_python(), io_path(self.server_log).open('wb') as log:
             if self._closed or self.cancelled.is_set():
                 raise RuntimeError('ComfyUI startup cancelled')
+            if ignored_keylog:
+                log.write(('[FreeVideo] SSLKEYLOGFILE points to a file that cannot be written (%s): '
+                           'ignored for this ComfyUI.\n' % ignored_keylog).encode('utf-8', 'replace'))
+                log.flush()
             if scoped:
                 log.write(b'[FreeVideo] Separate environment: loading FreeVideo custom nodes only. '
                           b'Use your original ComfyUI launcher for other plugins.\n' if ours else

@@ -29,6 +29,30 @@ def control_process(environ=None):
     return not executor_device(env) and env.get(POOL_CONTROL) == '1'
 
 
+def drop_unwritable_ssl_keylog(env):
+    """Python raises PermissionError in ssl.create_default_context() when SSLKEYLOGFILE cannot be opened,
+    which stops ComfyUI's web server import. Drop the variable from the child's environment then.
+
+    Returns the dropped path, or None when it was absent or usable.
+    """
+    path = env.get('SSLKEYLOGFILE')
+    if not path:
+        return None
+    existed = os.path.exists(path)
+    try:
+        with open(path, 'ab'):
+            pass
+    except (OSError, ValueError):
+        env.pop('SSLKEYLOGFILE', None)
+        return path
+    if not existed:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    return None
+
+
 def configure_control(command, environment):
     """Configure before Comfy imports Torch; leave the single-device launch intact."""
     from .gpu_pool import pool_enabled

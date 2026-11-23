@@ -298,6 +298,8 @@ def start_proxy(record, *, listen, port, upstream, token_file, tls, hop_secret=N
         env[ENV] = hop_secret
     for name in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV'):
         env.pop(name, None)
+    from .comfy_environment import drop_unwritable_ssl_keylog
+    drop_unwritable_ssl_keylog(env)
     from .proxy import bypass_local
     env = bypass_local(env, listen)
     log = folder(record['engine']) / 'access-proxy.log'
@@ -427,6 +429,8 @@ def spawn(root, *, port, listen='127.0.0.1', tls=None):
     env = dict(os.environ, PYTHONPATH=str(source_root()), PYTHONNOUSERSITE='1', PYTHONSAFEPATH='1')
     for name in ('FREEVIDEO_RUNTIME_LOCK_FD', 'FREEVIDEO_LOCK_PATH', 'PYTHONHOME', 'VIRTUAL_ENV'):
         env.pop(name, None)
+    from .comfy_environment import drop_unwritable_ssl_keylog
+    drop_unwritable_ssl_keylog(env)
     with (folder(root) / 'service.log').open('ab') as output:
         output.write(('\n[%s] freevideo service starting\n' % time.strftime('%Y-%m-%d %H:%M:%S')).encode())
         output.flush()
