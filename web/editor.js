@@ -2113,8 +2113,9 @@ export function openEditor({api, app, from = null, panel = {}, components: given
                 lent.dataset.fvGuide = mine;
                 return [() => { if (theirs) lent.dataset.fvGuide = theirs; else delete lent.dataset.fvGuide; if (own) own.dataset.fvGuide = mine; }];
             });
-            // The bar's height is the row's: the timeline below keeps what is left.
-            const fit = () => element.style.setProperty('--fv-ed-generation-row', `${Math.ceil(bar.shell.getBoundingClientRect().height) + 18}px`);
+            // The bar's height is the row's, plus the line the progress words take under it while a part generates
+            // (editor_genbar.js): the timeline below keeps what is left.
+            const fit = () => element.style.setProperty('--fv-ed-generation-row', `calc(${Math.ceil(bar.shell.getBoundingClientRect().height) + 18}px + var(--fv-ed-hint-growth, 0px))`);
             if (typeof ResizeObserver === 'function') { observer = new ResizeObserver(fit); observer.observe(bar.shell); }
             fit();
             // What the three ways in prefill and lock: a new part takes the edit's size and the selection's length; a part
