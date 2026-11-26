@@ -47,6 +47,10 @@
   .fv-studio.fv-create .fv-body[data-cols="3"][data-drawer=left]>.fv-controls,.fv-studio.fv-create .fv-body[data-cols="3"][data-drawer=right]>.fv-work-column{position:absolute;top:var(--ps-gut,12px);bottom:var(--ps-gut,12px);width:var(--fv-col-w,300px);background:rgb(var(--fv-solid2))}
   .fv-studio.fv-create .fv-body[data-cols="3"][data-drawer=left]>.fv-controls{left:var(--ps-gut,12px)}.fv-studio.fv-create .fv-body[data-cols="3"][data-drawer=right]>.fv-work-column{right:var(--ps-gut,12px)}
 }
+/* 960–1279 px: the settings stay docked (they hold the prompt and Generate); only the works rest as a rail */
+@media(min-width:960px) and (max-width:1279px){
+  .fv-studio.fv-create .fv-body[data-cols="3"][data-left=open],.fv-studio.fv-create .fv-body[data-cols="3"][data-left=open]:not([data-hx-wcol]){grid-template-columns:var(--ps-l) minmax(0,1fr) var(--ps-rail)}
+}
 .fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-section[data-section=size] .fv-iv-sec-inner>.fvp-chip{background:var(--fv-ctl-bg)}
 .fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-section[data-section=size] .fv-iv-sec-inner>.fvp-chip:is(:hover:not(:disabled),[aria-expanded=true]){background:var(--fv-ctl-hover)}
 /* the stage takes the middle column's width (a 12 px gutter a side, as the picture view's grid does), whatever the window's width */
