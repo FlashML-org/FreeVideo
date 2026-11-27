@@ -1602,7 +1602,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         # this computer. Reinstalling changes nothing, and it has no exception for one program.
         (APPLICATION_CONTROL, 'app-control',
          ('Windows blocked some runtime files', 'Windows 拦截了运行组件'), APPLICATION_CONTROL_ACTION),
-        (r'PermissionError|Access is denied|Permission denied|WinError 5\b|os error 5\b', 'permission',
+        (r'PermissionError|Access is denied|Permission denied|Operation not permitted|\[Errno (?:1|13)\]|WinError 5\b|os error 5\b', 'permission',
          ('Access denied', '访问被拒绝'),
          ('Choose an installation folder you can write to, then retry.', '选择有写入权限的安装目录后重试。')),
         # A worker's own check of the cuDNN files it loaded (runtime_libraries).
@@ -1870,6 +1870,8 @@ def _traceback_raised_by_freevideo(text, causes):
 _NETWORK_ERRNO = {101, 104, 110, 111, 113, 10050, 10051, 10053, 10054, 10060, 10061, 10065, 11001, 11002}
 _IN_USE_ERRNO, _IN_USE_WINERROR = {16, 26}, {32, 33}
 _MISSING_ERRNO, _MISSING_WINERROR = {2}, {2, 3}
+# Not allowed: EPERM (a Mac's privacy protection, a protected or locked folder), EACCES, EROFS; Windows' access denied.
+_DENIED_ERRNO, _DENIED_WINERROR = {1, 13, 30}, {5}
 PLAIN_CAUSES = {
     'network': (('FreeVideo could not reach the network.', 'FreeVideo 无法连接网络。'),
                 ('Check the network connection, then try again. ' + REPORT_STEP[0], '请检查网络连接后重试。' + REPORT_STEP[1])),
@@ -1877,6 +1879,11 @@ PLAIN_CAUSES = {
                ('Close programs that may be using FreeVideo\'s files, such as another FreeVideo window or a virus scan, '
                 'then try again. ' + REPORT_STEP[0],
                 '请关闭可能正在使用 FreeVideo 文件的程序，例如另一个 FreeVideo 窗口或病毒扫描，然后重试。' + REPORT_STEP[1])),
+    'denied': (('FreeVideo is not allowed to change a file or folder.', 'FreeVideo 无权修改某个文件或文件夹。'),
+               ('Check that this account can write to the folder where FreeVideo is installed. On a Mac, also check that '
+                'FreeVideo has access to that folder under Privacy & Security, then try again. ' + REPORT_STEP[0],
+                '请确认当前账户对 FreeVideo 所在文件夹有写入权限；在 Mac 上，还请在“隐私与安全性”中确认 FreeVideo '
+                '可以访问该文件夹，然后重试。' + REPORT_STEP[1])),
     'missing': (('A file or folder FreeVideo needs is missing.', '缺少 FreeVideo 需要的文件或文件夹。'), UNKNOWN_NEXT_STEP),
     'other': (('FreeVideo ran into an unexpected problem.', 'FreeVideo 遇到了意外问题。'), UNKNOWN_NEXT_STEP),
 }
@@ -1895,6 +1902,8 @@ def _plain_cause(text, exception=None):
         kind = 'network'
     elif errnos & _IN_USE_ERRNO or winerrors & _IN_USE_WINERROR:
         kind = 'in-use'
+    elif 'PermissionError' in types or errnos & _DENIED_ERRNO or winerrors & _DENIED_WINERROR:
+        kind = 'denied'
     elif 'FileNotFoundError' in types or errnos & _MISSING_ERRNO or winerrors & _MISSING_WINERROR:
         kind = 'missing'
     else:
