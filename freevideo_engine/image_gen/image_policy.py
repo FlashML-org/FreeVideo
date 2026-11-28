@@ -136,6 +136,9 @@ class ImagePlan:
     dit_kept_layers: int = None
     # Admitted only because the smallest layout fits with the floor margin (margin_bytes is then that margin).
     at_floor: bool = False
+    # The least budget this request plans at (its smallest layout's peak and the margin that decides feasibility), and the budget it was planned against.
+    need_bytes: int = 0
+    budget_bytes: int = 0
 
     def to_dict(self):
         return dict(self.__dict__)
@@ -258,4 +261,5 @@ def plan_image(*, gpu_budget_bytes, host_available_bytes=None, width=1024, heigh
                      host_mode=host_mode, feasible=feasible and host_mode != 'insufficient',
                      peak_allocated_bytes=max(peaks_now.values()), stage_peaks=peaks_now, margin_bytes=out_margin,
                      dit_streamed_bytes_per_step=streamed_dit, te_streamed_bytes=streamed_te,
-                     link_floor_seconds=floor, reasons=reasons, vae_tile_size=tile_size, dit_kept_layers=kept, at_floor=at_floor)
+                     link_floor_seconds=floor, reasons=reasons, vae_tile_size=tile_size, dit_kept_layers=kept, at_floor=at_floor,
+                     need_bytes=relaxed_need, budget_bytes=int(gpu_budget_bytes))

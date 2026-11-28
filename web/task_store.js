@@ -262,7 +262,7 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
                 if (state === 'queued' && status.waiting) patch.meta.waiting = status.waiting;
                 if (state === 'failed') patch.failure = {code: status.error || 'generation_failed', report_id: status.report_id || null, stage: status.stage,
                     ...(status.error ? {} : {step: 'status'}),
-                    fitted: status.fitted || null, memory: status.memory, other_usage: status.other_usage, message_zh: status.message_zh};
+                    fitted: status.fitted || null, memory: status.memory, need: status.need || null, other_usage: status.other_usage, message_zh: status.message_zh};
                 store.upsert(patch);
                 if (FINAL.has(state)) { forget(id); clients.delete(id); return; }
             }

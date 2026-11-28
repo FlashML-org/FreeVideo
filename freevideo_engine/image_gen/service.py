@@ -2172,6 +2172,7 @@ class Service:
                 reference_pixels += round(image.width * scale) * round(image.height * scale)
         plan = plan_image(gpu_budget_bytes=budget, width=value['width'], height=value['height'],
                           reference_pixels=reference_pixels, floor_margin_bytes=floor)
+        least = None
         if fit and not plan.feasible:
             width, height = value['width'], value['height']
             landscape = width >= height
@@ -2185,12 +2186,17 @@ class Service:
                 fitted_width, fitted_height = (side, other) if landscape else (other, side)
                 candidate = plan_image(gpu_budget_bytes=budget, width=fitted_width, height=fitted_height,
                                        reference_pixels=reference_pixels, floor_margin_bytes=floor)
+                least = candidate
                 if candidate.feasible:
                     value.update(width=fitted_width, height=fitted_height,
                                  fitted=dict(width=fitted_width, height=fitted_height,
                                              requested=dict(width=width, height=height)))
                     return candidate.to_dict()
-        return plan.to_dict()
+        plan = plan.to_dict()
+        if least is not None:
+            # No size fits: what the least size needs is what would help, not the requested size's need.
+            plan['need_bytes'] = min(plan['need_bytes'], least.need_bytes)
+        return plan
 
     def failed(self, code, context, *, row=None, error=None, video_busy=None):
         """One safe failure status, used by admission, worker, HTTP and Agent callers."""
@@ -2208,6 +2214,12 @@ class Service:
                                         or error is not None and host_memory_shortage(error)):
                 result['memory'], pair = 'host', HOST_MESSAGE
             result.update(message_en=pair[0], message_zh=pair[1])
+        # An Apple GPU plans against half the machine's memory: that is not a free figure, so it gives none.
+        if code == 'no_memory' and result.get('memory') != 'host' and context.machine.get('device_backend') != 'mps':
+            from .failure import memory_need
+            need = memory_need(context)
+            if need:
+                result['need'] = need
         if code in ('no_memory', 'small_memory'):
             from .failure import append_other_usage
             append_other_usage(result, context.machine)

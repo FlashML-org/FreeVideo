@@ -69,7 +69,7 @@ export const originStep = (error, word) => error?.step || (!error?.code || (erro
 export const errorType = error => !error?.code && error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : '';
 const failure = (code, info = {}) => Object.assign(new Error(code || 'generation_failed'), {
     code: code || 'generation_failed', report_id: info.report_id || null, stage: info.stage || '',
-    fitted: info.fitted || null, memory: info.memory || '',
+    fitted: info.fitted || null, memory: info.memory || '', need: info.need || null,
     other_usage: info.other_usage || null, step: info.step || '',
 });
 
@@ -269,8 +269,8 @@ export function imageGenError(code, info, t) {
         too_many_loras: ['Use at most eight LoRAs per image.', '一张图片最多使用 8 个 LoRA，请减少数量。'],
         lora_not_found: ['The LoRA file could not be found. Choose it again.', 'LoRA 文件找不到，请重新选择。'],
         invalid_lora_model: ['This LoRA cannot be used for images. Choose another one.', '此 LoRA 不适用于图片生成，请换一个。'],
-        no_memory: ['Not enough GPU memory, even at the smallest size. Close other apps using the GPU, then try again.',
-            '显存不足，最小尺寸也无法生成。请关闭其他占用显卡的程序后重试。'],
+        no_memory: ['Not enough GPU memory to generate this image. Close other apps using the GPU, then try again.',
+            '显存不足，无法生成这张图。请关闭其他占用显卡的程序后重试。'],
         busy_video: ['A video is generating. Try again when it finishes.', '视频正在生成，完成后再试。'],
         busy: ['The image queue is full. Wait for the earlier images to finish, then try again.', '等待生成的图片已满，请等前面的图片完成后再试。'],
         model_unavailable: ['The chosen image model needs an NVIDIA graphics card, which this computer does not have. Use Qwen-Image 2.1 instead.', '所选的图片模型需要 NVIDIA 显卡，这台电脑没有。请改用 Qwen-Image 2.1。'],
@@ -324,6 +324,18 @@ export function imageGenError(code, info, t) {
         if (size?.width && size?.height)
             return say('Not enough GPU memory, even at {width}\u00a0×\u00a0{height}. Close other apps using the GPU, then try again.',
                 '显存不足，{width}\u00a0×\u00a0{height} 也无法生成。请关闭其他占用显卡的程序后重试。', { width: size.width, height: size.height });
+        // Refused before it started: what it needs and what is free, in digits that cannot read the same (the need rounds up, the free
+        // memory down). The size does not change the need, so the way out is memory or fewer reference images. Not on a Mac: its
+        // budget is half the machine's memory, not a free figure.
+        const need = info?.need;
+        if (!info?.unified && Number.isFinite(need?.need_bytes) && Number.isFinite(need?.free_bytes) && need.free_bytes >= 0 && need.need_bytes > need.free_bytes) {
+            const GIB = 2 ** 30, values = {need: (Math.ceil(need.need_bytes / GIB * 10) / 10).toFixed(1), free: (Math.floor(need.free_bytes / GIB * 10) / 10).toFixed(1)};
+            return need.references > 0
+                ? say('Not enough GPU memory: this image needs about {need} GiB, and {free} GiB is free. Close other apps using the GPU, or use fewer reference images, then try again.',
+                    '显存不足：生成这张图需要约 {need} GiB，当前可用 {free} GiB。请关闭其他占用显卡的程序，或减少参考图后重试。', values)
+                : say('Not enough GPU memory: this image needs about {need} GiB, and {free} GiB is free. Close other apps using the GPU, then try again.',
+                    '显存不足：生成这张图需要约 {need} GiB，当前可用 {free} GiB。请关闭其他占用显卡的程序后重试。', values);
+        }
     }
     const known = Object.hasOwn(reasons, code) ? code : 'generation_failed';
     // An unnamed error still says which step it stopped at; a page with its own
@@ -456,7 +468,20 @@ export const NO_REPORT = new Set([
     'too_many_boxes', 'too_many_images', 'too_many_loras'
 ]);
 
-export function renderImageFailure(host, {error, report_id, stage, step, fitted, info, memory, other_usage, cause, misses, error_type} = {}, t,
+// A figure and its unit stay on one line. The sentence is plain text in the catalogue (ordinary spaces), so the page keeps them together.
+export function setReasonText(node, text) {
+    const parts = String(text).split(/(\d+(?:\.\d+)? GiB)/);
+    if (parts.length === 1) { node.textContent = text; return; }
+    node.replaceChildren();
+    for (const part of parts) {
+        if (!part) continue;
+        if (/^\d+(?:\.\d+)? GiB$/.test(part)) {
+            const figure = node.ownerDocument.createElement('span'); figure.style.whiteSpace = 'nowrap'; figure.textContent = part; node.append(figure);
+        } else node.append(part);
+    }
+}
+
+export function renderImageFailure(host, {error, report_id, stage, step, fitted, info, memory, need, other_usage, cause, misses, error_type} = {}, t,
     {productVersion = () => null, fetchApi = globalThis.fetch.bind(globalThis), retry = null, retried = Boolean(retry)} = {}) {
     // `retry` ({label: [en, zh], onClick}) puts the page's Retry first in the card's own action row;
     // `retried` alone says the caller shows a Retry of its own elsewhere.
@@ -469,7 +494,7 @@ export function renderImageFailure(host, {error, report_id, stage, step, fitted,
     }
     const card = doc.createElement('div'); card.className = 'fv-result-links';
     const reason = doc.createElement('div'); reason.className = 'fv-image-failure-reason';
-    reason.setAttribute('role', 'status'); reason.textContent = imageGenError(error, {stage, step, fitted, memory, unified: info?.unified_memory, other_usage, retried, cause}, t);
+    reason.setAttribute('role', 'status'); setReasonText(reason, imageGenError(error, {stage, step, fitted, memory, need, unified: info?.unified_memory, other_usage, retried, cause}, t));
     card.append(reason); host.append(card);
     let again = null;
     if (retry) {
@@ -695,7 +720,7 @@ export function createImageGenSession({client, prepare, apply, onChange = () => 
     const emit = patch => { state = {...state, ...patch}; if (!disposed) onChange(state); };
     const failed = error => error.code === 'cancelled' ? {error: '', report_id: null, stage: '', memory: '', step: ''}
         : {error: error.code || 'generation_failed', report_id: error.report_id || null, stage: error.stage || '', step: error.step || '',
-            memory: error.memory || '', other_usage: error.other_usage || null, error_type: error.error_type || errorType(error), ...(error.fitted ? {fitted: error.fitted} : {})};
+            memory: error.memory || '', need: error.need || null, other_usage: error.other_usage || null, error_type: error.error_type || errorType(error), ...(error.fitted ? {fitted: error.fitted} : {})};
     const cancelJob = job => Promise.resolve().then(() => client.cancel(job)).catch(() => {});
     const forget = () => { try { store?.clear(); } catch { /* the job is only not resumed after a reload */ } };
     function scheduleInfo() {
