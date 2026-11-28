@@ -111,10 +111,18 @@ function seen(element) {
 }
 
 let lastTab = null, ringHost = null;
-// A checkbox or switch that is itself invisible (a styled track drawn by its label) hands its ring to the label.
+// Typing fields whose visible box is drawn by the element around them (a field with its label or icon, a search box with
+// its magnifier, a chat box with its buttons): the ring goes on that box, inside its edge, and not on the field alone.
+const FRAMES = '.fv-iv-field,.fv-iv-search,.st-field,.st-search,.st-step,.fv-chat-input,.fv-chat-search,.fv-library-search,.fv-book-find,.fv-enhance';
+// A checkbox or switch that is itself invisible (a styled track drawn by its label) hands its ring to the label; a typing
+// field in one of the boxes above hands it to the box.
 function hostRing(element) {
     ringHost?.removeAttribute('data-fv-ring-host'); ringHost = null;
-    if (!(element instanceof Element) || !element.matches('input:is([type=checkbox],[type=radio]):focus-visible')) return;
+    if (!(element instanceof Element)) return;
+    // Only a field that wears the ring hands it on; one that keeps its own focus style (outline:none) keeps it.
+    const frame = element.matches(`:is(${TYPING}):focus-visible`) && getComputedStyle(element).outlineStyle !== 'none' ? element.parentElement?.closest(FRAMES) : null;
+    if (frame) { frame.setAttribute('data-fv-ring-host', 'frame'); ringHost = frame; return; }
+    if (!element.matches('input:is([type=checkbox],[type=radio]):focus-visible')) return;
     const label = element.closest('label') || (element.id && doc.querySelector(`label[for="${CSS.escape(element.id)}"]`));
     const box = element.getBoundingClientRect();
     if (!label || (box.width >= 4 && box.height >= 4 && seen(element))) return;   // a 1 px visually-hidden box counts as unseen

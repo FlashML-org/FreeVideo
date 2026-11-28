@@ -194,7 +194,7 @@
 .fv-ed-ref-thumb img{display:block;width:100%;height:100%;object-fit:cover}
 .fv-ed-ref-menu{position:absolute;bottom:calc(100% - 4px);min-width:180px;max-width:260px;padding:6px;background:var(--fv-card);border:1px solid var(--fv-border);border-radius:var(--fv-r-sm);z-index:12;display:flex;flex-direction:column;font:13px var(--fv-font)}
 .fv-ed-ref-menu>button{display:block;width:100%;height:32px;padding:0 10px;border:0;border-radius:var(--fv-r-xs);background:transparent;color:var(--fv-ink);font:inherit;text-align:left;cursor:pointer}
-.fv-ed-ref-menu>button:hover,.fv-ed-ref-menu button:focus-visible{background:color-mix(in srgb,var(--fv-accent) 12%,transparent);outline:1px solid var(--fv-accent);outline-offset:-1px}
+.fv-ed-ref-menu>button:hover{background:color-mix(in srgb,var(--fv-accent) 12%,transparent);outline:1px solid var(--fv-accent);outline-offset:-1px}.fv-ed-ref-menu button:focus-visible{background:color-mix(in srgb,var(--fv-accent) 12%,transparent)}
 .fv-ed-ref-menu>button[aria-checked=true]::after{content:'✓';float:right;color:var(--fv-accent)}
 .fv-ed-ref-menu>button:disabled{opacity:.45;cursor:default}
 .fv-ed-ref-chip[data-role=middle]{height:44px;width:auto;min-width:34px;padding:0 3px}
@@ -249,7 +249,7 @@
 .fv-ed-name-menu{position:absolute;top:100%;left:0;width:300px;max-width:calc(100vw - 32px);padding:6px;background:var(--fv-card);border:1px solid var(--fv-border);border-radius:var(--fv-r-sm);z-index:8;display:flex;flex-direction:column;gap:0;font:13px var(--fv-font)}
 /* Rows look like the right-click menu (editor_menu.css). */
 .fv-editor .fv-ed-name-menu button{display:block;flex-shrink:0;width:100%;height:32px;padding:0 10px;border:0;border-radius:var(--fv-r-xs);background:transparent;color:var(--fv-ink);font:inherit;line-height:32px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fv-editor .fv-ed-name-menu button:not(:disabled):hover,.fv-editor .fv-ed-name-menu button:focus-visible{background:color-mix(in srgb,var(--fv-accent) 12%,transparent);outline:1px solid var(--fv-accent);outline-offset:-1px}
+.fv-editor .fv-ed-name-menu button:not(:disabled):hover{background:color-mix(in srgb,var(--fv-accent) 12%,transparent);outline:1px solid var(--fv-accent);outline-offset:-1px}.fv-editor .fv-ed-name-menu button:focus-visible{background:color-mix(in srgb,var(--fv-accent) 12%,transparent)}
 .fv-editor .fv-ed-name-menu button:disabled{opacity:.4;cursor:not-allowed}
 .fv-ed-name-menu [role=separator]{flex:none;height:1px;margin:5px 4px;background:var(--fv-border)}
 .fv-ed-rename{width:100%;margin-bottom:4px}

@@ -228,7 +228,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 
 /* shape and size: the shared frame picker (glass/frame_picker.css) lays itself out by this panel's width */
 .fv-iv .fv-iv-field{flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:32px;padding:0 12px;border-radius:var(--fv-rad-ctl,12px);background:var(--fv-ctl-bg);box-shadow:inset 0 0 0 1px var(--fv-line);color:var(--fv-fg3)}
-.fv-iv .fv-iv-field:focus-within{box-shadow:inset 0 0 0 1.5px var(--fv-accent-line);background:var(--fv-ctl-hover)}
+.fv-iv .fv-iv-field:focus-within{background:var(--fv-ctl-hover)}
 .fv-iv .fv-iv-field-key{font-size:var(--fv-fs-1,12px);white-space:nowrap}
 .fv-studio .fv-iv .fv-iv-field input{flex:1;min-width:0;width:100%;height:100%;padding:0;border:0;background:none;color:var(--fv-fg);font:inherit;font-size:var(--fv-fs-2,13px);font-variant-numeric:tabular-nums;-moz-appearance:textfield}
 .fv-iv .fv-iv-field input::-webkit-inner-spin-button,.fv-iv .fv-iv-field input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
@@ -258,7 +258,6 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fv-iv .fv-iv-li[data-hx-pin] .fv-iv-li-end{opacity:1}
 .fv-iv .fv-iv-preset-save{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
 .fv-studio .fv-iv .fv-iv-preset-save input:not([type=checkbox]){flex:1;min-width:0;height:32px;padding:0 12px;border:0;border-radius:var(--fv-rad-ctl,12px);background:var(--fv-ctl-bg);box-shadow:inset 0 0 0 1px var(--fv-line);color:var(--fv-fg);font:inherit}
-.fv-studio .fv-iv .fv-iv-preset-save input:not([type=checkbox]):focus{box-shadow:inset 0 0 0 1.5px var(--fv-accent-line)}
 .fv-iv .fv-iv-check{display:flex;align-items:center;gap:8px;font-size:var(--fv-fs-1,12px);color:var(--fv-fg2);cursor:pointer}
 :is(.fv-iv,.fv-work-column) .fv-iv-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:32px 12px;color:var(--fv-fg3);font-size:var(--fv-fs-2,13px);text-align:center}
 :is(.fv-iv,.fv-work-column) .fv-iv-empty .fv-iv-icon{width:28px;height:28px;stroke-width:1.4;opacity:.8}
@@ -437,7 +436,6 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 :is(.fv-iv,.fv-work-column) .fv-iv-works{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
 :is(.fv-iv,.fv-work-column) .fv-iv-works-tools{flex:none;display:flex;align-items:center;gap:4px;padding:0 12px 8px}
 :is(.fv-iv,.fv-work-column) .fv-iv-search{flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:32px;margin:0;padding:0 12px;border-radius:var(--fv-rad-ctl,12px);background:var(--fv-ctl-bg);box-shadow:inset 0 0 0 1px var(--fv-line);color:var(--fv-fg3)}
-:is(.fv-iv,.fv-work-column) .fv-iv-search:focus-within{box-shadow:inset 0 0 0 1.5px var(--fv-accent-line)}
 :is(.fv-iv,.fv-work-column) .fv-iv-search .fv-iv-icon{width:16px;height:16px}
 .fv-studio :is(.fv-iv,.fv-work-column) .fv-iv-search input{flex:1;min-width:0;height:100%;padding:0;border:0;background:none;color:var(--fv-fg);font:inherit}
 :is(.fv-iv,.fv-work-column) .fv-iv-search input::-webkit-search-cancel-button{-webkit-appearance:none}
@@ -727,7 +725,6 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fvp-pop[data-kind=image-lora] .fv-ie-lora-row :is(select,input[type=number],input[type=text]){box-sizing:border-box;width:100%;min-width:0;height:32px;padding:0 var(--fv-sp-8,8px);border:0;border-radius:var(--fv-r-sm,8px);background:var(--fv-ctl-bg);box-shadow:inset 0 0 0 1px var(--fv-line);color:var(--fv-fg);font:inherit;font-size:var(--fv-fs-2,13px)}
 .fvp-pop[data-kind=image-lora] .fv-ie-lora-row select{padding-right:34px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fvp-pop[data-kind=image-lora] .fv-ie-lora-row input[type=number]{font-variant-numeric:tabular-nums;text-align:center}
-.fvp-pop[data-kind=image-lora] .fv-ie-lora-row :is(select,input):focus-visible{outline:none;box-shadow:inset 0 0 0 1.5px var(--fv-accent-line)}
 .fvp-pop[data-kind=image-lora] .fv-ie-lora-row>button{width:32px;height:32px;padding:0;border:0;border-radius:var(--fv-r-sm,8px);background:none;color:var(--fv-fg3);font-size:18px;line-height:1;cursor:pointer}
 .fvp-pop[data-kind=image-lora] .fv-ie-lora-row>button:hover{background:var(--fv-ctl-hover);color:var(--fv-fg)}
 .fvp-pop[data-kind=image-lora] .fv-ie-lora-trigger{grid-column:2/span 3}
@@ -799,7 +796,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fv-iv .fv-iv-lbox-input{position:absolute;z-index:3;box-sizing:border-box;width:min(320px,90%);height:32px;margin:4px 0;padding:0 10px;border:1px solid var(--fv-line,rgb(255 255 255 / .16));
   border-radius:var(--fv-r-sm,8px);background:var(--fv-shell-bg);color:var(--fv-fg);font:inherit;font-size:var(--fv-fs-2,13px);outline:none;box-shadow:0 6px 20px rgb(0 0 0 / .35)}
 .fv-iv .fv-iv-lbox-input[data-side=above]{margin:0 0 4px}
-.fv-iv .fv-iv-lbox-input:focus{border-color:var(--fv-accent,#4c8dff)}
+
 .fv-iv .fv-iv-lbox-input[hidden]{display:none}
 /* Phone: the line is written in an opaque bar at the foot, which rises with the keyboard. */
 .fv-iv-lbar{position:fixed;left:0;right:0;bottom:var(--fv-kb,0px);z-index:2147483000;display:flex;align-items:center;gap:8px;padding:8px 12px calc(8px + env(safe-area-inset-bottom));

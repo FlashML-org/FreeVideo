@@ -22,7 +22,7 @@
 .fv-image-editor :focus-visible{outline:2px solid var(--fv-accent);outline-offset:2px}
 /* A field shows focus with its own edge only: no ring around the box (one stroke, never a frame in a frame). */
 .fv-image-editor :is(textarea,input:not([type=range],[type=checkbox],[type=radio],[type=color]),select):focus-visible,
-.fv-image-editor .fv-ie-gen-prompt:focus{outline:none;border-color:var(--fv-accent)}
+.fv-image-editor .fv-ie-gen-prompt:focus{outline:none}
 .fv-image-editor button{font:inherit;color:var(--fv-ink);cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .fv-image-editor button:disabled,.fv-image-editor button[aria-disabled=true]{opacity:.38;cursor:default}
 .fv-image-editor input,.fv-image-editor select,.fv-image-editor textarea{font:inherit;color:var(--fv-ink)}

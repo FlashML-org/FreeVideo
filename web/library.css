@@ -68,7 +68,6 @@ dialog.fv-studio.fv-library::backdrop{background:var(--lib-page)}
   box-shadow:0 1px 0 var(--fv-line)}
 .fv-library-search{flex:1;display:flex;align-items:center;gap:var(--fv-sp-8,8px);min-width:0;height:var(--fv-ctl,32px);padding:0 var(--fv-sp-12,12px);border-radius:var(--fv-r-sm);background:var(--fv-ctl-bg);color:var(--fv-fg3);
   box-shadow:inset 0 0 0 1px transparent;transition:box-shadow var(--fv-dur-1,160ms)}
-.fv-library-search:focus-within{box-shadow:inset 0 0 0 1px var(--fv-accent-line)}
 .fv-library-search input{flex:1;min-width:0;height:100%;border:0;background:transparent;color:var(--fv-fg);font-size:var(--fv-fs-2,13px);outline:none}
 .fv-library-search input::placeholder{color:var(--fv-fg3)}
 .fv-library-search input::-webkit-search-cancel-button{filter:grayscale(1) opacity(.6)}

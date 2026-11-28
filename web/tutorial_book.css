@@ -41,7 +41,6 @@ dialog.fv-book svg.fv-book-i.is-solid{fill:currentColor;stroke:none}
 :root[data-theme=light] .fv-book .fv-book-nav{background:rgb(var(--fv-solid1) / .6)}
 .fv-book .fv-book-find{position:relative;margin:var(--fv-sp-12,12px) var(--fv-sp-12,12px) var(--fv-sp-8,8px);display:flex;align-items:center;gap:var(--fv-sp-8,8px);height:var(--fv-ctl,32px);padding:0 var(--fv-sp-8,8px) 0 var(--fv-sp-12,12px);
   border-radius:var(--fv-rad-ctl,12px);background:var(--fv-ctl-bg);box-shadow:inset 0 0 0 1px var(--fv-line);color:var(--fv-fg3)}
-.fv-book .fv-book-find:focus-within{box-shadow:inset 0 0 0 1px var(--fv-accent-line),0 0 0 3px var(--fv-accent-soft)}
 .fv-book .fv-book-find input{flex:1;min-width:0;height:100%;padding:0;border:0;background:none;outline:none;color:var(--fv-fg);-webkit-user-select:text;user-select:text}
 .fv-book .fv-book-find input::placeholder{color:var(--fv-fg3)}
 .fv-book .fv-book-find input::-webkit-search-cancel-button{display:none}
