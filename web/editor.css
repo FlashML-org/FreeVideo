@@ -308,7 +308,11 @@
  .fv-ed-duration-word{display:none}
  .fv-ed-toolbar{gap:4px;padding:0 12px;overflow:visible}
  .fv-ed-toolbar .fv-ed-tool-group+.fv-ed-tool-group:before{display:none}
- .fv-ed-toolbar>.fv-ed-zoom{flex:1 1 auto;min-width:0;margin-left:4px}
+ /* Where undo, split, delete, the zoom (its slider at its narrowest and Fit all) and the keys after it do not fit on one
+    row, the keys that do not fit go to a second row, in their order, instead of lying on one another; nothing is put away
+    (on a phone the slider is the only way to zoom). */
+ .fv-ed-toolbar{flex-wrap:wrap;align-content:center}
+ .fv-ed-toolbar>.fv-ed-zoom{flex:1 1 0;min-width:calc(48px + 44px + 4px);margin-left:4px}
  .fv-ed-toolbar .fv-ed-track-zoom{display:flex;align-items:center}
  .fv-editor .fv-ed-toolbar .fv-ed-track-zoom>button:not(.fv-ed-fit){display:none}
  .fv-ed-toolbar .fv-ed-zoom-slider{flex:1 1 auto;width:auto;min-width:48px}
@@ -509,7 +513,12 @@
 
 /* ── Phone (≤680 px): this view's own controls are finger-sized (44 px) ── */
 @media(max-width:680px){
- .fv-studio.fv-editor{--fv-ed-generation-row:calc(108px + var(--fv-ed-description-growth,0px) + var(--fv-ed-note-growth,0px));grid-template-rows:auto var(--fv-ed-project-h) minmax(136px,auto) 44px minmax(var(--fv-ed-generation-row),auto) 48px minmax(160px,1fr)}
+ /* The play row and the tool row take a second line where one cannot hold their keys (a narrow window; editor_transport.js
+    fitRows, the tool row's own wrapping): their tracks follow their content (44 px keys), so they hold one row or two. A track
+    or a min-height with a fixed least size would stay at it, as the rows are taller than the window here and no space is left over. */
+ /* --fv-ed-play-rows: the play row's track follows it here, so editor_transport.js may give it a second row (the touch
+    layout's fixed rows, editor_touch.css, take this back). */
+ .fv-studio.fv-editor{--fv-ed-play-rows:auto;--fv-ed-generation-row:calc(108px + var(--fv-ed-description-growth,0px) + var(--fv-ed-note-growth,0px));grid-template-rows:auto var(--fv-ed-project-h) minmax(136px,auto) auto minmax(var(--fv-ed-generation-row),auto) auto minmax(160px,1fr)}
  .fv-editor .fv-ed-genbar{padding-top:4px;padding-bottom:4px;row-gap:8px}
  .fv-editor .fv-ed-project-row :is(.fv-ed-name,.fv-ed-export-main,.fv-ed-save-state){height:44px;min-height:44px}
  .fv-editor .fv-ed-project-row .fv-ed-export-main{min-width:56px}
@@ -522,6 +531,9 @@
  .fv-studio .fv-ed-genbar .fv-ed-duration input[type=number]{height:44px;min-height:44px}
  .fv-editor .fv-ed-genbar :is(.fv-ed-ref-add,.fv-ed-pass-options>summary){width:44px;height:44px;min-height:44px}
 }
+/* 480 px and less, where the tool row wraps: it is as high as its rows (one row: the 44 px keys, the 1 px top line and
+   3 px are 48 px, as above). From 481 to 680 px it keeps its 48 px. */
+@media(max-width:480px){.fv-ed-toolbar{height:auto;padding-block:1px 2px}}
 /* The reference plus is a square glyph button; the shared button padding no longer cuts its sign. */
 .fv-editor .fv-ed-genbar .fv-ed-ref-add{padding:0}
 
@@ -610,7 +622,8 @@
 .fv-editor .fv-ed-genbar.fv-ed-genbar-borrowed{padding:0;border:0;background:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}
 /* The picture is what the editor is for: here the description keeps two lines, growing to three, and scrolls past that
    (its expand key opens the full box). */
-.fv-editor .fv-ed-genbar-borrowed .fv-studio.fv-create .fvs-console .fv-prompt-editor textarea{min-height:48px;max-height:72px;padding-block:0;box-sizing:border-box}
+/* Heights are whole lines of the description's 20 px line (two, growing to three), so the last line shown is never cut through. */
+.fv-editor .fv-ed-genbar-borrowed .fv-studio.fv-create .fvs-console .fv-prompt-editor textarea{line-height:20px;min-height:40px;max-height:60px;padding-block:0;box-sizing:border-box}
 /* One row of keys under it where the window allows: slightly closer keys and a narrower Generate. A short window keeps
    the description at two lines. */
 .fv-editor .fv-ed-genbar-borrowed .fv-studio.fv-create{--fvs-key-w:var(--fv-ed-key-w,140px)}
@@ -637,10 +650,24 @@
 .fv-editor .fv-ed-genbar-borrowed[data-lent-row=narrow] .fv-studio.fv-create .fvs-console-prompt>.fv-section>.fv-enhance{flex:1 1 auto}
 .fv-editor .fv-ed-genbar-borrowed[data-lent-row=narrow] .fv-studio.fv-create .fvs-console-prompt .fv-enhance>.fv-prompt-editor{flex:1 1 auto;padding-bottom:32px;box-sizing:border-box}
 .fv-editor .fv-ed-genbar-borrowed[data-lent-row=narrow] .fv-studio.fv-create .fvs-console .fv-prompt-tools{top:auto;bottom:0;right:0}
-.fv-editor .fv-ed-genbar-borrowed[data-lent-row=narrow] .fv-studio.fv-create .fvs-console .fv-prompt-editor textarea:not(:focus){max-height:48px}
+.fv-editor .fv-ed-genbar-borrowed[data-lent-row=narrow] .fv-studio.fv-create .fvs-console .fv-prompt-editor textarea:not(:focus){max-height:40px}
+/* In the panel's phone layout (760 px and less) the description's tools stand in a column beside the text, taller than
+   four lines: there the text shows four whole lines, in the room that column leaves, and the bar is no taller. */
+@media(max-width:760px){.fv-editor .fv-ed-genbar-borrowed[data-lent-row=narrow] .fv-studio.fv-create .fvs-console .fv-prompt-editor textarea:not(:focus){max-height:80px}}
+/* Stacked (editor.js fitLentBar): where Generate beside the description would leave it a word or two a line, the
+   description takes the whole width, the chips go under it and Generate under them, as in the creation panel; the
+   order on screen is the order in the page. */
+.fv-editor .fv-ed-genbar-borrowed[data-lent-stack=true] .fv-studio.fv-create .fvs-console{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto}
+.fv-editor .fv-ed-genbar-borrowed[data-lent-stack=true] .fv-studio.fv-create .fvs-console>.fvs-console-prompt{grid-column:1;grid-row:1}
+.fv-editor .fv-ed-genbar-borrowed[data-lent-stack=true] .fv-studio.fv-create .fvs-console .fvs-chips{grid-column:1;grid-row:2}
+.fv-editor .fv-ed-genbar-borrowed[data-lent-stack=true] .fv-studio.fv-create .fvs-console>.fv-runbar{grid-column:1;grid-row:3}
+/* Stacked, the description's tools stand in a column beside the text, as in the creation panel on a phone, not under it:
+   the text shows four whole lines, about as tall as that column, instead of two cut ones over an empty strip. */
+.fv-editor .fv-ed-genbar-borrowed[data-lent-stack=true] .fv-studio.fv-create .fvs-console-prompt .fv-enhance>.fv-prompt-editor{padding-bottom:0}
+.fv-editor .fv-ed-genbar-borrowed[data-lent-stack=true] .fv-studio.fv-create .fvs-console .fv-prompt-editor textarea:not(:focus){max-height:80px}
 .fv-editor .fv-ed-genbar-borrowed .fv-studio.fv-create .fvs-step-value{min-width:40px}
 .fv-editor .fv-ed-genbar-borrowed .fv-studio.fv-create .fvs-chip:not(.fv-reference-trigger,[data-chip=advanced],.fvs-stepper){padding:0 10px}
-@media(max-height:820px){.fv-editor .fv-ed-genbar-borrowed .fv-studio.fv-create .fvs-console .fv-prompt-editor textarea{max-height:48px}}
+@media(max-height:820px){.fv-editor .fv-ed-genbar-borrowed .fv-studio.fv-create .fvs-console .fv-prompt-editor textarea{max-height:40px}}
 .fv-ed-genbar-borrowed>.fv-ed-refs,.fv-ed-genbar-borrowed>.fv-ed-description-box,.fv-ed-genbar-borrowed>.fv-ed-duration,.fv-ed-genbar-borrowed>.fv-ed-first-frame,.fv-ed-genbar-borrowed>.fv-ed-generate,.fv-ed-genbar-borrowed>.fv-ed-pass-options{display:none!important}
 .fv-ed-genbar-borrowed>.fv-borrowed{flex:1 1 100%;min-width:0;position:static;display:block;width:auto;height:auto;max-height:none;padding:0;border:0;background:none;box-shadow:none;transform:none;inset:auto}
 .fv-ed-genbar-borrowed>.fv-borrowed>.fv-body{display:block;position:static;width:auto;height:auto;padding:0}

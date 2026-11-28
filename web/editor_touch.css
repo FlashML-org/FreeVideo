@@ -4,6 +4,8 @@
 @media (pointer:coarse) and (min-width:481px){
  /* Rows: play row 48, tool row 52. */
  .fv-studio.fv-editor,.fv-studio.fv-editor[data-hx-voice]{grid-template-rows:auto var(--fv-ed-project-h) minmax(96px,1fr) 48px var(--fv-ed-generation-row) 52px var(--fv-ed-timeline-h)}
+ /* The play row is 48 px here: it keeps one row (editor_transport.js reads this). */
+ .fv-studio.fv-editor{--fv-ed-play-rows:fixed}
  .fv-ed-gen-tray{bottom:calc(100% + 56px)}
 
  /* Tool row: undo, redo, split, delete, snapping and zoom stay; editor_toolbar_more.js moves the rest behind ⋯. */

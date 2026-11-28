@@ -27,7 +27,9 @@
 .fv-ed-tick-major span{position:absolute;left:4px;bottom:6px;white-space:nowrap;font-size:11px;color:var(--fv-muted);font-variant-numeric:tabular-nums}
 .fv-ed-track-row{position:absolute;left:0;right:0;background:var(--fv-card);border-radius:var(--fv-r-sm)}
 .fv-ed-track-row::before{content:"";position:absolute;inset:0;border:1px solid var(--fv-border);border-radius:inherit;pointer-events:none}
-.fv-ed-track-empty{position:sticky;left:0;max-width:100%;height:100%;display:flex;align-items:center;justify-content:center;padding:0 16px;overflow:hidden;white-space:nowrap;font-size:13px;color:var(--fv-muted);pointer-events:none;opacity:1;transition:opacity 150ms ease}
+/* A hint wider than its row (a narrow window, a long language) takes a second line instead of being cut; two lines of
+   the 12 px hint fit the 30 px sound row. */
+.fv-ed-track-empty{position:sticky;left:0;max-width:100%;height:100%;display:flex;align-items:center;justify-content:center;padding:0 16px;overflow:hidden;white-space:normal;text-align:center;line-height:1.15;font-size:13px;color:var(--fv-muted);pointer-events:none;opacity:1;transition:opacity 150ms ease}
 .fv-ed-track-empty.fv-ed-hint-obscured{opacity:0}
 @media(prefers-reduced-motion:reduce){.fv-ed-track-empty{transition:none}}
 .fv-ed-clip{position:absolute;top:0;height:100%;display:block;padding:0;margin:0;min-width:0;overflow:hidden;border:0;border-radius:var(--fv-r-sm);background:var(--fv-card);cursor:grab;touch-action:none;isolation:isolate;--fv-ed-progress:0}
