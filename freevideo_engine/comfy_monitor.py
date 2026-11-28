@@ -98,10 +98,13 @@ def disk_free(path):
     return int(free) if isinstance(free, (int, float)) and free >= 0 else None
 
 
-def snapshot(reader, root, busy, paused, local=True):
+def snapshot(reader, root, busy, paused, local=True, cards_missed=False):
     """local: the request came from this machine; others (the LAN) see only how much of the card another program
-    held, never its name or pid."""
+    held, never its name or pid. cards_missed: the multi-GPU queue did not start because not every card was read when
+    FreeVideo started, so it works on one card until a restart (the Run status panel says so)."""
     result = {'busy': bool(busy), 'paused': bool(paused)}
+    if cards_missed:
+        result['cards_missed'] = True
     result.update(reader.read())
     free = disk_free(root)
     if free is not None:
@@ -119,6 +122,13 @@ def snapshot(reader, root, busy, paused, local=True):
     except Exception:
         pass
     return result
+
+
+def cards_missed(server):
+    """The multi-GPU queue fell back to one card because the cards could not all be read at startup
+    (comfy_pool._single_card); not when multi-GPU was switched off."""
+    fallback = getattr(server, '_freevideo_pool_fallback', None)
+    return isinstance(fallback, dict) and fallback.get('reason') in ('no_card_read', 'one_card')
 
 
 def from_this_machine(request):
@@ -157,7 +167,8 @@ def register():
 
     @server.routes.get('/freevideo/monitor')
     async def read(request):
-        return reply(await asyncio.to_thread(snapshot, reader, root, busy(), gate.paused, from_this_machine(request)))
+        return reply(await asyncio.to_thread(snapshot, reader, root, busy(), gate.paused, from_this_machine(request),
+                                             cards_missed(server)))
 
     @server.routes.post('/freevideo/monitor/stop')
     async def stop(request):

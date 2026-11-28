@@ -1365,6 +1365,9 @@ def upscale_frames(upscale_from, output_directory, *, source=None, environ=None,
     canvas = dict(saved['geometry'], width=width, height=height)
     state = {'status': 'starting', 'geometry': canvas, 'seed': saved.get('seed'), 'installation': str(root),
              'output': str(output), 'source': str(source), 'upscaled_work': str(video), 'upscale': kind}
+    fallback = pool_fallback()
+    if fallback is not None:
+        state['multi_gpu_fallback'] = fallback
     try:
         from server import PromptServer
         prompt_id = getattr(PromptServer.instance, 'last_prompt_id', None)
@@ -1455,6 +1458,17 @@ def engine_environment(root, source, environ=None):
     else:
         from .triton_compat import environment
     return dict(environment(root, isolated_environment(root, source, environ)), PYTHONSAFEPATH='1')
+
+
+def pool_fallback():
+    """Why this ComfyUI generates on one card although the launcher started it for the multi-GPU queue: the fixed
+    reason, the cards the last read found and how many reads were made (comfy_pool._single_card); None otherwise."""
+    try:
+        from server import PromptServer
+        value = getattr(PromptServer.instance, '_freevideo_pool_fallback', None)
+    except ImportError:
+        return None
+    return dict(value) if isinstance(value, dict) else None
 
 
 def generate(prompt, width, height, seconds, seed, output_directory, *,
@@ -1666,6 +1680,9 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         command.append('--hide-tail')
     state = {'status': 'starting', 'geometry': canvas, 'seed': seed, 'installation': str(root),
              'command': command, 'output': str(output), 'source': str(source), 'resources': resources}
+    fallback = pool_fallback()
+    if fallback is not None:
+        state['multi_gpu_fallback'] = fallback
     # ComfyUI's id of the request that made this work, so deleting the work also removes ComfyUI's record of it.
     try:
         from server import PromptServer

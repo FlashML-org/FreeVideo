@@ -389,6 +389,8 @@ function buildActivity(t) {
         card.textContent = [state.name, state.memory_total ? `${gb(state.memory_total)} GB` : ''].filter(Boolean).join(' · ');
         card.hidden = !card.textContent;
         heading(computer, t('This computer', '本机'));
+        // The multi-GPU queue could not start because not every card was read when FreeVideo started (why is in the report).
+        if (state.cards_missed) computer.append(el('p', 'fv-tb-act-hint', t('Not every graphics card was detected when FreeVideo started, so it is using one card. Restart FreeVideo to detect them again.', '本次启动未能识别全部显卡，目前只使用一张显卡。重启 FreeVideo 后会重新识别。')));
         if (!machineState) { computer.append(el('p', 'fv-tb-act-empty', t('Reading…', '正在读取…'))); return; }
         if (state.memory_total) {
             const big = el('div', 'fv-tb-mem'), value = el('span', 'fv-tb-mem-v', gb(state.memory_used)), unit = el('span', 'fv-tb-mem-u', ` / ${gb(state.memory_total)} GB ${t('video memory', '显存')}`);

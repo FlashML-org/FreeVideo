@@ -3415,6 +3415,7 @@
  "Not enough unified memory": "Nicht genügend einheitlicher Arbeitsspeicher",
  "Not enough video memory": "Nicht genügend Videospeicher",
  "Not enough virtual memory to load the image model. Close other apps, or increase virtual memory in system settings, then try again.": "Nicht genügend virtueller Speicher, um das Bildmodell zu laden. Schließen Sie andere Anwendungen oder erhöhen Sie den virtuellen Speicher in den Systemeinstellungen und versuchen Sie es dann erneut.",
+ "Not every graphics card was detected when FreeVideo started, so it is using one card. Restart FreeVideo to detect them again.": "Beim Start von FreeVideo wurden nicht alle Grafikkarten erkannt, daher wird nur eine Karte verwendet. Starten Sie FreeVideo neu, um sie erneut zu erkennen.",
  "Not finished": "Nicht abgeschlossen",
  "Not generated": "Nicht generiert",
  "Not generated yet": "Noch nicht generiert",

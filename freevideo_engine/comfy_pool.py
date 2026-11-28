@@ -325,6 +325,8 @@ def _single_card(server, reason, found, tries):
     from .comfy_environment import POOL_CONTROL
     os.environ.pop(POOL_CONTROL, None)
     server._freevideo_single_card = reason
+    # What a diagnostic report of a generation in this process says about it (comfy_bridge.pool_fallback).
+    server._freevideo_pool_fallback = dict(reason=reason, cards=found, reads=tries)
     logging.getLogger(__name__).warning(
         '[FreeVideo] Multi-GPU queue not started (%s: %d card(s) after %d read(s)); generating on one card. '
         'Restart FreeVideo to use every card.', reason, found, tries)

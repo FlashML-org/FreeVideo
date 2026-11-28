@@ -3452,6 +3452,7 @@
  "Not enough unified memory": "Memori terpadu tidak cukup",
  "Not enough video memory": "Memori video tidak cukup",
  "Not enough virtual memory to load the image model. Close other apps, or increase virtual memory in system settings, then try again.": "Memori virtual tidak cukup untuk memuat model gambar. Tutup aplikasi lain, atau tambah memori virtual di pengaturan sistem, lalu coba lagi.",
+ "Not every graphics card was detected when FreeVideo started, so it is using one card. Restart FreeVideo to detect them again.": "Tidak semua kartu grafis terdeteksi saat FreeVideo dimulai, sehingga hanya satu kartu yang digunakan. Mulai ulang FreeVideo untuk mendeteksinya kembali.",
  "Not finished": "Belum selesai",
  "Not generated": "Belum dihasilkan",
  "Not generated yet": "Belum dihasilkan",

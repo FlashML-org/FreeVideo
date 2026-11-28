@@ -253,6 +253,7 @@ html body .fv-topbar.fv-topbar.fv-topbar .fv-tb-cap.is-bump .fv-tb-n{animation:f
 .fv-tb-bar>i{position:absolute;inset:0;border-radius:inherit;background:var(--fv-accent-ink);transform-origin:0 50%;transform:scaleX(var(--p,0));transition:transform var(--fv-dur-3) var(--fv-ease-out)}
 .fv-tb-bar.is-warn>i{background:var(--fv-warn)}
 .fv-tb-meters{display:flex;flex-direction:column;margin-top:var(--fv-sp-8)}
+.fv-tb-act-hint{margin:0;padding:var(--fv-sp-4) var(--fv-sp-8);font-size:var(--fv-fs-1);line-height:16px;color:var(--fv-fg2)}
 .fv-tb-meter{display:flex;align-items:center;justify-content:space-between;height:var(--fv-sp-24);padding:0 var(--fv-sp-8);font-size:var(--fv-fs-1);color:var(--fv-fg2)}
 .fv-tb-meter b{font-weight:600;color:var(--fv-fg);font-variant-numeric:tabular-nums}
 .fv-tb-meter.is-warn b{color:var(--fv-warn)}

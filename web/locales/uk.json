@@ -3465,6 +3465,7 @@
  "Not enough unified memory": "Недостатньо уніфікованої пам’яті",
  "Not enough video memory": "Недостатньо відеопам’яті",
  "Not enough virtual memory to load the image model. Close other apps, or increase virtual memory in system settings, then try again.": "Недостатньо віртуальної пам’яті для завантаження моделі зображень. Закрийте інші програми або збільште обсяг віртуальної пам’яті в налаштуваннях системи, а потім спробуйте ще раз.",
+ "Not every graphics card was detected when FreeVideo started, so it is using one card. Restart FreeVideo to detect them again.": "Під час запуску FreeVideo виявлено не всі відеокарти, тому використовується лише одна. Перезапустіть FreeVideo, щоб виявити їх знову.",
  "Not finished": "Не завершено",
  "Not generated": "Не згенеровано",
  "Not generated yet": "Ще не згенеровано",

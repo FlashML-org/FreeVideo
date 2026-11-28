@@ -374,6 +374,20 @@ def resident_releases(rows):
     return found[-RESIDENT_ROWS:]
 
 
+FALLBACK_REASONS = ('switched_off', 'no_card_read', 'one_card')
+
+
+def multi_gpu_fallback(value):
+    """The single-card fallback of the multi-GPU queue as it may leave this computer: a fixed reason and two small
+    counts (cards found by the last read, reads made), or None."""
+    if not isinstance(value, dict) or value.get('reason') not in FALLBACK_REASONS:
+        return None
+    counts = {key: value.get(key) for key in ('cards', 'reads')}
+    if any(type(count) is not int or not 0 <= count <= 64 for count in counts.values()):
+        return None
+    return dict(reason=value['reason'], **counts)
+
+
 def write(output, report=None, bridge=None, *, _retry=None, live=False, restarted=False):
     """Bounded JSON/log reads only. Failure to write must not fail generation.
 
@@ -673,14 +687,19 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
         from .diagnostic_summary import summary_report
         cleaned['analysis'] = summary_report(cleaned)
         try:
-            # Why the ComfyUI before this one stopped, when the launcher saw it end: numbers and fixed words.
+            # Why the ComfyUI before this one stopped, when the launcher saw it end in this launcher run: numbers and
+            # fixed words. An exit from an earlier run is about another time and is left out.
             from .comfy_bridge import installation_root
-            from .engine_exit import public, read
-            stopped = public(read(installation_root()))
+            from .engine_exit import current, public
+            stopped = public(current(installation_root()))
             if stopped:
                 cleaned['engine_exit'] = stopped
         except Exception:
             pass
+        fallback = multi_gpu_fallback(bridge.get('multi_gpu_fallback'))
+        if fallback is not None:
+            # The launcher started this ComfyUI for the multi-GPU queue, which could not start: why, as fixed words and counts.
+            cleaned['multi_gpu_fallback'] = fallback
         try:
             # When the engine's event loop was held up: what every thread was doing (file names, lines and functions only).
             from .comfy_bridge import installation_root

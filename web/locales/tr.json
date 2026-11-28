@@ -3436,6 +3436,7 @@
  "Not enough unified memory": "Yeterli birleşik bellek yok",
  "Not enough video memory": "Yetersiz video belleği",
  "Not enough virtual memory to load the image model. Close other apps, or increase virtual memory in system settings, then try again.": "Görsel modelini yüklemek için yeterli sanal bellek yok. Diğer uygulamaları kapatın veya sistem ayarlarından sanal belleği artırın, ardından yeniden deneyin.",
+ "Not every graphics card was detected when FreeVideo started, so it is using one card. Restart FreeVideo to detect them again.": "FreeVideo başlarken ekran kartlarının tümü algılanamadı, bu yüzden yalnızca bir kart kullanılıyor. Kartları yeniden algılamak için FreeVideo’yu yeniden başlatın.",
  "Not finished": "Tamamlanmadı",
  "Not generated": "Üretilmedi",
  "Not generated yet": "Henüz üretilmedi",
