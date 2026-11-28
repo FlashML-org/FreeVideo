@@ -215,16 +215,21 @@ def line(zh, names):
     """The one line for a "no NVIDIA driver" card; empty when detection itself failed."""
     if names is None:
         return ''
+    from .failure_details import DETECTED, DETECTED_NVIDIA, DETECTED_TWO
+    from .i18n import fill
+    side = 1 if zh else 0
     nvidia = sorted((name for name in names if NVIDIA_NAME.search(name)),
                     key=lambda name: name == NVIDIA)
     if nvidia == [NVIDIA]:
-        return '检测到：NVIDIA 显卡' if zh else 'Detected: NVIDIA graphics card'
+        return DETECTED_NVIDIA[side]
     if nvidia:
-        return ('检测到：' if zh else 'Detected: ') + nvidia[0]
+        return fill(DETECTED[side], dict(model=nvidia[0]))
     # No NVIDIA card: the card's title already says so; the note says what was found, and nothing when nothing was.
     if not names:
         return ''
-    return ('检测到：' + '、'.join(names[:2])) if zh else ('Detected: ' + ', '.join(names[:2]))
+    if len(names) == 1:
+        return fill(DETECTED[side], dict(model=names[0]))
+    return fill(DETECTED_TWO[side], dict(first=names[0], second=names[1]))
 
 
 def nvidia_driver_listed(names):

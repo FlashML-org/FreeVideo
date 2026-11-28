@@ -8,6 +8,7 @@ import sys
 from .long_paths import io_path, plain_text
 from .locking import ENGINE_BUSY
 from .diagnostics import Redactor
+from .i18n import fill
 from .tiers import STEP_CACHES, TIERS, on_mac, table_level
 from .two_pass import SCALES
 
@@ -1001,6 +1002,16 @@ BELOW_COMPUTE_FLOOR = re.compile(
     r'|\bGeForce\s+MX\s*(?:[1-4]\d0|550)\b'            # MX110 to MX550; the MX570 is Ampere and stays supported
     r'|\bNVS\s*\d', re.I)
 
+# Card lines made with values. The launcher looks each line of a card up in the interface language's file; a line made
+# with values is found by the pair it was made from (launcher_session.Session._paired), and the files keep the {names}.
+DETECTED_DRIVER = ('Detected: {model}, driver {version}', '检测到：{model}，驱动 {version}')
+DETECTED = ('Detected: {model}', '检测到：{model}')
+DETECTED_TWO = ('Detected: {first}, {second}', '检测到：{first}、{second}')
+INSTALLED_DRIVER = ('Installed driver: {version}', '当前驱动版本：{version}')
+VALUE_LINES = (DETECTED_DRIVER, DETECTED, DETECTED_TWO, INSTALLED_DRIVER)
+# A card found only in the PCI list has no model name: the line names it in words of the interface language.
+DETECTED_NVIDIA = ('Detected: NVIDIA graphics card', '检测到：NVIDIA 显卡')
+
 
 def launcher_failure(value, *, zh=False, **options):
     """Short guidance; a download that failed on every source also lists what each source returned."""
@@ -1479,12 +1490,12 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
             if kind == 'gpu-driver-old':
                 version, model = re.search(r'NVIDIA driver(?: ([\w.]+))?(?: \(([^)]*)\))? is older than 580', text, re.I).groups()
                 if model and version:
-                    detail = ('检测到：%s，驱动 %s' if zh else 'Detected: %s, driver %s') % (model, version)
+                    detail = fill(DETECTED_DRIVER[zh], dict(model=model, version=version))
                 elif model:
                     # The CUDA fallback names the card but reads no driver version.
-                    detail = ('检测到：%s' if zh else 'Detected: %s') % model
+                    detail = fill(DETECTED[zh], dict(model=model))
                 elif version:
-                    detail = ('当前驱动版本：' if zh else 'Installed driver: ') + version
+                    detail = fill(INSTALLED_DRIVER[zh], dict(version=version))
                 else:
                     detail = ''
                 # The launcher's failure card shows the action only when there is no detail, so the
@@ -1494,11 +1505,11 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                 # The card names the model only; its compute capability stays in the exported report.
                 found = re.search(r'\[CUDA_ARCH_UNSUPPORTED\]\s+(.+?)\s+\(SM\w+; compute capability ([\d.]+);', text)
                 if found:
-                    detail = ('检测到：%s' if zh else 'Detected: %s') % found[1]
+                    detail = fill(DETECTED[zh], dict(model=found[1]))
                     return dict(title=title[zh], detail=detail + '\n' + action[zh], action='', kind=kind)
                 found = re.search(r'\[CUDA_ARCH_UNSUPPORTED\]\s+(.+?)\s+\(SMunknown;', text)
                 if found:
-                    detail = ('检测到：%s' if zh else 'Detected: %s') % found[1]
+                    detail = fill(DETECTED[zh], dict(model=found[1]))
                     return dict(title=title[zh], detail=detail + '\n' + action[zh], action='', kind=kind)
             if kind == 'package-resolution':
                 found = re.search(r'Required packages cannot be installed on this computer: ([^\r\n]+?)\.(?:\r?\n|$)', text)
@@ -1515,7 +1526,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                 found = re.search(r'\[CUDA_INIT_FAILED\] NVIDIA driver ([\w.]+) \(([^)]*)\)', text, re.I)
                 if found:
                     version, model = found.groups()
-                    detail = ('检测到：%s，驱动 %s' if zh else 'Detected: %s, driver %s') % (model, version)
+                    detail = fill(DETECTED_DRIVER[zh], dict(model=model, version=version))
                     return dict(title=title[zh], detail=detail + '\n' + action[zh], action='', kind=kind)
             return dict(title=title[zh], detail=detail, action=action[zh], kind=kind)
     # Validation messages are already actionable. Show the cause, not a stack

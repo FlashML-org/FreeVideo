@@ -1499,8 +1499,16 @@ class Session:
             # A card's text is often a few sentences joined line by line (a detected model, then the steps): when the
             # whole is not in the file, each line is looked up on its own.
             lines_en, lines_zh = en.split('\n'), zh.split('\n')
-            if len(lines_en) > 1 and len(lines_en) == len(lines_zh) and not self._held(en, zh):
+            held = self._held(en, zh)
+            if len(lines_en) > 1 and len(lines_en) == len(lines_zh) and not held:
                 return '\n'.join(self._paired(a, b, where) for a, b in zip(lines_en, lines_zh))
+            if not held:
+                # A line made with values (a detected card and driver) is looked up as the pair it was made from.
+                from .failure_details import VALUE_LINES
+                from .i18n import made_from
+                found = made_from(VALUE_LINES, en, zh)
+                if found:
+                    return self.t(*found)
             return self.t(en, zh)
         return en
 

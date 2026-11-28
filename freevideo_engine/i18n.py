@@ -182,6 +182,37 @@ def fill(text, values):
                   str(text))
 
 
+def made_from(pairs, en, zh):
+    """(English, Chinese, values) for a text in both languages that fill() made from one of pairs: the first pair whose
+    two texts read as en and zh with the same {name} values. None when no pair does."""
+    for pair in pairs:
+        values = _read_as(pair[0], en)
+        if values is not None and _read_as(pair[1], zh) == values:
+            return pair[0], pair[1], values
+    return None
+
+
+_patterns = {}
+
+
+def _read_as(text, filled):
+    """The {name} values that fill(text, values) would turn into filled, or None when it cannot be made from text. A value
+    never spans lines: a card is looked up line by line."""
+    pattern = _patterns.get(text)
+    if pattern is None:
+        parts, names = re.split(r'\{(\w+)\}', text), set()
+        source = ''
+        for k, part in enumerate(parts):
+            if k % 2 == 0:
+                source += re.escape(part)
+            else:
+                source += '(?P=%s)' % part if part in names else '(?P<%s>.+?)' % part
+                names.add(part)
+        pattern = _patterns[text] = re.compile(source)
+    found = pattern.fullmatch(filled)
+    return found.groupdict() if found else None
+
+
 PLURAL_FORMS = ('zero', 'one', 'two', 'few', 'many', 'other')
 # Languages whose nouns do not change with the number: every number reads as 'other'.
 _PLURAL_OTHER_ONLY = {'ja', 'ko', 'zh', 'vi', 'id', 'th', 'ms'}
