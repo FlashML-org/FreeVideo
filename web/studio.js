@@ -3502,11 +3502,15 @@ export function openStudio(node, {extendFrom = null} = {}) {
             element.dataset.fvLocked = name;
         };
         const state = {shell, prompt, controls, sync: () => { updateRunButton(); consoleUI?.sync?.(); },
-            // Escape in the editor closes this bar's open pop-up or tray first, as it does in this panel. The quality and size
-            // pop-ups listen for Escape on the document, which the editor's own key handling does not pass on.
+            // Escape in the editor closes this bar's open pop-up or tray first, as it does in this panel. The pop-ups listen for
+            // Escape on the document or on themselves, which the editor's own key handling does not pass on: the quality and
+            // size pop-ups, the reference list under the prompt, the prompt library and the "What to generate" menu.
             dismiss: () => {
                 const popped = [qualityChip, framePicker].find(chip => chip?.pop?.dataset.open === 'true');
                 if (popped) { popped.close(true); return true; }
+                if (references?.dismiss?.()) return true;
+                if (promptLibrary?.hide()) { promptLibrary.button.focus({preventScroll: true}); return true; }
+                if (keyMore.open) { keyMore.open = false; keyMoreToggle.focus({preventScroll: true}); return true; }
                 return Boolean(consoleUI?.dismiss());
             },
             values: () => ({width: Number(value(node, 'width')), height: Number(value(node, 'height')), seconds: Number(value(node, 'seconds'))}),
