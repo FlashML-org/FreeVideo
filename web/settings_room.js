@@ -38,7 +38,7 @@ if (typeof document !== 'undefined') {
 
 import { nearestAllowed } from './field_note.js';
 import { cn, t, INSTALLED_HINT, gib, bytesText, atLeast, WAIT_REFUSAL, reportable, reportText, failureText, setupError, SECTIONS, sectionOf } from './settings_words.js';
-import { holdPhrase, isChinese, languageUrl } from './i18n.js';
+import { holdNames, holdNamesIn, holdPhrase, isChinese, languageUrl } from './i18n.js';
 import { languagePicker, addressLanguage } from './language_picker.js';
 import { localized } from './i18n_tables.js';
 export { failureText, sectionOf, SECTIONS, bytesText };
@@ -250,7 +250,7 @@ export async function openSetup(options) {
         'moss-image-sft': t('Images from a text prompt, up to about 4 MP', '根据文字提示出图，最大约 4 MP'),
     };
     for (const model of IMAGE_MODELS) {
-        const r = row({iconName: 'img', title: model.short, sub: IMAGE_WORDS[model.id] || '', cls: 'st-mrow'});
+        const r = row({iconName: 'img', title: model.short, sub: IMAGE_WORDS[model.id] || '', cls: 'st-mrow'}); holdNamesIn(r.title);
         const size = el('span', 'st-sz'); const chip = el('span', 'st-chip'); chip.hidden = true;
         const act = button(t('Install', '安装'), {iconName: 'down', kind: 'fill'}); act.hidden = true;
         // Delete: always shown on an installed model (touch screens have no hover); greyed with the reason while
@@ -1041,7 +1041,7 @@ export async function openSetup(options) {
             size.textContent = s.total && s.state !== 'ready' ? t('About {total} GiB', '约 {total} GiB', { total: gb(s.total) }) : '';
             // Installed is the normal case and says nothing on the row; its size is on hover.
             const kept = s.row?.bytes_total || s.total || 0;
-            if (s.state === 'ready' && kept) tip(r.title, item.model.short, t('Installed · {size} GiB', '已安装 · {size} GiB', { size: gb(kept) }));
+            if (s.state === 'ready' && kept) tip(r.title, holdNames(item.model.short), t('Installed · {size} GiB', '已安装 · {size} GiB', { size: gb(kept) }));
             else { delete r.title.dataset.fvTipName; delete r.title.dataset.fvTipUse; }
             if (s.state === 'ready') {
                 installedBytes += s.row?.bytes_total || s.total || 0;
@@ -1078,6 +1078,7 @@ export async function openSetup(options) {
                 r.sub.textContent = t('Needs an NVIDIA graphics card', '需要 NVIDIA 显卡'); r.element.setAttribute('aria-disabled', 'true');
             } else r.sub.textContent = t('Checking…', '正在检查…');
             act.disabled = imageBusy;
+            holdNamesIn(r.sub);
             paintRemove(id, item, s);
         }
         imageHead.querySelector('.r').textContent = '';
@@ -1145,7 +1146,7 @@ export async function openSetup(options) {
         const open = removeAsked === id && can && !off;
         if (removeAsked === id && !open) removeAsked = '';
         confirm.hidden = !open;
-        if (open) ask.textContent = removeQuestion(item, rm, s.state === 'ready');
+        if (open) { ask.textContent = removeQuestion(item, rm, s.state === 'ready'); holdNamesIn(ask); }
         const close = () => { removeAsked = ''; paintImages(); del.focus(); };
         no.onclick = close;
         confirm.onkeydown = event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } };

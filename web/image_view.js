@@ -8,6 +8,7 @@ import { api } from '../../scripts/api.js';
 import { isNetworkTypeError, connectionLostText } from './browser_extension.js';
 import { closeDialog } from './motion.js';
 import { tabbables } from './a11y.js';
+import { holdNames, holdNamesIn } from './i18n.js';
 import { listenDialogKey, topDialog } from './dialog_keys.js';
 import { openEditorView } from './editor_loader.js';
 import { openSetup } from './setup.js';
@@ -379,7 +380,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     const libGroup = section('library', {title: t('History and presets', '提示词与预设'), iconName: 'history', fixed: true});
     const library = promptLibrary({onUsePrompt: text => { prompt.value = text; prompt.dispatchEvent(new Event('input', {bubbles: true})); promptGroup.open(true); prompt.focus(); },
         onApplyPreset: preset => applyPreset(preset), currentSettings: () => ({model: model.id, ratio, area, seed: seedInput.value || '', prompt: prompt.value}),
-        describe: p => [IMAGE_MODELS.find(m => m.id === p.model)?.short, p.ratio && p.ratio !== 'same' && RATIOS.includes(p.ratio) ? p.ratio : p.ratio && p.ratio !== 'same' ? t('Custom', '自定') : '', p.area ? `${megapixels(p.area)} MP` : '', p.prompt ? t('with prompt', '含提示词') : ''].filter(Boolean).join(' · ')});
+        describe: p => [holdNames(IMAGE_MODELS.find(m => m.id === p.model)?.short), p.ratio && p.ratio !== 'same' && RATIOS.includes(p.ratio) ? p.ratio : p.ratio && p.ratio !== 'same' ? t('Custom', '自定') : '', p.area ? `${megapixels(p.area)} MP` : '', p.prompt ? t('with prompt', '含提示词') : ''].filter(Boolean).join(' · ')});
     libGroup.body.append(library.element);
 
     inputs.append(modelGroup.element, promptGroup.element, sizeGroup.element, advGroup.element, libGroup.element);
@@ -517,7 +518,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         const parts = [];
         if (text) parts.push(el('p', 'fv-iv-info-prompt fv-copyable', text));
         const model_ = IMAGE_MODELS.find(x => x.id === m.model)?.name;
-        if (model_) parts.push(row(t('Model', '模型'), model_));
+        if (model_) parts.push(holdNamesIn(row(t('Model', '模型'), model_)));
         const w = picture.dataset.file === shownFile && picture.naturalWidth ? picture.naturalWidth : m.width, h = picture.dataset.file === shownFile && picture.naturalHeight ? picture.naturalHeight : m.height;
         if (w) parts.push(row(t('Size', '尺寸'), `${w} × ${h} · ${megapixels(w * h)} MP`));
         if (m.seconds) parts.push(row(t('Time', '用时'), t('{seconds} s', '{seconds} 秒', { seconds: m.seconds })));
@@ -932,7 +933,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         tip(refAdd, t('Reference images', '参考图'), room ? t('Add from creations, the library or this computer; or drop or paste', '从作品、素材库或电脑添加；也可拖入或粘贴') : '');
         if (!room) refAdd.dataset.fvTipWhy = cap_(model) === 0 ? t('{short} does not take reference images; choose the other model', '{short} 不使用参考图，请换另一个模型', { short: model.short }) : t('The reference slots are full; remove one', '参考图已满，先移除一张'); else delete refAdd.dataset.fvTipWhy;
         refNote.textContent = info && cap_(model) === 0 && references.length ? t('{short} does not take reference images.', '{short} 不使用参考图。', { short: model.short }) : '';
-        refNote.hidden = !refNote.textContent;
+        refNote.hidden = !refNote.textContent; holdNamesIn(refNote);
         refHeadAdd.hidden = true;
     }
     function openRefMenu(anchor) {
@@ -1078,7 +1079,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         } else if (sizeWarning()) { kind = 'warn'; parts = [icon('warn'), el('span', 'fv-iv-slot-tx', sizeWarning())]; }
         else if (fitted && fitted.file === shownFile) { kind = 'info'; parts = [icon('info'), el('span', 'fv-iv-slot-tx', fittedNote(fitted, t, !!info?.unified_memory))]; }
         else parts = running ? [el('span', 'fv-iv-slot-tx', t('Generating; you can leave this view', '正在生成，可以离开这个视图'))] : [];
-        slot.dataset.kind = kind; slot.replaceChildren(...parts);
+        slot.dataset.kind = kind; slot.replaceChildren(...parts); holdNamesIn(slot);
         // A folder that could not be opened is read (and copied) in full: that line takes the height it needs.
         slot.toggleAttribute('data-whole', kind === 'note' || whole);
         paintStatus();
@@ -1295,6 +1296,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             const madeBy = IMAGE_MODELS.find(m => m.id === (shown?.model || rows.find(r => r.file === shownFile)?.model))?.name;
             infoText.textContent = [madeBy, width ? `${width} × ${height}` : '', width ? pictureShape(width, height) : '',
                 shown?.seconds ? t('{seconds} s', '{seconds} 秒', { seconds: shown.seconds }) : started ? t('{started} s', '{started} 秒', { started }) : ''].filter(Boolean).join(' · ');
+            holdNamesIn(infoText);
         }
         comparer.paint(compare);
         stage.dataset.mode = compare ? 'compare' : 'single';
@@ -1545,6 +1547,8 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         const stage_ = STAGE_WORDS[failure.stage];
         // No request was made when the list could not be fetched: there is no model or size to name.
         if (!failure.noList) failHost.append(el('p', 'fv-iv-fail-facts', [model.short, sizeText(asked), stage_ ? t('stopped at: {stage}', '停在：{stage}', { stage: t(...[stage_[0].toLowerCase(), stage_[1]]) }) : ''].filter(Boolean).join(' · ')));
+        // The model's name in the sentence, on the key and in the facts line does not wrap; it reads as written.
+        holdNamesIn(failHost);
     }
     // ── run: tasks owns this block (job store) ──
     // Stop asks first; closing the page or switching views never stops the job.
