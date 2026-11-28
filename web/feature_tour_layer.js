@@ -80,6 +80,24 @@ let current = null;
 // Keys go to the layer before anything else: this listener is registered when the module loads (at startup), so it runs
 // ahead of the views' own window-level key routing (dialog_keys.js), which would otherwise swallow Escape.
 if (typeof addEventListener === 'function') addEventListener('keydown', event => current?.key(event), true);
+// The open floating layers of the page: a panel, a menu, a list, a popover, a layer, a tray that pops over the page (not a
+// hover tip or the shell's cover, as for shell.js floatingOpen: a tip that goes away on the key is no pop-up closed).
+const LAYER = '[role=dialog]:not(dialog),[role=menu],[role=listbox],[popover]:popover-open:not(.fv-tip,.fv-shell-cover),[data-fv-layer],[data-fv-pop][open]:not([data-pinned])';
+const shownLayer = node => !!node && !node.closest('.fv-tour-layer') && node.getClientRects().length > 0 && !node.closest('[hidden],[inert]');
+const openLayers = () => [...document.querySelectorAll(LAYER)].filter(shownLayer);
+// Does the focus belong to an open floating layer (Escape closes that first; the card is the next layer out)? It does when
+// it is inside one; on an expanded control whose controlled element is one (a field with its suggestions open, a button
+// with its tray); or inside an open <details> whose content is one (a menu lifted over the page). A section header that
+// is merely expanded, or a <details> that is simply open, is not a pop-up.
+function inPopup(node) {
+    if (!node?.closest) return false;
+    if (shownLayer(node.closest(LAYER))) return true;
+    const control = node.closest('[aria-expanded=true][aria-controls]');
+    const controlled = control?.getAttribute('aria-controls').split(/\s+/).map(id => document.getElementById(id)) || [];
+    if (controlled.some(target => shownLayer(target) && (target.matches(LAYER) || [...target.querySelectorAll(LAYER)].some(shownLayer)))) return true;
+    const details = node.closest('details[open]');
+    return !!details && [...details.querySelectorAll(LAYER)].some(shownLayer);
+}
 const visible = node => {
     if (!node?.isConnected || node.closest('[hidden],[inert]')) return false;
     const r = node.getBoundingClientRect();
@@ -202,7 +220,17 @@ export function openAnchor({owner, target = null, keep = [], level = 2, shapes =
     const outside = event => { if (outsideCloses && (!pop || !pop.contains(event.target))) close('fade', 'outside'); };
     const key = event => {
         if (event.isComposing) return;
-        if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); close('fade', 'escape'); return; }
+        if (event.key === 'Escape') {
+            // The layer that holds the focus closes first: with the focus in an open pop-up of the page, the key goes on to
+            // it and the card stays; with the focus on the card or anywhere else, the card closes.
+            if (!pop?.contains(event.target) && inPopup(event.target)) {
+                // Should nothing take it after all (no pop-up closed), the card closes as it did before.
+                const before = openLayers();
+                setTimeout(() => { const now = openLayers(); if (before.every(layer => now.includes(layer))) close('fade', 'escape'); }, 0);
+                return;
+            }
+            event.preventDefault(); event.stopImmediatePropagation(); close('fade', 'escape'); return;
+        }
         if (event.key === 'F6' && pop && !pop.contains(document.activeElement)) { event.preventDefault(); event.stopImmediatePropagation(); first()?.focus(); return; }
         if (!pop?.contains(event.target)) return;
         if (event.key === 'Tab') {
