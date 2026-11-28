@@ -158,7 +158,7 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
         font.onchange=()=>modifyStyle({font:font.value});host.append(row(t('Font','字体'),skinSelect(font)));
         const sizeNumber=number({min:16,max:200,step:1,label:t('Size','大小'),onChange:v=>modifyStyle({size:v/1080})});
         const size=slider({min:16,max:200,value:kind==='text'?64:44,onInput:v=>{sizeNumber.value=Math.round(v);modifyStyle({size:v/1080},true);},onChange:v=>modifyStyle({size:v/1080})});
-        host.append(row(t('Size','大小'),size,sizeNumber));
+        size.input.classList.add('fv-ed-text-size');host.append(row(t('Size','大小'),size,sizeNumber));
         const colors=el('div','fv-ed-text-colors');
         for(const [color,en,zh] of [['#ffffff','White','白'],['#000000','Black','黑'],['#ffff00','Yellow','黄'],['#ff0000','Red','红'],['#0080ff','Blue','蓝'],['#00c853','Green','绿']]){
             const swatch=button('',{onClick:()=>modifyStyle({color})});swatch.style.backgroundColor=color;swatch.title=t(en,zh);swatch.setAttribute('aria-label',t(en,zh));swatch.dataset.color=color;colors.append(swatch);
