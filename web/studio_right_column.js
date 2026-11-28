@@ -1,7 +1,7 @@
 // The creation panel's right column in the three-column layout: the shared column of the image view (web/work_column.js)
 // with the videos of the library as its works page, the shown video's facts as its info page, and the queue of every view.
 import { api } from '../../scripts/api.js';
-import { libraryPage, videoThumbnailURL, videoDimensions, videoTimestamp } from './library.js';
+import { libraryPage, videoThumbnailURL, videoDimensions, videoTimestamp, runSettingsLines, holdNote } from './library.js';
 import { createWorkColumn } from './work_column.js';
 import { mediaQueue, mediaURL, watchCards } from './work_media.js';
 import { studioWorks } from './studio_works.js';
@@ -58,7 +58,9 @@ export function mountStudioColumn({slot, shell, onShow, onPick, onChange, onRun,
         const problem = errorOf?.(row) || '';
         const reuse = onReuse ? button('fv-iv-text-btn fv-iv-info-reuse', {label: t('Reuse settings', '复用设置'), name: t('Reuse settings', '复用设置'), use: t('Fill the panel with this video\'s prompt, size and length', '把这条视频的提示词、尺寸和时长填回面板'),
             onClick: () => { void onReuse(row); }}) : null;
-        info.replaceChildren(...[el('p', 'fv-iv-info-prompt', words || ''), line(t('Size', '尺寸'), videoDimensions(row, t)), line(t('Made', '时间'), videoTimestamp(row, t)),
+        // Under the size, what the video was made with (its own saved request: level, seed, LoRAs, steps), then when.
+        const settings = runSettingsLines(row, t).map(([label, value, held]) => held ? holdNote(line(label, value)) : line(label, value));
+        info.replaceChildren(...[el('p', 'fv-iv-info-prompt', words || ''), line(t('Size', '尺寸'), videoDimensions(row, t)), ...settings, line(t('Made', '时间'), videoTimestamp(row, t)),
             problem ? el('p', 'fv-iv-info-error', problem) : null, reuse].filter(Boolean));
     }
     const queue = queuePanel({jobs, confirmStop, pictureURL, onOpen: row => {

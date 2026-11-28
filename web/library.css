@@ -257,6 +257,11 @@ dialog.fv-studio.fv-library::backdrop{background:var(--lib-page)}
 .fv-library-detail .fv-library-arming{border-color:color-mix(in srgb,var(--fv-warn) 50%,transparent)}
 .fv-library .fv-library-notice{margin:0;text-align:left}
 .fv-library .fv-library-run{border-top:1px solid var(--fv-line);padding-top:var(--fv-sp-8,8px)}
+/* What the work was made with, above its time and memory, in the info's "label: value" lines, and set apart from them by
+   the same thin line as the fold; the seed can be selected and copied. */
+.fv-library .fv-library-run-settings{display:grid;gap:2px;margin:0 0 var(--fv-sp-8,8px);padding:0 0 var(--fv-sp-8,8px);border-bottom:1px solid var(--fv-line);font-size:var(--fv-fs-2,13px);color:var(--fv-fg2);user-select:text}
+.fv-library .fv-library-run-settings[hidden]{display:none}
+.fv-library .fv-library-run-setting{margin:0;overflow-wrap:anywhere}
 .fv-library .fv-library-run>summary{display:flex;align-items:center;gap:var(--fv-sp-8,8px);height:var(--fv-ctl,32px);font-size:var(--fv-fs-2,13px);color:var(--fv-fg2);cursor:pointer;list-style:none}
 .fv-library .fv-library-run>summary::after{content:'';width:6px;height:6px;margin-left:auto;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg) translateY(-2px);transition:transform var(--fv-dur-1,160ms) var(--fv-ease-out)}
 .fv-library .fv-library-run[open]>summary::after{transform:rotate(-135deg) translateY(-2px)}
@@ -444,14 +449,29 @@ dialog.fv-studio.fv-library::backdrop{background:var(--lib-page)}
 .fv-library-compare-handle:focus-visible{outline:2px solid var(--fv-accent-line);outline-offset:4px}
 .fv-library .fv-library-compare-facts{justify-self:center;margin:0 var(--fv-sp-24,24px) var(--fv-sp-24,24px);border-collapse:collapse;font-size:var(--fv-fs-1,12px);color:var(--fv-fg2);
   background:rgb(var(--fv-tint) / var(--fv-a2));-webkit-backdrop-filter:blur(var(--fv-glass-blur2,30px));backdrop-filter:blur(var(--fv-glass-blur2,30px));border-radius:var(--fv-r-md);overflow:hidden;max-width:calc(100% - 48px)}
-.fv-library-compare-facts :is(th,td){padding:var(--fv-sp-8,8px) var(--fv-sp-12,12px);text-align:left;border-bottom:1px solid var(--fv-line);max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;-webkit-user-select:text;user-select:text}
-.fv-library-compare-facts th{color:var(--fv-fg3);font-weight:500}
+/* Every value takes the lines it needs, never an ellipsis: a narrow table (a phone) wraps the size, a level and a prompt. */
+.fv-library-compare-facts :is(th,td){padding:var(--fv-sp-8,8px) var(--fv-sp-12,12px);text-align:left;border-bottom:1px solid var(--fv-line);max-width:360px;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}
+.fv-library-compare-facts th{color:var(--fv-fg3);font-weight:500;white-space:nowrap}
+/* Under 480 px each line's label stands on a line of its own and the two values side by side under it, in the order of
+   the two works, so a 16-digit seed still fits on one line beside another (at 400 px the three columns hold it only
+   in some languages); from 480 px it is the three-column table, every line alike. The table keeps its roles
+   (openCompare), so a reader still meets each label as the row's header. */
+@media(max-width:479px){
+ .fv-library .fv-library-compare-facts{display:block;width:auto;max-width:none;margin-inline:var(--fv-sp-12,12px);justify-self:stretch}
+ .fv-library-compare-facts tbody{display:block}
+ .fv-library-compare-facts tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-bottom:1px solid var(--fv-line)}
+ .fv-library-compare-facts th{grid-column:1/-1;max-width:none;white-space:normal;padding-bottom:0;border-bottom:0}
+ .fv-library-compare-facts :is(th,td){padding-inline:var(--fv-sp-8,8px)}
+ .fv-library-compare-facts td{max-width:none;border-bottom:0}
+}
+/* A seed, and each piece of the size, stays whole on one line (library.js openCompare). */
+.fv-library-compare-facts .fv-library-compare-whole{white-space:nowrap}
 .fv-library-compare-facts tr[data-differs=true] td{color:var(--fv-fg)}
 .fv-library-viewer-modes{display:inline-flex;gap:var(--fv-sp-2,2px);padding:var(--fv-sp-2,2px);border-radius:var(--fv-r-pill);background:var(--fv-ctl-bg)}
 .fv-library .fv-library-viewer-mode{height:var(--fv-ctl,32px);min-height:var(--fv-ctl,32px);padding:0 var(--fv-sp-12,12px);border:0;border-radius:var(--fv-r-pill);background:transparent;color:var(--fv-fg2);font-size:var(--fv-fs-2,13px);box-shadow:none}
 .fv-library .fv-library-viewer-mode[aria-checked=true]{background:rgb(var(--fv-tint) / .9);color:var(--fv-fg);font-weight:600}
 :is(:root[data-glass=solid],:root.lite) .fv-library .fv-library-compare-facts{-webkit-backdrop-filter:none;backdrop-filter:none;background:rgb(var(--fv-solid2))}
-@media(max-width:680px){.fv-library .fv-library-compare{grid-template-columns:minmax(0,1fr)}.fv-library-compare-facts td{max-width:120px}}
+@media(max-width:680px){.fv-library .fv-library-compare{grid-template-columns:minmax(0,1fr)}.fv-library-compare-facts td{max-width:160px}}
 .fv-library-compare-slider>.fv-library-compare-over{position:absolute;inset:0;width:100%;height:100%;max-height:none;background:#05070a}
 /* Visual alignment (AUDIT 14): one left line at 16 px for the back arrow, the places and the section labels; one right
    line at 1416 px for the header buttons and the detail; the places, the search row and the detail start on one top line;
