@@ -529,6 +529,12 @@ def revise(view, sentence, *, ask):
     return Operation('reshoot', reply['shot'], reply.get('reason', sentence), note=note, changes=changes or None)
 
 
+# What the director says (to a connected assistant and the log, not the page) when a continuing shot cannot be made
+# as part of the same video.
+OPEN_FROM_PREVIOUS = ('This shot would take the video past the number of continuations one video can have, so it was '
+                      'reshot as a new shot that starts from the last frame of the previous shot.')
+
+
 def _context(view, shot_id):
     shot = deepcopy(next(s for s in view['shots'] if s['id'] == shot_id))
     shot['screenplay'] = next(s for s in view['screenplay']['shots'] if s['id'] == shot_id)
@@ -593,6 +599,15 @@ def run(tools, production_id, *, ask, stop, wait=25):
                 fingerprint = _ref(production_id, 'review', shot)
                 if fingerprint in handed_off or shot['chosen'] is not None or shot['chosen_by'] == 'user':
                     continue
+                if action == 'reshoot' and todo.get('changes') == {'continue': False}:
+                    # The same request would fail again (the continuous video would have too many parts): the shot
+                    # becomes a new shot from the last frame of the one before, with no model call.
+                    tools.reshoot(production_id, shot['id'], by='builtin', changes={'continue': False},
+                                  reason=OPEN_FROM_PREVIOUS, ref=_ref(production_id, 'reshoot', shot))
+                    errors = conflicts = 0
+                    yield dict(shot=shot['id'], action='reshoot', reason=OPEN_FROM_PREVIOUS)
+                    since, acted = None, True
+                    break
                 sheets = tools.sheet(production_id, shot['id'], frames=None)
                 if stop():
                     return
