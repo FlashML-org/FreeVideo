@@ -6,6 +6,7 @@ which is different from a computer that lists no NVIDIA adapter.
 import os
 import re
 import subprocess
+import sys
 
 DISPLAY_CLASS = r'SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
 PCI_ENUM = r'SYSTEM\CurrentControlSet\Enum\PCI'
@@ -152,8 +153,16 @@ def adapters():
     """Adapter names in system order, or None when the system could not be asked."""
     global LAST_FAILURE
     LAST_FAILURE = ''
+    if os.name != 'nt' and sys.platform == 'darwin':
+        # The list is read with lspci, which macOS does not have; asking would only fail.
+        LAST_FAILURE = 'macOS has no lspci'
+        return None
     try:
         names = windows_names() if os.name == 'nt' else linux_names()
+    except FileNotFoundError as error:
+        # Outside Windows the only program run is lspci; a computer without pciutils has none.
+        LAST_FAILURE = 'adapter list unreadable: FileNotFoundError' if os.name == 'nt' else 'lspci not installed'
+        return None
     except (ImportError, OSError, ValueError, subprocess.SubprocessError) as error:
         LAST_FAILURE = 'adapter list unreadable: ' + type(error).__name__
         return None

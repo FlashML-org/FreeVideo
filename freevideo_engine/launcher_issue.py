@@ -54,7 +54,11 @@ def machine_hardware(engine):
 
 
 def environment_line(version=None, hardware=None):
-    """One line about this computer: release, system, GPU, driver and memory. No paths, user names or build numbers."""
+    """One line about this computer: release, system, GPU, driver and memory. No paths, user names or build numbers.
+
+    The system is named even before setup has recorded the hardware: the launcher runs on that computer.
+    """
+    import platform
     hardware = hardware if isinstance(hardware, dict) else {}
 
     def gib(key):
@@ -62,7 +66,7 @@ def environment_line(version=None, hardware=None):
         return '%.1f GiB' % (value / 2**30) if type(value) is int and value > 0 else ''
 
     gpu = ', '.join(part for part in (str(hardware.get('gpu_name') or ''), gib('vram_total') + ' VRAM' if gib('vram_total') else '') if part)
-    parts = ['FreeVideo ' + str(version).lstrip('v') if version else '', str(hardware.get('system') or ''), gpu,
+    parts = ['FreeVideo ' + str(version).lstrip('v') if version else '', str(hardware.get('system') or platform.system() or ''), gpu,
              'driver ' + str(hardware['driver_version']) if hardware.get('driver_version') else '',
              gib('ram_total') + ' RAM' if gib('ram_total') else '']
     return scrub(' · '.join(part for part in parts if part))[:300]
