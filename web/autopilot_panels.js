@@ -25,13 +25,10 @@ export const ICON = Object.freeze({
 });
 
 const WORKING = ['running', 'queued', 'waiting', 'cancelling'];
-// The words a task was made from: the engine's own prompt when it sends one (job.prompt), else the sentence that
-// asked for it. The chat's task rows do not carry a prompt yet; the request is the stand-in until they do.
-export function promptOf(job, request = '') {
-    const own = typeof job?.prompt === 'string' ? job.prompt.trim() : '';
-    if (own) return {text: own, source: 'job'};
-    const asked = typeof request === 'string' ? request.trim() : '';
-    return {text: asked, source: asked ? 'request' : null};
+// The words a task was made from: the prompt the job itself carries (job.prompt), or none. A sentence from the
+// conversation never stands in for it: the task may not have come from that sentence.
+export function promptOf(job) {
+    return typeof job?.prompt === 'string' ? job.prompt.trim() : '';
 }
 // One word for where a task is: being made, waiting its turn, stopping, finished, did not finish or stopped.
 export function statusKey(job) {
@@ -255,8 +252,7 @@ export function createSideRail(t, handlers = {}) {
         dPreview.dataset.shape = job.width > 0 && job.height > 0 && job.height > job.width * 1.1 ? 'tall' : 'wide';
         dPreview.style.setProperty('--p', String((fraction || 0) * 100));
         put(dPrompt, row.prompt || ''); dPrompt.hidden = !row.prompt;
-        dPrompt.dataset.source = row.promptSource || 'request';
-        setTip(dPrompt, {name: row.promptSource === 'job' ? t('Prompt', '提示词') : t('What you asked for', '您提出的要求')});
+        setTip(dPrompt, {name: t('Prompt', '提示词')});
         dFacts.replaceChildren(...fact(t('Kind', '类型'), job.kind === 'image' ? t('Image', '图片') : job.kind === 'production' ? t('Film', '成片') : t('Video', '视频')),
             ...fact(t('Size', '尺寸'), job.width > 0 && job.height > 0 ? `${job.width} × ${job.height}` : ''),
             ...fact(t('Length', '时长'), job.seconds > 0 ? t('{seconds} s', '{seconds} 秒', { seconds: job.seconds }) : ''),
@@ -274,7 +270,7 @@ export function createSideRail(t, handlers = {}) {
     }
 
     return {element, running, search, list, detail,
-        // rows: [{job, title, prompt, promptSource, meta, shape, thumbnailURL, fraction(), order, stoppable}]; `current`
+        // rows: [{job, title, prompt, meta, shape, thumbnailURL, fraction(), order, stoppable}]; `current`
         // is picked while the reader has not picked anything, else the newest finished task.
         update(next, {current = null} = {}) {
             rows = orderTasks(next);

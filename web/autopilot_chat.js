@@ -1427,8 +1427,8 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
         // The card's one button and, on its row, why the last press did not go on.
         const again = () => [el('span', 'fv-chat-error fv-chat-again-note'), press('fv-chat-retry', null, () => retry?.())];
         return {element: item, update(job, {latest, retry: action, key, text}) {
-            // The sentence that asked for it is the message just above; a card repeats only the engine's own prompt.
-            retry = action; said = promptOf(job, text).source === 'job' ? promptOf(job, text).text : '';
+            // The card shows the job's own prompt; the sentence above it may have asked for something else.
+            retry = action; said = promptOf(job);
             // Jobs without a picture (a check, a prompt) are one quiet line while they run, and nothing after.
             // A picture takes seconds: the same quiet line while it is made, then the picture.
             const card = VIDEOS.includes(job.kind || 'generate') || (['image', 'production', 'cast'].includes(job.kind) && !WORKING.includes(job.status));
@@ -1761,10 +1761,9 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
         if (!entries.length && !localPending.length) wanted.push(['hello', 'hello', null]);
         let lastUser = null;
         // This chat's tasks for the right panel, each with the words it was made from.
-        const tasks = [], task = (job, text) => {
+        const tasks = [], task = job => {
             if (!job?.id || !(VIDEOS.includes(job.kind || 'generate') || ['image', 'production', 'cast'].includes(job.kind))) return;
-            const words = promptOf(job, text);
-            tasks.push({job, title: jobName(job, t), prompt: words.text, promptSource: words.source, meta: jobMeta(job, t), order: tasks.length,
+            tasks.push({job, title: jobName(job, t), prompt: promptOf(job), meta: jobMeta(job, t), order: tasks.length,
                 shape: job.width > 0 && job.height > 0 ? `${job.width} / ${job.height}` : null,
                 thumbnailURL: job.thumbnail ? api.apiURL(job.thumbnail) : null,
                 fraction: () => { const live = state.jobs[job.id] || job; return live.status === 'running' ? fractionOf(live) : null; },
@@ -1783,13 +1782,13 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
                 const text = lastUser?.text;
                 const key = cardKey(state.session, job.id);
                 wanted.push([`s:${entry.seq}`, 'job', job, {latest: entry === finished, key, text, retry: () => againJob(key, job, text)}]);
-                task(job, text);
+                task(job);
                 const failure = state.failures[entry.entity];
                 if (failure) wanted.push([`e:${entry.seq}`, 'job', failure]);
             } else if (entry.type === 'production' || entry.type === 'cast') {
                 // A finished film is the same card as any finished video: open it, or edit it with its shots already cut.
                 const card = state.failures[entry.entity] || (entry.type === 'production' && state.finished?.[entry.entity]);
-                if (card) { wanted.push([`s:${entry.seq}`, 'job', card, {latest: entry === finished, text: lastUser?.text}]); task(card, lastUser?.text); }
+                if (card) { wanted.push([`s:${entry.seq}`, 'job', card, {latest: entry === finished, text: lastUser?.text}]); task(card); }
             } else wanted.push([`s:${entry.seq}`, 'confirm', entry]);
         }
         for (const entry of localPending) wanted.push([`m:${entry.id}`, 'user', {...entry, taken: false}]);
