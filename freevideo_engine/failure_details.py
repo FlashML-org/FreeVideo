@@ -560,6 +560,12 @@ PLACE_RULES = (
       "Choose a folder on the Mac's built-in disk.",
       '它不能安装 FreeVideo。'
       '请选择 Mac 内置硬盘上的文件夹。')),
+    (r'The installation folder is on a disk that does not support the file names and links', 'disk-format',
+     ('The FreeVideo environment cannot be installed in this location', '无法在这个位置安装 FreeVideo 的运行环境'),
+     ('It does not support the file operations that the FreeVideo environment needs. '
+      'Choose a folder in the home folder.',
+      '它不支持 FreeVideo 运行环境需要的文件操作。'
+      '请选择主文件夹里的文件夹。')),
     (r'The installation folder is on a disk formatted as FAT32', 'disk-format',
      ('This disk cannot hold the models', '这块硬盘放不下模型'),
      ('It is formatted as FAT32, which stores files up to 4 GB; the prompt model alone is 15.7 GB. '

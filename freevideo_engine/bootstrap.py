@@ -2150,7 +2150,14 @@ class Installer:
         request, pattern = self.python_request(), self.versions.get('python_request') or 'cpython-' + self.versions['python'] + '-*'
         def broken():
             return managed_python.problem(uv, current, request, self.versions['python'], self.env)
-        before = broken() if managed_python.installed(current, pattern) else None
+        present = managed_python.installed(current, pattern)
+        # uv unpacks Python where it installs it; on Linux a disk that cannot keep its links and letter-case names
+        # fails midway with an unpack error, so it is found before the download. A Python already here passed.
+        if not present and self.system == 'Linux' and sys.platform.startswith('linux'):
+            from . import disk_space
+            if not disk_space.names_and_links_work(current.parent):
+                raise RuntimeError(disk_space.NAMES_AND_LINKS_UNSUPPORTED)
+        before = broken() if present else None
         if before:
             self.reinstall_notice(before)
         for reinstall in ((True,) if before else (False, True)):
