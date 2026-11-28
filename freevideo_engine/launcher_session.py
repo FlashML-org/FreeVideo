@@ -2991,9 +2991,9 @@ class Session:
         own = (bool(row.get('error')) and not (self.error or self.browser_error or self.page_error)
                and not self.offline_page())
         repair_state = dict(can_repair=self.can_repair(), repairs_comfy=self.repairs_comfy(), unavailable=self.repair_unavailable())
+        launch = self.retry_kind() == 'launch'
         failure = self.both(lambda zh: launcher_failure(error, zh=zh, **repair_state, model_package=model_mismatch_package(raw_error, zh),
-                                                        exception=row.get('exception') if own else None,
-                                                        launch=self.retry_kind() == 'launch'))
+                                                        exception=row.get('exception') if own else None, launch=launch))
         if failure.get('kind') == 'gpu-driver-missing':
             from .display_adapters import adapters, line, nvidia_driver_listed, only_other_vendors
             names = adapters()
@@ -3002,17 +3002,17 @@ class Session:
                 failure['note'] = note
             if only_other_vendors(names):
                 # No NVIDIA card is listed: the card says what FreeVideo needs; the note names what was found.
-                from .failure_details import UNSUPPORTED_VENDOR
-                failure['title'], failure['action'] = self.both(lambda zh: UNSUPPORTED_VENDOR[1 if zh else 0])
+                from .failure_details import UNSUPPORTED_VENDOR, card_text
+                failure['title'], failure['action'] = self.both(lambda zh: card_text(UNSUPPORTED_VENDOR, zh, launch))
                 # Its own kind: like an unsupported card it offers no "Report a problem" (a report cannot change it).
                 failure['kind'] = 'gpu-vendor'
             elif nvidia_driver_listed(names):
                 # Its driver named the card, so a driver is installed but does not answer: reinstall it.
-                from .failure_details import DRIVER_NOT_WORKING
-                failure['title'], failure['action'] = self.both(lambda zh: DRIVER_NOT_WORKING[1 if zh else 0])
+                from .failure_details import DRIVER_NOT_WORKING, card_text
+                failure['title'], failure['action'] = self.both(lambda zh: card_text(DRIVER_NOT_WORKING, zh, launch))
             elif names:
-                from .failure_details import DRIVER_FOR_LISTED_CARD
-                failure['title'], failure['action'] = self.both(lambda zh: DRIVER_FOR_LISTED_CARD[1 if zh else 0])
+                from .failure_details import DRIVER_FOR_LISTED_CARD, card_text
+                failure['title'], failure['action'] = self.both(lambda zh: card_text(DRIVER_FOR_LISTED_CARD, zh, launch))
         if failure.get('path'):
             # The local repair instruction needs the actual file location; copied details stay redacted.
             from .model_repair import MISMATCH_PATH

@@ -848,29 +848,38 @@ def model_mismatch_package(value, zh=False):
     return pack_title(paths[-1], zh) if paths else pack_title('models/encoder/', zh)
 
 
-# Shown instead of the missing-driver card when the system lists no NVIDIA graphics card.
+# The missing-driver card's text when the system's list of graphics adapters says more. Each is a title pair, then an
+# action pair, then the action when FreeVideo is starting, whose button is "Retry launch" (card_text picks).
+# Shown instead of the missing-driver card when the system lists no NVIDIA graphics card. It names no button.
 UNSUPPORTED_VENDOR = (
-    ('No NVIDIA graphics card was found',
-     'FreeVideo requires an NVIDIA RTX 30 series or newer graphics card, including professional cards of the same '
+    ('No NVIDIA graphics card was found', '未找到 NVIDIA 显卡'),
+    ('FreeVideo requires an NVIDIA RTX 30 series or newer graphics card, including professional cards of the same '
      'generation, with 8 GB of graphics memory or more recommended. It also runs on Macs with Apple silicon (preview). '
-     'The graphics card in this computer cannot run FreeVideo.'),
-    ('未找到 NVIDIA 显卡',
+     'The graphics card in this computer cannot run FreeVideo.',
      'FreeVideo 需要 NVIDIA RTX 30 系列或更新的显卡（含同代专业卡，建议显存 8 GB 以上），或 Apple 芯片的 Mac（预览版）。'
      '这台电脑的显卡无法运行 FreeVideo。'))
 
 # The system lists an NVIDIA card but no driver answers.
 DRIVER_FOR_LISTED_CARD = (
-    ('No driver is installed for the NVIDIA graphics card',
-     'Install the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry installation".'),
-    ('NVIDIA 显卡未安装驱动',
-     '请安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。'))
+    ('No driver is installed for the NVIDIA graphics card', 'NVIDIA 显卡未安装驱动'),
+    ('Install the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry installation".',
+     '请安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。'),
+    ('Install the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry launch".',
+     '请安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试启动”。'))
 
 # Windows lists the card under the model name its NVIDIA driver wrote, so a driver is installed, yet none answers.
 DRIVER_NOT_WORKING = (
-    ('The NVIDIA graphics driver is not working',
-     'Reinstall the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry installation".'),
-    ('NVIDIA 显卡驱动未正常工作',
-     '请重新安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。'))
+    ('The NVIDIA graphics driver is not working', 'NVIDIA 显卡驱动未正常工作'),
+    ('Reinstall the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry installation".',
+     '请重新安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。'),
+    ('Reinstall the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry launch".',
+     '请重新安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试启动”。'))
+
+
+def card_text(card, zh, launch=False):
+    """(title, action) of one of the tables above in one language; launch: FreeVideo is starting."""
+    action = card[2] if launch and len(card) > 2 else card[1]
+    return card[0][zh], action[zh]
 
 
 # What each download source returned, as one short line per host and route on
@@ -995,6 +1004,9 @@ def launcher_failure(value, *, zh=False, **options):
 LAUNCH_ACTIONS = {
     'gpu-driver-old': ('Update the NVIDIA driver to version 580 or newer, restart the computer, then click "Retry launch".',
                        '请将 NVIDIA 显卡驱动更新到 580 或更新版本，重启电脑后点击“重试启动”。'),
+    'gpu-driver-missing': ('If this computer has an NVIDIA graphics card, install NVIDIA driver 580 or newer, '
+                           'restart the computer, then click "Retry launch".',
+                           '如果这台电脑有 NVIDIA 显卡，请安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试启动”。'),
 }
 
 
