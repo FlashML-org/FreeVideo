@@ -7,16 +7,19 @@ import asyncio
 import copy
 import errno
 import hashlib
+import hmac
 import json
 import logging
 import math
 import os
 import queue
 import re
+import secrets
 import shutil
 import tempfile
 import threading
 import time
+import traceback
 import uuid
 from datetime import datetime, timezone
 from fractions import Fraction
@@ -55,6 +58,77 @@ _LOG = logging.getLogger(__name__)
 def _disk_full(error):
     # The page names a full disk; other write errors stay a plain retry.
     return {'reason': 'disk_full'} if getattr(error, 'errno', None) == errno.ENOSPC else {}
+
+
+_PACKAGE = os.path.dirname(os.path.abspath(__file__))
+# The key of a logged file's hash: new in each run and kept only in memory, so a hash in a log cannot be checked against a
+# guessed path, while the same file still has the same hash within one run.
+_LOG_KEY = secrets.token_bytes(32)
+
+
+# The extensions a logged file keeps: the media, text and working files the editor reads and writes. Any other is ".other".
+_LOGGED_SUFFIXES = frozenset('mp4 m4v mov webm mkv avi gif png jpg jpeg webp wav mp3 flac ogg opus m4a aac aif aiff '
+                             'json txt srt vtt bin tmp partial part lock lease pt'.split())
+
+
+def _inside(text, folder):
+    try:
+        return os.path.normcase(os.path.commonpath([text, folder])) == os.path.normcase(folder)
+    except ValueError:
+        return False
+
+
+def _logged_file(name, places):
+    # Only the kind of folder, the extension and a short keyed hash of the whole path. A file's name and folders may be the
+    # user's own words (a work saved under its own name, an upload's name), and the log stays after the work is deleted.
+    if name is None:
+        return '-'
+    if isinstance(name, int):
+        return '<descriptor>'
+    try:
+        text = os.path.abspath(os.fsdecode(name))
+    except (TypeError, ValueError):
+        return '<unnamed>'
+    kind = 'other'
+    for label, folder in places:
+        try:
+            folder = os.fsdecode(folder)
+            # A folder reached through a link is matched as written and as resolved: storage reports the resolved path.
+            if _inside(text, os.path.abspath(folder)) or _inside(text, os.path.realpath(folder)):
+                kind = label
+                break
+        except (TypeError, ValueError, OSError):
+            continue
+    # An extension may be the user's words too ("trip.paris"): only one of the kinds the editor uses is written as it is.
+    suffix = os.path.splitext(text)[1]
+    plain = suffix[1:].lower()
+    suffix = '.' + plain if plain in _LOGGED_SUFFIXES else '.other' if suffix else ''
+    digest = hmac.new(_LOG_KEY, os.path.normcase(text).encode('utf-8', 'surrogatepass'), 'sha256').hexdigest()[:8]
+    return f'{kind}:{digest}{suffix}'
+
+
+def _raised_at(error):
+    # The innermost line of this package's own code, by file name only.
+    frames = traceback.extract_tb(error.__traceback__)
+    own = [frame for frame in frames if os.path.abspath(frame.filename).startswith(_PACKAGE + os.sep)]
+    frame = (own or frames or [None])[-1]
+    return f'{os.path.basename(frame.filename)}:{frame.lineno} {frame.name}' if frame else '-'
+
+
+def _log_storage_failure(error, method, path, places):
+    """Logs an editor request that storage refused: the error class, its errno, the files and where it was raised.
+
+    places are (kind, folder) pairs, the first that holds a file naming it. The page's answer is unchanged (a retry); the
+    log is what tells which kind of file and which error it was."""
+    # Only a whole-number errno: an OSError made with words first takes those words as its errno.
+    code = error.errno if isinstance(getattr(error, 'errno', None), int) else None
+    name = errno.errorcode.get(code) if code is not None else None
+    winerror = getattr(error, 'winerror', None)
+    second = getattr(error, 'filename2', None)
+    _LOG.warning('Editor request could not use storage (%s %s): %s, errno=%s%s%s, file=%s%s, at %s.',
+                 method.upper(), path, type(error).__name__, code, f' {name}' if name else '',
+                 f', winerror={winerror}' if winerror else '', _logged_file(getattr(error, 'filename', None), places),
+                 f', second file={_logged_file(second, places)}' if second is not None else '', _raised_at(error))
 
 
 class Conflict(ValueError):
@@ -1641,6 +1715,7 @@ def register():
                 except FileNotFoundError:
                     return web.json_response(dict(error='Editor item unavailable'), status=404, headers=_HEADERS)
                 except OSError as error:
+                    _log_storage_failure(error, method, path, _log_places())
                     return web.json_response(dict(saved=False, retry=True, **_disk_full(error)), status=503, headers=_HEADERS)
                 except (ValueError, TypeError, KeyError, RecursionError) as error:
                     # A bad request is the caller's; a TypeError or KeyError may be this code's own bug, so the log keeps the trace.
@@ -1658,6 +1733,18 @@ def register():
 
     def root():
         return folder_paths.get_output_directory()
+
+    def _log_places():
+        # The folders a logged file is told apart by, most specific first; one that cannot be read is left out.
+        places = []
+        for label, folder in (('editor', lambda: os.path.join(root(), 'FreeVideo', '.editor')), ('output', root),
+                              ('input', lambda: folder_paths.get_input_directory()),
+                              ('temp', lambda: folder_paths.get_temp_directory()), ('temp', tempfile.gettempdir)):
+            try:
+                places.append((label, folder()))
+            except Exception:
+                continue
+        return places
 
     @endpoint('get', '/freevideo/editor/projects')
     async def projects(request):
@@ -1682,6 +1769,7 @@ def register():
             raise
         except OSError as error:
             # A missing staging directory is a retryable write error, not 404.
+            _log_storage_failure(error, 'post', '/freevideo/editor/project', _log_places())
             return web.json_response(dict(saved=False, retry=True, **_disk_full(error)), status=503, headers=_HEADERS)
         return web.json_response(dict(project=result), headers=_HEADERS)
 
