@@ -35,6 +35,9 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fv-iv .fv-iv-panel[data-collapsed=true]>:not(.fv-iv-rail){opacity:0;pointer-events:none;visibility:hidden}
 :is(.fv-iv,.fv-work-column) .fv-iv-rail{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px 0;opacity:0;pointer-events:none;transition:opacity var(--iv-dur) var(--iv-ease)}
 :is(.fv-iv,.fv-work-column) .fv-iv-panel[data-collapsed=true]>.fv-iv-rail{opacity:1;pointer-events:auto}
+/* An open panel has no rail: once its fade is done it leaves the tab order and the reader's tree; folding shows it at once. */
+.fv-iv .fv-iv-panel>.fv-iv-rail{visibility:hidden;transition:opacity var(--iv-dur) var(--iv-ease),visibility 0s linear var(--iv-dur)}
+.fv-iv .fv-iv-panel[data-collapsed=true]>.fv-iv-rail{visibility:visible;transition:opacity var(--iv-dur) var(--iv-ease)}
 :is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-rail .fv-iv-icon-btn{width:var(--fv-h,36px);height:var(--fv-h,36px)}
 :is(.fv-iv,.fv-work-column) .fv-iv-rail-sep{width:24px;height:1px;background:var(--fv-line2);margin:4px 0}
 :is(.fv-iv,.fv-work-column) .fv-iv-rail-go{color:#fff;background:var(--fv-accent-fill)}

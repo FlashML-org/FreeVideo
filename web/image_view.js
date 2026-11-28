@@ -7,6 +7,7 @@
 import { api } from '../../scripts/api.js';
 import { isNetworkTypeError, connectionLostText } from './browser_extension.js';
 import { closeDialog } from './motion.js';
+import { tabbables } from './a11y.js';
 import { listenDialogKey, topDialog } from './dialog_keys.js';
 import { openEditorView } from './editor_loader.js';
 import { openSetup } from './setup.js';
@@ -397,7 +398,12 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     const railGen = button('fv-iv-icon-btn fv-iv-rail-go', {iconName: 'gen'});
     leftRail.append(railOpen, el('i', 'fv-iv-rail-sep'), ...['model', 'prompt', 'refs', 'size'].map(name => {
         const b = button('fv-iv-icon-btn', {iconName: name, name: {model: t('Model', '模型'), prompt: t('Prompt', '提示词'), refs: t('Reference images', '参考图'), size: t('Frame & size', '画幅与尺寸')}[name], use: t('Open the settings at this group', '展开设置栏并跳到这一组')});
-        b.addEventListener('click', () => { setPanel('left', true); const s = inputs.querySelector(`[data-section=${name}]`); s?.scrollIntoView({block: 'nearest'}); });
+        b.addEventListener('click', () => {
+            const held = leftRail.contains(document.activeElement);
+            setPanel('left', true); const s = inputs.querySelector(`[data-section=${name}]`); s?.scrollIntoView({block: 'nearest'});
+            // The group's first control takes the focus the rail key had (the rail is not seen once the panel is open).
+            if (held && s) tabbables(s)[0]?.focus({preventScroll: true});
+        });
         return b;
     }), el('span', 'fv-iv-grow'), railGen);
     // Generate sits at the panel's foot, its bottom level with the stage's action row.
@@ -726,8 +732,9 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     tallWatch?.observe(body);
     for (const image of grid.querySelectorAll('img')) image.addEventListener('load', () => { if (tallQuery.matches) fitTallSoon(); });
     comparer.element.addEventListener('load', () => { if (tallQuery.matches) fitTallSoon(); }, true);
-    leftCollapse.addEventListener('click', () => setPanel('left', false));
-    railOpen.addEventListener('click', () => setPanel('left', true));
+    // The key that folds or opens the panel keeps the focus with it (see work_column.js).
+    leftCollapse.addEventListener('click', () => { const held = document.activeElement === leftCollapse; setPanel('left', false); if (held) railOpen.focus({preventScroll: true}); });
+    railOpen.addEventListener('click', () => { const held = leftRail.contains(document.activeElement); setPanel('left', true); if (held) leftCollapse.focus({preventScroll: true}); });
     railGen.addEventListener('click', () => go.click());
     paintPanels(); setRightTab(workColumn.tab);
 

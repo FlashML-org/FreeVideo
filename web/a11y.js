@@ -29,10 +29,14 @@ const shown = element => {
     return element.getClientRects().length > 0;
 };
 
+// A negative tabindex written on the control takes it out of the tab order (the other buttons of a roving group, a button
+// reached by a click or a script): Tab never stops there. (An editable region reports -1 itself yet is a stop.)
+const outOfTabOrder = element => Number.parseInt(element.getAttribute('tabindex'), 10) < 0;
+
 // The focusable controls of a layer, in tab order (positive tabindex first, then document order).
 export function tabbables(root) {
     const list = [...root.querySelectorAll(FOCUSABLE)].filter(element => {
-        if (!shown(element)) return false;
+        if (outOfTabOrder(element) || !shown(element)) return false;
         // A control inside a closed <details> body is not reachable.
         const details = element.closest('details:not([open])');
         if (details && !element.matches('summary') && details.contains(element) && element.parentElement !== details) return false;
@@ -138,7 +142,9 @@ function skipUnseen(event) {
 }
 
 function onTab(event) {
-    if (event.key === 'Tab') lastTab = {at: Date.now(), back: event.shiftKey};
+    // Only a focus that follows the Tab key itself is a Tab's landing: any other key after it (a press of Enter that moves the
+    // focus to a control still fading in) is no Tab, and the move off an unseen control must leave it alone.
+    lastTab = event.key === 'Tab' ? {at: Date.now(), back: event.shiftKey} : event.key === 'Shift' ? lastTab : null;
     if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
     const active = doc.activeElement;
     const layer = frontLayer(active);

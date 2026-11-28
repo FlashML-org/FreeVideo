@@ -44,8 +44,10 @@ export function createWorkColumn({works, info, queue, storeKey, onCollapse, onOp
     tabWorks.addEventListener('click', () => setTab('works'));
     tabInfo.addEventListener('click', () => setTab('info'));
     tabQueue.addEventListener('click', () => setTab('queue'));
-    collapse.addEventListener('click', () => onCollapse?.());
-    railOpen.addEventListener('click', () => onOpen?.());
+    // The key that folds or opens the column keeps the focus with it: folded, the column's own parts are not seen, and open,
+    // the rail's keys are not, so a focus left where it was would fall out of the page.
+    collapse.addEventListener('click', () => { const held = document.activeElement === collapse; onCollapse?.(); if (held) railOpen.focus({preventScroll: true}); });
+    railOpen.addEventListener('click', () => { const held = rail.contains(document.activeElement); onOpen?.(); if (held) collapse.focus({preventScroll: true}); });
     return {
         // Puts the column's parts into the shell's right slot; the queue page tells the slot its count.
         mount(slot) {
