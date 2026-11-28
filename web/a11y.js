@@ -113,7 +113,8 @@ function seen(element) {
 let lastTab = null, ringHost = null;
 // Typing fields whose visible box is drawn by the element around them (a field with its label or icon, a search box with
 // its magnifier, a chat box with its buttons): the ring goes on that box, inside its edge, and not on the field alone.
-const FRAMES = '.fv-iv-field,.fv-iv-search,.st-field,.st-search,.st-step,.fv-chat-input,.fv-chat-search,.fv-library-search,.fv-book-find,.fv-enhance';
+// The image view's prompt box is itself the box (its tools sit outside it), so it keeps its own ring.
+const FRAMES = '.fv-iv-field,.fv-iv-search,.st-field,.st-search,.st-step,.fv-chat-input,.fv-chat-search,.fv-library-search,.fv-book-find,.fv-enhance:not(.fv-image-enhance)';
 // A checkbox or switch that is itself invisible (a styled track drawn by its label) hands its ring to the label; a typing
 // field in one of the boxes above hands it to the box.
 function hostRing(element) {
