@@ -1128,6 +1128,9 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     }
     const fitWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(fitSoon) : null;
     fitWatch?.observe(scroll); fitWatch?.observe(inputs);
+    // On a phone the Generate console is fixed at the window's foot and the view's scrolling area stops above it (image_view.css).
+    const footWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(() => body.style.setProperty('--iv-foot-h', `${Math.ceil(leftFoot.offsetHeight)}px`)) : null;
+    footWatch?.observe(leftFoot);
 
     function paintGo() {
         const s = modelState(info, model.id), busy = !!running, now = size(), est = estimateSeconds(meta.samples(), model.id, now.width * now.height);
@@ -1734,7 +1737,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     const keepable = !given;
     let refreshSoon = 0;
     function dispose() {
-        window.removeEventListener('freevideo-job-done', onJobDone); window.removeEventListener('freevideo-open-work', onOpenWork); window.removeEventListener('freevideo-task-stage-open', onStageOpen); fitWatch?.disconnect(); cancelAnimationFrame(fitFrame); sizer.dispose(); mentions.dispose();
+        window.removeEventListener('freevideo-job-done', onJobDone); window.removeEventListener('freevideo-open-work', onOpenWork); window.removeEventListener('freevideo-task-stage-open', onStageOpen); fitWatch?.disconnect(); footWatch?.disconnect(); cancelAnimationFrame(fitFrame); sizer.dispose(); mentions.dispose();
         clearTimeout(warmSoon); clearTimeout(warmTyping); if (!running) warmer.cancel(model.id); viewer?.close();
         window.removeEventListener('freevideo-works-removed', onWorksRemoved); window.removeEventListener('freevideo-works-restored', onWorksRestored); window.removeEventListener('pagehide', onPageHide); window.removeEventListener('freevideo-works-added', onWorksAdded);
         window.removeEventListener('freevideo-works-removed', onWorksGone);

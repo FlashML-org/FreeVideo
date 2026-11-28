@@ -1985,7 +1985,7 @@ async function openImageEditorNow({source = null, name = source || '', target = 
         window.removeEventListener('beforeunload', beforeUnload); unloadWarning = false;
         void generation.dispose();
         clearInterval(antsTimer); clearInterval(workingTimer); clearTimeout(messageTimer);
-        observer.disconnect(); optionsObserver.disconnect();
+        observer.disconnect(); optionsObserver.disconnect(); headerObserver.disconnect();
         for (const off of unlistenKeys) off();
         window.removeEventListener('keydown', stray, true); window.removeEventListener('keyup', stray, true);
         if (dialog.open) dialog.close();
@@ -2019,6 +2019,20 @@ async function openImageEditorNow({source = null, name = source || '', target = 
         if (!first && tool !== 'generate') renderOptions();
     });
     optionsObserver.observe(optionsBar);
+    // The header is one row while the title, the zoom and the buttons fit side by side at their own widths; when they do
+    // not, the buttons go to a second row on the right and the title stays whole (measured, not a fixed width).
+    const headerObserver = new ResizeObserver(() => {
+        const style = getComputedStyle(header), gap = parseFloat(style.columnGap) || 0;
+        const room = header.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        const titleStyle = getComputedStyle(title), titleGap = parseFloat(titleStyle.columnGap) || 0;
+        const parts = [...title.children].filter(part => part.offsetWidth && !part.classList.contains('fv-ie-file'));
+        const titleWidth = parts.reduce((sum, part) => sum + part.scrollWidth, 0) + titleGap * Math.max(0, parts.length - 1);
+        const zoomWidth = zoom.offsetWidth, actionsWidth = actions.scrollWidth;
+        const need = zoomWidth ? 2 * Math.max(titleWidth, actionsWidth) + zoomWidth + 2 * gap : titleWidth + gap + actionsWidth;
+        const wrap = Math.ceil(need) > Math.floor(room);
+        if (wrap !== (header.dataset.wrap === 'true')) { if (wrap) header.dataset.wrap = 'true'; else delete header.dataset.wrap; }
+    });
+    headerObserver.observe(header);
     // Over the opening frame: shown at once (no fade of its own: only the picture fades in), then the frame goes.
     if (opening && dialog.classList.contains('fv-ie-full')) dialog.classList.add('fv-ie-arrived');
     dialog.showModal();

@@ -208,6 +208,10 @@ html[data-fv-lux]:root dialog.fv-studio.fv-image .fv-iv-panel{
   -webkit-backdrop-filter:var(--lx-blur1)!important;backdrop-filter:var(--lx-blur1)!important;
 }
 html[data-fv-lux]:root dialog.fv-studio.fv-image .fv-iv-panel{isolation:isolate}
+/* A phone has the image view's panels in the page, and the left one holds the fixed Generate console: a backdrop filter
+   on it would make the console scroll with the panel instead of staying at the window's foot. */
+@media(max-width:719px){html[data-fv-lux]:root dialog.fv-studio.fv-image .fv-iv-panel.fv-iv-left{
+  background:var(--lx-s1)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}}
 /* The edit view: its library and its generate bar are the same L1 glass; the preview and the tracks keep their own
    ground, and nothing here draws over a clip. The assistant view's two side panels likewise. A bar borrowed from the
    creation panel brings its own glass, and a backdrop filter on its holder would drop its windows onto the timeline. */

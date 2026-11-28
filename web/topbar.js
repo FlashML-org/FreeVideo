@@ -698,9 +698,13 @@ function widestCapsule(capsule, level) {
 }
 
 // ── The logo: the official mark in the version for the current theme (wordmark.js follows theme changes) ──
+const MARK = new URL('./assets/icon.svg', import.meta.url).href;
 function logo(t) {
     const button = el('button', 'fv-tb-logo fv-brand'); button.type = 'button';
-    const image = wordmark(); image.classList.add('fv-topbar-logo'); button.append(image);
+    const image = wordmark(); image.classList.add('fv-topbar-logo');
+    // The mark alone, for a bar too narrow for the word beside the view picker (fitLogo); the button keeps its name.
+    const mark = document.createElement('img'); mark.className = 'fv-topbar-mark'; mark.src = MARK; mark.alt = ''; mark.draggable = false;
+    button.append(image, mark);
     const [name, use] = words(t).logo;
     tip(button, name, use); button.setAttribute('aria-label', 'FreeVideo');
     // Back to the top of this view: the view's own scrollers go back to their start.
@@ -718,6 +722,27 @@ function snap(header) {
     const widths = [...items].map(item => item.getBoundingClientRect().width);
     items.forEach((item, i) => { if (widths[i] > 0) item.style.minWidth = `${Math.ceil(widths[i] / 4 - 0.01) * 4}px`; });
     const capsule = header.querySelector(':scope > .fv-tb-right > .fv-tb-cap'); if (capsule) fitCapsuleWidth(capsule);
+}
+
+// At phone width the view picker sits between the logo and the right side. When the widest of the five view names would
+// not fit there beside the word, the logo shows its mark alone (data-fv-logo=mark). The widest name decides, so the bar
+// stays the same in every view; it is measured each time, and the word comes back as soon as the names fit beside it.
+function fitLogo(header) {
+    const tabs = header.querySelector(':scope > .fv-view-switch'), brand = header.querySelector(':scope > .fv-tb-logo');
+    const right = header.querySelector(':scope > .fv-tb-right');
+    delete header.dataset.fvLogo;
+    if (header.dataset.fvFit !== '3' || !tabs || !brand || !right) return;
+    const gap = parseFloat(getComputedStyle(header).columnGap) || 0;
+    const room = right.getBoundingClientRect().left - brand.getBoundingClientRect().right - 2 * gap;
+    const all = [...tabs.querySelectorAll('[data-view]')].filter(tab => !tab.hidden);
+    for (const tab of all) tab.style.removeProperty('min-width');
+    header.dataset.fvLogo = 'mark';
+    const shown = all.find(tab => tab.offsetWidth);
+    if (!shown) { delete header.dataset.fvLogo; return; }
+    const font = getComputedStyle(shown).font, name = tab => tab.dataset.label || tab.textContent.trim();
+    const widest = Math.max(...all.map(tab => textWidth(name(tab), font)));
+    const need = tabs.getBoundingClientRect().width - textWidth(name(shown), font) + widest;
+    if (need <= room + 0.5) delete header.dataset.fvLogo;
 }
 
 // ── Fitting: from level 0 up, the first level whose right side fits its column (TOPBAR.md §3) ──
@@ -747,7 +772,7 @@ function keepFit(header) {
         busy = true;
         try {
             const level = fitLevel(header);
-            header.dataset.fvFit = level; reserveCapsule(header, level); snap(header);
+            header.dataset.fvFit = level; reserveCapsule(header, level); fitLogo(header); snap(header);
             slide(header.querySelector(':scope > .fv-view-switch') || header);
             // The right column's width, for what grows out of the capsule (shell's toast host reads --fv-right-col).
             const columns = getComputedStyle(header).gridTemplateColumns.split(' ').map(parseFloat);

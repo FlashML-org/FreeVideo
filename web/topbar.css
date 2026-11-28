@@ -44,6 +44,11 @@ html body .fv-topbar.fv-topbar.fv-topbar>.fv-tb-logo:hover{background:var(--fv-c
 html body .fv-topbar.fv-topbar.fv-topbar>.fv-tb-logo:active{scale:.98}
 html body .fv-topbar.fv-topbar.fv-topbar .fv-topbar-logo{display:block!important;width:120px!important;height:20px!important;max-width:none!important;flex:none;object-fit:contain;-webkit-user-drag:none;pointer-events:none}
 html body .fv-topbar.fv-topbar.fv-topbar[data-fv-fit="3"] .fv-topbar-logo{width:96px!important;height:16px!important}
+/* Too narrow for the word beside the view picker (topbar.js fitLogo): the mark alone, in the same button. */
+html body .fv-topbar.fv-topbar.fv-topbar .fv-topbar-mark{display:none!important;width:28px!important;height:28px!important;max-width:none!important;flex:none;border-radius:7px;-webkit-user-drag:none;pointer-events:none}
+html body .fv-topbar.fv-topbar.fv-topbar[data-fv-logo=mark] .fv-topbar-logo{display:none!important}
+html body .fv-topbar.fv-topbar.fv-topbar[data-fv-logo=mark] .fv-topbar-mark{display:block!important}
+html body .fv-topbar.fv-topbar.fv-topbar[data-fv-logo=mark]>.fv-tb-logo{min-width:var(--fv-touch);justify-content:center}
 /* Phone width and touch screens: the logo's pressable box is 44 px tall; a 2 px transparent border does it, so the
    logo (96×16 / 120×20) and its hover ground (40 px) look the same. */
 html body .fv-topbar.fv-topbar.fv-topbar[data-fv-fit="3"]>.fv-tb-logo{height:var(--fv-touch);border:2px solid transparent;background-clip:padding-box}

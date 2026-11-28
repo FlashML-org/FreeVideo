@@ -1177,7 +1177,8 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
         if (wantFocus && !disabled) { wantFocus = false; input.focus({preventScroll: true}); }
         if (loras) { if (state.running) loras.element.setAttribute('inert', ''); else loras.element.removeAttribute('inert'); }
         renderReferences(refs, disabled);
-        input.placeholder = mode === 'edit' ? getSelection() ? t('What to change in the selection', '要改选区里的什么') : t('What to change', '要改什么') : t('Describe the image', '描述画面');
+        const placeholder = mode === 'edit' ? getSelection() ? t('What to change in the selection', '要改选区里的什么') : t('What to change', '要改什么') : t('Describe the image', '描述画面');
+        if (input.placeholder !== placeholder) { input.placeholder = placeholder; mounted?.grow(); }
         input.setAttribute('aria-label', input.placeholder);
         const pack = missing ? packView(state.info, t) : null;
         action.textContent = pack ? pack.button : state.running ? state.stopping ? t('Stopping', '正在停止') : t('Stop', '停止') : t('Generate', '生成');
@@ -1221,6 +1222,7 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
         fill.style.width = shown * 100 + '%';
     }
     function mount(bar) {
+        mounted?.boxWatch?.disconnect();
         bar.classList.add('fv-ie-generation');
         const group = segmented([['edit', t('Edit this', '改这张')], ['new', t('New image', '生成一张')]], mode,
             value => { mode = value; update(); mounted?.grow(); }, t('Generate with AI', 'AI 生成')).group;
@@ -1274,10 +1276,23 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
         bar.append(shape);
         bar.append(field, note, action, meter);
         const otherUsage = createOtherUsageNotice(bar, t, fetchApi);
+        // A placeholder wider than the box (German, a narrow window) takes two lines rather than be cut. Measured from its
+        // own text and the box's width, so the row does not move when typing starts.
+        let measure = null;
+        const placeholderLines = () => {
+            const style = input.ownerDocument.defaultView?.getComputedStyle?.(input);
+            const room = input.clientWidth - (parseFloat(style?.paddingLeft) || 0) - (parseFloat(style?.paddingRight) || 0);
+            if (!style || room <= 0 || !input.placeholder) return 1;
+            measure ||= input.ownerDocument.createElement('canvas').getContext('2d');
+            if (!measure) return 1;
+            measure.font = style.font; return measure.measureText(input.placeholder).width > room ? 2 : 1;
+        };
         const grow = () => {
+            const lines = placeholderLines(), rest = lines === 2 ? 56 : 32;
+            box.dataset.lines = String(lines);
             input.style.height = '0px';
             const open = prompt.trim() && input.ownerDocument.activeElement === input;
-            input.style.height = (open ? Math.min(80, Math.max(32, input.scrollHeight + 2)) : 32) + 'px';
+            input.style.height = (open ? Math.min(80, Math.max(rest, input.scrollHeight + 2)) : rest) + 'px';
             if (!open) input.scrollTop = 0;
             const folded = !open && !!prompt.trim();
             box.dataset.folded = String(folded);
@@ -1295,10 +1310,14 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
                 event.preventDefault(); void start();
             }
         };
-        mounted = {bar, input, action, note, meter, fill, group, refs, ratio, size, shape, own, presets, listed: '', otherUsage, grow};
+        // A wider or narrower box can change how many lines the placeholder needs.
+        let boxWidth = 0;
+        const boxWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { const width = Math.round(box.clientWidth); if (width !== boxWidth) { boxWidth = width; grow(); } }) : null;
+        boxWatch?.observe(box);
+        mounted = {bar, input, action, note, meter, fill, group, refs, ratio, size, shape, own, presets, listed: '', otherUsage, grow, boxWatch};
         grow(); update();
     }
-    return {mount, drawsSelection: () => mode === 'edit' && getDoc().layers.length > 0, unmount() { clearAttention(); promptRequired = false; mounted?.otherUsage.dispose(); mounted = null; },
+    return {mount, drawsSelection: () => mode === 'edit' && getDoc().layers.length > 0, unmount() { clearAttention(); promptRequired = false; mounted?.otherUsage.dispose(); mounted?.boxWatch?.disconnect(); mounted = null; },
         selected: () => session.check(), cancel: session.cancel,
         focusPrompt() { wantFocus = true; update(); },
         // The blank canvas a reloaded generation was started on, to be set again by the editor.
@@ -1306,5 +1325,5 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
             ? {width: resumed.context.doc.width, height: resumed.context.doc.height} : null,
         // Closing only stops watching: a job still running goes on; its picture is a draft that opening the same picture
         // again takes back (and that is deleted if no editor does).
-        dispose() { clearAttention(); loras?.dispose(); mounted?.otherUsage.dispose(); return session.dispose(); }, state: session.state};
+        dispose() { clearAttention(); loras?.dispose(); mounted?.otherUsage.dispose(); mounted?.boxWatch?.disconnect(); return session.dispose(); }, state: session.state};
 }
