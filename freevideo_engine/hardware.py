@@ -323,7 +323,18 @@ def detect():
                 'print(json.dumps(_detect_local().to_dict()))' % str(Path(__file__).resolve().parents[1]))
         result = subprocess_output.run_python([sys.executable, '-c', code], capture_output=True)
         if result.returncode:
-            error = RuntimeError('Hardware detection failed: ' + result.stderr[-2000:])
+            text = result.stderr[-2000:]
+            if not _DIAGNOSED.search(text):
+                # The check ended before it said why (a native crash leaves only what printed before it). This process
+                # loads no torch: read the driver here, so an old one is still named and the rest is on record. Only an
+                # old driver is a cause: a missing nvidia-smi does not prove CUDA is missing, and the check may have
+                # ended on another error (a library, memory, permission) whose own card must stay.
+                reading = driver_reading()
+                text = text.rstrip('\n') + '\n' + (driver_too_old(reading) or (
+                    'nvidia-smi was not found; the GPU check stopped before it reported why.' if reading == 'missing' else
+                    'NVIDIA driver %s (%s) answered; the GPU check stopped before it reported why.' % (reading[1], reading[0])
+                    if reading else 'NVIDIA driver query failed; the GPU check stopped before it reported why.'))
+            error = RuntimeError('Hardware detection failed (%s): %s' % (exit_text(result.returncode), text))
             # The probe imports torch; a damaged library can end it without a word
             # (a truncated one is a bus error on Linux). See runtime_libraries.
             error.torch_probe_failed = True
@@ -343,6 +354,48 @@ def detect():
                    ram_commit_available=memory.get('commit_available_bytes'))
 
 
+DRIVER_MISSING = 'NVIDIA driver/nvidia-smi is missing. Install NVIDIA driver 580+ and restart before setup.'
+# The lines below classify a GPU check that failed; the launcher's cards read them (failure_details).
+_DIAGNOSED = re.compile(r'\[CUDA_INIT_FAILED\]|NVIDIA driver/nvidia-smi is missing|is older than 580|CUDA_ARCH_UNSUPPORTED|'
+                        r'CUDA_CAPABILITY_UNKNOWN')
+
+
+def driver_reading():
+    """(model, driver version) as nvidia-smi reports them, 'missing' without nvidia-smi, or None when it does not
+    answer (timeout, driver/library mismatch, unreadable output). Starts nvidia-smi only: no torch, no CUDA here."""
+    from .system import nvidia_smi
+    from . import subprocess_output
+    try:
+        executable = nvidia_smi()
+    except Exception:
+        return 'missing'
+    try:
+        query = [executable, '--query-gpu=name,driver_version', '--format=csv,noheader']
+        row = subprocess_output.output_external(query, stderr=subprocess.DEVNULL, timeout=5).strip().splitlines()[0]
+        model, driver = (value.strip() for value in row.rsplit(',', 1))
+        int(driver.split('.')[0])
+        return re.sub(r'[()\r\n]', '', model).strip(), driver
+    except Exception:
+        return None
+
+
+def driver_too_old(reading):
+    """The classified line for a driver older than CUDA 13 needs, or ''."""
+    if isinstance(reading, tuple) and int(reading[1].split('.')[0]) < 580:
+        return ('NVIDIA driver %s (%s) is older than 580, the minimum for the CUDA 13 encoder; update the driver first.'
+                % (reading[1], reading[0]))
+    return ''
+
+
+def exit_text(code):
+    """An exit code as it reads on its system: Windows' NTSTATUS in hex, a POSIX signal by number."""
+    if code is None:
+        return 'no exit code'
+    if code < 0:
+        return 'exit code %d (signal %d)' % (code, -code)
+    return 'exit code %d' % code + (' (0x%08X)' % code if code > 255 else '')
+
+
 def _detect_local():
     from .system import system_memory, nvidia_smi
     from . import subprocess_output
@@ -352,26 +405,10 @@ def _detect_local():
         # Only a missing nvidia-smi means there is no driver. A query that fails
         # (timeout, driver/library mismatch, unreadable output) is an installed
         # driver whose CUDA did not start, so it must not ask for an install.
-        diagnosis = '[CUDA_INIT_FAILED] NVIDIA driver query failed.'
-        try:
-            executable = nvidia_smi()
-        except Exception:
-            diagnosis = 'NVIDIA driver/nvidia-smi is missing. Install NVIDIA driver 580+ and restart before setup.'
-        else:
-            try:
-                query = [executable, '--query-gpu=name,driver_version', '--format=csv,noheader']
-                row = subprocess_output.output_external(query, stderr=subprocess.DEVNULL, timeout=5).strip().splitlines()[0]
-                model, driver = (value.strip() for value in row.rsplit(',', 1))
-                model = re.sub(r'[()\r\n]', '', model).strip()
-                major = int(driver.split('.')[0])
-                if major < 580:
-                    diagnosis = ('NVIDIA driver %s (%s) is older than 580, the minimum for the CUDA 13 encoder; update the driver first.'
-                                 % (driver, model))
-                else:
-                    diagnosis = '[CUDA_INIT_FAILED] NVIDIA driver %s (%s).' % (driver, model)
-            except Exception:
-                # Diagnostics must never replace the original CUDA failure.
-                pass
+        reading = driver_reading()
+        diagnosis = (DRIVER_MISSING if reading == 'missing' else driver_too_old(reading)
+                     or ('[CUDA_INIT_FAILED] NVIDIA driver %s (%s).' % (reading[1], reading[0]) if reading
+                         else '[CUDA_INIT_FAILED] NVIDIA driver query failed.'))
         message = 'A CUDA GPU is required for VDN generation; plan --hardware-json can inspect presets offline.'
         try:
             # is_available() reports only False; init() retains PyTorch's reason.

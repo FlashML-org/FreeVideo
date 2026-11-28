@@ -2992,7 +2992,8 @@ class Session:
                and not self.offline_page())
         repair_state = dict(can_repair=self.can_repair(), repairs_comfy=self.repairs_comfy(), unavailable=self.repair_unavailable())
         failure = self.both(lambda zh: launcher_failure(error, zh=zh, **repair_state, model_package=model_mismatch_package(raw_error, zh),
-                                                        exception=row.get('exception') if own else None))
+                                                        exception=row.get('exception') if own else None,
+                                                        launch=self.retry_kind() == 'launch'))
         if failure.get('kind') == 'gpu-driver-missing':
             from .display_adapters import adapters, line, nvidia_driver_listed, only_other_vendors
             names = adapters()

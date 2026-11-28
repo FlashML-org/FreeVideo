@@ -991,8 +991,15 @@ def launcher_failure(value, *, zh=False, **options):
     return failure
 
 
+# Starting an installed or offline FreeVideo: the launcher's button is "Retry launch", not "Retry installation".
+LAUNCH_ACTIONS = {
+    'gpu-driver-old': ('Update the NVIDIA driver to version 580 or newer, restart the computer, then click "Retry launch".',
+                       '请将 NVIDIA 显卡驱动更新到 580 或更新版本，重启电脑后点击“重试启动”。'),
+}
+
+
 def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_repair=False, repairs_comfy=False,
-                      unavailable='none', model_package='', exception=None):
+                      unavailable='none', model_package='', exception=None, launch=False):
     """Short guidance for known failures; callers retain the full error separately.
 
     other_disk: the launcher can offer another disk with enough room (macOS).
@@ -1003,6 +1010,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
     exception: the launcher's record of the exception behind the message (diagnostic_resources.exception_details:
         class names and errno, no text), when the message is that exception's str(); it tells an unexpected
         failure from a message the launcher wrote itself.
+    launch: the failure is of starting FreeVideo, whose button is "Retry launch" (LAUNCH_ACTIONS).
     """
     if not value:
         return dict(title='', detail='', action='', kind='')
@@ -1432,6 +1440,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         if re.search(pattern, text, re.I):
             if kind in WITHOUT_REPAIR and not can_repair:
                 action = WITHOUT_REPAIR[kind].get(unavailable) or WITHOUT_REPAIR[kind].get('none', WITHOUT_REPAIR_NONE)
+            if launch and kind in LAUNCH_ACTIONS:
+                action = LAUNCH_ACTIONS[kind]
             detail = ''
             if kind == 'gpu-driver-old':
                 version, model = re.search(r'NVIDIA driver(?: ([\w.]+))?(?: \(([^)]*)\))? is older than 580', text, re.I).groups()
