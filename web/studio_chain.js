@@ -94,6 +94,19 @@ export function sumPartEstimates(plan, estimate) {
     return values.every(finite) ? values.reduce((total, value) => total + value, 0) : null;
 }
 
+// What the time beside Generate says for a video in parts (sumPartEstimates' total) as a request keeps it, or null.
+export function partsShown(seconds, plan) {
+    return seconds > 0 && Number.isFinite(seconds) && plan?.count > 1 ? {estimate_seconds: seconds, estimate_parts: plan.count} : null;
+}
+
+// The request with the time shown beside Generate (kept for its report only), or without it when none was shown for it.
+export function withShownEstimate(snapshot, node, shown) {
+    const id = String(node), output = snapshot?.output?.[id];
+    if (!output) return snapshot;
+    const {freevideo_estimate: _, ...inputs} = output.inputs || {};
+    return {...snapshot, output: {...snapshot.output, [id]: {...output, inputs: shown ? {...inputs, freevideo_estimate: {...shown}} : inputs}}};
+}
+
 export function singleRunSnapshot(snapshot, node, plan) {
     if (!plan?.single || plan.seconds <= 60) return snapshot;
     const frames = plan.blocks?.[0]?.frames, id = String(node), output = snapshot.output?.[id];

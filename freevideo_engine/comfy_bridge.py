@@ -1471,6 +1471,15 @@ def pool_fallback():
     return dict(value) if isinstance(value, dict) else None
 
 
+def request_choice(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor, shown=None):
+    """The Quality level a request runs at, with the time the page showed beside Generate, for its report."""
+    from .diagnostic_resources import choice
+    from .tiers import name_for
+    level = 'fast' if fast_mode is not None else name_for(base_steps, two_pass, refine_steps, step_cache,
+                                                         mac=sys.platform == 'darwin', upscale=upscale_factor)
+    return choice(dict(shown if isinstance(shown, dict) else {}, level=level or 'custom'))
+
+
 def generate(prompt, width, height, seconds, seed, output_directory, *,
              source=None, environ=None, metadata=None, progress=None, interrupted=None,
              release_models=None, export_inputs=None, two_pass=True, encoder_prewarm=None,
@@ -1478,7 +1487,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
              prompt_rewrite_report=None, preview=False, refine_from=None, report_extra=None,
              continue_from=None, frames=None, first_frame_reference=False, voice_reference=False, hide_tail=False,
              step_cache=None, upscale_factor=2, allow_empty_prompt=False, upscale_from=None, upscale_to=None,
-             fast_mode=None):
+             fast_mode=None, shown_estimate=None):
     from .comfy_environment import NOT_DISPATCHED, control_process
     if control_process(environ):
         raise RuntimeError(NOT_DISPATCHED)
@@ -1699,6 +1708,9 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         state['upscaled_work'] = str(work[0])
     from .diagnostic_resources import encoder_prewarm as prewarm_summary
     state['encoder_prewarm'] = prewarm_summary(encoder_prewarm)
+    chosen = request_choice(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor, shown_estimate)
+    if chosen:
+        state['choice'] = chosen
     save(run / 'comfy-request.json', state)
     started = time.monotonic()
     try:

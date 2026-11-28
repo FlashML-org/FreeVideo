@@ -546,6 +546,11 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
             from .diagnostic_resources import precompile as sanitize_precompile
             precompile = sanitize_precompile(None)
         summary['precompile'] = precompile
+        from .diagnostic_resources import choice
+        chosen = choice(bridge.get('choice'))
+        if chosen:
+            # The level and the time shown beside Generate: what the person expected, next to what it took.
+            summary['choice'] = chosen
         if live and not restarted and bridge.get('status') in ('starting', 'running'):
             summary['status'] = 'running'
         if bridge.get('status') == 'reused':

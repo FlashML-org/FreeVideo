@@ -409,15 +409,23 @@ export function createCapabilityView({node, api, t, getState, onPick, onEstimate
     const outside = event => { if (!plot.contains(event.target)) hideHover(); };
     node && window.addEventListener('pointerdown', outside);
     // extra: seconds spent before the video starts (a prompt rewrite), counted in the time shown.
-    return {element, update, estimate(steps, twoPass, refine, stepCache = null, upscale = 2, extra = 0) {
-        if (!grid || !surface) return '';
+    // The level's time at the chosen size and length, with the extra seconds, or null.
+    function cellSeconds(steps, twoPass, refine, stepCache, upscale, extra) {
+        if (!grid || !surface) return null;
         const tier = gridTier(grid, steps, twoPass, refine, stepCache, upscale);
         const i = grid.sizes.findIndex(s => s.width === Number(value(node, 'width')) && s.height === Number(value(node, 'height')));
         const j = grid.lengths.findIndex(l => l.seconds === Number(value(node, 'seconds')));
         const seconds = tier?.estimate_seconds?.[i]?.[j];
-        if (!positive(seconds)) return '';
+        return positive(seconds) ? seconds + (positive(extra) ? extra : 0) : null;
+    }
+    return {element, update, estimate(steps, twoPass, refine, stepCache = null, upscale = 2, extra = 0) {
+        const seconds = cellSeconds(steps, twoPass, refine, stepCache, upscale, extra);
+        if (seconds === null) return '';
         // The suffix stays in one piece so a narrow line moves it whole to the next line.
-        return aboutTime(seconds + (positive(extra) ? extra : 0), t) + (grid.machine?.compile_owed === true ? setupNote(t) : '');
+        return aboutTime(seconds, t) + (grid.machine?.compile_owed === true ? setupNote(t) : '');
+    }, estimateSeconds(steps, twoPass, refine, stepCache = null, upscale = 2, extra = 0) {
+        // The seconds behind estimate(): what the request's report keeps as the time shown.
+        return cellSeconds(steps, twoPass, refine, stepCache, upscale, extra);
     }, fast(extra = 0) {
         // The fastest mode at the chosen size and length (capabilities.fast_mode): whether it fits, its time, and where it
         // does not, why (the limit past this size's longest length) and the planner's ways out.
@@ -443,7 +451,8 @@ export function createCapabilityView({node, api, t, getState, onPick, onEstimate
             shorten: positive(fast.shorten_seconds?.[i]) ? fast.shorten_seconds[i] : null,
             lightFits: admits(grid.tiers?.light) === true,
             estimate: fits && positive(seconds) ? aboutTime(seconds + (positive(extra) ? extra : 0), t) + (grid.machine?.compile_owed === true
-                ? setupNote(t) : '') : ''};
+                ? setupNote(t) : '') : '',
+            seconds: fits && positive(seconds) ? seconds + (positive(extra) ? extra : 0) : null};
     }, warning(steps, twoPass, refine, stepCache = null, upscale = 2) {
         if (!grid || !surface) return '';
         const tier = gridTier(grid, steps, twoPass, refine, stepCache, upscale);

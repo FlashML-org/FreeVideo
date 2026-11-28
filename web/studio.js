@@ -69,7 +69,7 @@ import { firstFrameRow } from './first_frame_row.js';
 import { createReplacePerson, swapMissingText } from './replace_person.js';
 import { swapState, swapMissing, effectiveRows, prepareSwapLora, releaseSwapLora, peopleOf } from './replace_state.js';
 import { swapLoraDownload } from './swap_lora.js';
-import { createStudioChain, chainPosition, chainParts, chainSplit, composePartText, readChainResult, sumPartEstimates, singleRunSnapshot } from './studio_chain.js?v=20261117-chain-errors';
+import { createStudioChain, chainPosition, chainParts, chainSplit, composePartText, readChainResult, sumPartEstimates, singleRunSnapshot, partsShown, withShownEstimate } from './studio_chain.js?v=20261117-chain-errors';
 import { activeOriginal, checkOriginal, lockMark, blockOriginal, originalBlocked, usesOriginal, referenceRow, partsNeedTwoPassText } from './audio_original.js';
 import { joiningText, waitingText } from './chain_support.js';
 import { createExtendState, extendText, extendSourceProblem, extendSourceState, readExtendRecord, extendSnapshot, mountExtendThumbnail, videoUnavailableText } from './studio_extend.js';
@@ -1181,6 +1181,9 @@ export function openStudio(node, {extendFrom = null} = {}) {
         '先出低分辨率预览，满意后在结果里点“继续二采”，成片与直接生成一致。');
     twoPassLabel.append(el('span', t('Second pass', '二采')), twoPassStatus, passMode);
     let effortEstimate = {}, effortEstimateKey = '', effortEstimateTimer = null, effortEstimateRequest = null, lengthControl = null, chainController = null;
+    // What the time beside Generate said for the current plan ({estimate_seconds | estimate_range, estimate_parts?}),
+    // kept with the request so its report can set it beside the time the video took. null while none is shown.
+    let shownEstimate = null;
     // A level's step cache; custom steps and workflows without the input sample every step.
     const stepCacheNow = () => stepCacheOf(value(node, 'step_cache'));
     const clearStepCache = () => { if (stepCacheNow()) set(node, 'step_cache', 'none'); };
@@ -1671,10 +1674,14 @@ export function openStudio(node, {extendFrom = null} = {}) {
     function refreshFast() { showEffortEstimate(); if (qualityChip.element.isConnected) qualityChip.place(); }
     function showEffortEstimate(steps = Number(baseSteps.value), twoPassPlan = twoPass.checked, cache = stepCacheNow(), factor = upscaleNow()) {
         effort.setWarning(''); effort.setWays();
+        // The time shown for the current plan goes with its request (a previewed level is not the plan).
+        const current = !arguments.length, show = value => { if (current) shownEstimate = value; };
+        show(null);
         if (!arguments.length && fastOn()) {
             // Its time where the planner has one; a video made in parts is sampled at Light.
             const cell = fastCell();
             effort.setEstimate(cell?.fits ? cell.estimate : '', cell?.fits && cell.estimate ? rewriteTip(rewriteExtra()) : '');
+            if (cell?.fits && cell.estimate && cell.seconds > 0) show({estimate_seconds: cell.seconds});
             // In the three-column Quality section this sentence is the level's own line, under the levels (sayLevel), so the
             // levels do not move; the Quality window keeps it above them.
             if (lengthControl.plan?.count > 1) { if (!levelsInColumn()) effort.setWarning(fastPartsWords()); }
@@ -1702,12 +1709,14 @@ export function openStudio(node, {extendFrom = null} = {}) {
                 ? sumPartEstimates(plan, lengthControl.estimate) : null;
             effort.setEstimate(seconds > 0 ? t('{count} parts · about {minutes} min', '分 {count} 段 · 约 {minutes} 分钟', { count: plan.count, minutes: Math.ceil(seconds / 60) })
                 : t('{count} parts', '分 {count} 段', { count: plan.count }), '', plan.count);
+            show(partsShown(seconds, plan));
             return;
         }
         const rewriting = rewriteExtra();
         const rangeEstimate = capabilityView?.estimate(steps, twoPassPlan, arguments.length ? 3 : Number(refineSteps.value), cache, factor, rewriting);
         if (rangeEstimate) {
             effort.setEstimate(rangeEstimate, rewriteTip(rewriting));
+            show({estimate_seconds: capabilityView.estimateSeconds(steps, twoPassPlan, arguments.length ? 3 : Number(refineSteps.value), cache, factor, rewriting)});
             effort.setWarning(capabilityView.warning(steps, twoPassPlan, arguments.length ? 3 : Number(refineSteps.value), cache, factor));
             return;
         }
@@ -1725,6 +1734,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const unit = minutes ? t('min', '分钟') : t('s', '秒');
         const extra = estimate.includes_text_encoding ? '' : t(' + prompt', ' + 提示词准备');
         effort.setEstimate(`${t('~', '约 ')}${low}–${high} ${unit}${extra}`, rewriteTip(rewriting));
+        show({estimate_range: [estimate.low_seconds + rewriting, estimate.high_seconds + rewriting]});
     }
     function refreshEffortEstimate(force = false) {
         capabilityView?.update();
@@ -3159,6 +3169,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
             if (!snapshot) { fault(t('Could not prepare this run. Try again.', '未能准备这次生成，请重试。')); return; }
             // The Fast level makes one whole video: the parts of a longer one are sampled at Light.
             if (fastOn() && lengthPlan?.count > 1) Object.assign(snapshot.output[node.id].inputs, {fast_mode: 'none', two_pass: true, preview: false});
+            // The time shown beside Generate, for the report only (the node leaves it out of the saved workflow).
+            snapshot = withShownEstimate(snapshot, node.id, shownEstimate);
             // The prompt as it is now goes with the request, with what its rewrite reads; the box is not touched later.
             if (queuedEnhance) Object.assign(snapshot.output[node.id].inputs, {text: queuedEnhance.original,
                 freevideo_enhance: {...queuedEnhance, subjects: rewriteSubjects.map(subject => ({handle: subject.handle ?? subject.name}))}});
@@ -3171,6 +3183,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
                 if (disposed) return;
                 if (chain && chainController.waiting > waitingBefore) { status.dataset.error = 'false'; status.textContent = addedNote; return; }
                 if (!chain) { if (source) throw new Error(extendText(t, 'unavailable')); lengthControl.fallback(); if (!durationNote.settle()) return;
+                    // The time shown was the parts' total; no time was shown for the one run made instead.
+                    snapshot = withShownEstimate(snapshot, node.id, null);
                     await queueController.start(snapshot, {count: batchCount, repeat: chosenMode === 'loop', seedIndex, onAccepted}); }
             } else await queueController.start(snapshot, {count: batchCount, repeat: chosenMode === 'loop', seedIndex, onAccepted,
                 ...(texts ? {texts, textIndex: node.widgets.findIndex(w => w.name === 'text')} : {})});

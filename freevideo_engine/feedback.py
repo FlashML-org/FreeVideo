@@ -65,7 +65,7 @@ def summary(report, machine=None):
     if isinstance(analysis, dict):
         if isinstance(analysis.get('hardware'), dict):
             hardware.update({k: v for k, v in analysis['hardware'].items() if k in HARDWARE_KEYS})
-        for key in ('version', 'status', 'request_seconds', 'geometry', 'config', 'stages', 'budgets'):
+        for key in ('version', 'status', 'request_seconds', 'choice', 'geometry', 'config', 'stages', 'budgets'):
             if key in analysis:
                 out[key] = analysis[key]
         planning = analysis.get('resource_planning')

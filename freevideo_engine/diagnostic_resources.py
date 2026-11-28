@@ -137,6 +137,37 @@ PREWARM_FAILURE_KINDS = ('cuda_error', 'worker_stop_unconfirmed', 'cancelled', '
                          'ram_pressure', 'unknown_worker_exit', 'code_error')
 
 
+# The Quality level a request ran at; custom is any other step plan.
+CHOICE_LEVELS = ('fast', 'light', 'medium', 'high', 'max', 'custom')
+# A shown time past this is not a time the page shows.
+CHOICE_LONGEST = 7 * 24 * 3600
+
+
+def choice(value):
+    """The level of a request and the time the page showed beside Generate: fixed words and numbers only, or None.
+
+    estimate_seconds is one time; estimate_range is the low and high of a range; estimate_parts counts the parts
+    of a video made in parts, whose shown time covers all of them.
+    """
+    value = mapping(value)
+    result = {}
+    if value.get('level') in CHOICE_LEVELS:
+        result['level'] = value['level']
+
+    def seconds(number):
+        return type(number) in (int, float) and math.isfinite(number) and 0 < number <= CHOICE_LONGEST
+
+    if seconds(value.get('estimate_seconds')):
+        result['estimate_seconds'] = round(value['estimate_seconds'])
+    shown = value.get('estimate_range')
+    if (isinstance(shown, (list, tuple)) and len(shown) == 2 and all(seconds(n) for n in shown)
+            and shown[0] <= shown[1]):
+        result['estimate_range'] = [round(shown[0]), round(shown[1])]
+    if type(value.get('estimate_parts')) is int and 1 < value['estimate_parts'] <= 64:
+        result['estimate_parts'] = value['estimate_parts']
+    return result or None
+
+
 def encoder_prewarm(value):
     value = mapping(value)
     result = numbers(value, ('elapsed_seconds', 'seconds', 'bytes', 'done_bytes', 'total_bytes',
