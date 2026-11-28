@@ -1792,6 +1792,8 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
 # `sparse-checkout set --no-cone` (Git 2.35), so the Git that current Linux
 # distributions ship works. MIN_GIT is the oldest Git this sequence is tested on.
 MIN_GIT = (2, 17)
+# Fetching without file contents and taking them at checkout (partial clone) is settled from this Git on.
+PARTIAL_GIT = (2, 27)
 
 
 def git_version(executable, env=None):
@@ -2133,13 +2135,14 @@ def same_source(first, second):
 FOREIGN_KINDS = ('other-origin', 'worktree', 'sparse')
 
 
-def foreign_checkout(target, url, sparse, git, env):
+def foreign_checkout(target, url, sparse, git, env, earlier_full=False):
     """None when `target` is a checkout FreeVideo made itself and may set aside; otherwise why not.
 
     Only dependency folders directly in a FreeVideo `vendor` folder qualify ('outside-vendor' otherwise), and
     only when the checkout is set up as clone() leaves it: the same sparse patterns, or (without them) no origin or
     the same origin (FOREIGN_KINDS otherwise). A ComfyUI the user works in is never replaced: its custom nodes and
-    models live inside it.
+    models live inside it. With `earlier_full`, a full checkout of the same origin (what FreeVideo made before it
+    downloaded only the files the patterns keep) is FreeVideo's own too.
     """
     target = Path(target)
     if target.parent.name != 'vendor':
@@ -2151,8 +2154,11 @@ def foreign_checkout(target, url, sparse, git, env):
         try:
             patterns = io_path(target / '.git' / 'info' / 'sparse-checkout').read_text(encoding='utf-8').split()
         except OSError:
+            patterns = None
+        if enabled and patterns == [p.strip() for p in sparse]:
+            return None
+        if not (earlier_full and not enabled):
             return 'sparse'
-        return None if enabled and patterns == [p.strip() for p in sparse] else 'sparse'
     if enabled:
         return 'sparse'
     origin = config_value(target, 'remote.origin.url', git, env)
@@ -2301,8 +2307,13 @@ def git_revocation_retry(error):
     return is_windows() and bool(GIT_REVOCATION_UNKNOWN.search(str(error)))
 
 
-def clone(target, url, commit, *, sparse=None, run=None, network=None, env=None):
+def clone(target, url, commit, *, sparse=None, partial=False, run=None, network=None, env=None):
     """Fetch only the pinned commit, atomically; never reset existing checkouts.
+
+    With `sparse` and `partial`, only the files the patterns keep are downloaded: the fetch leaves file contents
+    out and the checkout takes the ones it needs from the same source. A Git older than PARTIAL_GIT, or a source
+    that cannot serve them that way, gets the whole commit as before; an earlier full checkout FreeVideo made
+    itself stays its own.
 
     An existing checkout at the pinned commit with unchanged content is used
     as it is. One FreeVideo made itself in its `vendor` folder that holds
@@ -2332,7 +2343,7 @@ def clone(target, url, commit, *, sparse=None, run=None, network=None, env=None)
             return target
         if target.parent.name == 'vendor' and git_settings_out_of_reach(target):
             raise ValueError(path_too_long_message(target))
-        foreign = foreign_checkout(target, url, sparse, git, env)
+        foreign = foreign_checkout(target, url, sparse, git, env, earlier_full=partial)
         if foreign:
             if foreign in FOREIGN_KINDS:
                 event(network, category='git', file=target.name, action='foreign-checkout', reason=foreign)
@@ -2363,9 +2374,11 @@ def clone(target, url, commit, *, sparse=None, run=None, network=None, env=None)
         except OSError:
             pass  # Held by another program; the download goes on and a later run tries again.
     attempts = []
-    queue = [(name, endpoint, route) for name, endpoint in candidates for route in route_order(network, 'git', name, configured_env)]
+    filtering = bool(partial and sparse and version and version >= PARTIAL_GIT)
+    queue = [(name, endpoint, route, filtering) for name, endpoint in candidates
+             for route in route_order(network, 'git', name, configured_env)]
     rewritten = False
-    for name, endpoint, route in queue:
+    for position, (name, endpoint, route, filtered) in enumerate(queue):
         env = route_environment(network, 'git', name, configured_env, route)
         revocation_retried = False
         temporary = target.with_name(target.name + '.partial-' + str(time.time_ns()))
@@ -2373,6 +2386,7 @@ def clone(target, url, commit, *, sparse=None, run=None, network=None, env=None)
         scratch = git_scratch_folder() if git_folder_too_deep(temporary) else None
         work = scratch / 'repo' if scratch else temporary
         started = time.monotonic()
+        fetching = fetched = False  # The filtered fetch was asked for / worked; what fails after it is the checkout.
         try:
             execute(target.name + '-init-' + name, ['git', 'init', '--quiet', work])
             # Never depend on a user's global CRLF conversion or long-path
@@ -2420,7 +2434,7 @@ def clone(target, url, commit, *, sparse=None, run=None, network=None, env=None)
                 # try at the end, so a hand-made mirror that works there still helps. Only that it happened is logged.
                 rewritten = True
                 event(network, category='git', source=name, route=route, file=target.name, action='git-url-rewrite')
-                queue.append((GIT_SETTINGS_SOURCE, endpoint, route_order(network, 'git', name, configured_env)[0]))
+                queue.append((GIT_SETTINGS_SOURCE, endpoint, route_order(network, 'git', name, configured_env)[0], filtering))
             env = dict(env, GIT_CONFIG_PARAMETERS=' '.join(filter(None, (
                 env.get('GIT_CONFIG_PARAMETERS', '').strip(), git_parameter('remote.origin.url=' + endpoint),
                 *([git_parameter('%s=%s' % own_address(endpoint))] if own else ())))))
@@ -2430,7 +2444,15 @@ def clone(target, url, commit, *, sparse=None, run=None, network=None, env=None)
                 failure.error_class = 'git-rewrite'
                 raise failure
             fetch = ['git', '-C', work, '-c', 'fetch.fsckObjects=true', 'fetch', '--depth=1', '--no-tags', 'origin', commit]
+            settings = []  # What the fetch that worked added with -c; the checkout below repeats it.
+            if filtered:
+                # As `git clone --filter` sets up a repository, so that the checkout may take the missing files from origin.
+                for key, value in (('core.repositoryformatversion', '1'), ('extensions.partialClone', 'origin'),
+                                   ('remote.origin.promisor', 'true'), ('remote.origin.partialclonefilter', 'blob:none')):
+                    execute(target.name + '-partial', ['git', '-C', work, 'config', key, value])
+                fetch[-2:-2] = ['--filter=blob:none']
             try:
+                fetching = filtered
                 try:
                     execute(target.name + '-fetch-' + name, fetch)
                 except RuntimeError as first:
@@ -2440,7 +2462,8 @@ def clone(target, url, commit, *, sparse=None, run=None, network=None, env=None)
                         event(network, category='git', source=name, route=route, file=target.name,
                               action='revocation-best-effort', reason='revocation-status-unavailable')
                         try:
-                            execute(target.name + '-fetch-revocation-' + name, fetch[:3] + ['-c', GIT_REVOKE_BEST_EFFORT] + fetch[3:])
+                            settings = ['-c', GIT_REVOKE_BEST_EFFORT]
+                            execute(target.name + '-fetch-revocation-' + name, fetch[:3] + settings + fetch[3:])
                         except RuntimeError as second:
                             # A Git older than that value reads it as a yes/no setting and refuses it, in words that say
                             # nothing about the download: the first error stays the one reported then.
@@ -2450,8 +2473,8 @@ def clone(target, url, commit, *, sparse=None, run=None, network=None, env=None)
                         event(network, category='git', source=name, route=route, file=target.name, action='certificate-store-retry',
                               reason='windows-certificate-store')
                         try:
-                            execute(target.name + '-fetch-windows-store-' + name,
-                                    fetch[:3] + ['-c', 'http.sslBackend=schannel'] + fetch[3:])
+                            settings = ['-c', 'http.sslBackend=schannel']
+                            execute(target.name + '-fetch-windows-store-' + name, fetch[:3] + settings + fetch[3:])
                         except RuntimeError as second:
                             # A Git without that backend says so in words that say nothing about the
                             # download; the first error stays the one reported then.
@@ -2459,9 +2482,14 @@ def clone(target, url, commit, *, sparse=None, run=None, network=None, env=None)
                             raise second if failure_reason(second)[0] == 'tls' and not unsupported else first from None
                     else:
                         raise
+                if filtered:
+                    fetched = True
+                    # The files the patterns keep are downloaded here, from the same address and with the same settings.
+                    execute(target.name + '-checkout', ['git', '-C', work, *settings, 'checkout', '--detach', commit])
             finally:
                 env = original
-            execute(target.name + '-checkout', ['git', '-C', work, 'checkout', '--detach', commit])
+            if not filtered:
+                execute(target.name + '-checkout', ['git', '-C', work, 'checkout', '--detach', commit])
             actual = subprocess_output.output_external([git, '-c', 'core.longpaths=true', '-C', str(work), 'rev-parse', 'HEAD'], env=env, **hidden_console()).strip()
             if actual != commit:
                 raise ValueError('Downloaded source did not match its pinned commit')
@@ -2494,6 +2522,16 @@ def clone(target, url, commit, *, sparse=None, run=None, network=None, env=None)
             return target
         except RuntimeError as error:
             # The last try through this computer's own rewrite never ends the download with its own error.
+            if fetched or fetching and not retryable(error):
+                # The commit came and its files did not, or the filtered request itself was refused for a reason other
+                # than the network: this source (or a proxy or mirror between) may serve only whole commits, refusing
+                # single files with any HTTP error, or a filtered request with a protocol error. The same source and
+                # route is tried once more for the whole commit, as before. A network failure of the fetch moves on to
+                # the next source, and a failure before the fetch is reported, as always.
+                event(network, category='git', source=name, route=route, file=target.name, action='filter-fallback',
+                      reason=failure_reason(error)[0])
+                queue.insert(position + 1, (name, endpoint, route, False))
+                continue
             if not retryable(error) and not getattr(error, 'error_class', None) and name != GIT_SETTINGS_SOURCE:
                 raise
             source_health(network, 'git', name, False)
