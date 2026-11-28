@@ -172,6 +172,29 @@ def sections(text, fields):
     return re.sub(r'\n+(?=(?:%s):)' % names, '\n\n', text).strip()
 
 
+# A media label the rewrite still leaves out after the correction is added in a short sentence of its own at the end of
+# the scene section, the part the prompt box shows, so the rewrite is used and the addition can be seen.
+ADDED_REFERENCE = {'first': '%s is the first frame.', 'last': '%s is the last frame.', 'reference': '%s is also a reference.'}
+
+
+def add_references(text, value):
+    """(draft, labels): the draft laid out in sections, with one sentence for each media label it does not write, and
+    the labels added. A draft whose sections are not all there in order comes back with no labels added."""
+    text = text.strip() if isinstance(text, str) else ''
+    if text.startswith('```') and text.endswith('```'):
+        text = '\n'.join(text.splitlines()[1:-1]).strip()
+    text = label_forms(text, value)
+    fields = REF_FIELDS if value['mode'] == 'ref2va' else BASE_FIELDS
+    text = sections(text, fields)
+    end = text.find('\n\noverall_soundscape:')
+    missing = [each for each in required_labels(value) if each not in text]
+    if re.findall(r'(?m)^([a-z_]+):', text) != list(fields) or end < 0 or not missing:
+        return text, []
+    roles = {label(row): row['role'] for row in value['media']}
+    added = ' '.join(ADDED_REFERENCE[roles.get(each, 'reference')] % each for each in missing)
+    return text[:end].rstrip() + ' ' + added + text[end:], missing
+
+
 # Every output check has one fixed name and one category. Names and categories are the only thing a
 # rejection reports: never the prompt, never the rejected draft. The page shows the category and the
 # feedback carries both; tests/test_prompt_vlm_checks.py fails when a check has no entry here.

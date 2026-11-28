@@ -310,6 +310,13 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     };
     // The feedback carries only the check's name, its category and whether the retry had run; the local counts stay on this computer.
     const checkFacts = check => ({check: check.name, check_category: check.category, check_retried: check.retried});
+    // Media labels the rewrite left out that the engine added at the end of the scene: labels only, as the box writes them.
+    const addedOf = row => (Array.isArray(row?.diagnostics?.references_added) ? row.diagnostics.references_added : [])
+        .filter(each => typeof each === 'string' && /^<(?:Picture|Video|Audio) \d{1,2}>$/.test(each)).slice(0, 16);
+    const addedText = labels => labels.length === 1
+        ? t('The rewrite left out {label}; it was added at the end.', '改写漏掉了 {label}，已补在改写末尾。', { label: labels[0] })
+        : t('The rewrite left out {labels}; they were added at the end.', '改写漏掉了 {labels}，已补在改写末尾。',
+            { labels: labels.slice(0, -1).join(t(', ', '、')) + t(' and ', '、') + labels.at(-1) });
     // A request past the input limit: its token count, the limit and the number of pictures, whole numbers only.
     const contextOf = row => {
         const found = row?.context, whole = value => Number.isInteger(value) && value >= 0;
@@ -351,9 +358,9 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             : t('The prompt has {number} characters; enhancement supports up to 12,000. Shorten it or use the original.', '提示词共 {number} 字符，增强最多支持 12,000 字符，请精简或使用原文。', tooLong(error)))
             : t('Enter a prompt of up to 12,000 characters.', '请输入不超过 12,000 字符的提示词。'),
         invalid_output: error?.check
-            ? t('The rewrite was incomplete: {reason}. Retry or use the original.', '改写结果不完整：{reason}。请重试或使用原文。',
+            ? t('The rewrite was incomplete: {reason}. Use the original or edit the prompt.', '改写结果不完整：{reason}。请使用原文，或修改提示词。',
                 { reason: t(...CHECK_LABELS[error.check.category]) })
-            : t('The rewrite was incomplete. Retry or use the original.', '改写结果不完整，请重试或使用原文。'),
+            : t('The rewrite was incomplete. Use the original or edit the prompt.', '改写结果不完整。请使用原文，或修改提示词。'),
         invalid_request: t('Rewriting does not support this model or aspect ratio. Change it or use the original.', '当前模型或画幅不支持改写，请更换或使用原文。'),
         context_length: error?.context?.image_count === 0
             ? t('The prompt is about {percent}% over the rewriting limit. Shorten it or use the original.', '提示词超出改写上限约 {percent}%，请精简提示词或使用原文。', contextNumbers(error))
@@ -627,7 +634,8 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             if (disposed || cancelling) throw new Error('cancelled');
             const restored = restore(result.text);
             if (edits !== versions.value.edits || !versions.accept(key, context(), display(restored), restored)) throw new Error('stale');
-            apply(); show('');
+            const added = addedOf(result);
+            apply(); show(added.length ? addedText(added) : '', added.length ? 'note' : '', null, undefined, false);
         };
         running = Promise.resolve().then(execute).catch(error => {
             // Only a failure the user can act on is said; a cancel or a rewrite outdated by an edit says nothing.
@@ -654,8 +662,8 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             : t('Not enough graphics memory. Close other GPU apps and try again.', '显存不足，请关闭其他显卡程序后再试。'),
         ram_space: t('Loading needs about {size} GiB of free RAM. Close other programs and try again.', '加载需约 {size} GiB 可用内存，请关闭其他程序后再试。', { size: gib(error?.ramBytes || ramBytes) }),
         timeout: t('Took too long. Try again.', '生成提示词超时，请重试。'),
-        invalid_output: t('The result was incomplete. Try again.', '结果不完整，请重试。'),
-        context_length: t('The result was incomplete. Try again.', '结果不完整，请重试。'),
+        invalid_output: t('The result was incomplete. Choose another file.', '结果不完整，请换一个文件。'),
+        context_length: t('The result was incomplete. Choose another file or a shorter video.', '结果不完整，请换一个文件或更短的视频。'),
         download_failed: t('Download paused. Retry to resume.', '下载已暂停，重试可继续。'),
         disk_space: t('Not enough disk space for the optional model.', '可选模型的磁盘空间不足，请清理后重试。'),
         worker_cleanup_failed: t('The process could not close. Restart FreeVideo before generating.', '生成提示词的进程未能退出，请重启 FreeVideo 后再生成。'),
