@@ -1056,7 +1056,10 @@ export function openImageView(node, {studio = null, client: given = null, poll =
                     { model: model.short, reason: s.reason.replace(/[.。]$/, '') })
                 : t('{model} download failed. Try again; if it still fails, choose "Report a problem".', '{model} 下载失败。请重试；仍然失败时，请点击“提交问题”。', { model: model.short });
             kind = 'warn'; whole = true;
-            parts = [icon('warn'), el('span', 'fv-iv-slot-tx', said), issueButton(t, () => ({where: ['Image model download', '图像模型下载'], message: said}), {className: 'fv-iv-slot-report'})];
+            // The sentence has the whole line and its button sits under it, in either language (image_view.css .fv-iv-slot-body).
+            const body = el('div', 'fv-iv-slot-body');
+            body.append(el('span', 'fv-iv-slot-tx', said), issueButton(t, () => ({where: ['Image model download', '图像模型下载'], message: said}), {className: 'fv-iv-slot-report'}));
+            parts = [icon('warn'), body];
         } else if (s.state === 'downloading' && s.paused) {
             // What the download waits for, and that the model row's Continue download runs it now.
             kind = 'info'; parts = [icon('clock'), el('span', 'fv-iv-slot-tx', t('{short}: {state}', '{short}：{state}', { short: model.short, state: pausedText(s) }))];
