@@ -1021,7 +1021,10 @@ export function openStudio(node, {extendFrom = null} = {}) {
     let estimateLive = false, queueRewriteCase = 'now';
     // Why the Rewrite key waits: set once the queue state below exists.
     let enhanceBusy = () => '';
+    // Whether this video's voice comes from the prompt: not while a sound file is used as is (set once that state exists).
+    let voiceFromPrompt = () => true;
     const enhancer = createPromptEnhancer({node, input: prompt, editor: promptEditor, api, t, starter, issueButton, busyReason: line => enhanceBusy(line),
+        speech: () => voiceFromPrompt(),
         // One rewrite runs at a time, so the subjects of the text it was given are the ones its numbers refer to.
         prepare: text => { const out = expandCast(timedRun() ? timedText(text, Number(value(node, 'seconds'))) : text, mediaRows(node), {continued: Boolean(extension.source)}); rewriteSubjects = out.subjects; return out.text; },
         restore: text => restoreCast(text, rewriteSubjects), display: text => shownRewrite(text, t('en', 'zh')) ?? text,
@@ -1478,6 +1481,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         set(node, 'first_frame_reference', firstFrame.input.checked); firstFrame.input.checked = value(node, 'first_frame_reference') === true;
     };
     let manyParts = false, originalOn = false;
+    voiceFromPrompt = () => !originalOn;
     function updateFirstFrame() {
         // While the editor borrows the bar, the editor says when the switch applies and what is on.
         const lent = borrowed?.firstFrame;
@@ -3339,7 +3343,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const row = activeOriginal(mediaNode ? JSON.parse(value(mediaNode, 'assets') || '[]') : []);
         const result = row ? await checkOriginal(api, row) : null;
         if (disposed || revision !== audioRevision || result?.code === 'unreachable') return;
-        originalOn = Boolean(result?.ok); updateFirstFrame();
+        originalOn = Boolean(result?.ok); updateFirstFrame(); enhancer.checkWords();
         if (result?.ok) {
             lengthControl.forceSingle(result.seconds <= 30);
             if (linked(node, 'seconds')) return;

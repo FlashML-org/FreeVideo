@@ -1,4 +1,25 @@
 import {isNetworkTypeError, connectionLostText, detectBrowserExtension, browserExtensionAdvice} from './browser_extension.js';
+import {parse as parseTimed} from './timed_prompt.js';
+
+// Words that ask a person to say something particular. Talk and chat are left out: people chatting in a cafe is
+// background voices, where unclear speech is what was asked for.
+const SPEECH_WORDS = /\b(?:says|said|saying|speaks|speaking|tells|asks|replies|narrates)\b|说话|说道|讲话|解说|旁白/i;
+// A clause that says no one speaks ("never speaks", "says nothing", "不说话", "无旁白") asks for the opposite; any
+// negation in the clause is enough to leave it out (a missed hint costs less than a wrong one).
+const NEGATION = /\b(?:no|not|never|nothing|nobody|none|without|neither|nor)\b|n['’]t\b|不|没|無|无|别|別|未|勿/i;
+const CLAUSES = /[.!?;,:\n。！？；，：、]+/;
+// The words themselves: anything in a pair of quotation marks (the marks freevideo_engine/prompt_vlm/rules.py reads as
+// spoken lines, and single ones), H3's own <d>…</d>, or a timed line "0:02 Name: words".
+const QUOTED_WORDS = /"[^"\n]+"|“[^”\n]+”|「[^」\n]+」|『[^』\n]+』|＂[^＂\n]+＂|«[^»\n]+»|„[^“”\n]+[“”]|»[^«\n]+«|‘[^’\n]+’|(?<![\p{L}\p{N}])'[^'\n]+'(?![\p{L}\p{N}])|<d>[\s\S]*?<\/d>/u;
+
+/** True when the prompt asks someone to speak but gives none of the words: H3 then makes a voice that says no real words. */
+export function speechWithoutWords(text) {
+    if (typeof text !== 'string' || QUOTED_WORDS.test(text)) return false;
+    if (!text.split(CLAUSES).some(clause => SPEECH_WORDS.test(clause) && !NEGATION.test(clause))) return false;
+    try { return !parseTimed(text)[1].some(row => row.kind === 'speech'); } catch { return false; }
+}
+// The line waits this long after the last key, so it never flickers while a sentence is being typed.
+export const WORDS_CHECK_MS = 1000;
 
 // Original and enhanced prompts are separate workflow drafts, never diagnostics.
 export class PromptVersions {
@@ -129,7 +150,7 @@ export function imageBusyWhy(t, size, line = false) {
         : t('Available when the {size} image finishes.', '正在生成 {size} 的图片，完成后可用。', values);
 }
 
-export function createPromptEnhancer({node, input, editor, api, context, setText, t, starter = '', prepare = text => text, resolve = async scene => scene, restore = text => text, display = text => text, onReport = () => {}, onChange = () => {}, issueButton = null, busyReason = () => ''}) {
+export function createPromptEnhancer({node, input, editor, api, context, setText, t, starter = '', prepare = text => text, resolve = async scene => scene, restore = text => text, display = text => text, onReport = () => {}, onChange = () => {}, issueButton = null, busyReason = () => '', speech = null}) {
     const saved = node.properties?.freevideo_prompt_versions;
     // Drafts saved before the starter became a placeholder hold it as the original.
     const versions = new PromptVersions(starter && saved?.original === starter ? {...saved, original: ''} : saved, input.value);
@@ -181,6 +202,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     // One place sets what the status line says and how it looks.
     function show(text, state = '', fraction = null, quote = text, offerReport = true) {
         if (downloadOnly) { publishModel({text: text || ''}); return; }
+        wordsShown = false; delete status.dataset.words;
         statusText.textContent = text || '';
         undoKey.hidden = true; undoState = null;
         quoted = quote || '';
@@ -190,6 +212,26 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         meter.dataset.indeterminate = String(fraction === null);
         if (fraction === null) { meter.removeAttribute('aria-valuenow'); fill.style.width = ''; }
         else { const percent = Math.round(100 * Math.max(0, Math.min(1, fraction))); meter.setAttribute('aria-valuenow', String(percent)); fill.style.width = percent + '%'; }
+    }
+    // A video that is made with its own sound: when the prompt asks someone to speak without the words, the line says
+    // to write them (speech() tells whether this video's sound comes from the prompt). Only when the line is free, the
+    // enhancement is off and typing has paused; it goes as soon as the words are there.
+    let wordsShown = false, wordsTimer = 0;
+    const wordsText = () => t('The prompt does not include the words to be spoken, so the voice may not say real words. Put the exact words in quotation marks.', '提示词里没有写出要说的话，生成的人声可能听不出在说什么。请用引号写出原话。');
+    function checkWords() {
+        clearTimeout(wordsTimer);
+        if (disposed) return;
+        const wanted = Boolean(speech?.()) && !versions.value.enabled && !running && versions.value.selected === 'original'
+            && speechWithoutWords(input.value);
+        if (wanted && !wordsShown && !statusText.textContent) { show(wordsText(), 'note', null, '', false); wordsShown = true; status.dataset.words = 'true'; }
+        else if (!wanted && wordsShown) show('');
+        if (!wordsShown) delete status.dataset.words;
+    }
+    function typedWords() {
+        // Gone at once when the words are written or the speaking word deleted; shown only once typing pauses.
+        if (wordsShown && !speechWithoutWords(input.value)) checkWords();
+        clearTimeout(wordsTimer);
+        wordsTimer = setTimeout(checkWords, WORDS_CHECK_MS);
     }
     const install = el('div', null, 'fv-enhance-install'); install.hidden = true; install.tabIndex = -1;
     const detail = el('p');
@@ -407,6 +449,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     const replace = () => { replacing = input.value.length > 0 && input.selectionStart === 0 && input.selectionEnd === input.value.length; };
     input.addEventListener('beforeinput', replace);
     input.addEventListener('input', changed);
+    if (speech) { input.addEventListener('input', typedWords); input.addEventListener('blur', checkWords); }
     async function post(action, body) {
         const reply = await api.fetchApi('/freevideo/prompt-vlm/' + action, {method: 'POST',
             headers: {'Content-Type': 'application/json', 'X-FreeVideo-Prompt': token}, body: JSON.stringify(body)});
@@ -733,6 +776,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     }
     toggle.onchange = () => {
         versions.value.enabled = toggle.checked;
+        if (wordsShown) show('');
         if (!toggle.checked) { cancelJob().catch(() => {}); versions.select('original'); apply(); }
         else if (blockedWhy()) {
             // A setting: it turns on now, and the rewrite waits for the user once the queue is free.
@@ -749,6 +793,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         noteTimer = setTimeout(() => { if (statusText.textContent === why) show(''); }, BLOCKED_NOTE_MS);
     };
     show(''); save(false); render();
+    if (speech) checkWords();
     function useOriginal(error) {
         // A successful rewrite discarded after an edit is a draft notice, not a failure.
         const stale = error?.message === 'stale';
@@ -831,8 +876,10 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         if (input.value === versions.text() && !model) return;
         if (waiting) { waiting = false; show(''); }
         versions.adopt(input.value, model); replacing = false; save(); render();
-    }, dispose() {
-        disposed = true; clearTimeout(busyTimer); clearTimeout(noteTimer); modelListeners.clear(); prestart.dispose(); cancelJob().catch(() => {}); input.removeEventListener('input', changed);
+        if (speech) checkWords();
+    }, checkWords: () => { if (speech) checkWords(); }, dispose() {
+        disposed = true; clearTimeout(busyTimer); clearTimeout(noteTimer); clearTimeout(wordsTimer); modelListeners.clear(); prestart.dispose(); cancelJob().catch(() => {}); input.removeEventListener('input', changed);
+        input.removeEventListener('input', typedWords); input.removeEventListener('blur', checkWords);
         input.removeEventListener('beforeinput', replace);
         input.removeEventListener('focus', onFocus);
     }};
