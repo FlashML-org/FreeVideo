@@ -1008,6 +1008,17 @@ class Session:
         return self.page == 'progress' and (self.offline_review_page is not None
                                             or self.importer.state.get('status') == 'review')
 
+    def nvidia_device_state(self):
+        """device_status.nvidia_state, read again at most every few seconds: the view is built many times a second, and
+        a card enabled in Device Manager meanwhile shows on the next reading."""
+        import time
+        from .device_status import nvidia_state
+        now = time.monotonic()
+        last = getattr(self, '_nvidia_device_state', None)
+        if last is None or now - last[0] > 5:
+            last = self._nvidia_device_state = (now, nvidia_state())
+        return last[1]
+
     def retry_kind(self):
         if self.importer.state.get('status') == 'error' and self.import_retry:
             return self.import_retry[0]
@@ -3013,6 +3024,13 @@ class Session:
             elif names:
                 from .failure_details import DRIVER_FOR_LISTED_CARD, card_text
                 failure['title'], failure['action'] = self.both(lambda zh: card_text(DRIVER_FOR_LISTED_CARD, zh, launch))
+        if failure.get('kind') == 'gpu-driver-not-loaded':
+            # Windows can say why the installed driver does not answer: a disabled card, a driver that did not start, or
+            # a card Windows does not detect now. Any other answer, or none, keeps the general card.
+            from .failure_details import NVIDIA_DEVICE_CARDS
+            card = NVIDIA_DEVICE_CARDS.get(self.nvidia_device_state())
+            if card:
+                failure['title'], failure['action'] = self.both(lambda zh: (card[0][zh], card[1][zh]))
         if failure.get('path'):
             # The local repair instruction needs the actual file location; copied details stay redacted.
             from .model_repair import MISMATCH_PATH

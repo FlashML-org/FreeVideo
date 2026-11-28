@@ -96,6 +96,10 @@
    "Resize parts": {
     "rule": "length",
     "reason": "the label names the action and the length it changes (the undo entry after dragging a part boundary); Redimensionner les parties would read as the picture size"
+   },
+   "Open Device Manager, right-click the NVIDIA graphics card under \"Display adapters\", choose \"Enable device\", then click \"Retry installation\".": {
+    "rule": "glossary",
+    "reason": "Gestionnaire de périphériques and Activer le périphérique are the names Windows shows in French; the glossary term appareil means another computer that can run work (the remote feature), not a hardware device in Device Manager, and would not match the screen"
    }
   }
  },
@@ -3637,6 +3641,7 @@
  "Open \"Edit image\", click \"Generate with AI\" at the top left and choose \"New image\".": "Ouvrez « Modifier l’image », cliquez sur « Générer avec l’IA » en haut à gauche, puis choisissez « Nouvelle image ».",
  "Open ComfyUI": "Ouvrir FreeVideo",
  "Open Creations": "Ouvrir les Créations",
+ "Open Device Manager, right-click the NVIDIA graphics card under \"Display adapters\", choose \"Enable device\", then click \"Retry installation\".": "Ouvrez le Gestionnaire de périphériques, faites un clic droit sur la carte graphique NVIDIA sous « Cartes graphiques », choisissez « Activer le périphérique », puis cliquez sur « Réessayer l’installation ».",
  "Open FreeVideo": "Ouvrir FreeVideo",
  "Open FreeVideo in a window without extensions, such as a private window, or in another browser.": "Ouvrez FreeVideo dans une fenêtre sans extensions, par exemple une fenêtre de navigation privée, ou dans un autre navigateur.",
  "Open FreeVideo on a phone on this network␟在同一网络的手机上打开": "Ouvrir FreeVideo sur un téléphone connecté à ce réseau",
@@ -5271,6 +5276,8 @@
  "The NVIDIA driver is installed but not running": "Le pilote NVIDIA est installé mais ne fonctionne pas",
  "The NVIDIA driver is installed. Restart the computer, then open FreeVideo again. If it still fails, export the report.": "Le pilote NVIDIA est installé. Redémarrez l’ordinateur, puis rouvrez FreeVideo. Si l’échec persiste, exportez le rapport.",
  "The NVIDIA driver is too old": "Le pilote NVIDIA est trop ancien",
+ "The NVIDIA graphics card is disabled": "La carte graphique NVIDIA est désactivée",
+ "The NVIDIA graphics card is not available right now": "La carte graphique NVIDIA n’est pas disponible pour le moment",
  "The NVIDIA graphics driver is not working": "Le pilote graphique NVIDIA ne fonctionne pas",
  "The Python program that the environment relies on is missing, possibly removed by security software or a cleanup tool. Click \"Retry installation\": FreeVideo sets the environment up again.": "Le programme Python dont dépend l’environnement est introuvable, peut-être supprimé par un logiciel de sécurité ou un outil de nettoyage. Cliquez sur « Réessayer l’installation » : FreeVideo reconfigure l’environnement.",
  "The Replace person model could not be saved to disk.": "Le modèle de remplacement de personne n’a pas pu être enregistré sur le disque.",
@@ -6459,6 +6466,7 @@
  "Windows blocked the download tool": "Windows a bloqué l’outil de téléchargement",
  "Windows cannot provide enough memory for generation right now.": "Windows ne peut pas fournir actuellement assez de mémoire pour la génération.",
  "Windows denies this account access to them, usually because they were created while FreeVideo ran as administrator. Open FreeVideo normally and import the offline packages again; the files already there are reused.": "Windows refuse l’accès à ces fichiers à ce compte, généralement parce qu’ils ont été créés pendant que FreeVideo s’exécutait en tant qu’administrateur. Ouvrez FreeVideo normalement et importez à nouveau les packages hors ligne ; les fichiers déjà présents sont réutilisés.",
+ "Windows does not detect the NVIDIA graphics card right now. If the computer maker's control app sets a graphics mode, such as integrated graphics only, switch to a mode that uses the NVIDIA card; if the card is external, make sure it is connected. Then restart the computer and click \"Retry installation\".": "Windows ne détecte pas la carte graphique NVIDIA pour le moment. Si l’application de contrôle du fabricant de l’ordinateur définit un mode graphique, par exemple graphiques intégrés uniquement, passez à un mode qui utilise la carte NVIDIA ; si la carte est externe, vérifiez qu’elle est connectée. Redémarrez ensuite l’ordinateur et cliquez sur « Réessayer l’installation ».",
  "Windows does not let this account create folders in this location. Choose a folder in the user folder or on another drive.": "Windows n’autorise pas ce compte à créer des dossiers à cet emplacement. Choisissez un dossier dans le dossier utilisateur ou sur un autre lecteur.",
  "Windows found these files, but they are built for another type of processor and cannot be used. Installing the runtime again does not change this. Choose \"Report a problem\" and send the report.": "Windows a trouvé ces fichiers, mais ils sont conçus pour un autre type de processeur et ne peuvent pas être utilisés. Réinstaller le runtime n’y change rien. Choisissez « Signaler un problème » et envoyez le rapport.",
  "Windows found this file, but it is built for another type of processor and cannot be used. Installing the runtime again does not change this. Choose \"Report a problem\" and send the report.": "Windows a trouvé ce fichier, mais il est conçu pour un autre type de processeur et ne peut pas être utilisé. Réinstaller le runtime n’y change rien. Choisissez « Signaler un problème » et envoyez le rapport.",

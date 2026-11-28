@@ -969,6 +969,27 @@ def source_lines(lines, zh=False):
     return list(rows.values())[-SOURCE_CARD_LINES:]
 
 
+# The installed-but-not-running card when Windows says why the NVIDIA card does not run (device_status.nvidia_state):
+# a title pair and an action pair for each state. The driver that did not start keeps the words of DRIVER_NOT_WORKING.
+NVIDIA_DEVICE_CARDS = {
+    'disabled': (
+        ('The NVIDIA graphics card is disabled', 'NVIDIA 显卡已被禁用'),
+        ('Open Device Manager, right-click the NVIDIA graphics card under "Display adapters", choose "Enable device", '
+         'then click "Retry installation".',
+         '请打开设备管理器，在“显示适配器”下右键点击 NVIDIA 显卡，选择“启用设备”，然后点击“重试安装”。')),
+    'failed': (
+        ('The NVIDIA graphics driver is not working', 'NVIDIA 显卡驱动未正常工作'),
+        ('Reinstall the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry installation".',
+         '请重新安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。')),
+    'absent': (
+        ('The NVIDIA graphics card is not available right now', 'NVIDIA 显卡当前不可用'),
+        ('Windows does not detect the NVIDIA graphics card right now. If the computer maker\'s control app sets a graphics '
+         'mode, such as integrated graphics only, switch to a mode that uses the NVIDIA card; if the card is external, make '
+         'sure it is connected. Then restart the computer and click "Retry installation".',
+         'Windows 当前检测不到 NVIDIA 显卡。如果电脑厂商的控制软件设置了显卡模式（例如仅使用集成显卡），请切换到使用 NVIDIA 显卡的模式；'
+         '如果是外接显卡，请确认已连接。然后重启电脑，点击“重试安装”。')),
+}
+
 # Graphics card families that all predate compute capability 8.0 (Ampere), by the name the driver reports.
 BELOW_COMPUTE_FLOOR = re.compile(
     r'\b(?:GeForce\s+)?(?:GT|GTS|GTX)\s*\d'            # GeForce 8 to GTX 16 series, including GT 730
