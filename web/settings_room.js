@@ -1075,7 +1075,7 @@ export async function openSetup(options) {
                 act.onclick = () => imageAction(id, 'install');
                 tip(act, s.resume ? t('Resume', '继续') : t('Install', '安装'), t('Download this image model', '下载这个图像模型'));
             } else if (s.state === 'unavailable') {
-                r.sub.textContent = t('Not available on this computer', '这台电脑不支持'); r.element.setAttribute('aria-disabled', 'true');
+                r.sub.textContent = t('Needs an NVIDIA graphics card', '需要 NVIDIA 显卡'); r.element.setAttribute('aria-disabled', 'true');
             } else r.sub.textContent = t('Checking…', '正在检查…');
             act.disabled = imageBusy;
             paintRemove(id, item, s);
