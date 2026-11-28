@@ -5324,6 +5324,7 @@
  "The edited image is saved, and the original is kept.": "Gambar yang disunting telah disimpan, dan gambar asli tetap dipertahankan.",
  "The editor could not finish starting. Try again; if it still fails, choose \"Report a problem\".": "Editor tidak dapat dimulai sepenuhnya. Coba lagi; jika masih gagal, pilih “Laporkan masalah”.",
  "The editor did not open, so the start clip was not placed. Open the editor, then select the example again.": "Editor tidak terbuka, sehingga klip awal tidak ditempatkan. Buka editor, lalu pilih contoh lagi.",
+ "The engine is already up to date.": "Mesin sudah menggunakan versi terbaru.",
  "The engine stopped unexpectedly at {time} and has been restarted.": "Mesin berhenti secara tidak terduga pada {time} dan telah dimulai ulang.",
  "The environment needs repair": "Lingkungan perlu diperbaiki",
  "The estimated time for the chosen level appears under \"Generate video\". Then choose it to start.": "Perkiraan waktu untuk tingkat yang dipilih muncul di bawah “Hasilkan video”. Lalu pilih tombol tersebut untuk memulai.",

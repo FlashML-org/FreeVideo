@@ -775,7 +775,7 @@ class Session:
         self.persist()
 
     def action(self, name, accepted=False, *, retry=None):
-        if self.action_notice == 'installation_unavailable':
+        if self.action_notice in ('installation_unavailable', 'engine_current'):
             self.action_notice = ''
         if name == 'stop':
             self.pending_action = None
@@ -1937,6 +1937,17 @@ class Session:
         self._write_bridge_status(force=True)
         self.closing = True
 
+    def engine_still_outdated(self):
+        """Compare again before an engine update starts: the offer was made when the launcher opened, and the code
+        may be in place by now (or a file could not be read then). When it is, the offer is withdrawn quietly."""
+        outdated = getattr(self.controller, 'engine_outdated', None)
+        if outdated is None or outdated():
+            return True
+        self.controller.state = dict(self.controller.state, engine_update_available=False)
+        self.update_waiting = False
+        self.action_notice = 'engine_current'
+        return False
+
     def _update_engine_when_idle(self):
         if self.task_busy():
             return
@@ -1946,6 +1957,8 @@ class Session:
             return
         self.repair_request = None
         self.update_intent = None
+        if not self.engine_still_outdated():
+            return
         self.engine_updating = self.engine_autoinstall = True
         # Open pages reload themselves after the restart; without any, open
         # the browser as soon as ComfyUI is ready.
@@ -2369,6 +2382,13 @@ class Session:
             retire = getattr(self.controller, 'retire_old_versions', None)
             if retire:
                 retire(dict(selection))
+        if not busy and row.get('action') == 'inspect' and row.get('engine_current'):
+            # The update found its code already in place: back to the launcher, without a card.
+            self.engine_autoinstall = self.engine_updating = self.reload_expected = False
+            self.controller.state = row = dict(row, engine_current=False)
+            self.action_notice = 'engine_current'
+            if self.page == 'progress':
+                self.page = 'launcher'
         if self.engine_autoinstall and not busy and row.get('action') == 'inspect' and row.get('status') != 'running':
             self.engine_autoinstall = False
             selection = row.get('selection') or {}

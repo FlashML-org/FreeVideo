@@ -88,8 +88,10 @@ def package_data_files(root):
                      or p.name == 'build-version.txt' or (p.suffix == '.txt' and 'licenses' in p.parts)))
 
 
-def matching_source(bundled, installed):
-    """Compare deployed code, ignoring the per-installation ComfyUI binding.
+def compare_source(bundled, installed):
+    """Compare deployed code, ignoring the per-installation ComfyUI binding: True when it is the same, False when a
+    file differs or is missing, None when a file could not be read (another program holding it), which says nothing
+    about the code.
 
     Read source only: neither editable metadata nor an old receipt is proof
     that the running launcher and the selected engine contain the same code.
@@ -106,7 +108,12 @@ def matching_source(bundled, installed):
                 return False
         return True
     except OSError:
-        return False
+        return None
+
+
+def matching_source(bundled, installed):
+    """The same deployed code (compare_source); code that could not be read counts as different."""
+    return compare_source(bundled, installed) is True
 
 
 def source_release(source):

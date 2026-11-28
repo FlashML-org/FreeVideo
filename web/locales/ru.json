@@ -5316,6 +5316,7 @@
  "The edited image is saved, and the original is kept.": "Отредактированное изображение сохранено, исходное также сохранено.",
  "The editor could not finish starting. Try again; if it still fails, choose \"Report a problem\".": "Не удалось завершить запуск редактора. Повторите попытку; если ошибка сохраняется, выберите «Сообщить о проблеме».",
  "The editor did not open, so the start clip was not placed. Open the editor, then select the example again.": "Монтаж не открылся, поэтому начальный клип не был размещен. Откройте «Монтаж» и снова выберите пример.",
+ "The engine is already up to date.": "Движок уже обновлен до последней версии.",
  "The engine stopped unexpectedly at {time} and has been restarted.": "Движок неожиданно остановился в {time} и был перезапущен.",
  "The environment needs repair": "Среду требуется восстановить",
  "The estimated time for the chosen level appears under \"Generate video\". Then choose it to start.": "Ориентировочное время для выбранного уровня отображается под кнопкой «Создать видео». Затем нажмите ее, чтобы начать.",

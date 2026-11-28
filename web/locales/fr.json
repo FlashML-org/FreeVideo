@@ -5355,6 +5355,7 @@
  "The edited image is saved, and the original is kept.": "L’image modifiée est enregistrée et l’image d’origine est conservée.",
  "The editor could not finish starting. Try again; if it still fails, choose \"Report a problem\".": "Le montage n’a pas pu terminer son démarrage. Réessayez ; si l’échec persiste, choisissez « Signaler un problème ».",
  "The editor did not open, so the start clip was not placed. Open the editor, then select the example again.": "L’éditeur ne s’est pas ouvert ; le clip de départ n’a donc pas été placé. Ouvrez l’éditeur, puis sélectionnez à nouveau l’exemple.",
+ "The engine is already up to date.": "Le moteur est déjà à jour.",
  "The engine stopped unexpectedly at {time} and has been restarted.": "Le moteur s’est arrêté de façon inattendue à {time} et a été redémarré.",
  "The environment needs repair": "L’environnement doit être réparé",
  "The estimated time for the chosen level appears under \"Generate video\". Then choose it to start.": "La durée estimée pour le niveau choisi apparaît sous « Générer la vidéo ». Choisissez ensuite ce bouton pour démarrer.",

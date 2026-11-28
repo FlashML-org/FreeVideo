@@ -5337,6 +5337,7 @@
  "The edited image is saved, and the original is kept.": "Відредаговане зображення збережено, оригінал залишено.",
  "The editor could not finish starting. Try again; if it still fails, choose \"Report a problem\".": "Не вдалося завершити запуск розділу «Монтаж». Повторіть спробу; якщо помилка не зникає, виберіть «Повідомити про проблему».",
  "The editor did not open, so the start clip was not placed. Open the editor, then select the example again.": "Редактор не відкрився, тому початковий кліп не розміщено. Відкрийте редактор і знову виберіть приклад.",
+ "The engine is already up to date.": "Рушій уже має найновішу версію.",
  "The engine stopped unexpectedly at {time} and has been restarted.": "Рушій неочікувано зупинився ({time}); його перезапущено.",
  "The environment needs repair": "Середовище потребує відновлення",
  "The estimated time for the chosen level appears under \"Generate video\". Then choose it to start.": "Орієнтовний час для вибраного рівня показано під кнопкою «Згенерувати відео». Потім виберіть її, щоб почати.",
