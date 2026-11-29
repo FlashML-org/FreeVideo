@@ -1331,9 +1331,11 @@ export function openEditor({api, app, from = null, panel = {}, components: given
     async function discardProject({automatic = false} = {}) {
         if (state.record.id) try { await store.deleteProject(state.record.id); }
         catch (value) {
-            // The last window to leave will remove a shared empty edit. Earlier
-            // windows must still be able to leave, quietly releasing their lease.
-            if (!automatic || value?.reason !== 'project_in_use') throw value;
+            // Closing tidies an empty edit away in the background. Held back (open in another window: the last window to
+            // leave removes it; a part still being made: it is not empty after all) the edit simply stays, without a word:
+            // the user did nothing wrong and has nothing to do. Only a real failure is told.
+            if (!automatic || !DELETE_HELD.has(value?.reason)) throw value;
+            if (value.reason === 'generation_active') return;  // keep all this window knows of it
         }
         queue.reset(); forgetProject();
     }
@@ -1342,6 +1344,11 @@ export function openEditor({api, app, from = null, panel = {}, components: given
     // the same edit is deleted after all: it no longer holds.
     const DELETE_HELD = new Set(['project_in_use', 'generation_active']);
     const deleteNotices = new Map();
+    // The notice of a delete that did not happen, the same from the delete key and from closing an empty edit.
+    function deleteFailed(value, step) {
+        const words = deleteEditText(t), held = DELETE_HELD.has(value?.reason);
+        return notify(held ? words[value.reason] : words.delete_failed, EDITOR_ISSUE, failureKind('delete', {reason: deleteReason(value, step)}), null, {report: !held});
+    }
     async function deleteCurrentProject() {
         if (switching || closing) return;
         switching = true; element.inert = true; updateTop();
@@ -1366,8 +1373,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             step = 'open';
             await replaceProject(record); menu.hidden = true; title.setAttribute('aria-expanded', 'false'); title.focus();
         } catch (value) {
-            const words = deleteEditText(t), held = DELETE_HELD.has(value?.reason);
-            const card = notify(held ? words[value.reason] : words.delete_failed, EDITOR_ISSUE, failureKind('delete', {reason: deleteReason(value, step)}), null, {report: !held});
+            const card = deleteFailed(value, step);
             if (id && card) deleteNotices.set(id, card);
         } finally { switching = false; element.inert = false; updateTop(); }
     }
@@ -2602,7 +2608,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
                 if (!queue.dirty && emptyEdit()) {
                     try { await discardProject({automatic: true}); }
                     catch (value) {
-                        notify(deleteEditText(t)[value?.reason] || deleteEditText(t).delete_failed, EDITOR_ISSUE, failureKind('delete', {reason: deleteReason(value)}));
+                        deleteFailed(value);
                         closing = false; element.inert = false; closePromise = null; return false;
                     }
                 }
