@@ -200,6 +200,25 @@ def ensure_container(path):
     directory_identity(path)
 
 
+def folders_between(target, root, spell=None):
+    """The folders below ``root`` down to the one holding ``target``, outermost first.
+
+    Both are spelled the same way first (on Windows the extended ``\\\\?\\`` form), so a root written without the prefix is
+    still met; a root that is not above ``target`` is an error, not a walk past the top of the drive.
+    """
+    spell = spell or io_path
+    root = spell(root)
+    current = spell(target).parent
+    folders = []
+    while current != root:
+        if current == current.parent:
+            raise ValueError('Package file %s is not inside the package folder %s' % (plain(target), plain(root)))
+        folders.append(current)
+        current = current.parent
+    folders.reverse()
+    return folders
+
+
 class DirectoryGuard:
     """Pin real directories; a replaced name must never become an import target."""
     def __init__(self):
@@ -259,12 +278,7 @@ class DirectoryGuard:
         # Windows) held once while files keep landing in it, and every file re-checks the innermost
         # one. Its identity is only reached through the folders above it, so a swapped ancestor
         # shows there; walking every ancestor per file cost several times the file write itself.
-        parents = []
-        current = io_path(target).parent
-        while current != root:
-            parents.append(current)
-            current = current.parent
-        parents.reverse()
+        parents = folders_between(target, root)
         try:
             shared = 0
             while shared < min(len(parents), len(self.chain)) and self.chain[shared][0] == parents[shared]:
