@@ -10,7 +10,6 @@ sha256 checks.
 """
 import json
 from pathlib import Path, PurePosixPath
-import re
 import threading
 import time
 
@@ -23,10 +22,6 @@ MISSING = 'FAST_MODE_FILES_MISSING: '
 # The receipt beside the files: what each one was when its sha256 last matched (size, times, file id). A file whose identity
 # is unchanged is not hashed again; one that changed is checked again before it counts.
 LEDGER = 'download-verified.json'
-# A copy that did not pass, as network.retain_partial and its rejections name it: <file>[.partial].<reason>-<time_ns>,
-# with the reasons they use and nothing else, so a name such as weights.bin.backup-1 is never taken for one.
-FAILED = re.compile(r'(?:\.partial)?\.(?:rejected|hash-rejected|oversized|oversized-response|resume-unavailable|restart-approved)'
-                    r'-[0-9]{16,20}')
 
 
 def catalog():
@@ -128,31 +123,14 @@ def _receive(root, spec, ledger, row):
         pass  # without a receipt it is only hashed once more
 
 
-def failed_copies(path):
-    """The copies of one catalog file that did not pass, newest first."""
-    path = Path(path)
-    found = []
-    try:
-        entries = list(path.parent.iterdir())
-    except OSError:
-        return []
-    for entry in entries:
-        rest = entry.name[len(path.name):] if entry.name.startswith(path.name) else ''
-        if rest and FAILED.fullmatch(rest) and entry.is_file() and not entry.is_symlink():
-            found.append((int(rest.rsplit('-', 1)[1]), entry))
-    return [entry for _, entry in sorted(found, key=lambda item: item[0], reverse=True)]
-
-
 def prune_failed(root, spec, row, keep):
     """Keep at most `keep` failed copies of one of this pack's files (the newest, for diagnosis): one while it is not
-    in place, none once it is. Nothing but this catalog's own names in its own folder is touched."""
+    in place, none once it is. The rule and the names it knows are failed_copies', the same as every other download's.
+    Nothing but this catalog's own names in its own folder is touched."""
     if not _ours(spec, row):
         return
-    for entry in failed_copies(_target(root, row))[keep:]:
-        try:
-            entry.unlink()
-        except OSError:
-            pass
+    from . import failed_copies
+    failed_copies.prune(_target(root, row), keep)
 
 
 def missing_bytes(root, spec=None):

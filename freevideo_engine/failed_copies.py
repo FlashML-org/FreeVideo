@@ -18,10 +18,12 @@ from pathlib import Path
 import re
 import stat
 
-# What network.retain_partial is called with; ``rejected`` is also what a few callers rename by hand.
+# What network.retain_partial is called with (``resume-unavailable``: the prefix a source without Range could not continue);
+# ``rejected`` is also what a few callers rename by hand.
 # Not here, so never removed by this module: ``set-aside``, a file that was already on the install path and is not the
 # pinned one (it may be the user's own), moved aside before the right one is fetched.
-REASONS = ('hash-rejected', 'rejected', 'oversized-response', 'oversized', 'restart-approved', 'switch-retained')
+REASONS = ('hash-rejected', 'rejected', 'oversized-response', 'oversized', 'resume-unavailable', 'restart-approved',
+           'switch-retained')
 # The tag is the time in nanoseconds (retain_partial), ticks (Windows scripts) or a uuid (cache folders).
 _TAG = r'(?P<tag>[0-9a-f]{6,})'
 _SUFFIX = re.compile(r'(?:\.partial)?\.(?:%s)-%s' % ('|'.join(REASONS), _TAG))
