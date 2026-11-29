@@ -18,7 +18,7 @@ WEB = Path(__file__).resolve().parents[2] / 'web'
 # module still loading is reached only through a namespace import.
 MODULES = ('chain_rules', 'editor_picture_fields', 'editor_transport_model', 'editor_audio_model', 'editor_speed_model',
            'editor_text_model', 'editor_model', 'editor_room', 'editor_actions', 'editor_generation', 'sampling_effort',
-           'chain_support', 'editor_store')
+           'chain_support', 'random_id', 'editor_store')
 TIME_LIMIT = 5.0
 MEMORY_LIMIT = 256 * 2**20
 STACK_LIMIT = 4 * 2**20

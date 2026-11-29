@@ -102,7 +102,9 @@ export function createCastRoom({api, t, viewURL: outputURL}) {
     const actions = el('div', null, 'fv-actions fv-cast-actions');
     const use = button('', () => copyMention(), 'fv-action fv-action-primary'); use.append(line('at'), el('span'));
     const edit = button('', () => card && libraries[card.kind]?.openEdit(card.id), 'fv-action fv-action-secondary'); edit.append(line('edit'), el('span', t('Edit', '编辑')));
-    tip(edit, t('Edit', '编辑'), t('Change the name or images', '修改名字或图片'));
+    // What Edit changes: a person's name, images and voice; a scene or a prop has no voice.
+    const editUse = kind => kind === 'character' ? t('Change the name, images or voice', '修改名字、图片或声音') : t('Change the name or images', '修改名字或图片');
+    tip(edit, t('Edit', '编辑'), editUse('character'));
     let arm = 0;
     const remove = button('', () => removeCard(), 'fv-action fv-action-secondary fv-cast-remove-card'); remove.append(line('trash'), el('span', t('Delete', '删除')));
     tip(remove, t('Delete', '删除'), t('Delete it from the library', '从角色库里删除'));
@@ -144,7 +146,10 @@ export function createCastRoom({api, t, viewURL: outputURL}) {
         else if (!ordered.length) message.textContent = query ? t('No name matches this search.', '没有符合搜索的名称。')
             : t('Saved characters, scenes and props appear here. Press New to add one from images.', '保存的角色、场景和道具会出现在这里。点“新建”用图片添加。');
         create.disabled = state === 'off';
-        if (selected && !rows.some(row => row.id === selected)) clearDetail();
+        const chosen = selected ? rows.find(row => row.id === selected) : null;
+        if (selected && !chosen) clearDetail();
+        // Saved from the Edit dialog: the details read the card again (its pictures, name and voice).
+        else if (chosen && card?.id === chosen.id && card.revision !== undefined && chosen.revision !== card.revision) choose(chosen, false, true);
         else if (!selected && ordered.length && !matchMedia('(max-width: 1180px)').matches) choose(ordered[0], false);
         for (const node of shelf.querySelectorAll('.fv-cast-tile')) node.setAttribute('aria-pressed', String(node.dataset.id === selected));
     }
@@ -160,22 +165,31 @@ export function createCastRoom({api, t, viewURL: outputURL}) {
         return node;
     }
     function clearDetail() { selected = null; card = null; detail.dataset.empty = 'true'; frame.replaceChildren(); viewsRow.replaceChildren(); voiceBox.replaceChildren(); }
-    async function choose(row, reveal = true) {
-        selected = row.id; view = 0; detail.dataset.empty = 'false'; notice.textContent = ''; resetRemove();
+    // `keep`: the same card read again after a save stays on the picture shown.
+    async function choose(row, reveal = true, keep = false) {
+        selected = row.id; if (!keep) view = 0; detail.dataset.empty = 'false'; notice.textContent = ''; resetRemove();
         for (const node of shelf.querySelectorAll('.fv-cast-tile')) node.setAttribute('aria-pressed', String(node.dataset.id === selected));
-        card = {...row, images: row.thumbnail ? [{media: row.thumbnail, label: 'front'}] : []};
-        paint();
+        // The same card read again after a save keeps what it shows until the full card is here (no thumbnail flash);
+        // its revision is the list's now, so the shelf does not ask again meanwhile.
+        let shownRevision = null;
+        if (keep && card?.id === row.id) { shownRevision = card.revision; card = {...card, revision: row.revision}; }
+        else { card = {...row, images: row.thumbnail ? [{media: row.thumbnail, label: 'front'}] : []}; paint(); }
         if (reveal) element.dataset.detail = 'true';
         try {
             const full = await libraries[row.kind].get(row.id);
             if (disposed || selected !== row.id) return;
             card = {...full, kind: full.kind || row.kind}; paint();
-        } catch (error) { if (selected === row.id) notice.textContent = userMessage(error, t, t('Could not open it. Try again.', '未能打开，请重试。')); }
+        } catch (error) {
+            if (selected !== row.id) return;
+            notice.textContent = userMessage(error, t, t('Could not open it. Try again.', '未能打开，请重试。'));
+            // Not read: the shown card keeps its own revision, so the next refresh reads it again.
+            if (shownRevision !== null && card?.id === row.id) card = {...card, revision: shownRevision};
+        }
     }
     function paint() {
         if (!card) return;
         const images = card.images || [];
-        frame.dataset.kind = card.kind; frame.replaceChildren();
+        frame.dataset.kind = card.kind; frame.replaceChildren(); edit.dataset.fvTipUse = editUse(card.kind);
         const shown = images[view] || images[0];
         if (shown) { const image = el('img'); image.alt = ''; image.src = inputURL(fileOf(shown.media)); frame.append(image); }
         viewsRow.replaceChildren();

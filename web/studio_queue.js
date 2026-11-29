@@ -297,18 +297,25 @@ export function createStudioQueue(api, nodeId, {random = randomSeed, pollMs = 20
         }).finally(() => { refreshing = null; schedule(); });
         return refreshing;
     }
-    async function start(snapshot, {count = 1, repeat = false, seedIndex = -1, onAccepted = null, texts = null, textIndex = -1} = {}) {
+    async function start(snapshot, {count = 1, repeat = false, seedIndex = -1, onAccepted = null, texts = null, textIndex = -1, media = null, saved = null} = {}) {
         if (submitting) throw new Error('submitting');
         // One prompt per line: one request for each line, each with its own text.
         if (texts) {
             if (repeat || !Array.isArray(texts) || texts.some(text => typeof text !== 'string' || !text)) throw new Error('invalid_texts');
             count = texts.length;
+            // `media`: the media list each line takes ({node, assets, saved, assetsIndex}, one per line; `saved` is the list
+            // the saved workflow keeps, `assets` the one the request sends), or null to keep the
+            // request's own list for every line. `saved`: each line as the box shows it, kept in the saved workflow (the
+            // request's text may be expanded); null keeps the request's text.
+            if (media && (!Array.isArray(media) || media.length !== texts.length)) throw new Error('invalid_media');
+            if (saved && (!Array.isArray(saved) || saved.length !== texts.length)) throw new Error('invalid_texts');
         }
         if (!Number.isInteger(count) || count < 1 || count > 100) throw new Error('invalid_count');
         if (repeat && loop?.active) throw new Error('loop_active');
         if (!snapshot.output?.[nodeId]) throw new Error('missing_node');
         if ((repeat || count > 1) && !Number.isSafeInteger(snapshot.output[nodeId].inputs.seed)) throw new Error('linked_seed');
         const session = {snapshot: clone(snapshot), seedIndex, repeat, active: repeat, completed: 0, waiting: null, sending: true, onAccepted};
+        const savedLines = saved;
         if (repeat) loop = session;
         submitting = true; lastError = null; publish();
         try {
@@ -318,8 +325,15 @@ export function createStudioQueue(api, nodeId, {random = randomSeed, pollMs = 20
                 if (texts) {
                     session.snapshot.output[nodeId].inputs.text = texts[i];
                     // The saved workflow keeps the line it was made from, so reopening the work shows that text.
-                    const saved = session.snapshot.workflow?.nodes?.find(row => String(row.id) === nodeId);
-                    if (saved && textIndex >= 0 && Array.isArray(saved.widgets_values)) saved.widgets_values[textIndex] = texts[i];
+                    const saved = session.snapshot.workflow?.nodes?.find(row => String(row.id) === nodeId), lines = savedLines;
+                    if (saved && textIndex >= 0 && Array.isArray(saved.widgets_values)) saved.widgets_values[textIndex] = lines?.[i] ?? texts[i];
+                    const own = media?.[i];
+                    if (own && session.snapshot.output[own.node]) {
+                        session.snapshot.output[own.node].inputs.assets = own.assets;
+                        // Reopening the work shows the media that line took.
+                        const list = session.snapshot.workflow?.nodes?.find(row => String(row.id) === String(own.node));
+                        if (list && own.assetsIndex >= 0 && Array.isArray(list.widgets_values)) list.widgets_values[own.assetsIndex] = own.saved ?? own.assets;
+                    }
                 }
                 await submit(session, repeat || count > 1);
                 if (batch) { batch = {done: i + 1, total: count}; publish(); }

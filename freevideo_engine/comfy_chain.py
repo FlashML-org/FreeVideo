@@ -422,6 +422,8 @@ def register(host_factory=None):
         host.runner = runner
     RUNNER = runner
     server._freevideo_chain = True
+    from . import job_record
+    job_record.adopt_misplaced(runner.store_dir)
 
     def response(value, status=200):
         return web.json_response(value, status=status, headers={'Cache-Control': 'no-store'})

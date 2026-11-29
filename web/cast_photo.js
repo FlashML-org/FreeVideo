@@ -28,6 +28,18 @@ const VIEW_TITLES = Object.freeze({front: ['Front', '正面'], side: ['Side', '�
 const SHEET = Object.freeze({body: [736, 1302], face: [1030, 1302], gap: 48, ground: 'rgb(238 238 238)'});
 const ORIGINAL = 'photo:original';
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+// A row whose items wrap their words stands as a column (data-stack) where one word is wider than its item: on a
+// narrow window and in languages with long words, no word is cut or broken. Measured again when the row's width changes.
+function stackWhenTooWide(row, items) {
+    const fit = () => {
+        if (!row.isConnected) return;
+        delete row.dataset.stack;
+        if (items().some(node => node.offsetParent !== null && node.scrollWidth > node.clientWidth + 1)) row.dataset.stack = 'true';
+    };
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
+    observer?.observe(row);
+    return {fit, disconnect: () => observer?.disconnect()};
+}
 const tip = (node, name, use) => { node.dataset.fvTipName = name; if (use) node.dataset.fvTipUse = use; else delete node.dataset.fvTipUse; return node; };
 
 // The image client the views are made through. The engine removes a page upload when the job that sent it ends, and the
@@ -197,6 +209,8 @@ export function mountCastPhoto({container, api, text, viewURL, onState = () => {
     // The views, in the order of the sheet; the face cell is wider. A finished view opens in the image editor on click;
     // on hover it offers Draw again (and Use the photo on the face), and Restore after an edit.
     const grid = el('div', 'fv-cg-views');
+    // Four views in a row; two by two where a view's name has a word wider than its label (wear: one choice per line).
+    const stacks = [stackWhenTooWide(grid, () => [...grid.querySelectorAll('.fv-cp-label')]), stackWhenTooWide(wear, () => [...wear.children])];
     // edits: view → the view as edited in the image editor. own: view → a picture the user put in for it
     // ({file, url, ref}: ref is its upload to the engine, made only when a generation needs it).
     const edits = {}, own = {};
@@ -476,7 +490,7 @@ export function mountCastPhoto({container, api, text, viewURL, onState = () => {
         preset: file => { if (photoSlot && file && !generator.state().running) photoSlot.take([file]); },
         cancel: () => generator.stop(),
         destroy() {
-            disposed = true; clearTimeout(infoTimer); otherUsage.dispose(); picker?.dispose(); window.removeEventListener('pagehide', leaving);
+            disposed = true; clearTimeout(infoTimer); for (const stack of stacks) stack.disconnect(); otherUsage.dispose(); picker?.dispose(); window.removeEventListener('pagehide', leaving);
             // Cancel, close, Esc: the uploads go; the views stay in the library.
             leaving();
             for (const view of Object.keys(edits)) dropEdit(view);

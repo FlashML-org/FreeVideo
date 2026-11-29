@@ -110,7 +110,9 @@ def _find(target):
 
 FAMILIES = (('wan', re.compile(r'\.(?:self_attn|cross_attn)\.|\.ffn\.\d|^head\.head')),
             ('hunyuan', re.compile(r'double_blocks|single_blocks')),
-            ('ltx', re.compile(r'\.attn[12]\.')),
+            # LTX: its video attention (attn1, attn2) and its audio branch (audio_attn1/2, the audio-video cross
+            # attention both ways, audio_ff). This model's own layers are attn.orig.*, audio_proj_in/out.
+            ('ltx', re.compile(r'\.(?:audio_)?attn[12]\.|\.(?:audio_to_video|video_to_audio)_attn\.|\.audio_ff\.')),
             ('sd', re.compile(r'down_blocks|up_blocks|input_blocks|lora_te|text_model')))
 
 

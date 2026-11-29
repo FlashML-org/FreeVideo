@@ -380,8 +380,9 @@ def stage_overflow(directory, row, part_bytes):
     target = directory / row['file']
     prefixes = (target, target.with_suffix(target.suffix + '.partial'),
                 target.with_suffix(target.suffix + '.parallel_tmp'), directory / 'model.xet.incomplete')
-    ignored = ('.rejected-', '.hash-rejected-', '.interrupted-merge-',
-               '.restart-approved-', '.switch-retained-', '.oversized-', '.oversized-response-')
+    # Copies kept after a failure, by the names failed_copies knows (one list for every download), and merges stopped halfway.
+    from .failed_copies import REASONS
+    ignored = tuple('.%s-' % reason for reason in REASONS) + ('.interrupted-merge-',)
     for root, directories, files in os.walk(directory):
         directories[:] = [name for name in directories if name not in ('xet-cache', 'ms-cache', 'ms-home', 'hub-cache')
                           and not any(marker in name for marker in ignored)]

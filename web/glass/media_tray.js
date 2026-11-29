@@ -262,9 +262,14 @@ function layout(panel) {
     // An add tile alone on its row is as tall as a square.
     const gap = parseFloat(getComputedStyle(box).columnGap) || 0, square = `${Math.floor((box.clientWidth - gap * (cols - 1)) / cols)}px`;
     if (box.style.getPropertyValue('--fv-mt-square') !== square) box.style.setProperty('--fv-mt-square', square);
-    // The line of keys: words while they fit, else the AI and audio keys show their pictures only.
+    // The line of keys: words while they fit, else the AI and audio keys show their pictures only, and if the line is
+    // still too wide (a longer language), the key to saved creations shows its picture only too.
     const line = panel.fvMtActions;
-    if (line?.clientWidth) { line.dataset.compact = 'false'; if (line.scrollWidth > line.clientWidth + 1) line.dataset.compact = 'true'; }
+    if (line?.clientWidth) {
+        const over = () => line.scrollWidth > line.clientWidth + 1;
+        line.dataset.compact = 'false'; line.dataset.compactBrowse = 'false';
+        if (over()) { line.dataset.compact = 'true'; if (over()) line.dataset.compactBrowse = 'true'; }
+    }
     const span = `span ${rest}`;
     if (toolbar.style.gridColumn !== span) toolbar.style.gridColumn = span;
     const fit = rest === 1 ? 'one' : 'more';

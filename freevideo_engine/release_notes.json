@@ -1,41 +1,78 @@
 {
   "schema": 1,
-  "product_version": "0.6.17",
+  "product_version": "0.6.18",
   "en": {
-    "summary": "0.6.17 shows the settings each video was made with, completes prompt enhancement when the rewrite leaves out a reference, explains graphics driver, installation and update problems more clearly, fits narrow phone screens, and fixes several messages, layouts and keyboard behaviours.",
+    "summary": "0.6.18 brings back the media of an earlier video with Reuse settings, gives characters their own voices, lets each line of a batch use its own media, fits notices and the character dialog to narrow windows, keeps what the page saved in FreeVideo's own data, explains why ComfyUI does not start when CUDA finds no graphics card, and fixes the second pass after Preview first when extending a video.",
     "changes": [
-      "Prompts: When the rewrite still leaves out a reference after its correction, the missing label is added at the end of the scene and a note says so, instead of the enhancement failing; an incomplete rewrite now suggests using the original or editing the prompt instead of trying again. When a prompt asks someone to speak but does not include the words, a line under the prompt suggests putting the exact words in quotation marks.",
-      "Run settings: The Info tab in Create and Run details in Creations now show the quality level, seed and LoRAs a video was made with, and the sampling steps when they differ from the level's own; a video made with \"Preview first\" shows \"Light (Preview first)\". Compare shows the quality level and seed of both videos. On a phone, each item's label sits above its two values, and the Compare buttons move to a second row instead of being squeezed.",
-      "Image editing: An edit that needs only slightly more graphics memory than is free now starts, instead of being refused before it begins. When an image still cannot start, the message says how much graphics memory it needs and how much is free, and suggests closing other apps that use the graphics card or using fewer reference images, instead of mentioning the smallest size. On a Mac, the message does not give figures.",
-      "Image models: On a computer without an NVIDIA graphics card, the Models page in Settings and the image view's model picker now say \"Needs an NVIDIA graphics card\" instead of \"Not available on this computer\", and a failed generation suggests using Qwen-Image 2.1 instead.",
-      "Graphics driver cards: When the graphics card check stops without a reason and the NVIDIA driver is older than 580, the launcher asks you to update it and names the card and the driver version. An offline package checks the driver before it verifies its files. When the driver is installed but not running, the card says whether the card is disabled, its driver did not start, or Windows does not detect it, with the step for each. When FreeVideo is starting, the driver cards name the \"Retry launch\" button, and all their text appears in the interface language.",
-      "Setup and updates: On Linux, if the disk of the chosen installation folder cannot keep the files the FreeVideo environment needs, setup says so before anything is downloaded and suggests a folder in your home folder. The video model's code is downloaded in about 1 MB instead of about 56 MB. With an offline package, an engine update whose code is already in place returns to the start page instead of failing, and unreadable engine files no longer bring an update offer.",
-      "Multiple graphics cards: When FreeVideo is using one card because not every card was detected at startup, the Run status panel now says so and suggests restarting FreeVideo.",
-      "Assistant: When an assistant plans a film whose continued shots are too long for one video, the plan is refused at once with the shot named, instead of failing partway through filming; films started earlier can still reshoot their other shots, and the director in Autopilot reshoots such a shot as a new shot that starts from the last frame of the previous shot. In Autopilot, a task without a name is called \"Video\" or \"Image\" and shows its own prompt, instead of an earlier chat message.",
-      "Edit view: In the panel opened from \"Adjust\", the volume and text size sliders now have their own tips, instead of the tip for zooming. Esc closes the pop-up you are using first, such as prompt history, the @ reference list or the menu beside Generate, then the tour card, and only then clears the timeline selection.",
-      "Phone screens: At widths down to 320 px, the top bar shows the FreeVideo icon instead of the full logo so the view names fit, the buttons of Edit image move under the title instead of covering it, and a long hint in its prompt box shows on two lines. In the image view, the Generate area at the foot of the panel has a solid background and no longer covers the last settings. In the edit view, the player bar and the timeline tools take a second row instead of covering each other, and the prompt beside Generate shows whole lines.",
-      "Keyboard focus: Text boxes, menu items and options show one focus ring inside their edge, instead of a ring that was partly hidden or drawn twice, and the image view's prompt box shows its focus clearly in the light theme. Folding or opening the side panels of the image view, or the creations column, from the keyboard keeps the focus on the same control instead of sending it to the top of the page.",
-      "Layout: In the image view, when a download fails, \"Report a problem\" moves under the message when the two do not fit side by side, and words are no longer split. In the three-column layout, \"Video model not installed.\" above the Generate button is left-aligned like the line under it. Model names such as Qwen-Image 2.1 no longer break across lines, and they copy and search as written."
+      "Reuse settings: Reuse settings now also brings back the media an earlier video was made with; cards that were turned off stay turned off, and one Undo puts the whole panel back. When a file no longer exists, the notice names it and the rest is filled in. Reuse settings from Creations closes Creations first, so its notice can be seen. If you change the media afterwards, the \"Filled in\" notice and its Undo go away, as they already did when you change the prompt.",
+      "Characters: The New character and Edit character dialogs have a Voice section: choose audio or a video with sound in which only this person speaks, choose where the kept part starts, listen to it, and replace or remove it. Naming the character with @ in a prompt then adds its voice together with its pictures. After you save, the character details keep the current picture until the new one is ready, instead of flashing.",
+      "Media in prompts: When you turn off a media card, its place in the prompt is kept by name, such as [Turned off: cat.png], and the card is not sent to the model; turning it on again brings the label back. With One prompt per line, a line that names media with @ uses only that media, and the other lines use all media that is on; a character named with @ brings its own pictures and is written into the prompt as the subject. When a line names media that is turned off, not in Media or removed, the batch does not start and the message says which line and what to do.",
+      "Notices: A notice stays on one line when it fits and otherwise puts its buttons on a second row, also after the window is resized. Its words are never cut off; only a long file name is shortened. Between about 720 and 1064 px wide, notices are no longer squeezed. Closing an empty edit that is open elsewhere or still generating now keeps it without a notice. When making a prompt from a picture or video waits for another job, a plain note says so, without Report a problem, and clears itself. Once clicked, Report a problem reads \"Opened\" and does not open the same form again right away.",
+      "Narrow windows: In the character dialog, the tabs, view names and clothing options show whole words in every language at widths down to 320 px; when a word does not fit its tab, the tabs stand in a column, and the views go two by two. Under the prompt box, when the keys still do not fit after the AI and audio keys fold, \"From creations\" also shows only its icon.",
+      "Page check and opening screen: On a slow first start, the opening screen stays for up to two minutes instead of reporting that the creative workspace did not open; if the workspace opens after the card appeared, the card goes away by itself. FreeVideo's own scripts are no longer listed as errors of other ComfyUI extensions, and the card names the step that failed. The counting line on the opening screen follows the interface language.",
+      "Saved data and privacy: Prompt history, drafts and the other things the page keeps in the browser are now also kept in FreeVideo's user data, so they come back when you open FreeVideo at another address or in another browser. Deleting a creation also removes its prompt from the history; after the last creation is deleted, its prompt is also removed from ComfyUI's backup of unsaved workflow tabs, even when the page is not open.",
+      "Launcher: When CUDA cannot see any graphics card, the launcher no longer starts ComfyUI; it explains why and what to do: restart the computer, update the NVIDIA driver to 580 or newer, make sure the NVIDIA graphics card is enabled on a laptop, and open FreeVideo on the computer itself when connected through Remote Desktop. If the CUDA_VISIBLE_DEVICES environment variable hides every card, the message names it. When the driver is too old during the installation check, the message names the buttons on the page: Check again, and Continue after a restart.",
+      "Extending videos: After Preview first, running the second pass on the preview now finishes instead of stopping with an error. Long videos that have finished now appear in the job list.",
+      "LoRA check: A LoRA made only for the audio part of another model, such as one trained for the LTX-2.3 audio layers, is now reported as made for another model at every precision, instead of failing to merge in int8 or being let through in fp8 and bf16.",
+      "Connected assistants: Planning and generating a project's parts over HTTP, MCP and the command line works again. The planning report gives the same first and second passes that the jobs actually run, at every quality level and for previews. Reading a queued job no longer waits while another job is starting.",
+      "Downloads and offline packages: Pieces left by failed downloads for the Fast level are cleaned up by the same rule as other downloads, so they no longer pile up when a source cannot resume, and checking the transfer size no longer counts copies kept after a failure. An offline package is recognized even when its folder name differs in letter case or prefix; when the package folder is not above its files, an error is shown at once instead of waiting."
     ]
   },
   "zh": {
-    "summary": "0.6.17 写出每个视频所用的生成设置；提示词增强在改写漏掉素材引用时自动补全；显卡驱动、安装和更新的问题说明得更清楚；窄屏手机上也能完整显示；多处提示、排版和键盘操作得到修正。",
+    "summary": "0.6.18 的“复用设置”会带回早先视频用过的素材；人物可以有自己的声音；批量生成时每一行可以用自己的素材；提示条和人物对话框在窄窗口下也能完整显示；页面保存在浏览器里的内容也保存到 FreeVideo 自己的数据里；CUDA 找不到显卡时启动器会说明原因；延长视频时“先出预览”后继续二采不再出错。",
     "changes": [
-      "提示词：改写纠正后仍漏掉素材引用时，漏掉的标签会补在场景末尾并提示已补上，不再报错；改写结果不完整时，提示改为建议使用原文或修改提示词，不再让人重试。提示词要人说话却没有写出要说的话时，提示词下方会显示一行，建议用引号写出原话。",
-      "生成设置：创作面板的“信息”页和作品库的“运行详情”会写出视频所用的质量档位、种子和 LoRA，采样步数与档位默认不同时也会写出；用“先出预览”生成的视频写作“轻量（先出预览）”。“对比”会列出两个视频的质量档位和种子。在手机上，每一项的名称在上、两个值在下，对比工具栏的按钮放不下时换到第二排，不再被挤压。",
-      "图片编辑：所需显存只比可用显存多一点的编辑，现在可以开始生成，不再在开始前被拒绝。仍然无法开始时，提示会写明需要多少显存、当前可用多少，并建议关闭其他占用显卡的程序或减少参考图，不再提“最小尺寸”。在 Mac 上提示不写数字。",
-      "图像模型：在没有 NVIDIA 显卡的电脑上，设置的“模型”页和图片视图的模型选择器现在写“需要 NVIDIA 显卡”，不再写“这台电脑不支持”；生成失败时会建议改用 Qwen-Image 2.1。",
-      "显卡驱动提示：显卡检测没有给出原因就停止、而 NVIDIA 显卡驱动早于 580 时，启动器会显示要求更新驱动的卡片，并写明显卡型号和驱动版本；离线包会先检查驱动再校验文件。驱动已安装但未运行时，卡片会按 Windows 的设备状态说明是显卡被禁用、驱动未正常工作，还是 Windows 当前检测不到显卡，并给出对应的办法。启动 FreeVideo 时，驱动卡片中的按钮名为页面上实际的“重试启动”；卡片的全部文字（包括“检测到”一行）按界面语言显示。",
-      "安装与更新：在 Linux 上，所选安装位置所在的磁盘无法保存运行环境需要的文件时，安装程序会在下载之前说明，并建议改选主文件夹中的文件夹。下载视频模型代码时只需约 1 MB，不再是约 56 MB。使用离线包时，引擎代码已是最新的更新会回到启动页，不再显示失败；读不出引擎文件时，不再提示更新引擎。",
-      "多张显卡：启动时未能识别全部显卡、只使用一张显卡时，“运行状态”面板会写明这一点，并建议重启 FreeVideo。",
-      "助手：助手规划短片时，如果连续续接的镜头超过一个视频能容纳的长度，规划时就会拒绝并指出是哪个镜头，不再拍到中途才失败；之前已开拍的短片，其他镜头仍可重拍；AI 全自动里的导演遇到这种镜头，会改为从上一镜的最后一帧开始，作为新镜头重拍。AI 全自动中没有名称的任务显示为“视频”或“图片”，并显示任务自己的提示词，不再借用对话里较早的一条消息。",
-      "剪辑页：从“调整”打开的面板中，音量和文字大小滑块现在有各自的悬停提示，不再显示缩放的提示。按 Esc 时先关闭正在使用的弹出层（例如提示词历史、@ 引用列表或生成按钮旁的菜单），再关闭导览卡片，最后才清除时间线上的选区。",
-      "窄屏手机：窗口窄到 320 像素时，顶栏改为只显示 FreeVideo 图标，视图名称能完整显示；编辑图片的按钮移到标题下方，不再盖住标题，提示词框中较长的提示文字分两行显示。图片视图中，面板底部的生成区改为不透明底色，不再盖住最后几项设置。剪辑页的播放条和时间线工具放不下时换到第二行，不再互相遮挡；生成按钮旁的提示词按整行显示。",
-      "键盘焦点：文字输入框、菜单项和选项的焦点框改为画在框内的一圈，不再被遮住一部分或出现两层；图片视图的提示词框在浅色主题下获得焦点时也能看清。用键盘折叠或展开图片视图的侧栏或作品栏时，焦点留在原来的控件上，不再跳回页面最前面。",
-      "排版：图片视图中下载失败时，如果提示和“提交问题”放不下一行，“提交问题”会换到提示下面，单词不再从中间断开。三栏布局中，生成按钮上方的“视频模型未安装。”改为左对齐，与下面一行对齐。Qwen-Image 2.1 等模型名不再在中间折行，复制和查找时与原名一致。"
+      "复用设置：“复用设置”现在会一并带回早先视频用过的素材；当时关掉的卡仍是关闭的，点一次“撤销”就能恢复整个面板。文件已不存在时，提示会写出它的名字，其余内容照常填入。从作品库“复用设置”时会先关闭作品库，提示能看得到。之后再改素材，“已填入”提示和它的“撤销”会消失，和改提示词时一样。",
+      "人物：“新建角色”和“编辑角色”对话框新增“声音”一栏：选择一段只有这个人说话的音频或带声音的视频，选好保留部分从哪里开始，试听，也可以更换或移除。之后在提示词里用 @ 点名这个人物，声音会和图片一起带上。保存后，人物详情会保留当前的图片，等新图到了再换，不再先闪一下。",
+      "提示词里的素材：关掉一张素材卡时，提示词里它的位置会按名字保留，例如 [已关闭：cat.png]，这张卡不会发送给模型；重新打开后标签恢复。使用“每行一条提示词”时，用 @ 点名素材的那一行只用被点名的素材，其他行使用全部已打开的素材；用 @ 点名的人物会带上自己的图片，并作为主体写进提示词。某一行点名的素材已关闭、不在素材中或已移除时，批量不会开始，提示会写明是哪一行、该怎么做。",
+      "提示条：整句放得下时提示条保持一行，放不下时按钮换到第二行，调整窗口大小时会重新判断。提示里的文字不再被截断，只有较长的文件名会在末尾省略。窗口宽约 720 到 1064 像素时，提示条不再被挤得看不见。关闭一个空的剪辑时，如果它还在另一个窗口打开着，或者还有片段正在生成，会直接关闭并保留这个剪辑，不再弹出提示。从图片或视频生成提示词时，如果要等别的任务，会显示一行普通提示，不带“提交问题”按钮，任务结束后自动消失。点过“提交问题”后按钮显示“已打开”，短时间内不会重复打开同一张表单。",
+      "窄窗口：人物对话框在窄到 320 像素时，标签页、视角名和服装选项在各种语言中都显示完整的词；某个词在标签里放不下时，标签改为上下排列，视角改为两列两行。提示词框下方的按键在 AI 和音频按键折叠后仍放不下时，“从作品库选择”也只显示图标。",
+      "页面检查和开场画面：较慢的电脑第一次启动时，开场画面最多保留两分钟，不再先报“创作面板未能打开”；卡片出现后面板又打开了，卡片会自动消失。FreeVideo 自己的脚本不再被列为其他 ComfyUI 扩展的错误，卡片会写明是哪一步失败。开场画面上那行计数文字按界面语言显示。",
+      "保存的内容和隐私：页面保存在浏览器里的提示词历史、草稿等内容，现在也会保存到 FreeVideo 的用户数据中，换一个地址或换一个浏览器打开 FreeVideo 也能找回。删除作品时，它的提示词也会从历史中清除；删除最后一个作品后，ComfyUI 未保存工作流标签的备份里如果还留着那条提示词，也会一并删除，页面没打开时也一样。",
+      "启动器：CUDA 找不到任何显卡时，不再启动 ComfyUI，而是说明原因和下一步：重启电脑、把 NVIDIA 驱动更新到 580 或更新版本、笔记本请确认 NVIDIA 显卡已启用、通过远程桌面连接时请在这台电脑本机上打开 FreeVideo。如果是环境变量 CUDA_VISIBLE_DEVICES 把显卡都隐藏了，提示会写出这个变量。安装检查时显卡驱动太旧，提示里写的是页面上真实的按钮：“重新检查”，以及重启后点的“继续”。",
+      "延长视频：选“先出预览”后，再对预览继续二采能正常完成，不再中途报错。已结束的长视频会出现在任务列表里。",
+      "LoRA 检查：只针对其他模型音频部分的 LoRA（例如为 LTX-2.3 音频层训练的），在各种精度下都会提示“这是为其他模型制作的 LoRA”，不再在 int8 下报无法合并，也不会在 fp8、bf16 下被放行。",
+      "已连接的助手：通过 HTTP、MCP 和命令行规划并生成项目的各段，又能正常使用。规划报告里写的第一遍、第二遍与实际生成时一致，各档位和预览都是如此。读取排队中的任务时，不再因为另一个任务正在启动而等待。",
+      "下载和离线包：极速档下载失败留下的残片按其他下载同样的规则清理，下载源无法续传时不再越积越多；检查传输大小时，失败后保留的副本不再计入。离线包所在文件夹的名称大小写或前缀和文件不同时也能认出；包文件夹不在文件上方时会立即报错，不再一直等待。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.6.17",
+      "en": {
+        "summary": "0.6.17 shows the settings each video was made with, completes prompt enhancement when the rewrite leaves out a reference, explains graphics driver, installation and update problems more clearly, fits narrow phone screens, and fixes several messages, layouts and keyboard behaviours.",
+        "changes": [
+          "Prompts: When the rewrite still leaves out a reference after its correction, the missing label is added at the end of the scene and a note says so, instead of the enhancement failing; an incomplete rewrite now suggests using the original or editing the prompt instead of trying again. When a prompt asks someone to speak but does not include the words, a line under the prompt suggests putting the exact words in quotation marks.",
+          "Run settings: The Info tab in Create and Run details in Creations now show the quality level, seed and LoRAs a video was made with, and the sampling steps when they differ from the level's own; a video made with \"Preview first\" shows \"Light (Preview first)\". Compare shows the quality level and seed of both videos. On a phone, each item's label sits above its two values, and the Compare buttons move to a second row instead of being squeezed.",
+          "Image editing: An edit that needs only slightly more graphics memory than is free now starts, instead of being refused before it begins. When an image still cannot start, the message says how much graphics memory it needs and how much is free, and suggests closing other apps that use the graphics card or using fewer reference images, instead of mentioning the smallest size. On a Mac, the message does not give figures.",
+          "Image models: On a computer without an NVIDIA graphics card, the Models page in Settings and the image view's model picker now say \"Needs an NVIDIA graphics card\" instead of \"Not available on this computer\", and a failed generation suggests using Qwen-Image 2.1 instead.",
+          "Graphics driver cards: When the graphics card check stops without a reason and the NVIDIA driver is older than 580, the launcher asks you to update it and names the card and the driver version. An offline package checks the driver before it verifies its files. When the driver is installed but not running, the card says whether the card is disabled, its driver did not start, or Windows does not detect it, with the step for each. When FreeVideo is starting, the driver cards name the \"Retry launch\" button, and all their text appears in the interface language.",
+          "Setup and updates: On Linux, if the disk of the chosen installation folder cannot keep the files the FreeVideo environment needs, setup says so before anything is downloaded and suggests a folder in your home folder. The video model's code is downloaded in about 1 MB instead of about 56 MB. With an offline package, an engine update whose code is already in place returns to the start page instead of failing, and unreadable engine files no longer bring an update offer.",
+          "Multiple graphics cards: When FreeVideo is using one card because not every card was detected at startup, the Run status panel now says so and suggests restarting FreeVideo.",
+          "Assistant: When an assistant plans a film whose continued shots are too long for one video, the plan is refused at once with the shot named, instead of failing partway through filming; films started earlier can still reshoot their other shots, and the director in Autopilot reshoots such a shot as a new shot that starts from the last frame of the previous shot. In Autopilot, a task without a name is called \"Video\" or \"Image\" and shows its own prompt, instead of an earlier chat message.",
+          "Edit view: In the panel opened from \"Adjust\", the volume and text size sliders now have their own tips, instead of the tip for zooming. Esc closes the pop-up you are using first, such as prompt history, the @ reference list or the menu beside Generate, then the tour card, and only then clears the timeline selection.",
+          "Phone screens: At widths down to 320 px, the top bar shows the FreeVideo icon instead of the full logo so the view names fit, the buttons of Edit image move under the title instead of covering it, and a long hint in its prompt box shows on two lines. In the image view, the Generate area at the foot of the panel has a solid background and no longer covers the last settings. In the edit view, the player bar and the timeline tools take a second row instead of covering each other, and the prompt beside Generate shows whole lines.",
+          "Keyboard focus: Text boxes, menu items and options show one focus ring inside their edge, instead of a ring that was partly hidden or drawn twice, and the image view's prompt box shows its focus clearly in the light theme. Folding or opening the side panels of the image view, or the creations column, from the keyboard keeps the focus on the same control instead of sending it to the top of the page.",
+          "Layout: In the image view, when a download fails, \"Report a problem\" moves under the message when the two do not fit side by side, and words are no longer split. In the three-column layout, \"Video model not installed.\" above the Generate button is left-aligned like the line under it. Model names such as Qwen-Image 2.1 no longer break across lines, and they copy and search as written."
+        ]
+      },
+      "zh": {
+        "summary": "0.6.17 写出每个视频所用的生成设置；提示词增强在改写漏掉素材引用时自动补全；显卡驱动、安装和更新的问题说明得更清楚；窄屏手机上也能完整显示；多处提示、排版和键盘操作得到修正。",
+        "changes": [
+          "提示词：改写纠正后仍漏掉素材引用时，漏掉的标签会补在场景末尾并提示已补上，不再报错；改写结果不完整时，提示改为建议使用原文或修改提示词，不再让人重试。提示词要人说话却没有写出要说的话时，提示词下方会显示一行，建议用引号写出原话。",
+          "生成设置：创作面板的“信息”页和作品库的“运行详情”会写出视频所用的质量档位、种子和 LoRA，采样步数与档位默认不同时也会写出；用“先出预览”生成的视频写作“轻量（先出预览）”。“对比”会列出两个视频的质量档位和种子。在手机上，每一项的名称在上、两个值在下，对比工具栏的按钮放不下时换到第二排，不再被挤压。",
+          "图片编辑：所需显存只比可用显存多一点的编辑，现在可以开始生成，不再在开始前被拒绝。仍然无法开始时，提示会写明需要多少显存、当前可用多少，并建议关闭其他占用显卡的程序或减少参考图，不再提“最小尺寸”。在 Mac 上提示不写数字。",
+          "图像模型：在没有 NVIDIA 显卡的电脑上，设置的“模型”页和图片视图的模型选择器现在写“需要 NVIDIA 显卡”，不再写“这台电脑不支持”；生成失败时会建议改用 Qwen-Image 2.1。",
+          "显卡驱动提示：显卡检测没有给出原因就停止、而 NVIDIA 显卡驱动早于 580 时，启动器会显示要求更新驱动的卡片，并写明显卡型号和驱动版本；离线包会先检查驱动再校验文件。驱动已安装但未运行时，卡片会按 Windows 的设备状态说明是显卡被禁用、驱动未正常工作，还是 Windows 当前检测不到显卡，并给出对应的办法。启动 FreeVideo 时，驱动卡片中的按钮名为页面上实际的“重试启动”；卡片的全部文字（包括“检测到”一行）按界面语言显示。",
+          "安装与更新：在 Linux 上，所选安装位置所在的磁盘无法保存运行环境需要的文件时，安装程序会在下载之前说明，并建议改选主文件夹中的文件夹。下载视频模型代码时只需约 1 MB，不再是约 56 MB。使用离线包时，引擎代码已是最新的更新会回到启动页，不再显示失败；读不出引擎文件时，不再提示更新引擎。",
+          "多张显卡：启动时未能识别全部显卡、只使用一张显卡时，“运行状态”面板会写明这一点，并建议重启 FreeVideo。",
+          "助手：助手规划短片时，如果连续续接的镜头超过一个视频能容纳的长度，规划时就会拒绝并指出是哪个镜头，不再拍到中途才失败；之前已开拍的短片，其他镜头仍可重拍；AI 全自动里的导演遇到这种镜头，会改为从上一镜的最后一帧开始，作为新镜头重拍。AI 全自动中没有名称的任务显示为“视频”或“图片”，并显示任务自己的提示词，不再借用对话里较早的一条消息。",
+          "剪辑页：从“调整”打开的面板中，音量和文字大小滑块现在有各自的悬停提示，不再显示缩放的提示。按 Esc 时先关闭正在使用的弹出层（例如提示词历史、@ 引用列表或生成按钮旁的菜单），再关闭导览卡片，最后才清除时间线上的选区。",
+          "窄屏手机：窗口窄到 320 像素时，顶栏改为只显示 FreeVideo 图标，视图名称能完整显示；编辑图片的按钮移到标题下方，不再盖住标题，提示词框中较长的提示文字分两行显示。图片视图中，面板底部的生成区改为不透明底色，不再盖住最后几项设置。剪辑页的播放条和时间线工具放不下时换到第二行，不再互相遮挡；生成按钮旁的提示词按整行显示。",
+          "键盘焦点：文字输入框、菜单项和选项的焦点框改为画在框内的一圈，不再被遮住一部分或出现两层；图片视图的提示词框在浅色主题下获得焦点时也能看清。用键盘折叠或展开图片视图的侧栏或作品栏时，焦点留在原来的控件上，不再跳回页面最前面。",
+          "排版：图片视图中下载失败时，如果提示和“提交问题”放不下一行，“提交问题”会换到提示下面，单词不再从中间断开。三栏布局中，生成按钮上方的“视频模型未安装。”改为左对齐，与下面一行对齐。Qwen-Image 2.1 等模型名不再在中间折行，复制和查找时与原名一致。"
+        ]
+      }
+    },
     {
       "product_version": "0.6.16",
       "en": {
@@ -401,35 +438,6 @@
           "对话框和提示更易阅读：对话框与提示的文字不再受背景内容干扰，悬停提示只在名称显示不全时出现。",
           "输入更省心：数字框中输入超出范围的值时，会自动改回范围内并给出提示。清空 LoRA 强度后，会恢复为正在使用的强度。",
           "教程补充：新增导出 48 或 60 fps 视频的方法，以及 MOSS-Image 布局框的用法。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.5",
-      "en": {
-        "summary": "Image model downloads no longer pause while the image view only warms a model; export supports 48 and 60 fps; pictures are also saved to the output folder; LoRA choice uses FreeVideo's own menu; and face close-ups and failure messages are improved.",
-        "changes": [
-          "Image models: a download no longer pauses as if a video were generating when the image view only keeps or warms a model, a paused download says why, and Continue download starts it at once; a model folder or its files may be symbolic links (junctions on Windows) to another drive; a link that leads nowhere or to a damaged or different file says why and what to do next, and only that model fails; MOSS-Image warms up from its own files and renders normally on Windows with less than 24 GB of video memory; and when opened from ComfyUI, H3 Image allocates GPU memory as video generation does.",
-          "Export at 48 or 60 fps: Frame rate in the Export window now offers 48 and 60, with the frames in between made on the graphics card, cuts and still frames kept as they are and the sound copied unchanged; a full disk is reported as a full disk, and plainly too little space is said before the graphics card starts.",
-          "Face pictures of a character after a change of clothes: a Face picture framed too wide is redrawn larger once, a repaint that kept the old clothes is tried again, and when no face box is found the clothes are repainted inside a fixed area.",
-          "Pictures and seeds: each picture made or imported is also copied into the output folder as a file of its own, removed when the picture is deleted for good and switchable off in Settings; the dice next to Seed in the Image view fills in a random seed, and an empty Seed still draws a new one each time.",
-          "Choosing a LoRA: the LoRA choice opens FreeVideo's own menu, where a long list scrolls, typing filters it, LoRAs are grouped by folder and the keyboard works, in the dark and light themes and in narrow windows.",
-          "Failures say why and what to do next, continued: in the Edit view, the Image view, the Create panel, the generation progress card and notifications a failure states the cause and the next step and offers Report a problem, never a raw failure code; an engine stop, a failed model download and a video closed from its history name their reason, and a full disk during a download is named; a LoRA that stores one alpha for layers of different ranks is marked unusable before generation with the reason; an out-of-range picture setting is named.",
-          "Report a problem: for a known failure with a clear fix, that fix is shown first and the report can still be sent after it; the issue text the launcher fills in starts with the display adapter model for every kind of error.",
-          "Edit view subtitles: when the subtitle track holds only an empty line just added, Auto subtitles places the lines it heard without saying they replaced the subtitles there; when the lines there have words, the notice and its Undo are as before."
-        ]
-      },
-      "zh": {
-        "summary": "图像模型下载不再在预热时误停；导出支持 48 和 60 fps；图片同时保存到 output 文件夹；LoRA 选择改用 FreeVideo 自己的菜单，脸部特写与失败说明更完善。",
-        "changes": [
-          "图像模型：图像视图只是预热或保留模型时，图像模型下载不再以“视频生成中”暂停，暂停时写明实际原因，可用“继续下载”立即开始；模型文件夹、其子文件夹或模型文件通过符号链接（Windows 上也可用目录联接）放在其他磁盘时照常使用，链接失效或指向损坏、不同的文件时说明原因和下一步，图片页只把该模型标为出错；MOSS-Image 预热只读取自己的模型文件，Windows 上显存小于 24 GB 时可以正常出图；由 ComfyUI 打开时，H3 Image 使用与视频生成相同的显存分配方式。",
-          "导出 48 或 60 fps：导出窗口的“帧率”新增 48 和 60，中间帧在显卡上补出，剪切处和静止画面保持原样，声音原样复制；磁盘写满时直接说明磁盘已满，空间明显不足时在显卡开始工作前就会提示。",
-          "角色更换服装后的脸部特写：脸部特写取景过宽时放大重画一次；重画后仍是原来的衣服时自动重试；识别不到脸部位置时，在固定区域内重画衣服。",
-          "图片保存与种子：生成或导入的图片同时复制一份到 output 文件夹，副本是独立文件，图片永久删除时一并删除，可在设置中关闭；图像视图种子旁的骰子会填入一个随机种子，留空时仍每次随机。",
-          "LoRA 选择：选择 LoRA 时打开 FreeVideo 自己的菜单，长列表可以滚动，输入文字即可筛选，按文件夹分组，可用键盘操作，深色、浅色主题和窄窗口下都能正常使用。",
-          "失败时说明原因和下一步（续）：剪辑视图、图像视图、创作面板、生成进度卡片和通知中的失败都写明原因和下一步并可提交问题，不再显示原始错误代码；引擎停止、模型下载失败、从历史中关闭的视频也说明原因，下载时磁盘已满会直接说明；同一个 alpha 对应不同秩的 LoRA 在生成前即标为不可用并说明原因；图片设置超出范围时分别说明是哪一项。",
-          "提交问题：已知错误且已有明确建议时，先显示该建议，看完仍可继续提交；启动器预填的问题正文对各类错误都以显示适配器型号开头。",
-          "剪辑视图的字幕：字幕轨上只有刚添加的空字幕时，自动字幕直接写入识别结果，不再提示“识别出的字幕已替换原有字幕”；原有字幕带文字时，提示与“撤销”照旧。"
         ]
       }
     }

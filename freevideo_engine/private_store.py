@@ -636,7 +636,7 @@ def last_sweep(root=None):
 FORGOTTEN_DAYS = 30
 
 
-def forget_prompts(hashes, *, root=None, now=None):
+def forget_prompts(hashes, *, root=None, now=None, user_data=None):
     hashes = {h for h in hashes if isinstance(h, str) and re.fullmatch('[0-9a-f]{64}', h)}
     if not hashes:
         return
@@ -648,6 +648,55 @@ def forget_prompts(hashes, *, root=None, now=None):
                  if isinstance(when, (int, float)) and now - when < FORGOTTEN_DAYS * 86400}
         value.update(dict.fromkeys(hashes, now))
         _write(path, value)
+    # The histories kept for the page (user_store) lose those prompts now, not when a page next asks; a store of
+    # another root (a test's) is left to its own caller.
+    if root is None or user_data is not None:
+        _pending_forget(hashes, root=root)
+        retry_forget(root=root, user_data=user_data, now=now)
+
+
+# Prompts still to take out of the histories kept for the page: noted before the files are changed and cleared once
+# they are, with no time limit, so a forget that fails (a file held open, a full disk) is tried again by every cleanup,
+# and until then a read of those histories leaves the prompts out (user_store reads this list).
+FORGET_PENDING = 'user-data-forget.json'
+
+
+def forget_pending(*, root=None):
+    value = _read(store_root(root) / FORGET_PENDING)
+    return {key for key in value or () if isinstance(key, str) and re.fullmatch('[0-9a-f]{64}', key)} if isinstance(value, dict) else set()
+
+
+def _pending_forget(hashes, *, root=None, done=False):
+    path = store_root(root) / FORGET_PENDING
+    with LOCK:
+        value = _read(path) or {}
+        if done:
+            value = {key: when for key, when in value.items() if key not in hashes}
+        else:
+            value.update(dict.fromkeys(hashes, time.time()))
+        if value:
+            _write(path, value)
+        else:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+
+
+def retry_forget(*, root=None, user_data=None, now=None):
+    """Take the pending prompts out of the kept histories; returns whether none is left pending."""
+    waiting = forget_pending(root=root)
+    if not waiting:
+        return True
+    from . import user_store
+    try:
+        user_store.forget(waiting, folder=user_data, salt_root=root, now=now)
+    except OSError as error:
+        logging.warning('[FreeVideo] Kept prompt histories were not updated yet (%s); the next cleanup tries again.',
+                        type(error).__name__)
+        return False
+    _pending_forget(waiting, root=root, done=True)
+    return True
 
 
 def forgotten(texts, *, root=None, now=None):

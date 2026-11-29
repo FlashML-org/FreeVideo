@@ -202,6 +202,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     // One place sets what the status line says and how it looks.
     function show(text, state = '', fraction = null, quote = text, offerReport = true) {
         if (downloadOnly) { publishModel({text: text || ''}); return; }
+        busyNoteShown = false;
         wordsShown = false; delete status.dataset.words;
         statusText.textContent = text || '';
         undoKey.hidden = true; undoState = null;
@@ -246,6 +247,9 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     // A task the page cannot see (another workflow, another window) made the server answer busy: the key waits a while.
     const SERVER_BUSY_MS = 15000, BLOCKED_NOTE_MS = 3000;
     let serverBusyUntil = 0, busyTimer = 0, noteTimer = 0;
+    // The line says a running task held a rewrite or a prompt from media back: it goes by itself once nothing holds.
+    let busyNoteShown = false;
+    const heldBack = () => { serverBusyUntil = Date.now() + SERVER_BUSY_MS; clearTimeout(busyTimer); busyTimer = setTimeout(render, SERVER_BUSY_MS); };
     // busyReason(true) is the status line's sentence, busyReason() the key card's.
     const blockedWhy = (line = false) => String(busyReason(line) || '') || (Date.now() < serverBusyUntil ? errorText({message: 'busy'}) : '');
     let downloadOnly = false, pausing = false, modelReading = null;
@@ -416,6 +420,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         if (changed) onChange();
     }
     function render() {
+        if (busyNoteShown && !running && !blockedWhy()) show('');
         toggle.checked = Boolean(versions.value.enabled);
         label.title = input.disabled ? '' : enhancementHint;
         tabs.hidden = !versions.value.rewritten;
@@ -640,9 +645,10 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         running = Promise.resolve().then(execute).catch(error => {
             // Only a failure the user can act on is said; a cancel or a rewrite outdated by an edit says nothing.
             // A running task is no failure: the line says when the rewrite is available, and the key waits until then.
-            if (error?.message === 'busy') { serverBusyUntil = Date.now() + SERVER_BUSY_MS; clearTimeout(busyTimer); busyTimer = setTimeout(render, SERVER_BUSY_MS); }
+            if (error?.message === 'busy') heldBack();
             if (!disposed) show(['cancelled', 'stale'].includes(error?.message) ? '' : errorText(error), error?.message === 'busy' ? 'note' : 'error', null,
                 errorText({name: error?.name, message: error?.message, ramBytes: error?.ramBytes, characters: error?.characters, expanded: error?.expanded}), !ownFix(error));
+            if (error?.message === 'busy') busyNoteShown = true;
             throw error;
         }).finally(() => { running = null; cancelling = false; install.hidden = true; render(); });
         render();
@@ -773,9 +779,13 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         }
         running = Promise.resolve().then(execute).then(() => { publishReverse({state: 'done'}); return true; }).catch(error => {
             const message = error?.message;
-            const quiet = message === 'cancelled' || message === 'not_enabled';
+            // A running task is no failure: the line says when it is available and goes by itself once nothing holds,
+            // with no "Report a problem" (as the rewrite says it).
+            const busy = message === 'busy', quiet = busy || message === 'cancelled' || message === 'not_enabled';
+            if (busy) heldBack();
             show(reverseErrorText(error), quiet ? 'note' : 'error', null,
-                reverseErrorText({message, ramBytes: error?.ramBytes}));
+                reverseErrorText({message, ramBytes: error?.ramBytes}), !busy);
+            if (busy) busyNoteShown = true;
             publishReverse({state: quiet ? 'idle' : 'error', fraction: 0, noted: quiet});
             throw error;
         }).finally(() => { running = null; cancelling = false; install.hidden = true; input.readOnly = false; delete input.dataset.reversing; delete element.dataset.reversing; delete bar.dataset.reversing; render(); });

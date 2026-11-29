@@ -108,3 +108,10 @@
 .fv-cp[data-mode=image] .fv-cg-view[data-state=empty]{cursor:pointer}
 .fv-cp .fv-cg-view[data-own=true]{border-color:var(--fv-accent-line,#6db8fa)}
 .fv-cp-action.fv-cp-none{display:none}
+
+/* Narrow windows and long words: the clothes choices and the views' names wrap whole words and are never cut; a choice
+   or a name with a word wider than its box puts the row in one column, or the views two by two (data-stack). */
+.fv-cp .fv-cp-wear button{height:auto;padding:4px var(--fv-sp-4,4px);white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;line-height:1.25}
+.fv-cp .fv-cp-wear[data-stack=true]{grid-template-columns:minmax(0,1fr)}
+.fv-cp .fv-cp-label{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;line-height:16px;padding:2px var(--fv-sp-4,4px)}
+.fv-cp .fv-cg-views[data-stack=true]{grid-template-columns:repeat(2,minmax(0,1fr))}

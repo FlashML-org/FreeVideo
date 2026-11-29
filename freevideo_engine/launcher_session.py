@@ -1035,6 +1035,33 @@ class Session:
                 return 'install'
         return ''
 
+    def restart_button(self):
+        """(English, Chinese) of the main button the launcher shows when it opens again after a restart, as Main.qml names
+        it: an installation it can open starts it; a kept installation run resumes; a new installation starts on its first
+        page, which asks for the environment package first when one is needed."""
+        if self.selected:
+            return ('Update & launch', '更新并启动') if self._engine_update_after_restart() else ('Launch FreeVideo', '启动 FreeVideo')
+        if self.saved_setup.get('status') in ('running', 'failed', 'cancelled'):
+            return ('Check & resume', '检查并继续')
+        if self.runtime_needed():
+            return ('Choose environment package', '选择运行环境包')
+        return ('Continue', '继续')
+
+    def _engine_update_after_restart(self):
+        """What engine_update_pending() will say when a restart has read the installation again: restore marks an
+        engine update when this launcher's source differs from the installed one, and an older bundle is never offered."""
+        source = (self.selected or {}).get('source')
+        if not source:
+            return False
+        from .desktop_runtime import matching_source
+        from .release_notes import older
+        try:
+            if matching_source(self.source, Path(source)):
+                return False
+        except (OSError, ValueError):
+            return False
+        return not older(self.stamped(self.source, self.bundled_identity)[1], self.stamped(source, self.engine_identity)[1])
+
     def cleanup_downloads(self, remove=False):
         if not self.can_manage() or self.updater and self.updater.busy:
             self.explain_busy()
@@ -1687,6 +1714,9 @@ class Session:
             # Six reports said the driver was missing without saying whether a card was there.
             from .display_adapters import adapters, report_line
             raw += ('\n' if raw else '') + report_line(adapters())
+        from .launcher_issue import cuda_lines
+        # A failure about the GPU or the start of ComfyUI also says how many CUDA devices the driver showed.
+        raw += ''.join('\n' + line for line in cuda_lines(raw))
         pack_report = self.image_pack_report()
         if pack_report:
             # The existing ZIP exporter retains launcher/error.txt in full.
@@ -1720,8 +1750,11 @@ class Session:
             partial = target.with_name('.%s.%s.partial.zip' % (target.name, uuid.uuid4().hex[:8])) if overwrite else target
             replacing = False
             try:
+                # The count is read here, off the window's thread, when no ComfyUI start has read it.
+                from .launcher_issue import cuda_lines
+                text = notes + ''.join('\n' + line for line in cuda_lines(notes, read=True))
                 result = collect(root, root / 'machine.json', None, partial,
-                                 complete=True, extra_files=logs, notes=notes, progress=packed)
+                                 complete=True, extra_files=logs, notes=text, progress=packed)
                 if partial != target:
                     replacing = True
                     os.replace(io_path(partial), io_path(target))
@@ -3010,9 +3043,15 @@ class Session:
         own = (bool(row.get('error')) and not (self.error or self.browser_error or self.page_error)
                and not self.offline_page())
         repair_state = dict(can_repair=self.can_repair(), repairs_comfy=self.repairs_comfy(), unavailable=self.repair_unavailable())
-        launch = self.retry_kind() == 'launch'
+        retry = self.retry_kind()
+        launch = retry == 'launch'
         failure = self.both(lambda zh: launcher_failure(error, zh=zh, **repair_state, model_package=model_mismatch_package(raw_error, zh),
-                                                        exception=row.get('exception') if own else None, launch=launch))
+                                                        exception=row.get('exception') if own else None, launch=launch,
+                                                        check=retry == 'check'))
+        if retry == 'check' and '{button}' in failure.get('detail', ''):
+            # The sentence was translated with the placeholder; the button keeps its own name in the interface language.
+            from .i18n import fill
+            failure['detail'] = fill(failure['detail'], dict(button=self.t(*self.restart_button())))
         if failure.get('kind') == 'gpu-driver-missing':
             from .display_adapters import adapters, line, nvidia_driver_listed, only_other_vendors
             names = adapters()

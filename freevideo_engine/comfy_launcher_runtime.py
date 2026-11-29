@@ -1447,6 +1447,39 @@ class Controller:
         self.state = dict(self.state, selection=dict(self.selection))
         self.refresh_access_links()
 
+    def _stop_without_cuda_devices(self, command, env, directory, context):
+        """Stop before ComfyUI starts when the CUDA driver is there and shows no device.
+
+        ComfyUI would import Torch and quit on the same fact ("No CUDA GPUs are available") before it
+        loads any node, and the launcher could only report that it quit. The count is read in a child
+        with the environment ComfyUI gets, so a CUDA_VISIBLE_DEVICES that hides every card counts too.
+        A machine without the CUDA driver library (AMD, Intel, Mac), a read that fails, a CPU-only
+        control process and a started device executor all go on as before.
+        """
+        if sys.platform == 'darwin' or '--cpu' in command or env.get('FREEVIDEO_EXECUTOR_DEVICE'):
+            return
+        from . import cuda_inventory
+        found = cuda_inventory.count_devices(env)
+        visible = env.get('CUDA_VISIBLE_DEVICES')
+        if found is not None:
+            cuda_inventory.remember(found, visible)
+        if not cuda_inventory.has_no_devices(found):
+            return
+        lines = ['[CUDA_NO_DEVICES] CUDA found no usable NVIDIA graphics card; ComfyUI was not started.',
+                 cuda_inventory.report_line(found, visible)]
+        if visible is not None:
+            # Only the variable is the cause when the driver shows a card without it: the card says so then.
+            free = cuda_inventory.count_devices({name: value for name, value in env.items() if name != 'CUDA_VISIBLE_DEVICES'})
+            if free and free.get('library') is True and free.get('init') == 0 and (free.get('count') or 0) > 0:
+                lines.append('CUDA devices without CUDA_VISIBLE_DEVICES: %d' % free['count'])
+        card = cuda_inventory.named_card()
+        if card:
+            lines.append('nvidia-smi lists: ' + card)
+        log = io_path(self.server_log)
+        log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        from .failure_details import startup_failure
+        raise RuntimeError(startup_failure('ComfyUI could not start.', directory / 'comfy.log', context=context))
+
     def _connect_comfy(self):
         retry, self._scope_retry = self._scope_retry, False
         self.state = {key: value for key, value in self.state.items()
@@ -1616,6 +1649,8 @@ class Controller:
                        if runtime_alias.system_long_paths() else command)
         env = launch_view.environment_view(env, view)
         from .windows_ux import external_python
+        if managed:
+            self._stop_without_cuda_devices(command, env, directory, context)
         with self._server_lock, external_python(), io_path(self.server_log).open('wb') as log:
             if self._closed or self.cancelled.is_set():
                 raise RuntimeError('ComfyUI startup cancelled')

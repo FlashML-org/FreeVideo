@@ -364,6 +364,12 @@ def normalize(value, *, port=None):
     return result
 
 
+def upscale_factor(spec):
+    """The learned upscale factor a generate spec is sampled with: its level's factor for two passes; 2 for one pass
+    and for a preview, which stays the quick half-size first pass. The job's graph and its plan both read it here."""
+    return spec.get('upscale_factor', 2) if spec['two_pass'] and not spec['preview'] else 2
+
+
 def comfy_prompt(spec, node, *, prompt, assets, refine_from=''):
     """The ComfyUI API-format graph for one generate job; media are files in ComfyUI input."""
     from ..lora_triggers import apply_triggers
@@ -377,8 +383,8 @@ def comfy_prompt(spec, node, *, prompt, assets, refine_from=''):
         inputs['first_frame_reference'] = True
     if spec.get('step_cache'):
         inputs['step_cache'] = spec['step_cache']
-    if spec.get('upscale_factor', 2) != 2 and spec['two_pass'] and not spec['preview']:
-        inputs['upscale_factor'] = '%g' % spec['upscale_factor']
+    if upscale_factor(spec) != 2:
+        inputs['upscale_factor'] = '%g' % upscale_factor(spec)
     graph = {node: {'class_type': 'FreeVideoGenerate', 'inputs': inputs,
                     '_meta': {'title': 'FreeVideo · ' + (spec.get('label') or 'Agent job')}}}
     if assets:
@@ -400,3 +406,9 @@ def upscale_prompt(node, preview_video):
                   two_pass=True, base_steps=8, refine_steps=3, force_regenerate=False, preview=False,
                   refine_from=preview_video)
     return {node: {'class_type': 'FreeVideoGenerate', 'inputs': inputs, '_meta': {'title': 'FreeVideo · Second pass'}}}
+
+
+def from_comfy(source, *, resolve=None):
+    """The reverse of comfy_prompt: a generate request from an old workflow or a video's tags (agent/spec_comfy.py)."""
+    from .spec_comfy import from_comfy as read
+    return read(source, resolve=resolve)

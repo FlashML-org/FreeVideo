@@ -1494,6 +1494,9 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
              step_cache=None, upscale_factor=2, allow_empty_prompt=False, upscale_from=None, upscale_to=None,
              fast_mode=None, shown_estimate=None):
     from .comfy_environment import NOT_DISPATCHED, control_process
+    # Not only under the first `continue_from` check: the second pass of a preview takes continue_from from the
+    # preview's saved command further down, and the checks after that use this name too.
+    from .continuation import validate_route
     if control_process(environ):
         raise RuntimeError(NOT_DISPATCHED)
     if upscale_to not in (None, '', '4k', 'fast'):
@@ -1518,7 +1521,6 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     if type(hide_tail) is not bool:
         raise ValueError('Hide tail must be a boolean')
     if continue_from is not None:
-        from .continuation import validate_route
         validate_route(two_pass=two_pass, preview=preview, refine_from=refine_from)
     if type(two_pass) is not bool:
         raise ValueError('Two-pass generation must be a boolean')

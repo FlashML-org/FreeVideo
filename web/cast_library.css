@@ -74,3 +74,35 @@
 /* A character's sheet (four views in a row) takes a whole row of the small slots, at about its own shape, whole. */
 .fv-cast-dialog[data-kind=character] .fv-cast-views .fv-cast-slot[data-label=sheet]{grid-column:1 / -1;aspect-ratio:auto;min-height:96px}
 .fv-cast-library[data-kind=character] .fv-cast-avatar img[data-shape=face]{object-position:50% 40%;object-view-box:none}
+
+/* A character's voice, under the pictures: Add voice, or the chosen file with its play bar, start and kept stretch. */
+.fv-cast-voicefield{display:flex;flex-direction:column;gap:8px;margin-top:16px;padding-top:12px;border-top:1px solid var(--fv-border)}
+.fv-cast-vf-title{font-weight:var(--fv-medium,500)}
+.fv-cast-dialog .fv-cast-vf-add{align-self:flex-start}
+.fv-cast-vf-main{display:flex;flex-direction:column;gap:8px;min-width:0}
+.fv-cast-vf-name{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--fv-muted)}
+.fv-cast-vf-player{min-width:0}
+.fv-cast-vf-player audio{display:block;width:100%}
+.fv-cast-vf-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-width:0}
+.fv-cast-vf-startbox{display:flex;align-items:center;gap:8px;flex:none}
+.fv-cast-vf-label{color:var(--fv-muted)}
+.fv-cast-vf-step{display:inline-flex;align-items:center;height:32px;border:1px solid var(--fv-border);border-radius:var(--fv-r-sm,8px);background:var(--fv-raised)}
+.fv-cast-dialog .fv-cast-vf-step button{width:32px;min-height:30px;height:30px;padding:0;border:0;background:transparent;font-size:16px;line-height:1}
+.fv-cast-dialog .fv-cast-vf-step button:hover:not(:disabled){background:var(--fv-hover)}
+.fv-cast-vf-start{width:52px;height:30px;padding:0 2px;border:0;outline:0;background:none;color:var(--fv-ink);font:inherit;font-variant-numeric:tabular-nums;text-align:right;-moz-appearance:textfield}
+.fv-cast-vf-start::-webkit-inner-spin-button,.fv-cast-vf-start::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.fv-cast-vf-step:focus-within{outline:2px solid var(--fv-accent);outline-offset:2px}
+.fv-cast-vf-unit{padding:0 4px 0 2px;color:var(--fv-muted)}
+.fv-cast-vf-keeps{flex:1 1 auto;min-width:0;color:var(--fv-muted)}
+.fv-cast-vf-hold{white-space:nowrap}
+.fv-cast-vf-keys{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-left:auto;min-width:0}
+.fv-cast-vf-error{color:var(--fv-danger)}
+.fv-cast-vf-short .fv-cast-vf-step{border-color:var(--fv-danger)}
+/* The number sits on the stepper's own face; the dialogs' field look (glass/library.css) and its focus ring belong to the box. */
+:root:root .fv-cast-dialog .fv-cast-vf-step input.fv-cast-vf-start.fv-cast-vf-start{border:0;background:transparent;box-shadow:none}
+:root:root .fv-cast-dialog .fv-cast-vf-step input.fv-cast-vf-start.fv-cast-vf-start:focus-visible{outline:0}
+/* The tabs share the width and wrap their words (never inside one); where a word is wider than its tab they stand one
+   under another (data-stack, cast_library.js). */
+.fv-cast-dialog .fv-cast-tabs button{flex:1 1 0;min-width:0;height:auto;padding:5px 6px;white-space:normal;overflow-wrap:normal;word-break:normal;hyphens:manual;line-height:1.25}
+.fv-cast-tabs[data-stack=true]{flex-direction:column}
+.fv-cast-dialog .fv-cast-tabs[data-stack=true] button{flex:none}

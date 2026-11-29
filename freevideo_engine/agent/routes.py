@@ -312,15 +312,18 @@ def capabilities(port, jobs):
 
 
 def plan(port, value, jobs=None):
-    from ..two_pass import plan as sampling_plan
+    from ..two_pass import plan as sampling_plan, sampling_canvas
     from ..geometry import geometry
     spec = specs.normalize(value, port=port)
     result = dict(spec={k: v for k, v in spec.items() if k != 'depends_on'}, warnings=[])
     if spec['kind'] != 'generate' or spec.get('refine_from'):
         return result
-    from .jobs import continuation_problems, cut_problems, middle_problems, part_prompt_problems, parts_problems
-    problems = (continuation_problems(spec) + cut_problems(spec, spec['seconds']) + middle_problems(spec)
-                + part_prompt_problems(spec))
+    from .jobs import (continuation_problems, cut_problems, middle_problems, original_audio_problems, part_prompt_problems,
+                       parts_problems)
+    # First, as on submit: an audio file used as it is replaces the seconds with its own length for every later check.
+    problems = original_audio_problems(spec, port.input_root)
+    problems += (continuation_problems(spec) + cut_problems(spec, spec['seconds']) + middle_problems(spec)
+                 + part_prompt_problems(spec))
     if jobs is not None:
         problems += parts_problems(spec, jobs.port.chain_runner(), work=jobs.continued_work(spec),
                                    planned=jobs.planned_parts(spec))
@@ -328,14 +331,18 @@ def plan(port, value, jobs=None):
         problems += parts_problems(spec, None)
     if problems:
         raise specs.SpecError(problems)
+    result['spec'] = {k: v for k, v in spec.items() if k != 'depends_on'}
     if jobs is not None:
         jobs.require_continuation(spec)
         if spec.get('continue_from') and not jobs.continuation_ready():
             from .jobs import continuation_unavailable
             raise continuation_unavailable()
     canvas = geometry(spec['width'], spec['height'], seconds=spec['seconds'])
-    passes = sampling_plan(canvas, spec['two_pass'], spec['task'], base_steps=spec['base_steps'],
-                           refine_steps=spec['refine_steps'])
+    # What the job will sample, decided as the generation decides it: a preview keeps the requested canvas and its
+    # half-size first pass; a small size is rendered larger; the factor is the one the job's graph carries.
+    sampled, _ = sampling_canvas(canvas, staged=spec['preview'])
+    passes = sampling_plan(sampled, spec['two_pass'], spec['task'], base_steps=spec['base_steps'],
+                           refine_steps=spec['refine_steps'], staged=spec['preview'], scale=specs.upscale_factor(spec))
     result['geometry'] = {k: canvas[k] for k in ('width', 'height', 'frames', 'seconds', 'fps', 'latent_frames')}
     result['sampling'] = dict(two_pass=passes['enabled'], total_steps=passes['total_steps'],
                               first_pass=passes.get('first'), second_pass=passes.get('second') if passes['enabled'] else None)

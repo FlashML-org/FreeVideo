@@ -27,7 +27,7 @@ import { createUpscaleOffer, upscaleChoices, UPSCALE_USE, UPSCALE_QUEUED, UPSCAL
 import { createStudioQueue, randomSeed, turnNodeOn } from './studio_queue.js';
 import { isNetworkTypeError, connectionLostText, wrappedFetchOnly } from './browser_extension.js';
 import { newEngineExit, engineExitText, watchEngineExit, refreshLoopStalls } from './engine_exit.js';
-import { attachReferencePicker, referenceItems, enhancementMedia, syncReferencePrompt, referenceInputs, mentionAt, handleNames, mediaRows } from './prompt_references.js';
+import { attachReferencePicker, referenceItems, enhancementMedia, syncReferencePrompt, referenceInputs, mentionAt, handleNames, mediaRows, withoutReferenceGaps, requestRow } from './prompt_references.js';
 import { attachTermSuggest } from './prompt_terms.js';
 import { problem as timedProblem, timedText, parse as timedParse } from './timed_prompt.js';
 import { castInRows, expandCast, mentionHandle, mentionState, mentionedIds, restoreCast, withCharacter, MAX_PICTURES_EACH } from './cast_mention.js';
@@ -35,6 +35,7 @@ import { attachMentionOverlay } from './cast_overlay.js';
 import { openCastLibrary } from './cast_source.js';
 import { uploadMedia } from './media_upload.js';
 import { reconcileLoraTriggers, promptLines } from './lora_triggers.js';
+import { batchMedia, AT_WORD } from './batch_line_media.js';
 import { createVerdicts, describeVerdict, feedbackDraft } from './lora_check.js';
 import { FAST_EFFORT, FAST_OPTION_TEXT, continuationUpscale, createSamplingEffort, effortFor, effortsFrom, fastAnswered, fastOfferOf, fastUnavailableText, passSwitch, stepCacheOf, upscaleOf, withFastLevel } from './sampling_effort.js';
 import { fastPackControl } from './fast_pack.js';
@@ -48,7 +49,8 @@ import { createFrameChip, createFrameIcon, createPopChip } from './glass/frame_p
 import { createWarm } from './studio_warm.js';
 import { attach as attachPlayer } from './glass/player_bar.js';
 import { enlarged, toggleEnlarge } from './video_enlarge.js';
-import { framesOf, savedPrompt, savedSettings } from './result_reuse.js';
+import { differs, framesOf, savedPrompt, savedSettings } from './result_reuse.js';
+import { filledReceipt, undoable } from './reuse_media.js';
 import { addVideoLabel, addVideoModel, missingVideoText, videoModelState } from './video_model.js';
 import { createPromptEnhancer, queueBusyWhy } from './prompt_enhance.js';
 import { requestText, shownRewrite } from './prompt_sections.js';
@@ -1026,7 +1028,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const enhancer = createPromptEnhancer({node, input: prompt, editor: promptEditor, api, t, starter, issueButton, busyReason: line => enhanceBusy(line),
         speech: () => voiceFromPrompt(),
         // One rewrite runs at a time, so the subjects of the text it was given are the ones its numbers refer to.
-        prepare: text => { const out = expandCast(timedRun() ? timedText(text, Number(value(node, 'seconds'))) : text, mediaRows(node), {continued: Boolean(extension.source)}); rewriteSubjects = out.subjects; return out.text; },
+        // Placeholders of media taken out or turned off name nothing the model is given: left out, as in the request.
+        prepare: text => { text = withoutReferenceGaps(text, mediaRows(node), t); const out = expandCast(timedRun() ? timedText(text, Number(value(node, 'seconds'))) : text, mediaRows(node), {continued: Boolean(extension.source)}); rewriteSubjects = out.subjects; return out.text; },
         restore: text => restoreCast(text, rewriteSubjects), display: text => shownRewrite(text, t('en', 'zh')) ?? text,
         // The rewrite has its own report; the video's report entry is not touched.
         onReport: row => { node.freevideoPromptReportId = row.rewrite_report_id || row.report_id; },
@@ -2289,7 +2292,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         },
         onChange: () => { syncHistory(); const count = worksColumn ? worksColumn.rows().length : 0; if (count !== shownCount) { shownCount = count; fitPreview(); } },
         // The info page's Reuse settings fills the panel as the result bar's does.
-        onReuse: async row => { const saved = await savedSettings(api, row); if (saved) reuse.apply(saved); }});
+        onReuse: async row => { const saved = await savedSettings(api, row); if (saved) reuse.fill(saved); }});
     recentCount = () => worksColumn.rows().length;
     cleanup.push(() => worksColumn.dispose());
     // Phones have no rail; Creations is the top bar's works entry, there at every width.
@@ -2317,18 +2320,33 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (![...mp.options].some(option => Number(option.value) === pixels)) { const option = el('option', `${pixels.toFixed(2)} MP`); option.value = pixels; mp.append(option); }
         mp.value = String(pixels); syncCanvasSize();
     }
+    // The media list Reuse settings fills: the Media node's ({rows}), or null when the panel has none it can fill.
+    const reuseMedia = () => {
+        const assets = mediaNode && widget(mediaNode, 'assets');
+        if (!assets || swapState(mediaNode)) return null;
+        try { const rows = JSON.parse(assets.value || '[]'); return Array.isArray(rows) ? {rows} : null; } catch { return null; }
+    };
     const reuse = {
         now: saved => {
             const sizeLocked = dimensionsLinked || Boolean(extension.source), lengthLocked = linked(node, 'seconds') || Boolean(extension.source);
             return {text: prompt.disabled ? saved.text : requestText(prompt.value, node.properties?.freevideo_prompt_versions), width: sizeLocked ? saved.width : Number(value(node, 'width')),
                 height: sizeLocked ? saved.height : Number(value(node, 'height')),
                 frames: lengthLocked ? saved.frames : framesOf(seconds.value), seconds: Number(seconds.value),
-                seed: linked(node, 'seed') || !widget(node, 'seed') ? saved.seed ?? null : Number(value(node, 'seed'))};
+                seed: linked(node, 'seed') || !widget(node, 'seed') ? saved.seed ?? null : Number(value(node, 'seed')),
+                media: reuseMedia()};
         },
         apply: saved => {
             reuseApplying = true;
             try {
+                // The media list goes first, so the prompt written after it is not numbered again for the change; the
+                // labels the prompt box remembers start over from the list filled.
+                const assets = saved.media && reuseMedia() && widget(mediaNode, 'assets');
+                if (assets) {
+                    assets.value = JSON.stringify(saved.media.rows); mediaNode.graph?.change();
+                    window.dispatchEvent(new CustomEvent('freevideo-media', {detail: mediaNode.id}));
+                }
                 if (!prompt.disabled) { set(node, 'text', saved.text); window.dispatchEvent(new CustomEvent('freevideo-reference-prompt', {detail: node.id})); }
+                if (assets) syncReferencePrompt(node, t, true);
                 if (!dimensionsLinked && !extension.source) setSize(saved.width, saved.height);
                 if (saved.seconds !== null && !linked(node, 'seconds') && !extension.source) {
                     seconds.value = String(saved.seconds);
@@ -2338,10 +2356,16 @@ export function openStudio(node, {extendFrom = null} = {}) {
                 if (saved.seed != null && !linked(node, 'seed') && widget(node, 'seed')) { set(node, 'seed', saved.seed); seed.value = String(saved.seed); }
             } finally { reuseApplying = false; }
         },
+        // An edit of the panel: its controls, or the Media node's list (the tray says so with 'freevideo-media').
         onEdit: listener => {
             const heard = () => { if (!reuseApplying) listener(); };
+            const media = event => { if (mediaNode && event.detail === mediaNode.id) heard(); };
             controls.addEventListener('input', heard, true); controls.addEventListener('change', heard, true);
-            return () => { controls.removeEventListener('input', heard, true); controls.removeEventListener('change', heard, true); };
+            window.addEventListener('freevideo-media', media);
+            return () => {
+                controls.removeEventListener('input', heard, true); controls.removeEventListener('change', heard, true);
+                window.removeEventListener('freevideo-media', media);
+            };
         },
     };
     // The library opened from elsewhere hands Reuse settings to this panel once it is in front
@@ -2349,7 +2373,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const reuseCommand = event => {
         const detail = event.detail;
         if (detail?.id !== 'settings.reuse' || detail.handled || !detail.saved || !dialog.open) return;
-        reuse.apply(detail.saved); detail.handled = true;
+        reuse.fill(detail.saved); detail.handled = true;
     };
     window.addEventListener('freevideo-command', reuseCommand); cleanup.push(() => window.removeEventListener('freevideo-command', reuseCommand));
     let reportTipTimer = null, watchedRun = false, reportTipFor = null, shownReport = null, freshVideo = null;
@@ -2589,6 +2613,64 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const linesUsable = () => !linked(node, 'text') && !linked(node, 'conditioning');
     const byLine = () => runMode === 'batch' && perLine.checked && linesUsable();
     const lineTexts = () => promptLines(shown(value(node, 'text')), (node.properties?.[LORA_TRIGGERS] || []).map(row => row?.words));
+    // One prompt per line: a line that names media with @ takes only that media (batch_line_media.js). References from
+    // connected nodes travel outside the media list, so then every line takes all of them.
+    const mediaFromNodes = media => Boolean(media?.inputs?.some(input => [...referenceInputs, 'reference_audio'].includes(input.name) && input.link != null));
+    function lineMediaProblem(texts) {
+        if (!mediaNode || swapState(mediaNode)) return '';
+        return lineProblemText(batchMedia(texts, mediaRows(node), {connected: mediaFromNodes(mediaNode)}).lines);
+    }
+    // The first line with a label that names no media that is on, said as the status line says it.
+    function lineProblemText(lines) {
+        const at = lines.findIndex(line => line.problem), problem = lines[at]?.problem;
+        if (!problem) return '';
+        const words = {line: at + 1, label: problem.label};
+        return problem.removed
+            ? t('Line {line} names media that was removed. Add it again and name it with @, or remove it from this line.',
+                '第 {line} 行引用的素材已被移除。请重新添加，再用 @ 引用；或从这一行删除。', words)
+            : problem.off
+                ? t('Line {line} names {label}, which is turned off in Media. Turn it on, or remove it from this line.',
+                    '第 {line} 行引用的 {label} 在素材中已关闭。请打开它，或从这一行删除。', words)
+                : t('Line {line} names {label}, which is not in Media. Add it to Media, or remove it from this line.',
+                    '第 {line} 行引用的 {label} 不在素材中。请在素材中添加，或从这一行删除。', words);
+    }
+    // The texts and media lists the lines' requests carry, from the request's own media list (the one the engine reads).
+    // Each line's characters become <Subject N> for that line's media, as the box's text does for one request.
+    function lineRequests(snapshot, texts) {
+        const link = snapshot.output[node.id]?.inputs?.media, mediaId = Array.isArray(link) ? String(link[0]) : null;
+        const media = mediaId ? snapshot.output[mediaId] : null;
+        let rows = null;
+        try { rows = typeof media?.inputs?.assets === 'string' ? JSON.parse(media.inputs.assets) : null; } catch { rows = null; }
+        // Without the list, or while Replace person is on, each line goes as written but without placeholders; the saved work keeps it.
+        if (!Array.isArray(rows) || swapState(mediaNode)) return {texts: texts.map(text => withoutReferenceGaps(text, rows, t)), saved: texts, media: null, note: false, problem: ''};
+        // Whether references come from connected nodes is read from the request itself, as the lines are split.
+        const connected = [...referenceInputs, 'reference_audio'].some(name => Array.isArray(media.inputs[name]));
+        // The lines are matched against the Media node's own rows: the request's rows leave out the names of pictures and
+        // characters, and "@Su Wan" is found by the character's name. They are the same rows when they send as the
+        // request does; otherwise the request's rows are used as they are.
+        let full = rows;
+        try { const own = mediaRows(node); if (JSON.stringify(own.map(requestRow)) === JSON.stringify(rows)) full = own; } catch { full = rows; }
+        rows = full;
+        const plan = batchMedia(texts, rows, {connected}), continued = Boolean(extension.source);
+        const problem = lineProblemText(plan.lines);
+        // What each request carries (characters as subjects) and what its saved workflow shows: the line as written.
+        // A placeholder of media taken out or turned off names nothing the model is given: it is not sent.
+        const sent = plan.lines.map(line => expandCast(withoutReferenceGaps(line.text, rows, t), line.rows, {continued}).text), saved = plan.lines.map(line => line.text);
+        if (plan.whole || !plan.lines.some(line => line.named)) return {texts: sent, saved, media: null, note: plan.note, problem};
+        const assetsIndex = mediaNode?.widgets?.findIndex(w => w.name === 'assets') ?? -1;
+        // Each line's request carries its rows as the Media node sends them; its saved workflow keeps them whole.
+        return {texts: sent, saved, note: false, problem, media: plan.lines.map(line => ({node: mediaId, assets: JSON.stringify(line.rows.map(requestRow)), saved: JSON.stringify(line.rows), assetsIndex}))};
+    }
+    // "@" stays on one line with the word after it ("@ does", "@ 不会"): an inline block, so a find on the page still matches.
+    function holdAt(element) {
+        const text = element.lastChild;
+        const found = text?.nodeType === 3 ? AT_WORD.exec(text.data) : null;
+        if (!found) return;
+        const after = text.splitText(found.index), rest = after.splitText(found[0].length);
+        const hold = el('span', after.data); hold.style.display = 'inline-block';
+        after.replaceWith(hold); void rest;
+    }
+    const mediaReferences = () => mediaRows(node).filter(row => row?.enabled !== false && row?.role === 'reference').length;
     prompt.addEventListener('input', () => { if (byLine()) updateRunButton(); });
     perLine.onchange = () => { node.properties.freevideo_batch_lines = perLine.checked; rememberPromptDraft(api, node); updateRunButton(); };
     const modeHelp = el('p', '', 'fv-muted'); optionsPanel.append(modeHelp);
@@ -2857,7 +2939,11 @@ export function openStudio(node, {extendFrom = null} = {}) {
             if (count.value !== shownCount) { count.value = shownCount; count.fvAtPaint?.(); }
         }
         put(perLineField, 'hidden', !linesUsable()); put(perLine, 'disabled', runMode !== 'batch');
-        const lineTip = {fvTipName: t('One prompt per line', '每行一条提示词'), fvTipUse: lineUse,
+        // The tray shows the switch's sentence in its hover card (the help line under it is for screen readers): with two or
+        // more media cards on, the card also says how a line chooses among them.
+        const lineMediaUse = mediaReferences() > 1 ? t('A line that names media with @ uses only that media; other lines use all media that is on.',
+            '某一行用 @ 引用了素材时，这一行只用被引用的素材；其他行使用全部已启用的素材。') : '';
+        const lineTip = {fvTipName: t('One prompt per line', '每行一条提示词'), fvTipUse: lineMediaUse ? [lineUse + t('.', '。'), lineMediaUse].join(t(' ', '')) : lineUse,
             fvTipWhy: perLine.disabled ? t('Choose Batch to use it', '选“批量”后可用') : ''};
         for (const [key, text] of Object.entries(lineTip)) {
             if (text) { if (perLineField.dataset[key] !== text) perLineField.dataset[key] = text; } else delete perLineField.dataset[key];
@@ -2865,9 +2951,12 @@ export function openStudio(node, {extendFrom = null} = {}) {
         put(modeHelp, 'hidden', runMode === 'single' && !multiple);
         put(modeHelp, 'textContent', multiple ? t('Videos made in parts cannot use batch or loop.', '分段视频不能批量或循环生成。') : runMode === 'loop'
             ? t('Same settings, a new seed each time. Stops when this page closes.', '用当前设置，每次换一个种子；关闭网页后停止。')
-            : byLine() ? (enhancer.element.dataset.enabled === 'true'
+            : byLine() ? [enhancer.element.dataset.enabled === 'true'
                 ? t('Each line of the prompt is one video, sent as written without enhancement.', '提示词的每一行生成一个视频，按原文发送，不做提示词增强。')
-                : t('Each line of the prompt is one video.', '提示词的每一行生成一个视频。'))
+                : t('Each line of the prompt is one video.', '提示词的每一行生成一个视频。'),
+                // With two or more media cards on, a line can choose among them.
+                mediaReferences() > 1 ? t('A line that names media with @ uses only that media; other lines use all media that is on.',
+                    '某一行用 @ 引用了素材时，这一行只用被引用的素材；其他行使用全部已启用的素材。') : ''].filter(Boolean).join(t(' ', ''))
             : t('Same settings, a new seed for each video.', '用当前设置，每个视频换一个种子。'));
         // With one video per GPU each running row carries its own Cancel; "current" would be ambiguous.
         put(cancelCurrent, 'hidden', !chainController?.active && (!queueState?.running || Boolean(queueState?.running_all)));
@@ -3109,6 +3198,9 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (texts && !texts.length) { status.dataset.error = 'true'; status.textContent = t('Write one prompt per line, then add them.', '每行写一条提示词后再添加。'); prompt.focus(); return; }
         if (texts && texts.length > 100) { status.dataset.error = 'true'; status.textContent = t('At most 100 lines at a time; there are {count}.', '一次最多 100 行，现在有 {count} 行。', { count: texts.length }); prompt.focus(); return; }
         if (texts && timedParse(texts.join('\n'))[1].length) { status.dataset.error = 'true'; status.textContent = t('Timed lines cannot be split into separate videos. Turn off One prompt per line.', '带时间的台词不能拆成多个视频，请关闭“每行一条提示词”。'); return; }
+        const mediaProblem = texts ? lineMediaProblem(texts) : '';
+        if (mediaProblem) { status.dataset.error = 'true'; status.textContent = mediaProblem; prompt.focus(); return; }
+        let lineNote = '';
         const originalSeed = value(node, 'seed'), seedMode = mode.value;
         // A request that is not accepted leaves the node mode as the user had it; a retry turns it on again.
         // Once the server has taken a request it stays taken; only a request it never took is undone.
@@ -3186,8 +3278,14 @@ export function openStudio(node, {extendFrom = null} = {}) {
                     // The time shown was the parts' total; no time was shown for the one run made instead.
                     snapshot = withShownEstimate(snapshot, node.id, null);
                     await queueController.start(snapshot, {count: batchCount, repeat: chosenMode === 'loop', seedIndex, onAccepted}); }
-            } else await queueController.start(snapshot, {count: batchCount, repeat: chosenMode === 'loop', seedIndex, onAccepted,
-                ...(texts ? {texts, textIndex: node.widgets.findIndex(w => w.name === 'text')} : {})});
+            } else {
+                const lines = texts ? lineRequests(snapshot, texts) : null;
+                if (lines?.problem) { status.dataset.error = 'true'; status.textContent = lines.problem; prompt.focus(); return; }
+                if (lines?.note) lineNote = t('Some reference images come from connected nodes, so every line uses all reference images in this batch; @ does not choose images.',
+                    '部分参考图来自连接的节点，这一批每行都会使用全部参考图，@ 不会按行挑选图片。');
+                await queueController.start(snapshot, {count: batchCount, repeat: chosenMode === 'loop', seedIndex, onAccepted,
+                    ...(lines ? {texts: lines.texts, textIndex: node.widgets.findIndex(w => w.name === 'text'), media: lines.media, saved: lines.saved} : {})});
+            }
             if (queuedEnhance && accepted) enhancer.noteQueued();
             // Preserve draft changes made while the POST was in flight.
             if (chosenMode === 'single' && !linked(node, 'seed') && value(node, 'seed') === originalSeed) {
@@ -3197,8 +3295,11 @@ export function openStudio(node, {extendFrom = null} = {}) {
                     ? (originalSeed <= 0 ? max : originalSeed - 1) : originalSeed;
                 set(node, 'seed', next); seed.value = next;
             }
-            if (!queueController.state().error) status.textContent = held
-                ? t('The FreeVideo node was off in Nodes view. It has been turned back on.', 'FreeVideo 节点在节点视图里是关闭的，已自动打开。') : '';
+            if (!queueController.state().error) {
+                status.textContent = [held
+                    ? t('The FreeVideo node was off in Nodes view. It has been turned back on.', 'FreeVideo 节点在节点视图里是关闭的，已自动打开。') : '', lineNote].filter(Boolean).join(' ');
+                if (lineNote) holdAt(status);
+            }
         } catch (error) { showQueueError(createErrorReport(error, {stage: 'submission', snapshot, node, graph: app.graph})); }
         finally {
             if (accepted) held?.done(); else held?.restore();
@@ -3841,12 +3942,13 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const notice = el('div', '', 'fvs-console-notice'); notice.hidden = true; notice.setAttribute('role', 'status');
     consoleUI.slot.prepend(notice);
     let noticeTimer = 0;
-    const notify = (text, undo = null, tone = 'ok') => {
+    // `quoted`: [opening marks, name, closing marks] of a name in the text, kept together and cut only in the name.
+    const notify = (text, undo = null, tone = 'ok', quoted = null) => {
         const withUndo = typeof undo === 'function';
         if (!withUndo || toast.actions === true) {
             // A failure stays until closed (sticky); a toast without that option keeps it for 15 s.
             // The toast's handle (truthy): a caller can take the notice, and its Undo, back.
-            return toast(text, {tone, ms: tone === 'fail' && toast.actions !== true ? 15000 : withUndo ? 8000 : 5000, sticky: tone === 'fail',
+            return toast(text, {tone, quoted, ms: tone === 'fail' && toast.actions !== true ? 15000 : withUndo ? 8000 : 5000, sticky: tone === 'fail',
                 ...(withUndo ? {action: {label: t('Undo', '撤销'), run: undo}} : {})});
         }
         clearTimeout(noticeTimer); notice.replaceChildren(text);
@@ -3859,7 +3961,18 @@ export function openStudio(node, {extendFrom = null} = {}) {
     };
     // Reuse settings in the bar under the picture reports the same way once the shared toast takes Undo; it gets the
     // notice's handle, to close it when the panel is edited after the fill.
-    reuse.receipt = (text, undo) => toast.actions === true && notify(text, undo);
+    reuse.receipt = (text, undo, quoted = null) => toast.actions === true && notify(text, undo, 'ok', quoted);
+    // Reuse settings from the info page of the works column and from the library fills the same way and says so the
+    // same way: "Filled in", what was not filled back, and an Undo that gives back the prompt, media, size, length and
+    // seed the panel held, until the panel is edited.
+    reuse.fill = saved => {
+        const before = reuse.now(saved), back = undoable(saved, before, differs(saved, before));
+        reuse.apply(saved);
+        let off = () => {};
+        const filled = filledReceipt(saved.media?.missing ?? [], t);
+        const receipt = notify(filled.text, back ? () => { off(); reuse.apply(before); } : null, 'ok', filled.quoted);
+        if (back && receipt) off = reuse.onEdit(() => { off(); receipt.close?.(); });
+    };
     cleanup.push(() => clearTimeout(noticeTimer));
     // Prompt history, templates and presets (F4): history is written when a request is accepted, below in submitDraft.
     const levelNow = () => fastOn() ? FAST_EFFORT : effortFor(Number(baseSteps.value), twoPass.checked, Number(refineSteps.value), stepCacheNow(), effort.levels(), upscaleNow());

@@ -14,6 +14,7 @@ import { createGenerationProgress, referenceTrimText, thermalText, powerLimitTex
 import { createProgressConnection } from './progress_connection.js';
 import { notifyCompatibility } from './compatibility.js';
 import { clearWorkflowDrafts, workflowPersist } from './workflow_drafts.js';
+import { installMirror } from './user_store_mirror.js';
 import { startUpdateChecks, productVersion } from './updates.js';
 import { startWhatsNew } from './whatsnew.js';
 import { startWhiteboxWorker } from './whitebox_worker.js';
@@ -23,7 +24,7 @@ import { videoModelState } from './video_model.js';
 import { isLaunchVisit, freeVideoInFront } from './launch_visit.js';
 import { openFreeVideoWorkflow } from './launcher.js';
 import { agentInterfaceState } from './agent_connect.js';
-import { attachReferencePicker, referenceItems, syncReferencePrompt, referenceInputs, mediaRows, mediaNodeOf } from './prompt_references.js';
+import { attachReferencePicker, referenceItems, syncReferencePrompt, referenceInputs, mediaRows, mediaNodeOf, withoutReferenceGaps, requestRow } from './prompt_references.js';
 import { expandCast } from './cast_mention.js';
 import { pinSoon } from './private_pin.js';
 import { openReferenceMenu } from './image_library.js';
@@ -49,6 +50,9 @@ import { enlarged, toggleEnlarge } from './video_enlarge.js';
 import { userMessage } from './user_message.js';
 import { AUDIO_USE, usesOriginal, checkOriginal, checkedLength, failureText, multipleText, createUseSwitch, originalBlocked, stuckText, liftBlock } from './audio_original.js';
 import { isChinese, translator, LANGUAGE, pageLanguage } from './i18n.js';
+// What the page keeps only in this browser is also kept in the engine's user data (user_store_mirror.js); the
+// page reads and writes this browser's copy as before.
+try { installMirror({app}); } catch { /* the page works as it did */ }
 
 const cn = isChinese();
 const text = translator(cn);
@@ -611,7 +615,7 @@ function mediaPanel(node, mount = null) {
         // The run takes only what it uses (and which character a picture belongs to); the editing data of a picture stays in the workflow.
         const blocked = middleBlock();
         if (blocked) throw new Error(blocked);
-        try { return JSON.stringify(read().map(({file, role, enabled, cast, sound, depth, lines, use, range, seconds}) => ({file, role, enabled, ...(role === 'middle' && Number.isFinite(seconds) ? {seconds} : {}), ...(use === AUDIO_USE.original ? {use, ...(range && typeof range === 'object' ? {range} : {})} : {}), ...(sound === false && mediaKindOrNull(file) === 'video' ? {sound: false} : {}), ...(depth === true && role === 'reference' && mediaKindOrNull(file) === 'video' ? {depth: true} : {}), ...(lines === true && depth !== true && role === 'reference' && mediaKindOrNull(file) === 'video' ? {lines: true} : {}), ...(typeof cast?.id === 'string' && cast.id ? {cast: {id: cast.id, ...(cast.setting === true ? {setting: true} : cast.prop === true ? {prop: true} : {})}} : {})}))); } catch { return serialized.value; }
+        try { return JSON.stringify(read().map(requestRow)); } catch { return serialized.value; }
     };
     // `as` (reference / first / last) places these images without changing the toolbar's choice.
     async function upload(files, {role: as} = {}) {
@@ -1076,7 +1080,8 @@ app.registerExtension({
                     prompt.serializeValue = () => {
                         const continued = Boolean(owner.freevideoContinues?.());
                         // Subtitle-style time lines become H3's timed prompt; a long video made in parts keeps the typed text.
-                        const typed = requestText(prompt.value, owner.properties?.freevideo_prompt_versions);
+                        // A placeholder of media taken out or turned off names nothing the model is given: it is not sent.
+                        const typed = withoutReferenceGaps(requestText(prompt.value, owner.properties?.freevideo_prompt_versions), mediaRows(owner), text);
                         const timed = !continued && owner.freevideoSingleRun?.() ? timedText(typed, Number(owner.widgets?.find(w => w.name === 'seconds')?.value)) : typed;
                         const body = expandCast(timed, mediaRows(owner), {continued}).text;
                         const swap = swapState(mediaNodeOf(owner));

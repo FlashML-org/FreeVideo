@@ -757,6 +757,44 @@ STARTUP_ERRORS = (
 )
 
 
+# CUDA shows no device: the launcher's own check before ComfyUI starts, or Torch's sentence when ComfyUI quit on it.
+NO_CUDA_DEVICES = r'\[CUDA_NO_DEVICES\]|^RuntimeError: No CUDA GPUs are available'
+NO_CUDA_DEVICES_CARD = (
+    ('CUDA found no usable graphics card', 'CUDA 没有找到可用的显卡'),
+    ('CUDA found no NVIDIA graphics card that FreeVideo can use, so ComfyUI did not start.',
+     'CUDA 没有找到 FreeVideo 可以使用的 NVIDIA 显卡，所以 ComfyUI 没有启动。'),
+    ('Restart the computer and open FreeVideo again. Update the NVIDIA driver to version 580 or newer. '
+     'On a laptop, make sure the NVIDIA graphics card is enabled and not switched off by the graphics mode of the laptop. '
+     'If you are connected through Remote Desktop, open FreeVideo on the computer itself instead. If it still fails, export the report.',
+     '请重启电脑后重新打开 FreeVideo。请将 NVIDIA 显卡驱动更新到 580 或更新版本。'
+     '笔记本电脑请确认 NVIDIA 显卡已启用，没有被笔记本的显卡模式关闭。'
+     '通过远程桌面连接时，请在这台电脑本机上打开 FreeVideo。仍然失败时，可以导出报告。'))
+
+
+# The variable names a list of devices, and one that matches none hides every card: the steps above cannot help then.
+NO_CUDA_DEVICES_HIDDEN = (
+    ('The environment variable CUDA_VISIBLE_DEVICES is set to "{value}" and hides every graphics card from CUDA. '
+     'Remove it from the environment variables of the system, then open FreeVideo again. If it still fails, export the report.',
+     '已设置环境变量 CUDA_VISIBLE_DEVICES，值为“{value}”，它把所有显卡都对 CUDA 隐藏了。'
+     '请在系统的环境变量中删除它，然后重新打开 FreeVideo。仍然失败时，可以导出报告。'),
+    ('The environment variable CUDA_VISIBLE_DEVICES is set to an empty value and hides every graphics card from CUDA. '
+     'Remove it from the environment variables of the system, then open FreeVideo again. If it still fails, export the report.',
+     '已设置环境变量 CUDA_VISIBLE_DEVICES，值为空，它把所有显卡都对 CUDA 隐藏了。'
+     '请在系统的环境变量中删除它，然后重新打开 FreeVideo。仍然失败时，可以导出报告。'))
+
+
+def _no_cuda_devices_card(summary, zh):
+    title, cause, steps = (part[zh] for part in NO_CUDA_DEVICES_CARD)
+    found = re.search(r'NVIDIA driver ([\w.]+) \(([^)]*)\)', summary)
+    seen = fill(DETECTED_DRIVER[zh], dict(model=found[2], version=found[1])) + '\n' if found else ''
+    # The launcher's own check names the variable it saw and whether the driver shows a card without it; the Torch
+    # sentence in a log does neither. The value may hold spaces ("0, 1"): it runs to the closing bracket of the line.
+    hidden = re.search(r'^CUDA devices: .*CUDA_VISIBLE_DEVICES (.+)\)[ \t\r]*$', summary, re.M)
+    if hidden and hidden[1] != 'unset' and re.search(r'^CUDA devices without CUDA_VISIBLE_DEVICES: [1-9]', summary, re.M):
+        steps = NO_CUDA_DEVICES_HIDDEN[1][zh] if hidden[1] == 'empty' else fill(NO_CUDA_DEVICES_HIDDEN[0][zh], dict(value=hidden[1][:60]))
+    return dict(title=title, detail=seen + cause + '\n' + steps, action='', kind='gpu-no-cuda-devices')
+
+
 def _startup_cause(summary, zh):
     """What ComfyUI said when it quit: the exit code, the custom node that last failed to load and, when it is a
     known one, the last error as a sentence. The raw error line is not shown on the card."""
@@ -1008,7 +1046,7 @@ DETECTED_DRIVER = ('Detected: {model}, driver {version}', '检测到：{model}�
 DETECTED = ('Detected: {model}', '检测到：{model}')
 DETECTED_TWO = ('Detected: {first}, {second}', '检测到：{first}、{second}')
 INSTALLED_DRIVER = ('Installed driver: {version}', '当前驱动版本：{version}')
-VALUE_LINES = (DETECTED_DRIVER, DETECTED, DETECTED_TWO, INSTALLED_DRIVER)
+VALUE_LINES = (DETECTED_DRIVER, DETECTED, DETECTED_TWO, INSTALLED_DRIVER, NO_CUDA_DEVICES_HIDDEN[0])
 # A card found only in the PCI list has no model name: the line names it in words of the interface language.
 DETECTED_NVIDIA = ('Detected: NVIDIA graphics card', '检测到：NVIDIA 显卡')
 
@@ -1041,9 +1079,19 @@ LAUNCH_ACTIONS = {
                            '如果这台电脑有 NVIDIA 显卡，请安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试启动”。'),
 }
 
+# The installation check found the problem before anything was installed: the launcher stays on the check and its button is
+# "Check again". The check is not kept, so after a restart the launcher opens on another page; {button} is that page's
+# button (Session.restart_button), filled in after the sentence is translated.
+CHECK_ACTIONS = {
+    'gpu-driver-old': ('Update the NVIDIA driver to version 580 or newer, then click "Check again". If the computer has '
+                       'restarted, open FreeVideo and click "{button}".',
+                       '请将 NVIDIA 显卡驱动更新到 580 或更高版本，然后点击“重新检查”。如果电脑已经重启，请打开 FreeVideo，'
+                       '再点击“{button}”。'),
+}
+
 
 def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_repair=False, repairs_comfy=False,
-                      unavailable='none', model_package='', exception=None, launch=False):
+                      unavailable='none', model_package='', exception=None, launch=False, check=False):
     """Short guidance for known failures; callers retain the full error separately.
 
     other_disk: the launcher can offer another disk with enough room (macOS).
@@ -1178,6 +1226,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                     action='重新检查' if zh else 'Check again')
     # A block by Windows' application control is not a missing file: its own card applies (rules below).
     if text.startswith('ComfyUI could not start.') and not _stopped_on_application_control(summary):
+        if re.search(NO_CUDA_DEVICES, summary, re.M):
+            return _no_cuda_devices_card(summary, zh)
         if can_repair and repairs_comfy and (_stopped_on_missing_module(summary) or ENVIRONMENT_FILES in summary):
             return dict(title=DEPENDENCIES[0][zh], detail='', action=DEPENDENCIES[1][zh], kind='dependencies')
         action = ('完整日志在详情里；使用已有的 ComfyUI 时，请用原来的启动器检查。' if zh else
@@ -1486,6 +1536,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                 action = WITHOUT_REPAIR[kind].get(unavailable) or WITHOUT_REPAIR[kind].get('none', WITHOUT_REPAIR_NONE)
             if launch and kind in LAUNCH_ACTIONS:
                 action = LAUNCH_ACTIONS[kind]
+            elif check and kind in CHECK_ACTIONS:
+                action = CHECK_ACTIONS[kind]
             detail = ''
             if kind == 'gpu-driver-old':
                 version, model = re.search(r'NVIDIA driver(?: ([\w.]+))?(?: \(([^)]*)\))? is older than 580', text, re.I).groups()

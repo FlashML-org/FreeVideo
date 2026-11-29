@@ -746,15 +746,15 @@ export const TUTORIAL_CHAPTERS = [
         id: 'library-reuse',
         goto: ['library-reuse', 'works-entry'],
         title: {zh: '复用设置', en: 'Reuse settings'},
-        summary: {zh: '把以前一条视频的提示词、尺寸、时长和种子填回创作面板。', en: 'Fill the prompt, size, duration and seed of an earlier video back into the creation panel.'},
+        summary: {zh: '把以前一条视频的提示词、素材、尺寸、时长和种子填回创作面板。', en: 'Fill the prompt, media, size, duration and seed of an earlier video back into the creation panel.'},
         media: {
             type: 'image',
             src: {zh: 'library-reuse-1.webp', en: 'library-reuse-2.webp'},
             alt: {zh: '预览区下方的按钮：“复用设置”已用红框标出。', en: 'The buttons below the preview, with "Reuse settings" outlined in red.'},
         },
         steps: {
-            zh: ['在预览下方的最近作品中点一条以前的视频，或点开头的“作品库”从中选择。', '点“复用设置”，提示词、尺寸、时长和种子会填回创作面板。', '改动需要变化的内容，再点“生成视频”。', '填入有误时，10 秒内点“撤销”，恢复原来的内容。'],
-            en: ['Pick an earlier video in the recent videos below the preview, or choose "Creations" at its start and pick one there.', 'Choose "Reuse settings". Its prompt, size, duration and seed are filled into the creation panel.', 'Change what should be different, then choose "Generate video".', 'If the fill was a mistake, choose "Undo" within 10 seconds to bring back what was there.'],
+            zh: ['在预览下方的最近作品中点一条以前的视频，或点开头的“作品库”从中选择。', '点“复用设置”，提示词、素材、尺寸、时长和种子会填回创作面板。', '改动需要变化的内容，再点“生成视频”。', '填入有误时，10 秒内点“撤销”，恢复原来的内容。'],
+            en: ['Pick an earlier video in the recent videos below the preview, or choose "Creations" at its start and pick one there.', 'Choose "Reuse settings". Its prompt, media, size, duration and seed are filled into the creation panel.', 'Change what should be different, then choose "Generate video".', 'If the fill was a mistake, choose "Undo" within 10 seconds to bring back what was there.'],
         },
         limits: {
             zh: ['没有保存提示词的视频不提供“复用设置”。'],

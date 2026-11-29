@@ -126,16 +126,29 @@ def chain(record, store_dir):
     if status == 'done' and record.get('output_state') == 'failed':
         status = 'failed'
     client = str(record.get('client_id') or '')
-    try:
-        root = Path(store_dir).parents[1]   # <output>/FreeVideo/.chains
-    except IndexError:
-        return
     created = record.get('created')
+    # The output folder, as for every other job: the chain store is in the installation, not under the output.
     ended(record.get('id'), 'chain', status, origin='agent' if client.startswith('agent:') else 'page',
           created_at=created if isinstance(created, (int, float)) else None,
           result=library_id(record.get('output')) if status == 'done' else None,
-          failure='join_failed' if status == 'failed' and record.get('output_error') else None,
-          root=root)
+          failure='join_failed' if status == 'failed' and record.get('output_error') else None)
+
+
+def adopt_misplaced(store_dir, root=None):
+    """Bring a long video's lines that earlier versions wrote beside the installation into the record the job list reads.
+
+    Those versions put a chain's line two folders above its store, which is the folder holding the installation.
+    The file there is moved in only when everything in it is what that code wrote; anything else is left alone.
+    Never raises."""
+    try:
+        root = root if root is not None else output_root()
+        if root is None:
+            return False
+        from . import jobs_journal
+        return jobs_journal.adopt(Path(store_dir).parent.parent / jobs_journal.NAME, root=Path(root), kinds=('chain',))
+    except Exception:
+        _LOG.warning('An earlier finished-job record could not be read.', exc_info=True)
+        return False
 
 
 IMAGE_STATUS = dict(complete='done', failed='failed', cancelled='cancelled')

@@ -18,10 +18,14 @@ def page_report(value):
     rows = lambda key, count, limit: ([p[:limit] for p in value[key][:count] if isinstance(p, str)]
                                       if isinstance(value.get(key), list) else [])
     text = lambda key, limit: value.get(key)[:limit] if isinstance(value.get(key), str) else ''
+    # When a launch's cover left and its workspace came to the front, in seconds from the page's start: numbers only.
+    opening = value.get('opening') if isinstance(value.get('opening'), dict) else {}
+    times = {key: round(float(opening[key]), 1) for key in ('cover_s', 'workspace_s')
+             if type(opening.get(key)) in (int, float) and 0 <= opening[key] <= 3600}
     return dict(state=value['state'], problems=rows('problems', 8, 500), errors=rows('errors', 40, 300),
                 ready=value.get('ready') is True, launch=value.get('launch') is True, view=text('view', 20),
                 agent=text('agent', 300), frontend=text('frontend', 40), page=text('page', 200),
-                client=text('client', 80), at=time.time())
+                client=text('client', 80), **({'opening': times} if times else {}), at=time.time())
 
 
 PAGE_SCRIPTS_MISSING = (
