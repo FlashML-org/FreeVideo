@@ -171,6 +171,11 @@
    (their names are in the hover cards). */
 .fvs-tray .fv-mt .fv-mt-actions[data-compact=true]>:is(.fv-mt-ai,.fv-mt-audio){width:32px;padding:0!important;justify-content:center;gap:0!important;font-size:0!important;line-height:0!important}
 .fvs-tray .fv-mt .fv-mt-actions[data-compact=true]>:is(.fv-mt-ai,.fv-mt-audio)::before{color:var(--fv-fg)}
+/* Still too wide with those two folded: the key to saved creations shows its picture only as well (its name is in the
+   hover card and stays its accessible name). */
+.fvs-tray .fv-mt .fv-mt-actions[data-compact-browse=true]>.fv-mt-browse{width:32px;padding:0!important;justify-content:center;gap:0!important;font-size:0!important;line-height:0!important}
+.fvs-tray .fv-mt .fv-mt-actions[data-compact-browse=true]>.fv-mt-browse::before{color:var(--fv-fg)}
+.fvs-tray .fv-mt .fv-mt-actions[data-compact-browse=true]>.fv-mt-browse::after{display:none}
 
 /* 4. Characters, scenes and props: a third of the width each, each column's content centred in it; the group's title,
    then its small square pictures and its "+ New" key. */
