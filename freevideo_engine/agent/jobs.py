@@ -1411,12 +1411,18 @@ class Jobs:
             replace(row, candidate)
             return row
 
-    def queue_view(self):
-        """Describe ownership/order without exposing studio workflows or prompts."""
+    def queue_view(self, *, wait=True):
+        """Describe ownership/order without exposing studio workflows or prompts.
+
+        With wait=False the answer is None at once while another thread holds the chain runner (starting a chain
+        writes its receipts to disk under that lock), instead of waiting for it.
+        """
         runner = self.port.chain_runner()
         entries, chains, prompts = [], [], {}
         if runner is not None:
-            with runner.lock:
+            if not runner.lock.acquire(blocking=wait):
+                return None
+            try:
                 order = runner.active_ids() + runner.queue
                 order += [r['id'] for r in runner.records.values() if r['id'] not in order]
                 records = [runner.records[identity] for identity in dict.fromkeys(order)]
@@ -1430,6 +1436,8 @@ class Jobs:
                     for block in record['blocks']:
                         if block['prompt_id'] and block['state'] in ('queued', 'running'):
                             prompts[block['prompt_id']] = (record['id'], entry)
+            finally:
+                runner.lock.release()
         for row in self.active():
             if row.get('comfy'):
                 prompts[row['comfy']['prompt_id']] = (row['id'], dict(owner='agent', job_id=row['id'], state=row['status']))
@@ -1457,8 +1465,12 @@ class Jobs:
 
     def queue_note(self, row):
         """Where a waiting generation stands behind the work holding the GPU, and what a client does meanwhile."""
+        # The note only tells a client where it stands, so a status read never waits for it: while another job holds the
+        # chain runner to write its receipts, this read goes without the note and the next read carries it.
         try:
-            queue = self.queue_view()
+            queue = self.queue_view(wait=False)
+            if queue is None:
+                return {}
             ahead = queue['ahead'].get(row['id'])
             if not ahead or not ahead['count']:
                 return {}
