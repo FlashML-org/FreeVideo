@@ -400,3 +400,9 @@ def upscale_prompt(node, preview_video):
                   two_pass=True, base_steps=8, refine_steps=3, force_regenerate=False, preview=False,
                   refine_from=preview_video)
     return {node: {'class_type': 'FreeVideoGenerate', 'inputs': inputs, '_meta': {'title': 'FreeVideo · Second pass'}}}
+
+
+def from_comfy(source, *, resolve=None):
+    """The reverse of comfy_prompt: a generate request from an old workflow or a video's tags (agent/spec_comfy.py)."""
+    from .spec_comfy import from_comfy as read
+    return read(source, resolve=resolve)
