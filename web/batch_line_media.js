@@ -3,16 +3,13 @@
 // a line that names none takes all the media that is on. First, last and timed frames are not named in a prompt: every
 // line keeps them. The labels of a line are numbered again for the media it takes, the way the engine numbers them
 // (by kind, in list order), so "<Picture 3>" of a line that takes only that picture goes as "<Picture 1>".
-import {referenceKind} from './prompt_references.js';
+import {referenceKind, referenceGaps} from './prompt_references.js';
 import {castInRows, mentionRanges} from './cast_mention.js';
 
 const TITLES = {image: 'Picture', video: 'Video', audio: 'Audio'};
 const LABEL = /<(Picture|Video|Audio) (\d+)>/g;
-// What the prompt box writes in place of a label whose media was taken out of the list (remapReferences), in every
-// language of web/locales: a prompt keeps the one written before the page's language was changed. A test holds this
-// list to the catalogs.
-export const REMOVED = ['[Removed reference]', '[素材已移除]', '[Referencia eliminada]', '[Referência removida]', '[Référence supprimée]',
-    '[Referenz entfernt]', '[Опорный материал удален]', '[Опорний файл вилучено]', '[Kaldırılan referans]', '[Referensi dihapus]'];
+// What the prompt box writes in place of a label whose media was taken out of the list ("[Removed reference]") or is
+// turned off ("[Turned off: cat.png]"), in any language: referenceGaps (prompt_references.js) finds them.
 
 const isOn = row => row && row.enabled !== false;
 const isReference = row => isOn(row) && row.role === 'reference' && typeof row.file === 'string' && referenceKind(row.file);
@@ -33,9 +30,10 @@ export function labelsOf(rows, {off = false} = {}) {
 // combining marks ("@ não", "@ wählt", "@ görsel", "@ не"), or up to two characters ("@ 不会"), which can break after.
 export const AT_WORD = /@ ?(?:(?:(?!\p{Script=Han})[\p{L}\p{M}])+|[^\s\p{P}]{1,2})/u;
 
-// Whether a line names media with @: a label, a removed one, or a character present in the list.
+// Whether a line names media with @: a label, the placeholder of a removed or turned-off one, or a character present in
+// the list.
 export function namesMedia(text, rows) {
-    return new RegExp(LABEL.source).test(text) || REMOVED.some(word => text.includes(word))
+    return new RegExp(LABEL.source).test(text) || referenceGaps(text, rows).length > 0
         || mentionRanges(text, castInRows(rows)).length > 0;
 }
 
@@ -43,12 +41,14 @@ export function namesMedia(text, rows) {
  * The media one line takes and its text with the labels numbered for that media.
  * `rows` is the media list as the request carries it. Returns {text, rows, named, problem}: `named` is false for a line
  * that names no media (it keeps every row and its text), `problem` is {label, off} for a label with no media that is
- * on (`off`: it is the label of a row that is turned off), {removed: true} for a label whose media was removed, else null.
+ * on (`off`: it is the label of a row that is turned off, or the placeholder of one, then `label` is the card's name),
+ * {removed: true} for a label whose media was removed, else null.
  */
 export function lineMedia(text, rows) {
     text = String(text ?? ''); rows = Array.isArray(rows) ? rows : [];
     if (!namesMedia(text, rows)) return {text, rows, named: false, problem: null};
-    if (REMOVED.some(word => text.includes(word))) return {text, rows, named: true, problem: {removed: true}};
+    const gap = referenceGaps(text, rows)[0];
+    if (gap) return {text, rows, named: true, problem: gap.kind === 'off' && gap.row !== undefined ? {label: gap.name, off: true} : {removed: true}};
     const labels = labelsOf(rows), people = castInRows(rows);
     // Where the line names each row: a label names its row, a character names every row of that character.
     const firstAt = new Map();

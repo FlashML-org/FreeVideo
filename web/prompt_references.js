@@ -2,7 +2,8 @@
 import {caretRect} from './caret_rect.js';
 import {listenDialogKey} from './dialog_keys.js';
 import {effectiveRows} from './replace_state.js';
-import { translatorFor } from './i18n.js';
+import { translatorFor, plainText } from './i18n.js';
+import { REMOVED_REFERENCE, TURNED_OFF_REFERENCE } from './reference_words.js';
 const titles = {image: 'Picture', video: 'Video', audio: 'Audio'};
 const widget = (node, name) => node?.widgets?.find(w => w.name === name);
 const linkFor = (node, name) => node?.graph?.links?.[node.inputs?.find(i => i.name === name)?.link];
@@ -115,24 +116,109 @@ export function enhancementMedia(items, conditioningLinked = false) {
     return media;
 }
 
-export function remapReferences(text, previous, current, removed = '[Removed reference]') {
+// `closed`: key → what a label of media that is only turned off becomes (its placeholder); media taken out of the list
+// becomes `removed`.
+export function remapReferences(text, previous, current, removed = '[Removed reference]', closed = new Map()) {
     const byKey = new Map(current.map(item => [item.key, item.token]));
-    const replacement = new Map(previous.map(item => [item.token, byKey.get(item.key) || removed]));
+    const replacement = new Map(previous.map(item => [item.token, byKey.get(item.key) || closed.get(item.key) || removed]));
     return text.replace(/<(?:Picture|Video|Audio) \d+>/g, token => replacement.get(token) || token);
 }
 
+// The key of every row of a media list, as referenceItems gives it (turned-off rows included).
+function rowKeys(mediaId, rows) {
+    const counts = new Map();
+    return rows.map(row => {
+        const occurrence = counts.get(row?.file) || 0; counts.set(row?.file, occurrence + 1);
+        return row?.slot ? `swap:${mediaId}:${row.slot}` : `file:${mediaId}:${row?.file}:${occurrence}`;
+    });
+}
+// The name a card shows (brackets left out, so the placeholder stays one piece), and " #N" when another card has it too.
+const shownName = row => String(row?.cast?.name || row?.name || String(row?.file || '').split('/').pop()).replace(/[[\]\r\n]/g, '').trim();
+function cardName(rows, index) {
+    const name = shownName(rows[index]), same = rows.map((row, at) => at).filter(at => typeof rows[at]?.file === 'string' && shownName(rows[at]) === name);
+    return same.length > 1 ? `${name} #${same.indexOf(index) + 1}` : name;
+}
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// What a label of a turned-off card becomes in the prompt: "[Turned off: cat.png]".
+export const turnedOffLabel = (t, rows, index) => plainText(t('[Turned off: {name}]', '[已关闭：{name}]', {name: cardName(rows, index)}));
+const removedLabel = t => plainText(t('[Removed reference]', '[素材已移除]'));
+// Every language's "[Removed reference]", and every language's "[Turned off: {name}]" as a pattern that takes the name:
+// the page reads a prompt written while it showed another language too. Only these exact forms are placeholders; any
+// other text in brackets is the user's own.
+const removedWords = t => [...new Set([removedLabel(t), ...REMOVED_REFERENCE])];
+function turnedOffForms(t) {
+    const forms = [...new Set([plainText(t('[Turned off: {name}]', '[已关闭：{name}]')), ...TURNED_OFF_REFERENCE])].filter(form => form.includes('{name}'));
+    const parts = forms.map(form => { const at = form.indexOf('{name}'); return `${escapeRegExp(form.slice(0, at))}([^\\[\\]\\n]+?)${escapeRegExp(form.slice(at + 6))}`; });
+    return new RegExp(parts.map(part => `(?:${part})`).join('|'), 'g');
+}
+const capturedName = match => match.slice(1).find(group => group !== undefined);
+
+/**
+ * The placeholders in a prompt that stand for no media: a label of media taken out of the list ("[Removed reference]")
+ * and one of a card that is turned off ("[Turned off: cat.png]"), each in any language's exact form.
+ * [{start, end, kind: 'removed'|'off', name?, row?}] in text order; `row` is the index in `rows` (the media list) of the
+ * turned-off card the placeholder names, when there is one.
+ */
+export function referenceGaps(text, rows = [], t = translatorFor(null, false)) {
+    text = String(text ?? ''); rows = Array.isArray(rows) ? rows : [];
+    const found = [];
+    for (const word of removedWords(t)) for (let at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + word.length))
+        found.push({start: at, end: at + word.length, kind: 'removed'});
+    const off = new Map(rows.map((row, index) => [row, index]).filter(([row]) => row?.enabled === false && typeof row?.file === 'string').map(([, index]) => [cardName(rows, index), index]));
+    for (const match of text.matchAll(turnedOffForms(t))) {
+        const name = capturedName(match);
+        found.push({start: match.index, end: match.index + match[0].length, kind: 'off', name, ...(off.has(name) ? {row: off.get(name)} : {})});
+    }
+    return found.sort((a, b) => a.start - b.start).filter((gap, i, all) => !i || gap.start >= all[i - 1].end);
+}
+// The prompt as it is sent: without those placeholders, which name nothing the model has, and without the space that
+// stood between one and the text before it (at the start of a line, the space after it).
+export function withoutReferenceGaps(text, rows = [], t = translatorFor(null, false)) {
+    text = String(text ?? '');
+    let out = '', last = 0;
+    for (const gap of referenceGaps(text, rows, t)) {
+        let before = out + text.slice(last, gap.start), end = gap.end;
+        if (before.endsWith(' ')) before = before.slice(0, -1);
+        else if ((before === '' || before.endsWith('\n')) && text[end] === ' ') end += 1;
+        out = before; last = end;
+    }
+    return out + text.slice(last);
+}
+
+// Per node: the labels it last saw, and the name of each card that was turned off then (key → name).
 const bindings = new WeakMap();
 export function syncReferencePrompt(node, t = translatorFor(null, false), reset = false) {
     const text = widget(node, 'text');
     if (!text || linkFor(node, 'text') || linkFor(node, 'conditioning')) { bindings.delete(node); return; }
     let items; try { items = referenceItems(node); } catch { return; }
-    const previous = reset ? null : bindings.get(node);
     const current = items.map(({key, token}) => ({key, token}));
-    if (Array.isArray(previous) && JSON.stringify(previous) !== JSON.stringify(current)) {
-        const updated = remapReferences(String(text.value || ''), previous, current, t('[Removed reference]', '[素材已移除]'));
+    const rows = mediaRows(node), keys = rowKeys(sourceFor(node, 'media')?.id, rows), off = new Map();
+    rows.forEach((row, index) => { if (row?.enabled === false && typeof row?.file === 'string' && shownName(row)) off.set(keys[index], cardName(rows, index)); });
+    const previous = reset ? null : bindings.get(node);
+    const changed = previous && (JSON.stringify(previous.items) !== JSON.stringify(current) || JSON.stringify([...previous.off]) !== JSON.stringify([...off]));
+    if (changed) {
+        // A card that is only turned off keeps its place in the prompt as a placeholder with its name; turned on again, that
+        // placeholder becomes its label again. Media taken out of the list becomes "[Removed reference]", also a card taken
+        // out while it was off. A placeholder whose name changed (" #N" when cards of that name come or go) follows it.
+        const now = new Set(current.map(item => item.key)), byName = new Map(), restored = [];
+        for (const [key, name] of previous.off) {
+            const item = current.find(entry => entry.key === key);
+            if (item) { byName.set(name, `\u0001${restored.length}\u0001`); restored.push(item.key); }
+            else if (off.has(key)) byName.set(name, plainText(t('[Turned off: {name}]', '[已关闭：{name}]', {name: off.get(key)})));
+            else byName.set(name, removedLabel(t));
+        }
+        // Placeholders first (their names are the ones seen before), then the labels, then the labels of cards turned on.
+        let updated = String(text.value || '').replace(turnedOffForms(t), (...match) => byName.get(capturedName(match.slice(0, -2))) ?? match[0]);
+        const closed = new Map();
+        for (const item of previous.items) {
+            const index = keys.indexOf(item.key);
+            if (!now.has(item.key) && off.has(item.key) && index >= 0) closed.set(item.key, turnedOffLabel(t, rows, index));
+        }
+        updated = remapReferences(updated, previous.items, current, removedLabel(t), closed);
+        updated = updated.replace(/\u0001(\d+)\u0001/g, (_, at) => current.find(item => item.key === restored[Number(at)])?.token || '');
         if (updated !== text.value) { text.value = updated; text.callback?.(updated); node.graph?.change(); }
     }
-    bindings.set(node, current);
+    bindings.set(node, {items: current, off});
     window.dispatchEvent(new CustomEvent('freevideo-reference-prompt', {detail: node.id}));
 }
 

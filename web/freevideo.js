@@ -23,7 +23,7 @@ import { videoModelState } from './video_model.js';
 import { isLaunchVisit, freeVideoInFront } from './launch_visit.js';
 import { openFreeVideoWorkflow } from './launcher.js';
 import { agentInterfaceState } from './agent_connect.js';
-import { attachReferencePicker, referenceItems, syncReferencePrompt, referenceInputs, mediaRows, mediaNodeOf } from './prompt_references.js';
+import { attachReferencePicker, referenceItems, syncReferencePrompt, referenceInputs, mediaRows, mediaNodeOf, withoutReferenceGaps } from './prompt_references.js';
 import { expandCast } from './cast_mention.js';
 import { pinSoon } from './private_pin.js';
 import { openReferenceMenu } from './image_library.js';
@@ -1076,7 +1076,8 @@ app.registerExtension({
                     prompt.serializeValue = () => {
                         const continued = Boolean(owner.freevideoContinues?.());
                         // Subtitle-style time lines become H3's timed prompt; a long video made in parts keeps the typed text.
-                        const typed = requestText(prompt.value, owner.properties?.freevideo_prompt_versions);
+                        // A placeholder of media taken out or turned off names nothing the model is given: it is not sent.
+                        const typed = withoutReferenceGaps(requestText(prompt.value, owner.properties?.freevideo_prompt_versions), mediaRows(owner), text);
                         const timed = !continued && owner.freevideoSingleRun?.() ? timedText(typed, Number(owner.widgets?.find(w => w.name === 'seconds')?.value)) : typed;
                         const body = expandCast(timed, mediaRows(owner), {continued}).text;
                         const swap = swapState(mediaNodeOf(owner));

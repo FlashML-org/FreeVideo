@@ -27,7 +27,7 @@ import { createUpscaleOffer, upscaleChoices, UPSCALE_USE, UPSCALE_QUEUED, UPSCAL
 import { createStudioQueue, randomSeed, turnNodeOn } from './studio_queue.js';
 import { isNetworkTypeError, connectionLostText, wrappedFetchOnly } from './browser_extension.js';
 import { newEngineExit, engineExitText, watchEngineExit, refreshLoopStalls } from './engine_exit.js';
-import { attachReferencePicker, referenceItems, enhancementMedia, syncReferencePrompt, referenceInputs, mentionAt, handleNames, mediaRows } from './prompt_references.js';
+import { attachReferencePicker, referenceItems, enhancementMedia, syncReferencePrompt, referenceInputs, mentionAt, handleNames, mediaRows, withoutReferenceGaps } from './prompt_references.js';
 import { attachTermSuggest } from './prompt_terms.js';
 import { problem as timedProblem, timedText, parse as timedParse } from './timed_prompt.js';
 import { castInRows, expandCast, mentionHandle, mentionState, mentionedIds, restoreCast, withCharacter, MAX_PICTURES_EACH } from './cast_mention.js';
@@ -1027,7 +1027,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const enhancer = createPromptEnhancer({node, input: prompt, editor: promptEditor, api, t, starter, issueButton, busyReason: line => enhanceBusy(line),
         speech: () => voiceFromPrompt(),
         // One rewrite runs at a time, so the subjects of the text it was given are the ones its numbers refer to.
-        prepare: text => { const out = expandCast(timedRun() ? timedText(text, Number(value(node, 'seconds'))) : text, mediaRows(node), {continued: Boolean(extension.source)}); rewriteSubjects = out.subjects; return out.text; },
+        // Placeholders of media taken out or turned off name nothing the model is given: left out, as in the request.
+        prepare: text => { text = withoutReferenceGaps(text, mediaRows(node), t); const out = expandCast(timedRun() ? timedText(text, Number(value(node, 'seconds'))) : text, mediaRows(node), {continued: Boolean(extension.source)}); rewriteSubjects = out.subjects; return out.text; },
         restore: text => restoreCast(text, rewriteSubjects), display: text => shownRewrite(text, t('en', 'zh')) ?? text,
         // The rewrite has its own report; the video's report entry is not touched.
         onReport: row => { node.freevideoPromptReportId = row.rewrite_report_id || row.report_id; },
@@ -2603,8 +2604,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (!problem) return '';
         const words = {line: at + 1, label: problem.label};
         return problem.removed
-            ? t('Line {line} names media that was removed or turned off. Add it or turn it on, then name it again with @, or remove it from this line.',
-                '第 {line} 行引用的素材已被移除或关闭。请重新添加或打开它，再用 @ 重新引用；或从这一行删除。', words)
+            ? t('Line {line} names media that was removed. Add it again and name it with @, or remove it from this line.',
+                '第 {line} 行引用的素材已被移除。请重新添加，再用 @ 引用；或从这一行删除。', words)
             : problem.off
                 ? t('Line {line} names {label}, which is turned off in Media. Turn it on, or remove it from this line.',
                     '第 {line} 行引用的 {label} 在素材中已关闭。请打开它，或从这一行删除。', words)
@@ -2618,13 +2619,15 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const media = mediaId ? snapshot.output[mediaId] : null;
         let rows = null;
         try { rows = typeof media?.inputs?.assets === 'string' ? JSON.parse(media.inputs.assets) : null; } catch { rows = null; }
-        if (!Array.isArray(rows) || swapState(mediaNode)) return {texts, saved: null, media: null, note: false, problem: ''};
+        // Without the list, or while Replace person is on, each line goes as written but without placeholders; the saved work keeps it.
+        if (!Array.isArray(rows) || swapState(mediaNode)) return {texts: texts.map(text => withoutReferenceGaps(text, rows, t)), saved: texts, media: null, note: false, problem: ''};
         // Whether references come from connected nodes is read from the request itself, as the lines are split.
         const connected = [...referenceInputs, 'reference_audio'].some(name => Array.isArray(media.inputs[name]));
         const plan = batchMedia(texts, rows, {connected}), continued = Boolean(extension.source);
         const problem = lineProblemText(plan.lines);
         // What each request carries (characters as subjects) and what its saved workflow shows: the line as written.
-        const sent = plan.lines.map(line => expandCast(line.text, line.rows, {continued}).text), saved = plan.lines.map(line => line.text);
+        // A placeholder of media taken out or turned off names nothing the model is given: it is not sent.
+        const sent = plan.lines.map(line => expandCast(withoutReferenceGaps(line.text, rows, t), line.rows, {continued}).text), saved = plan.lines.map(line => line.text);
         if (plan.whole || !plan.lines.some(line => line.named)) return {texts: sent, saved, media: null, note: plan.note, problem};
         const assetsIndex = mediaNode?.widgets?.findIndex(w => w.name === 'assets') ?? -1;
         return {texts: sent, saved, note: false, problem, media: plan.lines.map(line => ({node: mediaId, assets: JSON.stringify(line.rows), assetsIndex}))};
