@@ -4322,7 +4322,7 @@
 "Restart FreeVideo to generate.": "請重新啟動 FreeVideo 後再生成。",
 "Restart explicitly allowed␟已允许重新下载未完成文件": "已允許重新下載未完成檔案",
 "Restart explicitly allowed␟重新下载此文件": "重新下載此檔案",
-"Restart the computer and open FreeVideo again. Update the NVIDIA driver to version 580 or newer. On a laptop, make sure the NVIDIA graphics card is enabled and not switched off by the graphics mode of the laptop. In a Remote Desktop session, open FreeVideo on the computer itself. If it still fails, export the report.": "請重新啟動電腦後重新開啟 FreeVideo。請將 NVIDIA 顯示卡驅動更新到 580 或更新版本。筆記型電腦請確認 NVIDIA 顯示卡已啟用，沒有被筆電的顯示卡模式關閉。通過遠端桌面連線時，請在這台電腦本機上開啟 FreeVideo。仍然失敗時，可以匯出報告。",
+"Restart the computer and open FreeVideo again. Update the NVIDIA driver to version 580 or newer. On a laptop, make sure the NVIDIA graphics card is enabled and not switched off by the graphics mode of the laptop. If you are connected through Remote Desktop, open FreeVideo on the computer itself instead. If it still fails, export the report.": "請重新啟動電腦後重新開啟 FreeVideo。請將 NVIDIA 顯示卡驅動更新到 580 或更新版本。筆記型電腦請確認 NVIDIA 顯示卡已啟用，沒有被筆電的顯示卡模式關閉。通過遠端桌面連線時，請在這台電腦本機上開啟 FreeVideo。仍然失敗時，可以匯出報告。",
 "Restart the computer, then click \"Retry installation\". If it still fails after the restart, reinstall the NVIDIA driver.": "請重新啟動電腦後點選「重試安裝」。重新啟動後仍然失敗時，請重新安裝 NVIDIA 顯示卡驅動程式。",
 "Restarted": "已重新啟動",
 "Restarting FreeVideo to finish the update. The page refreshes by itself.": "正在重新啟動 FreeVideo 完成更新，頁面會自動重新整理。",

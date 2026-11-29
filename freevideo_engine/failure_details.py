@@ -765,7 +765,7 @@ NO_CUDA_DEVICES_CARD = (
      'CUDA 没有找到 FreeVideo 可以使用的 NVIDIA 显卡，所以 ComfyUI 没有启动。'),
     ('Restart the computer and open FreeVideo again. Update the NVIDIA driver to version 580 or newer. '
      'On a laptop, make sure the NVIDIA graphics card is enabled and not switched off by the graphics mode of the laptop. '
-     'In a Remote Desktop session, open FreeVideo on the computer itself. If it still fails, export the report.',
+     'If you are connected through Remote Desktop, open FreeVideo on the computer itself instead. If it still fails, export the report.',
      '请重启电脑后重新打开 FreeVideo。请将 NVIDIA 显卡驱动更新到 580 或更新版本。'
      '笔记本电脑请确认 NVIDIA 显卡已启用，没有被笔记本的显卡模式关闭。'
      '通过远程桌面连接时，请在这台电脑本机上打开 FreeVideo。仍然失败时，可以导出报告。'))
