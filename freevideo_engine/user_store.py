@@ -160,6 +160,9 @@ def get(key, *, folder=None, salt_root=None, now=None):
     if key in HISTORIES:
         # A forget that could not write the file yet: the read already leaves those prompts out.
         value, _ = _without_forgotten(value, _stored_value(HISTORIES[key], folder), salt_root=salt_root, now=now)
+    elif family(key) == 'comfy-workflow-draft' and _forgotten_in(value, salt_root=salt_root, now=now):
+        # A backup the forget could not remove yet reads as gone, as it will be.
+        raise StoreError(404, 'absent', rev=0)
     return dict(key=key, rev=record['rev'], sha256=digest(value), value=value)
 
 
@@ -213,6 +216,12 @@ def put(key, value, rev, *, folder=None, salt_root=None, now=None):
         current = record['rev'] if record else 0
         if rev != current:
             raise StoreError(409, 'stale_revision', rev=current, sha256=record['sha256'] if record else None)
+        if family(key) == 'comfy-workflow-draft' and _forgotten_in(value, salt_root=salt_root, now=now):
+            # An older copy of a tab that still has a deleted creation's prompt (another browser, a phone): not kept,
+            # and what was kept for it goes too. Nothing is kept now, so its next write starts from rev 0.
+            _ROWS.pop(str(path), None)
+            path.unlink(missing_ok=True)
+            return dict(rev=0, sha256=digest(value), filtered=1)
         if record is None and family(key) is not None and _family_count(family(key), folder) >= COPIES:
             raise StoreError(413, 'too_many', limit=COPIES)
         kept, filtered = value, 0
@@ -295,14 +304,82 @@ def _without_forgotten(value, presets, *, salt_root=None, now=None, hashes=None)
     return json.dumps([row for index, row in enumerate(rows) if index not in gone], ensure_ascii=False), len(gone)
 
 
+def _strings(value, depth=0):
+    """Every string in a JSON value; a string that itself holds JSON is opened too (a few levels deep)."""
+    if isinstance(value, str):
+        yield value
+        if depth < 4 and value.lstrip()[:1] in ('{', '['):
+            try:
+                inner = json.loads(value)
+            except ValueError:
+                return
+            yield from _strings(inner, depth + 1)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item, depth)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item, depth)
+
+
+def _holds(value, hashes, salt_root):
+    """Whether a kept value has, anywhere in it, a prompt that is one of ``hashes``."""
+    from . import private_store
+    keyed = private_store.hasher('prompt', root=salt_root)
+    try:
+        found = {text.strip() for text in _strings(json.loads(value))}
+    except ValueError:
+        found = {value.strip()}
+    for text in found:
+        if text:
+            one = keyed.copy()
+            one.update(text.encode('utf-8'))
+            if one.hexdigest() in hashes:
+                return True
+    return False
+
+
+def _forgotten_in(value, *, salt_root=None, now=None):
+    """Whether a kept value has a prompt only deleted works had: forgotten (the last 30 days) or still to forget."""
+    from . import private_store
+    try:
+        texts = sorted({text.strip() for text in _strings(json.loads(value))} - {''})
+    except ValueError:
+        texts = [value.strip()]
+    if private_store.forgotten(texts, root=salt_root, now=now):
+        return True
+    waiting = private_store.forget_pending(root=salt_root)
+    return bool(waiting) and _holds(value, waiting, salt_root)
+
+
 def forget(hashes, *, folder=None, salt_root=None, now=None):
     """Take out of the kept histories every row whose prompt is one of ``hashes`` (keyed hashes of prompts only
-    deleted works had), unless the matching presets keep it. Each changed history gets a new rev. Returns how
-    many rows went."""
+    deleted works had), unless the matching presets keep it. Each changed history gets a new rev. A backup of
+    ComfyUI's unsaved workflow tabs that has one of those prompts anywhere in it is removed whole: it is never written
+    back, and the page sends it again, without the words, when the tab next changes. Returns how many history rows and
+    backups went. A file that cannot be changed now raises OSError, and the caller's next cleanup tries again."""
     hashes = {h for h in hashes or () if isinstance(h, str) and re.fullmatch('[0-9a-f]{64}', h)}
     if not hashes:
         return 0
     removed = 0
+    base = io_path(root(folder))
+    try:
+        names = sorted(os.listdir(base))
+    except FileNotFoundError:
+        names = []
+    for name in names:
+        if not (name.startswith('comfy-workflow-draft~') and FILE.fullmatch(name)):
+            continue
+        path = base / name
+        with _lock(path):
+            _ROWS.pop(str(path), None)
+            record = _load(path)  # one that cannot be read now raises: not passed over in silence
+            if record is not None and _holds(record['value'], hashes, salt_root):
+                try:
+                    path.unlink()
+                    removed += 1
+                except FileNotFoundError:
+                    pass
     for key, presets_key in HISTORIES.items():
         path = _path(key, folder)
         with _lock(path):
