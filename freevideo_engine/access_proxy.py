@@ -14,6 +14,7 @@ import html
 import math
 import time
 import ipaddress
+import logging
 import os
 import re
 from pathlib import Path
@@ -275,9 +276,19 @@ def create(upstream, token, engine=None):
                     response.content_length = reply.content_length
                 browser_headers(response, request)
                 await response.prepare(request)
-                async for chunk in reply.content.iter_chunked(1 << 16):
-                    await response.write(chunk)
-                await response.write_eof()
+                try:
+                    async for chunk in reply.content.iter_chunked(1 << 16):
+                        await response.write(chunk)
+                    await response.write_eof()
+                except ConnectionResetError:
+                    # The browser went away mid-way (a closed tab, a video seeking elsewhere): nothing went wrong.
+                    pass
+                except (client_exceptions.ClientPayloadError, client_exceptions.ServerDisconnectedError) as error:
+                    # ComfyUI stopped in the middle of its answer. The status has been sent, so dropping the connection is
+                    # how the browser learns the answer is incomplete, rather than taking a cut-off file as whole.
+                    logging.getLogger(__name__).warning('[FreeVideo] An answer from ComfyUI ended early (%s).', type(error).__name__)
+                    if request.transport is not None:
+                        request.transport.abort()
                 return response
         except client_exceptions.ClientConnectorError:
             return web.json_response(dict(error='ComfyUI is not answering yet.'), status=502)
