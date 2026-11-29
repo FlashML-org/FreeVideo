@@ -4,6 +4,7 @@ import { shareButton } from './share.js';
 import { canExtend, extendText, extendSourceProblem, extendSourceState } from './studio_extend.js';
 import { issueButton } from './issue_button.js';
 import { savedSettings, differs } from './result_reuse.js';
+import { filledReceipt, undoable } from './reuse_media.js';
 import { REPORT_GONE } from './report_issue.js';
 import { listenDialogKey } from './dialog_keys.js';
 import { userMessage } from './user_message.js';
@@ -187,13 +188,14 @@ export function actionsUnavailable(bar) {
 // The clipboard copy lives in clipboard_text.js so light modules can use it; callers that import it from here keep working.
 export const copyText = text => copyClipboardText(text);
 
-// Fills the prompt, size and duration of an earlier video back into the panel. It is offered only when
+// Fills the prompt, media, size and duration of an earlier video back into the panel. It is offered only when
 // the video kept its prompt and the panel does not already hold the same settings. Resolves to the button or null.
-// `reuse`: {now(saved), apply(saved), onEdit(listener) -> stop, receipt?(text, undo) -> {close()} | false}
+// The receipt also names media that was not filled back because its file is gone.
+// `reuse`: {now(saved), apply(saved), onEdit(listener) -> stop, receipt?(text, undo, quoted) -> {close()} | false}
 async function reuseAction(record, t, reuse) {
     const saved = await savedSettings(api, record);
     if (!saved) return null;
-    const label = t('Reuse settings', '复用设置'), filled = t('Filled in', '已填入'), undoLabel = t('Undo', '撤销');
+    const label = t('Reuse settings', '复用设置'), said = filledReceipt(saved.media?.missing ?? [], t), filled = said.text, undoLabel = t('Undo', '撤销');
     const make = (...parts) => {
         const text = document.createElement('span'); text.className = 'fv-reuse-text';
         const inner = document.createElement('span'); inner.append(...parts); text.append(inner);
@@ -205,15 +207,15 @@ async function reuseAction(record, t, reuse) {
         clearTimeout(timer); stop();
         const button = action('button', '', 'reuse', 'fv-action-secondary fv-action-reuse');
         button.dataset.tourId = 'library-reuse';
-        button.dataset.fvTipName = label; button.dataset.fvTipUse = t('Bring back its prompt, size and length', '带回这条的提示词、尺寸和时长');
+        button.dataset.fvTipName = label; button.dataset.fvTipUse = t('Bring back its prompt, media, size and length', '带回这条的提示词、素材、尺寸和时长');
         button.lastElementChild.replaceWith(make(label));
         button.hidden = !offered();
         button.onclick = () => {
-            const before = reuse.now(saved), hadContent = Boolean(before.text.trim()) && differs(saved, before);
+            const before = reuse.now(saved), hadContent = undoable(saved, before, differs(saved, before));
             quit();
             reuse.apply(saved);
             // A page with the shared toast reports there (with Undo) and keeps the button; otherwise the bar shows it in place.
-            const receipt = reuse.receipt?.(filled, hadContent ? () => { quit(); reuse.apply(before); button.hidden = !offered(); } : null);
+            const receipt = reuse.receipt?.(filled, hadContent ? () => { quit(); reuse.apply(before); button.hidden = !offered(); } : null, said.quoted);
             if (receipt) {
                 button.hidden = !offered();
                 // An edit after the fill takes the notice and its Undo away, as it does in the bar, so Undo never

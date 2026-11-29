@@ -56,7 +56,7 @@ export function mountStudioColumn({slot, shell, onShow, onPick, onChange, onRun,
         if (row !== shown) return;
         const line = (label, value) => value ? el('p', 'fv-iv-info-line', `${label}${t(': ', '：')}${value}`) : null;
         const problem = errorOf?.(row) || '';
-        const reuse = onReuse ? button('fv-iv-text-btn fv-iv-info-reuse', {label: t('Reuse settings', '复用设置'), name: t('Reuse settings', '复用设置'), use: t('Fill the panel with this video\'s prompt, size and length', '把这条视频的提示词、尺寸和时长填回面板'),
+        const reuse = onReuse ? button('fv-iv-text-btn fv-iv-info-reuse', {label: t('Reuse settings', '复用设置'), name: t('Reuse settings', '复用设置'), use: t('Fill the panel with this video\'s prompt, media, size and length', '把这条视频的提示词、素材、尺寸和时长填回面板'),
             onClick: () => { void onReuse(row); }}) : null;
         // Under the size, what the video was made with (its own saved request: level, seed, LoRAs, steps), then when.
         const settings = runSettingsLines(row, t).map(([label, value, held]) => held ? holdNote(line(label, value)) : line(label, value));

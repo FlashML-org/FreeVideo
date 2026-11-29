@@ -41,7 +41,7 @@ export const FEATURE_TOUR = [
     card('segment-prompt', copy('Describe each part', '逐段描述'), copy('Each part of a longer shot has its own prompt.', '较长镜头的每一段，各有各的提示词。'),
         [{text: copy('Part 1: A fox walks through a sunlit forest.', '第 1 段：狐狸走过洒满阳光的森林。')}, {text: copy('Part 2: A fox walks through snow.', '第 2 段：狐狸走过雪地。')}], clip('c5-forest-s1'), {status: 'pending-assets', view: 'editor'},
         {trigger: 'editor', added: '0.5.0', goto: ['segment-prompt'], sequence: [['forest', 'Part 1', '第 1 段'], ['snow', 'Part 2', '第 2 段']].map(([name, en, zh]) => ({...clip(`c5-${name}-s1`), label: copy(en, zh)}))}),
-    card('library-reuse', copy('Reuse settings', '复用设置'), copy('Fill the prompt, size, duration and seed of an earlier video back in.', '把以前一条视频的提示词、尺寸、时长和种子填回来。'),
+    card('library-reuse', copy('Reuse settings', '复用设置'), copy('Fill the prompt, media, size, duration and seed of an earlier video back in.', '把以前一条视频的提示词、素材、尺寸、时长和种子填回来。'),
         [{text: copy(...CASTLE_PROMPT)}], clip('c1-s2'), {status: 'pending-assets'}, {added: '0.5.0', goto: ['library-reuse', 'works-entry']}),
     card('extend', copy('Extend', '接着生成'), copy('Extend from where the last clip ends.', '从上一段的结尾接着生成下一段。'),
         [{src: 'c6-s1.webp'}], clip('c6-s1'), {startClip: {file: 'c1-s2.mp4'}, view: 'editor'}, {trigger: 'editor', previewRange: [2, 8], target: ['.fv-ed-clip[data-track="v1"]']}),

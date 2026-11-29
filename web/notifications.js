@@ -486,7 +486,11 @@ export function toastSpec(message, options = {}) {
     // is kept in the notification list to close there.
     const long = tone === 'fail' || options.sticky === true;
     const given = Number.isFinite(options.ms) && options.ms > 0 ? options.ms : 0;
-    return {text: words(message), detail: words(options.detail || ''), tone, icon: options.icon || TONE_ICON[tone] || 'check', action,
+    const text = words(message);
+    // A quoted name in the text ([opening marks, name, closing marks]): shown as one piece that is cut only in the name.
+    const quoted = Array.isArray(options.quoted) && options.quoted.length === 3 && options.quoted.every(part => typeof part === 'string')
+        && options.quoted[1] && text.includes(options.quoted.join('')) ? [...options.quoted] : null;
+    return {text, quoted, detail: words(options.detail || ''), tone, icon: options.icon || TONE_ICON[tone] || 'check', action,
         keep: options.keep && typeof options.keep === 'object' ? {id: String(options.keep.id || ''), setup: String(options.keep.setup || ''), title: String(options.keep.title || ''), sub: String(options.keep.sub || '')} : null,
         sticky: false, ms: long ? Math.max(given, UNDO_LIFE) : given || (action ? UNDO_LIFE : TOAST_LIFE)};
 }
@@ -514,6 +518,7 @@ const queue = createToastQueue({show: showToast, hide: hideToast});
 function region() {
     if (toastRegion) return toastRegion;
     toastRegion = document.createElement('div'); toastRegion.className = 'fv-toasts'; toastRegion.dataset.fvTipScope = '';
+    roomWidth = 0; room?.observe(toastRegion);
     toastRegion.setAttribute('role', 'region'); toastRegion.setAttribute('aria-label', t('Notices', '提醒'));
     if (toastRegion.showPopover) toastRegion.popover = 'manual';
     return toastRegion;
@@ -537,6 +542,17 @@ function buildToast(item, more) {
     if (spec.tone === 'fail') box.classList.add('is-fail');
     const icon = document.createElement('span'); icon.className = 'fv-toast-ic'; icon.innerHTML = glyph(spec.icon); box.append(icon);
     const msg = document.createElement('span'); msg.className = 'fv-toast-msg'; msg.textContent = spec.text;
+    if (spec.quoted) {
+        // The name and its marks stay one piece, so a mark never stands alone on a line; only the name is cut, at its
+        // end, and the whole name is its tip (on hover, and on focus when it is cut: stackLong lets it take focus).
+        const [open, name, close] = spec.quoted, whole = open + name + close, at = spec.text.lastIndexOf(whole);
+        const piece = document.createElement('span'); piece.className = 'fv-toast-name';
+        const marks = text => { const mark = document.createElement('span'); mark.className = 'fv-toast-mark'; mark.textContent = text; return mark; };
+        const inner = document.createElement('span'); inner.className = 'fv-toast-name-text'; inner.textContent = name;
+        piece.append(...[open && marks(open), inner, close && marks(close)].filter(Boolean));
+        msg.replaceChildren(spec.text.slice(0, at), piece, spec.text.slice(at + whole.length));
+        cutTip(piece, name, inner);
+    }
     if (spec.detail) { const small = document.createElement('small'); small.textContent = spec.detail; msg.append(small); }
     cutTip(msg, [spec.text, spec.detail].filter(Boolean).join(' · '));
     box.append(msg);
@@ -593,13 +609,36 @@ function showToast(item, more) {
     if (item.spec.tone === 'fail') store().add({id: `toast:${Date.now()}`, type: 'toast', status: 'failed', title: item.spec.text, reason: item.spec.detail, at: Date.now()});
     else if (item.spec.keep) store().add({id: item.spec.keep.id || `toast:${Date.now()}`, type: 'toast', status: 'notice', title: item.spec.keep.title || item.spec.text, reason: item.spec.keep.sub || item.spec.detail || (item.spec.action ? words(item.spec.action.label) : ''), setup: item.spec.keep.setup || null, at: Date.now()});
 }
-// On a phone strip a message that wraps beside its controls takes its own row (notifications.css, is-stacked).
+// A message that does not fit on one line beside its controls, at any width, takes its own row (notifications.css,
+// is-stacked): measured when the notice shows, and again when the room for it or its fonts change.
+// Overflow is measured in fractions of a pixel: scrollWidth is rounded, and text wider by less than a pixel still gets
+// the ellipsis over its last letters.
+function overflows(msg) {
+    const text = document.createRange(); text.selectNodeContents(msg);
+    return text.getBoundingClientRect().width > msg.getBoundingClientRect().width + 0.01 || msg.scrollWidth > msg.clientWidth;
+}
 function stackLong(el) {
     el.classList.remove('is-stacked');
     const msg = el.querySelector('.fv-toast-msg');
-    if (!msg || !matchMedia('(max-width: 719px)').matches) return;
-    if (msg.offsetHeight > 1.5 * (parseFloat(getComputedStyle(msg).lineHeight) || 18)) el.classList.add('is-stacked');
+    if (msg && (overflows(msg) || msg.offsetHeight > 1.5 * (parseFloat(getComputedStyle(msg).lineHeight) || 18))) el.classList.add('is-stacked');
+    // A name cut short takes focus, so its tip (the whole name) shows for the keyboard too.
+    const name = el.querySelector('.fv-toast-name'), inner = name?.querySelector('.fv-toast-name-text');
+    if (name) { if (inner.scrollWidth > inner.clientWidth + 1) name.tabIndex = 0; else name.removeAttribute('tabindex'); }
 }
+function restack() {
+    const box = toastRegion?.querySelector('.fv-toast:not(.is-leaving)');
+    if (!box) return;
+    const height = box.offsetHeight;
+    stackLong(box);
+    if (box.offsetHeight !== height) toastResized();
+}
+// The room for the notice follows the window and the top bar's right column; only a change of width is a reason to
+// measure again (the notice's own height changes when it is measured).
+let roomWidth = 0;
+const room = typeof ResizeObserver === 'function' ? new ResizeObserver(([entry]) => {
+    const width = Math.round(entry.contentRect.width);
+    if (width !== roomWidth) { roomWidth = width; restack(); }
+}) : null;
 // A view that keeps a slot for the strip (the studio on a phone) hears when the visible notice comes, goes or changes
 // height, and reads it from toastHeight().
 export function toastHeight() { return toastRegion?.querySelector('.fv-toast:not(.is-leaving)')?.offsetHeight || 0; }
@@ -657,6 +696,8 @@ export function installNotifications() {
     addEventListener('freevideo-works-restored', event => { const works = event.detail || {}; store().restoreWorks({ids: works.ids || [], paths: works.paths || []}); });
     setTimeout(checkInstalls, 5000);
     addEventListener('keydown', onToastEscape, true);
+    addEventListener('resize', restack);
+    document.fonts?.addEventListener?.('loadingdone', restack);
     // Times like "3 min ago" move on while the panel is open.
     setInterval(() => { if (notificationsOpen()) drawPanel(); }, 30000);
     globalThis.FreeVideoNotifications = {installed: true, openNotifications, closeNotifications, notificationsButton, toast, closeToast, mountNotices, noticeState, onNotices, markNoticesRead};

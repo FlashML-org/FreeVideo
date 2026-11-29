@@ -49,7 +49,8 @@ import { createFrameChip, createFrameIcon, createPopChip } from './glass/frame_p
 import { createWarm } from './studio_warm.js';
 import { attach as attachPlayer } from './glass/player_bar.js';
 import { enlarged, toggleEnlarge } from './video_enlarge.js';
-import { framesOf, savedPrompt, savedSettings } from './result_reuse.js';
+import { differs, framesOf, savedPrompt, savedSettings } from './result_reuse.js';
+import { filledReceipt, undoable } from './reuse_media.js';
 import { addVideoLabel, addVideoModel, missingVideoText, videoModelState } from './video_model.js';
 import { createPromptEnhancer, queueBusyWhy } from './prompt_enhance.js';
 import { requestText, shownRewrite } from './prompt_sections.js';
@@ -2291,7 +2292,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         },
         onChange: () => { syncHistory(); const count = worksColumn ? worksColumn.rows().length : 0; if (count !== shownCount) { shownCount = count; fitPreview(); } },
         // The info page's Reuse settings fills the panel as the result bar's does.
-        onReuse: async row => { const saved = await savedSettings(api, row); if (saved) reuse.apply(saved); }});
+        onReuse: async row => { const saved = await savedSettings(api, row); if (saved) reuse.fill(saved); }});
     recentCount = () => worksColumn.rows().length;
     cleanup.push(() => worksColumn.dispose());
     // Phones have no rail; Creations is the top bar's works entry, there at every width.
@@ -2319,18 +2320,33 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (![...mp.options].some(option => Number(option.value) === pixels)) { const option = el('option', `${pixels.toFixed(2)} MP`); option.value = pixels; mp.append(option); }
         mp.value = String(pixels); syncCanvasSize();
     }
+    // The media list Reuse settings fills: the Media node's ({rows}), or null when the panel has none it can fill.
+    const reuseMedia = () => {
+        const assets = mediaNode && widget(mediaNode, 'assets');
+        if (!assets || swapState(mediaNode)) return null;
+        try { const rows = JSON.parse(assets.value || '[]'); return Array.isArray(rows) ? {rows} : null; } catch { return null; }
+    };
     const reuse = {
         now: saved => {
             const sizeLocked = dimensionsLinked || Boolean(extension.source), lengthLocked = linked(node, 'seconds') || Boolean(extension.source);
             return {text: prompt.disabled ? saved.text : requestText(prompt.value, node.properties?.freevideo_prompt_versions), width: sizeLocked ? saved.width : Number(value(node, 'width')),
                 height: sizeLocked ? saved.height : Number(value(node, 'height')),
                 frames: lengthLocked ? saved.frames : framesOf(seconds.value), seconds: Number(seconds.value),
-                seed: linked(node, 'seed') || !widget(node, 'seed') ? saved.seed ?? null : Number(value(node, 'seed'))};
+                seed: linked(node, 'seed') || !widget(node, 'seed') ? saved.seed ?? null : Number(value(node, 'seed')),
+                media: reuseMedia()};
         },
         apply: saved => {
             reuseApplying = true;
             try {
+                // The media list goes first, so the prompt written after it is not numbered again for the change; the
+                // labels the prompt box remembers start over from the list filled.
+                const assets = saved.media && reuseMedia() && widget(mediaNode, 'assets');
+                if (assets) {
+                    assets.value = JSON.stringify(saved.media.rows); mediaNode.graph?.change();
+                    window.dispatchEvent(new CustomEvent('freevideo-media', {detail: mediaNode.id}));
+                }
                 if (!prompt.disabled) { set(node, 'text', saved.text); window.dispatchEvent(new CustomEvent('freevideo-reference-prompt', {detail: node.id})); }
+                if (assets) syncReferencePrompt(node, t, true);
                 if (!dimensionsLinked && !extension.source) setSize(saved.width, saved.height);
                 if (saved.seconds !== null && !linked(node, 'seconds') && !extension.source) {
                     seconds.value = String(saved.seconds);
@@ -2340,10 +2356,16 @@ export function openStudio(node, {extendFrom = null} = {}) {
                 if (saved.seed != null && !linked(node, 'seed') && widget(node, 'seed')) { set(node, 'seed', saved.seed); seed.value = String(saved.seed); }
             } finally { reuseApplying = false; }
         },
+        // An edit of the panel: its controls, or the Media node's list (the tray says so with 'freevideo-media').
         onEdit: listener => {
             const heard = () => { if (!reuseApplying) listener(); };
+            const media = event => { if (mediaNode && event.detail === mediaNode.id) heard(); };
             controls.addEventListener('input', heard, true); controls.addEventListener('change', heard, true);
-            return () => { controls.removeEventListener('input', heard, true); controls.removeEventListener('change', heard, true); };
+            window.addEventListener('freevideo-media', media);
+            return () => {
+                controls.removeEventListener('input', heard, true); controls.removeEventListener('change', heard, true);
+                window.removeEventListener('freevideo-media', media);
+            };
         },
     };
     // The library opened from elsewhere hands Reuse settings to this panel once it is in front
@@ -2351,7 +2373,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const reuseCommand = event => {
         const detail = event.detail;
         if (detail?.id !== 'settings.reuse' || detail.handled || !detail.saved || !dialog.open) return;
-        reuse.apply(detail.saved); detail.handled = true;
+        reuse.fill(detail.saved); detail.handled = true;
     };
     window.addEventListener('freevideo-command', reuseCommand); cleanup.push(() => window.removeEventListener('freevideo-command', reuseCommand));
     let reportTipTimer = null, watchedRun = false, reportTipFor = null, shownReport = null, freshVideo = null;
@@ -3913,12 +3935,13 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const notice = el('div', '', 'fvs-console-notice'); notice.hidden = true; notice.setAttribute('role', 'status');
     consoleUI.slot.prepend(notice);
     let noticeTimer = 0;
-    const notify = (text, undo = null, tone = 'ok') => {
+    // `quoted`: [opening marks, name, closing marks] of a name in the text, kept together and cut only in the name.
+    const notify = (text, undo = null, tone = 'ok', quoted = null) => {
         const withUndo = typeof undo === 'function';
         if (!withUndo || toast.actions === true) {
             // A failure stays until closed (sticky); a toast without that option keeps it for 15 s.
             // The toast's handle (truthy): a caller can take the notice, and its Undo, back.
-            return toast(text, {tone, ms: tone === 'fail' && toast.actions !== true ? 15000 : withUndo ? 8000 : 5000, sticky: tone === 'fail',
+            return toast(text, {tone, quoted, ms: tone === 'fail' && toast.actions !== true ? 15000 : withUndo ? 8000 : 5000, sticky: tone === 'fail',
                 ...(withUndo ? {action: {label: t('Undo', '撤销'), run: undo}} : {})});
         }
         clearTimeout(noticeTimer); notice.replaceChildren(text);
@@ -3931,7 +3954,18 @@ export function openStudio(node, {extendFrom = null} = {}) {
     };
     // Reuse settings in the bar under the picture reports the same way once the shared toast takes Undo; it gets the
     // notice's handle, to close it when the panel is edited after the fill.
-    reuse.receipt = (text, undo) => toast.actions === true && notify(text, undo);
+    reuse.receipt = (text, undo, quoted = null) => toast.actions === true && notify(text, undo, 'ok', quoted);
+    // Reuse settings from the info page of the works column and from the library fills the same way and says so the
+    // same way: "Filled in", what was not filled back, and an Undo that gives back the prompt, media, size, length and
+    // seed the panel held, until the panel is edited.
+    reuse.fill = saved => {
+        const before = reuse.now(saved), back = undoable(saved, before, differs(saved, before));
+        reuse.apply(saved);
+        let off = () => {};
+        const filled = filledReceipt(saved.media?.missing ?? [], t);
+        const receipt = notify(filled.text, back ? () => { off(); reuse.apply(before); } : null, 'ok', filled.quoted);
+        if (back && receipt) off = reuse.onEdit(() => { off(); receipt.close?.(); });
+    };
     cleanup.push(() => clearTimeout(noticeTimer));
     // Prompt history, templates and presets (F4): history is written when a request is accepted, below in submitDraft.
     const levelNow = () => fastOn() ? FAST_EFFORT : effortFor(Number(baseSteps.value), twoPass.checked, Number(refineSteps.value), stepCacheNow(), effort.levels(), upscaleNow());

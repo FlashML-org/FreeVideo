@@ -1004,12 +1004,13 @@ export function openLibrary(t, options = {}) {
         }
         catch (error) { fault(notice, userMessage(error, t, t('Could not open the editor. Try again.', '无法打开剪辑，请重试。')), ['Extend video', '延长视频'], null, error); }
     }
-    // Fill the creation panel with a video's prompt, size, length and seed, then go back to it.
+    // Fill the creation panel with a video's prompt, media, size, length and seed, then go back to it.
     async function reuseSaved(row) {
         const saved = await savedSettings(api, row);
         if (disposed) return;
         if (!saved) { say(t('This video kept no prompt to reuse.', '这条视频没有保存可复用的提示词。'), true); return; }
-        try { reuseNow().apply(saved); if (reuse) closeDialog(dialog); } catch { say(t('Could not fill in the settings. Try again.', '未能填入设置，请重试。'), true); }
+        // The library closes first: the panel's receipt (with its Undo) shows in the panel, not in this closing dialog.
+        try { const target = reuseNow(); if (reuse) closeDialog(dialog); (target.fill ?? target.apply)(saved); } catch { say(t('Could not fill in the settings. Try again.', '未能填入设置，请重试。'), true); }
     }
     // A cover with other videos folded under it is named "N results" by the fold (task_groups.js); names loading later keep that.
     const foldedCover = card => card.classList.contains('fv-task-head') && card.hasAttribute('aria-expanded');
