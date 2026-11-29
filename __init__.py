@@ -30,6 +30,9 @@ async def comfy_entrypoint():
         logging.warning('[FreeVideo] Chain routes not registered: %s', error)
     from .freevideo_engine.comfy_upload import register
     register()
+    # A work read back as a generate request (read only; the page does not ask for it yet).
+    from .freevideo_engine.restore import register as restore_routes
+    restore_routes()
     from .freevideo_engine.comfy_setup import register as setup_routes
     setup_routes()
     from .freevideo_engine.prompt_vlm.service import register as prompt_routes
