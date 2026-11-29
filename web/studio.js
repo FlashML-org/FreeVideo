@@ -35,6 +35,7 @@ import { attachMentionOverlay } from './cast_overlay.js';
 import { openCastLibrary } from './cast_source.js';
 import { uploadMedia } from './media_upload.js';
 import { reconcileLoraTriggers, promptLines } from './lora_triggers.js';
+import { batchMedia, AT_WORD } from './batch_line_media.js';
 import { createVerdicts, describeVerdict, feedbackDraft } from './lora_check.js';
 import { FAST_EFFORT, FAST_OPTION_TEXT, continuationUpscale, createSamplingEffort, effortFor, effortsFrom, fastAnswered, fastOfferOf, fastUnavailableText, passSwitch, stepCacheOf, upscaleOf, withFastLevel } from './sampling_effort.js';
 import { fastPackControl } from './fast_pack.js';
@@ -2589,6 +2590,55 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const linesUsable = () => !linked(node, 'text') && !linked(node, 'conditioning');
     const byLine = () => runMode === 'batch' && perLine.checked && linesUsable();
     const lineTexts = () => promptLines(shown(value(node, 'text')), (node.properties?.[LORA_TRIGGERS] || []).map(row => row?.words));
+    // One prompt per line: a line that names media with @ takes only that media (batch_line_media.js). References from
+    // connected nodes travel outside the media list, so then every line takes all of them.
+    const mediaFromNodes = media => Boolean(media?.inputs?.some(input => [...referenceInputs, 'reference_audio'].includes(input.name) && input.link != null));
+    function lineMediaProblem(texts) {
+        if (!mediaNode || swapState(mediaNode)) return '';
+        return lineProblemText(batchMedia(texts, mediaRows(node), {connected: mediaFromNodes(mediaNode)}).lines);
+    }
+    // The first line with a label that names no media that is on, said as the status line says it.
+    function lineProblemText(lines) {
+        const at = lines.findIndex(line => line.problem), problem = lines[at]?.problem;
+        if (!problem) return '';
+        const words = {line: at + 1, label: problem.label};
+        return problem.removed
+            ? t('Line {line} names media that was removed or turned off. Add it or turn it on, then name it again with @, or remove it from this line.',
+                '第 {line} 行引用的素材已被移除或关闭。请重新添加或打开它，再用 @ 重新引用；或从这一行删除。', words)
+            : problem.off
+                ? t('Line {line} names {label}, which is turned off in Media. Turn it on, or remove it from this line.',
+                    '第 {line} 行引用的 {label} 在素材中已关闭。请打开它，或从这一行删除。', words)
+                : t('Line {line} names {label}, which is not in Media. Add it to Media, or remove it from this line.',
+                    '第 {line} 行引用的 {label} 不在素材中。请在素材中添加，或从这一行删除。', words);
+    }
+    // The texts and media lists the lines' requests carry, from the request's own media list (the one the engine reads).
+    // Each line's characters become <Subject N> for that line's media, as the box's text does for one request.
+    function lineRequests(snapshot, texts) {
+        const link = snapshot.output[node.id]?.inputs?.media, mediaId = Array.isArray(link) ? String(link[0]) : null;
+        const media = mediaId ? snapshot.output[mediaId] : null;
+        let rows = null;
+        try { rows = typeof media?.inputs?.assets === 'string' ? JSON.parse(media.inputs.assets) : null; } catch { rows = null; }
+        if (!Array.isArray(rows) || swapState(mediaNode)) return {texts, saved: null, media: null, note: false, problem: ''};
+        // Whether references come from connected nodes is read from the request itself, as the lines are split.
+        const connected = [...referenceInputs, 'reference_audio'].some(name => Array.isArray(media.inputs[name]));
+        const plan = batchMedia(texts, rows, {connected}), continued = Boolean(extension.source);
+        const problem = lineProblemText(plan.lines);
+        // What each request carries (characters as subjects) and what its saved workflow shows: the line as written.
+        const sent = plan.lines.map(line => expandCast(line.text, line.rows, {continued}).text), saved = plan.lines.map(line => line.text);
+        if (plan.whole || !plan.lines.some(line => line.named)) return {texts: sent, saved, media: null, note: plan.note, problem};
+        const assetsIndex = mediaNode?.widgets?.findIndex(w => w.name === 'assets') ?? -1;
+        return {texts: sent, saved, note: false, problem, media: plan.lines.map(line => ({node: mediaId, assets: JSON.stringify(line.rows), assetsIndex}))};
+    }
+    // "@" stays on one line with the word after it ("@ does", "@ 不会"): an inline block, so a find on the page still matches.
+    function holdAt(element) {
+        const text = element.lastChild;
+        const found = text?.nodeType === 3 ? AT_WORD.exec(text.data) : null;
+        if (!found) return;
+        const after = text.splitText(found.index), rest = after.splitText(found[0].length);
+        const hold = el('span', after.data); hold.style.display = 'inline-block';
+        after.replaceWith(hold); void rest;
+    }
+    const mediaReferences = () => mediaRows(node).filter(row => row?.enabled !== false && row?.role === 'reference').length;
     prompt.addEventListener('input', () => { if (byLine()) updateRunButton(); });
     perLine.onchange = () => { node.properties.freevideo_batch_lines = perLine.checked; rememberPromptDraft(api, node); updateRunButton(); };
     const modeHelp = el('p', '', 'fv-muted'); optionsPanel.append(modeHelp);
@@ -2857,7 +2907,11 @@ export function openStudio(node, {extendFrom = null} = {}) {
             if (count.value !== shownCount) { count.value = shownCount; count.fvAtPaint?.(); }
         }
         put(perLineField, 'hidden', !linesUsable()); put(perLine, 'disabled', runMode !== 'batch');
-        const lineTip = {fvTipName: t('One prompt per line', '每行一条提示词'), fvTipUse: lineUse,
+        // The tray shows the switch's sentence in its hover card (the help line under it is for screen readers): with two or
+        // more media cards on, the card also says how a line chooses among them.
+        const lineMediaUse = mediaReferences() > 1 ? t('A line that names media with @ uses only that media; other lines use all media that is on.',
+            '某一行用 @ 引用了素材时，这一行只用被引用的素材；其他行使用全部已启用的素材。') : '';
+        const lineTip = {fvTipName: t('One prompt per line', '每行一条提示词'), fvTipUse: lineMediaUse ? [lineUse + t('.', '。'), lineMediaUse].join(t(' ', '')) : lineUse,
             fvTipWhy: perLine.disabled ? t('Choose Batch to use it', '选“批量”后可用') : ''};
         for (const [key, text] of Object.entries(lineTip)) {
             if (text) { if (perLineField.dataset[key] !== text) perLineField.dataset[key] = text; } else delete perLineField.dataset[key];
@@ -2865,9 +2919,12 @@ export function openStudio(node, {extendFrom = null} = {}) {
         put(modeHelp, 'hidden', runMode === 'single' && !multiple);
         put(modeHelp, 'textContent', multiple ? t('Videos made in parts cannot use batch or loop.', '分段视频不能批量或循环生成。') : runMode === 'loop'
             ? t('Same settings, a new seed each time. Stops when this page closes.', '用当前设置，每次换一个种子；关闭网页后停止。')
-            : byLine() ? (enhancer.element.dataset.enabled === 'true'
+            : byLine() ? [enhancer.element.dataset.enabled === 'true'
                 ? t('Each line of the prompt is one video, sent as written without enhancement.', '提示词的每一行生成一个视频，按原文发送，不做提示词增强。')
-                : t('Each line of the prompt is one video.', '提示词的每一行生成一个视频。'))
+                : t('Each line of the prompt is one video.', '提示词的每一行生成一个视频。'),
+                // With two or more media cards on, a line can choose among them.
+                mediaReferences() > 1 ? t('A line that names media with @ uses only that media; other lines use all media that is on.',
+                    '某一行用 @ 引用了素材时，这一行只用被引用的素材；其他行使用全部已启用的素材。') : ''].filter(Boolean).join(t(' ', ''))
             : t('Same settings, a new seed for each video.', '用当前设置，每个视频换一个种子。'));
         // With one video per GPU each running row carries its own Cancel; "current" would be ambiguous.
         put(cancelCurrent, 'hidden', !chainController?.active && (!queueState?.running || Boolean(queueState?.running_all)));
@@ -3109,6 +3166,9 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (texts && !texts.length) { status.dataset.error = 'true'; status.textContent = t('Write one prompt per line, then add them.', '每行写一条提示词后再添加。'); prompt.focus(); return; }
         if (texts && texts.length > 100) { status.dataset.error = 'true'; status.textContent = t('At most 100 lines at a time; there are {count}.', '一次最多 100 行，现在有 {count} 行。', { count: texts.length }); prompt.focus(); return; }
         if (texts && timedParse(texts.join('\n'))[1].length) { status.dataset.error = 'true'; status.textContent = t('Timed lines cannot be split into separate videos. Turn off One prompt per line.', '带时间的台词不能拆成多个视频，请关闭“每行一条提示词”。'); return; }
+        const mediaProblem = texts ? lineMediaProblem(texts) : '';
+        if (mediaProblem) { status.dataset.error = 'true'; status.textContent = mediaProblem; prompt.focus(); return; }
+        let lineNote = '';
         const originalSeed = value(node, 'seed'), seedMode = mode.value;
         // A request that is not accepted leaves the node mode as the user had it; a retry turns it on again.
         // Once the server has taken a request it stays taken; only a request it never took is undone.
@@ -3186,8 +3246,14 @@ export function openStudio(node, {extendFrom = null} = {}) {
                     // The time shown was the parts' total; no time was shown for the one run made instead.
                     snapshot = withShownEstimate(snapshot, node.id, null);
                     await queueController.start(snapshot, {count: batchCount, repeat: chosenMode === 'loop', seedIndex, onAccepted}); }
-            } else await queueController.start(snapshot, {count: batchCount, repeat: chosenMode === 'loop', seedIndex, onAccepted,
-                ...(texts ? {texts, textIndex: node.widgets.findIndex(w => w.name === 'text')} : {})});
+            } else {
+                const lines = texts ? lineRequests(snapshot, texts) : null;
+                if (lines?.problem) { status.dataset.error = 'true'; status.textContent = lines.problem; prompt.focus(); return; }
+                if (lines?.note) lineNote = t('Some reference images come from connected nodes, so every line uses all reference images in this batch; @ does not choose images.',
+                    '部分参考图来自连接的节点，这一批每行都会使用全部参考图，@ 不会按行挑选图片。');
+                await queueController.start(snapshot, {count: batchCount, repeat: chosenMode === 'loop', seedIndex, onAccepted,
+                    ...(lines ? {texts: lines.texts, textIndex: node.widgets.findIndex(w => w.name === 'text'), media: lines.media, saved: lines.saved} : {})});
+            }
             if (queuedEnhance && accepted) enhancer.noteQueued();
             // Preserve draft changes made while the POST was in flight.
             if (chosenMode === 'single' && !linked(node, 'seed') && value(node, 'seed') === originalSeed) {
@@ -3197,8 +3263,11 @@ export function openStudio(node, {extendFrom = null} = {}) {
                     ? (originalSeed <= 0 ? max : originalSeed - 1) : originalSeed;
                 set(node, 'seed', next); seed.value = next;
             }
-            if (!queueController.state().error) status.textContent = held
-                ? t('The FreeVideo node was off in Nodes view. It has been turned back on.', 'FreeVideo 节点在节点视图里是关闭的，已自动打开。') : '';
+            if (!queueController.state().error) {
+                status.textContent = [held
+                    ? t('The FreeVideo node was off in Nodes view. It has been turned back on.', 'FreeVideo 节点在节点视图里是关闭的，已自动打开。') : '', lineNote].filter(Boolean).join(' ');
+                if (lineNote) holdAt(status);
+            }
         } catch (error) { showQueueError(createErrorReport(error, {stage: 'submission', snapshot, node, graph: app.graph})); }
         finally {
             if (accepted) held?.done(); else held?.restore();
