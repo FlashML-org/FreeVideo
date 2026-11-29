@@ -118,6 +118,12 @@
 /* the status line is a row of the foot, above Generate (in the console it floated over the dock's edge, which the column's card would clip) */
 .fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-foot .fvs-console-status{position:static;inset:auto;transform:none;height:auto;min-height:0;display:flex;flex-direction:column;align-items:stretch;gap:0;padding:0;background:none;box-shadow:none}
 .fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-foot .fvs-console-status>:not([hidden]):not(:empty){margin-bottom:8px!important;white-space:normal;overflow:visible;text-overflow:clip}
+/* The lines above the key are left-aligned like the column's other notes. The status line closes up to the note said
+   under it (one note in two lines), and stands right before it; every other line, and the last one above the key, keeps
+   its 8 px. */
+.fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-foot .fvs-console-status>.fv-status{text-align:left;align-self:stretch;width:auto}
+.fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-foot .fvs-console-status[data-hx-note]>.fv-status:not([hidden]):not(:empty){margin-bottom:0!important;order:1}
+.fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-foot .fvs-console-status>:is(.fv-add-video-note,.fv-length-why){order:2}
 /* foot: the main button 244 px and a 40 px dropdown, 2 px apart; no progress fill */
 .fv-body[data-cols="3"] .fv-sc-foot{background:none}
 .fv-body[data-cols="3"] .fv-sc-foot .fv-runbar{position:static;padding:0;background:none}

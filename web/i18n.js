@@ -80,12 +80,54 @@ export const LEVEL_NAMES = ['极速档', '轻量档', '标准档', '精细档', 
 const LEVELS = new RegExp(LEVEL_NAMES.join('|'), 'g');
 // A level's quoted name and the 档 / 檔 / 等級 right after its closing mark: no break may come between them either.
 const LEVEL_AFTER_QUOTE = /([”」』])\u2060?(档|檔|等\u2060?級)/g;
+// The models' names as the page writes them. Every name of image_view_models.js IMAGE_MODELS is here. Where a name has an
+// element of its own (holdNamesIn), it sits in a span that moves to the next line whole, with no character added: find in
+// page, screen readers and copying read the name as written. Only a name wider than the whole line wraps inside its span
+// rather than stand out of its box. In text that can only be plain (a tip, a label), a word joiner after the
+// hyphen keeps "Qwen-" and "Image" together; the spaces stay plain spaces, so find in page still finds the name.
+export const MODEL_NAMES = ['MiniMax H3 Image', 'MiniMax H3', 'H3 Image', 'Qwen-Image 2.1', 'Qwen-Image', 'MOSS-Image'];
+// Longest first, so "MiniMax H3 Image" is held whole; a name already held (or inside a held quote) is found again.
+// The character before the name is matched (group 1), not looked behind: a browser that cannot read a lookbehind
+// (Safari before 16.4) would fail to load this module.
+const MODELS = new RegExp(`(^|[^\\p{L}\\p{N}])(${[...MODEL_NAMES].sort((a, b) => b.length - a.length)
+    .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '[ \\u00a0]\\u2060?').replace(/-/g, '-\\u2060?')).join('|')})(?![\\p{L}\\p{N}])`, 'gu');
+const holdModel = name => name.replace(/-(?!\u2060)/g, '-\u2060');
+/** Each model name in the element's text put in a span that moves whole, as written (no word joiner, plain spaces).
+ * Called again after the text changes; a name already in its span is left as it is. */
+export function holdNamesIn(root) {
+    const doc = root?.ownerDocument;
+    if (!doc) return root;
+    const walker = doc.createTreeWalker(root, 4), texts = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode())
+        if (!node.parentElement?.closest('.fv-name, [contenteditable="true"]')) texts.push(node);
+    for (const node of texts) {
+        const parts = [];
+        let last = 0;
+        for (const match of node.data.matchAll(MODELS)) {
+            const start = match.index + match[1].length;
+            if (start > last) parts.push(node.data.slice(last, start));
+            const name = doc.createElement('span');
+            // An inline block is placed whole on a line when it fits; it is never wider than the line (max-width).
+            name.className = 'fv-name'; name.style.display = 'inline-block'; name.style.maxWidth = '100%';
+            name.textContent = plainText(match[2]);
+            parts.push(name);
+            last = start + match[2].length;
+        }
+        if (!parts.length) continue;
+        if (last < node.data.length) parts.push(node.data.slice(last));
+        // Text around the name stays one piece with it: in a flex key, "Use" and the name are not two items apart.
+        if (parts.length === 1) node.replaceWith(parts[0]);
+        else { const whole = doc.createElement('span'); whole.append(...parts); node.replaceWith(whole); }
+    }
+    return root;
+}
 export function holdNames(text) {
     if (typeof text !== 'string' || !text) return text;
     return text.replace(QUOTED, (whole, ...groups) => {
         const name = groups.slice(0, 6).find(value => value !== undefined);
         return whole.slice(0, whole.length - name.length - 1) + holdName(name) + whole.slice(-1);
-    }).replace(LEVELS, holdName).replace(LEVEL_AFTER_QUOTE, (whole, mark, word) => mark + '\u2060' + holdName(word));
+    }).replace(LEVELS, holdName).replace(LEVEL_AFTER_QUOTE, (whole, mark, word) => mark + '\u2060' + holdName(word))
+        .replace(MODELS, (whole, before, name) => before + holdModel(name));
 }
 /** A fixed phrase that follows a label (" · includes first-time setup") kept on one line as a whole, as names are; a
  * hyphen inside it ("first-time") is no break either. */

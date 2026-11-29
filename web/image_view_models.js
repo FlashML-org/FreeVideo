@@ -5,6 +5,7 @@
 import { listenDialogKey } from './dialog_keys.js';
 import { el, icon, t, tip, button } from './image_view_ui.js';
 import { localized } from './i18n_tables.js';
+import { holdNames, holdNamesIn } from './i18n.js';
 
 export const IMAGE_MODELS = Object.freeze([
     {id: 'minimax-h3-image', name: 'MiniMax H3 Image', short: 'H3 Image'},
@@ -60,7 +61,7 @@ export function statusLine(state) {
     case 'downloading': return state.paused ? t('Paused', '已暂停') : state.verifying ? verifyText(state) : `${Math.floor(state.fraction * 100)}%`;
     case 'failed': return t('Download failed. Retry to continue.', '下载失败，请重试以继续。');
     case 'missing': return downloadText(state);
-    case 'unavailable': return t('Not on this computer', '这台电脑不支持');
+    case 'unavailable': return t('Needs an NVIDIA graphics card', '需要 NVIDIA 显卡');
     default: return t('Checking…', '正在检查…');
     }
 }
@@ -115,7 +116,7 @@ export function modelPicker({host, onPick, onInstall, onPause}) {
         list.replaceChildren(...states().map(({model, state}) => {
             const row = el('div', 'fv-iv-mopt'); row.setAttribute('role', 'option'); row.tabIndex = -1; row.dataset.model = model.id; row.dataset.state = state.state;
             row.setAttribute('aria-selected', String(model.id === last.chosen)); row.setAttribute('aria-disabled', String(state.state === 'unavailable'));
-            const text = el('span', 'fv-iv-mopt-tx'); text.append(el('b', '', model.name), el('small', '', statusLine(state)));
+            const text = el('span', 'fv-iv-mopt-tx'); text.append(holdNamesIn(el('b', '', model.name)), el('small', '', statusLine(state)));
             row.append(icon('check', 'fv-iv-mopt-mark'), text);
             const act = actionOf(state);
             if (act) {
@@ -124,7 +125,7 @@ export function modelPicker({host, onPick, onInstall, onPause}) {
                 row.append(b);
             }
             if (state.state === 'downloading') { const p = el('i', 'fv-iv-mpick-bar'); p.style.setProperty('--p', String(state.fraction || 0)); row.append(p); }
-            tip(row, model.name, useOf(model, state));
+            tip(row, holdNames(model.name), useOf(model, state));
             row.addEventListener('click', () => { if (state.state === 'unavailable') return; onPick(model); close(); });
             return row;
         }));
@@ -146,7 +147,7 @@ export function modelPicker({host, onPick, onInstall, onPause}) {
         last = {info, chosen, pending};
         const model = IMAGE_MODELS.find(m => m.id === chosen) || IMAGE_MODELS[0], state = modelState(info, model.id);
         root.dataset.state = state.state;
-        name.textContent = model.name;
+        name.textContent = model.name; holdNamesIn(name);
         status.replaceChildren(icon(state.unknown ? 'clock' : ICON_OF[state.state] || 'cloud'), el('span', '', statusLine(state)));
         // Closed, the row names the model only; it speaks when something needs doing (to download, downloading, failed).
         status.hidden = state.state === 'ready' || state.state === 'checking';

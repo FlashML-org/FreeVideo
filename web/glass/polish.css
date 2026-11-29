@@ -70,7 +70,7 @@ html:not([data-fv-polish="off"]) :is(.fv-studio,.fv-topbar,.fv-library,.fv-selec
   transition-property:background-color,border-color,color,fill,stroke,opacity,box-shadow,outline-color;transition-duration:.14s;transition-timing-function:cubic-bezier(.2,.8,.2,1);
 }
 /* Keyboard focus rings come from a11y.css (one ring for every control). */
-html:not([data-fv-polish="off"]) .fv-editor :is(.fv-ed-description-box,.fv-ed-search):focus-within{box-shadow:none;border-color:var(--fv-accent-line)}
+html:not([data-fv-polish="off"]) .fv-editor .fv-ed-description-box:focus-within{box-shadow:none;border-color:var(--fv-accent-line)}
 /* Disabled: dimmed once, no pointer. */
 html:not([data-fv-polish="off"]) :is(.fv-studio,.fv-library) :is(button,input,textarea,select):disabled{cursor:default}
 

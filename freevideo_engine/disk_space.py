@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 
@@ -323,6 +324,51 @@ def problem_messages(paths, data_paths=()):
             'disconnected': 'The installation folder is on a disk that is not connected. '
                             'Connect it, or choose another folder: %s'}[issue] % path)
     return messages
+
+
+NAMES_AND_LINKS_UNSUPPORTED = ('The installation folder is on a disk that does not support the file names and links '
+                               'the Python environment needs')
+# What a disk answers when it lacks the operation, as opposed to a permission or space problem. A link whose own
+# folder exists but that the disk still answers "no such file" for is refused the same way.
+_REFUSED = (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM, errno.EXDEV, errno.EINVAL, errno.ENOENT)
+
+
+def names_and_links_work(root):
+    """Whether a Linux folder's disk keeps what the Python package unpacks: a symbolic link to a file in a sibling
+    folder (read back through the link), and two files whose names differ only in letter case.
+
+    Any other failure, such as a missing permission or a full disk, says nothing about the disk and counts as
+    working; the step that writes reports it."""
+    folder = None
+    try:
+        # A fresh folder each time: one left behind by a stopped setup does not decide the answer.
+        folder = Path(tempfile.mkdtemp(prefix='.freevideo-name-probe-', dir=root))
+        (folder / 'a').mkdir()
+        (folder / 'a' / 'target').write_bytes(b'x')
+        (folder / 'g').mkdir()
+        link = folder / 'g' / 'link'
+        try:
+            os.symlink(os.path.join('..', 'a', 'target'), link)
+        except OSError as error:
+            return error.errno not in _REFUSED
+        try:
+            if os.readlink(link) != os.path.join('..', 'a', 'target') or link.read_bytes() != b'x':
+                return False
+        except OSError:
+            return False
+        with open(folder / 'case', 'xb') as stream:
+            stream.write(b'a')
+        try:
+            with open(folder / 'CASE', 'xb') as stream:
+                stream.write(b'b')
+        except FileExistsError:
+            return False
+        return (folder / 'case').read_bytes() == b'a' and {'case', 'CASE'} <= set(os.listdir(folder))
+    except OSError:
+        return True
+    finally:
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def frontend_gib(mac, linux=False):

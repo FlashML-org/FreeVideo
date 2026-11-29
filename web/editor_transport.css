@@ -56,6 +56,16 @@
   .fv-studio.fv-editor :is(.fv-ed-transport-center,.fv-ed-transport-tools) button{width:44px;height:44px;min-height:44px;border-radius:var(--fv-r-md)}
   .fv-studio.fv-editor .fv-ed-transport-center .fv-ed-play{width:52px;height:44px;border-radius:var(--fv-r-lg)}
 }
+/* Two rows where one row cannot hold the media key, the time, the playback group and the tools side by side (measured in
+   every language, editor_transport.js fitRows): the key, the time and the tools on the first, the playback group centred on
+   the second, so the time stands clear of every key. */
+.fv-studio.fv-editor .fv-ed-transport[data-rows="2"]{grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"drawer time tools" "center center center";row-gap:4px;padding-block:4px}
+.fv-studio.fv-editor .fv-ed-transport[data-rows="2"]>.fv-ed-transport-center{justify-self:center;translate:none}
+.fv-studio.fv-editor .fv-ed-transport[data-rows="2"]>.fv-ed-reverse-note{grid-area:time}
+.fv-ed-fullscreen-host:fullscreen{grid-template-rows:minmax(0,1fr) minmax(48px,auto)}
+/* The notices over the bar stand above the play row (editor.css: 48 px, one 44 px row and 4 px); with two rows they clear
+   both: 44 + 4 + 44 px and the 4 px padding above and below, then the same 4 px. */
+.fv-editor[data-play-rows="2"] .fv-ed-gen-tray{bottom:calc(100% + 104px)}
 /* Markers on the ruler: an amber pin drawn inside a 28 × 28 target (the shape no longer clips where it can be taken);
    a selected one carries a ring. */
 .fv-studio.fv-editor .fv-ed-timeline-marker{top:0;width:28px;height:28px;background:transparent;clip-path:none;border-radius:var(--fv-r-sm)}

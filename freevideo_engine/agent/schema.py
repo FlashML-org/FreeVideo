@@ -748,7 +748,9 @@ def drama_schema(name):
         return obj(dict(take=number(1, integer=True), reason=string(20000), cascade={'type': 'boolean'}, pieces=PIECES, ref=REF), ('take',))
     if name == 'reshoot':
         changes = {key: dict(type='string', maxLength=20000) for key in ('action', 'camera', 'framing', 'prompt')}
-        changes.update(seconds=number(1.625, 60), lines=dict(type='array', items={'type': 'object'}))
+        changes.update(seconds=number(1.625, 60), lines=dict(type='array', items={'type': 'object'}),
+                       **{'continue': dict(type='boolean', enum=[False], description='false makes a continuing shot a new '
+                          'shot that starts from the last frame of the chosen take of the shot before')})
         return obj(dict(note=string(20000), changes=obj(changes), takes=number(1, 8, integer=True, default=1),
                         reason=string(20000), ref=REF))
     return obj(dict(ref=REF, **({'transition': enum(('cut', 'crossfade')), 'pieces': FINISH_PIECES} if name == 'finish' else {})))

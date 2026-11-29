@@ -8,6 +8,7 @@ import sys
 from .long_paths import io_path, plain_text
 from .locking import ENGINE_BUSY
 from .diagnostics import Redactor
+from .i18n import fill
 from .tiers import STEP_CACHES, TIERS, on_mac, table_level
 from .two_pass import SCALES
 
@@ -560,6 +561,12 @@ PLACE_RULES = (
       "Choose a folder on the Mac's built-in disk.",
       '它不能安装 FreeVideo。'
       '请选择 Mac 内置硬盘上的文件夹。')),
+    (r'The installation folder is on a disk that does not support the file names and links', 'disk-format',
+     ('The FreeVideo environment cannot be installed in this location', '无法在这个位置安装 FreeVideo 的运行环境'),
+     ('It does not support the file operations that the FreeVideo environment needs. '
+      'Choose a folder in the home folder.',
+      '它不支持 FreeVideo 运行环境需要的文件操作。'
+      '请选择主文件夹里的文件夹。')),
     (r'The installation folder is on a disk formatted as FAT32', 'disk-format',
      ('This disk cannot hold the models', '这块硬盘放不下模型'),
      ('It is formatted as FAT32, which stores files up to 4 GB; the prompt model alone is 15.7 GB. '
@@ -842,29 +849,38 @@ def model_mismatch_package(value, zh=False):
     return pack_title(paths[-1], zh) if paths else pack_title('models/encoder/', zh)
 
 
-# Shown instead of the missing-driver card when the system lists no NVIDIA graphics card.
+# The missing-driver card's text when the system's list of graphics adapters says more. Each is a title pair, then an
+# action pair, then the action when FreeVideo is starting, whose button is "Retry launch" (card_text picks).
+# Shown instead of the missing-driver card when the system lists no NVIDIA graphics card. It names no button.
 UNSUPPORTED_VENDOR = (
-    ('No NVIDIA graphics card was found',
-     'FreeVideo requires an NVIDIA RTX 30 series or newer graphics card, including professional cards of the same '
+    ('No NVIDIA graphics card was found', '未找到 NVIDIA 显卡'),
+    ('FreeVideo requires an NVIDIA RTX 30 series or newer graphics card, including professional cards of the same '
      'generation, with 8 GB of graphics memory or more recommended. It also runs on Macs with Apple silicon (preview). '
-     'The graphics card in this computer cannot run FreeVideo.'),
-    ('未找到 NVIDIA 显卡',
+     'The graphics card in this computer cannot run FreeVideo.',
      'FreeVideo 需要 NVIDIA RTX 30 系列或更新的显卡（含同代专业卡，建议显存 8 GB 以上），或 Apple 芯片的 Mac（预览版）。'
      '这台电脑的显卡无法运行 FreeVideo。'))
 
 # The system lists an NVIDIA card but no driver answers.
 DRIVER_FOR_LISTED_CARD = (
-    ('No driver is installed for the NVIDIA graphics card',
-     'Install the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry installation".'),
-    ('NVIDIA 显卡未安装驱动',
-     '请安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。'))
+    ('No driver is installed for the NVIDIA graphics card', 'NVIDIA 显卡未安装驱动'),
+    ('Install the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry installation".',
+     '请安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。'),
+    ('Install the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry launch".',
+     '请安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试启动”。'))
 
 # Windows lists the card under the model name its NVIDIA driver wrote, so a driver is installed, yet none answers.
 DRIVER_NOT_WORKING = (
-    ('The NVIDIA graphics driver is not working',
-     'Reinstall the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry installation".'),
-    ('NVIDIA 显卡驱动未正常工作',
-     '请重新安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。'))
+    ('The NVIDIA graphics driver is not working', 'NVIDIA 显卡驱动未正常工作'),
+    ('Reinstall the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry installation".',
+     '请重新安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。'),
+    ('Reinstall the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry launch".',
+     '请重新安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试启动”。'))
+
+
+def card_text(card, zh, launch=False):
+    """(title, action) of one of the tables above in one language; launch: FreeVideo is starting."""
+    action = card[2] if launch and len(card) > 2 else card[1]
+    return card[0][zh], action[zh]
 
 
 # What each download source returned, as one short line per host and route on
@@ -954,6 +970,27 @@ def source_lines(lines, zh=False):
     return list(rows.values())[-SOURCE_CARD_LINES:]
 
 
+# The installed-but-not-running card when Windows says why the NVIDIA card does not run (device_status.nvidia_state):
+# a title pair and an action pair for each state. The driver that did not start keeps the words of DRIVER_NOT_WORKING.
+NVIDIA_DEVICE_CARDS = {
+    'disabled': (
+        ('The NVIDIA graphics card is disabled', 'NVIDIA 显卡已被禁用'),
+        ('Open Device Manager, right-click the NVIDIA graphics card under "Display adapters", choose "Enable device", '
+         'then click "Retry installation".',
+         '请打开设备管理器，在“显示适配器”下右键点击 NVIDIA 显卡，选择“启用设备”，然后点击“重试安装”。')),
+    'failed': (
+        ('The NVIDIA graphics driver is not working', 'NVIDIA 显卡驱动未正常工作'),
+        ('Reinstall the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry installation".',
+         '请重新安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。')),
+    'absent': (
+        ('The NVIDIA graphics card is not available right now', 'NVIDIA 显卡当前不可用'),
+        ('Windows does not detect the NVIDIA graphics card right now. If the computer maker\'s control app sets a graphics '
+         'mode, such as integrated graphics only, switch to a mode that uses the NVIDIA card; if the card is external, make '
+         'sure it is connected. Then restart the computer and click "Retry installation".',
+         'Windows 当前检测不到 NVIDIA 显卡。如果电脑厂商的控制软件设置了显卡模式（例如仅使用集成显卡），请切换到使用 NVIDIA 显卡的模式；'
+         '如果是外接显卡，请确认已连接。然后重启电脑，点击“重试安装”。')),
+}
+
 # Graphics card families that all predate compute capability 8.0 (Ampere), by the name the driver reports.
 BELOW_COMPUTE_FLOOR = re.compile(
     r'\b(?:GeForce\s+)?(?:GT|GTS|GTX)\s*\d'            # GeForce 8 to GTX 16 series, including GT 730
@@ -964,6 +1001,16 @@ BELOW_COMPUTE_FLOOR = re.compile(
     r'|\bTesla\s+[KMPVT]\d'
     r'|\bGeForce\s+MX\s*(?:[1-4]\d0|550)\b'            # MX110 to MX550; the MX570 is Ampere and stays supported
     r'|\bNVS\s*\d', re.I)
+
+# Card lines made with values. The launcher looks each line of a card up in the interface language's file; a line made
+# with values is found by the pair it was made from (launcher_session.Session._paired), and the files keep the {names}.
+DETECTED_DRIVER = ('Detected: {model}, driver {version}', '检测到：{model}，驱动 {version}')
+DETECTED = ('Detected: {model}', '检测到：{model}')
+DETECTED_TWO = ('Detected: {first}, {second}', '检测到：{first}、{second}')
+INSTALLED_DRIVER = ('Installed driver: {version}', '当前驱动版本：{version}')
+VALUE_LINES = (DETECTED_DRIVER, DETECTED, DETECTED_TWO, INSTALLED_DRIVER)
+# A card found only in the PCI list has no model name: the line names it in words of the interface language.
+DETECTED_NVIDIA = ('Detected: NVIDIA graphics card', '检测到：NVIDIA 显卡')
 
 
 def launcher_failure(value, *, zh=False, **options):
@@ -985,8 +1032,18 @@ def launcher_failure(value, *, zh=False, **options):
     return failure
 
 
+# Starting an installed or offline FreeVideo: the launcher's button is "Retry launch", not "Retry installation".
+LAUNCH_ACTIONS = {
+    'gpu-driver-old': ('Update the NVIDIA driver to version 580 or newer, restart the computer, then click "Retry launch".',
+                       '请将 NVIDIA 显卡驱动更新到 580 或更新版本，重启电脑后点击“重试启动”。'),
+    'gpu-driver-missing': ('If this computer has an NVIDIA graphics card, install NVIDIA driver 580 or newer, '
+                           'restart the computer, then click "Retry launch".',
+                           '如果这台电脑有 NVIDIA 显卡，请安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试启动”。'),
+}
+
+
 def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_repair=False, repairs_comfy=False,
-                      unavailable='none', model_package='', exception=None):
+                      unavailable='none', model_package='', exception=None, launch=False):
     """Short guidance for known failures; callers retain the full error separately.
 
     other_disk: the launcher can offer another disk with enough room (macOS).
@@ -997,6 +1054,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
     exception: the launcher's record of the exception behind the message (diagnostic_resources.exception_details:
         class names and errno, no text), when the message is that exception's str(); it tells an unexpected
         failure from a message the launcher wrote itself.
+    launch: the failure is of starting FreeVideo, whose button is "Retry launch" (LAUNCH_ACTIONS).
     """
     if not value:
         return dict(title='', detail='', action='', kind='')
@@ -1426,16 +1484,18 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         if re.search(pattern, text, re.I):
             if kind in WITHOUT_REPAIR and not can_repair:
                 action = WITHOUT_REPAIR[kind].get(unavailable) or WITHOUT_REPAIR[kind].get('none', WITHOUT_REPAIR_NONE)
+            if launch and kind in LAUNCH_ACTIONS:
+                action = LAUNCH_ACTIONS[kind]
             detail = ''
             if kind == 'gpu-driver-old':
                 version, model = re.search(r'NVIDIA driver(?: ([\w.]+))?(?: \(([^)]*)\))? is older than 580', text, re.I).groups()
                 if model and version:
-                    detail = ('检测到：%s，驱动 %s' if zh else 'Detected: %s, driver %s') % (model, version)
+                    detail = fill(DETECTED_DRIVER[zh], dict(model=model, version=version))
                 elif model:
                     # The CUDA fallback names the card but reads no driver version.
-                    detail = ('检测到：%s' if zh else 'Detected: %s') % model
+                    detail = fill(DETECTED[zh], dict(model=model))
                 elif version:
-                    detail = ('当前驱动版本：' if zh else 'Installed driver: ') + version
+                    detail = fill(INSTALLED_DRIVER[zh], dict(version=version))
                 else:
                     detail = ''
                 # The launcher's failure card shows the action only when there is no detail, so the
@@ -1445,11 +1505,11 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                 # The card names the model only; its compute capability stays in the exported report.
                 found = re.search(r'\[CUDA_ARCH_UNSUPPORTED\]\s+(.+?)\s+\(SM\w+; compute capability ([\d.]+);', text)
                 if found:
-                    detail = ('检测到：%s' if zh else 'Detected: %s') % found[1]
+                    detail = fill(DETECTED[zh], dict(model=found[1]))
                     return dict(title=title[zh], detail=detail + '\n' + action[zh], action='', kind=kind)
                 found = re.search(r'\[CUDA_ARCH_UNSUPPORTED\]\s+(.+?)\s+\(SMunknown;', text)
                 if found:
-                    detail = ('检测到：%s' if zh else 'Detected: %s') % found[1]
+                    detail = fill(DETECTED[zh], dict(model=found[1]))
                     return dict(title=title[zh], detail=detail + '\n' + action[zh], action='', kind=kind)
             if kind == 'package-resolution':
                 found = re.search(r'Required packages cannot be installed on this computer: ([^\r\n]+?)\.(?:\r?\n|$)', text)
@@ -1466,7 +1526,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                 found = re.search(r'\[CUDA_INIT_FAILED\] NVIDIA driver ([\w.]+) \(([^)]*)\)', text, re.I)
                 if found:
                     version, model = found.groups()
-                    detail = ('检测到：%s，驱动 %s' if zh else 'Detected: %s, driver %s') % (model, version)
+                    detail = fill(DETECTED_DRIVER[zh], dict(model=model, version=version))
                     return dict(title=title[zh], detail=detail + '\n' + action[zh], action='', kind=kind)
             return dict(title=title[zh], detail=detail, action=action[zh], kind=kind)
     # Validation messages are already actionable. Show the cause, not a stack

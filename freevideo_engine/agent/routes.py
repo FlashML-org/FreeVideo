@@ -1036,26 +1036,27 @@ def register():
         return dict(state, name=shown,
                     listening=state['connected'] and (chat['waiting'] > 0 or now - connection['last_seen_at'] < 90))
 
-    def chat_name(said):
-        """A job the agent left unnamed is called by what the user asked for: the first words after a colon."""
-        text = re.split(r'[:：]', said or '', maxsplit=1)[-1].strip()
-        text = re.split(r'[，。！？；、,.!?;\n]', text, maxsplit=1)[0].strip() or text
-        if not text:
-            return None
-        if text.isascii():
-            return text if len(text) <= 24 else text[:25].rsplit(' ', 1)[0][:24]
-        return text[:8]
-
     wide = str.maketrans(',:;!?', '，：；！？')
 
     def chat_text(text):
         """Chinese an agent writes keeps Chinese punctuation: a mark right after a Chinese character is the wide one."""
         return re.sub(r'(?<=[\u3400-\u4dbf\u4e00-\u9fff])[,:;!?]', lambda found: found.group().translate(wide), text)
 
-    def chat_card(row, fold):
+    def job_prompt(row, known):
+        """The prompt a job is made from, in full: its own, or the text of the enhancement it takes it from (once there)."""
+        prompt = row['spec'].get('prompt')
+        if isinstance(prompt, dict) and isinstance(prompt.get('from_job'), str):
+            other = known.get(prompt['from_job']) or {}
+            prompt = (other.get('result') or {}).get('text') if other.get('kind') == 'enhance' else None
+        return prompt.strip() if isinstance(prompt, str) and prompt.strip() else None
+
+    def chat_card(row, known):
         card = activity_item(row, card=True)
-        if not card.get('label') and fold is not None:
-            card['label'] = fold['names'].get(row['id'])
+        # A card tells its job by what the job itself carries: the label the agent gave it and the prompt it was made
+        # from. A sentence from the conversation never stands in for either: the job may not have come from it.
+        prompt = job_prompt(row, known)
+        if prompt:
+            card['prompt'] = prompt
         estimate = jobs.estimate(row)
         if estimate:
             card['progress']['estimate'] = estimate
@@ -1073,7 +1074,7 @@ def register():
             while len(chat['folds']) >= 8:
                 chat['folds'].pop(next(iter(chat['folds'])))
             # Message IDs persist in session events and rebuild deduplication when a fold is evicted.
-            fold = chat['folds'][sid] = dict(seq=0, items=[], jobs={}, entities={}, asked={}, sent={}, ids={}, names={}, said=None)
+            fold = chat['folds'][sid] = dict(seq=0, items=[], jobs={}, entities={}, asked={}, sent={}, ids={})
         while store.get(sid)['last_seq'] > fold['seq']:
             rows = store.events(sid, after=fold['seq'], limit=500)
             if not rows:
@@ -1085,13 +1086,11 @@ def register():
                     fold['items'].append(dict(base, role='user' if row['by'] == 'user' else 'agent', text=row['text'],
                                               **({'attachments': row['attachments']} if row.get('attachments') else {}),
                                               **({'revises': row['revises']} if row.get('revises') else {})))
-                    if row['by'] == 'user':
-                        fold['said'] = row['text']
-                        if row.get('mid'):
-                            fold['sent'][row['mid']] = row['seq']
-                            fold['ids'][row['seq']] = row['mid']
-                            while len(fold['sent']) > 500:
-                                fold['ids'].pop(fold['sent'].pop(next(iter(fold['sent']))), None)
+                    if row['by'] == 'user' and row.get('mid'):
+                        fold['sent'][row['mid']] = row['seq']
+                        fold['ids'][row['seq']] = row['mid']
+                        while len(fold['sent']) > 500:
+                            fold['ids'].pop(fold['sent'].pop(next(iter(fold['sent']))), None)
                 elif row['type'] == 'step' and row['state'] == 'done':
                     refs = row.get('refs') or {}
                     job = refs.get('job')
@@ -1101,7 +1100,6 @@ def register():
                         fold['entities'][entity[0]] = entity[1]
                     if job and job not in fold['jobs']:
                         fold['jobs'][job] = row['seq']
-                        fold['names'][job] = chat_name(fold['said'])
                         fold['items'].append(dict(base, type='job', job=job, **({'entity': entity[0]} if new_entity else {})))
                     elif new_entity:
                         fold['items'].append(dict(base, type=entity[1], entity=entity[0]))
@@ -1173,7 +1171,7 @@ def register():
             now = time.time()
             shown = {r['id']: r for r in mine if r['status'] in ACTIVE or (r.get('finished_at') or 0) > now - 1800}
             shown.update((i['job'], known[i['job']]) for i in items if i['type'] == 'job')
-            value['jobs'] = {identity: chat_card(row, fold) for identity, row in shown.items()}
+            value['jobs'] = {identity: chat_card(row, known) for identity, row in shown.items()}
             for identity, kind in fold['entities'].items():
                 try:
                     entity = jobs.productions.get(identity, compact=False) if kind == 'production' else jobs.cast.get(identity)
@@ -1209,7 +1207,7 @@ def register():
             value['stage'] = store.stage(sid)
             value['current'] = current['id'] if current else None
             if current and current['id'] not in value['jobs']:
-                value['jobs'][current['id']] = chat_card(current, fold)
+                value['jobs'][current['id']] = chat_card(current, known)
             return value
         return reply(await asyncio.to_thread(read))
 
@@ -1222,7 +1220,7 @@ def register():
             rows = jobs.rows()
             fold = chat_fold(store, sid) if sid else None
             current = chat_current(rows, sid, fold)[1] if sid else None
-            return dict(agent=agent_state(), current=chat_card(current, fold) if current else None,
+            return dict(agent=agent_state(), current=chat_card(current, {r['id']: r for r in rows}) if current else None,
                         active=sum(1 for r in rows if r['status'] in ACTIVE))
         return reply(await asyncio.to_thread(read))
 

@@ -69,7 +69,7 @@ export const originStep = (error, word) => error?.step || (!error?.code || (erro
 export const errorType = error => !error?.code && error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : '';
 const failure = (code, info = {}) => Object.assign(new Error(code || 'generation_failed'), {
     code: code || 'generation_failed', report_id: info.report_id || null, stage: info.stage || '',
-    fitted: info.fitted || null, memory: info.memory || '',
+    fitted: info.fitted || null, memory: info.memory || '', need: info.need || null,
     other_usage: info.other_usage || null, step: info.step || '',
 });
 
@@ -269,11 +269,11 @@ export function imageGenError(code, info, t) {
         too_many_loras: ['Use at most eight LoRAs per image.', '一张图片最多使用 8 个 LoRA，请减少数量。'],
         lora_not_found: ['The LoRA file could not be found. Choose it again.', 'LoRA 文件找不到，请重新选择。'],
         invalid_lora_model: ['This LoRA cannot be used for images. Choose another one.', '此 LoRA 不适用于图片生成，请换一个。'],
-        no_memory: ['Not enough GPU memory, even at the smallest size. Close other apps using the GPU, then try again.',
-            '显存不足，最小尺寸也无法生成。请关闭其他占用显卡的程序后重试。'],
+        no_memory: ['Not enough GPU memory to generate this image. Close other apps using the GPU, then try again.',
+            '显存不足，无法生成这张图。请关闭其他占用显卡的程序后重试。'],
         busy_video: ['A video is generating. Try again when it finishes.', '视频正在生成，完成后再试。'],
         busy: ['The image queue is full. Wait for the earlier images to finish, then try again.', '等待生成的图片已满，请等前面的图片完成后再试。'],
-        model_unavailable: ['This computer does not support the chosen image model. Use Qwen-Image 2.1.', '这台电脑不支持所选的图片模型。请改用 Qwen-Image 2.1。'],
+        model_unavailable: ['The chosen image model needs an NVIDIA graphics card, which this computer does not have. Use Qwen-Image 2.1 instead.', '所选的图片模型需要 NVIDIA 显卡，这台电脑没有。请改用 Qwen-Image 2.1。'],
         // The startup computation check failed: driver first, then the report.
         gpu_kernels_failed: ["The graphics card's computation check did not pass. Update the graphics card driver, then restart FreeVideo. If the check still does not pass, download the report and report the problem.", "\u663e\u5361\u7684\u8ba1\u7b97\u68c0\u67e5\u672a\u901a\u8fc7\u3002\u8bf7\u66f4\u65b0\u663e\u5361\u9a71\u52a8\u540e\u91cd\u65b0\u542f\u52a8 FreeVideo\uff1b\u5982\u4ecd\u672a\u901a\u8fc7\uff0c\u8bf7\u4e0b\u8f7d\u62a5\u544a\u5e76\u63d0\u4ea4\u95ee\u9898\u3002"],
         model_unreadable: ['The image generation model files could not be read. Repair them in the launcher and try again.',
@@ -324,6 +324,18 @@ export function imageGenError(code, info, t) {
         if (size?.width && size?.height)
             return say('Not enough GPU memory, even at {width}\u00a0×\u00a0{height}. Close other apps using the GPU, then try again.',
                 '显存不足，{width}\u00a0×\u00a0{height} 也无法生成。请关闭其他占用显卡的程序后重试。', { width: size.width, height: size.height });
+        // Refused before it started: what it needs and what is free, in digits that cannot read the same (the need rounds up, the free
+        // memory down). The size does not change the need, so the way out is memory or fewer reference images. Not on a Mac: its
+        // budget is half the machine's memory, not a free figure.
+        const need = info?.need;
+        if (!info?.unified && Number.isFinite(need?.need_bytes) && Number.isFinite(need?.free_bytes) && need.free_bytes >= 0 && need.need_bytes > need.free_bytes) {
+            const GIB = 2 ** 30, values = {need: (Math.ceil(need.need_bytes / GIB * 10) / 10).toFixed(1), free: (Math.floor(need.free_bytes / GIB * 10) / 10).toFixed(1)};
+            return need.references > 0
+                ? say('Not enough GPU memory: this image needs about {need} GiB, and {free} GiB is free. Close other apps using the GPU, or use fewer reference images, then try again.',
+                    '显存不足：生成这张图需要约 {need} GiB，当前可用 {free} GiB。请关闭其他占用显卡的程序，或减少参考图后重试。', values)
+                : say('Not enough GPU memory: this image needs about {need} GiB, and {free} GiB is free. Close other apps using the GPU, then try again.',
+                    '显存不足：生成这张图需要约 {need} GiB，当前可用 {free} GiB。请关闭其他占用显卡的程序后重试。', values);
+        }
     }
     const known = Object.hasOwn(reasons, code) ? code : 'generation_failed';
     // An unnamed error still says which step it stopped at; a page with its own
@@ -456,7 +468,20 @@ export const NO_REPORT = new Set([
     'too_many_boxes', 'too_many_images', 'too_many_loras'
 ]);
 
-export function renderImageFailure(host, {error, report_id, stage, step, fitted, info, memory, other_usage, cause, misses, error_type} = {}, t,
+// A figure and its unit stay on one line. The sentence is plain text in the catalogue (ordinary spaces), so the page keeps them together.
+export function setReasonText(node, text) {
+    const parts = String(text).split(/(\d+(?:\.\d+)? GiB)/);
+    if (parts.length === 1) { node.textContent = text; return; }
+    node.replaceChildren();
+    for (const part of parts) {
+        if (!part) continue;
+        if (/^\d+(?:\.\d+)? GiB$/.test(part)) {
+            const figure = node.ownerDocument.createElement('span'); figure.style.whiteSpace = 'nowrap'; figure.textContent = part; node.append(figure);
+        } else node.append(part);
+    }
+}
+
+export function renderImageFailure(host, {error, report_id, stage, step, fitted, info, memory, need, other_usage, cause, misses, error_type} = {}, t,
     {productVersion = () => null, fetchApi = globalThis.fetch.bind(globalThis), retry = null, retried = Boolean(retry)} = {}) {
     // `retry` ({label: [en, zh], onClick}) puts the page's Retry first in the card's own action row;
     // `retried` alone says the caller shows a Retry of its own elsewhere.
@@ -469,7 +494,7 @@ export function renderImageFailure(host, {error, report_id, stage, step, fitted,
     }
     const card = doc.createElement('div'); card.className = 'fv-result-links';
     const reason = doc.createElement('div'); reason.className = 'fv-image-failure-reason';
-    reason.setAttribute('role', 'status'); reason.textContent = imageGenError(error, {stage, step, fitted, memory, unified: info?.unified_memory, other_usage, retried, cause}, t);
+    reason.setAttribute('role', 'status'); setReasonText(reason, imageGenError(error, {stage, step, fitted, memory, need, unified: info?.unified_memory, other_usage, retried, cause}, t));
     card.append(reason); host.append(card);
     let again = null;
     if (retry) {
@@ -695,7 +720,7 @@ export function createImageGenSession({client, prepare, apply, onChange = () => 
     const emit = patch => { state = {...state, ...patch}; if (!disposed) onChange(state); };
     const failed = error => error.code === 'cancelled' ? {error: '', report_id: null, stage: '', memory: '', step: ''}
         : {error: error.code || 'generation_failed', report_id: error.report_id || null, stage: error.stage || '', step: error.step || '',
-            memory: error.memory || '', other_usage: error.other_usage || null, error_type: error.error_type || errorType(error), ...(error.fitted ? {fitted: error.fitted} : {})};
+            memory: error.memory || '', need: error.need || null, other_usage: error.other_usage || null, error_type: error.error_type || errorType(error), ...(error.fitted ? {fitted: error.fitted} : {})};
     const cancelJob = job => Promise.resolve().then(() => client.cancel(job)).catch(() => {});
     const forget = () => { try { store?.clear(); } catch { /* the job is only not resumed after a reload */ } };
     function scheduleInfo() {
@@ -1152,7 +1177,8 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
         if (wantFocus && !disabled) { wantFocus = false; input.focus({preventScroll: true}); }
         if (loras) { if (state.running) loras.element.setAttribute('inert', ''); else loras.element.removeAttribute('inert'); }
         renderReferences(refs, disabled);
-        input.placeholder = mode === 'edit' ? getSelection() ? t('What to change in the selection', '要改选区里的什么') : t('What to change', '要改什么') : t('Describe the image', '描述画面');
+        const placeholder = mode === 'edit' ? getSelection() ? t('What to change in the selection', '要改选区里的什么') : t('What to change', '要改什么') : t('Describe the image', '描述画面');
+        if (input.placeholder !== placeholder) { input.placeholder = placeholder; mounted?.grow(); }
         input.setAttribute('aria-label', input.placeholder);
         const pack = missing ? packView(state.info, t) : null;
         action.textContent = pack ? pack.button : state.running ? state.stopping ? t('Stopping', '正在停止') : t('Stop', '停止') : t('Generate', '生成');
@@ -1196,6 +1222,7 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
         fill.style.width = shown * 100 + '%';
     }
     function mount(bar) {
+        mounted?.boxWatch?.disconnect();
         bar.classList.add('fv-ie-generation');
         const group = segmented([['edit', t('Edit this', '改这张')], ['new', t('New image', '生成一张')]], mode,
             value => { mode = value; update(); mounted?.grow(); }, t('Generate with AI', 'AI 生成')).group;
@@ -1249,10 +1276,23 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
         bar.append(shape);
         bar.append(field, note, action, meter);
         const otherUsage = createOtherUsageNotice(bar, t, fetchApi);
+        // A placeholder wider than the box (German, a narrow window) takes two lines rather than be cut. Measured from its
+        // own text and the box's width, so the row does not move when typing starts.
+        let measure = null;
+        const placeholderLines = () => {
+            const style = input.ownerDocument.defaultView?.getComputedStyle?.(input);
+            const room = input.clientWidth - (parseFloat(style?.paddingLeft) || 0) - (parseFloat(style?.paddingRight) || 0);
+            if (!style || room <= 0 || !input.placeholder) return 1;
+            measure ||= input.ownerDocument.createElement('canvas').getContext('2d');
+            if (!measure) return 1;
+            measure.font = style.font; return measure.measureText(input.placeholder).width > room ? 2 : 1;
+        };
         const grow = () => {
+            const lines = placeholderLines(), rest = lines === 2 ? 56 : 32;
+            box.dataset.lines = String(lines);
             input.style.height = '0px';
             const open = prompt.trim() && input.ownerDocument.activeElement === input;
-            input.style.height = (open ? Math.min(80, Math.max(32, input.scrollHeight + 2)) : 32) + 'px';
+            input.style.height = (open ? Math.min(80, Math.max(rest, input.scrollHeight + 2)) : rest) + 'px';
             if (!open) input.scrollTop = 0;
             const folded = !open && !!prompt.trim();
             box.dataset.folded = String(folded);
@@ -1270,10 +1310,14 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
                 event.preventDefault(); void start();
             }
         };
-        mounted = {bar, input, action, note, meter, fill, group, refs, ratio, size, shape, own, presets, listed: '', otherUsage, grow};
+        // A wider or narrower box can change how many lines the placeholder needs.
+        let boxWidth = 0;
+        const boxWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { const width = Math.round(box.clientWidth); if (width !== boxWidth) { boxWidth = width; grow(); } }) : null;
+        boxWatch?.observe(box);
+        mounted = {bar, input, action, note, meter, fill, group, refs, ratio, size, shape, own, presets, listed: '', otherUsage, grow, boxWatch};
         grow(); update();
     }
-    return {mount, drawsSelection: () => mode === 'edit' && getDoc().layers.length > 0, unmount() { clearAttention(); promptRequired = false; mounted?.otherUsage.dispose(); mounted = null; },
+    return {mount, drawsSelection: () => mode === 'edit' && getDoc().layers.length > 0, unmount() { clearAttention(); promptRequired = false; mounted?.otherUsage.dispose(); mounted?.boxWatch?.disconnect(); mounted = null; },
         selected: () => session.check(), cancel: session.cancel,
         focusPrompt() { wantFocus = true; update(); },
         // The blank canvas a reloaded generation was started on, to be set again by the editor.
@@ -1281,5 +1325,5 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
             ? {width: resumed.context.doc.width, height: resumed.context.doc.height} : null,
         // Closing only stops watching: a job still running goes on; its picture is a draft that opening the same picture
         // again takes back (and that is deleted if no editor does).
-        dispose() { clearAttention(); loras?.dispose(); mounted?.otherUsage.dispose(); return session.dispose(); }, state: session.state};
+        dispose() { clearAttention(); loras?.dispose(); mounted?.otherUsage.dispose(); mounted?.boxWatch?.disconnect(); return session.dispose(); }, state: session.state};
 }

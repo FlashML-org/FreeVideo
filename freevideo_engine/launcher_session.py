@@ -775,7 +775,7 @@ class Session:
         self.persist()
 
     def action(self, name, accepted=False, *, retry=None):
-        if self.action_notice == 'installation_unavailable':
+        if self.action_notice in ('installation_unavailable', 'engine_current'):
             self.action_notice = ''
         if name == 'stop':
             self.pending_action = None
@@ -1007,6 +1007,17 @@ class Session:
         """The progress page shows the offline import: its review, then its assembly."""
         return self.page == 'progress' and (self.offline_review_page is not None
                                             or self.importer.state.get('status') == 'review')
+
+    def nvidia_device_state(self):
+        """device_status.nvidia_state, read again at most every few seconds: the view is built many times a second, and
+        a card enabled in Device Manager meanwhile shows on the next reading."""
+        import time
+        from .device_status import nvidia_state
+        now = time.monotonic()
+        last = getattr(self, '_nvidia_device_state', None)
+        if last is None or now - last[0] > 5:
+            last = self._nvidia_device_state = (now, nvidia_state())
+        return last[1]
 
     def retry_kind(self):
         if self.importer.state.get('status') == 'error' and self.import_retry:
@@ -1488,8 +1499,16 @@ class Session:
             # A card's text is often a few sentences joined line by line (a detected model, then the steps): when the
             # whole is not in the file, each line is looked up on its own.
             lines_en, lines_zh = en.split('\n'), zh.split('\n')
-            if len(lines_en) > 1 and len(lines_en) == len(lines_zh) and not self._held(en, zh):
+            held = self._held(en, zh)
+            if len(lines_en) > 1 and len(lines_en) == len(lines_zh) and not held:
                 return '\n'.join(self._paired(a, b, where) for a, b in zip(lines_en, lines_zh))
+            if not held:
+                # A line made with values (a detected card and driver) is looked up as the pair it was made from.
+                from .failure_details import VALUE_LINES
+                from .i18n import made_from
+                found = made_from(VALUE_LINES, en, zh)
+                if found:
+                    return self.t(*found)
             return self.t(en, zh)
         return en
 
@@ -1937,6 +1956,17 @@ class Session:
         self._write_bridge_status(force=True)
         self.closing = True
 
+    def engine_still_outdated(self):
+        """Compare again before an engine update starts: the offer was made when the launcher opened, and the code
+        may be in place by now (or a file could not be read then). When it is, the offer is withdrawn quietly."""
+        outdated = getattr(self.controller, 'engine_outdated', None)
+        if outdated is None or outdated():
+            return True
+        self.controller.state = dict(self.controller.state, engine_update_available=False)
+        self.update_waiting = False
+        self.action_notice = 'engine_current'
+        return False
+
     def _update_engine_when_idle(self):
         if self.task_busy():
             return
@@ -1946,6 +1976,8 @@ class Session:
             return
         self.repair_request = None
         self.update_intent = None
+        if not self.engine_still_outdated():
+            return
         self.engine_updating = self.engine_autoinstall = True
         # Open pages reload themselves after the restart; without any, open
         # the browser as soon as ComfyUI is ready.
@@ -2369,6 +2401,13 @@ class Session:
             retire = getattr(self.controller, 'retire_old_versions', None)
             if retire:
                 retire(dict(selection))
+        if not busy and row.get('action') == 'inspect' and row.get('engine_current'):
+            # The update found its code already in place: back to the launcher, without a card.
+            self.engine_autoinstall = self.engine_updating = self.reload_expected = False
+            self.controller.state = row = dict(row, engine_current=False)
+            self.action_notice = 'engine_current'
+            if self.page == 'progress':
+                self.page = 'launcher'
         if self.engine_autoinstall and not busy and row.get('action') == 'inspect' and row.get('status') != 'running':
             self.engine_autoinstall = False
             selection = row.get('selection') or {}
@@ -2971,8 +3010,9 @@ class Session:
         own = (bool(row.get('error')) and not (self.error or self.browser_error or self.page_error)
                and not self.offline_page())
         repair_state = dict(can_repair=self.can_repair(), repairs_comfy=self.repairs_comfy(), unavailable=self.repair_unavailable())
+        launch = self.retry_kind() == 'launch'
         failure = self.both(lambda zh: launcher_failure(error, zh=zh, **repair_state, model_package=model_mismatch_package(raw_error, zh),
-                                                        exception=row.get('exception') if own else None))
+                                                        exception=row.get('exception') if own else None, launch=launch))
         if failure.get('kind') == 'gpu-driver-missing':
             from .display_adapters import adapters, line, nvidia_driver_listed, only_other_vendors
             names = adapters()
@@ -2981,17 +3021,24 @@ class Session:
                 failure['note'] = note
             if only_other_vendors(names):
                 # No NVIDIA card is listed: the card says what FreeVideo needs; the note names what was found.
-                from .failure_details import UNSUPPORTED_VENDOR
-                failure['title'], failure['action'] = self.both(lambda zh: UNSUPPORTED_VENDOR[1 if zh else 0])
+                from .failure_details import UNSUPPORTED_VENDOR, card_text
+                failure['title'], failure['action'] = self.both(lambda zh: card_text(UNSUPPORTED_VENDOR, zh, launch))
                 # Its own kind: like an unsupported card it offers no "Report a problem" (a report cannot change it).
                 failure['kind'] = 'gpu-vendor'
             elif nvidia_driver_listed(names):
                 # Its driver named the card, so a driver is installed but does not answer: reinstall it.
-                from .failure_details import DRIVER_NOT_WORKING
-                failure['title'], failure['action'] = self.both(lambda zh: DRIVER_NOT_WORKING[1 if zh else 0])
+                from .failure_details import DRIVER_NOT_WORKING, card_text
+                failure['title'], failure['action'] = self.both(lambda zh: card_text(DRIVER_NOT_WORKING, zh, launch))
             elif names:
-                from .failure_details import DRIVER_FOR_LISTED_CARD
-                failure['title'], failure['action'] = self.both(lambda zh: DRIVER_FOR_LISTED_CARD[1 if zh else 0])
+                from .failure_details import DRIVER_FOR_LISTED_CARD, card_text
+                failure['title'], failure['action'] = self.both(lambda zh: card_text(DRIVER_FOR_LISTED_CARD, zh, launch))
+        if failure.get('kind') == 'gpu-driver-not-loaded':
+            # Windows can say why the installed driver does not answer: a disabled card, a driver that did not start, or
+            # a card Windows does not detect now. Any other answer, or none, keeps the general card.
+            from .failure_details import NVIDIA_DEVICE_CARDS
+            card = NVIDIA_DEVICE_CARDS.get(self.nvidia_device_state())
+            if card:
+                failure['title'], failure['action'] = self.both(lambda zh: (card[0][zh], card[1][zh]))
         if failure.get('path'):
             # The local repair instruction needs the actual file location; copied details stay redacted.
             from .model_repair import MISMATCH_PATH

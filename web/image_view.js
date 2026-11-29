@@ -7,6 +7,8 @@
 import { api } from '../../scripts/api.js';
 import { isNetworkTypeError, connectionLostText } from './browser_extension.js';
 import { closeDialog } from './motion.js';
+import { tabbables } from './a11y.js';
+import { holdNames, holdNamesIn } from './i18n.js';
 import { listenDialogKey, topDialog } from './dialog_keys.js';
 import { openEditorView } from './editor_loader.js';
 import { openSetup } from './setup.js';
@@ -378,7 +380,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     const libGroup = section('library', {title: t('History and presets', '提示词与预设'), iconName: 'history', fixed: true});
     const library = promptLibrary({onUsePrompt: text => { prompt.value = text; prompt.dispatchEvent(new Event('input', {bubbles: true})); promptGroup.open(true); prompt.focus(); },
         onApplyPreset: preset => applyPreset(preset), currentSettings: () => ({model: model.id, ratio, area, seed: seedInput.value || '', prompt: prompt.value}),
-        describe: p => [IMAGE_MODELS.find(m => m.id === p.model)?.short, p.ratio && p.ratio !== 'same' && RATIOS.includes(p.ratio) ? p.ratio : p.ratio && p.ratio !== 'same' ? t('Custom', '自定') : '', p.area ? `${megapixels(p.area)} MP` : '', p.prompt ? t('with prompt', '含提示词') : ''].filter(Boolean).join(' · ')});
+        describe: p => [holdNames(IMAGE_MODELS.find(m => m.id === p.model)?.short), p.ratio && p.ratio !== 'same' && RATIOS.includes(p.ratio) ? p.ratio : p.ratio && p.ratio !== 'same' ? t('Custom', '自定') : '', p.area ? `${megapixels(p.area)} MP` : '', p.prompt ? t('with prompt', '含提示词') : ''].filter(Boolean).join(' · ')});
     libGroup.body.append(library.element);
 
     inputs.append(modelGroup.element, promptGroup.element, sizeGroup.element, advGroup.element, libGroup.element);
@@ -397,7 +399,12 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     const railGen = button('fv-iv-icon-btn fv-iv-rail-go', {iconName: 'gen'});
     leftRail.append(railOpen, el('i', 'fv-iv-rail-sep'), ...['model', 'prompt', 'refs', 'size'].map(name => {
         const b = button('fv-iv-icon-btn', {iconName: name, name: {model: t('Model', '模型'), prompt: t('Prompt', '提示词'), refs: t('Reference images', '参考图'), size: t('Frame & size', '画幅与尺寸')}[name], use: t('Open the settings at this group', '展开设置栏并跳到这一组')});
-        b.addEventListener('click', () => { setPanel('left', true); const s = inputs.querySelector(`[data-section=${name}]`); s?.scrollIntoView({block: 'nearest'}); });
+        b.addEventListener('click', () => {
+            const held = leftRail.contains(document.activeElement);
+            setPanel('left', true); const s = inputs.querySelector(`[data-section=${name}]`); s?.scrollIntoView({block: 'nearest'});
+            // The group's first control takes the focus the rail key had (the rail is not seen once the panel is open).
+            if (held && s) tabbables(s)[0]?.focus({preventScroll: true});
+        });
         return b;
     }), el('span', 'fv-iv-grow'), railGen);
     // Generate sits at the panel's foot, its bottom level with the stage's action row.
@@ -511,7 +518,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         const parts = [];
         if (text) parts.push(el('p', 'fv-iv-info-prompt fv-copyable', text));
         const model_ = IMAGE_MODELS.find(x => x.id === m.model)?.name;
-        if (model_) parts.push(row(t('Model', '模型'), model_));
+        if (model_) parts.push(holdNamesIn(row(t('Model', '模型'), model_)));
         const w = picture.dataset.file === shownFile && picture.naturalWidth ? picture.naturalWidth : m.width, h = picture.dataset.file === shownFile && picture.naturalHeight ? picture.naturalHeight : m.height;
         if (w) parts.push(row(t('Size', '尺寸'), `${w} × ${h} · ${megapixels(w * h)} MP`));
         if (m.seconds) parts.push(row(t('Time', '用时'), t('{seconds} s', '{seconds} 秒', { seconds: m.seconds })));
@@ -726,8 +733,9 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     tallWatch?.observe(body);
     for (const image of grid.querySelectorAll('img')) image.addEventListener('load', () => { if (tallQuery.matches) fitTallSoon(); });
     comparer.element.addEventListener('load', () => { if (tallQuery.matches) fitTallSoon(); }, true);
-    leftCollapse.addEventListener('click', () => setPanel('left', false));
-    railOpen.addEventListener('click', () => setPanel('left', true));
+    // The key that folds or opens the panel keeps the focus with it (see work_column.js).
+    leftCollapse.addEventListener('click', () => { const held = document.activeElement === leftCollapse; setPanel('left', false); if (held) railOpen.focus({preventScroll: true}); });
+    railOpen.addEventListener('click', () => { const held = leftRail.contains(document.activeElement); setPanel('left', true); if (held) leftCollapse.focus({preventScroll: true}); });
     railGen.addEventListener('click', () => go.click());
     paintPanels(); setRightTab(workColumn.tab);
 
@@ -925,7 +933,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         tip(refAdd, t('Reference images', '参考图'), room ? t('Add from creations, the library or this computer; or drop or paste', '从作品、素材库或电脑添加；也可拖入或粘贴') : '');
         if (!room) refAdd.dataset.fvTipWhy = cap_(model) === 0 ? t('{short} does not take reference images; choose the other model', '{short} 不使用参考图，请换另一个模型', { short: model.short }) : t('The reference slots are full; remove one', '参考图已满，先移除一张'); else delete refAdd.dataset.fvTipWhy;
         refNote.textContent = info && cap_(model) === 0 && references.length ? t('{short} does not take reference images.', '{short} 不使用参考图。', { short: model.short }) : '';
-        refNote.hidden = !refNote.textContent;
+        refNote.hidden = !refNote.textContent; holdNamesIn(refNote);
         refHeadAdd.hidden = true;
     }
     function openRefMenu(anchor) {
@@ -1056,7 +1064,10 @@ export function openImageView(node, {studio = null, client: given = null, poll =
                     { model: model.short, reason: s.reason.replace(/[.。]$/, '') })
                 : t('{model} download failed. Try again; if it still fails, choose "Report a problem".', '{model} 下载失败。请重试；仍然失败时，请点击“提交问题”。', { model: model.short });
             kind = 'warn'; whole = true;
-            parts = [icon('warn'), el('span', 'fv-iv-slot-tx', said), issueButton(t, () => ({where: ['Image model download', '图像模型下载'], message: said}), {className: 'fv-iv-slot-report'})];
+            // The sentence has the whole line and its button sits under it, in either language (image_view.css .fv-iv-slot-body).
+            const body = el('div', 'fv-iv-slot-body');
+            body.append(el('span', 'fv-iv-slot-tx', said), issueButton(t, () => ({where: ['Image model download', '图像模型下载'], message: said}), {className: 'fv-iv-slot-report'}));
+            parts = [icon('warn'), body];
         } else if (s.state === 'downloading' && s.paused) {
             // What the download waits for, and that the model row's Continue download runs it now.
             kind = 'info'; parts = [icon('clock'), el('span', 'fv-iv-slot-tx', t('{short}: {state}', '{short}：{state}', { short: model.short, state: pausedText(s) }))];
@@ -1068,7 +1079,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         } else if (sizeWarning()) { kind = 'warn'; parts = [icon('warn'), el('span', 'fv-iv-slot-tx', sizeWarning())]; }
         else if (fitted && fitted.file === shownFile) { kind = 'info'; parts = [icon('info'), el('span', 'fv-iv-slot-tx', fittedNote(fitted, t, !!info?.unified_memory))]; }
         else parts = running ? [el('span', 'fv-iv-slot-tx', t('Generating; you can leave this view', '正在生成，可以离开这个视图'))] : [];
-        slot.dataset.kind = kind; slot.replaceChildren(...parts);
+        slot.dataset.kind = kind; slot.replaceChildren(...parts); holdNamesIn(slot);
         // A folder that could not be opened is read (and copied) in full: that line takes the height it needs.
         slot.toggleAttribute('data-whole', kind === 'note' || whole);
         paintStatus();
@@ -1117,6 +1128,9 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     }
     const fitWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(fitSoon) : null;
     fitWatch?.observe(scroll); fitWatch?.observe(inputs);
+    // On a phone the Generate console is fixed at the window's foot and the view's scrolling area stops above it (image_view.css).
+    const footWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(() => body.style.setProperty('--iv-foot-h', `${Math.ceil(leftFoot.offsetHeight)}px`)) : null;
+    footWatch?.observe(leftFoot);
 
     function paintGo() {
         const s = modelState(info, model.id), busy = !!running, now = size(), est = estimateSeconds(meta.samples(), model.id, now.width * now.height);
@@ -1285,6 +1299,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             const madeBy = IMAGE_MODELS.find(m => m.id === (shown?.model || rows.find(r => r.file === shownFile)?.model))?.name;
             infoText.textContent = [madeBy, width ? `${width} × ${height}` : '', width ? pictureShape(width, height) : '',
                 shown?.seconds ? t('{seconds} s', '{seconds} 秒', { seconds: shown.seconds }) : started ? t('{started} s', '{started} 秒', { started }) : ''].filter(Boolean).join(' · ');
+            holdNamesIn(infoText);
         }
         comparer.paint(compare);
         stage.dataset.mode = compare ? 'compare' : 'single';
@@ -1461,7 +1476,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             running = null; level.hidden = true; clearStep();
             // The worker is full: a state of the worker, shown in place, not a failed picture.
             if (IMAGE_BUSY.has(error.code)) { note.dataset.kind = 'busy'; say(imageGenError(error.code, info, t)); render(); drawWorks(); return; }
-            failure = {error: error.code || 'generation_failed', report_id: error.report_id, stage: error.stage, step: originStep(error, reached), error_type: errorType(error), fitted: error.fitted, memory: error.memory, other_usage: error.other_usage, retryStandard: tierNow === 'high' && error.code === 'no_memory'};
+            failure = {error: error.code || 'generation_failed', report_id: error.report_id, stage: error.stage, step: originStep(error, reached), error_type: errorType(error), fitted: error.fitted, memory: error.memory, need: error.need, other_usage: error.other_usage, retryStandard: tierNow === 'high' && error.code === 'no_memory'};
             renderFailure(); render(); drawWorks();
         } finally {
             // Pictures sent for a request that never became a job; a job's own go when it ends.
@@ -1508,7 +1523,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             failure = null; jobs.dismiss(row.id);
         } else if (row.status === 'failed' || row.status === 'interrupted') {
             const reason = row.failure || {};
-            failure = {error: reason.code || 'generation_failed', report_id: reason.report_id, stage: reason.stage, step: reason.step, fitted: reason.fitted, memory: reason.memory, other_usage: reason.other_usage,
+            failure = {error: reason.code || 'generation_failed', report_id: reason.report_id, stage: reason.stage, step: reason.step, fitted: reason.fitted, memory: reason.memory, need: reason.need, other_usage: reason.other_usage,
                 cause: reason.cause, misses: reason.misses,
                 retryStandard: row.meta?.tier === 'high' && reason.code === 'no_memory'};
             renderFailure(); jobs.dismiss(row.id);
@@ -1535,6 +1550,8 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         const stage_ = STAGE_WORDS[failure.stage];
         // No request was made when the list could not be fetched: there is no model or size to name.
         if (!failure.noList) failHost.append(el('p', 'fv-iv-fail-facts', [model.short, sizeText(asked), stage_ ? t('stopped at: {stage}', '停在：{stage}', { stage: t(...[stage_[0].toLowerCase(), stage_[1]]) }) : ''].filter(Boolean).join(' · ')));
+        // The model's name in the sentence, on the key and in the facts line does not wrap; it reads as written.
+        holdNamesIn(failHost);
     }
     // ── run: tasks owns this block (job store) ──
     // Stop asks first; closing the page or switching views never stops the job.
@@ -1720,7 +1737,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     const keepable = !given;
     let refreshSoon = 0;
     function dispose() {
-        window.removeEventListener('freevideo-job-done', onJobDone); window.removeEventListener('freevideo-open-work', onOpenWork); window.removeEventListener('freevideo-task-stage-open', onStageOpen); fitWatch?.disconnect(); cancelAnimationFrame(fitFrame); sizer.dispose(); mentions.dispose();
+        window.removeEventListener('freevideo-job-done', onJobDone); window.removeEventListener('freevideo-open-work', onOpenWork); window.removeEventListener('freevideo-task-stage-open', onStageOpen); fitWatch?.disconnect(); footWatch?.disconnect(); cancelAnimationFrame(fitFrame); sizer.dispose(); mentions.dispose();
         clearTimeout(warmSoon); clearTimeout(warmTyping); if (!running) warmer.cancel(model.id); viewer?.close();
         window.removeEventListener('freevideo-works-removed', onWorksRemoved); window.removeEventListener('freevideo-works-restored', onWorksRestored); window.removeEventListener('pagehide', onPageHide); window.removeEventListener('freevideo-works-added', onWorksAdded);
         window.removeEventListener('freevideo-works-removed', onWorksGone);

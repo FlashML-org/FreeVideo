@@ -790,6 +790,10 @@ class LauncherRunner(SetupRunner):
         return super().command(root, arguments)
 
 
+# One value per launcher process (see Controller.launcher_session).
+LAUNCHER_SESSION = secrets.token_hex(16)
+
+
 class Controller:
     def __init__(self, source, *, child_environment=None):
         self.source = Path(source)
@@ -807,6 +811,9 @@ class Controller:
         self.access_configuration = None
         # Shared only by the ComfyUI this controller starts and the access proxy in front of it.
         self.hop_secret = secrets.token_urlsafe(32)
+        # This launcher run: written into an exit record and given to each ComfyUI it starts (engine_exit.current).
+        # The run is the launcher process, not this controller: a package makes a new controller on every connect.
+        self.launcher_session = LAUNCHER_SESSION
         self.access_links = []
         self.access_polled = 0
         self._server_lock = threading.RLock()
@@ -938,7 +945,8 @@ class Controller:
             from . import engine_exit
             if not engine or engine_exit.by_the_user(code):
                 return None
-            value = engine_exit.record(engine, code, log, oom_before=getattr(self, 'server_oom_kills', None))
+            value = engine_exit.record(engine, code, log, oom_before=getattr(self, 'server_oom_kills', None),
+                                       session=self.launcher_session)
             self.state = dict(self.state, status='restart-required', engine_exit=engine_exit.public(value))
             return value
 
@@ -1559,6 +1567,8 @@ class Controller:
         if not loopback_host(parsed.hostname):
             env = bypass_local(env, parsed.hostname)
         env['FREEVIDEO_COMFY_LOG'] = str(self.server_log)
+        from .engine_exit import SESSION_ENV
+        env[SESSION_ENV] = self.launcher_session
         from .proxy_identity import ENV as HOP
         self.hop_secret = env.get(HOP) or self.hop_secret
         env[HOP] = self.hop_secret

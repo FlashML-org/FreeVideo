@@ -151,7 +151,6 @@
 .fv-studio .fv-chat-job:is([data-mode=failed],[data-mode=stopped]) .fv-result-links>.fv-report-tip{justify-self:stretch}
 .fv-chat-main{grid-template-rows:auto minmax(0,1fr) auto auto}
 .fv-chat-tools{grid-row:1}.fv-chat-scroll{grid-row:2}.fv-chat-notice-row{grid-row:3}.fv-chat-input{grid-row:4}
-.fv-chat-input:focus-within{border-color:var(--fv-accent-dim);box-shadow:0 0 0 3px color-mix(in srgb,var(--fv-accent) 13%,transparent)}
 .fv-studio.fv-autopilot .fv-chat-input textarea,.fv-chat-input textarea{box-sizing:border-box;width:100%;height:36px;min-height:36px;max-height:none;padding:8px 0;border:0;border-radius:0;background:none;color:var(--fv-ink);font-size:13px;line-height:22px;resize:none;outline:none;overflow-y:auto}
 .fv-chat-input textarea::placeholder{color:var(--fv-disabled)}
 .fv-chat-input textarea{min-width:0}

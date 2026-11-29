@@ -312,6 +312,8 @@ export function attachReferencePicker(input, {items, t = translatorFor(null, fal
     listen(window, 'scroll', e => { if (!popup.contains(e.target)) place(); }, true);
     return {
         refresh,
+        // Escape from outside the field (a view that routes keys itself): closes the list as the field's own Escape does.
+        dismiss() { if (popup.hidden) return false; dismissed = range?.start ?? -1; close(); return true; },
         open() {
             if (input.disabled || input.readOnly) return;
             let everyone = [];

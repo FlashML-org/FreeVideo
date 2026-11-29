@@ -7,7 +7,7 @@ import { api } from '../../scripts/api.js';
 import { app } from '../../scripts/app.js';
 import { jobs, imageSource, progressSource, chainSource, queueSource, journalSource, ACTIVE, FINAL, queuedRewriteWords } from './task_store.js';
 import { errorText, failureAdvice } from './error_panel.js';
-import { createImageGenClient, imageGenError, imageReportBar, lostEngineText, WAITING_TEXT } from './image_generation.js';
+import { createImageGenClient, imageGenError, imageReportBar, lostEngineText, setReasonText, WAITING_TEXT } from './image_generation.js';
 import { exitCause, newEngineExit, watchEngineExit } from './engine_exit.js';
 import { saveGeneratedImage } from './image_library.js';
 import { isChinese, translator } from './i18n.js';
@@ -636,7 +636,7 @@ export function installTaskFloat() {
             const box = el('div', 'sgf-fail'); box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', t('What happened', '发生了什么'));
             const title = el('b'), text = el('p', 'fv-selectable'), acts = el('div', 'sgf-acts');
             title.textContent = row.kind === 'image' ? t("The image didn't finish", '这张图片未完成') : t("The video didn't finish", '这段视频未完成');
-            text.textContent = reasonLong(row);
+            setReasonText(text, reasonLong(row));
             const report = row.failure?.report_id || row.meta?.report_id;
             if (report && row.kind === 'image') {
                 const holder = el('span', 'sgf-report');

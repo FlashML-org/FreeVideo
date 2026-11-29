@@ -13,11 +13,16 @@ from .paths import data_root, vdn_root
 from . import network, subprocess_output
 
 
+# The model code needs everything but the repository's example prompt files (about 70 of its 72 MB); FreeVideo reads none
+# of them. Kept here, not in dependencies.json, whose vdn entry also names the offline runtime package.
+VDN_SPARSE = ('/*', '!/prompts/')
+
+
 def install(root=None, *, packages=False):
     dependencies = json.loads((Path(__file__).resolve().parent / 'dependencies.json').read_text(encoding='utf-8'))
     spec = dependencies['vdn']
     root = (root or vdn_root()).expanduser().resolve()
-    network.clone(root, spec['url'], spec['commit'])
+    network.clone(root, spec['url'], spec['commit'], sparse=list(VDN_SPARSE), partial=True)
     head, dirty = network.repository_state(root, 'git', None)
     if head != spec['commit'] or dirty:
         raise RuntimeError('Existing VDN checkout does not match the clean pinned dependency; use another --vdn-root.')

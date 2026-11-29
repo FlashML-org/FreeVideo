@@ -44,7 +44,6 @@ dialog.fv-set .st-dh{display:flex;align-items:center;justify-content:space-betwe
 dialog.fv-set .st-dh h2{margin:0;font-size:var(--fv-fs-4);line-height:var(--fv-lh-4);font-weight:var(--fv-fw-3);letter-spacing:-.01em}
 dialog.fv-set .st-search{display:flex;align-items:center;gap:var(--fv-sp-8);height:var(--fv-ctl);margin:0 var(--fv-sp-12) var(--fv-sp-8);padding:0 var(--fv-sp-12);flex:none;
   border-radius:var(--fv-rad-ctl);background:var(--fv-ctl-bg);box-shadow:inset 0 0 0 1px var(--fv-line);color:var(--fv-fg3);cursor:text}
-dialog.fv-set .st-search:focus-within{box-shadow:inset 0 0 0 1px var(--fv-accent-line),0 0 0 3px var(--fv-accent-soft)}
 dialog.fv-set .st-search input{flex:1;min-width:0;height:100%;border:0;outline:0;background:none;color:var(--fv-fg);font:inherit;font-size:var(--fv-fs-2);padding:0}
 dialog.fv-set .st-search input::placeholder{color:var(--fv-fg3)}
 dialog.fv-set .st-search input::-webkit-search-cancel-button{-webkit-appearance:none}
@@ -221,7 +220,6 @@ dialog.fv-set [aria-checked=true]>.st-ra{background:var(--fv-accent-fill);box-sh
 dialog.fv-set [aria-checked=true]>.st-ra::before{scale:1}
 /* stepper */
 dialog.fv-set .st-step{display:inline-flex;align-items:center;flex:none;height:var(--fv-ctl);border-radius:var(--fv-rad-ctl);background:var(--fv-ctl-bg);box-shadow:inset 0 0 0 1px var(--fv-line)}
-dialog.fv-set .st-step:focus-within{box-shadow:inset 0 0 0 1px var(--fv-accent-line),0 0 0 3px var(--fv-accent-soft)}
 dialog.fv-set .st-step button{position:relative;width:var(--fv-ctl);height:100%;display:grid;place-items:center;color:var(--fv-fg2);border-radius:var(--fv-rad-ctl);transition:background-color var(--fv-dur-1),scale var(--fv-dur-press)}
 dialog.fv-set .st-step button:not(:disabled):hover{background:var(--fv-ctl-hover);color:var(--fv-fg)}
 dialog.fv-set .st-step button:not(:disabled):active{scale:var(--fv-press-scale)}
@@ -235,7 +233,6 @@ dialog.fv-set .st-step[aria-disabled=true]{opacity:.45}
 dialog.fv-set .st-label{display:block;margin:0 0 var(--fv-sp-12)}
 dialog.fv-set .st-label>span{display:block;margin-bottom:var(--fv-sp-8);font-size:var(--fv-fs-1);font-weight:var(--fv-fw-2);color:var(--fv-fg2)}
 dialog.fv-set .st-field{display:flex;align-items:center;min-height:var(--fv-ctl);padding:0 var(--fv-sp-12);border-radius:var(--fv-rad-ctl);background:var(--fv-ctl-bg);box-shadow:inset 0 0 0 1px var(--fv-line)}
-dialog.fv-set .st-field:focus-within{box-shadow:inset 0 0 0 1px var(--fv-accent-line),0 0 0 3px var(--fv-accent-soft)}
 dialog.fv-set .st-field :is(input,textarea){flex:1;min-width:0;width:100%;border:0;outline:0;background:none;color:var(--fv-fg);font:inherit;font-size:var(--fv-fs-2);padding:0}
 dialog.fv-set .st-field.is-area{padding:var(--fv-sp-8) var(--fv-sp-12)}
 dialog.fv-set .st-field textarea{resize:vertical;line-height:var(--fv-lh-2)}

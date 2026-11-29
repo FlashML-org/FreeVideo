@@ -168,8 +168,8 @@ def register():
     @server.routes.get('/freevideo/launcher/last-exit')
     async def last_exit(request):
         """When the ComfyUI before this one stopped by itself: numbers and fixed words, never log text."""
-        from .engine_exit import public, read
-        return web.json_response(dict(exit=public(read(info['engine_root']))), headers={'Cache-Control': 'no-store'})
+        from .engine_exit import current, public
+        return web.json_response(dict(exit=public(current(info['engine_root']))), headers={'Cache-Control': 'no-store'})
 
     @server.routes.get('/freevideo/launcher/workflow')
     async def workflow(request):

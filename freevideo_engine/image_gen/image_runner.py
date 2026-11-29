@@ -316,7 +316,8 @@ class ImageRunner:
             host_available = None
         return image_policy.plan_image(
             gpu_budget_bytes=self.budget(), host_available_bytes=host_available, width=width, height=height,
-            reference_pixels=reference_pixels, shape=self.shape)
+            reference_pixels=reference_pixels, shape=self.shape,
+            floor_margin_bytes=None if getattr(getattr(self, 'device', None), 'type', None) == 'mps' else image_policy.FLOOR_MARGIN)
 
     def generate(self, prompt, *, width, height, seed=None, reference_images=None, edit_mask=None,
                  loras=None, progress=None, cancel=None):

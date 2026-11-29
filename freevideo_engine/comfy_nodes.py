@@ -82,6 +82,29 @@ def step_cache_option(value):
     return {'step_cache': value} if value in STEP_CACHE_OPTIONS and value != 'none' else {}
 
 
+# The time the page showed beside Generate (web/studio.js), for the request's report only: not a generation setting,
+# and not kept in the workflow saved with the video.
+SHOWN_ESTIMATE_KEY = 'freevideo_estimate'
+
+
+def shown_estimate(prompt, node_id):
+    """The checked time a request's page showed ({estimate_seconds | estimate_range, estimate_parts?}), or None."""
+    node = prompt.get(str(node_id)) if isinstance(prompt, dict) else None
+    value = (node.get('inputs') or {}).get(SHOWN_ESTIMATE_KEY) if isinstance(node, dict) else None
+    from .diagnostic_resources import choice
+    found = choice(value) if isinstance(value, dict) else None
+    return {k: v for k, v in (found or {}).items() if k != 'level'} or None
+
+
+def without_shown_estimate(prompt, node_id):
+    """The prompt to save with the video: this node's inputs without the shown time."""
+    node = prompt.get(str(node_id)) if isinstance(prompt, dict) else None
+    if not isinstance(node, dict) or SHOWN_ESTIMATE_KEY not in (node.get('inputs') or {}):
+        return prompt
+    inputs = {k: v for k, v in node['inputs'].items() if k != SHOWN_ESTIMATE_KEY}
+    return dict(prompt, **{str(node_id): dict(node, inputs=inputs)})
+
+
 FAST_MODE_OPTIONS = ('none', 'fast2')
 def fast_mode_option(value):
     """Bridge keyword for the Fastest mode widget; a workflow without it or with 'none' adds nothing."""
@@ -412,7 +435,9 @@ class FreeVideoGenerate(io.ComfyNode):
             embed = not comfy_args.disable_metadata
         except (ImportError, AttributeError):
             embed = True
-        graph = dict(prompt=getattr(cls.hidden, 'prompt', None), workflow=metadata.get('workflow')) if embed else None
+        shown = shown_estimate(getattr(cls.hidden, 'prompt', None), node_id)
+        graph = dict(prompt=without_shown_estimate(getattr(cls.hidden, 'prompt', None), node_id),
+                     workflow=metadata.get('workflow')) if embed else None
         if graph and refine_from:
             # The upscaled video is the full request's result: embed that
             # workflow, not one that points at this machine's preview file.
@@ -455,6 +480,7 @@ class FreeVideoGenerate(io.ComfyNode):
                 **step_cache_option(step_cache),
                 **upscale_option(upscale_factor),
                 **fast_mode_option(fast_mode),
+                **({'shown_estimate': shown} if shown else {}),
                 **({'report_extra': {'chain': report_fields(chain)}} if chain is not None else {}))
             relative = output.relative_to(output_root)
             report = output.with_suffix('.request.json').read_text(encoding='utf-8')

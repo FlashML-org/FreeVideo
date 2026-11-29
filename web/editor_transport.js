@@ -142,6 +142,37 @@ export function createEditorTransport({element, preview, transport, toolbar, edi
     const reverseNote = el('span', 'fv-ed-reverse-note'); reverseNote.setAttribute('role', 'status');
     reverseNote.textContent = t('No sound', '无声'); nodes.push(reverseNote);
     transport.insertBefore(reverseNote, tools);
+    // Where one row cannot hold the media key, the time, the playback group and the tools side by side (a narrow window,
+    // a long word for Media), the transport takes two rows (editor_transport.css): the key, the time and the tools on the
+    // first, the playback group on the second. The group then also comes after the tools in the page, so Tab meets the
+    // keys in the order they are seen. The widths measured do not change with the layout, so it never switches back and forth.
+    const time = transport.querySelector('.fv-ed-time');
+    let rowsFrame = 0;
+    const fitRows = () => {
+        rowsFrame = 0;
+        // Only with a laid-out page (a test's stand-in nodes have no boxes to measure).
+        if (disposed || !transport.isConnected || typeof getComputedStyle !== 'function') return;
+        const style = getComputedStyle(transport);
+        const room = transport.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+        if (room <= 0) return;
+        const items = [...transport.children].filter(node => node !== reverseNote && node.getClientRects?.().length);
+        const need = items.reduce((sum, node) => sum + (node.getBoundingClientRect?.().width || 0), 0) + (parseFloat(style.columnGap) || 0) * Math.max(0, items.length - 1);
+        // Only where the play row's track follows it (the phone layout, editor.css --fv-ed-play-rows); a fixed row would
+        // leave the second row under what comes next.
+        const two = style.getPropertyValue('--fv-ed-play-rows').trim() === 'auto' && need > room + 0.5;
+        if ((transport.dataset.rows === '2') === two) return;
+        const focused = center.contains(document.activeElement) ? document.activeElement : null;
+        // The view is told too: what is placed above the play row (the notices over the bar) clears both rows.
+        if (two) { transport.dataset.rows = '2'; element.dataset.playRows = '2'; transport.append(center); }
+        else { delete transport.dataset.rows; delete element.dataset.playRows; transport.insertBefore(center, time); }
+        focused?.focus({preventScroll: true});
+    };
+    // Measured in the next frame, never inside the observer's own call: changing the rows there would resize what it watches.
+    const askRows = () => { if (!rowsFrame) rowsFrame = requestAnimationFrame(fitRows); };
+    // Without a ResizeObserver (a test's stand-in page) nothing is measured and the row stays one row.
+    const rowsWatch = typeof ResizeObserver === 'function' && typeof requestAnimationFrame === 'function' ? new ResizeObserver(askRows) : null;
+    for (const node of [transport, center, tools, time]) if (node && rowsWatch) rowsWatch.observe(node);
+    if (rowsWatch) askRows();
     const selection = () => selectedRange(state.record, state.selection, model.duration(state.record));
     function refresh() {
         if (disposed) return;
@@ -320,6 +351,7 @@ export function createEditorTransport({element, preview, transport, toolbar, edi
         },
         dispose() {
             disposed = true; unsubscribe(); listeners.forEach(remove => remove()); finishMarker(true); layer?.remove();
+            rowsWatch?.disconnect(); if (rowsFrame) cancelAnimationFrame(rowsFrame); delete transport.dataset.rows; delete element.dataset.playRows;
             if (document.fullscreenElement === fullHost) document.exitFullscreen().catch(() => {});
             transport.insertBefore(playButton, center);
             element.insertBefore(preview, fullHost); element.insertBefore(transport, fullHost); nodes.forEach(node => node.remove());

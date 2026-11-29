@@ -19,7 +19,7 @@ from . import drama, spec
 ACTIVE = ('waiting', 'queued', 'running', 'cancelling')
 TERMINAL = ('succeeded', 'failed', 'cancelled', 'interrupted')
 ACTORS = ('agent', 'builtin', 'user')
-CHANGES = ('action', 'lines', 'camera', 'framing', 'prompt', 'seconds')
+CHANGES = ('action', 'lines', 'camera', 'framing', 'prompt', 'seconds', 'continue')
 NEXT = {
     'invalid_screenplay': 'Fix every listed problem and retry the request.',
     'unknown_shot': 'Use a shot id from the production view.',
@@ -277,7 +277,8 @@ def _schedule(state, shot, count, by, note=None, *, automatic=False):
             job['media'] = {'references': deepcopy(source['references'])}
         jobs.append(dict(take=None, job=None, generation=None, seed=None, state='queued', automatic=automatic,
                          stale=False, continues_take=None, note=note, by=by, library_id=None, seconds=None,
-                         cancel_requested=False, error=None, spec=job))
+                         cancel_requested=False, error=None, spec=job,
+                         **({'opens_take': shot['opens_from']} if shot.get('opens_from') else {})))
     if not automatic:
         _reserve(state, shot, jobs)
     shot['pending'].append(jobs)
@@ -313,10 +314,16 @@ def _usable(shot):
                (t['state'] in ACTIVE + ('paused',) and not t['cancel_requested'])) for t in shot['takes'])
 
 
+def _bound(take):
+    """The take of the shot before that this take starts from: the one it continues, or (in a shot made a new shot
+    from the last frame of the shot before) the one whose last frame it opens with."""
+    return take['continues_take'] or take.get('opens_take')
+
+
 def _remember(shot):
     chosen = next((t for t in shot['takes'] if t['take'] == shot['chosen']), None)
-    if chosen and chosen['continues_take']:
-        shot.setdefault('choices', {})[chosen['continues_take']] = dict(take=chosen['take'], by=shot['chosen_by'])
+    if chosen and _bound(chosen):
+        shot.setdefault('choices', {})[_bound(chosen)] = dict(take=chosen['take'], by=shot['chosen_by'])
 
 
 def _drop_automatic(shot):
@@ -324,14 +331,16 @@ def _drop_automatic(shot):
 
 
 def _reconnect(state, shot):
-    """Derive validity and restore the choice made under this exact parent job."""
-    if not shot['continues']:
+    """Derive validity and restore the choice made under this exact parent job.
+
+    A shot that was made a new shot from the last frame of the shot before (opens_from) keeps that bond: its takes,
+    the earlier continuing ones too, stand while the shot before keeps the take they start from."""
+    if not shot['continues'] and not shot.get('opens_from'):
         return
     _remember(shot)
-    parent = _parent(state, shot)
+    parent = _parent(state, shot) if shot['continues'] else _chosen(state['shots'][shot['index'] - 2])
     for take in shot['takes']:
-        take['stale'] = bool(take['continues_take'] and
-                             (parent is None or take['continues_take'] != parent['job']))
+        take['stale'] = bool(_bound(take) and (parent is None or _bound(take) != parent['job']))
         if take['stale'] and take['state'] in ACTIVE + ('paused',):
             take['cancel_requested'] = True
     if not _chosen(shot):
@@ -629,11 +638,21 @@ def reshoot(state, shot, *, by, note=None, changes=None, takes=1, reason=None, n
         for key in changes:
             if key not in CHANGES:
                 problems.append(dict(path='/changes/' + str(key), message='is not an allowed shot change'))
+        if 'continue' in changes and (changes['continue'] is not False or not (row['continues'] or row.get('opens_from'))):
+            problems.append(dict(path='/changes/continue', message='can only be false, on a shot that continues the '
+                                 'shot before: it becomes a new shot that starts from the last frame of that shot'))
     _invalid(problems)
     _optional_text(note, '/note')
     _optional_text(reason, '/reason')
     source = draft['screenplay']['shots'][row['index'] - 1]
-    source.update(deepcopy(changes or {}))
+    changes = dict(changes or {})
+    opening = changes.pop('continue', None) is False or bool(row.get('opens_from'))
+    if opening and 'seconds' not in changes and 'seconds' not in source:
+        # Keep the length the shot had: a continuing shot's default length is not a new shot's.
+        changes['seconds'] = drama.shot_seconds(draft['screenplay'], source)
+    source.update(deepcopy(changes))
+    if opening:
+        _open_from_previous(draft, row, source)
     # Recheck the complete effective screenplay, transactionally.
     plan(dict(screenplay=draft['screenplay'], takes_per_shot=draft['takes_per_shot'], director=draft['director']),
          fields=False, single_seconds=single_seconds)
@@ -642,6 +661,30 @@ def reshoot(state, shot, *, by, note=None, changes=None, takes=1, reason=None, n
     _decision(draft, now, by, 'reshoot', shot, reason=reason)
     _launch_ready(draft, now)
     _commit(state, draft, now)
+
+
+def _opening_problem(state, row, source):
+    """Why this shot cannot become a new shot from the last frame of the shot before, or None (with that take)."""
+    previous = _chosen(state['shots'][row['index'] - 2]) if row['index'] > 1 else None
+    if previous is None or not previous.get('library_id'):
+        return 'needs a chosen, saved take of the shot before', None
+    if source.get('references'):
+        return ('a shot that starts from the last frame of the shot before cannot also carry reference pictures; this '
+                'shot has references'), None
+    return None, previous
+
+
+def _open_from_previous(state, row, source):
+    """Make a continuing shot a new shot whose first frame is the last frame of the chosen take of the shot before.
+    A continuous video holds a limited number of parts; the shots that continue this one count again from here.
+    Its earlier takes and its choice stay as they are; they stand while the shot before keeps its take."""
+    problem, previous = _opening_problem(state, row, source)
+    if problem:
+        _invalid([dict(path='/changes/continue', message=problem)])
+    source['continue'] = False
+    source['first'] = {'library': previous['library_id'], 'frame': 'last'}
+    row['continues'] = False
+    row['opens_from'] = previous['job']
 
 
 def _missing(state):
@@ -772,6 +815,13 @@ def _todo(state):
             action, why = 'choose', 'Choose a succeeded, non-stale take.'
         elif not _usable(shot) and not shot['pending'] and any(t['stale'] for t in shot['takes']):
             action, why = 'reshoot', 'The preceding shot changed; this shot no longer connects.'
+        elif (shot['state'] == 'failed' and shot['continues'] and _too_many_parts(shot)
+              and _opening_problem(state, shot, state['screenplay']['shots'][shot['index'] - 1])[0] is None):
+            result.append(dict(action='reshoot', shot=shot['id'], changes={'continue': False},
+                               why='This shot would give the continuous video more parts than one video can have, so '
+                                   'the same request fails again. Reshoot it as a new shot that starts from the last '
+                                   'frame of the shot before (changes: {"continue": false}).'))
+            continue
         elif shot['state'] == 'failed':
             action, why = 'reshoot', 'No selectable take succeeded.'
         else:
@@ -779,6 +829,20 @@ def _todo(state):
             why = 'Waiting for the preceding shot to be chosen.' if shot['state'] == 'waiting' else 'Takes are shooting.'
         result.append(dict(action=action, shot=shot['id'], why=why))
     return result
+
+
+def _too_many_parts(shot):
+    """The shot's latest take failed because its continuous video would have too many parts: refused when the take
+    was submitted (the video it continues already has as many parts as it may) or by the backend."""
+    latest = next((t for t in reversed(shot['takes']) if not t['stale']), None)
+    if not latest or latest['state'] != 'failed':
+        return False
+    error = latest.get('error') or {}
+    if error.get('code') in ('chain_short_parts', 'chain_too_long'):
+        return True
+    return error.get('code') == 'invalid_request' and any(
+        isinstance(row, dict) and row.get('path') == '/continue_from' and str(row.get('allowed', '')).startswith('a video of fewer than')
+        for row in error.get('details') or ())
 
 
 def _public(value):
@@ -825,6 +889,8 @@ def view(state):
     for shot in state['shots']:
         row = {key: deepcopy(shot[key]) for key in ('id', 'index', 'continues', 'state', 'chosen', 'chosen_by')}
         row['pieces'] = deepcopy(shot.get('pieces'))
+        if shot.get('opens_from'):
+            row['opens_from'] = shot['opens_from']
         # The cast of the latest submitted take: cards are read when a take is submitted.
         latest = next((t for t in reversed(shot['takes']) if 'cast_reference' in t), {})
         row.update(cast_reference=latest.get('cast_reference'), cast_omitted=deepcopy(latest.get('cast_omitted', [])),
@@ -836,6 +902,8 @@ def view(state):
             item = {key: deepcopy(take[key]) for key in ('take', 'job', 'generation', 'seed', 'state', 'stale',
                                                         'continues_take', 'note', 'by', 'library_id', 'seconds')}
             item['state'] = public_states.get(item['state'], item['state'])
+            if take.get('opens_take'):
+                item['opens_take'] = take['opens_take']
             item['cast'] = deepcopy(take.get('cast'))
             row['takes'].append(item)
         result['shots'].append(row)

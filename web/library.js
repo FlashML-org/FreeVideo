@@ -23,6 +23,8 @@ import { createUpscaleOffer, upscaleChoices, admittedFrames as admittedUpscaleFr
 import { LANGUAGE } from './i18n.js';
 import { enlarged, toggleEnlarge } from './video_enlarge.js';
 import { castAvailable, saveAsCharacter } from './cast_from_image.js';
+import { SAMPLING_EFFORTS, FAST_EFFORT, effortName } from './sampling_effort.js';
+import { IMAGE_MODELS } from './image_view_models.js';
 import { editsText, keptSummary } from './library_kept.js';
 
 const style = document.createElement('link');
@@ -287,6 +289,66 @@ export function videoTimestamp(row, t, language = LANGUAGE) {
     if (language !== 'en' && language !== 'zh-Hans') return new Intl.DateTimeFormat(language, {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'}).format(value);
     if (t('en', 'zh') === 'zh') return `${value.getMonth() + 1}月${value.getDate()}日 ${String(value.getHours()).padStart(2, '0')}:${String(value.getMinutes()).padStart(2, '0')}`;
     return value.toLocaleString('en-US', {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true});
+}
+
+// The levels by the names a saved video's settings use (comfy_library.run_settings, from tiers).
+const SAVED_LEVELS = Object.freeze({light: 'Light', medium: 'Medium', high: 'High', max: 'Max'});
+
+// A saved video's quality level as the level control names it; '' when its settings name none. A preview's second pass
+// that ran at another level than the one asked names the level it ran at, as coming from a preview.
+export function runLevelText(settings, t) {
+    const level = settings?.level;
+    const tier = level === 'fast' ? FAST_EFFORT : SAMPLING_EFFORTS.find(item => item.name === SAVED_LEVELS[level]);
+    if (!tier) return '';
+    const name = effortName(t, tier);
+    return settings.preview_first ? t('{level} (Preview first)', '{level}（先出预览）', {level: name}) : name;
+}
+
+// The settings a work was made with, as [label, words] lines in the order the info shows them: a picture's model (the
+// name the model picker uses), then the quality level, seed, LoRAs (name and strength) and the sampling steps, these
+// last only where they are not a level's own. What a work did not keep is left out. `facts` are a picture's own (the
+// image view keeps them with the picture); a video's come with its row (row.settings).
+export function runSettingsLines(row, t, facts = null) {
+    const lines = [];
+    if (row?.kind === 'image') {
+        const model = IMAGE_MODELS.find(item => item.id === facts?.model)?.name;
+        if (model) lines.push([t('Model', '模型'), model]);
+        const seed = Number(facts?.seed);
+        if (Number.isSafeInteger(seed) && seed >= 0) lines.push([t('Seed', '种子'), String(seed)]);
+        return lines;
+    }
+    const settings = row?.settings || {};
+    const level = runLevelText(settings, t);
+    if (level) lines.push([t('Quality level', '质量档位'), level, !!settings.preview_first]);
+    if (Number.isSafeInteger(settings.seed) && settings.seed >= 0) lines.push([t('Seed', '种子'), String(settings.seed)]);
+    const loras = (Array.isArray(settings.loras) ? settings.loras : []).filter(item => typeof item?.name === 'string' && item.name && Number.isFinite(item.strength));
+    if (loras.length) lines.push(['LoRA', loras.map(item => `${item.name} ${item.strength}`).join(t(', ', '、'))]);
+    if (Number.isInteger(settings.steps) && settings.steps > 0) lines.push([t('Sampling steps', '采样步数'), String(settings.steps)]);
+    return lines;
+}
+
+// The words in brackets at the end of a value ("Light (Preview first)") stay one piece: an inline block, placed whole on the
+// next line where the line has no room for it, and never wider than the line (max-width), so it can still wrap inside.
+export function holdNote(element) {
+    const text = element?.lastChild;
+    if (!text || text.nodeType !== 3 || !/[)）]$/.test(text.data)) return element;
+    const at = Math.max(text.data.lastIndexOf(' (') + 1, text.data.lastIndexOf('（'));
+    if (at <= 0) return element;
+    const note = document.createElement('span'); note.className = 'fv-hold-note';
+    note.style.display = 'inline-block'; note.style.maxWidth = '100%';
+    note.textContent = text.data.slice(at); text.data = text.data.slice(0, at);
+    element.append(note);
+    return element;
+}
+
+// Compare's lines under the size (runSettingsLines): the model where a picture is compared, the quality level and the
+// seed, as [label, first, second]. A side that did not keep one shows —; a line neither kept is left out.
+export function compareSettingRows(a, b, t, factsOf = () => null) {
+    const made = row => Object.fromEntries(runSettingsLines(row, t, factsOf(row)));
+    const first = made(a), second = made(b), model = t('Model', '模型');
+    return [model, t('Quality level', '质量档位'), t('Seed', '种子')]
+        .filter(name => name !== model || a.kind === 'image' || b.kind === 'image')
+        .filter(name => first[name] || second[name]).map(name => [name, first[name] || '—', second[name] || '—']);
 }
 
 export function videoDimensions(row, t = null) {
@@ -613,8 +675,14 @@ export function openLibrary(t, options = {}) {
     stats.setAttribute('aria-label', t('Generation statistics', '生成统计'));
     const budget = el('div', '', 'fv-budget'), sound = el('div', '', 'fv-budget');
     const run = el('details', null, 'fv-library-run'); run.hidden = true;
-    const runSummary = el('summary', t('Run details', '运行详情')); run.append(runSummary, stats, budget, sound);
-    tip(runSummary, t('Run details', '运行详情'), t('Time and memory this generation used', '这次生成的用时和内存'));
+    // What the work was made with first (runSettingsLines), then the time and memory the run took.
+    const runSettings = el('div', null, 'fv-library-run-settings'); runSettings.hidden = true;
+    const runSummary = el('summary', t('Run details', '运行详情')); run.append(runSummary, runSettings, stats, budget, sound);
+    tip(runSummary, t('Run details', '运行详情'), t('Settings, time and memory this generation used', '这次生成的设置、用时和内存'));
+    const paintSettings = (row, facts = null) => {
+        runSettings.replaceChildren(...runSettingsLines(row, t, facts).map(([label, value, held]) => { const line = el('p', `${label}${t(': ', '：')}${value}`, 'fv-library-run-setting'); return held ? holdNote(line) : line; }));
+        runSettings.hidden = !runSettings.childElementCount;
+    };
     const links = el('div', null, 'fv-result-links');
     const notice = el('p', '', 'fv-library-message fv-library-notice'); notice.setAttribute('role', 'status');
     const promptBox = el('div', null, 'fv-library-prompt'); promptBox.hidden = true;
@@ -749,7 +817,7 @@ export function openLibrary(t, options = {}) {
     }
     function clearDetail() {
         releasePlayer(); selected = null; frame.replaceChildren(); links.replaceChildren(); tagRow.replaceChildren(); date.textContent = geometry.textContent = '';
-        stats.hidden = true; stats.replaceChildren(); budget.textContent = ''; sound.textContent = ''; run.hidden = true; detail.dataset.empty = 'true';
+        stats.hidden = true; stats.replaceChildren(); runSettings.hidden = true; runSettings.replaceChildren(); budget.textContent = ''; sound.textContent = ''; run.hidden = true; detail.dataset.empty = 'true';
     }
     function mountPlayer(row) {
         releasePlayer(); frame.replaceChildren();
@@ -888,16 +956,18 @@ export function openLibrary(t, options = {}) {
         showPrompt(row);
         if (row.kind === 'image') {
             // A picture's time, as the image view shows it; kept only for pictures made in this browser.
-            const seconds = Number(pictureFacts.get(row.file)?.seconds);
+            const facts = pictureFacts.get(row.file), seconds = Number(facts?.seconds);
+            paintSettings(row, facts);
             stats.replaceChildren();
             if (seconds > 0) { const item = el('div', null, 'fv-stat'); item.append(el('strong', t('{seconds} s', '{seconds} 秒', { seconds })), el('span', t('Time', '用时'))); stats.append(item); }
-            stats.hidden = !stats.childElementCount; budget.textContent = ''; sound.textContent = ''; run.hidden = stats.hidden;
+            stats.hidden = !stats.childElementCount; budget.textContent = ''; sound.textContent = ''; run.hidden = stats.hidden && runSettings.hidden;
             if (reveal) dialog.dataset.detail = 'true'; return;
         }
         // These are the saved generation's measurements, including when the
         // same MP4 has since been reused. Never substitute the active request.
         const measured = value => Number.isFinite(value) && value >= 0;
         const number = (value, scale, unit) => measured(value) ? `${(value / scale).toFixed(1)} ${unit}` : '—';
+        paintSettings(row);
         stats.replaceChildren();
         for (const [label, value, scale, unit] of [
             [t('Generation', '生成用时'), row.sample_seconds, 1, t('s', '秒')],
@@ -915,7 +985,7 @@ export function openLibrary(t, options = {}) {
         // Sound that could not be kept as it was: what it is stored as, and that the original stays.
         const stored = row.original_audio?.stored_as;
         sound.textContent = typeof stored === 'string' && stored ? `${t('Sound', '声音')} ${stored} · ${t('original kept', '原声已保留')}` : '';
-        run.hidden = stats.hidden && !budget.textContent && !sound.textContent;
+        run.hidden = runSettings.hidden && stats.hidden && !budget.textContent && !sound.textContent;
         if (reveal) dialog.dataset.detail = 'true';
     }
     // Continue a video into a longer one: the editor opens on it and the room closes.
@@ -2442,12 +2512,29 @@ export function openLibrary(t, options = {}) {
         const label = el('div', null, 'fv-library-viewer-label'); label.append(el('strong', t('Compare', '对比')));
         top.append(modes, swap, playBoth, label, close);
         const facts = el('table', null, 'fv-library-compare-facts');
+        // Its roles are written out: on a phone the rows are laid out as grids (library.css), which would otherwise drop them.
+        facts.setAttribute('role', 'table');
+        const settingRows = compareSettingRows(a, b, t, row => row.kind === 'image' ? pictureFacts.get(row.file) : null);
         const rowsOf = [
             [t('Size', '尺寸'), a.kind === 'image' ? pictureDimensions(a) : dimensions(a), b.kind === 'image' ? pictureDimensions(b) : dimensions(b)],
+            ...settingRows,
             [t('Prompt', '提示词'), snippet(prompts.get(a.id)) || '—', snippet(prompts.get(b.id)) || '—']];
         for (const [name, x, y] of rowsOf) {
             const tr = el('tr'); if (x !== y) tr.dataset.differs = 'true';
-            tr.append(el('th', name), el('td', x), el('td', y)); facts.append(tr);
+            // A level from a preview keeps its words in brackets together (holdNote).
+            // A seed stays one number on one line; the size keeps each piece ("1024 × 576", "2.3 s") whole and may break
+            // only after a "·". The width they need is taken from the labels, which take more lines.
+            const cell = text => {
+                if (name === t('Quality level', '质量档位')) return holdNote(el('td', text));
+                if (name === t('Seed', '种子')) return el('td', text, 'fv-library-compare-whole');
+                if (name !== t('Size', '尺寸')) return el('td', text);
+                const td = el('td'), pieces = String(text).split(' · ');
+                pieces.forEach((piece, index) => { if (index) td.append(' '); td.append(el('span', piece + (index < pieces.length - 1 ? ' ·' : ''), 'fv-library-compare-whole')); });
+                return td;
+            };
+            const head = el('th', name); head.scope = 'row'; head.setAttribute('role', 'rowheader'); tr.setAttribute('role', 'row');
+            const first = cell(x), second = cell(y); for (const td of [first, second]) td.setAttribute('role', 'cell');
+            tr.append(head, first, second); facts.append(tr);
         }
         stage.onclick = event => { if (event.target === stage) closeViewer(); };
         viewer.append(stage, facts, top); viewer.hidden = false; dialog.dataset.viewing = 'true';

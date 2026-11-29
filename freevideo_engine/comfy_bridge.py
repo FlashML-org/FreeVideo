@@ -1365,6 +1365,9 @@ def upscale_frames(upscale_from, output_directory, *, source=None, environ=None,
     canvas = dict(saved['geometry'], width=width, height=height)
     state = {'status': 'starting', 'geometry': canvas, 'seed': saved.get('seed'), 'installation': str(root),
              'output': str(output), 'source': str(source), 'upscaled_work': str(video), 'upscale': kind}
+    fallback = pool_fallback()
+    if fallback is not None:
+        state['multi_gpu_fallback'] = fallback
     try:
         from server import PromptServer
         prompt_id = getattr(PromptServer.instance, 'last_prompt_id', None)
@@ -1457,6 +1460,31 @@ def engine_environment(root, source, environ=None):
     return dict(environment(root, isolated_environment(root, source, environ)), PYTHONSAFEPATH='1')
 
 
+def pool_fallback():
+    """Why this ComfyUI generates on one card although the launcher started it for the multi-GPU queue: the fixed
+    reason, the cards the last read found and how many reads were made (comfy_pool._single_card); None otherwise."""
+    try:
+        from server import PromptServer
+        value = getattr(PromptServer.instance, '_freevideo_pool_fallback', None)
+    except ImportError:
+        return None
+    return dict(value) if isinstance(value, dict) else None
+
+
+def request_level(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor):
+    """The Quality level these settings are, or None for a custom plan."""
+    from .tiers import name_for
+    return 'fast' if fast_mode is not None else name_for(base_steps, two_pass, refine_steps, step_cache,
+                                                        mac=sys.platform == 'darwin', upscale=upscale_factor)
+
+
+def request_choice(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor, shown=None):
+    """The Quality level a request runs at, with the time the page showed beside Generate, for its report."""
+    from .diagnostic_resources import choice
+    level = request_level(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor)
+    return choice(dict(shown if isinstance(shown, dict) else {}, level=level or 'custom'))
+
+
 def generate(prompt, width, height, seconds, seed, output_directory, *,
              source=None, environ=None, metadata=None, progress=None, interrupted=None,
              release_models=None, export_inputs=None, two_pass=True, encoder_prewarm=None,
@@ -1464,7 +1492,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
              prompt_rewrite_report=None, preview=False, refine_from=None, report_extra=None,
              continue_from=None, frames=None, first_frame_reference=False, voice_reference=False, hide_tail=False,
              step_cache=None, upscale_factor=2, allow_empty_prompt=False, upscale_from=None, upscale_to=None,
-             fast_mode=None):
+             fast_mode=None, shown_estimate=None):
     from .comfy_environment import NOT_DISPATCHED, control_process
     if control_process(environ):
         raise RuntimeError(NOT_DISPATCHED)
@@ -1501,6 +1529,10 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     from .comfy_continuation import optional_text
     refine_from = optional_text(refine_from)
     refine_from = refine_from if isinstance(refine_from, str) and refine_from.strip() else None
+    # The quality level asked for, kept with the request so the work names it (comfy_library.run_settings): from these
+    # settings, before a preview holds the upscale at 2; a custom plan names none. A preview's second pass keeps the
+    # level its preview was asked with.
+    level = request_level(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor)
     upscale = None
     if refine_from:
         # An upscale continues the preview's own request: its prompt, seed,
@@ -1508,6 +1540,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         upscale = preview_request(output_directory, refine_from)
         _, previous = upscale
         arguments = previous['command'][previous['command'].index('generate') + 1:]
+        level = previous.get('level')
         prompt = (Path(previous['output']).parent / 'prompt.txt').read_text(encoding='utf-8')
         width, height = previous['geometry']['width'], previous['geometry']['height']
         seconds, seed = previous['geometry']['seconds'], previous['seed']
@@ -1666,6 +1699,11 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         command.append('--hide-tail')
     state = {'status': 'starting', 'geometry': canvas, 'seed': seed, 'installation': str(root),
              'command': command, 'output': str(output), 'source': str(source), 'resources': resources}
+    if level is not None:
+        state['level'] = level
+    fallback = pool_fallback()
+    if fallback is not None:
+        state['multi_gpu_fallback'] = fallback
     # ComfyUI's id of the request that made this work, so deleting the work also removes ComfyUI's record of it.
     try:
         from server import PromptServer
@@ -1682,6 +1720,9 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         state['upscaled_work'] = str(work[0])
     from .diagnostic_resources import encoder_prewarm as prewarm_summary
     state['encoder_prewarm'] = prewarm_summary(encoder_prewarm)
+    chosen = request_choice(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor, shown_estimate)
+    if chosen:
+        state['choice'] = chosen
     save(run / 'comfy-request.json', state)
     started = time.monotonic()
     try:

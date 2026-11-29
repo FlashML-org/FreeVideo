@@ -52,13 +52,14 @@ class PortableController(Controller):
         any installation."""
         if self.bundled is None or (io_path(self.root)/'start_portable.py').is_file():
             return False
-        from .desktop_runtime import matching_source
+        from .desktop_runtime import compare_source
         from .offline_packages import runtime_fits
         try:
             fits = runtime_fits(json.loads((io_path(self.root)/'runtime.json').read_text(encoding='utf-8')))
         except (OSError, ValueError, AttributeError):
             return False
-        return fits and not matching_source(self.bundled, self.source)
+        # A file that could not be read is no sign of other code, so no update is offered on it.
+        return fits and compare_source(self.bundled, self.source) is False
 
     def owns_server(self):
         # The ComfyUI a launch started belongs to that connection's controller.
@@ -69,7 +70,13 @@ class PortableController(Controller):
         """The session's engine update asks first; nothing is downloaded or installed."""
         self.restore(values)
         if not self.state['engine_update_available']:
-            raise ValueError('This offline installation already runs the engine this launcher carries')
+            # The code offered is already in place (it changed, or could be read, since the offer): nothing to
+            # update. The launcher goes back to its page; the server keeps its state.
+            self.update_values = None
+            if self.comfy_controller is not None:
+                self._sync_access()
+            self.state = dict(self.state, action='inspect', engine_current=True)
+            return
         self.update_values = dict(values)
         self.state = dict(self.state, status='review', action='inspect', host=dict(ready=True),
                           selection=dict(self.selection, ready=True))

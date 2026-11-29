@@ -35,6 +35,9 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fv-iv .fv-iv-panel[data-collapsed=true]>:not(.fv-iv-rail){opacity:0;pointer-events:none;visibility:hidden}
 :is(.fv-iv,.fv-work-column) .fv-iv-rail{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px 0;opacity:0;pointer-events:none;transition:opacity var(--iv-dur) var(--iv-ease)}
 :is(.fv-iv,.fv-work-column) .fv-iv-panel[data-collapsed=true]>.fv-iv-rail{opacity:1;pointer-events:auto}
+/* An open panel has no rail: once its fade is done it leaves the tab order and the reader's tree; folding shows it at once. */
+.fv-iv .fv-iv-panel>.fv-iv-rail{visibility:hidden;transition:opacity var(--iv-dur) var(--iv-ease),visibility 0s linear var(--iv-dur)}
+.fv-iv .fv-iv-panel[data-collapsed=true]>.fv-iv-rail{visibility:visible;transition:opacity var(--iv-dur) var(--iv-ease)}
 :is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-rail .fv-iv-icon-btn{width:var(--fv-h,36px);height:var(--fv-h,36px)}
 :is(.fv-iv,.fv-work-column) .fv-iv-rail-sep{width:24px;height:1px;background:var(--fv-line2);margin:4px 0}
 :is(.fv-iv,.fv-work-column) .fv-iv-rail-go{color:#fff;background:var(--fv-accent-fill)}
@@ -143,7 +146,6 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 /* prompt */
 .fv-iv .fv-image-enhance{border-radius:var(--fv-r-md)}
 .fv-iv .fv-image-enhance[data-off=true]{border:0;border-radius:0;background:none;overflow:visible}
-.fv-studio .fv-iv .fv-image-enhance:not([data-off=true]) .fv-iv-prompt:is(:focus,:focus-visible){outline:none!important}
 /* one frame, the box's own: the prompt helper's switch sits above it on the group's left edge, its middle level with
    its words; the helper draws no frame of its own */
 .fv-iv .fv-image-enhance:not([data-off=true]){border:0;border-radius:0;background:none;overflow:visible}
@@ -158,7 +160,6 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 /* While the count shows (from 1600 characters) the row's keys keep their icons only (their hover cards name them), so
    the count, Clear and Expand fit on the row's one line. */
 :is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-prompt-bar:is([data-compact=true],[data-hx-cnt]) .fv-iv-text-btn .fv-iv-btn-label{display:none}
-.fv-iv .fv-image-enhance .fv-iv-prompt:focus-visible{box-shadow:inset 0 0 0 1.5px var(--fv-accent-line)}
 /* the helper's status line (with its report button) only while the helper is on */
 .fv-iv .fv-image-enhance:not([data-hx-chk],[data-reverse=true]) .fv-enhance-status{display:none}
 .fv-iv .fv-image-enhance[data-off=true] :is(.fv-enhance-bar,.fv-enhance-status,.fv-enhance-install){display:none}
@@ -225,7 +226,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 
 /* shape and size: the shared frame picker (glass/frame_picker.css) lays itself out by this panel's width */
 .fv-iv .fv-iv-field{flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:32px;padding:0 12px;border-radius:var(--fv-rad-ctl,12px);background:var(--fv-ctl-bg);box-shadow:inset 0 0 0 1px var(--fv-line);color:var(--fv-fg3)}
-.fv-iv .fv-iv-field:focus-within{box-shadow:inset 0 0 0 1.5px var(--fv-accent-line);background:var(--fv-ctl-hover)}
+.fv-iv .fv-iv-field:focus-within{background:var(--fv-ctl-hover)}
 .fv-iv .fv-iv-field-key{font-size:var(--fv-fs-1,12px);white-space:nowrap}
 .fv-studio .fv-iv .fv-iv-field input{flex:1;min-width:0;width:100%;height:100%;padding:0;border:0;background:none;color:var(--fv-fg);font:inherit;font-size:var(--fv-fs-2,13px);font-variant-numeric:tabular-nums;-moz-appearance:textfield}
 .fv-iv .fv-iv-field input::-webkit-inner-spin-button,.fv-iv .fv-iv-field input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
@@ -255,7 +256,6 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fv-iv .fv-iv-li[data-hx-pin] .fv-iv-li-end{opacity:1}
 .fv-iv .fv-iv-preset-save{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
 .fv-studio .fv-iv .fv-iv-preset-save input:not([type=checkbox]){flex:1;min-width:0;height:32px;padding:0 12px;border:0;border-radius:var(--fv-rad-ctl,12px);background:var(--fv-ctl-bg);box-shadow:inset 0 0 0 1px var(--fv-line);color:var(--fv-fg);font:inherit}
-.fv-studio .fv-iv .fv-iv-preset-save input:not([type=checkbox]):focus{box-shadow:inset 0 0 0 1.5px var(--fv-accent-line)}
 .fv-iv .fv-iv-check{display:flex;align-items:center;gap:8px;font-size:var(--fv-fs-1,12px);color:var(--fv-fg2);cursor:pointer}
 :is(.fv-iv,.fv-work-column) .fv-iv-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:32px 12px;color:var(--fv-fg3);font-size:var(--fv-fs-2,13px);text-align:center}
 :is(.fv-iv,.fv-work-column) .fv-iv-empty .fv-iv-icon{width:28px;height:28px;stroke-width:1.4;opacity:.8}
@@ -275,6 +275,11 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fv-iv .fv-iv-slot[data-kind=info]{background:var(--fv-accent-soft);color:var(--fv-accent-ink)}
 .fv-iv .fv-iv-slot-act{height:28px;padding:0 12px;color:inherit;font-weight:600}
 .fv-iv .fv-iv-slot .fv-iv-slot-report{flex:none;align-self:flex-start;gap:6px;padding:4px 10px;border:1px solid var(--fv-line);border-radius:var(--fv-r-sm,8px);color:inherit;white-space:nowrap}
+/* A sentence with its button (a failed download): the sentence has the whole line and the button sits under it, at its
+   left edge. A word is broken only when it alone is wider than the line (a long path or address); the view's own rule
+   would break any word anywhere. */
+.fv-iv .fv-iv-slot-body{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:6px}
+.fv-iv .fv-iv-slot-body>.fv-iv-slot-tx{align-self:stretch;overflow-wrap:break-word}
 .fv-iv .fv-iv-slot.fv-image-notice-flash{animation:fv-image-notice-flash .9s ease-in-out}
 @keyframes fv-image-notice-flash{0%,100%{opacity:1}25%,75%{opacity:.25}50%{opacity:1}}
 .fv-studio .fv-iv .fv-iv-go{position:relative;overflow:hidden;width:100%;height:var(--fv-h-lg,44px);min-height:var(--fv-h-lg,44px);display:flex;align-items:center;gap:12px;padding:0 16px;border:0;border-radius:var(--fv-rad-ctl,12px);cursor:pointer;
@@ -361,6 +366,9 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 :is(.fv-iv,.fv-work-column) .fv-iv-info-pop{left:0;bottom:48px;width:min(360px,100cqw);max-height:min(360px,calc(100cqh - 120px));overflow:auto;padding:12px 16px;gap:8px;-webkit-user-select:text;user-select:text}
 :is(.fv-iv,.fv-work-column) .fv-iv-info-prompt{margin:0 0 4px;font-size:var(--fv-fs-2,13px);line-height:1.6;color:var(--fv-fg)}
 :is(.fv-iv,.fv-work-column) .fv-iv-info-row{display:flex;gap:12px;font-size:var(--fv-fs-1,12px);line-height:1.5}
+/* The creation panel's info lines are paragraphs: without their own margins they stand at the info's 8 px rhythm, as the
+   image view's rows do, not 40 px apart. */
+:is(.fv-iv,.fv-work-column) .fv-iv-info-line{margin:0;line-height:1.5}
 :is(.fv-iv,.fv-work-column) .fv-iv-info-k{flex:none;width:48px;color:var(--fv-fg3)}
 :is(.fv-iv,.fv-work-column) .fv-iv-info-v{min-width:0;color:var(--fv-fg2);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .fv-studio :is(.fv-iv,.fv-work-column) .fv-iv-info-src{display:inline-flex;align-items:center;gap:8px;min-width:0;max-width:100%;height:32px;min-height:0;padding:0 8px 0 4px;border:0;border-radius:var(--fv-r-sm);
@@ -426,7 +434,6 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 :is(.fv-iv,.fv-work-column) .fv-iv-works{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
 :is(.fv-iv,.fv-work-column) .fv-iv-works-tools{flex:none;display:flex;align-items:center;gap:4px;padding:0 12px 8px}
 :is(.fv-iv,.fv-work-column) .fv-iv-search{flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:32px;margin:0;padding:0 12px;border-radius:var(--fv-rad-ctl,12px);background:var(--fv-ctl-bg);box-shadow:inset 0 0 0 1px var(--fv-line);color:var(--fv-fg3)}
-:is(.fv-iv,.fv-work-column) .fv-iv-search:focus-within{box-shadow:inset 0 0 0 1.5px var(--fv-accent-line)}
 :is(.fv-iv,.fv-work-column) .fv-iv-search .fv-iv-icon{width:16px;height:16px}
 .fv-studio :is(.fv-iv,.fv-work-column) .fv-iv-search input{flex:1;min-width:0;height:100%;padding:0;border:0;background:none;color:var(--fv-fg);font:inherit}
 :is(.fv-iv,.fv-work-column) .fv-iv-search input::-webkit-search-cancel-button{-webkit-appearance:none}
@@ -516,8 +523,9 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
   .fv-iv .fv-iv-panel,.fv-iv .fv-iv-stage{position:relative;inset:auto;left:auto;right:auto;top:auto;bottom:auto;width:auto;flex:none}
   .fv-iv .fv-iv-panel[data-collapsed=true]>:not(.fv-iv-rail){opacity:1;pointer-events:auto;visibility:visible}
   :is(.fv-iv,.fv-work-column) .fv-iv-rail,:is(.fv-iv,.fv-work-column) .fv-iv-collapse,.fv-iv .fv-iv-show-works{display:none!important}
-  /* The scrolling area stops above the fixed Generate console, so nothing ever slides under it. */
-  .fv-iv{flex:none;padding-bottom:12px;height:calc(100dvh - var(--fv-header-h,56px) - 132px - env(safe-area-inset-bottom));min-height:240px}
+  /* The scrolling area stops above the fixed Generate console, so nothing ever slides under it. The console's height is
+     measured (image_view.js sets --iv-foot-h): a status line in it makes it taller. */
+  .fv-iv{flex:none;padding-bottom:12px;height:calc(100dvh - var(--fv-header-h,56px) - var(--iv-foot-h,120px) - 12px - env(safe-area-inset-bottom));min-height:240px}
   .fv-iv .fv-iv-stage{order:0}.fv-iv .fv-iv-left{order:1;overflow:visible}.fv-iv .fv-iv-right{order:2}
   .fv-iv .fv-iv-canvas{flex:none;height:min(calc(100vw - 24px + 88px),72vh)}
   .fv-iv .fv-iv-frame{width:min(100cqw,calc((100cqh - 88px) * var(--ar)));max-height:calc(100cqh - 88px)}
@@ -525,8 +533,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
   .fv-iv .fv-iv-left{overflow:visible}
   .fv-iv .fv-iv-right{height:440px}
   .fv-iv .fv-iv-gen-foot{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:5;padding:8px 12px 12px;border:1px solid var(--fv-edge);border-radius:var(--fv-rad-dock,20px);
-    background:rgb(var(--fv-tint) / var(--fv-a2));-webkit-backdrop-filter:blur(var(--fv-glass-blur2)) saturate(165%);backdrop-filter:blur(var(--fv-glass-blur2)) saturate(165%);box-shadow:inset 0 1px 0 var(--fv-edge-hi),var(--fv-sh2)}
-  :is(:root[data-glass=solid],:root.lite) .fv-iv .fv-iv-gen-foot{background:rgb(var(--fv-solid2));-webkit-backdrop-filter:none;backdrop-filter:none}
+    background:rgb(var(--fv-solid2));box-shadow:inset 0 1px 0 var(--fv-edge-hi),var(--fv-sh2)}
   .fv-iv .fv-iv-slot{margin-bottom:8px}
   /* a blurred panel would hold the fixed console inside itself */
   .fv-iv .fv-iv-left.fv-glass{-webkit-backdrop-filter:none;backdrop-filter:none;background:rgb(var(--fv-solid2))}
@@ -537,7 +544,6 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
   .fv-iv .fv-iv-shot{padding-bottom:0}
 
 }
-@media(prefers-reduced-transparency:reduce) and (max-width:719px){.fv-iv .fv-iv-gen-foot{background:rgb(var(--fv-solid2));-webkit-backdrop-filter:none;backdrop-filter:none}}
 @media(prefers-reduced-motion:reduce){
   .fv-iv *,.fv-iv *::before,.fv-iv *::after{transition-duration:1ms!important;animation-duration:1ms!important}
 }
@@ -717,7 +723,6 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fvp-pop[data-kind=image-lora] .fv-ie-lora-row :is(select,input[type=number],input[type=text]){box-sizing:border-box;width:100%;min-width:0;height:32px;padding:0 var(--fv-sp-8,8px);border:0;border-radius:var(--fv-r-sm,8px);background:var(--fv-ctl-bg);box-shadow:inset 0 0 0 1px var(--fv-line);color:var(--fv-fg);font:inherit;font-size:var(--fv-fs-2,13px)}
 .fvp-pop[data-kind=image-lora] .fv-ie-lora-row select{padding-right:34px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fvp-pop[data-kind=image-lora] .fv-ie-lora-row input[type=number]{font-variant-numeric:tabular-nums;text-align:center}
-.fvp-pop[data-kind=image-lora] .fv-ie-lora-row :is(select,input):focus-visible{outline:none;box-shadow:inset 0 0 0 1.5px var(--fv-accent-line)}
 .fvp-pop[data-kind=image-lora] .fv-ie-lora-row>button{width:32px;height:32px;padding:0;border:0;border-radius:var(--fv-r-sm,8px);background:none;color:var(--fv-fg3);font-size:18px;line-height:1;cursor:pointer}
 .fvp-pop[data-kind=image-lora] .fv-ie-lora-row>button:hover{background:var(--fv-ctl-hover);color:var(--fv-fg)}
 .fvp-pop[data-kind=image-lora] .fv-ie-lora-trigger{grid-column:2/span 3}
@@ -789,7 +794,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fv-iv .fv-iv-lbox-input{position:absolute;z-index:3;box-sizing:border-box;width:min(320px,90%);height:32px;margin:4px 0;padding:0 10px;border:1px solid var(--fv-line,rgb(255 255 255 / .16));
   border-radius:var(--fv-r-sm,8px);background:var(--fv-shell-bg);color:var(--fv-fg);font:inherit;font-size:var(--fv-fs-2,13px);outline:none;box-shadow:0 6px 20px rgb(0 0 0 / .35)}
 .fv-iv .fv-iv-lbox-input[data-side=above]{margin:0 0 4px}
-.fv-iv .fv-iv-lbox-input:focus{border-color:var(--fv-accent,#4c8dff)}
+
 .fv-iv .fv-iv-lbox-input[hidden]{display:none}
 /* Phone: the line is written in an opaque bar at the foot, which rises with the keyboard. */
 .fv-iv-lbar{position:fixed;left:0;right:0;bottom:var(--fv-kb,0px);z-index:2147483000;display:flex;align-items:center;gap:8px;padding:8px 12px calc(8px + env(safe-area-inset-bottom));

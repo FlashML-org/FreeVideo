@@ -29,7 +29,6 @@
 :root .fv-cm .fv-cm-item:focus { outline: none; }
 :root .fv-cm .fv-cm-item.is-active { background: var(--fv-accent-soft, rgb(27 148 252 / .16)); }
 :root .fv-cm .fv-cm-item.is-active .fv-cm-icon { color: var(--fv-fg, #f3f5f8); }
-:root .fv-cm .fv-cm-item:focus-visible.is-active { box-shadow: inset 0 0 0 2px var(--fv-accent-line, rgb(102 182 255 / .5)); }
 :root .fv-cm .fv-cm-item:active { background: var(--fv-accent-soft, rgb(27 148 252 / .16)); transform: none; transition-duration: 0s; }
 :root .fv-cm .fv-cm-item[aria-disabled=true] { color: var(--fv-fg3, #99a1ae); }
 :root .fv-cm .fv-cm-item[aria-disabled=true].is-active { background: transparent; }

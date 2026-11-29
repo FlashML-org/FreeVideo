@@ -10,15 +10,24 @@
       [role=button],[role=tab],[role=switch],[role=checkbox],[role=radio],[role=slider],[role=menuitem],[role=menuitemradio],[role=option],[role=link]):focus-visible{
   outline:2px solid var(--fv-focus,var(--fv-accent,#4f8cff))!important;outline-offset:2px!important}
 
-/* Flush rows and typing fields: the ring sits on the edge, inside. */
+/* Flush rows and typing fields: the ring sits on the edge, inside. The rule above weighs up to four classes (an fv- class,
+   [tabindex]:not(...), :focus-visible), and both are !important, so this one carries an id-weight that matches nothing,
+   :not(#fv-ring-inside): it wins over the ring above wherever both apply, whatever their class weights
+   (tests/browser_focus_ring_inside.py holds it). */
 :where(body [class^="fv-"],body [class*=" fv-"],body [class^="sgf"],body [class*=" sgf"],body [data-fv-tip-scope])
   :is(input:not([type=button],[type=checkbox],[type=radio],[type=range],[type=submit],[type=reset],[type=file],[type=hidden]),textarea,[contenteditable=""],[contenteditable=true],
-      [role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],.fv-select-item):focus-visible,
-:where(body [class^="fv-"],body [class*=" fv-"],body [class^="sgf"],body [class*=" sgf"],body [data-fv-tip-scope]) [data-fv-ring=inset]:focus-visible{
+      [role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],.fv-select-item):focus-visible:not(#fv-ring-inside),
+:where(body [class^="fv-"],body [class*=" fv-"],body [class^="sgf"],body [class*=" sgf"],body [data-fv-tip-scope]) [data-fv-ring=inset]:focus-visible:not(#fv-ring-inside){
   outline-offset:-2px!important}
 
+/* A typing field whose box is drawn by the element around it: the ring goes on that box, inside its edge, and the field
+   itself has none (a11y.js marks the box while the field has the focus). */
+:where(body [class^="fv-"],body [class*=" fv-"]) [data-fv-ring-host=frame]:not(#fv-ring-inside){
+  outline:2px solid var(--fv-focus,var(--fv-accent,#4f8cff))!important;outline-offset:-2px!important}
+:where(body [class^="fv-"],body [class*=" fv-"]) [data-fv-ring-host=frame] :focus-visible:not(#fv-ring-inside):not(#fv-ring-frame){outline:none!important}
+
 /* A switch drawn over a checkbox nobody sees: the ring goes around what you see (a11y.js marks the label). */
-:where(body [class^="fv-"],body [class*=" fv-"]) label[data-fv-ring-host]{
+:where(body [class^="fv-"],body [class*=" fv-"]) label[data-fv-ring-host=""]{
   outline:2px solid var(--fv-focus,var(--fv-accent,#4f8cff))!important;outline-offset:2px!important;border-radius:var(--fv-rad-ctl,8px)}
 
 /* Big regions that take focus for the keyboard (a timeline, a list, a picture) show the ring inside their edge. */

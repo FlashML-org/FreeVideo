@@ -286,6 +286,9 @@ def list_videos(output_directory, *, before=None, limit=24, favorite=None):
             folders[key[1]], reports[key[1]] = path.parent, report
             # A video made without a request of its own (the editor's merged export) can go to 4K but not up one step.
             summary['saved_request'] = (path.parent / 'comfy-request.json').is_file()
+            settings = run_settings(path.parent, root / 'FreeVideo')
+            if settings:
+                summary['settings'] = settings
             rows.append(dict(summary, id=key[1], bytes=info.st_size, favorite=is_favorite,
                              created_at=datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(),
                              cursor=str(key[0]) + ':' + key[1]))
@@ -338,6 +341,84 @@ def prompt_seed(output_directory, identity):
         return None
     seed = state.get('seed') if isinstance(state, dict) and state.get('status') == 'complete' else None
     return seed if type(seed) is int and 0 <= seed < 2**64 else None
+
+
+def _saved_json(path, root):
+    """A small JSON file of a saved run, read the way prompt_seed reads its request: inside the library, not through a
+    link, at most 4 MiB. None when it is missing or cannot be read."""
+    try:
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            return None
+        with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)), 'rb') as stream:
+            data = stream.read(4 * 1024**2 + 1)
+        return json.loads(data) if len(data) <= 4 * 1024**2 else None
+    except (OSError, ValueError):
+        return None
+
+
+def run_settings(folder, root):
+    """The settings a saved video was made with, as the page shows them: its quality level, seed, sampling steps
+    (only where they are not a level's own) and LoRAs (file name and strength). Read from what the run itself was given:
+    the engine command of its saved request and that command's media.json, never from the panel. Only these fields go
+    out, never a path or the command; a run that kept no complete request (an export, an import, an old receipt) has
+    none, and a field that cannot be told is left out."""
+    from . import tiers
+    state = _saved_json(folder / 'comfy-request.json', root)
+    if not isinstance(state, dict) or state.get('status') != 'complete':
+        return {}
+    result = {}
+    seed = state.get('seed')
+    if type(seed) is int and 0 <= seed < 2**64:
+        result['seed'] = seed
+    command = state.get('command')
+    if not isinstance(command, list) or 'generate' not in command or not all(isinstance(part, str) for part in command):
+        return result
+    arguments = command[command.index('generate') + 1:]
+    def value(flag):
+        return arguments[arguments.index(flag) + 1] if flag in arguments[:-1] else None
+    # The level: the one the request recorded as asked for (comfy_bridge.generate), when the run's own settings are that
+    # level, and always for a first-pass preview, which is that level's first pass. A preview's second pass that ran
+    # otherwise (a 1.5x level's preview goes on at 2x) names the level it ran at, marked as coming from a preview. A
+    # work from before the record names the level its settings are; one that came from a preview (the preview or its
+    # second pass) names none, as which level was asked cannot be told. Settings that are no level show their steps.
+    from .comfy_bridge import request_level
+    actual = steps = None
+    try:
+        fast = value('--fast-mode')
+        if fast is not None or value('--base-steps') is not None:
+            two_pass = '--no-two-pass' not in arguments
+            steps = int(value('--base-steps') or 8)
+            refine = int(value('--refine-steps') or tiers.REFINE_STEPS)
+            upscale = float(value('--upscale-factor') or 2) if two_pass else 2
+            actual = request_level(fast, steps, two_pass, refine, value('--step-cache'), upscale)
+    except ValueError:
+        steps = None
+    recorded = state.get('level') if state.get('level') in (*tiers.TIERS, 'fast') else None
+    preview = '--preview' in arguments
+    if recorded is not None and (preview or actual == recorded):
+        result['level'] = recorded
+    elif actual is not None and (recorded is not None or not (preview or '--refine-from' in arguments)):
+        result['level'] = actual
+        if recorded is not None and '--refine-from' in arguments:
+            result['preview_first'] = True
+    elif actual is None and steps is not None:
+        result['steps'] = steps
+    # The run's own media.json only (the command names it): LoRAs by their file name, as the LoRA list writes them.
+    if '--media' in arguments:
+        media = _saved_json(folder / 'media.json', root)
+        loras = media.get('loras') if isinstance(media, dict) else None
+        rows = []
+        for row in loras if isinstance(loras, list) else ():
+            path, strength = (row.get('path'), row.get('strength', 1.)) if isinstance(row, dict) else (None, None)
+            if not isinstance(path, str) or type(strength) not in (int, float):
+                continue
+            name = re.split(r'[\\/]', path)[-1]
+            name = name[:-len('.safetensors')] if name.lower().endswith('.safetensors') else name
+            if name:
+                rows.append(dict(name=name, strength=round(float(strength), 2)))
+        if rows:
+            result['loras'] = rows
+    return result
 
 
 def thumbnail(output_directory, identity, *, cached=False):

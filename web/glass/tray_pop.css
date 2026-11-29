@@ -45,7 +45,6 @@
 .fv-studio.fv-create .fvs-tray[data-fv-pop=lora] .fv-lora-row .fv-select::after{right:var(--fv-sp-8)}
 .fv-studio.fv-create .fvs-tray[data-fv-pop=lora] .fv-lora-row input[type=number]{width:64px!important;padding:0 var(--fv-sp-8)!important;text-align:center}
 .fv-studio.fv-create .fvs-tray[data-fv-pop=lora] .fv-lora-row .fv-lora-trigger{padding:0 var(--fv-sp-12)!important;font-size:var(--fv-fs-1)}
-.fv-studio.fv-create .fvs-tray[data-fv-pop=lora] .fv-lora-row :is(select,input):focus{border-color:var(--fv-accent-line)}
 .fv-studio.fv-create .fvs-tray[data-fv-pop=lora] .fv-lora-row>button{display:grid;place-items:center;width:32px;height:32px!important;min-height:32px!important;padding:0!important;border:0;border-radius:var(--fv-r-sm);background:none;color:var(--fv-fg3)}
 .fv-studio.fv-create .fvs-tray[data-fv-pop=lora] .fv-lora-row>button:hover{background:var(--fv-ctl-hover);color:var(--fv-fg)}
 .fv-studio.fv-create .fvs-tray[data-fv-pop=lora] .fv-lora-row input[type=checkbox]{margin:0}

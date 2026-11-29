@@ -71,7 +71,6 @@
   display:block;width:100%;min-width:0;min-height:var(--fv-h);padding:7px 12px;font:inherit;
   background:var(--fv-bg);color:var(--fv-ink);border:1px solid var(--fv-border);border-radius:var(--fv-r-sm);outline:none;
 }
-.fv-setup :is(input,textarea,select):focus{border-color:var(--fv-accent)}
 .fv-setup input.fv-number{display:inline-block;width:96px;margin:0 6px}
 .fv-setup input.fv-minutes:not([type=checkbox]):not([type=range]){display:inline-block;width:96px;margin:0 6px}
 .fv-setup textarea{resize:vertical;line-height:1.6}

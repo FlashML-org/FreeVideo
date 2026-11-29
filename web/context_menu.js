@@ -382,7 +382,7 @@ export function openContextMenu(at, rawItems, {label = '', returnFocus = null, o
 // out in 160 ms, and either can be turned around halfway; reduced motion makes both instant.
 const FOCUSABLE = 'button:not([disabled]),[href],input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 export function focusables(root) {
-    return [...root.querySelectorAll(FOCUSABLE)].filter(node => !node.closest('[hidden],[inert]') && node.getClientRects().length);
+    return [...root.querySelectorAll(FOCUSABLE)].filter(node => node.tabIndex >= 0 && !node.closest('[hidden],[inert]') && node.getClientRects().length);
 }
 export function createLayer({className, label, onKey = () => false, onClose = () => {}}) {
     const dialog = document.createElement('dialog');

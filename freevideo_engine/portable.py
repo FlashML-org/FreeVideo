@@ -218,6 +218,12 @@ def initialize(root, progress=lambda **kw: None):
         raise AliasUnavailable('other', OSError('This Windows does not open long paths for the process'))
     from .locking import runtime_lock
     with runtime_lock(root/'engine/engine.lock', inherit=False) as descriptor, child_lease(descriptor):
+        # A driver too old for CUDA 13 is named in seconds, before the files (tens of GB) are checked. Only that: a
+        # missing nvidia-smi does not prove CUDA is missing, so the GPU check below decides then.
+        from .hardware import driver_reading, driver_too_old
+        old = driver_too_old(driver_reading())
+        if old:
+            raise RuntimeError(old)
         verify(root, value, progress)
         progress(stage='gpu', detail='Detecting the GPU', done=0, total=1)
         from .hardware import detect

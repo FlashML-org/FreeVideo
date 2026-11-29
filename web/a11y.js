@@ -29,10 +29,14 @@ const shown = element => {
     return element.getClientRects().length > 0;
 };
 
+// A negative tabindex written on the control takes it out of the tab order (the other buttons of a roving group, a button
+// reached by a click or a script): Tab never stops there. (An editable region reports -1 itself yet is a stop.)
+const outOfTabOrder = element => Number.parseInt(element.getAttribute('tabindex'), 10) < 0;
+
 // The focusable controls of a layer, in tab order (positive tabindex first, then document order).
 export function tabbables(root) {
     const list = [...root.querySelectorAll(FOCUSABLE)].filter(element => {
-        if (!shown(element)) return false;
+        if (outOfTabOrder(element) || !shown(element)) return false;
         // A control inside a closed <details> body is not reachable.
         const details = element.closest('details:not([open])');
         if (details && !element.matches('summary') && details.contains(element) && element.parentElement !== details) return false;
@@ -107,10 +111,19 @@ function seen(element) {
 }
 
 let lastTab = null, ringHost = null;
-// A checkbox or switch that is itself invisible (a styled track drawn by its label) hands its ring to the label.
+// Typing fields whose visible box is drawn by the element around them (a field with its label or icon, a search box with
+// its magnifier, a chat box with its buttons): the ring goes on that box, inside its edge, and not on the field alone.
+// The image view's prompt box is itself the box (its tools sit outside it), so it keeps its own ring.
+const FRAMES = '.fv-iv-field,.fv-iv-search,.st-field,.st-search,.st-step,.fv-chat-input,.fv-chat-search,.fv-library-search,.fv-book-find,.fv-enhance:not(.fv-image-enhance)';
+// A checkbox or switch that is itself invisible (a styled track drawn by its label) hands its ring to the label; a typing
+// field in one of the boxes above hands it to the box.
 function hostRing(element) {
     ringHost?.removeAttribute('data-fv-ring-host'); ringHost = null;
-    if (!(element instanceof Element) || !element.matches('input:is([type=checkbox],[type=radio]):focus-visible')) return;
+    if (!(element instanceof Element)) return;
+    // Only a field that wears the ring hands it on; one that keeps its own focus style (outline:none) keeps it.
+    const frame = element.matches(`:is(${TYPING}):focus-visible`) && getComputedStyle(element).outlineStyle !== 'none' ? element.parentElement?.closest(FRAMES) : null;
+    if (frame) { frame.setAttribute('data-fv-ring-host', 'frame'); ringHost = frame; return; }
+    if (!element.matches('input:is([type=checkbox],[type=radio]):focus-visible')) return;
     const label = element.closest('label') || (element.id && doc.querySelector(`label[for="${CSS.escape(element.id)}"]`));
     const box = element.getBoundingClientRect();
     if (!label || (box.width >= 4 && box.height >= 4 && seen(element))) return;   // a 1 px visually-hidden box counts as unseen
@@ -138,7 +151,9 @@ function skipUnseen(event) {
 }
 
 function onTab(event) {
-    if (event.key === 'Tab') lastTab = {at: Date.now(), back: event.shiftKey};
+    // Only a focus that follows the Tab key itself is a Tab's landing: any other key after it (a press of Enter that moves the
+    // focus to a control still fading in) is no Tab, and the move off an unseen control must leave it alone.
+    lastTab = event.key === 'Tab' ? {at: Date.now(), back: event.shiftKey} : event.key === 'Shift' ? lastTab : null;
     if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
     const active = doc.activeElement;
     const layer = frontLayer(active);

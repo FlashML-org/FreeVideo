@@ -91,6 +91,14 @@ _REF_DECODE_PER_MP = 0.15 * GiB
 _REF_VAE_ENCODE_BASE = 2.25 * GiB
 
 MIN_MARGIN = 1.5 * GiB            # allocator fragmentation, stage hand-over, driver overhead
+EARLY_STAGES = ('encode', 'reference_encode')
+# What the smallest layout needs left over when nothing else fits (CUDA cards only; callers pass it as ``floor_margin_bytes``), for the
+# two stages whose size does not depend on the picture: the text stage and the reference encode (EARLY_STAGES). A real Qwen-Image edit with
+# one reference (1024x1280, nothing kept on the card) took 3.74 GiB of the whole process with a short prompt and 3.92 GiB with a 280-word
+# prompt, against the planner's 2.95 GiB text-stage peak: 0.8 to 1.0 GiB of context and reserved pages. The denoise and the decode keep
+# the full margin: at 2048x2048 the whole process measured 1.5 GiB (no reference) and 1.6 GiB (one reference) above their allocated peak,
+# and that gap grows with the picture.
+FLOOR_MARGIN = 1.25 * GiB
 MARGIN_FRACTION = 0.06
 MIN_HOST_WORKING = 4 * GiB        # beyond the weights: images, tokenizer, the process itself
 
@@ -126,6 +134,11 @@ class ImagePlan:
     # Of those, kept on the card through the other stages and between requests;
     # the rest are released after denoising and filled again by the next one.
     dit_kept_layers: int = None
+    # Admitted only because the smallest layout fits with the floor margin (margin_bytes is then that margin).
+    at_floor: bool = False
+    # The least budget this request plans at (its smallest layout's peak and the margin that decides feasibility), and the budget it was planned against.
+    need_bytes: int = 0
+    budget_bytes: int = 0
 
     def to_dict(self):
         return dict(self.__dict__)
@@ -164,7 +177,7 @@ def stage_peaks(shape, dit_resident, te_resident, *, width, height, reference_pi
 
 
 def plan_image(*, gpu_budget_bytes, host_available_bytes=None, width=1024, height=1024,
-               reference_pixels=0, shape=None, link_bytes_per_second=None, sequence_rows=0):
+               reference_pixels=0, shape=None, link_bytes_per_second=None, sequence_rows=0, floor_margin_bytes=None):
     """Choose the decoding and the residency for one request.
 
     The decoding comes first: whole-image decoding is several times faster than
@@ -177,10 +190,15 @@ def plan_image(*, gpu_budget_bytes, host_available_bytes=None, width=1024, heigh
     host has available now, read before the weights are loaded (not the lock
     capacity, which also subtracts the working headroom); None means it was
     not read, or a kept model already holds its copy, and the plan assumes it fits.
+
+    ``floor_margin_bytes`` (None: no relaxation) is the margin the smallest layout's text stage and reference encode need; the
+    denoise and the decode keep the full margin. A request whose smallest layout fits with that but not with the full margin everywhere
+    is admitted with nothing kept on the card; every other budget plans as before.
     """
     shape = shape or ImageShape()
     margin = int(max(MIN_MARGIN, MARGIN_FRACTION * gpu_budget_bytes))
     limit = int(gpu_budget_bytes) - margin
+    floor_margin = margin if floor_margin_bytes is None else min(margin, int(floor_margin_bytes))
     reasons = []
     kwargs = dict(width=width, height=height, reference_pixels=reference_pixels, sequence_rows=sequence_rows)
 
@@ -197,9 +215,19 @@ def plan_image(*, gpu_budget_bytes, host_available_bytes=None, width=1024, heigh
             tiling, tile_size = option
             break
     feasible = fits(0, 0, tiling, tile_size)
+    least = peaks(0, 0, tiling, tile_size)
+    # What the smallest layout needs: each stage's peak and its margin. The early stages may keep the floor margin.
+    relaxed_need = max(v + (floor_margin if k in EARLY_STAGES else margin) for k, v in least.items())
+    at_floor = False
+    out_margin = margin
+    if not feasible and relaxed_need <= int(gpu_budget_bytes):
+        feasible = at_floor = True
+        out_margin = relaxed_need - max(least.values())
     if not feasible:
-        reasons.append('even full streaming with a tiled VAE needs %.1f GiB beyond the %.1f GiB budget' % (
-            (max(peaks(0, 0, tiling, tile_size).values()) + margin) / GiB, gpu_budget_bytes / GiB))
+        reasons.append('even full streaming with a tiled VAE needs %.2f GiB of GPU memory and %.2f GiB is available' % (
+            relaxed_need / GiB, gpu_budget_bytes / GiB))
+    elif at_floor:
+        pass   # nothing stays on the card: kd = kt = kept = 0
     else:
         kd = max(k for k in range(shape.dit_blocks + 1) if fits(k, 0, tiling, tile_size, kept=0))
         kept = max(k for k in range(kd + 1) if fits(kd, 0, tiling, tile_size, kept=k))
@@ -227,8 +255,11 @@ def plan_image(*, gpu_budget_bytes, host_available_bytes=None, width=1024, heigh
         else:
             host_mode = 'insufficient'
             reasons.append('host memory cannot hold the weights (%.1f GiB needed)' % (need / GiB))
+            # Refused for the host's sake: the card's margin is not what decided it.
+            at_floor, out_margin = False, margin
     return ImagePlan(dit_resident_layers=kd, te_resident_layers=kt, vae_tiling=tiling,
                      host_mode=host_mode, feasible=feasible and host_mode != 'insufficient',
-                     peak_allocated_bytes=max(peaks_now.values()), stage_peaks=peaks_now, margin_bytes=margin,
+                     peak_allocated_bytes=max(peaks_now.values()), stage_peaks=peaks_now, margin_bytes=out_margin,
                      dit_streamed_bytes_per_step=streamed_dit, te_streamed_bytes=streamed_te,
-                     link_floor_seconds=floor, reasons=reasons, vae_tile_size=tile_size, dit_kept_layers=kept)
+                     link_floor_seconds=floor, reasons=reasons, vae_tile_size=tile_size, dit_kept_layers=kept, at_floor=at_floor,
+                     need_bytes=relaxed_need, budget_bytes=int(gpu_budget_bytes))

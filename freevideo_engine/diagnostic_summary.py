@@ -122,6 +122,9 @@ def summary_report(report):
             'process_tree_peak_private_commit_bytes','system_min_available_bytes',
             'system_min_physical_available_bytes','system_min_commit_available_bytes'))
     result['budgets'] = _measurements(summary.get('budget_bytes'), ('gpu','ram'))
+    chosen = diagnostic.choice(summary.get('choice'))
+    if chosen:
+        result['choice'] = chosen
     device = summary.get('device_memory') or engine.get('device_memory') or {}
     result['allocator'] = _measurements(device, ('budget_bytes','device_total_bytes','effective_allocator_limit_bytes'))
     if type(device.get('windows_allocator_limit_enforced')) is bool:

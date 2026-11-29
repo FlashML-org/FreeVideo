@@ -744,7 +744,7 @@ def rewrite(folder, value, stats):
                  persistent_model=False)
     torch, checkpoint = begin(stats)
     from transformers import AutoProcessor
-    from .rules import DIALOGUE_RETRY, TIMESTAMP_RETRY, TIMING_RETRY, ContextLength, InvalidOutput, fit_time_points, instruction, label, language, lost_marks, missing_lines, user_text
+    from .rules import DIALOGUE_RETRY, TIMESTAMP_RETRY, TIMING_RETRY, ContextLength, InvalidOutput, add_references, fit_time_points, instruction, label, language, lost_marks, missing_lines, user_text
     checkpoint('preprocess')
     preparing = time.monotonic()
     processor = AutoProcessor.from_pretrained(folder, local_files_only=True, trust_remote_code=False)
@@ -842,9 +842,9 @@ def rewrite(folder, value, stats):
                     raise error
                 if len(again) < 1800 and (references or late or len(missing_lines(second, value['text'])) + len(lost_marks(second, value['text'])) < len(missing) + len(marks)):
                     rewritten = candidate
-            except InvalidOutput:
+            except InvalidOutput as error:
                 if references and not late:
-                    raise
+                    rejected = error  # Reported if the labels cannot be added below either.
         elif late or references:
             skipped = stats.get('dialogue_retry_skipped', 'context_length')
             if late:
@@ -862,6 +862,19 @@ def rewrite(folder, value, stats):
             except InvalidOutput:
                 continue
             stats['timestamp_rescaled'] = True
+            break
+    if rewritten is None and references and not late:
+        # Still without a media label after the correction (or no room for one, or a correction that came back broken
+        # or cut off): the label goes into a short sentence at the end of the scene instead of failing the rewrite.
+        for each in dict.fromkeys((last, text)):
+            added, labels = add_references(each, value)
+            if not labels:
+                continue
+            try:
+                rewritten = validate_rewrite(added, value, stats, retried=bool(stats.get('media_retry')))
+            except InvalidOutput:
+                continue
+            stats['references_added'] = labels
             break
     if rewritten is None:
         rejected.details = dict(rejected.details, retried=bool(stats.get('media_retry') or stats.get('dialogue_retry') or stats.get('timestamp_retry')))

@@ -242,7 +242,9 @@ const EDIT_SAMPLING = ['two_pass', 'base_steps', 'refine_steps', 'step_cache', '
 // bar's width; 760 px and less is the panel's phone layout.
 // Generate is sized by its idle words in this language (sizeKey below: 140 to 200 px, two lines past that), so they never
 // run under its arrow or out of the key. Returns what undoes it.
-const KEY_W = 140, KEY_MAX = 200, SPARE = 8;
+// Stacked: where Generate beside the description would leave it less than PROMPT_MIN px (a 320 px phone: a word or two a
+// line), the description takes the bar's whole width, the chips go under it and Generate under them, as in the creation panel.
+const KEY_W = 140, KEY_MAX = 200, SPARE = 8, PROMPT_MIN = 180;
 function fitLentBar(host, t) {
     const con = host.querySelector('.fvs-console'), row = con?.querySelector(':scope>.fvs-chips');
     if (!con || !row) return () => {};
@@ -297,14 +299,25 @@ function fitLentBar(host, t) {
         if (!phone?.matches) sizeKey(); else host.style.removeProperty('--fv-ed-key-w');
         const next = rails?.matches || row.dataset.fold || chipsWidth() + SPARE > wideRow() ? 'narrow' : 'wide';
         if (host.dataset.lentRow !== next) host.dataset.lentRow = next;
+        // The key's column is measured while it stands beside the description and kept while stacked, where it has the
+        // whole width: the measure does not change with the layout, so it never switches back and forth.
+        let stack = false;
+        if (next === 'narrow') {
+            const style = getComputedStyle(con), runbar = con.querySelector(':scope>.fv-runbar');
+            if (host.dataset.lentStack !== 'true' && runbar?.offsetParent) keyColumn = runbar.getBoundingClientRect().width;
+            const inner = con.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+            stack = keyColumn > 0 && inner - keyColumn - (parseFloat(style.columnGap) || 0) < PROMPT_MIN;
+        }
+        if ((host.dataset.lentStack === 'true') !== stack) { if (stack) host.dataset.lentStack = 'true'; else delete host.dataset.lentStack; }
     };
+    let keyColumn = 0;
     const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(decide) : null;
     watch?.observe(con); watch?.observe(row);
     const changes = new MutationObserver(decide);
     changes.observe(row, {attributes: true, attributeFilter: ['data-fold'], childList: true, subtree: true, characterData: true});
     rails?.addEventListener?.('change', decide); phone?.addEventListener?.('change', decide);
     decide();
-    return () => { watch?.disconnect(); changes.disconnect(); rails?.removeEventListener?.('change', decide); phone?.removeEventListener?.('change', decide); delete host.dataset.lentRow; host.style.removeProperty('--fv-ed-key-w'); };
+    return () => { watch?.disconnect(); changes.disconnect(); rails?.removeEventListener?.('change', decide); phone?.removeEventListener?.('change', decide); delete host.dataset.lentRow; delete host.dataset.lentStack; host.style.removeProperty('--fv-ed-key-w'); };
 }
 
 // `components` replaces the optional progress module (see loadEditorComponents); tests also pass their generation stand-in here.
@@ -988,6 +1001,8 @@ export function openEditor({api, app, from = null, panel = {}, components: given
         const name = state.record.name || new Date().toLocaleDateString();
         if (title.firstElementChild?.textContent !== name) { title.replaceChildren(el('span', '', name), icon('m4 6 4 4 4-4')); headerFit.check(); }
         title.title = state.record.name;
+        // The name may be cut short on a narrow window; its tip says it whole (the tip's own label is cut at 40 characters).
+        title.dataset.fvTip = 'editor.name'; title.dataset.fvTipName = name;
         exportButton.classList.toggle('fv-primary', !!model.exportFrames(state.record) && !state.selection && !jobActive() && !exportStatus);
         const running = exportPreparing || ['running', 'queued'].includes(exportStatus?.state);
         if (['running', 'queued'].includes(exportStatus?.state) && exportStatus.queued) exportButton.textContent = t('Queued', '排队中');

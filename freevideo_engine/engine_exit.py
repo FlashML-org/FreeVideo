@@ -8,6 +8,7 @@ machine; everything that leaves it (`public`) is numbers and fixed words only.
 """
 import json
 import math
+import os
 import re
 import signal
 import time
@@ -19,6 +20,9 @@ from .monitoring import save
 from .system import windows
 
 FILE = 'last-exit.json'
+# The launcher that started ComfyUI names its own run with this value; a record carries the run that wrote it, so a
+# ComfyUI reads back only an exit from the launcher run it belongs to, never one left from an earlier day.
+SESSION_ENV = 'FREEVIDEO_LAUNCHER_SESSION'
 LOG_LINES = 20
 LOG_BYTES = 16 * 1024
 LINE_CHARS = 300
@@ -128,8 +132,10 @@ def oom_since(before, *, vmstat='/proc/vmstat', system_now=None):
     return None, None
 
 
-def build(code, log=None, *, now=None, system=None, oom_before=None, oom_now=None):
+def build(code, log=None, *, now=None, system=None, oom_before=None, oom_now=None, session=None):
     record = dict(at=time.time() if now is None else now, code_text=code_text(code, system))
+    if session:
+        record['session'] = session
     record.update(exit_reading(code, system=system))
     # The computer's memory when the exit was seen; the readings of this process are not the engine's.
     record['memory'] = {key: value for key, value in memory_sample().items() if not key.startswith('process_')}
@@ -149,9 +155,11 @@ def build(code, log=None, *, now=None, system=None, oom_before=None, oom_now=Non
     return record
 
 
-def record(engine, code, log=None, *, now=None, system=None, oom_before=None):
-    """Write the record of an exit and return it. A failed write loses the file, never the notice."""
-    value = build(code, log, now=now, system=system, oom_before=oom_before)
+def record(engine, code, log=None, *, now=None, system=None, oom_before=None, session=None):
+    """Write the record of an exit and return it. A failed write loses the file, never the notice.
+
+    session: the launcher run that saw the exit (SESSION_ENV of the ComfyUI it starts next)."""
+    value = build(code, log, now=now, system=system, oom_before=oom_before, session=session)
     try:
         save(location(engine), value, plain_paths=False)
     except Exception:
@@ -166,6 +174,18 @@ def read(engine):
     except (OSError, ValueError, TypeError):
         return None
     return value if isinstance(value, dict) else None
+
+
+def current(engine, environ=None):
+    """The stored record when the launcher run that started this ComfyUI wrote it, else None.
+
+    A record from an earlier launcher run, from a version that wrote no run, or read by a ComfyUI the launcher did
+    not start is about another time: the page, a feedback message and a diagnostic report leave it out."""
+    session = (os.environ if environ is None else environ).get(SESSION_ENV)
+    value = read(engine)
+    if not session or value is None or value.get('session') != session:
+        return None
+    return value
 
 
 def public(value):

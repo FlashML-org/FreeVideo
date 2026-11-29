@@ -22,7 +22,7 @@
 .fv-image-editor :focus-visible{outline:2px solid var(--fv-accent);outline-offset:2px}
 /* A field shows focus with its own edge only: no ring around the box (one stroke, never a frame in a frame). */
 .fv-image-editor :is(textarea,input:not([type=range],[type=checkbox],[type=radio],[type=color]),select):focus-visible,
-.fv-image-editor .fv-ie-gen-prompt:focus{outline:none;border-color:var(--fv-accent)}
+.fv-image-editor .fv-ie-gen-prompt:focus{outline:none}
 .fv-image-editor button{font:inherit;color:var(--fv-ink);cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .fv-image-editor button:disabled,.fv-image-editor button[aria-disabled=true]{opacity:.38;cursor:default}
 .fv-image-editor input,.fv-image-editor select,.fv-image-editor textarea{font:inherit;color:var(--fv-ink)}
@@ -41,6 +41,9 @@ button.fv-ie-size:hover{background:var(--fv-hover);color:var(--fv-ink)}
 .fv-ie-zoom-label{min-width:58px;height:26px;border:0;border-radius:var(--fv-r-xs);background:transparent;font-variant-numeric:tabular-nums;font-size:var(--fv-micro)}
 .fv-ie-zoom-label:hover,.fv-ie-zoom .fv-ie-icon:hover{background:var(--fv-hover)}
 .fv-ie-actions{display:flex;align-items:center;justify-content:flex-end;gap:var(--fv-sp-8,8px);flex-wrap:nowrap;min-width:0}
+/* Too narrow for the title and the buttons side by side (image_editor.js measures it): the buttons take a second row. */
+.fv-image-editor>.fv-ie-header[data-wrap=true]{grid-template-columns:minmax(0,1fr) auto;height:auto;row-gap:var(--fv-sp-8,8px)}
+.fv-ie-header[data-wrap=true]>.fv-ie-actions{grid-column:1/-1;justify-self:end}
 
 .fv-ie-button{min-height:var(--fv-h-sm);padding:5px 12px;border:1px solid var(--fv-border);border-radius:var(--fv-r-sm);background:var(--fv-raised);font-weight:var(--fv-medium);white-space:nowrap}
 .fv-ie-button:hover:not(:disabled):not([aria-disabled=true]){background:var(--fv-hover)}
@@ -90,6 +93,8 @@ button.fv-ie-size:hover{background:var(--fv-hover);color:var(--fv-ink)}
 .fv-ie-generation>.fv-ie-seg{flex-wrap:nowrap}
 .fv-ie-gen-field{display:flex;gap:8px;min-width:0;height:32px}
 .fv-ie-gen-box{position:relative;flex:1;min-width:0;height:32px}
+/* A placeholder that needs two lines in this width (image_generation.js measures it): the box is two lines tall. */
+.fv-ie-gen-box[data-lines="2"]{height:56px}
 /* The works button: opens the works picker (image_library.js) under it. */
 .fv-ie-gen-works{flex:none;display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;white-space:nowrap}
 .fv-ie-gen-works svg{width:16px;height:16px;flex:none}
@@ -340,6 +345,8 @@ button.fv-ie-size:hover{background:var(--fv-hover);color:var(--fv-ink)}
   .fv-ie-generation[data-failed=true]>.fv-ie-gen-note{grid-row:3}
   .fv-ie-generation[data-failed=true]>.fv-ie-button{grid-row:2}
   .fv-ie-actions .fv-ie-button:not(.fv-ie-primary):not(.fv-ie-danger){padding:5px 9px}
+  /* A phone's gutter, and the buttons' own gap between the title and them, so a short title still shares their row. */
+  .fv-image-editor.fv-ie-full>.fv-ie-header,.fv-image-editor>.fv-ie-header{column-gap:var(--fv-sp-8,8px);padding-left:12px;padding-right:12px}
   .fv-ie-popover{left:12px;width:auto}
   .fv-ie-reset{display:none}
 }
