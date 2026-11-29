@@ -7,6 +7,7 @@ import json
 import logging
 from pathlib import Path
 import platform
+import re
 import sys
 import threading
 import time
@@ -406,11 +407,29 @@ def upscale_estimates(output_directory, width, height, frames):
     return dict(seconds=seconds, sizes=sizes)
 
 
+UPSCALE_QUERY_LIMITS = (('width', 16384), ('height', 16384), ('frames', 24 * 3600))
+
+
 def _upscale_query(query):
-    values = tuple(int(query.get(name, '')) for name in ('width', 'height', 'frames'))
-    if not all(0 < value <= limit for value, limit in zip(values, (16384, 16384, 24 * 3600))):
-        raise ValueError('width, height and frames must be positive')
-    return values
+    """(width, height, frames) from the query; otherwise one sentence naming each value that is missing or wrong."""
+    values, missing, not_whole, too_large = [], [], [], []
+    for name, limit in UPSCALE_QUERY_LIMITS:
+        text = str(query.get(name) or '').strip()
+        if not text:
+            missing.append(name)
+        elif not re.fullmatch(r'[0-9]+', text) or not text.strip('0'):
+            not_whole.append(name)
+        # Only the digits after leading zeros are converted, and only when no longer than the limit: past 4300 digits
+        # (leading zeros count) int() raises Python's own message.
+        elif len(text.lstrip('0')) > len(str(limit)) or int(text.lstrip('0')) > limit:
+            too_large.append('%s above %d' % (name, limit))
+        else:
+            values.append(int(text.lstrip('0')))
+    problems = [label + ': ' + ', '.join(names) for label, names in
+                (('missing', missing), ('not a whole number above 0', not_whole), ('too large', too_large)) if names]
+    if problems:
+        raise ValueError('width, height and frames must be whole numbers above 0 (%s)' % '; '.join(problems))
+    return tuple(values)
 
 
 def register():
