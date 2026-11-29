@@ -6,6 +6,8 @@ CUDA ordinals are not nvidia-smi indices; only UUIDs identify multi-GPU selectio
 import ctypes as C
 import json
 import os
+import re
+import subprocess
 import sys
 import uuid
 
@@ -18,6 +20,8 @@ WARNING = ('NVIDIA GPU information could not be read with nvidia-smi. CUDA detec
 
 # cuDriverGetVersion of the oldest driver setup accepts (CUDA 13, NVIDIA driver 580).
 OLDEST_DRIVER_API = 13000
+# cuInit's answer when the driver is loaded and shows no device.
+NO_DEVICE = 100
 
 
 def probe(selector=None):
@@ -29,6 +33,79 @@ def probe(selector=None):
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or 'CUDA GPU detection exited with code %d' % result.returncode)
     return json.loads(result.stdout)
+
+
+def count_devices(env=None, timeout=15):
+    """What the CUDA driver says about this process's devices, read in a child that exits again.
+
+    Returns dict(library, init, count) or None when it could not be read. `library` is False when
+    the machine has no CUDA driver library (AMD, Intel, no driver); nothing is claimed then. The child
+    sees `env` as it is, CUDA_VISIBLE_DEVICES included, so the count is the one Torch would get.
+    """
+    try:
+        result = subprocess_output.run_python(processes.module_command(__name__, '--count'),
+            env=env, capture_output=True, timeout=timeout)
+        value = json.loads(result.stdout.strip().splitlines()[-1])
+        if result.returncode or not isinstance(value, dict):
+            return None
+        return value
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
+# The latest read made for a ComfyUI start: (answer, CUDA_VISIBLE_DEVICES the child had). A report that needs the count
+# takes this one, so that it never waits for the driver on the window's own thread.
+LAST = None
+
+
+def remember(found, visible):
+    global LAST
+    LAST = (found, visible)
+
+
+def has_no_devices(found):
+    """Whether the driver is there and answers that no CUDA device is visible (cuInit 100 is CUDA_ERROR_NO_DEVICE)."""
+    return bool(found) and found.get('library') is True and (
+        found.get('init') == NO_DEVICE or (found.get('init') == 0 and found.get('count') == 0))
+
+
+def local_count():
+    try:
+        driver = C.WinDLL('nvcuda.dll') if sys.platform == 'win32' else C.CDLL('libcuda.so.1')
+    except OSError:
+        return dict(library=False)
+    driver.cuInit.argtypes, driver.cuInit.restype = [C.c_uint], C.c_int
+    driver.cuDeviceGetCount.argtypes, driver.cuDeviceGetCount.restype = [C.POINTER(C.c_int)], C.c_int
+    init = driver.cuInit(0)
+    count = C.c_int(-1)
+    if init == 0:
+        driver.cuDeviceGetCount(C.byref(count))
+    return dict(library=True, init=init, count=count.value)
+
+
+def report_line(found, visible):
+    """The report line: how many CUDA devices were visible, or that this could not be read."""
+    shown = 'unset' if visible is None else ('empty' if not visible else visible)
+    if not found:
+        return 'CUDA devices: not available (CUDA_VISIBLE_DEVICES %s)' % shown
+    if found.get('library') is not True:
+        return 'CUDA devices: no CUDA driver library (CUDA_VISIBLE_DEVICES %s)' % shown
+    if found.get('init') != 0:
+        return 'CUDA devices: %s (cuInit status %s, CUDA_VISIBLE_DEVICES %s)' % (
+            0 if found.get('init') == NO_DEVICE else 'unknown', found.get('init'), shown)
+    return 'CUDA devices: %s (CUDA_VISIBLE_DEVICES %s)' % (found.get('count'), shown)
+
+
+def named_card():
+    """`NVIDIA driver <version> (<model>)` for the first card nvidia-smi lists, or '' when it lists none."""
+    try:
+        from .system import nvidia_smi
+        row = subprocess_output.output_external([nvidia_smi(), '--query-gpu=name,driver_version', '--format=csv,noheader'],
+                                                stderr=subprocess.DEVNULL, timeout=5).strip().splitlines()[0]
+        model, driver = (part.strip() for part in row.rsplit(',', 1))
+        return 'NVIDIA driver %s (%s)' % (driver, re.sub(r'[()\r\n]', '', model).strip())
+    except Exception:
+        return ''
 
 
 def local_probe(selector=None):
@@ -108,6 +185,9 @@ def local_probe(selector=None):
 
 if __name__ == '__main__':
     try:
+        if sys.argv[1:] == ['--count']:
+            print(json.dumps(local_count()))
+            sys.exit(0)
         print(json.dumps(local_probe(sys.argv[1] if len(sys.argv) > 1 else None)))
     except (OSError, RuntimeError, ValueError, AttributeError) as error:
         print(str(error), file=sys.stderr)

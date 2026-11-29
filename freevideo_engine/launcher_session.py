@@ -1714,6 +1714,9 @@ class Session:
             # Six reports said the driver was missing without saying whether a card was there.
             from .display_adapters import adapters, report_line
             raw += ('\n' if raw else '') + report_line(adapters())
+        from .launcher_issue import cuda_lines
+        # A failure about the GPU or the start of ComfyUI also says how many CUDA devices the driver showed.
+        raw += ''.join('\n' + line for line in cuda_lines(raw))
         pack_report = self.image_pack_report()
         if pack_report:
             # The existing ZIP exporter retains launcher/error.txt in full.
@@ -1747,8 +1750,11 @@ class Session:
             partial = target.with_name('.%s.%s.partial.zip' % (target.name, uuid.uuid4().hex[:8])) if overwrite else target
             replacing = False
             try:
+                # The count is read here, off the window's thread, when no ComfyUI start has read it.
+                from .launcher_issue import cuda_lines
+                text = notes + ''.join('\n' + line for line in cuda_lines(notes, read=True))
                 result = collect(root, root / 'machine.json', None, partial,
-                                 complete=True, extra_files=logs, notes=notes, progress=packed)
+                                 complete=True, extra_files=logs, notes=text, progress=packed)
                 if partial != target:
                     replacing = True
                     os.replace(io_path(partial), io_path(target))

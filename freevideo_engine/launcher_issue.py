@@ -81,6 +81,33 @@ def adapter_line():
         return 'Display adapters: not available'
 
 
+# Errors a CUDA device count helps to read; for any other error the report stays as it was.
+GPU_ERROR = re.compile(r'CUDA|NVIDIA|\bGPU\b|nvidia-smi|graphics card|ComfyUI could not start', re.I)
+
+
+def cuda_lines(error, read=False):
+    """The CUDA device count line for an error about the GPU or the start of ComfyUI: [] for any other error.
+
+    It says how many devices the driver showed this program and the CUDA_VISIBLE_DEVICES it was started with: the
+    answer of the latest ComfyUI start when there is one. Without one, nothing is read unless `read` is true, and only
+    a worker thread passes that: cuInit can take seconds on a driver that is not well, and the window must not wait.
+    A machine without a CUDA driver library says so in the same line; a failed read says it could not read.
+    """
+    import os
+    if not GPU_ERROR.search(str(error)) or 'CUDA devices:' in str(error):
+        return []
+    try:
+        from . import cuda_inventory
+        seen = cuda_inventory.LAST
+        if seen is None:
+            if not read:
+                return []
+            seen = (cuda_inventory.count_devices(timeout=5), os.environ.get('CUDA_VISIBLE_DEVICES'))
+        return [scrub(cuda_inventory.report_line(*seen))[:300]]
+    except Exception:
+        return ['CUDA devices: not available']
+
+
 def update_source_lines(root, count=UPDATE_SOURCE_LINES):
     """A heading and the last lines of the update-source failure log, redacted once more; [] when there is no readable line."""
     try:
