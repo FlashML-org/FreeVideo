@@ -6126,6 +6126,7 @@
  "Update now": "Обновить сейчас",
  "Update the NVIDIA driver to version 580 or newer, restart the computer, then click \"Retry installation\".": "Обновите драйвер NVIDIA до версии 580 или новее, перезагрузите компьютер, затем нажмите «Повторить установку».",
  "Update the NVIDIA driver to version 580 or newer, restart the computer, then click \"Retry launch\".": "Обновите драйвер NVIDIA до версии 580 или новее, перезагрузите компьютер, затем нажмите «Повторить запуск».",
+ "Update the NVIDIA driver to version 580 or newer, then click \"Check again\". If the computer has restarted, open FreeVideo and click \"{button}\".": "Обновите драйвер NVIDIA до версии 580 или новее, затем нажмите «Проверить снова». Если компьютер уже перезагружен, откройте FreeVideo и нажмите «{button}».",
  "Updates": "Обновления",
  "Update␟更新": "Обновить",
  "Update␟有更新": "Обновление",

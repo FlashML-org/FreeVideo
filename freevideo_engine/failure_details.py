@@ -1041,9 +1041,19 @@ LAUNCH_ACTIONS = {
                            '如果这台电脑有 NVIDIA 显卡，请安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试启动”。'),
 }
 
+# The installation check found the problem before anything was installed: the launcher stays on the check and its button is
+# "Check again". The check is not kept, so after a restart the launcher opens on another page; {button} is that page's
+# button (Session.restart_button), filled in after the sentence is translated.
+CHECK_ACTIONS = {
+    'gpu-driver-old': ('Update the NVIDIA driver to version 580 or newer, then click "Check again". If the computer has '
+                       'restarted, open FreeVideo and click "{button}".',
+                       '请将 NVIDIA 显卡驱动更新到 580 或更高版本，然后点击“重新检查”。如果电脑已经重启，请打开 FreeVideo，'
+                       '再点击“{button}”。'),
+}
+
 
 def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_repair=False, repairs_comfy=False,
-                      unavailable='none', model_package='', exception=None, launch=False):
+                      unavailable='none', model_package='', exception=None, launch=False, check=False):
     """Short guidance for known failures; callers retain the full error separately.
 
     other_disk: the launcher can offer another disk with enough room (macOS).
@@ -1486,6 +1496,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                 action = WITHOUT_REPAIR[kind].get(unavailable) or WITHOUT_REPAIR[kind].get('none', WITHOUT_REPAIR_NONE)
             if launch and kind in LAUNCH_ACTIONS:
                 action = LAUNCH_ACTIONS[kind]
+            elif check and kind in CHECK_ACTIONS:
+                action = CHECK_ACTIONS[kind]
             detail = ''
             if kind == 'gpu-driver-old':
                 version, model = re.search(r'NVIDIA driver(?: ([\w.]+))?(?: \(([^)]*)\))? is older than 580', text, re.I).groups()

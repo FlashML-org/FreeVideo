@@ -6097,6 +6097,7 @@
  "Update now": "Jetzt aktualisieren",
  "Update the NVIDIA driver to version 580 or newer, restart the computer, then click \"Retry installation\".": "Aktualisieren Sie den NVIDIA-Treiber auf Version 580 oder neuer, starten Sie den Computer neu und klicken Sie dann auf „Installation wiederholen“.",
  "Update the NVIDIA driver to version 580 or newer, restart the computer, then click \"Retry launch\".": "Aktualisieren Sie den NVIDIA-Treiber auf Version 580 oder neuer, starten Sie den Computer neu und klicken Sie dann auf „Start wiederholen“.",
+ "Update the NVIDIA driver to version 580 or newer, then click \"Check again\". If the computer has restarted, open FreeVideo and click \"{button}\".": "Aktualisieren Sie den NVIDIA-Treiber auf Version 580 oder neuer und klicken Sie dann auf „Erneut prüfen“. Wurde der Computer neu gestartet, öffnen Sie FreeVideo und klicken Sie auf „{button}“.",
  "Updates": "Updates",
  "Update␟更新": "Update",
  "Update␟有更新": "Update",
