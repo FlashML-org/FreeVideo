@@ -14,6 +14,7 @@ import { createGenerationProgress, referenceTrimText, thermalText, powerLimitTex
 import { createProgressConnection } from './progress_connection.js';
 import { notifyCompatibility } from './compatibility.js';
 import { clearWorkflowDrafts, workflowPersist } from './workflow_drafts.js';
+import { installMirror } from './user_store_mirror.js';
 import { startUpdateChecks, productVersion } from './updates.js';
 import { startWhatsNew } from './whatsnew.js';
 import { startWhiteboxWorker } from './whitebox_worker.js';
@@ -49,6 +50,9 @@ import { enlarged, toggleEnlarge } from './video_enlarge.js';
 import { userMessage } from './user_message.js';
 import { AUDIO_USE, usesOriginal, checkOriginal, checkedLength, failureText, multipleText, createUseSwitch, originalBlocked, stuckText, liftBlock } from './audio_original.js';
 import { isChinese, translator, LANGUAGE, pageLanguage } from './i18n.js';
+// What the page keeps only in this browser is also kept in the engine's user data (user_store_mirror.js); the
+// page reads and writes this browser's copy as before.
+try { installMirror({app}); } catch { /* the page works as it did */ }
 
 const cn = isChinese();
 const text = translator(cn);

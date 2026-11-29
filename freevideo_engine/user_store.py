@@ -133,6 +133,7 @@ def _load(path):
 
 def _save(path, record):
     from .monitoring import save
+    _ROWS.pop(str(path), None)  # a file system with coarse times may leave (mtime, size) as they were
     save(path, record, plain_paths=False, durable=True)
     if os.name == 'posix':
         # The rename itself reaches the disk too, so a power loss cannot bring back the file a write replaced.
@@ -226,6 +227,7 @@ def delete(key, *, folder=None):
     """Remove what is kept for ``key`` (the page cleared it). Returns whether there was anything."""
     path = _path(key, folder)
     with _lock(path):
+        _ROWS.pop(str(path), None)
         try:
             path.unlink()
             return True
