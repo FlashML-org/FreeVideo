@@ -82,6 +82,13 @@ def _walk(folder, suffixes, *, skip=()):
                 yield os.path.join(parent, leaf)
 
 
+def _holds(path):
+    """Whether a record in one of the extra folders keeps the files it names. A card's tombstone does not, nor the
+    backup of ComfyUI's unsaved workflow tabs (in the browser they never kept a file either)."""
+    posix = Path(path).as_posix()
+    return '/cast/.deleted/' not in posix and not Path(path).name.startswith('comfy-workflow-draft~')
+
+
 def _is_draft(path):
     """The creation draft the page keeps in the user folder. It names the pictures last set up, only so a start
     without the browser's copy can offer them again: it never keeps a file alive, and what is gone leaves it."""
@@ -146,7 +153,7 @@ def scan(*, output_root=None, user_root=None, queue=None, extra=(), roots=()):
     found = set(extra)
     for folder in roots:
         for path in _walk(Path(folder), ('.json', '.jsonl')):
-            if '/cast/.deleted/' not in Path(path).as_posix():
+            if _holds(path):
                 found |= tokens(_read_text(path))
     if output_root is not None:
         root = Path(output_root) / 'FreeVideo'
@@ -195,16 +202,19 @@ def released(output_root):
     return found
 
 
-def run_sweep(*, input_root, output_root=None, user_root=None, queue=None, extra=(), root=None, now=None):
+def run_sweep(*, input_root, output_root=None, user_root=None, queue=None, extra=(), roots=(), root=None, now=None):
     """One scan of earlier files; nothing is removed when any record cannot be read."""
     from . import private_store
     try:
-        referenced = scan(output_root=output_root, user_root=user_root, queue=queue, extra=extra)
+        referenced = scan(output_root=output_root, user_root=user_root, queue=queue, extra=extra, roots=roots)
     except OSError as error:
         logging.warning('[FreeVideo] Private file cleanup skipped: a record could not be read (%s).',
                         type(error).__name__)
         return None
     summary = private_store.sweep(input_root, referenced, root=root, now=now, released=released(output_root))
+    # A prompt a deleted creation had and that could not yet be taken out of the histories kept for the page.
+    if root is None:
+        private_store.retry_forget(now=now)
     if not summary.get('dry_run'):
         scrub_draft(user_root, input_root)
     if output_root is not None:
@@ -390,6 +400,10 @@ def legacy_delete(context, name):
 
 def _record_texts(context):
     output_root, user_root = context.get('output_root'), context.get('user_root')
+    for folder in context.get('roots', ()):
+        for path in _walk(Path(folder), ('.json', '.jsonl')):
+            if _holds(path):
+                yield _read_text(path)
     if output_root is not None:
         root = Path(output_root) / 'FreeVideo'
         for path in _walk(root, ('.json', '.jsonl'), skip=('.private',)):
@@ -643,7 +657,15 @@ def default_context():
     image = getattr(server, '_freevideo_image_gen', None)
     return dict(input_root=folder_paths.get_input_directory(), output_root=folder_paths.get_output_directory(),
                 user_root=folder_paths.get_user_directory(), queue=getattr(server, 'prompt_queue', None),
-                extra=image.held_tokens() if image is not None and hasattr(image, 'held_tokens') else ())
+                extra=image.held_tokens() if image is not None and hasattr(image, 'held_tokens') else (),
+                roots=held_roots())
+
+
+def held_roots():
+    """Folders of records outside ComfyUI's own: what the page keeps in the engine's user data (its unsent editor
+    saves name uploaded files)."""
+    from . import user_store
+    return (user_store.root(),)
 
 
 def release_tokens(context, tokens):

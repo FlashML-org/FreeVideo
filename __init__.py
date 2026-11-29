@@ -66,6 +66,8 @@ async def comfy_entrypoint():
     update_routes()
     from .freevideo_engine.reload_keep import register as reload_keep_routes
     reload_keep_routes()
+    from .freevideo_engine.user_store import register as user_store_routes
+    user_store_routes()
     from .freevideo_engine.comfy_library import register as library_routes
     library_routes()
     from .freevideo_engine.comfy_editor import register as editor_routes
