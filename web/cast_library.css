@@ -101,3 +101,8 @@
 /* The number sits on the stepper's own face; the dialogs' field look (glass/library.css) and its focus ring belong to the box. */
 :root:root .fv-cast-dialog .fv-cast-vf-step input.fv-cast-vf-start.fv-cast-vf-start{border:0;background:transparent;box-shadow:none}
 :root:root .fv-cast-dialog .fv-cast-vf-step input.fv-cast-vf-start.fv-cast-vf-start:focus-visible{outline:0}
+/* The tabs share the width and wrap their words (never inside one); where a word is wider than its tab they stand one
+   under another (data-stack, cast_library.js). */
+.fv-cast-dialog .fv-cast-tabs button{flex:1 1 0;min-width:0;height:auto;padding:5px 6px;white-space:normal;overflow-wrap:normal;word-break:normal;hyphens:manual;line-height:1.25}
+.fv-cast-tabs[data-stack=true]{flex-direction:column}
+.fv-cast-dialog .fv-cast-tabs[data-stack=true] button{flex:none}

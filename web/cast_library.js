@@ -35,6 +35,18 @@ const button = (className, label, action) => {
     const node = el('button', className, label); node.type = 'button'; node.onclick = action; return node;
 };
 const path = id => '/freevideo/agent/cast/' + encodeURIComponent(id);
+// A row whose items wrap their words stands as a column (data-stack) where one word is wider than its item: on a
+// narrow window and in languages with long words, no word is cut or broken. Measured again when the row's width changes.
+function stackWhenTooWide(row, items) {
+    const fit = () => {
+        if (!row.isConnected) return;
+        delete row.dataset.stack;
+        if (items().some(node => node.offsetParent !== null && node.scrollWidth > node.clientWidth + 1)) row.dataset.stack = 'true';
+    };
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
+    observer?.observe(row);
+    return {fit, disconnect: () => observer?.disconnect()};
+}
 
 // kind 'setting' is the scene row: wide pictures, up to 3 per card, and no front picture.
 // kind 'prop' is the props row: square pictures, one per card, and no front picture.
@@ -158,6 +170,8 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
         const aiTab = button('', text('Generate with AI', 'AI 生成'), () => select('ai')); aiTab.hidden = tabs.hidden = true;
         const photoTab = button('', text('From a photo', '从照片生成'), () => select('photo')); photoTab.hidden = true;
         for (const tab of [photoTab, uploadTab, aiTab]) tab.setAttribute('role', 'tab');
+        // The three tabs share the width and wrap their words; one under another where a word does not fit its tab.
+        const tabFit = stackWhenTooWide(tabs, () => [photoTab, uploadTab, aiTab].filter(tab => !tab.hidden));
         // Tab panels are dialog-local, so multiple material panels can coexist.
         const uploadPane = el('div', 'fv-cast-upload'), views = el('div', 'fv-cast-views');
         const aiPane = el('div', 'fv-cast-generate'); aiPane.hidden = true;
@@ -561,7 +575,7 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
         }
         function close() {
             if (closed) return;
-            closed = true; clearTimeout(deleteTimer);
+            closed = true; clearTimeout(deleteTimer); tabFit.disconnect();
             generator?.cancel(); generator?.destroy();
             for (const maker of Object.values(makers)) { maker?.cancel(); maker?.destroy(); }
             for (let index = 0; index < SLOTS; index++) release(index);
