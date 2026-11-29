@@ -562,25 +562,44 @@ function extensionProblem(problem) {
 const distinct = problems => problems.filter((problem, index) => problems.findIndex(other => other.text === problem.text && other.detail === problem.detail) === index);
 // Opening from the launcher: once the page has taken 3 s, it says it is opening and counts the seconds,
 // in the look of the workspace's own opening screen, until FreeVideo is in front or a problem is shown.
-export const openingText = (s, words = t) => {
+export const openingText = (s, words = filled) => {
     const m = Math.floor(s / 60), r = s % 60;
-    return s < 60 ? words(`Opening FreeVideo · ${s} s`, `正在打开 FreeVideo · ${s} 秒`)
-        : words(`Opening FreeVideo · ${m} min${r ? ` ${r} s` : ''}`, `正在打开 FreeVideo · ${m} 分${r ? ` ${r} 秒` : ''}`);
+    return s < 60 ? words('Opening FreeVideo · {s} s', '正在打开 FreeVideo · {s} 秒', {s})
+        : r ? words('Opening FreeVideo · {m} min {r} s', '正在打开 FreeVideo · {m} 分 {r} 秒', {m, r})
+        : words('Opening FreeVideo · {m} min', '正在打开 FreeVideo · {m} 分', {m});
 };
+// A page in a language that has its own file (any but English and Simplified Chinese) counts in that language: i18n.js
+// reads the file, and is loaded only here, so this file still imports nothing at load. The line keeps the language it
+// first appears in: it waits for the file until 5 s, then counts in English (Chinese for zh-*), as the rest of the page
+// would, and never changes language in place after that (OPENING_WAIT_S).
+const ownLanguageFile = !!language && !/^(en|zh|zh[-_]hans)$/i.test(language);
+export const OPENING_FROM_S = 3, OPENING_WAIT_S = 5;
+let openingWords = filled, openingWordsAsked = false, openingWordsReady = !ownLanguageFile;
+function readOpeningWords() {
+    if (!ownLanguageFile || openingWordsAsked) return;
+    openingWordsAsked = true;
+    import(new URL('i18n.js', base).href)
+        .then(i18n => { if (i18n.CATALOG) openingWords = i18n.translator(cn); })
+        .catch(() => {})
+        .finally(() => { openingWordsReady = true; });
+}
 function beginOpening() {
-    let cover = null, timer = null;
+    readOpeningWords();
+    let cover = null, timer = null, words = null;
     const tick = () => {
         const s = Math.floor(performance.now() / 1000);
         // The workspace's own opening screen already says so; never two at once.
         const own = document.querySelector('dialog.fv-workspace-opening[open]');
-        if (s >= 3 && !own && !cover) {
+        // From 3 s, once the page's language is ready, or at 5 s in the fallback; the words chosen then stay.
+        if (s >= OPENING_FROM_S && !own && !cover && (openingWordsReady || s >= OPENING_WAIT_S)) {
+            words = openingWordsReady ? openingWords : filled;
             cover = document.createElement('div'); cover.className = 'fv-page-opening';
             cover.setAttribute('role', 'status'); cover.setAttribute('aria-live', 'polite');
             Object.assign(cover.style, {position: 'fixed', inset: '0', zIndex: '2147482000', display: 'grid', placeItems: 'center',
                 boxSizing: 'border-box', padding: '24px', background: '#10151e', color: '#e6edf6', font: '16px/1.6 system-ui,sans-serif'});
             document.body.append(cover);
         }
-        if (cover) { cover.hidden = !!own; cover.textContent = openingText(s); }
+        if (cover) { cover.hidden = !!own; cover.textContent = openingText(s, words); }
         timer = setTimeout(tick, 500);
     };
     tick();
