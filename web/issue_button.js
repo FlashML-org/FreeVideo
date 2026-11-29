@@ -32,13 +32,26 @@ let modules = null;
 const load = () => modules || (modules = Promise.all([import('./feedback.js'), import('./updates.js')])
     .then(([feedback, updates]) => ({feedback, updates})).catch(() => null));
 
+// The same report opened again within this long is a repeated click: one form is enough (a burst of clicks once opened
+// eight identical forms in eleven seconds). A different report opens at once.
+export const REPEAT_MS = 10000;
+let lastOpened = {key: '', at: -Infinity, url: ''};
+// The address of the form opened last: the way to it again when a click within REPEAT_MS opened nothing.
+export const lastIssueURL = () => lastOpened.url;
 // Opens the prefilled form for `value` ({where, message, kind, facts}); also used by a notice's "Report a problem".
-export async function openIssue(t, value, open = (url, features) => globalThis.open?.(url, '_blank', features)) {
-    const ready = await load();
+// Returns false when it was the same report again within REPEAT_MS, so nothing opened.
+export async function openIssue(t, value, open = (url, features) => globalThis.open?.(url, '_blank', features), now = () => Date.now()) {
     const draft = issueDraft(value, t);
+    const key = draft.title + '\n' + draft.text, at = now();
+    if (key === lastOpened.key && at - lastOpened.at < REPEAT_MS) return false;
+    lastOpened = {key, at, url: ''};
+    const ready = await load();
     // Modules that did not load still leave the blank form reachable.
-    if (!ready) return open(`${ISSUE_FORM}?${new URLSearchParams({template: 'feedback.yml', title: draft.title, feedback: draft.text})}`, 'noopener');
-    open(ready.feedback.feedbackIssueURL(draft.text, ready.updates.productVersion(), draft.summary, draft.title), 'noopener');
+    const url = ready ? ready.feedback.feedbackIssueURL(draft.text, ready.updates.productVersion(), draft.summary, draft.title)
+        : `${ISSUE_FORM}?${new URLSearchParams({template: 'feedback.yml', title: draft.title, feedback: draft.text})}`;
+    lastOpened.url = url;
+    open(url, 'noopener');
+    return true;
 }
 // Starts loading the form's modules ahead of a click.
 export const preloadIssue = () => { load(); };
@@ -59,7 +72,8 @@ export function style() {
     sheet = document.createElement('style'); sheet.id = 'freevideo-issue-button-style';
     sheet.textContent = `.fv-issue-button{display:inline-flex;align-items:center;gap:6px;min-height:var(--fv-h-sm,32px);box-sizing:border-box;border:1px solid var(--fv-border,#45454a);border-radius:var(--fv-r-sm,8px);background:transparent;color:var(--fv-muted,#bbb);padding:4px 11px;font:inherit;font-size:13px;cursor:pointer}
 .fv-issue-button:hover{color:var(--fv-ink,#eee);border-color:var(--fv-ink,#eee)}.fv-issue-button svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round}
-.fv-issue-button[hidden]{display:none!important}`;
+.fv-issue-button[hidden]{display:none!important}
+.fv-issue-again{display:block;margin-top:6px;font-size:12px;color:var(--fv-muted,#bbb)}.fv-issue-again:hover{color:var(--fv-ink,#eee)}`;
     document.head.append(sheet);
 }
 
@@ -73,9 +87,14 @@ export function issueButton(t, source, {className = '', route = null, open = (ur
     const button = document.createElement('button'); button.type = 'button';
     button.className = `fv-issue-button ${className}`.trim();
     const label = t('Report a problem', '提交问题');
-    const text = document.createElement('span'); text.textContent = label;
+    // The label says "Opened" for a while after the form opened, and says it politely to a screen reader too.
+    const text = document.createElement('span'); text.textContent = label; text.setAttribute('aria-live', 'polite');
     button.append(icon(), text);
     load();
+    // Opened: the key says so for REPEAT_MS and stays usable. A click in that time opens no second form (it is most
+    // likely "did it open?"); the line under the key offers the same form again, and only clicking it opens one.
+    let again = null, resetTimer = 0;
+    const reset = () => { clearTimeout(resetTimer); text.textContent = label; again?.remove(); again = null; };
     button.onclick = async () => {
         const value = typeof source === 'function' ? source() : source;
         if (!value) return;
@@ -85,7 +104,15 @@ export function issueButton(t, source, {className = '', route = null, open = (ur
             showReportTip(button.parentElement, button, t, {mode: 'downloaded', submit: () => reportIssue(route.fetch, route.version(), {save: false})});
             return;
         }
-        await openIssue(t, value, open);
+        if (await openIssue(t, value, open)) {
+            reset(); text.textContent = t('Opened', '已打开');
+            resetTimer = setTimeout(reset, REPEAT_MS);
+        } else if (!again && lastIssueURL()) {
+            again = document.createElement('a'); again.className = 'fv-issue-again';
+            again.textContent = t("Page didn't open? Open the feedback page", '页面没有打开？点此前往反馈页面');
+            again.href = lastIssueURL(); again.target = '_blank'; again.rel = 'noopener';
+            button.after(again);
+        }
     };
     return button;
 }
