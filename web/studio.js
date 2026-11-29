@@ -27,7 +27,7 @@ import { createUpscaleOffer, upscaleChoices, UPSCALE_USE, UPSCALE_QUEUED, UPSCAL
 import { createStudioQueue, randomSeed, turnNodeOn } from './studio_queue.js';
 import { isNetworkTypeError, connectionLostText, wrappedFetchOnly } from './browser_extension.js';
 import { newEngineExit, engineExitText, watchEngineExit, refreshLoopStalls } from './engine_exit.js';
-import { attachReferencePicker, referenceItems, enhancementMedia, syncReferencePrompt, referenceInputs, mentionAt, handleNames, mediaRows, withoutReferenceGaps } from './prompt_references.js';
+import { attachReferencePicker, referenceItems, enhancementMedia, syncReferencePrompt, referenceInputs, mentionAt, handleNames, mediaRows, withoutReferenceGaps, requestRow } from './prompt_references.js';
 import { attachTermSuggest } from './prompt_terms.js';
 import { problem as timedProblem, timedText, parse as timedParse } from './timed_prompt.js';
 import { castInRows, expandCast, mentionHandle, mentionState, mentionedIds, restoreCast, withCharacter, MAX_PICTURES_EACH } from './cast_mention.js';
@@ -2645,6 +2645,12 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (!Array.isArray(rows) || swapState(mediaNode)) return {texts: texts.map(text => withoutReferenceGaps(text, rows, t)), saved: texts, media: null, note: false, problem: ''};
         // Whether references come from connected nodes is read from the request itself, as the lines are split.
         const connected = [...referenceInputs, 'reference_audio'].some(name => Array.isArray(media.inputs[name]));
+        // The lines are matched against the Media node's own rows: the request's rows leave out the names of pictures and
+        // characters, and "@Su Wan" is found by the character's name. They are the same rows when they send as the
+        // request does; otherwise the request's rows are used as they are.
+        let full = rows;
+        try { const own = mediaRows(node); if (JSON.stringify(own.map(requestRow)) === JSON.stringify(rows)) full = own; } catch { full = rows; }
+        rows = full;
         const plan = batchMedia(texts, rows, {connected}), continued = Boolean(extension.source);
         const problem = lineProblemText(plan.lines);
         // What each request carries (characters as subjects) and what its saved workflow shows: the line as written.
@@ -2652,7 +2658,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const sent = plan.lines.map(line => expandCast(withoutReferenceGaps(line.text, rows, t), line.rows, {continued}).text), saved = plan.lines.map(line => line.text);
         if (plan.whole || !plan.lines.some(line => line.named)) return {texts: sent, saved, media: null, note: plan.note, problem};
         const assetsIndex = mediaNode?.widgets?.findIndex(w => w.name === 'assets') ?? -1;
-        return {texts: sent, saved, note: false, problem, media: plan.lines.map(line => ({node: mediaId, assets: JSON.stringify(line.rows), assetsIndex}))};
+        // Each line's request carries its rows as the Media node sends them; its saved workflow keeps them whole.
+        return {texts: sent, saved, note: false, problem, media: plan.lines.map(line => ({node: mediaId, assets: JSON.stringify(line.rows.map(requestRow)), saved: JSON.stringify(line.rows), assetsIndex}))};
     }
     // "@" stays on one line with the word after it ("@ does", "@ 不会"): an inline block, so a find on the page still matches.
     function holdAt(element) {

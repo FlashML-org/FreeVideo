@@ -303,7 +303,8 @@ export function createStudioQueue(api, nodeId, {random = randomSeed, pollMs = 20
         if (texts) {
             if (repeat || !Array.isArray(texts) || texts.some(text => typeof text !== 'string' || !text)) throw new Error('invalid_texts');
             count = texts.length;
-            // `media`: the media list each line takes ({node, assets, assetsIndex}, one per line), or null to keep the
+            // `media`: the media list each line takes ({node, assets, saved, assetsIndex}, one per line; `saved` is the list
+            // the saved workflow keeps, `assets` the one the request sends), or null to keep the
             // request's own list for every line. `saved`: each line as the box shows it, kept in the saved workflow (the
             // request's text may be expanded); null keeps the request's text.
             if (media && (!Array.isArray(media) || media.length !== texts.length)) throw new Error('invalid_media');
@@ -331,7 +332,7 @@ export function createStudioQueue(api, nodeId, {random = randomSeed, pollMs = 20
                         session.snapshot.output[own.node].inputs.assets = own.assets;
                         // Reopening the work shows the media that line took.
                         const list = session.snapshot.workflow?.nodes?.find(row => String(row.id) === String(own.node));
-                        if (list && own.assetsIndex >= 0 && Array.isArray(list.widgets_values)) list.widgets_values[own.assetsIndex] = own.assets;
+                        if (list && own.assetsIndex >= 0 && Array.isArray(list.widgets_values)) list.widgets_values[own.assetsIndex] = own.saved ?? own.assets;
                     }
                 }
                 await submit(session, repeat || count > 1);

@@ -10,7 +10,7 @@ import {mediaName, uploadMedia} from '../web/media_upload.js';
 import {plainText} from '../web/i18n.js';
 import {outputDownloadURL, checkedDownload, anchoredNotice, unreadableVideoText} from '../web/output_download.js';
 import * as studioQueue from '../web/studio_queue.js';
-import {referenceInputs, mediaRows} from '../web/prompt_references.js';
+import {referenceInputs, mediaRows, requestRow} from '../web/prompt_references.js';
 import {expandCast} from '../web/cast_mention.js';
 import {cleanAudioUse, cleanOptionalPrompt, cleanOptionalWidgets, optionalInputValue} from '../web/optional_inputs.js';
 
@@ -108,7 +108,7 @@ test('main browser entry registers both views and preserves node hooks', async t
         installNavigation: callback => installed.push(callback),
         refreshNavigation: () => refreshed++, preferredView: () => rememberedView,
         beginWorkspaceRestore: () => { openingEvents.push(['begin']); return opening; }, finishWorkspaceRestore: () => { restoreReleases++; }, waitForLauncherRestore: () => launchReady,
-        attachReferencePicker() {}, referenceItems: () => [], syncReferencePrompt() {},
+        attachReferencePicker() {}, referenceItems: () => [], syncReferencePrompt() {}, requestRow,
         shareButton: () => new Element('button'), reportFileName: () => 'FreeVideo-report-20261008-101530.json',
         rememberPromptDraft() {}, savePromptDraft: async () => false, openImageEditor: async () => null, icon: () => '',
         AUDIO_USE: {reference: 'reference', original: 'original'}, usesOriginal: row => row?.use === 'original', checkOriginal: async () => ({ok: true}),
@@ -163,7 +163,7 @@ test('main browser entry registers both views and preserves node hooks', async t
             .replace("import { startUpdateChecks, productVersion } from './updates.js';", 'const {startUpdateChecks,productVersion} = globalThis.__freevideoEntryTest;')
             .replace("import { startWhatsNew } from './whatsnew.js';", 'const {startWhatsNew} = globalThis.__freevideoEntryTest;')
             .replace("import { startDoneNotify, askDesktopPermission, DESKTOP_SETTING } from './done_notify.js';", 'const {startDoneNotify} = globalThis.__freevideoEntryTest; const askDesktopPermission = (...args) => globalThis.__permissionAsks.push(args); const DESKTOP_SETTING = "FreeVideo.DoneNotify.Desktop";')
-            .replace("import { attachReferencePicker, referenceItems, syncReferencePrompt, referenceInputs, mediaRows, mediaNodeOf, withoutReferenceGaps } from './prompt_references.js';", 'const {attachReferencePicker,referenceItems,syncReferencePrompt,referenceInputs,mediaRows} = globalThis.__freevideoEntryTest; const mediaNodeOf = () => null; const withoutReferenceGaps = text => text;')
+            .replace("import { attachReferencePicker, referenceItems, syncReferencePrompt, referenceInputs, mediaRows, mediaNodeOf, withoutReferenceGaps, requestRow } from './prompt_references.js';", 'const {attachReferencePicker,referenceItems,syncReferencePrompt,referenceInputs,mediaRows,requestRow} = globalThis.__freevideoEntryTest; const mediaNodeOf = () => null; const withoutReferenceGaps = text => text;')
             .replace("import { timedText } from './timed_prompt.js';", 'const timedText = text => text;')
             .replace("import { openReferenceMenu } from './image_library.js';", 'const openReferenceMenu = () => {};')
             .replace("import { pinSoon } from './private_pin.js';", 'const pinSoon = () => {};')

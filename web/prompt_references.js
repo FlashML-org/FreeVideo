@@ -33,6 +33,20 @@ export function referenceKind(file) {
         : ['wav','mp3','flac','ogg','m4a','aac','opus'].includes(ext) ? 'audio' : null;
 }
 
+// A media row as a request carries it: only what the run uses, and which character a picture belongs to; the editing
+// data of a picture, and the names of pictures and characters, stay in the workflow. The Media node sends its list this
+// way, and so does each line of One prompt per line. 'original' is audio_original.js's AUDIO_USE.original, written out
+// so that this file imports nothing more (test pages load it with its imports rewritten).
+export function requestRow({file, role, enabled, cast, sound, depth, lines, use, range, seconds}) {
+    const kind = name => name.includes('.') ? referenceKind(name) : null;
+    return {file, role, enabled, ...(role === 'middle' && Number.isFinite(seconds) ? {seconds} : {}),
+        ...(use === 'original' ? {use, ...(range && typeof range === 'object' ? {range} : {})} : {}),
+        ...(sound === false && kind(file) === 'video' ? {sound: false} : {}),
+        ...(depth === true && role === 'reference' && kind(file) === 'video' ? {depth: true} : {}),
+        ...(lines === true && depth !== true && role === 'reference' && kind(file) === 'video' ? {lines: true} : {}),
+        ...(typeof cast?.id === 'string' && cast.id ? {cast: {id: cast.id, ...(cast.setting === true ? {setting: true} : cast.prop === true ? {prop: true} : {})}} : {})};
+}
+
 // The raw media list a generate node reads, [] when there is none or it cannot be read.
 export const mediaNodeOf = node => sourceFor(node, 'media');
 export function mediaRows(node) {

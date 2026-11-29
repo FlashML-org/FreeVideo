@@ -24,7 +24,7 @@ import { videoModelState } from './video_model.js';
 import { isLaunchVisit, freeVideoInFront } from './launch_visit.js';
 import { openFreeVideoWorkflow } from './launcher.js';
 import { agentInterfaceState } from './agent_connect.js';
-import { attachReferencePicker, referenceItems, syncReferencePrompt, referenceInputs, mediaRows, mediaNodeOf, withoutReferenceGaps } from './prompt_references.js';
+import { attachReferencePicker, referenceItems, syncReferencePrompt, referenceInputs, mediaRows, mediaNodeOf, withoutReferenceGaps, requestRow } from './prompt_references.js';
 import { expandCast } from './cast_mention.js';
 import { pinSoon } from './private_pin.js';
 import { openReferenceMenu } from './image_library.js';
@@ -615,7 +615,7 @@ function mediaPanel(node, mount = null) {
         // The run takes only what it uses (and which character a picture belongs to); the editing data of a picture stays in the workflow.
         const blocked = middleBlock();
         if (blocked) throw new Error(blocked);
-        try { return JSON.stringify(read().map(({file, role, enabled, cast, sound, depth, lines, use, range, seconds}) => ({file, role, enabled, ...(role === 'middle' && Number.isFinite(seconds) ? {seconds} : {}), ...(use === AUDIO_USE.original ? {use, ...(range && typeof range === 'object' ? {range} : {})} : {}), ...(sound === false && mediaKindOrNull(file) === 'video' ? {sound: false} : {}), ...(depth === true && role === 'reference' && mediaKindOrNull(file) === 'video' ? {depth: true} : {}), ...(lines === true && depth !== true && role === 'reference' && mediaKindOrNull(file) === 'video' ? {lines: true} : {}), ...(typeof cast?.id === 'string' && cast.id ? {cast: {id: cast.id, ...(cast.setting === true ? {setting: true} : cast.prop === true ? {prop: true} : {})}} : {})}))); } catch { return serialized.value; }
+        try { return JSON.stringify(read().map(requestRow)); } catch { return serialized.value; }
     };
     // `as` (reference / first / last) places these images without changing the toolbar's choice.
     async function upload(files, {role: as} = {}) {
