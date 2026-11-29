@@ -25,12 +25,13 @@ export function preferredView() {
 // The shell is in place before any view opens. A launcher visit that will open a view is covered until it has.
 installShell({cover: isLaunchVisit(globalThis.location?.search, globalThis.sessionStorage) && preferredView() !== 'nodes'});
 installTooltips();
-// A switch that failed half way comes back to the view really in front (shell.js frontView).
-setViewResync(view => viewChanged(view));
+// A switch that failed half way comes back to the view really in front (shell.js frontView). That is not the user's
+// choice of view, so the view to open next time stays as it was.
+setViewResync(view => viewChanged(view, undefined, {remember: false}));
 
 let collapsing = false;
 
-export function viewChanged(view, node) {
+export function viewChanged(view, node, {remember = true} = {}) {
     // A local count for the diagnostic report; the page never waits for it.
     if (view === 'nodes' && currentView !== 'nodes') try { api.fetchApi('/freevideo/node-view-opened', {method: 'POST'}).catch(() => {}); } catch { /* Counting never blocks the view. */ }
     currentView = view;
@@ -39,7 +40,7 @@ export function viewChanged(view, node) {
     // The cover gives way once the view has painted.
     if (view !== 'nodes') requestAnimationFrame(() => requestAnimationFrame(hideCover));
     // Making way for the user's own workflow is not a choice of view: the FreeVideo workflow reopens as it was left.
-    if (!collapsing) try { localStorage.setItem(preference, view); } catch { /* Private browsing still works. */ }
+    if (!collapsing && remember) try { localStorage.setItem(preference, view); } catch { /* Private browsing still works. */ }
     refreshNavigation();
 }
 

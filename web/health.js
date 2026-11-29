@@ -68,7 +68,8 @@ const retried = !!retryRecord && Date.now() - (Number(retryRecord.at) || 0) < RE
 // Any click or key outside FreeVideo's own panels: a reload could lose edits.
 let touched = false;
 const fileName = url => decodeURIComponent(String(url).split(/[?#]/)[0].split('/').pop() || String(url));
-const ours = url => typeof url === 'string' && url.startsWith(base.href);
+// ComfyUI names a failed extension by the address in its list, which is relative ("/extensions/FreeVideo/x.js").
+const ours = url => { if (typeof url !== 'string') return false; try { return new URL(url, location.href).href.startsWith(base.href); } catch { return false; } };
 
 // Errors seen while the page loads: failed files, and console errors from
 // ComfyUI that name the extension or file that failed.
@@ -132,6 +133,15 @@ const comfy = () => window.app?.graph ? window.app : window.comfyAPI?.app?.app?.
 const hasGenerate = graph => (graph?._nodes || graph?.nodes || []).some(n => n.comfyClass === 'FreeVideoGenerate' || n.type === 'FreeVideoGenerate');
 const studioWorkflow = graph => hasGenerate(graph) && !!graph?.extra?.freevideo_studio;
 const preferredView = () => { try { return localStorage.getItem('freevideo.view'); } catch { return null; } };
+// The node view in front is the user's choice when any choice is on record: a switch this session, or a view kept from an
+// earlier visit or version. A record that cannot be read or is not one of the other views counts too, so the card never
+// comes up over a node view the user may have chosen. With no record, the node view is only where the page starts.
+const OTHER_VIEWS = new Set(['studio', 'image', 'editor', 'autopilot']);
+function choseNodes() {
+    let kept;
+    try { kept = localStorage.getItem('freevideo.view'); } catch { return true; }
+    return kept !== null && !OTHER_VIEWS.has(kept);
+}
 async function waitFor(test, ms) {
     const end = Date.now() + ms;
     for (;;) {
@@ -459,6 +469,37 @@ function workspaceProblem(app) {
 
 // Looks again as the page changes, such as another workflow coming to the
 // front. A miss counts once it persists after the toolbar was asked to refresh.
+// How long a launch may take to bring its workspace to the front before it is named missing, from the page's start.
+// Far above what was measured (a few seconds), so a slow first start is never called a failure; tests shorten it.
+const OPENING_LIMIT = 120000;
+const openingLimit = () => Number(globalThis.__freevideoOpeningLimitMs) > 0 ? Number(globalThis.__freevideoOpeningLimitMs) : OPENING_LIMIT;
+// A workspace (or the screen that says it is opening) is in front, or a FreeVideo surface is on screen.
+const workspaceOpened = () => surfaceOnScreen()
+    || ['dialog.fv-workspace-opening[open]', 'dialog.fv-editor[open]', 'dialog.fv-studio[open]'].some(selector => document.querySelector(selector));
+// When the launch cover left and when the workspace came to the front, in seconds from the page's start: sent with the
+// page check (numbers only) so diagnostic reports show how long a first start takes, to set OPENING_LIMIT from.
+const openingTimes = {};
+function trackOpening() {
+    const timer = setInterval(() => {
+        const now = Math.round(performance.now() / 100) / 10;
+        if (openingTimes.cover_s === undefined && !document.querySelector('.fv-shell-cover')) openingTimes.cover_s = now;
+        if (openingTimes.workspace_s === undefined && workspaceOpened()) openingTimes.workspace_s = now;
+        if ((openingTimes.cover_s !== undefined && openingTimes.workspace_s !== undefined) || now > 600) clearInterval(timer);
+    }, 250);
+}
+// A workspace that opens after it was named missing (a slow first start can take longer than the opening cover waits)
+// takes the miss back: the card goes when nothing but other extensions' errors is left on it, and the launcher hears
+// ready; otherwise the card stays with the rest. A workspace that never opens keeps the card.
+function withdrawWhenOpened(missing) {
+    const timer = setInterval(() => {
+        if (!lastProblems.includes(missing)) { clearInterval(timer); return; }
+        if (!workspaceOpened()) return;
+        clearInterval(timer);
+        const rest = lastProblems.filter(problem => problem !== missing);
+        if (rest.every(problem => problem.advice === 'plugin')) { card?.remove(); card = null; lastProblems = []; send('ready', []); }
+        else { show(rest); send('error', rest); }
+    }, 250);
+}
 async function watchWorkspace(app) {
     let missed = '', shown = '';
     for (;;) {
@@ -755,12 +796,15 @@ function send(state, problems) {
     // 'loading' tells ComfyUI this page runs FreeVideo's scripts before the check ends.
     latest = {state, problems};
     if (state === 'error' && document.hidden) return;
-    const body = JSON.stringify({state, problems: problems.map(p => p.detail ? `${p.text}: ${p.detail}` : p.text), errors: seen.map(row => `[${row.kind}] ${row.text}`),
+    const report = {state, problems: problems.map(p => p.detail ? `${p.text}: ${p.detail}` : p.text), errors: seen.map(row => `[${row.kind}] ${row.text}`),
         ready: !!window.FreeVideoUI?.ready, launch: launchVisit, view: preferredView() || '',
         agent: navigator.userAgent, frontend: String(window.__COMFYUI_FRONTEND_VERSION__ || ''), page: location.pathname,
-        client: String(comfyApi()?.clientId || '')});
-    if (body === sent) return;
-    sent = body;
+        client: String(comfyApi()?.clientId || '')};
+    // The opening times ride along; a time noted since the last report is no reason to send the same report again.
+    const same = JSON.stringify(report);
+    if (same === sent) return;
+    sent = same;
+    const body = JSON.stringify(Object.keys(openingTimes).length ? {...report, opening: {...openingTimes}} : report);
     fetch(new URL('../../api/freevideo/launcher/ui', base), {method: 'POST', headers: {'Content-Type': 'application/json'}, body, keepalive: true})
         .catch(() => { /* An older or stopped server; the card on the page still shows the problem. */ });
 }
@@ -776,6 +820,7 @@ async function check() {
     [extensionUI, errorUI] = await Promise.all([import('./browser_extension.js').catch(() => null),
         import('./error_panel.js').catch(() => null)]);
     if (launchVisit && !opening) opening = beginOpening();
+    if (launchVisit) trackOpening();
     send('loading', []);
     const app = await waitFor(comfy, 60000);
     if (!app) {
@@ -843,20 +888,35 @@ async function check() {
         show(found); send('error', found);
     }
     await waitForVisible();
-    // A view kept open but hidden still counts as opened (it did open); a switch, a held panel or the node view in front is not a miss.
-    if (checkStudio && studioWorkflow(app.graph) && preferredView() !== 'nodes' && window.FreeVideoShell?.view?.() !== 'nodes' && !inTransition() && !surfaceOnScreen()
-        && !['dialog.fv-workspace-opening[open]', 'dialog.fv-editor[open]', 'dialog.fv-studio[open]'].some(selector => document.querySelector(selector))
-        && !reports.some(item => item.type === 'error' && item.where === 'studio'))
-        problems.unshift({text: t('The creative workspace did not open.', '创作面板未能打开。'), advice: 'reload'});
+    // A launch whose workspace is not in front yet may still be opening: a slow machine's first start can take far longer
+    // than the launch cover stays. The page says it is opening (the launcher's opening screen) until the workspace is in
+    // front, the user goes to the node view or another workflow, or the page has been open for OPENING_LIMIT; only then
+    // is a workspace that is still missing named, after one more look.
+    // The opening screen gives way only once the card (or the workspace) is there: never a blank moment between them.
+    let waiting = null;
+    if (checkStudio && studioWorkflow(app.graph) && !choseNodes() && !workspaceOpened()) {
+        waiting = beginOpening();
+        try {
+            await waitFor(() => workspaceOpened() || choseNodes() || !studioWorkflow(app.graph), Math.max(0, openingLimit() - performance.now()));
+            await waitForVisible();
+        } catch (error) { waiting.finish(); throw error; }
+    }
+    // A view kept open but hidden still counts as opened (it did open); a switch, a held panel or a node view the user chose is not a miss.
+    const missing = checkStudio && studioWorkflow(app.graph) && !choseNodes() && !inTransition() && !workspaceOpened()
+        && !reports.some(item => item.type === 'error' && item.where === 'studio')
+        ? {text: t('The creative workspace did not open.', '创作面板未能打开。'), advice: 'reload'} : null;
+    if (missing) problems.unshift(missing);
     problems.push(...lastProblems);
     // Started while this check was waiting for the page to be in front.
     if (window.FreeVideoUI?.ready && problems.includes(notStarted)) problems.splice(problems.indexOf(notStarted), 1);
     if (problems.length) {
         problems.push(...pluginErrors());
         show(distinct(problems)); send('error', distinct(problems));
+        if (missing) withdrawWhenOpened(missing);
     } else {
         send('ready', []);
     }
+    waiting?.finish();
     watchWorkspace(app).catch(error => consoleError.call(console, '[FreeVideo] Workspace check failed:', error));
 }
 
