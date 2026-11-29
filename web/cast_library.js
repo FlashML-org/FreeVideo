@@ -59,16 +59,21 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
     add.setAttribute('aria-label', word(text('New character', '新建角色'), text('New scene', '新建场景'), text('New prop', '新建道具'))); add.dataset.tourId = 'cast-add';
     element.append(heading, avatars, add, skipped);
 
-    async function value(response) {
+    // `voice`: the request carries a new voice. Unreadable media is then the voice unless the server names a picture
+    // (/images/<n>/media); it names no field for an unreadable voice.
+    async function value(response, {voice = false} = {}) {
         const data = await response.json().catch(() => null);
         if (!response.ok) {
-            // The dialog only sends pictures, so unreadable media here is always one of them.
-            const unreadable = data?.error?.code === 'invalid_media' && text('Could not read this image. Please choose another one.', '无法读取这张图片，请换一张。');
+            const media = data?.error?.code === 'invalid_media';
+            const field = media ? data.error.details?.find(detail => typeof detail?.field === 'string')?.field : undefined;
+            const sound = media && (field ? field.startsWith('/voice') : voice);
+            const unreadable = media && (sound ? text('No sound could be read from this file. Choose audio or a video with sound.', '无法从这个文件读出声音。请换一个音频，或换一个有声音的视频。')
+                : text('Could not read this image. Please choose another one.', '无法读取这张图片，请换一张。'));
             const error = new Error(unreadable || data?.error?.message || (typeof data?.error === 'string' && data.error)
                 || data?.message || `HTTP ${response.status} ${response.statusText}`.trim());
             error.status = response.status;
-            // Which picture it was, as /images/<n>/media of the request.
-            if (unreadable) error.field = data.error.details?.find(detail => typeof detail?.field === 'string')?.field;
+            // Which picture it was, as /images/<n>/media of the request, or /voice.
+            if (unreadable) error.field = sound ? '/voice' : field;
             throw error;
         }
         return data;
@@ -176,7 +181,40 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
             : text('Make the images from a prompt', '按提示词生成图片'));
         tipOf(photoTab, text('From a photo', '从照片生成'), text('Make the face close-up, front, side and back from one photo of the person', '用一张人物照片生成脸部特写、正面、侧面和背面'));
         const issue = issueButton(text, () => ({where: CAST_ISSUE, message: status.textContent})); issue.hidden = true;
-        dialog.append(top, name, tabs, photoPane, uploadPane, imagePane, aiPane, status, issue, actions); tabs.append(photoTab, uploadTab, aiTab);
+        // A character's voice, under the pictures: the stretch of an audio file or a video with sound from the start chosen
+        // here to the end of the file, at most 15 s; the server keeps that stretch as the card's clip (agent/cast.py).
+        const voiceBox = el('section', 'fv-cast-voicefield'); voiceBox.hidden = scene;
+        const voiceTitle = el('div', 'fv-cast-vf-title', text('Voice', '声音'));
+        voiceBox.setAttribute('aria-label', voiceTitle.textContent);
+        const voiceInput = el('input', 'fv-cast-vf-file'); voiceInput.type = 'file'; voiceInput.accept = 'audio/*,video/*'; voiceInput.hidden = true;
+        const voiceAdd = button('fv-cast-vf-add', text('Add voice', '添加声音'), () => voiceInput.click());
+        tipOf(voiceAdd, voiceAdd.textContent, text('Audio or a video with sound in which only this person speaks. Up to 15 seconds are kept.', '选一段只有这个人说话的音频或视频，最多保留 15 秒。'));
+        const voiceMain = el('div', 'fv-cast-vf-main'); voiceMain.hidden = true;
+        // The chosen file's name is the person's own: it may be cut short on screen, and its tip says it whole.
+        const voiceName = el('div', 'fv-cast-vf-name'); voiceName.tabIndex = 0;
+        const voicePlayer = el('div', 'fv-cast-vf-player');
+        const voiceRow = el('div', 'fv-cast-vf-row');
+        const startLabel = text('Start', '起点');
+        const startBox = el('div', 'fv-cast-vf-startbox');
+        const startInput = el('input', 'fv-cast-vf-start'); startInput.type = 'number'; startInput.min = '0'; startInput.step = '1'; startInput.inputMode = 'numeric';
+        startInput.setAttribute('aria-label', startLabel); tipOf(startInput, startLabel, text('Where the kept part begins', '从哪一秒开始保留'));
+        const startLess = button('fv-cast-vf-less', '−', () => nudgeStart(-1)), startMore = button('fv-cast-vf-more', '+', () => nudgeStart(1));
+        startLess.setAttribute('aria-label', `${startLabel} −`); startMore.setAttribute('aria-label', `${startLabel} +`);
+        const startStep = el('div', 'fv-cast-vf-step'); startStep.append(startLess, startInput, el('span', 'fv-cast-vf-unit', text('s', '秒')), startMore);
+        startBox.append(el('span', 'fv-cast-vf-label', startLabel), startStep);
+        const voiceKeeps = el('div', 'fv-cast-vf-keeps');
+        const voiceReplace = button('fv-cast-vf-replace', text('Replace', '更换'), () => voiceInput.click());
+        tipOf(voiceReplace, voiceReplace.textContent, text('Choose another file for the voice', '换一个文件做声音'));
+        const voiceRemove = button('fv-cast-vf-remove', text('Remove voice', '移除声音'), () => removeVoice());
+        tipOf(voiceRemove, voiceRemove.textContent, text('This character has no voice after you save', '保存后这个角色不再带声音'));
+        // Replace and Remove voice are one group at the right: the group moves to the next line first, and only where it
+        // does not fit there either does Remove voice take a line of its own, still at the right.
+        const voiceKeys = el('div', 'fv-cast-vf-keys'); voiceKeys.append(voiceReplace, voiceRemove);
+        voiceRow.append(startBox, voiceKeeps, voiceKeys);
+        voiceMain.append(voiceName, voicePlayer, voiceRow);
+        const voiceProblem = el('div', 'fv-cast-vf-error'); voiceProblem.setAttribute('role', 'alert'); voiceProblem.hidden = true;
+        voiceBox.append(voiceTitle, voiceAdd, voiceMain, voiceProblem, voiceInput);
+        dialog.append(top, name, tabs, photoPane, uploadPane, imagePane, aiPane, voiceBox, status, issue, actions); tabs.append(photoTab, uploadTab, aiTab);
 
         // A refresh notice is plain secondary text; only failures are shown as errors.
         const message = (content, notice = false) => {
@@ -189,7 +227,8 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
             image: text('Generate the other views first, or add all four', '先生成其余视角，或放入全部四张图片'), ai: text('Generate the images first', '先生成角色图片')};
         // What is still missing before Save works ('' when nothing is); the button says so on hover and when pressed.
         let missing = '';
-        const missingNow = () => !name.value.trim() ? text('Enter a name first', '先填写名字')
+        const missingNow = () => picturesMissing() || voiceMissing();
+        const picturesMissing = () => !name.value.trim() ? text('Enter a name first', '先填写名字')
             : aiBusy() ? word(text('Wait for the four images to finish', '等待四张图生成完成'), text('Wait for the images to finish', '等待图片生成完成'))
             : keyOf(active) ? makerStates[keyOf(active)]?.done ? '' : makerMissing[keyOf(active)]
             : active === 'upload' || scene ? (frontless ? slots.some(Boolean) : slots[0]) ? '' : frontless ? text('Add an image first', '先添加图片') : text('Add a front image first', '先添加正面图片')
@@ -211,6 +250,131 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
             for (let index = 0; index < slotUI.length; index++) {
                 slotUI[index].choose.disabled = busy; slotUI[index].remove.disabled = busy;
             }
+            voiceAdd.disabled = voiceReplace.disabled = voiceRemove.disabled = startInput.disabled = startLess.disabled = startMore.disabled = busy;
+        }
+
+        // The voice: null (none), {saved} (the card's own clip), or {file, preview, start, duration, media} for a file chosen
+        // here (duration null while unknown or unreadable by the browser: the server then keeps up to 15 s from the start;
+        // media once uploaded, so a refused save does not upload it again). Save sends it only when it changed.
+        const VOICE_MIN = 2, VOICE_MAX = 15, START_MAX = 3600;
+        let voice = null, savedVoice = null, voiceMedia = null, voiceBar = null;
+        const seconds = value => String(Math.round(value * 10) / 10);
+        const voiceEnd = () => voice?.saved ? voice.saved.end : voice?.duration == null ? null : Math.min(voice.duration, voice.start + VOICE_MAX);
+        const voiceStart = () => voice?.saved ? voice.saved.start : voice?.start ?? 0;
+        const voiceShort = () => !!voice?.file && voice.duration != null && voice.duration - voice.start < VOICE_MIN;
+        const shortWords = () => text('Less than 2 seconds are left from this start. Choose an earlier start or a longer file.', '从这个起点开始不到 2 秒。请把起点提前，或换一个更长的文件。');
+        const voiceMissing = () => voiceShort() ? shortWords() : '';
+        function voiceFault(content = '') {
+            voiceProblem.textContent = content; voiceProblem.hidden = !content;
+            // Only a start too late marks the Start box; a file the server cannot read is not about the start.
+            voiceBox.classList.toggle('fv-cast-vf-short', !!content && content === shortWords());
+        }
+        // "Keeps 3–18 s": the numbers and their unit stay on one line, whatever the language puts around them.
+        function paintKeeps() {
+            const end = voiceEnd();
+            voiceKeeps.hidden = end == null;
+            if (end == null) return;
+            const filled = text('Keeps {start}–{end} s', '保留第 {start}–{end} 秒', {start: '\u0001', end: '\u0002'});
+            const fill = part => part.replace('\u0001', seconds(voiceStart())).replace('\u0002', seconds(end));
+            const held = /\u0001[^\u0002]*\u0002(?:\s?[^\s.,;:!?。，、]+)?/u.exec(filled);
+            voiceKeeps.replaceChildren(...(held ? [el('span', '', fill(filled.slice(0, held.index))), el('span', 'fv-cast-vf-hold', fill(held[0])),
+                el('span', '', fill(filled.slice(held.index + held[0].length)))] : [el('span', '', fill(filled))]));
+        }
+        // The kept stretch only: a play starts at the start and stops at the end (the saved clip is that stretch already).
+        const keepToStretch = () => {
+            const end = voiceEnd();
+            if (!voice?.file || !voiceMedia) return;
+            if (voiceMedia.currentTime < voice.start - .05 || (end != null && voiceMedia.currentTime >= end)) voiceMedia.currentTime = voice.start;
+        };
+        const stopAtEnd = () => {
+            const end = voiceEnd();
+            if (voice?.file && voiceMedia && end != null && voiceMedia.currentTime >= end) { voiceMedia.pause(); voiceMedia.currentTime = voice.start; }
+        };
+        function dropPlayer() {
+            voiceBar?.detach(); voiceBar = null;
+            if (voiceMedia) { voiceMedia.pause?.(); voiceMedia.removeAttribute?.('src'); voiceMedia.remove?.(); }
+            voiceMedia = null;
+        }
+        function paintVoice() {
+            dropPlayer();
+            voiceAdd.hidden = !!voice; voiceMain.hidden = !voice;
+            if (!voice) { voiceFault(''); sync(); return; }
+            const fresh = !!voice.file;
+            voiceName.hidden = !fresh; startBox.hidden = !fresh;
+            if (fresh) { voiceName.textContent = voice.file.name; voiceName.dataset.fvTipName = voice.file.name; startInput.value = String(voice.start); }
+            const media = el('audio'); media.preload = 'metadata'; voiceMedia = media;
+            if (fresh) {
+                const current = voice;
+                media.addEventListener('loadedmetadata', () => {
+                    if (voice !== current) return;
+                    current.duration = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : null;
+                    if (current.duration != null) startInput.max = String(Math.max(0, Math.min(START_MAX, Math.floor(current.duration - VOICE_MIN))));
+                    voiceChanged();
+                });
+                media.addEventListener('error', () => { if (voice === current) { current.duration = null; voiceChanged(); } });
+                media.addEventListener('play', keepToStretch); media.addEventListener('timeupdate', stopAtEnd);
+                startInput.removeAttribute('max');
+            }
+            media.src = fresh ? voice.preview : voice.saved.clip?.file ? viewURL(voice.saved.clip.file) : api.apiURL?.(voice.saved.clip?.url) || '';
+            voicePlayer.replaceChildren(media);
+            import('./glass/player_bar.js').then(({attach}) => {
+                if (voiceMedia !== media || closed) return;
+                try { voiceBar = attach(media, voicePlayer, {t: text, volume: true, speed: true}); } catch { /* a page without media elements */ }
+            }).catch(() => {});
+            voiceChanged();
+        }
+        // After the start or the file's length changed: the kept stretch, the short-file line and Save.
+        function voiceChanged() {
+            paintKeeps();
+            voiceFault(voiceShort() ? shortWords() : voiceProblem.textContent === shortWords() ? '' : voiceProblem.textContent);
+            sync();
+        }
+        const SOUND = /\.(wav|mp3|flac|ogg|oga|m4a|aac|opus|wma|aiff?|mp4|m4v|mov|webm|mkv|avi)$/i;
+        function chooseVoice(file) {
+            if (loading || saving || closed || !file) return;
+            if (!/^(audio|video)\//.test(file.type || '') && !SOUND.test(file.name || '')) {
+                voiceFault(text('No sound could be read from this file. Choose audio or a video with sound.', '无法从这个文件读出声音。请换一个音频，或换一个有声音的视频。')); return;
+            }
+            releaseVoice();
+            voice = {file, preview: URL.createObjectURL(file), start: 0, duration: null};
+            voiceFault(''); paintVoice();
+        }
+        function removeVoice() {
+            if (loading || saving || closed) return;
+            releaseVoice(); voice = null; paintVoice(); voiceAdd.focus?.();
+        }
+        function releaseVoice() { if (voice?.preview) URL.revokeObjectURL(voice.preview); }
+        function setStart(value) {
+            if (!voice?.file) return;
+            voice.start = Math.max(0, Number.isFinite(value) ? value : 0);
+            if (voiceMedia && !voiceMedia.paused) voiceMedia.pause?.();
+            if (voiceMedia) { try { voiceMedia.currentTime = voice.start; } catch { /* not loaded yet */ } }
+            voiceChanged();
+        }
+        function nudgeStart(direction) {
+            if (!voice?.file || startInput.disabled) return;
+            const top = startInput.max === '' || startInput.max == null ? START_MAX : Number(startInput.max);
+            const next = Math.min(top, Math.max(0, Math.floor(voice.start) + direction));
+            startInput.value = String(next); setStart(next);
+        }
+        startInput.oninput = () => setStart(Number(startInput.value));
+        startInput.onchange = () => {
+            // Whole seconds, from 0 to the longest start the server takes.
+            const value = Math.min(START_MAX, Math.max(0, Math.floor(Number(startInput.value)) || 0));
+            startInput.value = String(value); setStart(value);
+        };
+        voiceInput.onchange = () => { chooseVoice(voiceInput.files?.[0]); voiceInput.value = ''; };
+        voiceBox.ondragover = event => { if (scene) return; event.preventDefault(); event.stopPropagation(); };
+        voiceBox.ondrop = event => { if (scene) return; event.preventDefault(); event.stopPropagation(); chooseVoice(event.dataTransfer?.files?.[0]); };
+        // What Save sends for the voice: a new file's stretch, null once the card's voice was removed, else nothing.
+        async function voiceBody() {
+            if (scene) return {};
+            if (voice?.file) {
+                if (!voice.media) voice.media = (await uploadOne(voice.file)).file;
+                const end = voiceEnd();
+                return {voice: {media: voice.media, start: voice.start, ...(end == null ? {} : {end: Math.floor(end * 1000) / 1000})}};
+            }
+            return !voice && savedVoice ? {voice: null} : {};
         }
         // A refused picture is named on its own tile; choosing another picture there, or saving again, clears it.
         // A tile too narrow for the words keeps only its red border, and the words go on the line under the pictures.
@@ -317,6 +481,8 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
                 // The API allows six pictures on a scene card but the dialog shows three: the rest stay as they are.
                 beyond = card.images.slice(SLOTS).map(picture => ({media: picture.media, label: picture.label}));
                 savedLoras = scene && Array.isArray(card.loras) ? card.loras : []; pickedLoras = null;
+                savedVoice = !scene && card.voice ? card.voice : null;
+                releaseVoice(); voice = savedVoice ? {saved: savedVoice} : null; voiceFault(''); paintVoice();
                 if (savedLoras.length) void generator?.setLoras?.(savedLoras);
                 slotUI.forEach((_, index) => paint(index));
                 generator?.cancel(); aiState = {busy: false, done: false}; select('upload'); resetDelete();
@@ -341,7 +507,8 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
         async function saveCard() {
             if (closed || save.disabled) return;
             if (missing) { message(missing, true); return; }
-            saving = true; resetDelete(); message(''); slotUI.forEach((_, index) => mark(index)); sync();
+            // A save tried again clears what the last one said under the voice (a start too late never gets here).
+            saving = true; resetDelete(); message(''); voiceFault(''); slotUI.forEach((_, index) => mark(index)); sync();
             let pictures = [];
             try {
                 const maker = keyOf(active) ? makers[keyOf(active)] : null;
@@ -363,12 +530,16 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
                 }
                 if (id && scene) images.push(...beyond);
                 if (closed) return;
-                const body = {name: name.value.trim(), images, ...(scene && pickedLoras ? {loras: pickedLoras} : {})};
+                const sound = await voiceBody();
+                if (closed) return;
+                const body = {name: name.value.trim(), images, ...(scene && pickedLoras ? {loras: pickedLoras} : {}), ...sound};
                 await value(await (id ? agentSend(api, 'PATCH', path(id), {revision, ...body})
-                    : agentPost(api, '/freevideo/agent/cast', {kind, ...body})));
+                    : agentPost(api, '/freevideo/agent/cast', {kind, ...body})), {voice: !!sound.voice});
                 maker?.markSaved?.();
                 close(); await saved();
             } catch (error) {
+                // A voice the server could not read is said under the voice, which keeps the chosen file.
+                if (error.field === '/voice' && !closed) { voiceFault(error.message); return; }
                 const at = /^\/images\/(\d+)\/media$/.exec(error.field || '');
                 const index = at && (active === 'upload' || scene) ? slots.indexOf(pictures[Number(at[1])]) : -1;
                 if (index >= 0 && !closed) mark(index, error.message); else await failure(error);
@@ -394,6 +565,7 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
             generator?.cancel(); generator?.destroy();
             for (const maker of Object.values(makers)) { maker?.cancel(); maker?.destroy(); }
             for (let index = 0; index < SLOTS; index++) release(index);
+            dropPlayer(); releaseVoice();
             if (dialog.open) dialog.close(); dialog.remove();
             if (current?.element === dialog) current = null;
             add.focus();
