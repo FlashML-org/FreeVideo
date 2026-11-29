@@ -169,14 +169,22 @@ export function createCastRoom({api, t, viewURL: outputURL}) {
     async function choose(row, reveal = true, keep = false) {
         selected = row.id; if (!keep) view = 0; detail.dataset.empty = 'false'; notice.textContent = ''; resetRemove();
         for (const node of shelf.querySelectorAll('.fv-cast-tile')) node.setAttribute('aria-pressed', String(node.dataset.id === selected));
-        card = {...row, images: row.thumbnail ? [{media: row.thumbnail, label: 'front'}] : []};
-        paint();
+        // The same card read again after a save keeps what it shows until the full card is here (no thumbnail flash);
+        // its revision is the list's now, so the shelf does not ask again meanwhile.
+        let shownRevision = null;
+        if (keep && card?.id === row.id) { shownRevision = card.revision; card = {...card, revision: row.revision}; }
+        else { card = {...row, images: row.thumbnail ? [{media: row.thumbnail, label: 'front'}] : []}; paint(); }
         if (reveal) element.dataset.detail = 'true';
         try {
             const full = await libraries[row.kind].get(row.id);
             if (disposed || selected !== row.id) return;
             card = {...full, kind: full.kind || row.kind}; paint();
-        } catch (error) { if (selected === row.id) notice.textContent = userMessage(error, t, t('Could not open it. Try again.', '未能打开，请重试。')); }
+        } catch (error) {
+            if (selected !== row.id) return;
+            notice.textContent = userMessage(error, t, t('Could not open it. Try again.', '未能打开，请重试。'));
+            // Not read: the shown card keeps its own revision, so the next refresh reads it again.
+            if (shownRevision !== null && card?.id === row.id) card = {...card, revision: shownRevision};
+        }
     }
     function paint() {
         if (!card) return;
