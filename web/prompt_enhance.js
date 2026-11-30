@@ -201,6 +201,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     meter.append(fill); status.append(statusText, meter, report, undoKey);
     // One place sets what the status line says and how it looks.
     function show(text, state = '', fraction = null, quote = text, offerReport = true) {
+        staleShown = false;  // anything said next replaces the notice about an outdated rewrite
         if (downloadOnly) { publishModel({text: text || ''}); return; }
         busyNoteShown = false;
         wordsShown = false; delete status.dataset.words;
@@ -242,7 +243,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     const actions = el('div', null, 'fv-enhance-install-actions'); actions.append(agree, decline, license);
     install.append(detail, actions);
     bar.append(label, tabs, redo, cancel); element.append(bar, editor || input, status, install);
-    let disposed = false, token = '', job = '', running = null, consent = null, cancelling = false, waiting = false, replacing = false;
+    let disposed = false, token = '', job = '', running = null, consent = null, cancelling = false, waiting = false, replacing = false, staleShown = false;
     let retryWait = null;
     // A task the page cannot see (another workflow, another window) made the server answer busy: the key waits a while.
     const SERVER_BUSY_MS = 15000, BLOCKED_NOTE_MS = 3000;
@@ -330,7 +331,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     // The message says only how far over the limit the request is; the token counts go to the feedback form.
     const contextNumbers = error => ({ percent: String(Math.max(1, Math.ceil((error.context.input_tokens - error.context.input_limit) / error.context.input_limit * 100))) });
     // Errors whose cause is known and that the user can fix in the prompt offer no "Report a problem".
-    const ownFix = error => ['invalid_prompt', 'too_many_images', 'busy'].includes(error?.message) || (error?.message === 'context_length' && Boolean(error?.context));
+    const ownFix = error => ['invalid_prompt', 'too_many_images', 'busy', 'stale'].includes(error?.message) || (error?.message === 'context_length' && Boolean(error?.context));
     const gib = value => String(Math.round(value / 2 ** 30));
     // Mentions are counted as the character descriptions they expand to, so the count can exceed what the box shows.
     const tooLong = error => ({ number: error.characters.toLocaleString('en-US') });
@@ -456,6 +457,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         }
         if (!undoKey.hidden) show('');
         if (waiting) { waiting = false; show(''); }
+        if (staleShown) { staleShown = false; show(''); }
         versions.edit(input.value, replacing || !input.value.trim()); replacing = false; save(); render();
     }
     const replace = () => { replacing = input.value.length > 0 && input.selectionStart === 0 && input.selectionEnd === input.value.length; };
@@ -643,12 +645,15 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             apply(); show(added.length ? addedText(added) : '', added.length ? 'note' : '', null, undefined, false);
         };
         running = Promise.resolve().then(execute).catch(error => {
-            // Only a failure the user can act on is said; a cancel or a rewrite outdated by an edit says nothing.
-            // A running task is no failure: the line says when the rewrite is available, and the key waits until then.
+            // A cancel says nothing. A rewrite the user's own edit outdated is not used, and the line says so (until the
+            // next edit or rewrite), so nobody waits for it. A running task is no failure: the line says when the rewrite
+            // is available and goes by itself once nothing holds, and the key waits until then. Other failures are said as errors.
             if (error?.message === 'busy') heldBack();
-            if (!disposed) show(['cancelled', 'stale'].includes(error?.message) ? '' : errorText(error), error?.message === 'busy' ? 'note' : 'error', null,
+            const outdated = error?.message === 'stale';
+            if (!disposed) show(error?.message === 'cancelled' ? '' : errorText(error), outdated || error?.message === 'busy' ? 'note' : 'error', null,
                 errorText({name: error?.name, message: error?.message, ramBytes: error?.ramBytes, characters: error?.characters, expanded: error?.expanded}), !ownFix(error));
             if (error?.message === 'busy') busyNoteShown = true;
+            if (!disposed && outdated) staleShown = true;
             throw error;
         }).finally(() => { running = null; cancelling = false; install.hidden = true; render(); });
         render();

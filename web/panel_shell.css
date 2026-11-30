@@ -83,7 +83,16 @@
 .fv-body[data-cols="3"] .fvs-console-prompt{background:none;border:0;padding:0;margin:0}
 .fv-body[data-cols="3"] .fvs-console-prompt .fv-section{margin:0;padding:0;border:0;background:none}
 .fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-tools{flex-wrap:wrap;height:auto;min-height:28px;row-gap:4px;gap:2px}
-.fv-body[data-cols="3"] .fv-sc-section .fv-enhance-bar{flex:1 0 100%;min-height:36px;padding:0;border:0}
+/* The rewrite keys (Cancel, rewrite again) stand in the key row's free space at the chips' height, so the row keeps its one line
+   while a rewrite starts, runs and ends; a row with too little room wraps as a whole. */
+.fv-body[data-cols="3"] .fv-sc-section .fv-enhance-bar{flex:0 0 auto;min-height:0;height:28px;padding:0;border:0;gap:2px}
+/* Too long even as icons (the two versions' names in a narrow column): the bar takes its own line, under the keys and Expand. */
+.fv-body[data-cols="3"] .fv-sc-tools[data-wrap=true]>.fv-enhance-bar{order:1;flex-basis:100%}
+/* The rewrite's line stands right under the key row, by the key it is about, with what the console's status slot gave it: small
+   muted text, the danger tint for an error, room to wrap. */
+.fv-body[data-cols="3"] .fv-sc-section .fv-enhance-status{margin:var(--fv-sp-4) 0 0;padding:0;border:0;background:none;font-size:var(--fv-fs-1);line-height:20px;color:var(--fv-fg3);white-space:normal;text-wrap:pretty}
+.fv-body[data-cols="3"] .fv-sc-section .fv-enhance-status[data-state=error]{color:var(--fv-danger);background:color-mix(in srgb,var(--fv-danger) 7%,transparent);border-radius:var(--fv-r-sm,8px);padding:var(--fv-sp-4) var(--fv-sp-8)}
+.fv-body[data-cols="3"] .fv-sc-section .fv-enhance-status .fv-issue-button{margin:var(--fv-sp-4) 0 0;min-height:24px;padding:0 var(--fv-sp-8)}
 .fv-body[data-cols="3"] .fv-sc-section .fv-iv-sec-inner>:is(.fvp-chip,.fvs-stepper){width:100%;justify-content:flex-start;box-sizing:border-box}
 /* quality: the four names as one segmented row, in place of the slider */
 .fv-body[data-cols="3"] .fv-effort-heading>span:first-child{display:none}

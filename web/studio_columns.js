@@ -39,6 +39,7 @@ export function layoutColumns({t, controls, consoleUI, parts, fold, rail}) {
         fold.remove(); rail.remove(); delete controls.dataset.columns; controls.classList.remove('fv-sc-col');
         parts.mention?.querySelector('.fv-sc-mention-name')?.remove(); parts.mention?.classList.remove('fv-sc-mention');
         if (bar) parts.enhance.after(bar);
+        if (parts.enhanceStatus) consoleUI.slot.append(parts.enhanceStatus);
     };
     compactHook(controls);
     apply();
@@ -67,13 +68,21 @@ export function layoutColumns({t, controls, consoleUI, parts, fold, rail}) {
     // Prompt history, the writing guide and the draft note stand at the head of the section, as the picture view puts its add key; Expand ends the row.
     if (expand) tools.append(expand);
     // The row stays on one line: when its words do not fit, its keys keep their icons only (their hover cards still name them).
-    // The enhance bar (versions, cancel) wraps under the keys; only the keys and Expand are measured.
+    // The enhance bar's keys (cancel, rewrite again, the two versions) stand in the row too, so they are measured with the keys
+    // and Expand. When even the icons do not fit, the row wraps as a whole: the keys and Expand keep the first line and the
+    // bar takes the line under them, so no key stands alone on a line.
     const fitTools = () => {
-        if (!tools.isConnected) return; delete tools.dataset.compact;
-        const keys = [...tools.children].filter(node => !node.classList.contains('fv-enhance-bar') && !node.classList.contains('fv-iv-grow'));
-        if (keys.reduce((sum, node) => sum + node.getBoundingClientRect().width, 0) + (parseFloat(getComputedStyle(tools).columnGap) || 0) * (keys.length - 1) > tools.clientWidth + 1) tools.dataset.compact = 'true';
+        if (!tools.isConnected) return; delete tools.dataset.compact; delete tools.dataset.wrap;
+        const over = () => {
+            const keys = [...tools.children].filter(node => !node.classList.contains('fv-iv-grow') && node.getClientRects().length);
+            return keys.reduce((sum, node) => sum + node.getBoundingClientRect().width, 0) + (parseFloat(getComputedStyle(tools).columnGap) || 0) * (keys.length - 1) > tools.clientWidth + 1;
+        };
+        if (!over()) return;
+        tools.dataset.compact = 'true';
+        if (over()) tools.dataset.wrap = 'true';
     };
     tools.watch = typeof ResizeObserver === 'function' ? new ResizeObserver(fitTools) : null; tools.watch?.observe(tools); document.fonts?.ready?.then(fitTools).catch?.(() => {});
+    if (bar) tools.watch?.observe(bar);  // its keys come and go as a rewrite starts and ends
     const mediaTray = consoleUI.trays.querySelector('[data-tray=media]');
     const trays = ['lora', 'advanced'].map(id => consoleUI.trays.querySelector(`[data-tray=${id}]`));
     trays.forEach(tray => { // these two stay open in the column; the console's click-away closing leaves them be
@@ -84,7 +93,8 @@ export function layoutColumns({t, controls, consoleUI, parts, fold, rail}) {
     // Opened at the foot of the column, the new rows would stand below the fold: bring the section's head to the top once it has grown.
     advanced.element.addEventListener('fv-iv-section', () => { if (advanced.isOpen()) setTimeout(() => advanced.element.scrollIntoView?.({block: 'start', behavior: 'smooth'}), 230); });
     scroll.append(
-        section('prompt', t('Prompt', '描述'), 'prompt', [prompt, tools, bar, mediaTray], {fixed: true, actions: [promptTools].filter(Boolean)}).element,
+        // The rewrite's line stands right under the key row, by the rewrite key it is about.
+        section('prompt', t('Prompt', '描述'), 'prompt', [prompt, tools, parts.enhanceStatus, bar, mediaTray].filter(Boolean), {fixed: true, actions: [promptTools].filter(Boolean)}).element,
         section('size', t('Frame & size', '画幅与尺寸'), 'size', [parts.size], {fixed: true}).element,
         section('duration', t('Duration', '时长'), 'clock', [parts.duration], {fixed: true}).element,
         section('quality', t('Quality', '质量'), 'gen', [parts.quality, ...(parts.qualityMore || [])], {fixed: true}).element,

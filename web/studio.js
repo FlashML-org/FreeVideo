@@ -3876,7 +3876,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
     if (body.dataset.cols === '3') controls.prepend(body.foldLeft), controls.append(body.settingsRail);
     if (body.dataset.cols === '3') {
         const part = id => consoleUI.chip(id);
-        columns = layoutColumns({t, controls, consoleUI, fold: body.foldLeft, rail: body.settingsRail, parts: {media: part('media'), mention, enhance: enhancer.chip, size: framePicker.element,
+        columns = layoutColumns({t, controls, consoleUI, fold: body.foldLeft, rail: body.settingsRail, parts: {media: part('media'), mention, enhance: enhancer.chip,
+            enhanceStatus: enhancer.element.querySelector('.fv-enhance-status'), size: framePicker.element,
             duration: stepper.element, quality: effort.element, pass: passMode, runbar,
             // The level's line and the Fast level's download row stand under the levels, as in the Quality window (the column has no such window).
             qualityMore: [levelUse, fastPack.element]}});
@@ -4117,9 +4118,10 @@ export function openStudio(node, {extendFrom = null} = {}) {
             {keys: 'Escape', title: ['Close the open panel or tray', '关闭打开的面板或托盘']}]);
         if (typeof off === 'function') cleanup.push(off);
     }).catch(() => {});
-    // Enhancement progress and its errors read in the console's status slot (one line, fixed height).
+    // Enhancement progress and its errors read in the console's status slot (one line, fixed height); the three-column panel
+    // keeps them right under the prompt's key row instead (studio_columns.js), and gives them back to the slot when undone.
     const enhanceStatus = enhancer.element.querySelector('.fv-enhance-status');
-    if (enhanceStatus) consoleUI.slot.append(enhanceStatus);
+    if (enhanceStatus && body.dataset.cols !== '3') consoleUI.slot.append(enhanceStatus);
     enhancer.chip.after(enhancer.bar);
     // At phone width the prompt tools stand in a column beside the box, and a third key would make the console taller than it
     // is without reverse: there the key sits in the options row, right of Enhance, as an icon (same key, same words).
