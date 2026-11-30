@@ -90,6 +90,7 @@ import { mediaQueue } from './work_media.js';
 import { userMessage } from './user_message.js';
 import { fieldNote } from './field_note.js';
 import { isChinese, translator, holdShortWordsIn, LANGUAGE, SHORT_WORDS } from './i18n.js';
+import { promptText } from './i18n_tables.js';
 
 // The writing guide's book: the key above the prompt and its item in the phone's More menu.
 const GUIDE_BOOK = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4.2C6.6 3.2 4.7 2.8 2.5 3v9.6c2.2-.2 4.1.2 5.5 1.2 1.4-1 3.3-1.4 5.5-1.2V3c-2.2-.2-4.1.2-5.5 1.2ZM8 4.2v9.6"/></svg>';
@@ -1854,11 +1855,53 @@ export function openStudio(node, {extendFrom = null} = {}) {
     stage.dataset.fvTaskStage = 'studio';
     // Before the first video: one quiet line under the empty frame's icon says where to start.
     stage.style.setProperty('--fvs-empty-hint', JSON.stringify(t('Describe a scene to start', '写一句描述，开始生成')));
+    // Before this FreeVideo ever generated (first_generation.py), three example prompts under that line: one fills the
+    // prompt box and generates nothing. Not while the box has words; never again once anything was made (deleting every
+    // work does not bring them back). An engine that cannot say shows none.
+    const examples = el('div', null, 'fvs-examples'); examples.setAttribute('role', 'group'); examples.setAttribute('aria-label', t('Example', '示例'));
+    let neverGenerated = false;
+    let placeExamples = () => {};
+    const paintExamples = () => { examples.dataset.on = String(neverGenerated && !prompt.value.trim() && stage.dataset.empty === 'true'); placeExamples(); };
+    // Prompts are what the model reads: Chinese on a Chinese page, English on every other (promptText, as the first-run
+    // guide and the tutorial book's examples); the button's hover card follows the page's language.
+    for (const words of [['A red fox runs through fresh snow at dawn, in soft golden light.', '黎明时分，一只红狐狸在新雪里奔跑，光线柔和金黄。'],
+        ['Waves roll onto a quiet beach at sunset as the camera slowly pans right.', '日落时，海浪涌上安静的海滩，镜头缓缓向右平移。'],
+        ['A street musician plays the violin in the rain under a neon sign.', '雨中，一位街头艺人在霓虹招牌下拉小提琴。']].map(pair => promptText(pair))) {
+        const example = el('button', null, 'fvs-example'); example.type = 'button'; example.textContent = words;
+        example.dataset.fvTipName = t('Example', '示例'); example.dataset.fvTipUse = t('Fill in this example prompt', '把这条示例填进提示词');
+        example.onclick = () => { prompt.value = words; prompt.dispatchEvent(new Event('input', {bubbles: true})); prompt.focus(); paintExamples(); };
+        examples.append(example);
+    }
+    paintExamples();
+    prompt.addEventListener('input', paintExamples);
+    void Promise.resolve(api.fetchApi('/freevideo/first-generation', {cache: 'no-store'}))
+        .then(reply => reply?.ok ? reply.json() : null)
+        .then(value => { if (!disposed) { neverGenerated = value?.generated === false; paintExamples(); } }, () => {});
     const stageMedia = el('div', null, 'fv-stage-media');
     // The next generation's empty frame: the stage itself, at the chosen (or pointed-at) shape, with its pixels.
     const nextSize = el('span', null, 'fvs-next-size');
     let nextShown = false;
-    stage.append(stageMedia); previewSpace.append(stage);
+    stage.append(stageMedia, examples); previewSpace.append(stage);
+    // A stage too short for them (a phone) has the examples just under it, over the player and bar it keeps room for
+    // and which show nothing yet; otherwise they stand in it, under its line.
+    // The frame's icon, its line and the examples stand as one group in the middle of the stage, at least 16 px from its
+    // top and bottom; where they do not fit (a phone, a low laptop window, a long language) the examples stand just under
+    // the stage instead. Nothing is made smaller or cut.
+    placeExamples = () => {
+        if (examples.dataset.on !== 'true') { stage.style.removeProperty('--fvs-group-shift'); return; }
+        if (examples.parentElement !== stage) stage.append(examples);
+        examples.dataset.place = 'in'; delete previewSpace.dataset.examples;
+        // From the icon's top (12 px above the middle) to the examples' foot (56 px under the middle, then their height).
+        const group = 12 + 56 + examples.offsetHeight;
+        const fits = stage.clientHeight > 0 && group + 2 * 16 <= stage.clientHeight;
+        if (fits) { stage.style.setProperty('--fvs-group-shift', Math.round(12 - group / 2) + 'px'); return; }
+        stage.style.removeProperty('--fvs-group-shift');
+        examples.dataset.place = 'below'; previewSpace.dataset.examples = 'below'; previewSpace.append(examples);
+    };
+    const examplesWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(() => placeExamples()) : null;
+    examplesWatch?.observe(stage);
+    const stageEmpty = new MutationObserver(paintExamples); stageEmpty.observe(stage, {attributes: true, attributeFilter: ['data-empty']});
+    cleanup.push(() => { examplesWatch?.disconnect(); stageEmpty.disconnect(); examples.remove(); });
     // Plays two seconds either side of a seam and stops there; pausing or jumping elsewhere hands the video back.
     let seamFrame = 0;
     function playAround(seconds) {
@@ -3226,7 +3269,9 @@ export function openStudio(node, {extendFrom = null} = {}) {
         // A request that is not accepted leaves the node mode as the user had it; a retry turns it on again.
         // Once the server has taken a request it stays taken; only a request it never took is undone.
         let held = null, accepted = false, snapshot = null;
-        const onAccepted = () => { accepted = true; };
+        // A request taken by the queue is a generation started: the first-run examples go then (the engine remembers it
+        // too), not on a Generate that stopped short (an empty box, a missing model, a value to fix).
+        const onAccepted = () => { accepted = true; neverGenerated = false; paintExamples(); };
         try {
             stopNote = ''; lastQueueError = null; failure.clear(); node.freevideoFailure = ''; node.freevideoFailureReport = null;
             capturing = true; updateRunButton(); status.dataset.error = 'false'; runOptions.open = false;

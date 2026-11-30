@@ -259,6 +259,14 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fv-iv .fv-iv-check{display:flex;align-items:center;gap:8px;font-size:var(--fv-fs-1,12px);color:var(--fv-fg2);cursor:pointer}
 :is(.fv-iv,.fv-work-column) .fv-iv-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:32px 12px;color:var(--fv-fg3);font-size:var(--fv-fs-2,13px);text-align:center}
 :is(.fv-iv,.fv-work-column) .fv-iv-empty .fv-iv-icon{width:28px;height:28px;stroke-width:1.4;opacity:.8}
+/* No works at all (studio_works.js): the line, then three faint solid placeholders laid out as the tiles are (same
+   columns, gap, shape and corners), from the top of the page rather than its middle. */
+:is(.fv-iv,.fv-work-column) .fv-iv-works-body>.fv-iv-empty[data-none=true]{flex:none;justify-content:flex-start;align-items:stretch;padding:var(--fv-sp-8,8px) 0 0;padding-bottom:0}
+:is(.fv-iv,.fv-work-column) .fv-iv-ghosts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.fv-iv[data-density=compact] .fv-iv-ghosts{grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+:is(.fv-iv,.fv-work-column) .fv-iv-ghost{aspect-ratio:1;border-radius:var(--fv-rad-ctl,12px);background:rgb(0 0 0 / .18)}
+/* No dashed line: in this product a dashed frame means something can be added there, and these take nothing. */
+:root[data-theme=light] :is(.fv-iv,.fv-work-column) .fv-iv-ghost{background:rgb(20 24 32 / .05)}
 :is(.fv-iv,.fv-work-column) .fv-iv-empty-small{padding:16px 8px;font-size:var(--fv-fs-1,12px)}
 :is(.fv-iv,.fv-work-column) .fv-iv-empty-small .fv-iv-icon{width:20px;height:20px}
 

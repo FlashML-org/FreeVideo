@@ -655,9 +655,23 @@
 /* Check boxes in the trays stay square (the trays round their text fields). */
 .fv-studio.fv-create .fvs-tray input[type=checkbox]:not([role=switch]){width:16px;height:16px;min-height:16px;margin:0 var(--fv-sp-8) 0 0;padding:0;border-radius:var(--fv-r-xs);accent-color:var(--fv-accent-fill);vertical-align:middle}
 /* Empty stage: the frame's icon and one line; the bar under it keeps its room but shows nothing that does not apply yet. */
-.fv-studio.fv-create .fv-stage[data-empty=true]::after{content:var(--fvs-empty-hint,'');position:absolute;left:var(--fv-sp-16);right:var(--fv-sp-16);top:calc(50% + var(--fv-sp-24));
+.fv-studio.fv-create .fv-stage[data-empty=true]::after{content:var(--fvs-empty-hint,'');position:absolute;left:var(--fv-sp-16);right:var(--fv-sp-16);top:calc(50% + var(--fv-sp-24) + var(--fvs-group-shift,0px));
   text-align:center;font-size:var(--fv-fs-2);color:var(--fv-fg3);pointer-events:none}
 .fv-studio.fv-create .fvs-stagebar[data-empty=true] :is(.fvs-info,.fvs-compare-open){visibility:hidden}
+/* Before the first generation ever: three example prompts under that line (studio.js); each fills the prompt box. */
+.fv-studio.fv-create .fvs-examples{display:none}
+.fv-studio.fv-create .fvs-examples[data-on=true]{position:absolute;z-index:2;left:50%;translate:-50% 0;display:flex;flex-direction:column;align-items:stretch;gap:var(--fv-sp-8);
+  width:min(440px,calc(100% - 2 * var(--fv-sp-16)))}
+.fv-studio.fv-create .fvs-examples[data-place=in]{top:calc(50% + var(--fv-sp-24) + 32px + var(--fvs-group-shift,0px))}
+/* With the examples in the stage, the icon and its line move up with them, so the three stand centred as one group. */
+.fv-studio.fv-create .fv-stage[data-empty=true]>.fv-empty-frame-icon{translate:0 var(--fvs-group-shift,0px)}
+/* A short stage (a phone): just under it, over the player and bar that keep their room and show nothing yet. */
+.fv-studio.fv-create .fv-preview-space[data-examples=below]{position:relative}
+.fv-studio.fv-create .fvs-examples[data-place=below]{top:calc(100% + var(--fv-sp-8))}
+.fv-studio.fv-create .fvs-example{min-height:32px;padding:6px var(--fv-sp-12);border:1px solid var(--fv-line2,#ffffff24);border-radius:var(--fv-r-sm);background:var(--fv-ctl-bg);
+  color:var(--fv-fg2);font:inherit;font-size:var(--fv-fs-1);line-height:1.45;text-align:start;white-space:normal;cursor:pointer}
+.fv-studio.fv-create .fvs-example:hover{background:var(--fv-ctl-hover);color:var(--fv-fg)}
+.fv-studio.fv-create .fvs-example:focus-visible{outline:2px solid var(--fv-accent-line,#6db8fa);outline-offset:2px}
 /* While a tray docks beside the picture, the history rail under it steps aside. */
 .fv-studio.fv-create .fv-body[data-tray-side=true] .fv-recent.fvs-rail{opacity:0;pointer-events:none;transition:opacity var(--fv-dur-1) var(--fv-ease-out)}
 .fv-studio.fv-create .fv-body[data-tray-side=true] .fvs-tray[open]{bottom:100%}
