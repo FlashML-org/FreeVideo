@@ -3421,6 +3421,7 @@
  "Not deleted: saved edits could not be checked. Try again in a moment.": "Silinmedi: kaydedilmiş kurgular denetlenemedi. Biraz sonra yeniden deneyin.",
  "Not deleted: the folder also holds files FreeVideo did not write: ": "Silinmedi: klasörde FreeVideo tarafından yazılmamış dosyalar da var: ",
  "Not deleted: these edits use it: ": "Silinmedi: şu kurgular bunu kullanıyor: ",
+ "Not detected": "Algılanmadı",
  "Not enabled. Your prompt is unchanged.": "Etkinleştirilmedi. İsteminiz değiştirilmedi.",
  "Not enough GPU memory": "Yeterli GPU belleği yok",
  "Not enough GPU memory for depth": "Derinlik için yeterli GPU belleği yok",

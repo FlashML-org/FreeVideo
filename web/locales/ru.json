@@ -3429,6 +3429,7 @@
  "Not deleted: saved edits could not be checked. Try again in a moment.": "Не удалено: не удалось проверить сохраненные проекты монтажа. Повторите попытку чуть позже.",
  "Not deleted: the folder also holds files FreeVideo did not write: ": "Не удалено: в папке есть файлы, созданные не FreeVideo: ",
  "Not deleted: these edits use it: ": "Не удалено: используется в этих проектах монтажа: ",
+ "Not detected": "Не определено",
  "Not enabled. Your prompt is unchanged.": "Не включено. Ваш запрос не изменен.",
  "Not enough GPU memory": "Недостаточно видеопамяти",
  "Not enough GPU memory for depth": "Недостаточно видеопамяти для извлечения глубины",

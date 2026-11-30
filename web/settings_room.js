@@ -775,36 +775,52 @@ export async function openSetup(options) {
     }
 
     // ── Right dock content: this computer, what FreeVideo keeps on disk, quick actions ──
+    // A value in this dock is in one of three states: still being read (a thin skeleton about as wide as its usual
+    // value, shown only once the reading has taken 300 ms, with the words kept for a screen reader), read, or not given
+    // by this computer (said in words, never a dash).
+    const notDetected = t('Not detected', '未检测到'), notRead = t('Not available right now', '暂时无法读取');
+    const dockValue = width => { const node = el('b', 'is-wait', t('Reading…', '正在读取…')); node.style.setProperty('--st-skel', `${width}px`); return node; };
+    const setValue = (node, text, missing = false) => { node.textContent = text; node.classList.remove('is-wait', 'is-show'); node.classList.toggle('is-none', missing); };
     const machineHead = el('div', 'st-rh', t('This computer', '本机'));
     const gpuName = el('div', 'st-gpu'); gpuName.hidden = true; gpuName.dataset.fvPlain = '';
     const meterRow = label => {
-        const box = el('div', 'st-meter'); const line = el('div', 'l'); const value = el('b', '', '—');
-        line.append(el('span', '', label), value); const m = bar(); box.append(line, m); return {box, value, m};
+        const box = el('div', 'st-meter'); const line = el('div', 'l'); const value = dockValue(72);
+        line.append(el('span', '', label), value); const m = bar(); m.classList.add('is-wait'); box.append(line, m); return {box, value, m};
     };
     const vram = meterRow(t('VRAM', '显存'));
-    const tempBox = el('div', 'st-meter'); const tempLine = el('div', 'l'); const tempValue = el('b', '', '—');
+    const tempBox = el('div', 'st-meter'); const tempLine = el('div', 'l'); const tempValue = dockValue(40);
     tempLine.append(el('span', '', t('Temperature', '温度')), tempValue); tempBox.append(tempLine);
-    const disk = el('div', 'st-meter'); const diskLine = el('div', 'l'); const diskValue = el('b', '', '—');
+    const disk = el('div', 'st-meter'); const diskLine = el('div', 'l'); const diskValue = dockValue(64);
     diskLine.append(el('span', '', t('Disk free', '磁盘可用')), diskValue); disk.append(diskLine);
     const usageHead = el('div', 'st-rh', t('FreeVideo keeps', 'FreeVideo 占用'));
-    const usageLine = el('div', 'st-meter'); const usageL = el('div', 'l'); const usageValue = el('b', '', '—');
+    const usageLine = el('div', 'st-meter'); const usageL = el('div', 'l'); const usageValue = dockValue(48);
     usageL.append(el('span', '', t('Temporary files', '临时文件')), usageValue); usageLine.append(usageL);
     const rightBody = el('div', 'st-rb'); rightBody.append(gpuName, vram.box, tempBox, disk);
     const usageBody = el('div', 'st-rb'); usageBody.append(usageLine);
     right.append(machineHead, rightBody, usageHead, usageBody);
-    let monitorTimer = 0;
+    let monitorTimer = 0, machineRead = false, skeletonTimer = 0;
+    // The video memory has its bar only with a reading: no empty bar for a card that gives none.
+    const paintMachine = s => {
+        gpuName.textContent = s.name || ''; gpuName.hidden = !s.name;
+        vram.m.classList.remove('is-wait', 'is-show'); vram.m.hidden = !s.memory_total;
+        if (s.memory_total) { setValue(vram.value, `${gib(s.memory_used)} / ${gib(s.memory_total)}`); vram.m.set(s.memory_used / s.memory_total); }
+        else setValue(vram.value, notDetected, true);
+        if (s.temperature != null) setValue(tempValue, `${s.temperature} °C`); else setValue(tempValue, notDetected, true);
+        if (s.disk_free != null) setValue(diskValue, gib(s.disk_free)); else setValue(diskValue, notRead, true);
+    };
     const readMachine = async () => {
         clearTimeout(monitorTimer);
         if (!dialog.open) return;
+        // The skeletons show only once the first reading has taken 300 ms, so a quick one does not flash them.
+        if (!skeletonTimer) skeletonTimer = setTimeout(() => { for (const node of right.querySelectorAll('.is-wait')) node.classList.add('is-show'); }, 300);
         try {
             const response = await api.fetchApi('/freevideo/monitor', {signal: AbortSignal.timeout(6000)});
-            const s = response.ok ? await response.json() : {};
-            gpuName.textContent = s.name || ''; gpuName.hidden = !s.name;
-            if (s.memory_total) { vram.value.textContent = `${gib(s.memory_used)} / ${gib(s.memory_total)}`; vram.m.set(s.memory_used / s.memory_total); }
-            else { vram.value.textContent = '—'; vram.m.set(0); }
-            tempValue.textContent = s.temperature != null ? `${s.temperature} °C` : '—';
-            diskValue.textContent = s.disk_free != null ? gib(s.disk_free) : '—';
-        } catch { /* The dock keeps the last reading. */ }
+            if (!response.ok) throw new Error();
+            paintMachine(await response.json()); machineRead = true;
+        } catch {
+            // The dock keeps the last reading; with none yet, it says so in place of the skeletons.
+            if (!machineRead) { vram.m.hidden = true; vram.m.classList.remove('is-wait', 'is-show'); for (const node of [vram.value, tempValue, diskValue]) setValue(node, notRead, true); }
+        }
         monitorTimer = setTimeout(readMachine, 3000);
     };
 
@@ -1010,9 +1026,9 @@ export async function openSetup(options) {
             const response = await api.fetchApi('/freevideo/library/working-files');
             const {bytes} = await response.json();
             if (!response.ok || !Number.isFinite(bytes)) throw new Error();
-            usageValue.textContent = storageAmount(bytes);
+            setValue(usageValue, storageAmount(bytes));
             if (bytes > 0) storageSay(storageAmount(bytes), true); else storageSay(t('Nothing to clear up', '没有可清理的文件'), false);
-        } catch { storageSay(t('The output folder cannot be accessed.', '无法访问输出文件夹'), true); }
+        } catch { storageSay(t('The output folder cannot be accessed.', '无法访问输出文件夹'), true); setValue(usageValue, notRead, true); }
     };
     storageClear.onclick = async () => {
         storageClear.disabled = true;
@@ -1025,7 +1041,7 @@ export async function openSetup(options) {
                 : (freed > 0 ? `Freed ${storageAmount(freed)}. ` : '') + `${left} ${left === 1 ? 'item' : 'items'} could not be deleted.`, true);
             else if (freed > 0) storageSay(t('Freed {size}', '已释放 {size}', { size: storageAmount(freed) }), false);
             else storageSay(t('Nothing to clear up', '没有可清理的文件'), false);
-            if (!(left > 0)) usageValue.textContent = storageAmount(0);
+            if (!(left > 0)) setValue(usageValue, storageAmount(0));
         } catch { storageSay(t('The output folder cannot be accessed.', '无法访问输出文件夹'), true); }
     };
     storageCheck();
@@ -1610,7 +1626,7 @@ export async function openSetup(options) {
     };
     cancel.onclick = async () => { try { render(await request("cancel")); poll(); } catch (error) { fail(error); } };
     dialog.addEventListener('close', () => {
-        clearTimeout(pollTimer); clearTimeout(monitorTimer); clearTimeout(imageTimer); clearTimeout(swapTimer);
+        clearTimeout(pollTimer); clearTimeout(monitorTimer); clearTimeout(imageTimer); clearTimeout(swapTimer); clearTimeout(skeletonTimer);
         for (const dispose of disposers) { try { dispose(); } catch { /* Gone already. */ } }
         compat.dispose?.();
         watchAfterClose();

@@ -80,6 +80,18 @@ dialog.fv-set .st-meter .l{display:flex;justify-content:space-between;align-item
 dialog.fv-set .st-meter .l span{color:var(--fv-fg2)}
 dialog.fv-set .st-meter .l b{font-weight:var(--fv-fw-2);color:var(--fv-fg);font-size:var(--fv-fs-1);font-feature-settings:var(--fv-num)}
 dialog.fv-set .st-meter .st-bar{margin-top:var(--fv-sp-8)}
+/* A value still being read keeps its place without a mark for its first 300 ms, then shows a thin skeleton about as
+   wide as its usual value, on the middle of the line (its words stay for a screen reader); the video memory bar waits
+   the same way. One this computer does not give is said in quieter words. The skeleton fades in and out where motion
+   is welcome and stays still otherwise. */
+dialog.fv-set .st-meter .l b.is-wait{flex:none;align-self:center;box-sizing:border-box;width:var(--st-skel,48px);height:12px;overflow:hidden;white-space:nowrap;font-size:0;border-radius:4px;color:transparent;user-select:none;-webkit-user-select:none}
+dialog.fv-set .st-meter .l b.is-wait.is-show{background:var(--fv-line2)}
+dialog.fv-set .st-meter .st-bar.is-wait:not(.is-show){visibility:hidden}
+dialog.fv-set .st-meter .l b.is-none{font-weight:var(--fv-fw-1);color:var(--fv-fg2);font-feature-settings:normal;text-align:end}
+@media (prefers-reduced-motion:no-preference){
+  dialog.fv-set .st-meter :is(.l b.is-wait,.st-bar.is-wait).is-show{animation:st-wait 1.4s ease-in-out infinite}
+}
+@keyframes st-wait{50%{opacity:.6}}
 dialog.fv-set .st-quick{padding:var(--fv-sp-4) var(--fv-sp-8)}
 dialog.fv-set .st-qi{display:grid;grid-template-columns:var(--fv-icon-s) minmax(0,1fr);align-items:center;column-gap:var(--fv-sp-12);width:100%;height:var(--fv-ctl-l);padding:0 var(--fv-sp-12);
   border-radius:var(--fv-rad-ctl);text-align:left;color:var(--fv-fg);transition:background-color var(--fv-dur-1) var(--fv-ease-out),scale var(--fv-dur-press) var(--fv-ease-out)}

@@ -3400,6 +3400,7 @@
  "Not deleted: saved edits could not be checked. Try again in a moment.": "Nicht gelöscht: Die gespeicherten Schnitte konnten nicht geprüft werden. Versuchen Sie es gleich noch einmal.",
  "Not deleted: the folder also holds files FreeVideo did not write: ": "Nicht gelöscht: Der Ordner enthält auch Dateien, die nicht von FreeVideo erstellt wurden: ",
  "Not deleted: these edits use it: ": "Nicht gelöscht: Diese Schnitte verwenden es: ",
+ "Not detected": "Nicht erkannt",
  "Not enabled. Your prompt is unchanged.": "Nicht aktiviert. Ihr Prompt ist unverändert.",
  "Not enough GPU memory": "Nicht genügend GPU-Speicher",
  "Not enough GPU memory for depth": "Nicht genügend GPU-Speicher für die Tiefenextraktion",

@@ -3437,6 +3437,7 @@
  "Not deleted: saved edits could not be checked. Try again in a moment.": "Tidak dihapus: suntingan tersimpan tidak dapat diperiksa. Coba lagi sebentar lagi.",
  "Not deleted: the folder also holds files FreeVideo did not write: ": "Tidak dihapus: folder juga berisi file yang tidak ditulis oleh FreeVideo: ",
  "Not deleted: these edits use it: ": "Tidak dihapus: suntingan berikut menggunakannya: ",
+ "Not detected": "Tidak terdeteksi",
  "Not enabled. Your prompt is unchanged.": "Tidak diaktifkan. Prompt Anda tidak berubah.",
  "Not enough GPU memory": "Memori GPU tidak cukup",
  "Not enough GPU memory for depth": "Memori GPU tidak cukup untuk kedalaman",

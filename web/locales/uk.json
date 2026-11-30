@@ -3450,6 +3450,7 @@
  "Not deleted: saved edits could not be checked. Try again in a moment.": "Не видалено: не вдалося перевірити збережені проєкти монтажу. Спробуйте ще раз трохи згодом.",
  "Not deleted: the folder also holds files FreeVideo did not write: ": "Не видалено: у папці також є файли, які створено не FreeVideo: ",
  "Not deleted: these edits use it: ": "Не видалено: її використовують такі проєкти монтажу: ",
+ "Not detected": "Не визначено",
  "Not enabled. Your prompt is unchanged.": "Не ввімкнено. Ваш запит не змінено.",
  "Not enough GPU memory": "Недостатньо відеопам’яті",
  "Not enough GPU memory for depth": "Недостатньо відеопам’яті для глибини",

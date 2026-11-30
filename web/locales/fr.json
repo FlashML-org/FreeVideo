@@ -3472,6 +3472,7 @@
  "Not deleted: saved edits could not be checked. Try again in a moment.": "Non supprimé : impossible de vérifier les montages enregistrés. Réessayez dans un instant.",
  "Not deleted: the folder also holds files FreeVideo did not write: ": "Non supprimé : le dossier contient aussi des fichiers non créés par FreeVideo : ",
  "Not deleted: these edits use it: ": "Non supprimé : ces montages l’utilisent : ",
+ "Not detected": "Non détecté",
  "Not enabled. Your prompt is unchanged.": "Non activé. Votre prompt est inchangé.",
  "Not enough GPU memory": "Mémoire GPU insuffisante",
  "Not enough GPU memory for depth": "Mémoire GPU insuffisante pour la profondeur",
