@@ -589,6 +589,7 @@
  "Attached images": "Gambar terlampir",
  "Audio 1": "Audio 1",
  "Audio 2": "Audio 2",
+ "Audio 2 cannot be removed while the Dialogue, Music and Ambience tracks still have parts. Delete those parts first.": "“Audio 2” tidak dapat dihapus selama trek “Vokal”, “Musik”, dan “Suara latar” masih berisi klip. Hapus klip tersebut terlebih dahulu.",
  "Audio and video cache": "Cache audio dan video",
  "Audio length: {seconds} s; uses up to the first 15 s within the video length.": "Durasi audio: {seconds} dtk; menggunakan hingga 15 dtk pertama dalam batas durasi video.",
  "Audio longer than 30 seconds used as is is made in parts, which needs \"Faster second pass\". Turn it on or set the audio to \"Reference\".": "Audio berdurasi lebih dari 30 detik yang digunakan apa adanya dibuat per bagian, sehingga memerlukan “Tahap kedua cepat”. Aktifkan opsi tersebut atau atur audio ke “Referensi”.",

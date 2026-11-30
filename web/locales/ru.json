@@ -581,6 +581,7 @@
  "Attached images": "Прикрепленные изображения",
  "Audio 1": "Звук 1",
  "Audio 2": "Звук 2",
+ "Audio 2 cannot be removed while the Dialogue, Music and Ambience tracks still have parts. Delete those parts first.": "«Звук 2» нельзя удалить, пока на дорожках «Голос», «Музыка» и «Фоновые звуки» есть клипы. Сначала удалите эти клипы.",
  "Audio and video cache": "Кэш аудио и видео",
  "Audio length: {seconds} s; uses up to the first 15 s within the video length.": "Длительность аудио: {seconds} с; используются не более чем первые 15 с в пределах длительности видео.",
  "Audio longer than 30 seconds used as is is made in parts, which needs \"Faster second pass\". Turn it on or set the audio to \"Reference\".": "Аудио длиннее 30 секунд при использовании как есть создается фрагментами, для чего нужен «Ускоренный второй проход». Включите его или выберите для аудио вариант «Образец».",

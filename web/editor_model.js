@@ -127,11 +127,15 @@ export function addAudioTrack(record) {
     next.tracks.sort((a, b) => TRACK_ORDER.indexOf(a.id) - TRACK_ORDER.indexOf(b.id));
     return parse(next);
 }
+// The separated-sound tracks (a4–a6) need Audio 2: with no part left on them they go with it; while one is there,
+// Audio 2 stays (code stems_present, which the page says in its own words).
+export const separatedTracksUsed = record => record.tracks.some(track => track.stem !== undefined && track.clips.length > 0);
 export function removeAudioTrack(record) {
     const next = serialize(record), track = trackBy(next, 'a2');
     busy(track.clips);
+    check(!separatedTracksUsed(next), 'stems_present');
     const removed = new Set(track.clips.map(clip => clip.id));
-    next.tracks = next.tracks.filter(track => track.id !== 'a2');
+    next.tracks = next.tracks.filter(track => track.id !== 'a2' && track.stem === undefined);
     for (const clip of all(next)) if (removed.has(clip.link)) clip.link = null;
     return parse(next);
 }

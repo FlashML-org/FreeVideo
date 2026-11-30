@@ -6,6 +6,7 @@ import {displayTracks, isText, isTextTrack, textDropLocked} from './editor_text_
 // These exports deliberately have no DOM dependencies, so input arithmetic can
 // be checked in Node with the same code that runs in the browser.
 import * as model from './editor_model.js';
+import {stemsHeldText} from './editor_lifecycle.js';
 import {timeEstimate} from './editor_genbar.js';
 import {clipPictureSize, updatePictureBadge} from './editor_frame.js';
 import {createSelectionGestures, isMultiple, isTyping} from './editor_select.js';
@@ -800,6 +801,9 @@ export function createTracks(host, {state, sources = {}, t = translatorFor(null,
         for (const [id, item] of clips) if (!retained.has(id)) { item.component?.dispose(); item.element.remove(); clips.delete(id); progresses.delete(id); }
         heads.append(addAudio);
         addAudio.disabled = tracks.find(track => track.id === 'a2')?.clips.some(busy) || false;
+        // Audio 2 stays while the separated tracks hold parts: the key is greyed but stays focusable, so its reason can be read.
+        const stemsHeld = twoAudio && !addAudio.disabled && model.separatedTracksUsed(state.record);
+        if (stemsHeld) addAudio.setAttribute('aria-disabled', 'true'); else addAudio.removeAttribute('aria-disabled');
         // With Audio 2 present the key removes it: it shows beside that track's head only while Audio 2 (or something on it)
         // is selected, or the pointer is over its head; it is not there the rest of the time.
         addAudio.dataset.mode = twoAudio ? 'remove' : 'add';
@@ -808,7 +812,8 @@ export function createTracks(host, {state, sources = {}, t = translatorFor(null,
         // Wide heads draw the sign in the icon column and these words in the name column, like a track head.
         addAudio.dataset.label = twoAudio ? t('Remove Audio 2', '移除声音 2') : t('Audio track', '声音轨');
         applyTip(addAudio, twoAudio ? 'removeAudio' : 'addAudio', t,
-            {why: addAudio.disabled ? t('A clip on Audio 2 is generating; wait for it to finish', '声音 2 上有片段在生成，等它完成') : ''});
+            {why: addAudio.disabled ? t('A clip on Audio 2 is generating; wait for it to finish', '声音 2 上有片段在生成，等它完成')
+                : stemsHeld ? stemsHeldText(t) : ''});
         addAudio.setAttribute('aria-label', addAudio.textContent);
         // Without Audio 2 the guide points at the button that adds it.
         if (twoAudio) delete addAudio.dataset.tourId; else addAudio.dataset.tourId = 'audio-a2-track';
@@ -1480,6 +1485,7 @@ export function createTracks(host, {state, sources = {}, t = translatorFor(null,
     on(addAudio, 'pointerdown', event => event.stopPropagation());
     const activateAudio = event => {
         event.stopPropagation();
+        if (addAudio.getAttribute('aria-disabled') === 'true') { actions.notify?.(stemsHeldText(t)); return; }
         if (!addAudio.disabled) {
             const removing = state.record.tracks.some(track => track.id === 'a2');
             attempt(removing ? t('Remove Audio 2', '移除声音 2') : t('Add audio track', '添加声音轨'),

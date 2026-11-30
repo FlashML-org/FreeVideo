@@ -624,6 +624,7 @@
  "Attached images": "Images jointes",
  "Audio 1": "Audio 1",
  "Audio 2": "Audio 2",
+ "Audio 2 cannot be removed while the Dialogue, Music and Ambience tracks still have parts. Delete those parts first.": "Impossible de supprimer « Audio 2 » tant que les pistes « Dialogue », « Musique » et « Ambiance » contiennent des clips. Supprimez d’abord ces clips.",
  "Audio and video cache": "Cache audio et vidéo",
  "Audio length: {seconds} s; uses up to the first 15 s within the video length.": "Durée de l’audio : {seconds} s ; les 15 s du début au maximum sont utilisés, dans la limite de la durée de la vidéo.",
  "Audio longer than 30 seconds used as is is made in parts, which needs \"Faster second pass\". Turn it on or set the audio to \"Reference\".": "Un audio de plus de 30 secondes utilisé tel quel est généré en plusieurs parties, ce qui nécessite « Deuxième passe accélérée ». Activez cette option ou réglez l’audio sur « Référence ».",

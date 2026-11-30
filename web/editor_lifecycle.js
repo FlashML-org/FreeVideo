@@ -47,3 +47,6 @@ export const deleteEditText = (t, name = '') => ({
     generation_active: t('This edit is still generating. You can delete it when it finishes.', '正在生成，完成后才能删除。'),
     delete_failed: t('Could not delete this edit. Please try again.', '删除失败，请重试。'),
 });
+// Why Audio 2 cannot go while the separated-sound tracks hold parts (the greyed key's tip, and the edit's refusal).
+export const stemsHeldText = t => t('Audio 2 cannot be removed while the Dialogue, Music and Ambience tracks still have parts. Delete those parts first.',
+    '人声、音乐、环境声轨道上还有片段，暂时不能移除声音 2。请先删除这些片段。');

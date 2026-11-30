@@ -532,6 +532,7 @@
  "Attached images": "Imagens anexadas",
  "Audio 1": "Áudio 1",
  "Audio 2": "Áudio 2",
+ "Audio 2 cannot be removed while the Dialogue, Music and Ambience tracks still have parts. Delete those parts first.": "Não é possível remover \"Áudio 2\" enquanto as faixas \"Diálogo\", \"Música\" e \"Som ambiente\" ainda tiverem clipes. Exclua esses clipes primeiro.",
  "Audio and video cache": "Cache de áudio e vídeo",
  "Audio length: {seconds} s; uses up to the first 15 s within the video length.": "Duração do áudio: {seconds} s; usa até os primeiros 15 s, dentro da duração do vídeo.",
  "Audio longer than 30 seconds used as is is made in parts, which needs \"Faster second pass\". Turn it on or set the audio to \"Reference\".": "Um áudio com mais de 30 segundos usado como está é gerado em partes, o que exige \"Segunda passagem mais rápida\". Ative essa opção ou defina o áudio como \"Referência\".",

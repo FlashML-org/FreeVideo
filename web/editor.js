@@ -10,7 +10,7 @@ import {openSetup} from './setup.js';
 import {feedbackButton, guideButton} from './feedback.js';
 import {issueButton} from './issue_button.js';
 import * as model from './editor_model.js';
-import {discardEmptyEdit, hiddenEmptyEdit, deleteEditText} from './editor_lifecycle.js';
+import {discardEmptyEdit, hiddenEmptyEdit, deleteEditText, stemsHeldText} from './editor_lifecycle.js';
 import {createEditorState} from './editor_state.js';
 import {createEditorStore, sourceKey, mediaURL, isReportableSaveFailure} from './editor_store.js';
 import {createPicturePoster} from './editor_poster.js';
@@ -658,6 +658,8 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             if (step === 'generate' && genbar && out === notify) genbar.say(text, false, null, true); else out(text);
             return {ok: false, reason: code, say: text};
         }
+        // Not a fault: the separated-sound tracks still hold parts, so Audio 2 stays (no "Report a problem").
+        if (code === 'stems_present') { const text = stemsHeldText(t); out(text); return {ok: false, reason: code, say: text}; }
         if (['busy', 'locked', 'text', 'audio_full', 'overlap', 'range', 'no_audio'].includes(code)) {
             if (['locked', 'audio_full', 'overlap', 'range'].includes(code)) tracks?.flashBlocked?.(value.displayFrame);
             const said = {busy: t('This part is generating.', '这一段正在生成。'), locked: t('This track is locked.', '这条轨道已锁定。'),

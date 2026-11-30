@@ -602,6 +602,7 @@
  "Attached images": "Додані зображення",
  "Audio 1": "Звук 1",
  "Audio 2": "Звук 2",
+ "Audio 2 cannot be removed while the Dialogue, Music and Ambience tracks still have parts. Delete those parts first.": "«Звук 2» не можна вилучити, поки на доріжках «Голос», «Музика» і «Фонові звуки» є кліпи. Спершу видаліть ці кліпи.",
  "Audio and video cache": "Кеш аудіо та відео",
  "Audio length: {seconds} s; uses up to the first 15 s within the video length.": "Тривалість аудіо: {seconds} с; використовується щонайбільше перші 15 с у межах тривалості відео.",
  "Audio longer than 30 seconds used as is is made in parts, which needs \"Faster second pass\". Turn it on or set the audio to \"Reference\".": "Аудіо довше за 30 секунд у варіанті «Як є» створюється фрагментами, для чого потрібен «Прискорений другий прохід». Увімкніть його або виберіть для аудіо варіант «Зразок».",

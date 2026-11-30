@@ -44,7 +44,8 @@ export function restoreOriginal(record, id) {
         if (value) sound[name] = value; else delete sound[name];
     }
     sound.link = picture.id; picture.link = sound.id; delete picture.detached_from; delete sound.detached_from;
-    if (!next.tracks.some(track => track.id === lane.id)) next.tracks.push(lane);
+    // A lane added here goes in its place in the track order (Audio 2 right after Audio 1, before a recording track).
+    if (!next.tracks.some(track => track.id === lane.id)) next.tracks.splice(next.tracks.findIndex(track => track.id === 'a1') + 1, 0, lane);
     const row = next.tracks.find(track => track.id === lane.id);
     row.clips.push(sound); row.clips.sort((a, b) => a.start - b.start);
     return model.parse(next);

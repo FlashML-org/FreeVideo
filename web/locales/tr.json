@@ -573,6 +573,7 @@
  "Attached images": "Eklenen görseller",
  "Audio 1": "Ses 1",
  "Audio 2": "Ses 2",
+ "Audio 2 cannot be removed while the Dialogue, Music and Ambience tracks still have parts. Delete those parts first.": "“Vokal”, “Müzik” ve “Ortam sesi” izlerinde hâlâ klipler varken “Ses 2” kaldırılamaz. Önce bu klipleri silin.",
  "Audio and video cache": "Ses ve video önbelleği",
  "Audio length: {seconds} s; uses up to the first 15 s within the video length.": "Ses uzunluğu: {seconds} sn; video süresini aşmadan en fazla ilk 15 sn kullanılır.",
  "Audio longer than 30 seconds used as is is made in parts, which needs \"Faster second pass\". Turn it on or set the audio to \"Reference\".": "Olduğu gibi kullanılan 30 saniyeden uzun ses bölümler halinde üretilir ve bunun için “Hızlı ikinci geçiş” gerekir. Bu seçeneği açın veya sesi “Referans” olarak ayarlayın.",
