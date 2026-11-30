@@ -74,14 +74,19 @@ export function createEditorRecord({state, player, library, t, error = () => {},
             const all = (await media().enumerateDevices()).filter(device => device.kind === 'audioinput');
             // Chrome lists the default and communications choices again under the real device's name: they are left out when a real one exists.
             const real = all.filter(device => !['default', 'communications'].includes(device.deviceId)), inputs = real.length ? real : all.slice(0, 1);
+            // The microphone the stream was opened on, when one was chosen before (the bar opened again): it stays shown and listened to.
+            const opened = stream && listening && inputs.some(device => device.deviceId === listening) ? listening : null;
             devices.replaceChildren(...inputs.map((device, index) => { const option = el('option', null, deviceName(device.label, index + 1, t)); option.value = device.deviceId; return option; }));
             devices.hidden = inputs.length < 2;
-            // The stream was opened on the system default: show the real device behind it, or open the one shown when none is known.
-            const behind = all.find(device => device.deviceId === 'default' && device.groupId);
-            const match = behind && inputs.find(device => device.groupId === behind.groupId);
-            if (match) devices.value = match.deviceId;
-            if (stream) listening = match || inputs.length < 2 ? devices.value : null;
-            if (stream && listening === null) await listen();
+            if (opened) devices.value = opened;
+            else {
+                // The stream was opened on the system default: show the real device behind it, or open the one shown when none is known.
+                const behind = all.find(device => device.deviceId === 'default' && device.groupId);
+                const match = behind && inputs.find(device => device.groupId === behind.groupId);
+                if (match) devices.value = match.deviceId;
+                if (stream) listening = match || inputs.length < 2 ? devices.value : null;
+                if (stream && listening === null) await listen();
+            }
             paint();
         } catch { if (mine === session && !disposed) denial(); }
     }
