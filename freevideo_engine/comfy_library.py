@@ -1300,6 +1300,12 @@ def _forget_works(root, facts):
     except Exception:
         logging.warning('[FreeVideo] Could not forget the report numbers of a deleted creation.', exc_info=True)
     try:
+        # The last progress message of the run that made it, which a reopened page would put on its stage again.
+        from .comfy_progress import STATE
+        STATE.forget_runs({fact['run'] for fact in facts})
+    except Exception:
+        logging.warning('[FreeVideo] Could not forget the progress of a deleted creation.', exc_info=True)
+    try:
         kept_receipts, kept_prompts = _kept_facts(root)
     except OSError:
         return

@@ -5,6 +5,7 @@ import heapq
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -173,11 +174,57 @@ class ProgressState:
         # the estimate in `overall` (a heartbeat refreshes only that one).
         return dict(message, age_seconds=max(0., now - measured), overall_age_seconds=max(0., now - overall_measured))
 
-    def snapshot(self):
+    def snapshot(self, exists=None):
+        """The last message of each node, aged. With `exists` (a saved video's path -> whether its file is still there),
+        a finished run whose saved video is gone (its file deleted outside FreeVideo) is dropped first, so a reopened
+        page is not handed a creation that no longer exists."""
+        if exists is not None:
+            with self.lock:
+                named = {key: video for key, video in ((key, _saved_result(row['message'])) for key, row in self.rows.items()) if video}
+            gone = {key for key, video in named.items() if not _exists(exists, video)}
+            if gone:
+                with self.lock:
+                    for key in gone:
+                        if key in self.rows and _saved_result(self.rows[key]['message']) == named[key]:
+                            del self.rows[key]
         with self.lock:
             now = self.clock()
             return [self._aged(deepcopy(row['message']), now, row['measured'], row.get('overall_measured', row['measured']))
                     for row in self.rows.values()]
+
+    def forget_runs(self, runs):
+        """Creations deleted in FreeVideo: the finished run that made one of them leaves the snapshot (a reopened page
+        would show it on the stage again until the engine restarts). Returns how many messages went."""
+        runs = {run for run in runs if isinstance(run, str) and SAVED_RUN.fullmatch(run)}
+        if not runs:
+            return 0
+        with self.lock:
+            gone = [key for key, row in self.rows.items() if _run_of(_saved_result(row['message'])) in runs]
+            for key in gone:
+                del self.rows[key]
+            return len(gone)
+
+
+SAVED_VIDEO = re.compile(r'FreeVideo/\d{4}-\d{2}-\d{2}/([0-9a-f]{32})/video\.mp4')
+SAVED_RUN = re.compile(r'[0-9a-f]{32}')
+
+
+def _saved_result(message):
+    """The saved creation a finished run's message names as its result (FreeVideo/<date>/<run>/video.mp4), or None."""
+    result = message.get('result')
+    video = result.get('video') if isinstance(result, dict) else None
+    return video if isinstance(video, str) and SAVED_VIDEO.fullmatch(video) else None
+
+
+def _run_of(video):
+    return SAVED_VIDEO.fullmatch(video).group(1) if video else None
+
+
+def _exists(exists, video):
+    try:
+        return bool(exists(video))
+    except Exception:
+        return True  # when it cannot be told, the message stays as it was
 
 
 STATE = ProgressState()
@@ -532,7 +579,10 @@ def register():
     async def progress(request):
         # The phone page reads the preview style from the same poll that carries the pictures.
         style = preview_style()
-        return web.json_response({'progress': STATE.snapshot(), 'preview_style': style['style'], 'preview_chosen': style['chosen']},
+        import folder_paths
+        output = Path(folder_paths.get_output_directory())
+        snapshot = await asyncio.to_thread(STATE.snapshot, lambda video: (output / video).is_file())
+        return web.json_response({'progress': snapshot, 'preview_style': style['style'], 'preview_chosen': style['chosen']},
                                  headers={'Cache-Control': 'no-store'})
 
     @server.routes.get('/freevideo/jobs')
