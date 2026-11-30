@@ -112,6 +112,7 @@ export function privacySettings(t, api) {
         if (!items.length) { nothingOld(true); return; }
         for (const item of items) {
             const cell = el('figure', 'st-private-cell'), image = el('img'), caption = el('figcaption', '', item.name);
+            caption.dataset.fvPlain = '';  // the file's own name
             image.src = view(item.name); image.alt = ''; image.loading = 'lazy'; cutTip(caption, item.name);
             const remove = button(t('Delete', '删除'));
             confirming(remove, t('Delete', '删除'), t('Confirm', '确认删除'), async () => {

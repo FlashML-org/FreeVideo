@@ -104,6 +104,9 @@ dialog.fv-book svg.fv-book-i.is-solid{fill:currentColor;stroke:none}
 .fv-book .fv-book-steps{list-style:none;margin:0;padding:0;counter-reset:fvstep;display:flex;flex-direction:column;gap:var(--fv-sp-4,4px)}
 .fv-book .fv-book-steps li{counter-increment:fvstep;display:grid;grid-template-columns:24px minmax(0,1fr) auto;column-gap:var(--fv-sp-12,12px);align-items:start;padding:var(--fv-sp-8,8px);border-radius:var(--fv-rad-ctl,12px)}
 .fv-book .fv-book-steps li:hover{background:var(--fv-ctl-bg)}
+/* Words narrower than 180 px beside "Take me there": the button under the words, at their start (fitSteps). */
+.fv-book .fv-book-steps[data-narrow=true] li{grid-template-columns:24px minmax(0,1fr)}
+.fv-book .fv-book-steps[data-narrow=true] li > .fv-book-go{grid-column:2;justify-self:start;margin-top:var(--fv-sp-4,4px)}
 .fv-book .fv-book-steps li::before{content:counter(fvstep);display:grid;place-items:center;width:24px;height:24px;margin-top:-2px;border-radius:var(--fv-r-pill);background:var(--fv-ctl-hover);
   font-size:var(--fv-fs-1,12px);font-weight:var(--fv-fw-3,600);color:var(--fv-fg);font-variant-numeric:tabular-nums}
 .fv-book .fv-book-go{align-self:center;display:inline-flex;align-items:center;gap:var(--fv-sp-4,4px);height:var(--fv-ctl-s,28px);padding:0 var(--fv-sp-8,8px);border-radius:var(--fv-rad-sm,8px);

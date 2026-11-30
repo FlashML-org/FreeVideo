@@ -15,7 +15,7 @@
 // the words a hover shows; the moment a view writes its own attributes, the copy steps aside.
 import { TIPS, MATCHES, LABELS } from './tooltip_copy.js';
 import { installA11y } from './a11y.js';
-import { isChinese, translator } from './i18n.js';
+import { isChinese, translator, holdShortWordsIn } from './i18n.js';
 import { englishOf } from './i18n_tables.js';
 
 if (globalThis.document?.head && !globalThis.document.head.querySelector?.('link[data-fv-sheet=tooltip]')) {
@@ -289,11 +289,11 @@ function render(content) {
     if (content.use && !content.off) {
         const use = document.createElement('div'); use.className = 'fv-tip-use';
         if (content.lines) listLines(use, content.use); else use.textContent = content.use;
-        box.append(use);
+        box.append(holdShortWordsIn(use));
     }
     // A list (file paths) is wider than other tips; the dataset flag lets the stylesheet say how wide.
     if (content.lines) box.dataset.lines = ''; else delete box.dataset.lines;
-    if (content.off) { const off = document.createElement('div'); off.className = 'fv-tip-off'; off.textContent = content.off; box.append(off); }
+    if (content.off) { const off = document.createElement('div'); off.className = 'fv-tip-off'; off.textContent = content.off; box.append(holdShortWordsIn(off)); }
     box.dataset.state = content.off ? 'off' : 'on';
 }
 

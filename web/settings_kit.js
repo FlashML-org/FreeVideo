@@ -4,6 +4,7 @@
 // and the assistant settings runs unchanged; the drawn face repaints whenever the native value changes, also when code
 // sets it. Styles: glass/settings.css (tokens from tokens.css).
 import { listenDialogKey } from './dialog_keys.js';
+import { keepShortWordsIn as keepWords } from './i18n.js';
 
 export const ICONS = {
     trash: '<path d="M5 7h14M10 4h4M7 7l.8 12a1.5 1.5 0 0 0 1.5 1.4h5.4a1.5 1.5 0 0 0 1.5-1.4L17 7"/><path d="M10.5 11v5.5M13.5 11v5.5"/>',
@@ -87,10 +88,12 @@ export function hookProp(node, prop, after) {
 
 // ── Rows and cards ──
 // A row: optional icon tile, a title with a line under it, and whatever sits at its end.
-export function row({iconName = '', title = '', sub = '', end = [], cls = ''} = {}) {
+// plain: the title is something the user named (a file), never changed for short words.
+export function row({iconName = '', title = '', sub = '', end = [], cls = '', plain = false} = {}) {
     const node = el('div', `st-row${iconName ? ' has-ic' : ''}${cls ? ' ' + cls : ''}`);
     if (iconName) { const tile = el('span', 'st-ic'); tile.append(icon(iconName, 'fv-i s')); node.append(tile); }
-    const text = el('div', 'st-rt'), titleEl = el('b', '', title), subEl = el('span', '', sub);
+    const titleEl = el('b', '', title); if (plain) titleEl.dataset.fvPlain = ''; else keepWords(titleEl);
+    const text = el('div', 'st-rt'), subEl = keepWords(el('span', '', sub));
     subEl.hidden = !sub; text.append(titleEl, subEl);
     const endEl = el('div', 'st-re'); endEl.append(...end);
     node.append(text, endEl);
@@ -98,13 +101,13 @@ export function row({iconName = '', title = '', sub = '', end = [], cls = ''} = 
 }
 export function card(...children) { const node = el('div', 'st-card'); node.append(...children.filter(Boolean)); return node; }
 export function groupHead(text, right = null) {
-    const node = el('h3', 'st-gh'); node.append(el('span', '', text));
+    const node = el('h3', 'st-gh'); node.append(keepWords(el('span', '', text)));
     if (right) { right.classList.add('r'); node.append(right); }
     return node;
 }
 export function groupNote(text, iconName = 'info') {
     const node = el('p', 'st-gn'); if (iconName) node.append(icon(iconName, 'fv-i'));
-    node.append(document.createTextNode(text)); return node;
+    node.append(document.createTextNode(text)); return keepWords(node);
 }
 // A status line that is always there (its text changes, its height does not).
 export function slot(cls = '') {
@@ -116,7 +119,7 @@ export function fold({iconName = '', title = '', sub = '', body = [], cls = ''} 
     const details = el('details', `st-card st-fold${iconName ? '' : ' plain'}${cls ? ' ' + cls : ''}`);
     const summary = el('summary');
     if (iconName) { const tile = el('span', 'st-ic'); tile.append(icon(iconName, 'fv-i s')); summary.append(tile); }
-    const text = el('div', 'st-rt'), titleEl = el('b', '', title), subEl = el('span', '', sub); subEl.hidden = !sub;
+    const text = el('div', 'st-rt'), titleEl = keepWords(el('b', '', title)), subEl = keepWords(el('span', '', sub)); subEl.hidden = !sub;
     text.append(titleEl, subEl);
     const end = el('div', 'st-re');
     summary.append(text, end, icon('chev', 'fv-i chev'));
@@ -194,7 +197,7 @@ export function radioList(select, {label = '', describe = () => ({})} = {}) {
     const rows = [...select.options].map(option => {
         const choice = el('button', 'st-src'); choice.type = 'button'; choice.setAttribute('role', 'radio'); choice.dataset.value = option.value;
         const mark = el('span', 'st-ra'); mark.setAttribute('aria-hidden', 'true');
-        const text = el('span', 'st-rt'), name = el('b', '', option.textContent), sub = el('span', '');
+        const text = el('span', 'st-rt'), name = keepWords(el('b', '', option.textContent)), sub = keepWords(el('span', ''));
         text.append(name, sub);
         const end = el('span', 'sp');
         choice.append(mark, text, end);

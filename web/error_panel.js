@@ -1,5 +1,5 @@
 // Shared by the Studio and graph view. Text only; never render exception HTML.
-import { holdNames, plainText } from './i18n.js';
+import { holdNames, holdShortWordsIn, plainText } from './i18n.js';
 import {readOtherUsage, otherUsageText} from './other_usage.js';
 import {pageRepair, repairAction, repairButton} from './repair_hint.js';
 import {detectBrowserExtension, browserExtensionAdvice, extensionSteps, isNetworkTypeError, connectionLostText, engineNotRunning, engineNotRunningText, engineNotResponding, engineNotRespondingText, isRequestTimeout, requestTimeoutText, requestTimeoutAction} from './browser_extension.js';
@@ -715,6 +715,7 @@ function showFailureDialog(report, t) {
                 if (next.textContent.includes(button)) { next.textContent = next.textContent.replace(button, t(...to)); break; }
             }
         }
+        holdShortWordsIn(next);
     }
     const close = document.createElement('button'); close.type = 'button'; close.className = 'fv-failure-primary';
     close.textContent = t('Close', '关闭'); close.onclick = () => dialog.close();
@@ -942,6 +943,7 @@ export function createErrorPanel(t, route = null) {
             });
         }
         title.textContent = advice.title; explanation.textContent = advice.summary; explanation.hidden = !advice.summary; action.textContent = advice.action;
+        for (const node of [title, explanation, action]) holdShortWordsIn(node);
         element.querySelector('.fv-extension-steps')?.remove();
         if (advice.kind === 'browser-extension') action.after(extensionSteps(advice));
         knownAdvice = advice.plain && PLAIN_ERRORS.some(error => error.key === advice.kind) ? advice.summary : ''; adviceShown = false;

@@ -88,7 +88,7 @@ import { toast, toastHeight } from './notifications.js';
 import { mediaQueue } from './work_media.js';
 import { userMessage } from './user_message.js';
 import { fieldNote } from './field_note.js';
-import { isChinese, translator } from './i18n.js';
+import { isChinese, translator, holdShortWordsIn, LANGUAGE, SHORT_WORDS } from './i18n.js';
 
 const cn = isChinese();
 const t = translator(cn);
@@ -2129,8 +2129,21 @@ export function openStudio(node, {extendFrom = null} = {}) {
     // A fault in the status line carries the report button; the next text written to the line removes it.
     // The run's diagnostic report: errors beside it go the report route instead of the feedback form.
     const reportRoute = {has: () => progress.hasReport(), download: () => progress.downloadReport(), fetch: progress.fetchReport, version: productVersion};
-    const statusIssue = issueButton(t, () => ({where: ['Generate', '生成'], message: status.firstChild?.textContent}), {className: 'fv-status-issue', route: reportRoute});
+    // The status's own words: its text, with the words held for Russian and Ukrainian (.fv-keep, .fv-keep-run), up to the
+    // first thing added after it (the issue button).
+    const statusWords = () => {
+        let words = '';
+        for (const node of status.childNodes) { if (node.nodeType === 3 || node.matches?.('.fv-keep, .fv-keep-run')) words += node.textContent; else break; }
+        return words;
+    };
+    const statusIssue = issueButton(t, () => ({where: ['Generate', '生成'], message: statusWords()}), {className: 'fv-status-issue', route: reportRoute});
     function fault(text) { status.dataset.error = 'true'; status.textContent = text; status.append(statusIssue); }
+    // Russian and Ukrainian: whatever writes the status line, its short words are held to the next word (holdShortWordsIn).
+    // Only this line is watched; holding again finds nothing new, so the watch settles after one pass.
+    if (SHORT_WORDS[LANGUAGE] && typeof MutationObserver === 'function') {
+        const keep = new MutationObserver(() => holdShortWordsIn(status));
+        keep.observe(status, {childList: true, characterData: true, subtree: true}); cleanup.push(() => keep.disconnect());
+    }
     const stats = el('div', null, 'fv-stats'), budget = el('div', '', 'fv-budget'), links = el('div', null, 'fv-result-links');
     // New text in the status line replaces the report card under the result.
     let statusHeight = 0;

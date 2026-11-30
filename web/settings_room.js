@@ -38,7 +38,7 @@ if (typeof document !== 'undefined') {
 
 import { nearestAllowed } from './field_note.js';
 import { cn, t, INSTALLED_HINT, gib, bytesText, atLeast, WAIT_REFUSAL, reportable, reportText, failureText, setupError, SECTIONS, sectionOf } from './settings_words.js';
-import { holdNames, holdNamesIn, holdPhrase, isChinese, languageUrl } from './i18n.js';
+import { holdNames, holdNamesIn, holdPhrase, isChinese, keepShortWordsUnder, languageUrl } from './i18n.js';
 import { languagePicker, addressLanguage } from './language_picker.js';
 import { localized } from './i18n_tables.js';
 export { failureText, sectionOf, SECTIONS, bytesText };
@@ -285,6 +285,7 @@ export async function openSetup(options) {
 
     // Folders: set once and rarely again, folded away.
     const folders = fold({iconName: 'folder', title: t('Advanced: installation and model folders', '高级：安装位置与模型文件夹'), sub: ''});
+    folders.sub.dataset.fvPlain = '';  // it shows the installation folder, as the user typed it
     const inputs = el("div", 'st-sub');
     const rootLabel = el('label', 'st-label'); rootLabel.append(el('span', '', t("Installation folder", "安装位置")));
     const root = el("input"); root.type = "text"; root.spellcheck = false; root.autocomplete = 'off';
@@ -396,7 +397,7 @@ export async function openSetup(options) {
     const loraVerdicts = createVerdicts((path, options) => api.fetchApi(path, options));
     let loraLoaded = false, loraRun = 0;
     const loraRow = name => {
-        const r = row({iconName: 'layers', title: name.split('/').pop(), sub: t('Checking…', '正在检查…'), cls: 'st-lrow'});
+        const r = row({iconName: 'layers', title: name.split('/').pop(), sub: t('Checking…', '正在检查…'), cls: 'st-lrow', plain: true});
         setTip(r.title, {name});
         const chip = el('span', 'st-chip', t('Checking', '检查中')); r.end.append(chip);
         const more = el('div', 'st-sub st-ldetail'); more.hidden = true;
@@ -775,7 +776,7 @@ export async function openSetup(options) {
 
     // ── Right dock content: this computer, what FreeVideo keeps on disk, quick actions ──
     const machineHead = el('div', 'st-rh', t('This computer', '本机'));
-    const gpuName = el('div', 'st-gpu'); gpuName.hidden = true;
+    const gpuName = el('div', 'st-gpu'); gpuName.hidden = true; gpuName.dataset.fvPlain = '';
     const meterRow = label => {
         const box = el('div', 'st-meter'); const line = el('div', 'l'); const value = el('b', '', '—');
         line.append(el('span', '', label), value); const m = bar(); box.append(line, m); return {box, value, m};
@@ -976,6 +977,8 @@ export async function openSetup(options) {
     document.body.append(dialog);
     dialog.showModal();
     dialog.append(sheet);
+    // Russian and Ukrainian: short words of every text the room shows, now or later, stay with the next word.
+    keepShortWordsUnder(dialog);
     // Light the Settings entry of this room's top bar once topbar.js has taken the header over; the version entry
     // opens the Version page here.
     const lightEntry = () => {
@@ -1476,13 +1479,13 @@ export async function openSetup(options) {
             [t("Already here", "已有模型"), bytesText(value.existing_model_bytes_size_matched || 0)],
             [t("Reused from this computer", "复用本地模型"), bytesText(local.reused_bytes || 0), t('Linked {linked} · copied {copied}', '链接 {linked} · 复制 {copied}', { linked: bytesText(local.linked_bytes || 0), copied: bytesText(local.copy_bytes || 0) })],
             [t("Extra disk space", "额外占用磁盘"), bytesText(disksNeeded)],
-            [t("Graphics card", "显卡"), gpu.name || "—"],
+            [t("Graphics card", "显卡"), gpu.name || "—", '', true],
         ];
         if (value.prepared_model) facts.push([t("Model version", "模型版本"), value.prepared_model.scale_granularity === "int8_convrot" ? t("Slim int8", "精简 int8 版") : t("Slim FP8", "精简 FP8 版"),
             t("No conversion on this computer", "无需本地转换")]);
         const list = el('dl', 'st-facts');
-        for (const [key, shownValue, small] of facts) {
-            const box = el('div'); const dd = el('dd', '', shownValue); cutTip(dd, shownValue);
+        for (const [key, shownValue, small, plain] of facts) {
+            const box = el('div'); const dd = el('dd', '', shownValue); cutTip(dd, shownValue); if (plain) dd.dataset.fvPlain = '';
             if (small) dd.append(el('small', '', small));
             box.append(el('dt', '', key), dd); list.append(box);
         }

@@ -5,6 +5,7 @@
 // The list is kept in this browser (freevideo.notifications, 50 rows, a week). Also here: toast(), one short line
 // at the bottom of the window for things the command layer has to say.
 import { cutTip } from './cut_tip.js';
+import { holdShortWordsIn } from './i18n.js';
 import { setTip } from './tip_words.js';
 import { t, words, CN, glyph, floatingHost, reducedMotion, EASE, addSheet, openContextMenu } from './context_menu.js';
 import { jobs, ACTIVE, FINAL } from './task_store.js';
@@ -553,6 +554,7 @@ function buildToast(item, more) {
         msg.replaceChildren(spec.text.slice(0, at), piece, spec.text.slice(at + whole.length));
         cutTip(piece, name, inner);
     }
+    holdShortWordsIn(msg);
     if (spec.detail) { const small = document.createElement('small'); small.textContent = spec.detail; msg.append(small); }
     cutTip(msg, [spec.text, spec.detail].filter(Boolean).join(' · '));
     box.append(msg);

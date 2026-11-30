@@ -3,6 +3,7 @@ import {agentInterfaceEnabled} from './agent_connect.js';
 import {issueButton} from './issue_button.js';
 import { skin } from './glass/library.js';
 import {userMessage} from './user_message.js';
+import { holdShortWordsIn } from './i18n.js';
 const CAST_ISSUE = ['Character library', '角色库'];
 
 // The optional generator owns its UI and job lifecycle; keep its contract here.
@@ -37,11 +38,26 @@ const button = (className, label, action) => {
 const path = id => '/freevideo/agent/cast/' + encodeURIComponent(id);
 // A row whose items wrap their words stands as a column (data-stack) where one word is wider than its item: on a
 // narrow window and in languages with long words, no word is cut or broken. Measured again when the row's width changes.
-function stackWhenTooWide(row, items) {
+// The lines a box's text takes (its text's own boxes, not those of what holds a word with the next one).
+function lineCount(node) {
+    const tops = [];
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+        const range = document.createRange(); range.selectNodeContents(text);
+        for (const rect of range.getClientRects()) if (rect.width > 0) tops.push(rect.top);
+    }
+    tops.sort((a, b) => a - b);
+    return tops.reduce((count, top, i) => count + (i === 0 || top - tops[i - 1] > 4 ? 1 : 0), 0);
+}
+// Too narrow, besides a word wider than its item: an item of four lines or more, or a short word held with the next
+// one (holdShortWordsIn) that has to break inside its piece. The row then stands as a column.
+const tooNarrow = (node, most) => node.scrollWidth > node.clientWidth + 1 || (most && lineCount(node) > most)
+    || [...node.querySelectorAll('.fv-keep')].some(piece => lineCount(piece) > 1);
+function stackWhenTooWide(row, items, {most = 0} = {}) {
     const fit = () => {
         if (!row.isConnected) return;
         delete row.dataset.stack;
-        if (items().some(node => node.offsetParent !== null && node.scrollWidth > node.clientWidth + 1)) row.dataset.stack = 'true';
+        if (items().some(node => node.offsetParent !== null && tooNarrow(node, most))) row.dataset.stack = 'true';
     };
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
     observer?.observe(row);
@@ -171,7 +187,10 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
         const photoTab = button('', text('From a photo', '从照片生成'), () => select('photo')); photoTab.hidden = true;
         for (const tab of [photoTab, uploadTab, aiTab]) tab.setAttribute('role', 'tab');
         // The three tabs share the width and wrap their words; one under another where a word does not fit its tab.
-        const tabFit = stackWhenTooWide(tabs, () => [photoTab, uploadTab, aiTab].filter(tab => !tab.hidden));
+        // A tab's short words stay with the next word (Russian, Ukrainian); a tab that would take four lines makes the
+        // tabs a column, as a word wider than its tab does.
+        for (const tab of [photoTab, uploadTab, aiTab]) holdShortWordsIn(tab);
+        const tabFit = stackWhenTooWide(tabs, () => [photoTab, uploadTab, aiTab].filter(tab => !tab.hidden), {most: 3});
         // Tab panels are dialog-local, so multiple material panels can coexist.
         const uploadPane = el('div', 'fv-cast-upload'), views = el('div', 'fv-cast-views');
         const aiPane = el('div', 'fv-cast-generate'); aiPane.hidden = true;

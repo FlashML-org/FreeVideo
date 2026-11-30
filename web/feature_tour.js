@@ -3,7 +3,7 @@ import {readGuideRecord, saveGuideRecord, guideRecord, CARDS_OFF} from './first_
 import './glass/library.js';
 import {openAnchor, anchorOpen, closeAnchor} from './feature_tour_layer.js';
 import {reducedMotion} from './context_menu.js';
-import { isChinese, translator, fill } from './i18n.js';
+import { isChinese, translator, fill, holdShortWordsIn } from './i18n.js';
 import { localized } from './i18n_tables.js';
 
 export const TOUR_TEXT = {
@@ -21,6 +21,21 @@ const el = (tag, cls, text) => { const node = document.createElement(tag); if (c
 const tip = (node, name, use = '', key = '') => { node.dataset.fvTipName = name; if (use) node.dataset.fvTipUse = use; if (key) node.dataset.fvTipKey = key; return node; };
 const contexts = new Map();
 let active = null, opening = false;
+// A narrow card: its example goes above the title where the column beside it would leave the words less than 160 px,
+// and its buttons stand one under another, at the right, where one line does not hold them (data-stack on the card
+// and on its foot). Measured as laid out side by side, and again when the card's width changes. Returns the stop.
+function fitCard(pop, body, foot) {
+    if (!pop || !body || !foot) return () => {};
+    const fit = () => {
+        if (!pop.isConnected) return;
+        delete pop.dataset.stack; delete foot.dataset.stack;
+        if (pop.dataset.shape === 'wide' && body.getBoundingClientRect().width < 160) pop.dataset.stack = 'true';
+        if (foot.scrollWidth > foot.clientWidth + 0.5) foot.dataset.stack = 'true';
+    };
+    const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
+    watch?.observe(pop); fit();
+    return () => watch?.disconnect();
+}
 export function registerTourWorkspace(context) {
     contexts.set(context.dialog, context);
     return () => { contexts.delete(context.dialog); if (active?.owner === context.dialog) active.close(); if (anchorOpen()?.owner === context.dialog) closeAnchor('now'); };
@@ -240,10 +255,10 @@ function cardMedia(card, videos, t, text, reduced) {
 function openAnchorCard({api, cn, loaded, owner, automatic = true, badge = ''}) {
     const t = translator(cn), text = localized(CARD_TEXT, t), reduced = reducedMotion();
     const scope = owner?.isConnected ? owner : document;
-    let index = 0, media = null, layer = null, finished = false;
+    let index = 0, media = null, layer = null, finished = false, unfit = () => {};
     const stopAll = () => { media?.stop?.(); for (const {videos} of loaded) for (const video of videos) video.pause(); };
     const finish = reason => {
-        if (reason === 'replace' || finished) return; finished = true; stopAll(); release(loaded); active = null;
+        if (reason === 'replace' || finished) return; finished = true; unfit(); stopAll(); release(loaded); active = null;
         // Putting a card away counts as seen; a card that left with its view, or whose control went away, comes again.
         if (!['leave', 'gone', 'dialog'].includes(reason)) markTourSeen(api, loaded.slice(0, index + 1).map(item => item.card));
     };
@@ -283,10 +298,11 @@ function openAnchorCard({api, cn, loaded, owner, automatic = true, badge = ''}) 
             const done = button(text.gotIt, 'fill', [text.gotIt, text.gotItUse, 'Esc']); done.dataset.fvTourPrimary = '';
             done.onclick = () => layer?.close('fade', 'dismiss'); foot.append(done);
         }
-        body.append(head, el('p', 'fv-tour-text', localized(card.line, t)), live, foot);
+        body.append(holdShortWordsIn(head), holdShortWordsIn(el('p', 'fv-tour-text', localized(card.line, t))), live, foot);
         const keep = found?.keep || [];
         layer = openAnchor({owner, target: found ? (TARGETS[card.target] || found.node) : null, keep, level: 2, shapes: card.quality ? ['stand'] : ['stand', 'wide'],
             content: [media.box, body], ghost: card.target === 'sound-range', focus, label: title.id, onClose: finish});
+        unfit(); unfit = fitCard(layer?.pop, body, foot);
         if (!reduced) for (const video of media.playing()) video.play().catch(() => {});
         for (const video of videos) video.onerror = () => { if (loaded[index]?.videos.includes(video)) layer?.close('now', 'gone'); };
     }
