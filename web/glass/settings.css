@@ -84,7 +84,7 @@ dialog.fv-set .st-meter .st-bar{margin-top:var(--fv-sp-8)}
    wide as its usual value, on the middle of the line (its words stay for a screen reader); the video memory bar waits
    the same way. One this computer does not give is said in quieter words. The skeleton fades in and out where motion
    is welcome and stays still otherwise. */
-dialog.fv-set .st-meter .l b.is-wait{flex:none;align-self:center;box-sizing:border-box;width:var(--st-skel,48px);height:12px;overflow:hidden;white-space:nowrap;font-size:0;border-radius:4px;color:transparent;user-select:none;-webkit-user-select:none}
+dialog.fv-set .st-meter .l b.is-wait{flex:none;align-self:center;box-sizing:border-box;width:var(--st-skel,48px);height:12px;overflow:hidden;white-space:nowrap;font-size:0;border-radius:var(--fv-r-xs);color:transparent;user-select:none;-webkit-user-select:none}
 dialog.fv-set .st-meter .l b.is-wait.is-show{background:var(--fv-line2)}
 dialog.fv-set .st-meter .st-bar.is-wait:not(.is-show){visibility:hidden}
 dialog.fv-set .st-meter .l b.is-none{font-weight:var(--fv-fw-1);color:var(--fv-fg2);font-feature-settings:normal;text-align:end}
