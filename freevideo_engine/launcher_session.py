@@ -1678,10 +1678,23 @@ class Session:
                                                          'FreeVideo 已就绪。请重新打开浏览器，或复制地址手动打开。\n') + cause(t))
 
     def select_source(self, name):
-        self.probe.select(self.engine_root(), name)
+        self._engine_write(lambda root: self.probe.select(root, name))
 
     def select_proxy_mode(self, mode):
-        self.probe.select(self.engine_root(), proxy_mode=mode)
+        self._engine_write(lambda root: self.probe.select(root, proxy_mode=mode))
+
+    def _engine_write(self, write):
+        """A choice saved in the engine folder, which may not exist before installing: where Windows does not let this
+        account create it there, the error says so in the installation folder failure's words, not as a bare refusal."""
+        root = self.engine_root()
+        try:
+            return write(root)
+        except OSError as error:
+            from .denied_access import engine_folder_error
+            explained = engine_folder_error(error, root)
+            if explained is None:
+                raise
+            raise explained from error
 
     def speed_test(self):
         self.probe.start(self.engine_root(), self.token)
@@ -3066,8 +3079,9 @@ class Session:
         update = self.update_view()
         probe = self.probe.snapshot()
         if probe.get('status') == 'failed' and probe.get('error'):
-            from .download_settings import SPEED_TEST_REASONS
-            probe = dict(probe, error=self.t(*SPEED_TEST_REASONS.get(probe.get('reason'), SPEED_TEST_REASONS['other'])))
+            from .download_settings import SPEED_TEST_DENIED, SPEED_TEST_REASONS
+            reasons = dict(SPEED_TEST_REASONS, denied=SPEED_TEST_DENIED)
+            probe = dict(probe, error=self.t(*reasons.get(probe.get('reason'), SPEED_TEST_REASONS['other'])))
         speeds = []
         for group, entries in probe.get('sources', {}).items():
             for entry in entries:
