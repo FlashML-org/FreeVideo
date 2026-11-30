@@ -1230,7 +1230,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if ((!fastPack.present || fastPack.published === false) && fastOn()) chooseEffort(effort.levels().find(tier => tier.name === 'Light'));
         // Files not yet on the download sources: the level is not listed (fast_pack.published).
         if (fastPack.published !== fastPublished) { fastPublished = fastPack.published; effort.setLevels(fastLevels()); }
-        if (qualityChip.element.isConnected) paintQuality();
+        // The level's line is in the quality column on a wide window and in the chip's panel otherwise: repaint it wherever it is shown.
+        if (qualityChip.element.isConnected || levelUse.isConnected) paintQuality();
     }});
     cleanup.push(() => fastPack.dispose());
     // The Edit view sends the level only while this panel lists it with its files here (editor.js).
