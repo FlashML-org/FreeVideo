@@ -132,6 +132,8 @@
   flex: 1 1 calc(100% - 16px - 2 * var(--fv-sp-8, 8px)); white-space: normal; overflow-wrap: break-word; text-overflow: clip; line-height: 18px;
 }
 .fv-toast.is-stacked .fv-toast-msg + * { margin-left: auto; }
+/* The icon stands on the middle of the first line of words, not of the whole block (its box is one line high). */
+.fv-toast.is-stacked .fv-toast-ic { align-self: flex-start; height: 18px; }
 .fv-toast.is-stacked .fv-toast-name { display: inline-flex; max-width: 100%; border-radius: var(--fv-r-xs, 4px); }
 .fv-toast.is-stacked .fv-toast-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fv-toast.is-stacked .fv-toast-mark { flex: none; white-space: nowrap; }
