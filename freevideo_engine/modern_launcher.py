@@ -763,6 +763,9 @@ def smoke_test(app, engine, window, bridge, destination):
         build = current_build()
         if getattr(sys, 'frozen', False) and build is None:
             raise ValueError('Packaged launcher update identity is missing')
+        if getattr(sys, 'frozen', False) and os.name == 'nt':
+            from .frozen_checks import self_start
+            payload['self_start'] = self_start()
         events = queue.Queue()
         runner = LauncherRunner(session.source, events, destination / 'help')
         runner.start('help', destination / 'engine', ['--help'])
