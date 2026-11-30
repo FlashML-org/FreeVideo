@@ -43,6 +43,10 @@ html:root[data-fv-light=on]:not([data-fv-polish=off]):not([data-fv-look=calm]):n
 /* The views' former own lights (the stretched picture) are gone; their places stay empty if an old sheet names them. */
 @media (prefers-reduced-transparency:reduce){html:root .fv-look-light{display:none!important}}
 @media (prefers-reduced-motion:reduce){:root{transition:none}html:root dialog.fv-studio:is(.fv-create,.fv-image,.fv-editor,.fv-autopilot)>.fv-look-light{transition:none}}
+/* A view switch that holds the old view until the new one is drawn (shell.js holdSwitch): the light takes its new
+   colours and strength at once while the new view is still unseen, so it rises with its light as it stays. */
+html:root[data-fv-switching=hold]{transition:none!important}
+html:root[data-fv-switching=hold] dialog.fv-studio>.fv-look-light{transition:none!important}
 
 /* ── 2. Glass on the windows that float over the work (look layer off) ───────────────────────────────────────── */
 /* One frosted ground for the panels that are still glass: the raised fill at 86 % (92 % light), blurred and a little

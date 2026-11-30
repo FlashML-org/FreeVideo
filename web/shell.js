@@ -84,6 +84,8 @@ function markSurface() {
     // underneath another view by design, is only hidden.
     for (const other of document.querySelectorAll('dialog.fv-studio[data-fv-surface=view][open]')) {
         if (other === dialog) { delete other.dataset.fvBehind; continue; }
+        // The view a switch holds on screen until the next one is drawn (holdSwitch) stays as it is until then.
+        if (other === held?.dialog) continue;
         const base = !Object.values(VIEW_CLASS).some(cls => other.classList.contains(cls));
         other.dataset.fvBehind = 'true';
         if (view === 'nodes' || !base) queueMicrotask(() => {
@@ -323,6 +325,145 @@ function holdFocus() {
     };
 }
 
+// ── Without view transitions: the old view stays until the new one is drawn ──────────────────────
+// Without view transitions (four cores or fewer, slow switches, or set off) a switch used to just run: the old view
+// faded out or closed at once, the next one opened once its code had run and then filled in, and in between ComfyUI's
+// node view showed, then the new view's empty skeleton. Now, from one view to another, the old view stays where it is
+// (inert, as closed for everything else: closing mark, close event, out of viewDialog and frontView) while the next
+// one opens unseen (data-fv-rise: no opacity, no backdrop) and fills in; once it is drawn (as with view transitions:
+// its first screen, content and main picture, at most READY_WAIT / LOADED_WAIT after it is in front) it fades in over
+// the old one in 200 ms, and only then does the old one really close. A view that was open underneath (Create) comes
+// back by the old one fading out over it instead. Reduced motion swaps the two at once when the new one is drawn. The
+// hold ends after HOLD_LIMIT (a view not yet open by then rises the moment it opens; three times HOLD_LIMIT ends it
+// whatever happens), a press for another view ends it at once, and the root carries
+// data-fv-switching="hold" for exactly as long, so whoever waits for a view to be drawn waits for this too. The pressed
+// tab is lit at the press; the stage light does not ease while the hold lasts (stage_light.css), so the new view rises
+// with its light as it stays.
+export const HOLD_LIMIT = 5000;
+const HOLD_KEYS = ['keydown', 'keyup', 'keypress'];
+let held = null;
+const holds = dialog => !!held && held.dialog === dialog && !held.done;
+function holdSwitch(from, target) {
+    releaseHold();
+    const dialog = viewDialog(from);
+    if (!dialog) return null;
+    const token = {dialog, target, under: viewDialog(target), kept: false, done: false, inert: dialog.inert};
+    // Whoever closes the old view (closeDialog, the view itself) is told it closed; the picture stays until releaseHold.
+    dialog.close = function close(...args) { if (holds(this)) keepHeld(token); else HTMLDialogElement.prototype.close.apply(this, args); };
+    // Nothing on the old view takes a press, a wheel, a menu, a key or the focus while it is held, and nothing of it is
+    // read out, except its bar's view names: a press there changes where the switch goes (the bar is the one on screen
+    // until the new view rises). Everything else in it is made inert (not the whole dialog, which would take the bar
+    // too), and presses, wheels, menus and keys that still reach it are dropped.
+    token.inerted = inertAllBut(dialog, dialog.querySelector(':scope > .fv-header .fv-view-switch') || dialog.querySelector('.fv-view-switch'));
+    token.block = event => {
+        const tab = event.target instanceof Element && event.target.closest('.fv-view-switch [data-view]');
+        if (tab && HOLD_KEYS.indexOf(event.type) < 0 && event.type !== 'wheel' && event.type !== 'contextmenu' && !(event.button > 0)) return;
+        if (event.cancelable) event.preventDefault();
+        event.stopImmediatePropagation();
+    };
+    for (const type of [...SWITCH_INPUT, ...HOLD_KEYS]) dialog.addEventListener(type, token.block, true);
+    held = token;
+    if (!root.dataset.fvSwitching) root.dataset.fvSwitching = 'hold';
+    // The pressed tab is lit at once, in every bar, while the old view still shows.
+    syncTabs(target);
+    return token;
+}
+// Makes inert every element of `dialog` but `keep` and its ancestors (the siblings along the way); the whole dialog
+// when there is nothing to keep. Returns what it changed, to undo.
+function inertAllBut(dialog, keep) {
+    if (!keep) { if (dialog.inert) return []; dialog.inert = true; return [dialog]; }
+    const changed = [];
+    for (let node = keep; node && node !== dialog && node.parentElement; node = node.parentElement) {
+        for (const sibling of node.parentElement.children) if (sibling !== node && !sibling.inert) { sibling.inert = true; changed.push(sibling); }
+    }
+    return changed;
+}
+function keepHeld(token) {
+    if (token.kept) return;
+    token.kept = true;
+    const dialog = token.dialog;
+    dialog.dataset.closing = 'true';
+    // Its own 'fv-close' animation, at full opacity: viewDialog() and the views' own checks read it as closing.
+    token.still = dialog.animate([{opacity: 1}, {opacity: 1}], {duration: HOLD_LIMIT * 2, id: 'fv-close', fill: 'forwards'});
+    dialog.dispatchEvent(new Event('close'));
+    // The views make themselves inert when they close; while held, the press filter (holdSwitch) stands in for that,
+    // so the bar on screen still takes a press for another view.
+    if (holds(dialog)) dialog.inert = false;
+}
+function holdUntil(token, result) {
+    (async () => {
+        let off = () => {}, rising = null;
+        // The new view, the moment it is in front (before it is painted): unseen until it is drawn.
+        const here = new Promise(resolve => {
+            const check = () => {
+                if (view !== token.target) return;
+                // Only while this hold is still the one running: a view arriving after it ended is left as it comes.
+                const next = held === token ? viewDialog(token.target) : null;
+                if (next && next !== token.under && next !== token.dialog) { rising = next; next.dataset.fvRise = 'true'; next.dataset.fvQuiet = 'true'; }
+                resolve();
+            };
+            off = onView(check); token.off = () => off(); check();
+        });
+        const refused = Promise.resolve(result).then(answer => answer === false || answer === null, () => true)
+            .then(no => no ? 'refused' : new Promise(() => {}));
+        let answer = await Promise.race([here.then(() => readiness(viewDialog(token.target))), refused, sleep(HOLD_LIMIT)]);
+        // At HOLD_LIMIT a view not yet even open (its code still loading on a slow machine) is still waited for, as
+        // closing the old one now would leave the node view: it rises the moment it opens, drawn or not. A further
+        // HOLD_LIMIT * 2 ends the hold whatever happens, so the page never stays inert.
+        if (answer !== 'refused' && held === token && view !== token.target) answer = await Promise.race([here, refused, sleep(HOLD_LIMIT * 2)]);
+        off();
+        if (held !== token) return;
+        if (answer === 'refused' && !token.kept) { releaseHold(); return; }
+        await frames(1);
+        if (held !== token) return;
+        const next = rising || (view === token.target ? viewDialog(token.target) : null);
+        if (reduced() || !token.dialog.animate) { releaseHold(); return; }
+        // Over the old view (a view opened now), or the old view fading out over it (a view that was open underneath).
+        token.fade = next && next === rising
+            ? next.animate([{opacity: 0}, {opacity: 1}], {duration: 200, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards'})
+            : token.dialog.animate([{opacity: 1}, {opacity: 0}], {duration: 200, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards'});
+        token.rising = next === rising ? next : null;
+        token.fade.finished.then(() => { if (held === token) releaseHold(); }, () => { if (held === token) releaseHold(); });
+    })().catch(error => { console.warn('FreeVideo switch hold:', error); if (held === token) releaseHold(); });
+}
+// Ends the hold now: the new view in full, the old one really closed (its close event was already given), the views
+// underneath hidden as usual. Called when the new view has risen, on a refusal, at HOLD_LIMIT, on another press.
+function releaseHold() {
+    const token = held;
+    if (!token) return;
+    held = null; token.done = true;
+    token.off?.();
+    const dialog = token.dialog;
+    for (const type of [...SWITCH_INPUT, ...HOLD_KEYS]) dialog.removeEventListener(type, token.block, true);
+    for (const element of token.inerted) element.inert = false;
+    delete dialog.close;
+    for (const rising of document.querySelectorAll('dialog.fv-studio[data-fv-rise]')) delete rising.dataset.fvRise;
+    // Nothing of the fade stays on either view (both are reopened later as they are).
+    token.fade?.cancel();
+    if (token.kept) {
+        // The close event went out when the view asked to close: the browser's own one now is not a second close. Only
+        // this dialog's own close event (a dialog inside it, an embedded library, closes on its own).
+        if (dialog.open) {
+            const swallow = event => { if (event.target !== dialog) return; dialog.removeEventListener('close', swallow, true); event.stopImmediatePropagation(); };
+            dialog.addEventListener('close', swallow, true);
+            dialog.close();
+        }
+        settleDialog(dialog);
+    } else {
+        // Not closed (a view open underneath stays so, or the press was refused): it is itself again.
+        dialog.inert = token.inert;
+    }
+    token.still?.cancel();
+    if (root.dataset.fvSwitching === 'hold') delete root.dataset.fvSwitching;
+    markSurface();
+    // The tabs show the view actually in front (the old one again after a refusal).
+    syncTabs();
+}
+function settleDialog(dialog) {
+    for (const animation of dialog.getAnimations?.() || []) if (animation.id === 'fv-close') animation.cancel();
+    delete dialog.dataset.closing;
+}
+
 // ── No placeholder at a press ─────────────────────────────────────────────────────────────────────
 // A press lights its tab at once (no slide); the picture held while the view comes to the front is the view the user
 // was on, never a placeholder. A view comes back as it was left (the views are kept, or draw from what they kept), so
@@ -333,7 +474,13 @@ export function switchView(target, run) {
     if (target === view) return run();
     const from = view, leaving = markLeaving(from);
     const unmark = () => { if (leaving) delete leaving.dataset.fvLeaving; };
-    if (!canTransit()) { switching?.transition?.skipTransition?.(); try { return run(); } finally { unmark(); } }
+    if (!canTransit()) {
+        switching?.transition?.skipTransition?.();
+        // From one view to another, the old view stays until the new one is drawn (holdSwitch).
+        const token = from !== 'nodes' && target !== 'nodes' ? holdSwitch(from, target) : (releaseHold(), null);
+        let result;
+        try { result = run(); return result; } finally { unmark(); if (token) holdUntil(token, result); }
+    }
     switching?.transition?.skipTransition?.();
     // Phase times of the last switches (ms since the press), for tests/shell_switch_check.py.
     const mark = {target, from, press: performance.now()}, log = globalThis.__fvSwitches ||= [];
@@ -612,6 +759,6 @@ export function installShell({cover: wantCover = false} = {}) {
         event.stopImmediatePropagation();
         try { dialog.showModal(); } catch (error) { console.warn('FreeVideo view reopen:', error); }
     }, true);
-    globalThis.FreeVideoShell = {installed: true, view: currentView, onView, go, overlayHost, viewDialog, VIEWS, hideCover, settleShell, setTheme, setGlass, setTransitions, transitionMode, transitionsOn, setMaterial, setLook, switchView, switching: isSwitching, toastHost, statusAnchor, holdWhile};
+    globalThis.FreeVideoShell = {installed: true, view: currentView, onView, go, overlayHost, viewDialog, VIEWS, hideCover, settleShell, setTheme, setGlass, setTransitions, transitionMode, transitionsOn, setMaterial, setLook, switchView, holds, switching: isSwitching, toastHost, statusAnchor, holdWhile};
     return globalThis.FreeVideoShell;
 }
