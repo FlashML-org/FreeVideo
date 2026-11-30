@@ -5,9 +5,10 @@
 .fv-ed-track-head>svg{display:none}
 .fv-ed-track-head>span:not(.fv-ed-audio-track-controls){white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .fv-ed-audio-track-controls{display:flex;gap:1px;flex:none}
-.fv-ed-track-view .fv-ed-audio-track-switch{display:grid;place-items:center;padding:2px;width:22px;height:28px;border:0;border-radius:var(--fv-r-xs);background:transparent;opacity:.5;cursor:pointer}
+.fv-ed-track-view .fv-ed-audio-track-switch{display:grid;place-items:center;padding:2px;width:22px;height:28px;border:0;border-radius:var(--fv-r-xs);background:transparent;cursor:pointer}
 @media (max-width:480px){.fv-ed-track-view .fv-ed-audio-track-switch{width:24px}}
-.fv-ed-audio-track-switch:hover,.fv-ed-audio-track-switch[aria-pressed=true]{opacity:1!important}
+/* Available track-head switches are drawn at full strength in the head's colour; one that cannot be used is faded, keeps its focus and has no hover look. */
+.fv-ed-track-view :is(.fv-ed-audio-track-switch,.fv-ed-text-track-controls button):is(:disabled,[aria-disabled=true]){opacity:.35;cursor:default}
 .fv-ed-audio-track-switch[aria-pressed=true]{color:var(--fv-accent)!important}
 .fv-ed-track-row[data-muted=true] .fv-ed-clip{opacity:.45}
 .fv-ed-track-row[data-locked=true],.fv-ed-track-row[data-locked=true] *{cursor:not-allowed!important}

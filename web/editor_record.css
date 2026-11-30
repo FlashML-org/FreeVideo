@@ -1,14 +1,16 @@
-.fv-ed-record{grid-column:1/-1;grid-row:4;z-index:8;box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;column-gap:16px;min-height:60px;padding:10px 16px;border-top:1px solid var(--fv-border);border-bottom:1px solid var(--fv-border);background:var(--fv-card);color:var(--fv-ink);font:13px/1.4 var(--fv-font,system-ui);min-width:0}
+/* One row at every width: the microphone list, Start, the level and the line, with × at the row's end; what does not fit goes
+   to a row of its own (the line takes the full width), and the bar grows with it. */
+.fv-ed-record{grid-column:1/-1;grid-row:4;z-index:8;box-sizing:border-box;position:relative;display:flex;flex-wrap:wrap;align-items:center;column-gap:16px;row-gap:8px;min-height:60px;padding:10px 56px 10px 16px;border-top:1px solid var(--fv-border);border-bottom:1px solid var(--fv-border);background:var(--fv-card);color:var(--fv-ink);font:13px/1.4 var(--fv-font,system-ui);min-width:0}
 .fv-ed-record[hidden]{display:none}
-.fv-ed-record-side{display:flex;min-width:0}
-.fv-ed-record-center{display:flex;align-items:center;gap:14px;min-width:0}
-.fv-ed-record-close{justify-self:end}
+.fv-ed-record-side,.fv-ed-record-center{display:contents}
+.fv-ed-record-side[data-hx-nodev]{display:none}
 .fv-ed-record-device{appearance:none;flex:0 1 auto;width:auto;max-width:100%;height:32px;padding:0 12px;border:1px solid var(--fv-border);border-radius:var(--fv-r-lg);background:var(--fv-card);color:var(--fv-muted);font:inherit;text-overflow:ellipsis;cursor:pointer}
-.fv-ed-record-side>.fv-select{flex:0 1 auto;max-width:min(100%,260px)}
+.fv-ed-record-side>.fv-select{flex:0 1 320px;min-width:200px;max-width:320px}
+.fv-ed-record-side .fv-ed-record-device{width:100%}
 .fv-ed-record-device:hover:not(:disabled){color:var(--fv-ink)}
 .fv-ed-record-device:disabled{opacity:.5;cursor:default}
 /* The level is a row of dots that is always drawn, so it reads as a meter before anything is said; the lit part follows the voice. */
-.fv-ed-record-meter{flex:0 0 132px;height:8px;overflow:hidden;background:color-mix(in srgb,var(--fv-ink) 16%,transparent);-webkit-mask:repeating-linear-gradient(90deg,#000 0 4px,transparent 4px 8px);mask:repeating-linear-gradient(90deg,#000 0 4px,transparent 4px 8px)}
+.fv-ed-record-meter{flex:1 1 48px;min-width:48px;max-width:132px;height:8px;overflow:hidden;background:color-mix(in srgb,var(--fv-ink) 16%,transparent);-webkit-mask:repeating-linear-gradient(90deg,#000 0 4px,transparent 4px 8px);mask:repeating-linear-gradient(90deg,#000 0 4px,transparent 4px 8px)}
 .fv-ed-record-level{width:100%;height:100%;background:var(--fv-accent);transform:scaleX(0);transform-origin:left;transition:transform .08s linear}
 .fv-editor .fv-ed-record .fv-ed-record-main{flex:none;display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 18px 0 14px;border:1px solid color-mix(in srgb,var(--fv-danger,#d33) 55%,transparent);border-radius:var(--fv-r-lg);background:color-mix(in srgb,var(--fv-danger,#d33) 12%,var(--fv-card));color:var(--fv-ink);font:inherit;font-weight:var(--fv-semibold,600);cursor:pointer}
 .fv-ed-record-main::before{content:"";width:10px;height:10px;border-radius:var(--fv-r-pill);background:var(--fv-danger,#d33)}
@@ -18,27 +20,29 @@
 .fv-ed-record[data-phase=recording] .fv-ed-record-main::before{animation:fv-ed-record-pulse 1.2s ease-in-out infinite}
 .fv-editor .fv-ed-record .fv-ed-record-main:disabled{border-color:transparent;background:color-mix(in srgb,var(--fv-ink) 12%,transparent);color:var(--fv-muted);cursor:not-allowed}
 .fv-ed-record-main:disabled::before{background:var(--fv-muted)}
-.fv-ed-record-note{min-width:2.4em;color:var(--fv-muted);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.fv-ed-record-note{flex:1 1 auto;min-width:2.4em;color:var(--fv-muted);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.fv-ed-record-note[data-tone=error]{color:var(--fv-danger)}
 .fv-ed-record[data-phase=counting] .fv-ed-record-note{color:var(--fv-ink);font-size:22px;font-weight:var(--fv-semibold,600);line-height:1}
 .fv-ed-record[data-phase=recording] .fv-ed-record-note{color:var(--fv-ink);font-size:15px}
-.fv-editor .fv-ed-record .fv-ed-record-close{flex:none;width:28px;height:28px;border:0;border-radius:var(--fv-r-sm);background:transparent;color:var(--fv-muted);font-size:18px;line-height:1;cursor:pointer}
+.fv-editor .fv-ed-record .fv-ed-record-close{flex:none;width:28px;height:28px;border:0;border-radius:var(--fv-r-sm);background:transparent;color:var(--fv-muted);font-size:18px;line-height:1;cursor:pointer;position:absolute;top:14px;right:16px}
 .fv-ed-record-close:hover{background:color-mix(in srgb,var(--fv-ink) 10%,transparent)}
 @keyframes fv-ed-record-pulse{50%{opacity:.45}}
 @keyframes fv-ed-record-land{from{box-shadow:0 0 0 3px var(--fv-accent)}to{box-shadow:0 0 0 3px transparent}}
 .fv-ed-clip[data-landed=true]{animation:fv-ed-record-land 1.4s ease-out}
 @media (prefers-reduced-motion:reduce){.fv-ed-record-main::before,.fv-ed-clip[data-landed=true]{animation:none!important}.fv-ed-record-level{transition:none}}
 @media (max-width:760px){
- .fv-ed-record{grid-column:1;grid-template-columns:minmax(0,1fr) auto;row-gap:8px;padding:10px 12px}
- .fv-ed-record-center{grid-column:1;grid-row:1;gap:10px}
- .fv-ed-record-close{grid-column:2;grid-row:1}
- .fv-ed-record-side{grid-column:1/-1;grid-row:2}
- .fv-ed-record-side[data-hx-nodev]{display:none}
- .fv-ed-record-meter{flex:1 1 48px;min-width:48px}
+ .fv-ed-record{grid-column:1;padding:10px 52px 10px 12px;column-gap:10px}
+ .fv-editor .fv-ed-record .fv-ed-record-close{right:12px}
+ /* The row keeps the generation bar's height (see below); the bar keeps its own and sits on the toolbar. */
+ .fv-studio.fv-editor .fv-ed-record{height:auto;align-self:end}
 }
 
 /* The recording sub-track sits one level under a1, with the same head as the other sound tracks. */
 .fv-ed-track-row[data-sub=true] .fv-ed-track-empty{opacity:.8}
-/* The bar takes the generation bar's place while it is open, so the row is only as tall as the bar. */
-.fv-studio.fv-editor[data-hx-rec] .fv-ed-genbar{display:none}
-.fv-ed-audio-track-switch:disabled{opacity:.35;cursor:default}
+/* The bar takes the generation bar's place while it is open. The generation bar keeps its room (unseen, out of reach),
+   so the row keeps its height and the toolbar with the Record key below it stays where it was. */
+.fv-studio.fv-editor[data-hx-rec] .fv-ed-genbar{visibility:hidden}
+/* Where that row has a fixed height, it grows when what the bar shows is taller (editor_record.js fit measures it);
+   narrower windows give the row the height of what it holds anyway. */
+@media (min-width:681px){.fv-studio.fv-editor[data-hx-rec]{--fv-ed-generation-row:max(calc(60px + var(--fv-ed-description-growth,0px) + var(--fv-ed-note-growth,0px)),var(--fv-ed-record-h,0px))}}
 .fv-ed-record-meter[hidden]{display:none}

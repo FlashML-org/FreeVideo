@@ -4,6 +4,7 @@ import {registerMenuItem} from './editor_menu.js';
 import {skinSelect} from './fv_select.js';
 import {COUNTDOWN_SECONDS, elapsedText, deviceName, recordable, recordRange, landingTrack, replacesTake, secondsOf, takeName, level, mixdown, encodeWav, takeLedger} from './editor_record_model.js';
 import {tip} from './editor_tips.js';
+import {holdShortWordsIn} from './i18n.js';
 const el = (tag, cls, text) => { const node = document.createElement(tag); if (cls) node.className = cls; if (text != null) node.textContent = text; return node; };
 let styled = false;
 function styles() {
@@ -12,7 +13,7 @@ function styles() {
 }
 const MIC_PATH = 'M8 1.5a2.5 2.5 0 0 0-2.5 2.5v4a2.5 2.5 0 0 0 5 0V4A2.5 2.5 0 0 0 8 1.5M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5M5.5 14.5h5';
 
-export function createEditorRecord({state, player, library, t, error = () => {}, notify = () => {}, bar: host, button: toolbarButton}) {
+export function createEditorRecord({state, player, library, t, error = () => {}, notify = () => {}, changed = () => {}, bar: host, button: toolbarButton}) {
     styles();
     const bar = el('div', 'fv-ed-record'); bar.hidden = true; bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', t('Record', '录音'));
     const devices = el('select', 'fv-ed-record-device'); devices.setAttribute('aria-label', t('Microphone', '麦克风')); devices.hidden = true;
@@ -22,10 +23,28 @@ export function createEditorRecord({state, player, library, t, error = () => {},
     const close = el('button', 'fv-ed-record-close', '×'); close.type = 'button'; close.setAttribute('aria-label', t('Close', '关闭'));
     const side = el('div', 'fv-ed-record-side'), center = el('div', 'fv-ed-record-center');
     side.append(skinSelect(devices)); center.append(main, meter, note); bar.append(side, center, close);
+    // The editor's row for this bar is as tall as what the bar shows: a line on a row of its own makes it taller (editor.css
+    // --fv-ed-generation-row, set from --fv-ed-record-h while the bar is open in editor_record.css).
+    const fit = () => {
+        const editor = bar.closest('.fv-editor');
+        if (!editor) return;
+        if (bar.hidden) { editor.style.removeProperty('--fv-ed-record-h'); return; }
+        const top = bar.getBoundingClientRect().top, parts = [side.firstElementChild, main, meter, note].filter(part => part?.getClientRects().length);
+        const bottom = Math.max(top, ...parts.map(part => part.getBoundingClientRect().bottom));
+        editor.style.setProperty('--fv-ed-record-h', `${Math.ceil(bottom - top + parseFloat(getComputedStyle(bar).paddingBottom || '0') + 1)}px`);
+    };
+    const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => fit()) : null;
+    resize?.observe(bar); resize?.observe(note);
     tip(close, {name: t('Close recorder', '关闭录音条'), use: t('Fold the record bar away', '收起录音条'), key: 'Esc'});
     tip(devices, {name: t('Microphone', '麦克风'), use: t('Choose which microphone records', '选择用哪个麦克风录音')});
 
+    // Recording is under way from the bar opening until it closes, and while a take it made is being placed; the timeline
+    // shows the empty recording track meanwhile and hears of each change.
+    let placing = false, active = false;
+    const tell = () => { if (active !== (!bar.hidden || placing)) { active = !active; changed(active); } };
     let phase = 'idle', denied = false, stream = null, recorder = null, chunks = [], context = null, frame = null, timers = [], disposed = false, session = 0, ticker = null, listening = null, startedAt = 0;
+    // Why the microphone did not open last time (failureKind), and whether the one chosen before was gone and the system default opened instead.
+    let failure = null, switched = false;
     // Takes this view has made or replaced; the editor deletes the ones no part uses once the edit's history is gone.
     const takes = takeLedger();
     const clear = () => { timers.forEach(clearTimeout); timers = []; clearInterval(ticker); ticker = null; };
@@ -38,46 +57,73 @@ export function createEditorRecord({state, player, library, t, error = () => {},
     let queue = Promise.resolve();
     const listen = () => queue = queue.then(listening_);
     async function listening_() {
+        failure = null; switched = false;
         if (disposed || bar.hidden) return false;
         if (stream && listening === devices.value) return true;
         release();
-        const mine = session;
+        const mine = session, wanted = devices.value;
         try {
-            const next = await media().getUserMedia({audio: devices.value ? {deviceId: {exact: devices.value}} : true});
+            let next;
+            try { next = await media().getUserMedia({audio: wanted ? {deviceId: {exact: wanted}} : true}); }
+            catch (error) {
+                // The microphone chosen before is unplugged: the system default once, and the line says so.
+                if (!wanted || failureKind(error) !== 'none') throw error;
+                next = await media().getUserMedia({audio: true}); switched = true;
+            }
             if (mine !== session || disposed || bar.hidden) { next.getTracks().forEach(track => track.stop()); return false; }
-            stream = next; listening = devices.value; context = new AudioContext();
+            stream = next; context = new AudioContext();
+            listening = switched ? next.getAudioTracks()[0]?.getSettings?.().deviceId || '' : wanted;
             const analyser = context.createAnalyser(); analyser.fftSize = 1024;
             context.createMediaStreamSource(stream).connect(analyser);
             const block = new Float32Array(analyser.fftSize);
             const loop = () => { analyser.getFloatTimeDomainData(block); fill.style.transform = `scaleX(${level(block)})`; frame = requestAnimationFrame(loop); };
             loop(); return true;
-        } catch { return false; }
+        } catch (error) { failure = failureKind(error); return false; }
     }
     function paint() {
         main.textContent = phase === 'idle' ? t('Start recording', '开始录音') : t('Stop', '停止');
         main.disabled = denied && phase === 'idle'; meter.hidden = main.disabled; devices.disabled = phase !== 'idle';
         bar.dataset.phase = phase;
         toolbarButton?.setAttribute('aria-pressed', String(!bar.hidden));
+        fit();
+        tell();
     }
-    const say = text => { note.textContent = text; };
-    const denial = () => { denied = true; say(t('Microphone access was not granted.', '未获得麦克风权限。')); paint(); };
+    // A failure to open the microphone is said in the error style; every other line in the plain one. In Russian and
+    // Ukrainian a short word stays on the line of the word after it.
+    const say = (text, tone = '') => { note.textContent = text; holdShortWordsIn(note); if (tone) note.dataset.tone = tone; else delete note.dataset.tone; fit(); };
+    // No microphone at all, one another program holds, or access refused: each says what to do about it.
+    const denial = () => {
+        denied = true;
+        say(failure === 'none' ? t('No microphone was found. Connect one, then choose "Record" again.', '未检测到麦克风。请连接麦克风后，再点一次“录音”。')
+            : failure === 'busy' ? t('Another program is using the microphone. Close that program, then choose "Record" again.', '有其他程序正在使用麦克风。请关闭该程序，再点一次“录音”。')
+            : t('Microphone access was not granted.', '未获得麦克风权限。'), 'error');
+        paint();
+    };
     const media = () => globalThis.navigator?.mediaDevices;
+    // getUserMedia's refusals by what the person can do about them.
+    const failureKind = error => ['NotFoundError', 'OverconstrainedError', 'DevicesNotFoundError'].includes(error?.name) ? 'none'
+        : ['NotReadableError', 'AbortError', 'TrackStartError'].includes(error?.name) ? 'busy' : 'denied';
 
+    const audioInputs = async () => (await media().enumerateDevices()).filter(device => device.kind === 'audioinput');
+    // Chrome lists the default and communications choices again under the real device's name: they are left out when a real one exists.
+    const choices = all => { const real = all.filter(device => !['default', 'communications'].includes(device.deviceId)); return real.length ? real : all.slice(0, 1); };
+    const list = inputs => {
+        devices.replaceChildren(...inputs.map((device, index) => { const option = el('option', null, deviceName(device.label, index + 1, t)); option.value = device.deviceId; return option; }));
+        devices.hidden = inputs.length < 2;
+    };
     // Opening the bar asks for the microphone once, so the choice of devices can carry their names.
     async function probe() {
-        const mine = ++session;
+        const mine = ++session, tried = devices.value;
         try {
             if (!media()?.getUserMedia) throw new Error('unavailable');
             if (!await listen()) throw new Error('denied');
             if (mine !== session || disposed) return;
             denied = false; say('');
-            const all = (await media().enumerateDevices()).filter(device => device.kind === 'audioinput');
-            // Chrome lists the default and communications choices again under the real device's name: they are left out when a real one exists.
-            const real = all.filter(device => !['default', 'communications'].includes(device.deviceId)), inputs = real.length ? real : all.slice(0, 1);
+            const replaced = switched;
+            const all = await audioInputs(), inputs = choices(all);
             // The microphone the stream was opened on, when one was chosen before (the bar opened again): it stays shown and listened to.
             const opened = stream && listening && inputs.some(device => device.deviceId === listening) ? listening : null;
-            devices.replaceChildren(...inputs.map((device, index) => { const option = el('option', null, deviceName(device.label, index + 1, t)); option.value = device.deviceId; return option; }));
-            devices.hidden = inputs.length < 2;
+            list(inputs);
             if (opened) devices.value = opened;
             else {
                 // The stream was opened on the system default: show the real device behind it, or open the one shown when none is known.
@@ -87,8 +133,23 @@ export function createEditorRecord({state, player, library, t, error = () => {},
                 if (stream) listening = match || inputs.length < 2 ? devices.value : null;
                 if (stream && listening === null) await listen();
             }
+            const name = devices.selectedOptions[0]?.textContent;
+            if (replaced && name) say(t('The microphone chosen before is not connected. "{name}" is used instead.', '之前选的麦克风未连接，已改用“{name}”。', {name}));
             paint();
-        } catch { if (mine === session && !disposed) denial(); }
+        } catch {
+            if (mine !== session || disposed) return;
+            // Another program holds this microphone: the list stays and shows the one that failed, so choosing another one
+            // is a change (the system default's real device when none was chosen).
+            if (failure === 'busy') try {
+                const all = await audioInputs();
+                if (mine !== session || disposed) return;
+                const inputs = choices(all), behind = all.find(device => device.deviceId === 'default' && device.groupId);
+                list(inputs);
+                const failed = inputs.some(device => device.deviceId === tried) ? tried : behind && inputs.find(device => device.groupId === behind.groupId)?.deviceId;
+                if (failed) devices.value = failed;
+            } catch { /* the line still says what happened */ }
+            if (mine === session && !disposed) denial();
+        }
     }
     function open() {
         if (disposed || !bar.hidden) return;
@@ -112,7 +173,7 @@ export function createEditorRecord({state, player, library, t, error = () => {},
         if (phase !== 'idle' || denied) return;
         const selection = state.selection, range = recordRange(selection, state.playhead);
         if (!landingTrack(state.record, selection, range.start, range.frames ?? 1)) {
-            say(t('The recording track is locked.', '录音轨已锁定。')); return;
+            say(t('The Voice track is locked. Unlock it with the lock on its track head.', '录音轨已锁定。请点轨道头上的锁解锁。'), 'error'); return;
         }
         const mine = ++session;
         phase = 'counting'; paint();
@@ -157,11 +218,11 @@ export function createEditorRecord({state, player, library, t, error = () => {},
         phase = 'idle'; say(''); paint();
         const asked = leaving; leaving = false;
         if (!file) { notify(t('Nothing was recorded.', '没有录到声音。')); if (asked) { bar.hidden = true; release(); paint(); } return; }
-        bar.hidden = true; release(); paint();
+        placing = true; bar.hidden = true; release(); paint();
         const before = new Set(state.record.tracks.flatMap(item => item.clips.map(clip => clip.id)));
         const track = landingTrack(state.record, selection, range.start, frames) ?? undefined, replace = track === 'a3' && replacesTake(state.record, range.start, frames);
         if (replace) takes.covering(state.record, range.start, frames);
-        await library.importFiles([file], {at: range.start, track, replace: track === 'a3'});
+        try { await library.importFiles([file], {at: range.start, track, replace: track === 'a3'}); } finally { placing = false; tell(); }
         takes.landed(state.record, before);
         land(before);
         if (replace) notify(t('Replaced the earlier recording in this range.', '已替换这一段原有的录音。'));
@@ -192,7 +253,8 @@ export function createEditorRecord({state, player, library, t, error = () => {},
         if (key === 'r' && !event.target?.closest?.('select') && !event.repeat) { event.preventDefault(); main.onclick(); return true; }
         return false;
     }
-    devices.onchange = () => { if (!bar.hidden && phase === 'idle') listen(); };
+    // A microphone that opens takes back a failure the one before it left (a greyed Start and its line).
+    devices.onchange = () => { if (!bar.hidden && phase === 'idle') listen().then(ok => { if (ok && denied) { denied = false; say(''); paint(); } else if (!ok && failure) denial(); }); };
     main.onclick = () => phase === 'idle' ? begin() : stop();
     close.onclick = hide;
     if (toolbarButton) toolbarButton.onclick = () => bar.hidden ? open() : hide();
@@ -203,6 +265,6 @@ export function createEditorRecord({state, player, library, t, error = () => {},
     const unsubscribe = state.subscribe(event => { if (event.type === 'selection' && toolbarButton) toolbarButton.disabled = !recordable(state.selection); });
     if (toolbarButton) toolbarButton.disabled = !recordable(state.selection);
     paint();
-    return {element: bar, open, hide, keyboard: keys, unusedTakes: record => takes.unused(record), forgetTakes: ids => takes.forget(ids), get phase() { return phase; }, dispose() { disposed = true; unregister(); unsubscribe(); abort(); release(); bar.remove(); }};
+    return {element: bar, open, hide, keyboard: keys, unusedTakes: record => takes.unused(record), forgetTakes: ids => takes.forget(ids), get phase() { return phase; }, get active() { return active; }, dispose() { disposed = true; resize?.disconnect(); bar.closest('.fv-editor')?.style.removeProperty('--fv-ed-record-h'); unregister(); unsubscribe(); abort(); release(); bar.remove(); }};
 }
 export const RECORD_ICON = MIC_PATH;

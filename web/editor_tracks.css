@@ -227,7 +227,7 @@
 
 /* Track head switches are 28 px targets (they were 22 × 28); the narrow-width Audio 2 key shows its sign alone. */
 .fv-studio.fv-editor .fv-ed-track-view .fv-ed-audio-track-switch,.fv-studio.fv-editor .fv-ed-track-view .fv-ed-text-track-controls button{width:28px;min-width:28px;height:28px;border-radius:var(--fv-r-sm)}
-.fv-studio.fv-editor .fv-ed-track-view .fv-ed-audio-track-switch:hover{background:var(--fv-ctl-bg)}
+.fv-studio.fv-editor .fv-ed-track-view .fv-ed-audio-track-switch:hover:not(:disabled,[aria-disabled=true]){background:var(--fv-ctl-bg)}
 /* The heads have their final width from the first frame, before the switches are drawn (they no longer widen on arrival);
    a language whose longest track name needs more room adds the difference (editor_tracks.js fitHeads). */
 @media(min-width:521px){.fv-studio.fv-editor .fv-ed-track-view,.fv-studio.fv-editor .fv-ed-track-view[data-track-switches=true]{--fv-ed-head-width:calc(184px + var(--fv-ed-head-width-extra, 0px))}}

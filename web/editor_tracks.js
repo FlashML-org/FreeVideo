@@ -185,6 +185,20 @@ export function settle(node, dx, dy = 0, velocity = 0) {
 const sourceKey = clip => clip.source ? `${clip.source.kind}:${clip.source.id}` : null;
 const busy = clip => ['queued', 'running'].includes(clip.pending);
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+// How long the recording track takes to open and to close, and the decelerating curve both use (the editor's ease-out,
+// cubic-bezier(.2, .8, .2, 1)): it never passes its end.
+export const VOICE_OPEN_MS = 200, VOICE_CLOSE_MS = 135;
+export function decelerate(x) {
+    if (!(x > 0)) return 0;
+    if (x >= 1) return 1;
+    let t = x;
+    for (let i = 0; i < 12; i++) {
+        const error = .6 * t * (1 - t) ** 2 + .6 * t * t * (1 - t) + t ** 3 - x, slope = .6 * (1 - t) ** 2 + 2.4 * t * t;
+        if (Math.abs(error) < 1e-7 || !slope) break;
+        t = clamp(t - error / slope, 0, 1);
+    }
+    return 2.4 * t * (1 - t) ** 2 + 3 * t * t * (1 - t) + t ** 3;
+}
 const mountedStates = new WeakSet();
 const create = (tag, className, text) => {
     const element = document.createElement(tag);
@@ -268,6 +282,8 @@ export function createTracks(host, {state, sources = {}, t = translatorFor(null,
 
     const rows = new Map(), clips = new Map(), progresses = new Map(), waveforms = new Map(), beatTimes = new Map();
     let disposed = false, gesture = null, pointerFrame = null, pointerEvent = null;
+    // The height the rows take, without the room kept at their foot for the recording track (fitRows).
+    let rowsHeight = null;
     let previewSelection = null, selected = new Set(), estimateToken = 0, estimateTimer = null;
     let autoFrame = null, dragX = 0, cachedPoints = [], cachedPlan = '', plannedBorders = [];
     let beatSignature = '', contentWidth = 0, lastRuler = '', dropPoint = null, draggedSource = null, dropPreviewKey = '';
@@ -536,7 +552,7 @@ export function createTracks(host, {state, sources = {}, t = translatorFor(null,
         element.style.setProperty('--fv-ed-track-offset', `${-top}px`);
         // Keep the handle beside the fixed ruler; the line still ends at the last row.
         playhead.style.top = `${18 + top}px`;
-        playhead.style.height = `${Math.max(0, parseFloat(content.style.height) - 34 - 18 - top)}px`;
+        playhead.style.height = `${Math.max(0, (rowsHeight ?? parseFloat(content.style.height) - 34) - 18 - top)}px`;
     }
     // Rows taller than the timeline: the sound lanes give up height first, evenly, down to what a track head's switches
     // need (28 px buttons); the picture row and text rows keep theirs. Past that the timeline scrolls, and a fade at its foot
@@ -545,25 +561,36 @@ export function createTracks(host, {state, sources = {}, t = translatorFor(null,
     const soundMinimum = () => touchRows?.matches ? 46 : 30;
     let rowOrder = [];
     function fitRows() {
-        const natural = rowOrder.reduce((sum, row) => sum + row.natural + 6, 24) - 6, sound = rowOrder.filter(row => row.sound);
-        const over = natural - scroll.clientHeight, spare = Math.min(...sound.map(row => row.natural)) - soundMinimum();
+        const share = row => row.reveal ?? 1;
+        // While the edit has the recording track its lane is part of the rows' area, in sight or not: the part of it not
+        // shown (all of it while out of sight, less as it opens) stays as room at the foot, so the timeline keeps one
+        // height and the track comes and goes inside it; the rows above it stay where they are. The room never takes
+        // height from the tracks in sight, and an edit with separated sound (which keeps the track for its layout) keeps none.
+        const voiceRow = rowOrder.find(row => row.voice), tracksNow = state.record.tracks, separated = tracksNow.some(track => track.stem);
+        const band = tracksNow.some(track => track.id === 'a3') && !separated ? (1 - (voiceRow ? share(voiceRow) : 0)) * (laneHeight() + 6) : 0;
+        const natural = rowOrder.reduce((sum, row) => sum + (row.natural + 6) * share(row), 24) - 6, sound = rowOrder.filter(row => row.sound);
+        // The recording track in sight with nothing on it (recording, or a stretch chosen there) takes no height from the
+        // other tracks and, with separated sound, does not make the timeline taller: it scrolls into view instead (revealVoice).
+        const passing = voiceRow && !tracksNow.find(track => track.id === 'a3')?.clips.length ? (voiceRow.natural + 6) * share(voiceRow) : 0;
+        const over = natural - passing - scroll.clientHeight, spare = Math.min(...sound.map(row => row.natural)) - soundMinimum();
         const cut = scroll.clientHeight && over > 0 && sound.length ? clamp(Math.ceil(over / sound.length), 0, Math.max(0, spare)) : 0;
         let top = 24;
         for (const row of rowOrder) {
-            const height = row.natural - (row.sound ? cut : 0);
+            row.full = Math.round((row.natural - (row.sound ? cut : 0)) * 100) / 100;
+            const height = Math.round(row.full * share(row) * 100) / 100;
             if (row.top !== top || row.height !== height) {
                 row.top = top; row.height = height;
                 row.element.style.top = row.head.style.top = `${top}px`;
                 row.element.style.height = row.head.style.height = `${height}px`;
             }
-            top += height + 6;
+            top += height + 6 * share(row);
         }
         addAudio.style.top = `${top}px`;
         // The key that removes Audio 2 stands in that head's icon, so it moves whenever the rows are fitted.
         const second = rows.get('a2');
         if (second) addAudio.style.setProperty?.('--fv-ed-remove-top', `${second.top + second.height / 2 - 14}px`);
-        content.dataset.fit = String(natural + 34);
-        setTrackHeight(top - 6);
+        content.dataset.fit = String(Math.round((separated ? natural - passing : natural + band) * 100) / 100 + 34);
+        rowsHeight = top - 6; setTrackHeight(top - 6 + band);
     }
     function setTrackHeight(height) {
         // The heads' 6px gap and 28px audio button belong to the same scroll extent.
@@ -684,14 +711,73 @@ export function createTracks(host, {state, sources = {}, t = translatorFor(null,
         item.element.style.setProperty('--fv-ed-progress', String(clamp(Number(value.fraction) || 0, 0, 1)));
         item.component?.update(value);
     }
+    // The model keeps a2 and a3 so the separated parts sit at fixed places; while they hold nothing they stay out of sight.
+    // The recording track (a3) with no parts is out of sight in any edit until it is used: while the record bar is open or
+    // a take is being placed, or while a stretch is chosen on it alone (where the Narration entry puts its line). It stays
+    // in the record either way.
+    const onRecordingTrack = value => value?.kind === 'gap' ? value.track === 'a3' : value?.kind === 'range' && value.tracks.length === 1 && value.tracks[0] === 'a3';
+    const outOfSight = (record, track) => track.kind === 'audio' && !track.stem && !track.clips.length && (track.id === 'a3'
+        ? !actions.recordingActive?.() && !onRecordingTrack(state.selection) : track.id !== 'a1' && record.tracks.some(row => row.stem));
+    // A choice made or dropped on the empty recording track brings it into sight or out of it.
+    const recordingTrackTurns = () => { const track = state.record.tracks.find(row => row.id === 'a3'); return !!track && rows.has('a3') === outOfSight(state.record, track); };
+    // The recording track opens downward under the first sound track: the rows below it move down and nothing above it
+    // moves (the room is kept in the timeline's height while the edit has the track, see fitRows). It opens over 200 ms
+    // and closes over 135 ms, decelerating; with reduced motion, or no way to ask, it is there or gone at once.
+    const motion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+    const voice = {shown: 1, to: 1, frame: null, follow: false, before: null, leaving: 0};
+    // The recording track in view: the timeline scrolls inside itself just enough to show it whole once open (the ruler
+    // stays over the top 24 px), `progress` of the way there from where it was, in step with the opening row.
+    function revealVoice(progress = 1) {
+        const row = rows.get('a3'), height = scroll.clientHeight, start = voice.before;
+        if (!row || !height || start === null) return;
+        const bottom = row.top + (row.full ?? row.height);
+        const target = bottom > start + height ? bottom - height : row.top - 24 < start ? Math.max(0, row.top - 24) : start;
+        scroll.scrollTop = start + (target - start) * progress;
+    }
+    function restoreScroll() {
+        if (voice.before === null) return;
+        scroll.scrollTop = voice.before; voice.before = null;
+    }
+    let drawn = false, shownRecord = null;
+    function openVoice(to) {
+        if (voice.to === to && (voice.frame !== null || voice.shown === to)) return;
+        cancelAnimationFrame(voice.frame); voice.frame = null; voice.to = to;
+        // Opening, the timeline follows the row into view (where it was scrolled is kept, and given back on closing).
+        if (to) { voice.follow = true; if (voice.before === null) voice.before = scroll.scrollTop; } else voice.leaving = scroll.scrollTop;
+        if (!motion || motion.matches) { voice.shown = to; return; }
+        const from = voice.shown, began = performance.now(), length = (to ? VOICE_OPEN_MS : VOICE_CLOSE_MS) * Math.abs(to - from);
+        const step = now => {
+            if (disposed) return;
+            const done = clamp(((now ?? performance.now()) - began) / Math.max(1, length), 0, 1);
+            voice.shown = from + (to - from) * decelerate(done);
+            const row = rows.get('a3');
+            if (done >= 1) { voice.frame = null; voice.shown = to; }
+            if (row) { row.reveal = voice.shown; row.element.style.overflow = row.head.style.overflow = voice.shown < 1 ? 'hidden' : ''; }
+            // Closed: the row goes (it holds nothing), and the rows below have already come up into its place.
+            if (row && done >= 1 && !to) { row.element.remove(); row.head.remove(); rows.delete('a3'); rowOrder = rowOrder.filter(item => item !== row); fitHeads(); }
+            fitRows();
+            if (to && voice.follow) { revealVoice(decelerate(done)); if (done >= 1) voice.follow = false; }
+            // Closing, the timeline goes back in step with the row, to where it was before it opened.
+            if (!to && voice.before !== null) { if (done >= 1) restoreScroll(); else scroll.scrollTop = voice.before + (voice.leaving - voice.before) * voice.shown; }
+            if (done < 1) voice.frame = requestAnimationFrame(step);
+        };
+        voice.frame = requestAnimationFrame(step);
+    }
     function renderRecord() {
         const openFailure = !popover.hidden && failedPopoverId;
         selectGestures.finish(null, true);
         cachedPlan = ''; popover.hidden = true;
         const record = state.record, retained = new Set();
-        // The model keeps a2 and a3 so the separated parts sit at fixed places; while they hold nothing they stay out of sight.
-        const separated = record.tracks.some(track => track.stem);
-        const tracks = displayTracks(record).filter(track => !(separated && track.kind === 'audio' && !track.stem && track.id !== 'a1' && !track.clips.length));
+        const voiceTrack = record.tracks.find(track => track.id === 'a3'), wanted = !!voiceTrack && !outOfSight(record, voiceTrack);
+        // Another edit, or the first drawing, shows the recording track as it is; a change in this edit opens or closes it.
+        const settled = !drawn || shownRecord !== record.id; drawn = true; shownRecord = record.id;
+        if (settled) { cancelAnimationFrame(voice.frame); voice.frame = null; voice.shown = voice.to = wanted ? 1 : 0; voice.follow = false; voice.before = null; }
+        else if (wanted && !rows.has('a3')) { voice.shown = 0; voice.to = 0; openVoice(1); }
+        else if (!wanted && rows.has('a3') && voiceTrack) openVoice(0);
+        else if (!wanted) { cancelAnimationFrame(voice.frame); voice.frame = null; voice.shown = voice.to = 0; }
+        else openVoice(1);
+        const closing = !wanted && voice.shown > 0 && rows.has('a3');
+        const tracks = displayTracks(record).filter(track => !outOfSight(record, track) || (closing && track.id === 'a3'));
         const twoAudio = tracks.some(track => track.id === 'a2');
         const STEM_NAMES = {dialogue: t('Dialogue', '人声'), music: t('Music', '音乐'), ambience: t('Ambience', '环境声')};
         let top = 24, parted = false;
@@ -708,7 +794,10 @@ export function createTracks(host, {state, sources = {}, t = translatorFor(null,
                 const head = create('div', 'fv-ed-track-head'); head.dataset.track = track.id;
                 const glyph = track.kind === 'audio' ? (track.stem ? 'audio' : track.id === MUSIC_TRACK ? 'music' : track.id === 'a3' ? 'mic' : 'audio') : track.kind;
                 head.append(icon(glyph), create('span', '', name)); cutTip(head, name, head.querySelector('span'));
-                heads.append(head); content.insertBefore(node, overlays);
+                // A row that comes into sight later (the recording track, for one) takes its place in the order, for Tab as for the eye.
+                const next = tracks.slice(tracks.indexOf(track) + 1).map(later => rows.get(later.id)).find(Boolean);
+                if (next?.head.parentNode === heads) heads.insertBefore(head, next.head); else heads.append(head);
+                content.insertBefore(node, next?.element.parentNode === content ? next.element : overlays);
                 row = {element: node, head, empty}; rows.set(track.id, row); parted ||= !!track.stem;
             }
             row.head.querySelector('span').textContent = name; cutTip(row.head, name, row.head.querySelector('span'));
@@ -724,6 +813,8 @@ export function createTracks(host, {state, sources = {}, t = translatorFor(null,
             // A picture track with any block description grows a strip for it under the pictures.
             const noted = !!actions.describedTrack?.(track); row.element.dataset.noted = String(noted);
             row.natural = track.kind === 'video' ? 64 + (noted ? 22 : 0) : laneHeight(); row.sound = track.kind === 'audio';
+            row.voice = track.id === 'a3'; row.reveal = row.voice ? voice.shown : 1;
+            row.element.style.overflow = row.head.style.overflow = row.reveal < 1 ? 'hidden' : '';
             row.top = top; row.height = row.natural; order.push(row);
             row.element.style.top = row.head.style.top = `${top}px`;
             row.element.style.height = row.head.style.height = `${row.height}px`;
@@ -798,6 +889,9 @@ export function createTracks(host, {state, sources = {}, t = translatorFor(null,
         }
         rowOrder = order; fitRows();
         for (const [id, row] of rows) if (!tracks.some(track => track.id === id)) { row.element.remove(); row.head.remove(); rows.delete(id); }
+        // Opened or closed at once (reduced motion): into view, or back to where it was, in the same step.
+        if (voice.frame === null && voice.follow && voice.to) { revealVoice(); voice.follow = false; }
+        if (voice.frame === null && !voice.to && !rows.has('a3')) restoreScroll();
         for (const [id, item] of clips) if (!retained.has(id)) { item.component?.dispose(); item.element.remove(); clips.delete(id); progresses.delete(id); }
         heads.append(addAudio);
         addAudio.disabled = tracks.find(track => track.id === 'a2')?.clips.some(busy) || false;
@@ -1552,7 +1646,7 @@ export function createTracks(host, {state, sources = {}, t = translatorFor(null,
                 JSON.stringify(model.find(state.record, clip.id)) === JSON.stringify(clip)))) stopPointer(null, true);
             if (gesture) cachedPoints = allPoints(gesture.ids);
             renderRecord();
-        } else if (event.type === 'selection') renderSelection();
+        } else if (event.type === 'selection') { if (recordingTrackTurns()) { renderRecord(); audioControls.refresh(); } else renderSelection(); }
         else if (event.type === 'playhead') renderPlayhead();
         else if (event.type === 'zoom') { if (gesture) stopPointer(null, true); layout(); }
     });
@@ -1624,7 +1718,7 @@ export function createTracks(host, {state, sources = {}, t = translatorFor(null,
             disposed = true; clearTimeout(blockedTimer); unsubscribe(); observer.disconnect(); headObserver?.disconnect(); headsSize?.disconnect(); listeners.forEach(remove => remove());
             audioControls.dispose();
             addAudio.onkeydown = null;
-            cancelAnimationFrame(pointerFrame); stopAutoScroll(); clearTimeout(estimateTimer); estimateToken++;
+            cancelAnimationFrame(pointerFrame); cancelAnimationFrame(voice.frame); stopAutoScroll(); clearTimeout(estimateTimer); estimateToken++;
             clips.forEach(item => item.component?.dispose()); element.remove();
         }};
 }
