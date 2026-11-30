@@ -327,6 +327,9 @@ function surroundings(element) {
         const rect = visibleRect(layer);
         if (rect && rect.width * rect.height < innerWidth * innerHeight * 0.5) avoid.push(rect);
     }
+    // A control that asks for its tip below (data-fv-tip-side="below", on it or a wrapper) gets it there when it fits, even
+    // over the picture, and above only when it does not: a tip above it would cover the bar it stands under.
+    if (element.closest('[data-fv-tip-side=below]')) return {avoid, prefer: ['below', 'above', 'right', 'left'], around};
     // The user's picture: the main block's video, image or canvas, unless the control sits on it.
     for (const picture of document.querySelectorAll('[data-fv-main] :is(video,img,canvas),.fv-library-viewer :is(video,img)')) {
         if (picture.contains(element)) continue;

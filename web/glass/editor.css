@@ -62,7 +62,7 @@ dialog.fv-studio.fv-editor:not([open]){display:none!important}
 .fv-editor .fv-ed-project-row .fv-ed-name{border-radius:var(--fv-r-md);color:var(--fv-fg)}
 .fv-editor .fv-ed-project-row .fv-ed-name:hover{background:var(--fv-ctl-bg)}
 .fv-editor .fv-ed-save-state{background:var(--fv-ctl-bg);color:var(--fv-fg3)}
-.fv-editor .fv-ed-save-state[data-state=unsaved]{background:var(--fv-warn-soft);color:var(--fv-warn)}
+.fv-editor .fv-ed-save-state[data-state=unsaved]{background:color-mix(in srgb,var(--fv-warning) 14%,transparent);color:var(--fv-warning)}
 .fv-studio.fv-editor .fv-ed-export-box>.fv-ed-export-main,.fv-studio.fv-editor .fv-primary{background:var(--fv-accent-fill);border-color:transparent;color:#fff;
   box-shadow:inset 0 1px 0 rgb(255 255 255 / .22),inset 0 -1px 0 rgb(0 0 0 / .12),0 8px 20px -10px rgb(15 116 214 / .75)}
 .fv-studio.fv-editor .fv-ed-export-box>.fv-ed-export-main:hover,.fv-studio.fv-editor .fv-primary:hover{background:var(--fv-accent-fill-hover,var(--fv-accent-fill));color:#fff}

@@ -383,10 +383,12 @@
 .fv-ed-save-state{flex:none;display:inline-flex;align-items:center;gap:8px;height:24px;padding:0 8px;border-radius:var(--fv-r-pill);font-size:12px;color:var(--fv-muted);white-space:nowrap}
 .fv-ed-save-state::before{content:"";width:7px;height:7px;border-radius:var(--fv-r-pill);background:var(--fv-success)}
 .fv-ed-save-state[data-state=saving]::before{background:var(--fv-accent)}
-.fv-ed-save-state[data-state=unsaved]{color:var(--fv-danger);background:var(--fv-danger-subtle)}
-.fv-ed-save-state[data-state=unsaved]::before{background:var(--fv-danger)}
+/* Not saved is a caution, not an error: the changes are still here (a loss is said by its own notice). */
+.fv-ed-save-state[data-state=unsaved]{color:var(--fv-warning);background:color-mix(in srgb,var(--fv-warning) 14%,transparent)}
+.fv-ed-save-state[data-state=unsaved]::before{background:var(--fv-warning)}
 .fv-editor .fv-ed-save-state:is(button){height:24px;min-height:24px;border:0;cursor:pointer}
-.fv-ed-save-state[data-shown=false]{visibility:hidden}
+/* A saved edit shows no state, and the name uses its room (editor.js fitProjectRow marks the row). */
+.fv-ed-save-state[data-shown=false]{display:none}
 .fv-ed-project-row .fv-ed-export-box{margin-left:auto;height:100%}
 /* Hangs under the name in the project row at every width (the phone rule above, fixed at 120 px, is for a name in the
    scrolling header; with fixed, 100% here would be the window's height and the menu would open below the screen). */
@@ -407,6 +409,14 @@
 .fv-ed-notice-close svg{width:12px;height:12px}
 @media(max-width:680px){.fv-ed-notice-stack{position:relative;inset:auto;align-self:start;justify-self:stretch;width:auto;margin:8px 12px 0}}
 @media(max-width:680px){.fv-ed-project-row .fv-ed-name{max-width:calc(100% - 200px)}}
+@media(max-width:680px){.fv-editor .fv-ed-project-row[data-save-shown=false] .fv-ed-name{max-width:100%}}
+/* A name the save state would cut short (editor.js fitProjectRow): the name has its line, the state and Export the next. */
+.fv-studio.fv-editor[data-project-stacked=true]{--fv-ed-project-h:72px}
+.fv-ed-project-row[data-stacked=true]{flex-wrap:wrap;align-content:center;row-gap:4px}
+.fv-editor .fv-ed-project-row[data-stacked=true] .fv-ed-name{flex:1 0 100%;max-width:100%}
+.fv-ed-project-row[data-stacked=true] .fv-ed-save-state{order:1}
+.fv-ed-project-row[data-stacked=true] .fv-ed-export-box{order:2;height:32px}
+@media(max-width:680px){.fv-studio.fv-editor[data-project-stacked=true]{--fv-ed-project-h:96px}.fv-ed-project-row[data-stacked=true] .fv-ed-export-box{height:44px}}
 
 /* ── Library cards: the add and remove buttons are reachable without hover and big enough to hit (E20) ── */
 .fv-editor .fv-ed-source-add,.fv-editor .fv-ed-source-remove{width:28px;height:28px;min-height:28px;border-radius:var(--fv-r-sm)}
