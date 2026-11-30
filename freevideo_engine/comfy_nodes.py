@@ -114,6 +114,15 @@ def fast_mode_option(value):
 UPSCALE_OPTIONS = ('2', '1.5', '1.2')  # two_pass.SCALES as the widget shows them
 
 
+def interrupted():
+    """Whether ComfyUI was asked to cancel the running prompt."""
+    try:
+        import comfy.model_management
+        return bool(comfy.model_management.processing_interrupted())
+    except Exception:
+        return False
+
+
 def upscale_option(value):
     """Bridge keyword for the Upscale factor widget; 2, a value that is not an option, or a workflow without
     the widget adds nothing. Workflows saved before it existed hold '' in its position."""
@@ -319,15 +328,35 @@ class FreeVideoGenerate(io.ComfyNode):
         from .background_compile import COMPILE
         from . import video_warm
         # Returns once the idle compile released the GPU and the engine lease; a lease the warm-up holds is not waited
-        # for, as the warm-up is stopped just below.
+        # for, as the warm-up is stopped (or joined) just below.
         COMPILE.stop(final=True, lease_held=video_warm.lease_held)
-        # A warm-up for this video gives the lease back; the worker and the encoder it placed stay for the video.
-        video_warm.stop()
+        # A warm-up for this video gives the lease back; the worker and the encoder it placed stay for the video. A
+        # plain text-to-video request waits instead for a preload of its own video model under way. The fastest mode
+        # builds its engine with an adapter and no video decoder, never the model a plain preload holds: it does not wait.
+        # Total frames alone (the creation panel and the Agent API send it with every video) still makes a plain request;
+        # continuing another video does not.
+        plain = not any((first, last, references, loras, conditioning, media, refine_from, upscale_from,
+                         any(value for name, value in options.items() if name != 'frames'),
+                         chain is not None and chain.get('count', 1) > 1, preview, hide_tail, frames_upscale,
+                         first_frame_reference, voice_reference, fast_mode_option(fast_mode)))
+        from .comfy_progress import publish
+        loading = []
+
+        def waiting():
+            # The page shows the existing model-loading stage while the video waits for the preload; it starts this
+            # request, so the later steps continue it without resetting (and stay so if the video loads the model itself).
+            loading.append(True)
+            publish(PromptServer.instance, node_id, {'label': 'Loading the model', 'phase': 'load', 'timing_phase': 'load',
+                                                     'new_request': True})
+        video_warm.stop(join=video_warm.request_geometry(
+            width, height, seconds, two_pass=two_pass, base_steps=base_steps, refine_steps=refine_steps,
+            scale=upscale_option(upscale_factor).get('upscale_factor', 2),
+            frames=options.get('frames')) if plain else None,
+            cancelled=interrupted, on_wait=waiting)
         from .comfy_media import continued, export
         import folder_paths
         import comfy.model_management as memory
         from comfy.utils import ProgressBar
-        from .comfy_progress import publish
         from .encoder_prewarm import IDLE
         from .resident_process import OWNER
         from .prompt_vlm.service import stop_prestart_for_generation
@@ -458,7 +487,7 @@ class FreeVideoGenerate(io.ComfyNode):
             logging.info('[FreeVideo] %s', line)
         if notes and PromptServer.instance is not None:
             PromptServer.instance.send_progress_text(said().rstrip('\n'), node_id)
-        publish(PromptServer.instance, node_id, {'label': 'Preparing video', 'new_request': True})
+        publish(PromptServer.instance, node_id, dict(label='Preparing video', **({} if loading else {'new_request': True})))
         try:
             output = comfy_bridge.generate(text, width, height, seconds, seed, output_root,
                 metadata=metadata.get('workflow', metadata), progress=progress, two_pass=two_pass,

@@ -10,11 +10,23 @@ and the encoder placement yields within the worker's own yield time. While the i
 picture model is kept), nothing is taken from it: the files are read ahead, and the video model only when the
 encoder is already on the card. The kept worker is released by the same idle hold as after a video."""
 import logging
+import os
 import threading
+import time
 from pathlib import Path
 
 LEVELS = ('light', 'full')
 MODES = ('eager', 'conservative')
+# A video waits for a preload of its own video model under way while the preload moves: the worker's memory, the bytes
+# it read or the card memory it holds change by PROGRESS_BYTES, or its log grows. Weights often go from the file cache
+# to the card through a mapping, which moves the card memory and the bytes read but hardly the worker's own memory.
+# With no such progress for JOIN_STALL_SECONDS the video stops waiting and loads its model as before;
+# JOIN_LIMIT_SECONDS bounds the whole wait. The bytes read and the card memory are read every READ_EVERY_SECONDS.
+JOIN_STALL_SECONDS = 20.
+JOIN_LIMIT_SECONDS = 180.
+JOIN_POLL_SECONDS = .5
+PROGRESS_BYTES = 16 << 20
+READ_EVERY_SECONDS = 1.
 
 
 def skipped(reason):
@@ -37,6 +49,67 @@ def encoder_file(machine):
     return [path] if path.is_file() else []
 
 
+def video_used_last():
+    """Whether the last operation was a video, or nothing has been used yet (usage_habit)."""
+    from . import usage_habit
+    ops = usage_habit.ops()
+    return not ops or ops[-1] == 'video'
+
+
+def request_geometry(width, height, seconds, *, two_pass, base_steps, refine_steps, scale=2, frames=None):
+    """The geometry a plain text-to-video request builds its video model with, as the video's own process works it
+    out (sampling_canvas, then two_pass.plan) and engine_preload keeps it; None when it cannot be worked out. Asked as
+    a video starts, it never fails that video: anything it cannot work out only means the video does not wait.
+    ``frames`` is the node's Total frames: when given, the length is that count, as the bridge builds the canvas
+    (comfy_bridge.validate_request); the creation panel and the Agent API send it with every video."""
+    try:
+        from .geometry import geometry
+        from .two_pass import plan, sampling_canvas
+        canvas = sampling_canvas(geometry(width, height, frames=frames, seconds=None if frames else seconds),
+                                 conditioned=False)[0]
+        sampling = plan(canvas, bool(two_pass), 't2va', base_steps=base_steps, refine_steps=refine_steps,
+                        staged=False, scale=scale)
+        return dict(canvas, sampling_plan=sampling) if sampling['enabled'] or sampling['version'] == 2 else canvas
+    except Exception as error:
+        from .failure_details import raised_at
+        # Where it was raised, not its message or stack: those carry the installation's path.
+        logging.warning('[FreeVideo] The video settings for the preload under way could not be worked out: %s at %s',
+                        type(error).__name__, raised_at(error))
+        return None
+
+
+def worker_reads(pid):
+    """(bytes the worker process read from storage, bytes it read through read calls, from the file cache too); None
+    for what cannot be read. Linux: /proc/<pid>/io read_bytes and rchar; Windows: the process's I/O counters."""
+    try:
+        if os.name == 'nt':
+            from .win32 import process_memory
+            row = process_memory(pid) or {}
+            return row.get('read_bytes') if row.get('io_complete') else None, None
+        fields = dict(line.split(':', 1) for line in Path('/proc/%d/io' % pid).read_text(encoding='utf-8').splitlines())
+        return int(fields['read_bytes']), int(fields['rchar'])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError):
+        return None, None
+
+
+def worker_card_bytes(gpu):
+    """The card memory this process tree (the resident worker) holds, or, where the driver does not list it per
+    process, the card's used memory; None when unreadable."""
+    from .resident_process import gpu_memory, gpu_own
+    own = gpu_own(gpu)
+    if own is not None:
+        return own
+    memory = gpu_memory(gpu)
+    return memory[0] if memory else None
+
+
+def not_preloaded(settings, reason):
+    """One line when a warm-up stops before the video model's preload began although the last video's settings are
+    kept; without them there was nothing to preload."""
+    if settings is not None:
+        logging.info('[FreeVideo] Video model not preloaded: %s', reason)
+
+
 class VideoWarmer:
     def __init__(self, installation, *, busy):
         self.installation = installation
@@ -48,6 +121,11 @@ class VideoWarmer:
         self.last = None
         # True while the warm-up holds the installation lease (lease_held).
         self.leased = False
+        # The geometry of the video model preload under way, when it last moved, and the event a video sets that
+        # waits for it.
+        self.preloading = None
+        self.progress_at = None
+        self.joined = threading.Event()
 
     def alive(self):
         return self.thread is not None and self.thread.is_alive()
@@ -79,6 +157,7 @@ class VideoWarmer:
         self.stop()
         with self.mutex:
             self.halt = threading.Event()
+            self.joined = threading.Event()
             self.level = level
             self.thread = threading.Thread(target=self.run, args=(level, root, machine, self.halt),
                                            name='freevideo-video-warm', daemon=True)
@@ -101,11 +180,17 @@ class VideoWarmer:
         return dict(state='reading' if started else 'skipped', encoder_read=encoder and started)
 
     def prepare(self, root, machine, halt):
-        """Encoder on the card in the resident worker, under the lease; then the video model read ahead."""
-        from . import comfy_bridge, resident_process
+        """Encoder on the card in the resident worker, under the lease; then the video model read ahead.
+
+        With the last video's settings kept and a video used last, the video model is preloaded before the encoder
+        is placed: on a computer whose worker starts slowly, a video asked for soon after the start found the
+        warm-up still placing the encoder, and the video model was never preloaded. The encoder then takes the room
+        that is left, as it does beside a video model kept after a video."""
+        from . import comfy_bridge, engine_preload, resident_process
         from .image_gen.h3_pipeline import placed_encoder_bytes
         from .locking import runtime_lock
         owner = resident_process.OWNER
+        settings = engine_preload.recall()
         try:
             lease = runtime_lock(Path(root) / 'engine.lock', inherit=False)
             descriptor = lease.__enter__()
@@ -114,9 +199,11 @@ class VideoWarmer:
             # The image worker keeps a picture model: nothing is taken from it.
             endpoint = owner.endpoint if owner.process is not None and owner.process.poll() is None else None
             on_card = endpoint is not None and placed_encoder_bytes(str(endpoint)) > 0
+            not_preloaded(settings, 'the picture model keeps the card')
             return dict(self.read_ahead(root, machine, encoder=not on_card), state='lease_busy', encoder_kept=on_card)
         try:
             if halt.is_set() or self.busy():
+                not_preloaded(settings, 'another task started before the warm-up')
                 return dict(state='cancelled')
             source = comfy_bridge.source_root()
             environment = comfy_bridge.engine_environment(root, source)
@@ -124,13 +211,31 @@ class VideoWarmer:
             try:
                 endpoint = owner.start(root, source, machine['python'], environment, stop=halt)
             except resident_process.StartStopped:
+                not_preloaded(settings, 'another task started while the worker was starting')
                 return dict(state='cancelled')
-            if placed_encoder_bytes(endpoint) > 0:
+            on_card = placed_encoder_bytes(endpoint) > 0
+            video_model = None
+            if settings is not None and not on_card and video_used_last():
+                video_model, joined = self.preload(endpoint, environment, descriptor, halt, settings,
+                                                   gpu=machine.get('gpu_uuid'))
+                if joined:
+                    return dict(state='joined', video_model=video_model, video_model_first=True)
+                if halt.is_set():
+                    return dict(state='cancelled', video_model=video_model, video_model_first=True)
+            if on_card:
                 placed = dict(state='kept', reason='The encoder is already on the card')
             else:
                 placed = self.place(endpoint, machine, environment, descriptor, halt)
-            if not halt.is_set():
-                placed = dict(placed, video_model=self.place_engine(endpoint, environment, descriptor, halt))
+            if video_model is not None:
+                placed = dict(placed, video_model=video_model, video_model_first=True)
+            elif halt.is_set():
+                not_preloaded(settings, 'another task started while the encoder was being placed')
+            else:
+                video_model, joined = self.preload(endpoint, environment, descriptor, halt, settings,
+                                                   gpu=machine.get('gpu_uuid'))
+                if joined:
+                    return dict(placed, state='joined', video_model=video_model)
+                placed = dict(placed, video_model=video_model)
         finally:
             self.leased = False
             lease.__exit__(None, None, None)
@@ -161,14 +266,64 @@ class VideoWarmer:
                          gpu_budget_bytes=policy.gpu_budget_bytes, ram_budget_bytes=policy.ram_budget_bytes,
                          allocator=policy.allocator_config, limits=dict(system=hardware.system), stop=halt)
 
+    def preload(self, endpoint, environment, descriptor, halt, settings, gpu=None):
+        """place_engine, marked as under way so that a video with the same geometry waits for it (stop(join=...)).
+        Returns (result, joined): joined when such a video waits, and the warm-up then gives it the lease at once."""
+        with self.mutex:
+            joined = self.joined
+            self.preloading = (settings or {}).get('geometry')
+            self.progress_at = time.monotonic()
+        log = Path(endpoint).parent / 'engine-preload-worker.log'
+        # The figures at the last progress (worker memory, its guard metric, bytes read from storage, bytes read, card
+        # memory; then the log size), and the last slow reading (bytes read and card memory) with its time.
+        marks, slow = [None], dict(at=None, values=(None, None, None))
+
+        def progress(sample, pid=None):
+            from .system import inference_memory_sample
+            try:
+                size = log.stat().st_size
+            except OSError:
+                size = 0
+            try:
+                memory = (sample.get('rss_bytes'), inference_memory_sample(sample))
+            except Exception:
+                memory = (None, None)  # An unreadable sample is no progress; the others still count.
+            now = time.monotonic()
+            if slow['at'] is None or now - slow['at'] >= READ_EVERY_SECONDS:
+                read = worker_reads(pid) if pid is not None else (None, None)
+                try:
+                    card = worker_card_bytes(gpu)
+                except Exception:
+                    card = None
+                slow.update(at=now, values=(*read, card))
+            current = (*memory, *slow['values'], size)
+            previous = marks[0]
+            moved = previous is None or current[-1] > previous[-1] or any(
+                type(new) is int and type(old) is int and abs(new - old) >= PROGRESS_BYTES
+                for new, old in zip(current[:-1], previous[:-1]))
+            if moved:
+                marks[0] = current
+                with self.mutex:
+                    self.progress_at = now
+        try:
+            result = self.place_engine(endpoint, environment, descriptor, halt, settings, progress=progress)
+        finally:
+            with self.mutex:
+                self.preloading = None
+                waited = joined.is_set()
+        return result, waited
+
     @staticmethod
-    def place_engine(endpoint, environment, descriptor, halt):
-        """The video model with the last video's settings into the resident worker, under the caller's lease."""
+    def place_engine(endpoint, environment, descriptor, halt, value=None, progress=None):
+        """The video model with the last video's settings (``value``, from engine_preload.recall) into the resident
+        worker, under the caller's lease. ``progress`` is called with each memory sample of the worker and its process id
+        (watch)."""
         from . import engine_preload, resident_process
         from .idle_encoder import PreloadCancelled, watch
         from .monitoring import save
         from .ram import ProcessMemory
-        value = engine_preload.recall()
+        if value is None:
+            value = engine_preload.recall()
         if value is None:
             return dict(state='skipped', reason='no_settings')
         environment = dict(environment, **{resident_process.ENV: str(endpoint)})
@@ -194,7 +349,8 @@ class VideoWarmer:
         try:
             result.update(watch(endpoint, request_path, environment, descriptor, result_path, cancelled,
                                 int(value.get('ram_budget_bytes') or 1 << 62), result, memory, held=workers,
-                                stop=halt, module='freevideo_engine.worker', capability=engine_preload.CAPABILITY))
+                                stop=halt, module='freevideo_engine.worker', capability=engine_preload.CAPABILITY,
+                                progress=progress))
         except PreloadCancelled as error:
             if workers:
                 try:
@@ -221,11 +377,53 @@ class VideoWarmer:
             IDLE.stop()
         return dict(warm='cancelled')
 
-    def stop(self, timeout=8.):
-        """A video or a picture starts, or the page left: the warm-up stops; the file read stops with IDLE.stop()."""
+    def stop(self, timeout=8., join=None, cancelled=None, on_wait=None):
+        """A video or a picture starts, or the page left: the warm-up stops; the file read stops with IDLE.stop().
+
+        ``join`` is the geometry of a video that starts (request_geometry). While the video model is being preloaded
+        with that same geometry, the video waits for the preload instead of stopping it, and then uses the loaded model
+        (the worker still compares every setting: a hit or a miss). The wait ends when ``cancelled()`` says the video
+        was cancelled, when the preload made no progress for JOIN_STALL_SECONDS, or after JOIN_LIMIT_SECONDS; the
+        warm-up is then stopped as before."""
         from .idle_encoder import KEPT_YIELD_SECONDS
+        current = threading.current_thread()
         with self.mutex:
             thread, halt = self.thread, self.halt
+            waiting = (join is not None and self.preloading is not None and self.preloading == join
+                       and thread is not None and thread is not current and thread.is_alive())
+            if waiting:
+                self.joined.set()
+        if waiting:
+            logging.info('[FreeVideo] The video waits for the video model preload under way with the same settings')
+            if on_wait is not None:
+                try:
+                    on_wait()   # the page shows the model loading while this video waits (comfy_nodes)
+                except Exception:
+                    logging.warning('[FreeVideo] Could not show that the video waits for the video model', exc_info=True)
+            began = time.monotonic()
+            reason = None
+            while thread.is_alive():
+                thread.join(JOIN_POLL_SECONDS)
+                if not thread.is_alive():
+                    break
+                if cancelled is not None and cancelled():
+                    reason = 'the video was cancelled'
+                    break
+                with self.mutex:
+                    still = time.monotonic() - (self.progress_at or began)
+                if still >= JOIN_STALL_SECONDS:
+                    reason = 'the preload made no progress for %.0f s' % JOIN_STALL_SECONDS
+                    break
+                if time.monotonic() - began >= JOIN_LIMIT_SECONDS:
+                    reason = 'the preload took longer than %.0f s' % JOIN_LIMIT_SECONDS
+                    break
+            if reason is None:
+                logging.info('[FreeVideo] The video joined the video model preload after %.1f s',
+                             time.monotonic() - began)
+                return dict(warm='joined')
+            logging.info('[FreeVideo] The video stopped waiting for the video model preload: %s', reason)
+            with self.mutex:
+                self.joined.clear()
         halt.set()
         if thread is not None and thread is not threading.current_thread():
             # The placement's watch() decides its yield time (longer while the worker keeps video models); this
@@ -255,6 +453,9 @@ def warmer(installation=None, busy=None):
     return WARMER
 
 
-def stop():
+def stop(join=None, cancelled=None, on_wait=None):
+    """Stop the warm-up for a task that starts; a video passes its geometry as ``join``, and ``on_wait``, called once
+    when it starts to wait for the preload under way (see VideoWarmer.stop)."""
     if WARMER is not None:
-        WARMER.stop()
+        return WARMER.stop(join=join, cancelled=cancelled, on_wait=on_wait)
+    return dict(warm='cancelled')
