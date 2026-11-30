@@ -25,6 +25,9 @@ NO_DEVICE = 100
 
 
 def probe(selector=None):
+    if processes.frozen_windows():
+        # Started here, FreeVideo.exe would open its own extraction again rather than run this module.
+        raise RuntimeError('the CUDA reading runs in the installed Python, not in the packaged launcher')
     env = dict(os.environ)
     # Enumerate physical devices, then select by stable UUID in the worker too.
     env.pop('CUDA_VISIBLE_DEVICES', None)
@@ -35,15 +38,19 @@ def probe(selector=None):
     return json.loads(result.stdout)
 
 
-def count_devices(env=None, timeout=15):
+def count_devices(env=None, timeout=15, *, python=None, source=None):
     """What the CUDA driver says about this process's devices, read in a child that exits again.
 
     Returns dict(library, init, count) or None when it could not be read. `library` is False when
     the machine has no CUDA driver library (AMD, Intel, no driver); nothing is claimed then. The child
     sees `env` as it is, CUDA_VISIBLE_DEVICES included, so the count is the one Torch would get.
+    python and source run it in ComfyUI's own Python with the installed engine; without them the packaged
+    Windows launcher reads nothing (see processes.frozen_windows).
     """
+    if python is None and processes.frozen_windows():
+        return None
     try:
-        result = subprocess_output.run_python(processes.module_command(__name__, '--count'),
+        result = subprocess_output.run_python(processes.module_command(__name__, '--count', python=python, source=source),
             env=env, capture_output=True, timeout=timeout)
         value = json.loads(result.stdout.strip().splitlines()[-1])
         if result.returncode or not isinstance(value, dict):

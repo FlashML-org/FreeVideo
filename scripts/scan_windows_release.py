@@ -273,6 +273,10 @@ def verify_launches(onefile, folder_zip, program, report, logs, *, blocked_layou
                     or not reopened.get('installed_history') or not reopened.get('process_inspection')):
                 row['smoke'] = payload
                 raise RuntimeError('Downloaded launcher failed its startup/resource check')
+            problem = self_start_problem(label, payload)
+            if problem:
+                row['smoke'] = payload
+                raise RuntimeError('Downloaded launcher ' + problem)
             if not executable.is_file() or digest(executable) != row['sha256']:
                 raise RuntimeError('Defender removed or changed the launcher during startup')
             row['status'] = 'passed'
@@ -285,6 +289,22 @@ def verify_launches(onefile, folder_zip, program, report, logs, *, blocked_layou
         raise RuntimeError('; '.join(failures))
     report['defender_after_launch'] = metadata()
     require_realtime(report['defender_after_launch'])
+
+
+def self_start_problem(label, payload):
+    """What the smoke test's self_start reading says is wrong (frozen_checks.self_start), or None.
+
+    The packaged launcher must start no child for the CUDA count, and the onefile layout's startup step must run a second
+    time in its own extraction, as a child sharing it would; the folder layout has no such step."""
+    value = (payload.get('payload') or {}).get('self_start')
+    if not isinstance(value, dict):
+        return 'reported no self-start check'
+    if value.get('count_children') != 0:
+        return 'started itself for the CUDA count (%r children)' % value.get('count_children')
+    expected = 'ok' if label == 'onefile' else 'no onefile extraction'
+    if value.get('hook_again') != expected:
+        return 'data startup step, second run: %r' % value.get('hook_again')
+    return None
 
 
 def scan(files, report_path, *, launches=None, scripts=()):

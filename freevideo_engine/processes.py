@@ -34,14 +34,26 @@ def descriptors():
     return () if descriptor is None else (descriptor,)
 
 
-def module_command(module, *arguments):
-    """Also works with portable Windows Python, whose ._pth ignores PYTHONPATH."""
-    if getattr(sys, 'frozen', False) and sys.platform.startswith('linux'):
+def frozen_windows():
+    """The packaged Windows launcher: sys.executable is FreeVideo.exe, which has no Python command line. A child it
+    starts with its own environment joins its PyInstaller extraction instead of running Python."""
+    return bool(getattr(sys, 'frozen', False)) and os.name == 'nt'
+
+
+def module_command(module, *arguments, python=None, source=None):
+    """Also works with portable Windows Python, whose ._pth ignores PYTHONPATH.
+
+    python and source name another interpreter and the folder holding freevideo_engine, as the packaged Windows
+    launcher needs: it cannot run a module itself (frozen_windows)."""
+    if python is None and getattr(sys, 'frozen', False) and sys.platform.startswith('linux'):
         # The Linux launcher (AppImage) runs its own helpers; see modern_launcher.main.
         return [sys.executable, '--freevideo-module', module, *map(str, arguments)]
     from .installed_entry import INSTALLED_ONLY
     code = (INSTALLED_ONLY + "import runpy;sys.path.insert(0,sys.argv.pop(1));"
             "runpy.run_module(sys.argv.pop(1),run_name='__main__',alter_sys=True)")
+    if python is not None:
+        return [str(python), '-B', '-X', 'utf8', '-c', code, str(source or Path(__file__).resolve().parents[1]), module,
+                *map(str, arguments)]
     source = Path(__file__).resolve().parents[1]
     view = launch_view.current()
     if view is not None:
