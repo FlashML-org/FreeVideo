@@ -31,7 +31,8 @@ ApplicationWindow {
     property string modelInfo: "video"
     property bool modelInfoOpen: false
     property bool closePending: false
-    // What closing asks about the ComfyUI this launcher started: "running" or "generating"; "" is no question.
+    // What closing asks about the ComfyUI this launcher started: "running", "generating", or "unknown" (its queue
+    // could not be read); "" is no question.
     property string closeChoice: ""
     property string closePlace: "tray"
     property bool cleanupConfirm: false
@@ -397,10 +398,10 @@ ApplicationWindow {
         if (choice) { closePlace = backend.returnPlace(); closeChoice = choice }
         else backend.close()
     }
-    // The tray's Exit: only a video being generated still gets the choice, so it is never stopped unasked.
+    // The tray's Exit: only a video being generated, or one that may be, still gets the choice, so it is never stopped unasked.
     function exitAfterQuestions() {
         var choice = backend.closeChoice()
-        if (choice === "generating") { closePlace = backend.returnPlace(); closeChoice = choice }
+        if (choice === "generating" || choice === "unknown") { closePlace = backend.returnPlace(); closeChoice = choice }
         else backend.close()
     }
     function askExit() {
@@ -2275,6 +2276,13 @@ ApplicationWindow {
                   "正在生成视频。退出会停止 FreeVideo 和这次生成；后台运行时生成会继续，可从任务栏重新打开此窗口。")
                 : t("A video is being generated. Exit stops FreeVideo and this generation. In the background, the generation continues, and this window can be reopened from the tray icon.",
                   "正在生成视频。退出会停止 FreeVideo 和这次生成；后台运行时生成会继续，可从托盘图标重新打开此窗口。"))
+              : closeChoice === "unknown"
+              ? (closePlace === "menubar" ? t("FreeVideo could not check whether a video is being generated. Exit stops FreeVideo and any generation in progress. In the background, FreeVideo keeps running, and this window can be reopened from the menu bar icon.",
+                  "未能确认是否有视频正在生成。退出会停止 FreeVideo 和可能正在进行的生成；后台运行时 FreeVideo 继续运行，可从菜单栏图标重新打开此窗口。")
+                : closePlace === "taskbar" ? t("FreeVideo could not check whether a video is being generated. Exit stops FreeVideo and any generation in progress. In the background, FreeVideo keeps running, and this window can be reopened from the taskbar.",
+                  "未能确认是否有视频正在生成。退出会停止 FreeVideo 和可能正在进行的生成；后台运行时 FreeVideo 继续运行，可从任务栏重新打开此窗口。")
+                : t("FreeVideo could not check whether a video is being generated. Exit stops FreeVideo and any generation in progress. In the background, FreeVideo keeps running, and this window can be reopened from the tray icon.",
+                  "未能确认是否有视频正在生成。退出会停止 FreeVideo 和可能正在进行的生成；后台运行时 FreeVideo 继续运行，可从托盘图标重新打开此窗口。"))
               : (closePlace === "menubar" ? t("Exit stops FreeVideo. In the background, FreeVideo keeps running, and this window can be reopened from the menu bar icon.",
                   "退出会停止 FreeVideo。后台运行时 FreeVideo 继续运行，可从菜单栏图标重新打开此窗口。")
                 : closePlace === "taskbar" ? t("Exit stops FreeVideo. In the background, FreeVideo keeps running, and this window can be reopened from the taskbar.",

@@ -405,14 +405,18 @@ def get_json(url, timeout=2):
 
 
 def server_info(url):
+    """What answers at `url`. When nothing does, 'reason' says why FreeVideo's own address gave no answer:
+    no_answer_in_time, refused, not_freevideo or failed."""
     url = loopback_url(url)
+    reason = 'failed'
     try:
         value = get_json(url + '/freevideo/launcher')
         if (isinstance(value, dict) and value.get('protocol') == PROTOCOL
                 and all(isinstance(value.get(k), str) and value[k] for k in ('source', 'engine_root', 'comfy_root'))):
             return dict(value, status='freevideo')
-    except (OSError, ValueError):
-        pass
+        reason = 'not_freevideo'
+    except (OSError, ValueError) as error:
+        reason = no_answer_reason(error)
     try:
         value = get_json(url + '/system_stats')
         if isinstance(value, dict) and 'system' in value:
@@ -421,7 +425,36 @@ def server_info(url):
             return dict(status='restart-required', main=main)
     except (OSError, ValueError):
         pass
-    return dict(status='offline')
+    return dict(status='offline', reason=reason)
+
+
+def no_answer_reason(error):
+    """A request's failure in a word: no answer in time, refused (nothing listens), or failed (anything else)."""
+    reason = getattr(error, 'reason', error)   # urllib wraps the socket error
+    if isinstance(reason, (TimeoutError, socket.timeout)):
+        return 'no_answer_in_time'
+    if isinstance(reason, ConnectionRefusedError):
+        return 'refused'
+    return 'failed'
+
+
+def mismatched_paths(info, root, engine, source):
+    """The keys of a FreeVideo answer whose folder is not the selected one (key names only, never the folders)."""
+    return [key for key, path in (('comfy_root', root), ('engine_root', engine), ('source', source))
+            if not info.get(key) or resolved(info[key]) != resolved(path)]
+
+
+def start_check(info, root, engine, source):
+    """One check of a starting ComfyUI, in words that name no folder (launch.json, the failure details)."""
+    if info.get('status') == 'freevideo':
+        try:
+            keys = mismatched_paths(info, root, engine, source)
+        except (OSError, ValueError):
+            keys = ['unreadable']
+        return 'FreeVideo answered for other folders: ' + ', '.join(keys) if keys else 'FreeVideo answered'
+    if info.get('status') == 'restart-required':
+        return 'ComfyUI answered without FreeVideo'
+    return 'no answer: ' + str(info.get('reason') or 'failed')
 
 
 def bind_check(hostname, port):
@@ -804,6 +837,9 @@ class Controller:
         self._access_poll_thread = None
         self.cancelled = threading.Event()
         self.server = None
+        # The ComfyUI this launcher started that ran out its start wait without ever answering: its pid and when it
+        # was created, so the next Connect stops that one process tree and no other program (_connect_comfy).
+        self.unanswered_start = None
         self._exit_seen = None
         self.server_url = None
         self.server_address = None
@@ -892,6 +928,14 @@ class Controller:
     def owns_server(self):
         return self.server is not None and self.server.poll() is None
 
+    def unanswered_owned(self):
+        """Whether the ComfyUI this launcher runs is the one whose start ran out without ever answering: the same
+        process object, still running, with the pid and creation time it had then. Never another program."""
+        record = self.unanswered_start
+        if not record or record['started'] is None or self.server is not record['server'] or not self.owns_server():
+            return False
+        return processes.started_at(record['pid']) == record['started']
+
     def stop_owned_server(self, *, grace=5):
         with self._server_lock:
             self.stop_access_proxy()
@@ -906,6 +950,7 @@ class Controller:
                 processes.stop(self.server, grace=grace)
                 self.server = None
                 self.server_address = None
+                self.unanswered_start = None
 
     def stop_access_proxy(self):
         with self._server_lock:
@@ -1547,6 +1592,12 @@ class Controller:
                 self.state = dict(self.state, moved_from=self.port_move)
                 self.port_move = None
             return
+        stopped_own = False
+        if info['status'] == 'offline' and self.unanswered_owned():
+            # The ComfyUI the last start left running never answered, so nothing can be running on it: stop that one
+            # tree and start again, rather than find the port taken by it. Shown as any start.
+            self.stop_owned_server(grace=3)
+            stopped_own = True
         movable = self.move_when_taken and not self.owns_server() and launcher_comfy(selected, info)
         moves = 0
         if info['status'] != 'offline':
@@ -1556,7 +1607,7 @@ class Controller:
                 info = dict(status='offline')
             elif not self.owns_server():
                 self.state = dict(self.state, status='restart-required', url=url,
-                    error='ComfyUI is already running. Restart it once to load the installed FreeVideo nodes, then click Connect. Existing jobs are left running.')
+                    error='ComfyUI is already running. Restart it once to load the installed FreeVideo nodes, then choose "Connect again". Existing jobs are left running.')
                 return
             if queue_busy(loopback_url(self.server_address or self.selection['url'])):
                 self.state = dict(self.state, status='restart-required', url=url,
@@ -1573,7 +1624,7 @@ class Controller:
                 break
             except OSError as error:
                 # A server this launcher just stopped can hold the port briefly.
-                if info['status'] != 'offline' and time.monotonic() < deadline:
+                if (info['status'] != 'offline' or stopped_own) and time.monotonic() < deadline:
                     self.cancelled.wait(.5)
                     continue
                 if movable and moves < 12:
@@ -1671,6 +1722,7 @@ class Controller:
             server = processes.popen(started, cwd=selected['root'], env=env, stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True, supervise=True)
             self.server = server
+            self.unanswered_start = None
             # When it was started, so a crash record of Windows can be matched to this run (crash_event).
             self.server_started_at = time.time()
             from .engine_exit import oom_baseline
@@ -1683,6 +1735,8 @@ class Controller:
         waiting_since = time.monotonic()
         log_offset = 0
         plugin_name = node_target(selected['root']).name
+        # What the checks found, so a start that runs out says whether ComfyUI ever answered (launch.json, details).
+        checks, answered = {}, False
 
         def fall_back():
             # Once: the user's other plugins stopped FreeVideo; start again with FreeVideo's nodes only.
@@ -1737,6 +1791,9 @@ class Controller:
                         message += '\n\n' + ENVIRONMENT_FILES + ', '.join(changed)
                 raise RuntimeError(message)
             info = server_info(url)
+            check = start_check(info, selected['root'], selected['engine'], selected['source'])
+            checks[check] = checks.get(check, 0) + 1
+            answered = answered or info.get('status') != 'offline'
             if matches_server(info, selected['root'], selected['engine'], selected['source']):
                 self.stage('open', done=1, label='Ready')
                 self.state = dict(self.state, status='open', url=url + '/?freevideo=launch')
@@ -1754,5 +1811,11 @@ class Controller:
                     self.state = dict(self.state, task=dict(progress=dict(
                         label='Starting ComfyUI', detail='Still loading. This may take a few more minutes.'), log=plain(directory)))
             self.cancelled.wait(.5)
+        if not answered:
+            self.unanswered_start = dict(server=server, pid=server.pid, started=processes.started_at(server.pid))
+        summary = dict(seconds=round(time.monotonic() - waiting_since), last=check, found=checks)
+        save(directory / 'launch.json', dict(command=command, pid=server.pid, root=selected['root'], url=url, **context,
+                                             start_checks=summary))
         from .failure_details import startup_failure
-        raise RuntimeError(startup_failure('ComfyUI is still starting or could not load FreeVideo; retry Connect.', directory / 'comfy.log'))
+        raise RuntimeError(startup_failure('ComfyUI is still starting or could not load FreeVideo; choose "Retry launch".', directory / 'comfy.log',
+                                           checks=summary))

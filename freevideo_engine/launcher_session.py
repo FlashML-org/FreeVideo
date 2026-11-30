@@ -1185,13 +1185,15 @@ class Session:
         """What closing the window asks about the ComfyUI this launcher started.
 
         '' when there is nothing to keep (none running, or one started elsewhere, which is never stopped),
-        'running' when it is up, 'generating' when it is also making a video. Read when the window is closed,
-        so the queue is asked directly rather than taken from the cached poll; an unreadable queue counts as busy."""
+        'running' when it is up, 'generating' when it is also making a video, 'unknown' when its queue cannot be read
+        (it may or may not be making one). Read when the window is closed, so the queue is asked directly rather than
+        taken from the cached poll."""
         owns = getattr(self.controller, 'owns_server', None)
         if not callable(owns) or owns() is not True:
             return ''
         url = (self.controller.selection or self.selected or {}).get('url') or self.form['url']
-        return 'running' if queue_state(url, timeout=1) == 'idle' else 'generating'
+        state = queue_state(url, timeout=1)
+        return 'running' if state == 'idle' else 'unknown' if state == 'unknown' else 'generating'
 
     def image_disk_fits(self, total):
         """Whether the disk the image model downloads to has room for it, by the margin that

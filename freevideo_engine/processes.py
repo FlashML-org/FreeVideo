@@ -187,6 +187,25 @@ def gone(process):
         return False
 
 
+def started_at(pid):
+    """When process `pid` was created, as a value comparable only with another reading for the same pid on this
+    computer: a process that was given the pid later reads differently. None when it cannot be read."""
+    try:
+        if windows():
+            from .win32 import process_start_tick
+            return process_start_tick(pid)
+        if sys.platform.startswith('linux'):
+            stat = Path('/proc/%d/stat' % pid).read_text(encoding='ascii', errors='replace')
+            # The name in parentheses may hold spaces; the start time is field 22, the 20th after it.
+            return int(stat[stat.rindex(')') + 2:].split()[19])
+        if sys.platform == 'darwin':
+            found = subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, text=True, timeout=5)
+            return (found.stdout.strip() or None) if found.returncode == 0 else None
+    except (OSError, ValueError, IndexError, AttributeError, subprocess.SubprocessError):
+        return None
+    return None
+
+
 def stop(process, grace=10):
     if hasattr(process, 'stop_request'):
         return process.stop_request(grace=grace)

@@ -1401,8 +1401,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         # Both carry ComfyUI's log, whose unrelated lines must not pick the card.
         (r'ComfyUI is still starting or could not load FreeVideo', 'comfy-nodes',
          ('ComfyUI did not load FreeVideo', 'ComfyUI 未加载 FreeVideo'),
-         ('Click Retry. If it stops here again, the ComfyUI log in the details shows why the FreeVideo nodes did not load; export the report to send it.',
-          '请点“重试”。仍然停在这里时，可以导出报告。')),
+         ('Choose "Retry launch". If it stops here again, the ComfyUI log in the details shows why the FreeVideo nodes did not load; export the report and send it to us.',
+          '请点“重试启动”。仍然停在这里时，详情中的 ComfyUI 日志会说明 FreeVideo 节点为什么没有加载；请导出报告发给我们。')),
         (r'ComfyUI is already running\. Restart it once', 'comfy-restart',
          ('Restart ComfyUI to load FreeVideo', '需要重启 ComfyUI 才能加载 FreeVideo'),
          ('Close the ComfyUI that is running now, then click "Connect again".', '请关闭正在运行的 ComfyUI，然后点击“重新连接”。')),
@@ -2138,10 +2138,14 @@ def generation_failure(run, exit_code=None, *, repair=None):
     return value
 
 
-def startup_failure(message, log, *, exit_code=None, context=None, crash=None):
+def startup_failure(message, log, *, exit_code=None, context=None, crash=None, checks=None):
     detail = _read(Path(log), 8192, tail=True).strip()
     if exit_code is not None:
         message += '\nProcess exit code: ' + str(exit_code)
+    if checks:
+        # What the launcher's checks of the started ComfyUI found while it waited: no folder, only fixed words.
+        message += '\nChecks over %d s: %s' % (checks['seconds'], ', '.join(
+            '%s (%d)' % item for item in sorted(checks['found'].items())))
     if crash:
         # The module Windows recorded for this process's crash (crash_event.read), or why it could not be read.
         from .crash_event import line
