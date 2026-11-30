@@ -14,12 +14,33 @@ def restore_data_links(bundle):
         if not source.resolve().is_relative_to(bundle) or not target.resolve().is_relative_to(bundle):
             raise ValueError('Data alias escapes the extracted bundle')
         target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            # A process this executable starts with its environment shares the
+            # extraction and runs this hook again: the alias is already there.
+            if os.path.samefile(source, target) or source.read_bytes() == target.read_bytes():
+                continue
+        else:
+            try:
+                os.link(source, target)
+                continue
+            except FileExistsError:
+                if os.path.samefile(source, target):
+                    continue
+            except OSError:
+                pass
+        # FAT/exFAT or a policy forbidding hardlinks must still launch, and a
+        # different file in the way is replaced whole. The archive contains
+        # only one copy even if extraction needs a copy.
+        temporary = target.with_name('%s.%d.restore' % (target.name, os.getpid()))
         try:
-            os.link(source, target)
-        except OSError:
-            # FAT/exFAT or a policy forbidding hardlinks must still launch. The
-            # archive contains only one copy even if extraction needs a copy.
-            shutil.copyfile(source, target)
+            try:
+                os.link(source, temporary)
+            except OSError:
+                shutil.copyfile(source, temporary)
+            os.replace(temporary, target)
+        finally:
+            if temporary.exists():
+                temporary.unlink()
 
 
 if __name__ == '__main__':
