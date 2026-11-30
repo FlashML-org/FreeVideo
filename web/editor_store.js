@@ -68,7 +68,14 @@ function saveOutbox(session, entry) {
     try {
         if (entry) {
             if (new TextEncoder().encode(JSON.stringify(entry.project)).length > 2 * 1024 * 1024) {
-                console.info('[FreeVideo editor] Record exceeds 2 MB; outbox skipped.'); return false;
+                console.info('[FreeVideo editor] Record exceeds 2 MB; outbox skipped.');
+                // The copy kept before is now older than the page: it says so, so a recovery can tell the user what it
+                // brings back and from when.
+                try {
+                    const kept = JSON.parse(localStorage.getItem(lockName(session)) || 'null');
+                    if (kept?.project && !kept.later_lost) localStorage.setItem(lockName(session), JSON.stringify({...kept, later_lost: true}));
+                } catch { /* nothing more can be kept */ }
+                return false;
             }
             localStorage.setItem(lockName(session), JSON.stringify(entry));
         } else localStorage.removeItem(lockName(session));
@@ -362,6 +369,12 @@ export function createEditorStore(api, {t = en => en, notify = () => {}, onGener
                         onCopied: () => notice('conflict', 'This edit was changed elsewhere, so your changes here were saved as a copy.', '这个剪辑在别处改过，这里的改动已另存为副本。')});
                     try {
                         q.enqueue(entry.project); await q.flush();
+                        if (entry.later_lost) {
+                            // What comes back is the last copy this computer could keep; what was changed after it is gone.
+                            const {localTime} = await import('./autopilot_panels.js');
+                            notify(t('Restored your changes up to {time}. Later changes could not be kept on this computer and were lost.',
+                                '已恢复到 {time} 的改动。之后的改动未能保存在这台电脑上，已经丢失。', {time: localTime(new Date(entry.updated_at), t, new Date(), {inSentence: true})}), null, null, null, {stay: true});
+                        }
                         if (q.dirty) {
                             // Transfer the unresolved request and latest edit to this live
                             // session before releasing the abandoned session's lock.
@@ -483,6 +496,8 @@ export function createEditorStore(api, {t = en => en, notify = () => {}, onGener
                 const release = () => { uploads.delete(upload); xhr.onload = xhr.onerror = null; xhr.upload.onprogress = null; };
                 const upload = {xhr, release, reject}; uploads.add(upload);
                 xhr.open('POST', api.apiURL?.('/freevideo/editor/import') || '/freevideo/editor/import');
+                const proof = globalThis.__freevideoProof?.();  // through the sign-in proxy (web/proxy_proof.js)
+                if (proof) xhr.setRequestHeader('X-FreeVideo-CSRF', proof);
                 xhr.setRequestHeader('X-FreeVideo-Filename', encodeURIComponent(file.name));
                 xhr.setRequestHeader('Content-Type', 'application/octet-stream');
                 xhr.upload.onprogress = event => { if (event.lengthComputable) progress(event.loaded / event.total); };

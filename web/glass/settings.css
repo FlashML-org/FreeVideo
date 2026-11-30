@@ -80,6 +80,18 @@ dialog.fv-set .st-meter .l{display:flex;justify-content:space-between;align-item
 dialog.fv-set .st-meter .l span{color:var(--fv-fg2)}
 dialog.fv-set .st-meter .l b{font-weight:var(--fv-fw-2);color:var(--fv-fg);font-size:var(--fv-fs-1);font-feature-settings:var(--fv-num)}
 dialog.fv-set .st-meter .st-bar{margin-top:var(--fv-sp-8)}
+/* A value still being read keeps its place without a mark for its first 300 ms, then shows a thin skeleton about as
+   wide as its usual value, on the middle of the line (its words stay for a screen reader); the video memory bar waits
+   the same way. One this computer does not give is said in quieter words. The skeleton fades in and out where motion
+   is welcome and stays still otherwise. */
+dialog.fv-set .st-meter .l b.is-wait{flex:none;align-self:center;box-sizing:border-box;width:var(--st-skel,48px);height:12px;overflow:hidden;white-space:nowrap;font-size:0;border-radius:var(--fv-r-xs);color:transparent;user-select:none;-webkit-user-select:none}
+dialog.fv-set .st-meter .l b.is-wait.is-show{background:var(--fv-line2)}
+dialog.fv-set .st-meter .st-bar.is-wait:not(.is-show){visibility:hidden}
+dialog.fv-set .st-meter .l b.is-none{font-weight:var(--fv-fw-1);color:var(--fv-fg2);font-feature-settings:normal;text-align:end}
+@media (prefers-reduced-motion:no-preference){
+  dialog.fv-set .st-meter :is(.l b.is-wait,.st-bar.is-wait).is-show{animation:st-wait 1.4s ease-in-out infinite}
+}
+@keyframes st-wait{50%{opacity:.6}}
 dialog.fv-set .st-quick{padding:var(--fv-sp-4) var(--fv-sp-8)}
 dialog.fv-set .st-qi{display:grid;grid-template-columns:var(--fv-icon-s) minmax(0,1fr);align-items:center;column-gap:var(--fv-sp-12);width:100%;height:var(--fv-ctl-l);padding:0 var(--fv-sp-12);
   border-radius:var(--fv-rad-ctl);text-align:left;color:var(--fv-fg);transition:background-color var(--fv-dur-1) var(--fv-ease-out),scale var(--fv-dur-press) var(--fv-ease-out)}
@@ -296,7 +308,8 @@ dialog.fv-set .st-hic.is-accent{background:var(--fv-accent-soft);color:var(--fv-
 @media (prefers-reduced-motion:no-preference){dialog.fv-set .st-hic.is-run .fv-i{animation:st-bob 1.4s var(--fv-ease-out) infinite}}
 @keyframes st-bob{50%{translate:0 2px}}
 dialog.fv-set .st-ht{min-width:0}
-dialog.fv-set .st-ht h2{margin:0;font-size:var(--fv-fs-3);line-height:var(--fv-lh-3);font-weight:var(--fv-fw-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The card's title wraps instead of being cut short: a long one (an error, a longer language, a phone) takes a second line. */
+dialog.fv-set .st-ht h2{margin:0;font-size:var(--fv-fs-3);line-height:var(--fv-lh-3);font-weight:var(--fv-fw-3);overflow-wrap:break-word;hyphens:auto;text-wrap:pretty}
 dialog.fv-set .st-ht p{margin:var(--fv-sp-2) 0 0;font-size:var(--fv-fs-1);line-height:var(--fv-lh-1);color:var(--fv-fg3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 dialog.fv-set .st-ht p .st-path{color:var(--fv-fg3)}
 dialog.fv-set .st-ha{display:flex;align-items:center;gap:var(--fv-sp-8)}
@@ -437,8 +450,8 @@ dialog.fv-set .st-mi[aria-checked=true] .ck{visibility:visible}
   dialog.fv-set .st-mhead{position:relative;display:flex;align-items:center;justify-content:space-between;margin-bottom:var(--fv-sp-16)}
   dialog.fv-set .st-picker{height:var(--fv-touch);padding:0 var(--fv-sp-16);border-radius:var(--fv-rad-pill);background:rgb(var(--fv-tint) / var(--fv-a1));box-shadow:inset 0 0 0 1px var(--fv-edge);color:var(--fv-fg);font-weight:var(--fv-fw-3)}
   dialog.fv-set .st-mhead .st-close{width:var(--fv-touch);height:var(--fv-touch)}
-  dialog.fv-set .st-hero{height:288px}
-  dialog.fv-set .st-hero[data-state=failed],dialog.fv-set .st-hero[data-state=readerr]{height:auto;min-height:288px}
+  /* At least the phone card's height; a title wrapped onto more lines makes it taller instead of squeezing its body. */
+  dialog.fv-set .st-hero{height:auto;min-height:288px}
   dialog.fv-set .st-hero-top{grid-template-columns:var(--fv-sp-40) minmax(0,1fr);row-gap:var(--fv-sp-12)}
   dialog.fv-set .st-ha{grid-column:1 / -1;flex-wrap:wrap}
   dialog.fv-set .st-ha .st-btn{flex:1;height:var(--fv-touch)}

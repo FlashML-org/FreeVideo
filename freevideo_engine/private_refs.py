@@ -83,10 +83,12 @@ def _walk(folder, suffixes, *, skip=()):
 
 
 def _holds(path):
-    """Whether a record in one of the extra folders keeps the files it names. A card's tombstone does not, nor the
-    backup of ComfyUI's unsaved workflow tabs (in the browser they never kept a file either)."""
+    """Whether a record in one of the extra folders keeps the files it names. A card's tombstone does not, nor a copy
+    of typed words the user data keeps (a backup of ComfyUI's unsaved workflow tabs, an edit's view): in the browser
+    they never kept a file either."""
+    from .user_store import SCREENED
     posix = Path(path).as_posix()
-    return '/cast/.deleted/' not in posix and not Path(path).name.startswith('comfy-workflow-draft~')
+    return '/cast/.deleted/' not in posix and not Path(path).name.startswith(tuple(name + '~' for name in SCREENED))
 
 
 def _is_draft(path):

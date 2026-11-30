@@ -313,6 +313,14 @@ def create_ui(session, *, show=True, instance=None):
         def useDisk(self, folder):
             self.invoke(session.use_disk, folder)
 
+        @Slot(str)
+        def skipModelFolder(self, folder):
+            self.invoke(session.skip_model_folder, folder)
+
+        @Slot(str)
+        def manageModelFolder(self, folder):
+            self.invoke(session.manage_model_folder, folder)
+
         @Slot(bool)
         def cleanupDownloads(self, remove=False):
             self.invoke(session.cleanup_downloads, remove)

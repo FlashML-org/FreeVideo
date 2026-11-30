@@ -1,7 +1,7 @@
-// "Generate with AI" page of the new-character dialog: one description becomes five pictures of the
-// same person (front, three-quarter, side, back, face). Each picture shows as it is finished; the
-// dialog's Save waits for all five. Pictures are made one by one through the page's image client
-// and stay in the input folder; the dialog puts them on the card.
+// The pictures of a new card: a character's four views (front, face close-up, side, back; cast_photo.js draws the
+// character dialog around them and puts them on one 1 x 4 sheet) or a scene's three candidates ("Generate with AI" page of
+// the new-scene dialog, below). Each picture shows as it is finished; the dialog's Save waits for all of them. Pictures
+// are made one by one through the page's image client and stay in the input folder; the dialog puts them on the card.
 import { setTip } from './tip_words.js';
 import {createImageGenClient, imageGenProgress, imagePackUnavailableMessage, renderImageFailure, originStep, errorType,
     IMAGE_GEN_POLL_MS, IMAGE_GEN_INFO_POLL_MS} from './image_generation.js';
@@ -11,11 +11,12 @@ import { translatorFor } from './i18n.js';
 
 export {imageGenerationSupported as castGenerateSupported} from './image_generation.js';
 
-export const CAST_VIEWS = Object.freeze(['front', 'three_quarter', 'side', 'back', 'face']);
+// In the engine's order (image_gen/cast_views.py VIEWS): the front first, the other three made from it.
+export const CAST_VIEWS = Object.freeze(['front', 'face', 'side', 'back']);
 // A scene is not a sheet of views: one description is drawn three times with different seeds and the user picks one.
 export const SCENE_CANDIDATES = Object.freeze(['a', 'b', 'c']);
 const VIEW_TITLES = Object.freeze({
-    front: ['Front', '正面'], three_quarter: ['Three-quarter', '四分之三'], side: ['Side', '侧面'],
+    front: ['Front', '正面'], side: ['Side', '侧面'],
     back: ['Back', '背面'], face: ['Face', '脸部'],
 });
 
@@ -558,7 +559,7 @@ export function mountCastGenerate({container, api, text, t = text, viewURL, onSt
         field.readOnly = running;
         if (picker) picker.element.inert = running;
         action.hidden = !!isMissing;
-        // One accent button at a time: Generate until the five pictures exist, then Regenerate is neutral.
+        // One accent button at a time: Generate until every picture exists, then Regenerate is neutral.
         const finishedAll = generator.done() && !running;
         action.textContent = running ? tr('Stop', '停止') : finishedAll ? tr('Regenerate', '重新生成') : tr('Generate', '生成');
         action.dataset.primary = String(!running && !finishedAll);

@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import time
+from .checkpoint_files import checkpoint_files
 
 from freevideo_engine.locking import runtime_lock
 from freevideo_engine.paths import base_path
@@ -78,8 +79,8 @@ def main():
         if args.cache is None:
             parser.error('--cache or --model-files is required')
         paths = list(args.cache.rglob('*.safetensors'))
-        paths += list((args.base / 'vae').glob('*.safetensors'))
-        paths += list((args.base / 'audio_vae').glob('*.safetensors'))
+        paths += checkpoint_files(args.base / 'vae')
+        paths += checkpoint_files(args.base / 'audio_vae')
         if args.encoder:
             paths.append(args.encoder)
     paths = sorted({p.resolve() for p in paths})

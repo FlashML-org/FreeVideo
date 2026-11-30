@@ -214,6 +214,10 @@ ApplicationWindow {
     // A card whose way out is the user's own step (open a newer launcher, move a file) marks itself manual:
     // retrying first cannot help, so it is not the primary action.
     readonly property bool manualFailure: !!s.retry_kind && s.failure.manual === true
+    // The crowded model folder card's own button leads; the footer's retry stays, as a secondary button, for after the folder
+    // was removed. A package's own folder offline has no button on the card: there the footer's retry leads.
+    readonly property bool crowdedFolderCard: s.failure.kind === "model-folder-crowded" && (!s.failure.offline || !!s.failure.removable)
+    readonly property bool crowdedFolderNoButtons: s.failure.kind === "model-folder-crowded" && !!s.failure.offline && !s.failure.removable
     readonly property bool updateStartRefused: s.failure.kind === "update-start-blocked" && ["threat", "policy", "smart-app-control"].indexOf(s.failure.reason) >= 0
     readonly property bool updateFirst: s.page === "launcher" && s.update.engine && !s.update.phase && !s.busy && s.status !== "open" && s.status !== "restart-required" && !s.needs_consent && !s.repair_offered
     function percent(row) { return row && row.total ? Math.floor(100 * row.done / row.total) + "%" : "" }
@@ -606,7 +610,14 @@ ApplicationWindow {
                     ColumnLayout {
                         id: failureBody; x: 18; y: 18; width: parent.width - 36; spacing: 10
                         FText { text: holdNames(s.failure.title) || t("Couldn’t complete this step", "暂时未能完成"); color: theme.danger; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                        FText { visible: !!(s.failure.detail || s.failure.action); text: holdNames(s.failure.detail || s.failure.action); color: theme.text; Layout.fillWidth: true }
+                        // One paragraph per line, 8 px apart, so what happened, what to do and what it costs read apart.
+                        ColumnLayout {
+                            objectName: "failureParagraphs"; visible: !!(s.failure.detail || s.failure.action); Layout.fillWidth: true; spacing: 8
+                            Repeater {
+                                model: String(s.failure.detail || s.failure.action || "").split("\n").filter(line => line.trim().length > 0)
+                                FText { text: holdNames(modelData); color: theme.text; Layout.fillWidth: true }
+                            }
+                        }
                         FText { visible: !!s.failure.note; text: holdNames(s.failure.note); color: theme.muted; Layout.fillWidth: true }
                         // What each download source returned: one short line per source.
                         FText { objectName: "failureSources"; visible: !!s.failure.sources; text: sourceLines(s.failure.sources); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
@@ -620,7 +631,8 @@ ApplicationWindow {
                         FText { objectName: "repairUpdatesEngine"; visible: !!s.update.with_repair; Layout.fillWidth: true; color: theme.text
                                 text: t("Repair also updates the engine to {version}.", "修复时会一并更新到新版引擎 {version}。", {version: releaseVersion(currentRelease)}) }
                         Flow {
-                            visible: !notAFault; Layout.fillWidth: true; spacing: 8
+                            // No row (and no space for one) when the card has no button to show.
+                            objectName: "failureActions"; visible: !notAFault && !crowdedFolderNoButtons; Layout.fillWidth: true; spacing: 8
                             // Actions that resolve the problem first, then the report buttons.
                             FButton { objectName: "moveToDisk"; visible: diskFailure && s.form.new_comfy && !!bestDisk; enabled: !s.busy; primary: true
                                       text: bestDisk ? t("Install on \"{name}\"", "改装到“{name}”", {name: bestDisk.name}) : ""
@@ -630,6 +642,12 @@ ApplicationWindow {
                             FButton { objectName: "diskCleanupButton"; visible: s.failure.kind === "disk"; enabled: s.can_cleanup; text: t("Clean download cache", "清理缓存"); onClicked: { settingsTab = "general"; settingsOpen = true; backend.cleanupDownloads(false) } }
                             FButton { objectName: "changeSource"; visible: s.failure.kind === "download" || s.failure.kind === "model-source"; text: t("Change source", "切换下载源"); onClicked: { settingsTab = "downloads"; settingsOpen = true } }
                             FButton { objectName: "changeAddress"; visible: s.failure.kind === "port-taken"; text: t("Change address", "更改地址"); onClicked: { settingsTab = "advanced"; settingsOpen = true } }
+                            // A model folder that held too much to check: check again without it, or remove it under "Reuse models".
+                            // Offline packages download nothing, so there the folder can only be removed (the main button).
+                            FButton { objectName: "skipModelFolder"; visible: s.failure.kind === "model-folder-crowded" && !s.failure.offline; primary: true; enabled: !s.busy; width: Math.min(implicitWidth, parent.width)
+                                      text: t("Skip this folder and download", "跳过此文件夹并下载"); onClicked: backend.skipModelFolder(s.failure.folder) }
+                            FButton { objectName: "manageModelFolders"; visible: s.failure.kind === "model-folder-crowded" && !!s.failure.removable; primary: !!s.failure.offline; enabled: !s.busy; width: Math.min(implicitWidth, parent.width)
+                                      text: t("Manage model folders", "管理模型文件夹"); onClicked: backend.manageModelFolder(s.failure.folder) }
                             FButton { objectName: "repairCardButton"; primary: true; visible: !!s.repair_offered; text: t("Repair", "修复"); onClicked: backend.action("repair", false) }
                             FButton { objectName: "openInstallFolder"; visible: s.failure.kind === "missing-file"; primary: true
                                       text: t("Open install folder", "打开安装目录"); onClicked: backend.openInstallFolder() }
@@ -644,8 +662,8 @@ ApplicationWindow {
                             // A missing Visual C++ runtime: Microsoft's page, not the installer file itself; the person can fix it, so no report.
                             FButton { objectName: "vcRuntimeLink"; visible: s.failure.kind === "vc-runtime"
                                       text: t("Download runtime ↗", "下载运行库 ↗"); onClicked: backend.link("https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist") }
-                            FButton { objectName: "exportError"; visible: !diskFailure && !notAFault; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: backend.exportReport() }
-                            FButton { objectName: "reportProblem"; visible: !diskFailure && !notAFault && !unsupportedGpu && s.failure.kind !== "port-taken" && s.failure.kind !== "comfy-restart" && s.failure.kind !== "comfy-folder" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
+                            FButton { objectName: "exportError"; visible: !diskFailure && !notAFault && s.failure.kind !== "model-folder-crowded"; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: backend.exportReport() }
+                            FButton { objectName: "reportProblem"; visible: s.failure.kind !== "model-folder-crowded" && !diskFailure && !notAFault && !unsupportedGpu && s.failure.kind !== "port-taken" && s.failure.kind !== "comfy-restart" && s.failure.kind !== "comfy-folder" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
                         }
                         FButton {
                             objectName: "showError"; visible: !notAFault; text: t("Technical details", "技术详情"); flat: true
@@ -808,13 +826,28 @@ ApplicationWindow {
                         Repeater {
                             model: s.form.model_dirs
                             delegate: Rectangle {
+                                id: folderRow
                                 required property string modelData; required property int index
+                                // The folder a crowded-folder card sent the person to: in view, outlined, its Remove focused.
+                                readonly property bool sentHere: modelData === s.focus_model_folder
+                                objectName: "modelFolderRow-" + index
                                 Layout.fillWidth: true; implicitHeight: 42; radius: theme.radiusSm; color: theme.bg
+                                border.width: sentHere ? 2 : 0; border.color: theme.accent
+                                function reveal() {
+                                    const flick = scroll.contentItem
+                                    const y = folderRow.mapToItem(flick.contentItem, 0, 0).y
+                                    flick.contentY = Math.max(0, Math.min(y - (flick.height - folderRow.height) / 2, flick.contentHeight - flick.height))
+                                    removeFolderButton.forceActiveFocus(Qt.TabFocusReason)  // the focus ring shows, as for a keyboard
+                                }
+                                // After the page change has scrolled to the top.
+                                Timer { id: revealLater; interval: 60; onTriggered: folderRow.reveal() }
+                                onSentHereChanged: if (sentHere) revealLater.restart()
+                                Component.onCompleted: if (sentHere) revealLater.restart()
                                 RowLayout {
                                     anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 4; spacing: 10
                                     FIcon { kind: "folder"; ink: theme.muted; Layout.preferredWidth: 16; Layout.preferredHeight: 16 }
                                     FText { text: modelData; font.pixelSize: theme.micro + 1; Layout.fillWidth: true; elide: Text.ElideMiddle; maximumLineCount: 1 }
-                                    FButton { text: t("Remove", "移除"); flat: true; implicitHeight: theme.heightSm; font.pixelSize: theme.micro; enabled: !s.busy; onClicked: backend.removeFolder(index) }
+                                    FButton { id: removeFolderButton; objectName: "removeModelFolder-" + index; text: t("Remove", "移除"); flat: true; implicitHeight: theme.heightSm; font.pixelSize: theme.micro; enabled: !s.busy; onClicked: backend.removeFolder(index) }
                                 }
                             }
                         }
@@ -1315,7 +1348,7 @@ ApplicationWindow {
                 FButton { visible: s.busy && !s.cleanup.busy; text: t("Pause", "暂停"); onClicked: backend.action("stop", false) }
                 FButton { objectName: win.narrow ? "" : "launchInstalledButton"; visible: updateFirst && s.retry_kind !== "launch"; flat: true; text: t("Launch current version", "启动当前版本"); onClicked: backend.action("primary", accepted) }
                 FButton {
-                    objectName: win.narrow ? "" : "primaryButton"; primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure; implicitWidth: Math.max(160, contentItem.implicitWidth+40); implicitHeight: theme.heightLg; waiting: !!s.setup_job_wait
+                    objectName: win.narrow ? "" : "primaryButton"; primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard; implicitWidth: Math.max(160, contentItem.implicitWidth+40); implicitHeight: theme.heightLg; waiting: !!s.setup_job_wait
                     text: s.setup_pending ? s.setup_wait_text : s.busy ? t("Working…", "正在处理…") : primaryText()
                     enabled: !s.busy && !s.setup_pending && !(s.page === "launcher" && s.needs_consent && !accepted)
                              && !(s.page === "progress" && s.status === "review" && !s.retry_kind && (!accepted || !!s.error))
@@ -1352,7 +1385,7 @@ ApplicationWindow {
                 FButton {
                     id: primaryButton; objectName: win.narrow ? "primaryButton" : ""
                     anchors.right: parent.right; y: narrowActions.twoRows ? parent.height - height - 10 : (parent.height - height) / 2
-                    primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure
+                    primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard
                     leftPadding: 12; rightPadding: 12
                     singleLine: !s.setup_job_wait; waiting: !!s.setup_job_wait
                     implicitWidth: Math.max(120, contentItem.implicitWidth + leftPadding + rightPadding); implicitHeight: s.setup_job_wait ? Math.max(theme.heightLg, contentItem.implicitHeight + 18) : theme.heightLg

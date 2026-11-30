@@ -3,6 +3,7 @@ import gc
 import json
 from pathlib import Path
 import time
+from .checkpoint_files import checkpoint_files
 
 
 def weight_cache_limits(allocator_bytes):
@@ -84,7 +85,7 @@ def decode_to_file(latents, audio_latents, output, *, base, artifacts_dir,
             phase('Loading video VAE')
             vae = skeleton(AutoencoderKLMiniMaxH3, base / 'vae')
             vae.encoder = vae.quant_conv = None
-            paths = tuple(sorted((base / 'vae').glob('*.safetensors')))
+            paths = tuple(checkpoint_files(base / 'vae'))
             load_parameters(vae, paths, device_for_name=lambda name:
                 'meta' if name.startswith('decoder.transformer_blocks.') else 'mps',
                 linear_fp16=False, mapped=False)

@@ -805,6 +805,13 @@ def plan(args, *, local_progress=None, stage=None):
             directories = ([str(local_folder)] if local_folder else []) + libraries['roots']
             from .local_models import library_roots
             directories = library_roots(library_roots(directories) + saved_libraries, keep_first=True)
+            # Folders the person chose to skip for this check (one held too much to check), saved ones included.
+            skipped = libraries.get('skip', [])
+            if not isinstance(skipped, list) or any(not isinstance(path, str) for path in skipped):
+                raise ValueError('Invalid model library manifest')
+            if skipped:
+                left_out = set(library_roots(skipped, skip_missing=True))
+                directories = [path for path in directories if path not in left_out]
             scan_library = lambda: scan_many(directories, needed, prior=previous_reuse, callback=local_progress)
         elif saved_libraries:
             from .local_models import library_roots

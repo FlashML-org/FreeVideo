@@ -18,8 +18,9 @@ import logging
 import os
 import re
 from pathlib import Path
+import secrets
 import ssl
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, TCPConnector, WSMsgType, client_exceptions, web
 from yarl import URL
@@ -37,6 +38,7 @@ PHONE_PAGE = (
     '<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="referrer" content="same-origin"><title>FreeVideo</title><link rel="stylesheet" href="./theme.css"><link rel="stylesheet" href="./phone.css"></head><body class="fv-phone"><div id="phone"></div><script type="module" src="./phone.js"></script></body></html>')
 
 COOKIE = 'freevideo_access'
+PROOF_COOKIE = 'freevideo_proof'
 DAYS = 30
 LOGIN_PATH = '/m/login'
 # All password-page text lives here; the lockout line matches web/phone_model.js.
@@ -110,6 +112,114 @@ def same_origin(request):
         return False
 
 
+# A signed-in browser sends its cookie with any request, also one another website makes it send, so a request that can
+# change something needs the device's proof in proxy_identity.CSRF_HEADER. An API client that sends only its bearer token
+# is not a browser and is not asked. The only change made before there is a device to prove is signing in. The proof is
+# never put in an address (addresses end up in logs, histories and diagnostic reports): the one form the page posts
+# (FORM_PROOF, it cannot send a header) carries it as a field, read and removed here.
+SAFE_METHODS = ('GET', 'HEAD', 'OPTIONS')
+WITHOUT_PROOF = {('POST', LOGIN_PATH): 'signing in comes before there is a signed-in device to give a proof to'}
+FORM_PROOF = frozenset(('/freevideo/library/download-zip', '/api/freevideo/library/download-zip'))
+# What is read of such a form: the page splits a download into forms of at most 1 MiB (web/output_download.js).
+FORM_PROOF_BYTES = 4 << 20
+FORM_TOO_LARGE = 'This download asks for too many creations at once. Download them in smaller groups.'
+PROOF_MISSING = 'This change has to come from the FreeVideo page opened with the access link. Reload the page and try again.'
+
+
+async def needs_proof(request, secret):
+    """True for a change from a signed-in browser that does not carry its device's proof ('too_large' for a form on
+    FORM_PROOF past FORM_PROOF_BYTES). Such a form proves itself with its proxy_identity.PROOF_FIELD, which is taken out
+    of the body it forwards (request['body'])."""
+    device = request.get('lan_device')
+    if request.method in SAFE_METHODS or not device or (request.method, request.path) in WITHOUT_PROOF:
+        return False
+    if proxy_identity.proof_matches(secret, device, request.headers.get(proxy_identity.CSRF_HEADER, '')):
+        return False
+    if request.method != 'POST' or request.path not in FORM_PROOF or request.content_type != 'application/x-www-form-urlencoded':
+        return True
+    data = b''
+    while len(data) <= FORM_PROOF_BYTES:  # read() may give less than asked: read to the end, or past the limit
+        chunk = await request.content.read(FORM_PROOF_BYTES + 1 - len(data))
+        if not chunk:
+            break
+        data += chunk
+    if len(data) > FORM_PROOF_BYTES:
+        return 'too_large'
+    fields = parse_qsl(data.decode('utf-8', 'replace'), keep_blank_values=True)
+    offered = [value for name, value in fields if name == proxy_identity.PROOF_FIELD]
+    if len(offered) != 1 or not proxy_identity.proof_matches(secret, device, offered[0]):
+        return True
+    request['body'] = urlencode([(name, value) for name, value in fields if name != proxy_identity.PROOF_FIELD]).encode()
+    return False
+
+
+# The first script of the signed-in page (injected into ComfyUI's page by inject_proof, served at PROOF_SCRIPT_PATH): it
+# runs before every module, so every change the page makes through fetch or XMLHttpRequest to this server carries the
+# device's proof (the freevideo_proof cookie), whoever holds a reference to fetch. A change refused for an old proof
+# (FreeVideo restarted) is sent once more with the current one, which the refusal brought; when that fails too, the page
+# hears 'freevideo-proof-expired' (web/proxy_proof.js says so). The wrappers name the functions they wrap
+# (freevideoNative), so the page's check for other programs wrapping fetch still sees through them.
+# scripts/test_proxy_page_proof.mjs runs this text.
+PROOF_SCRIPT_PATH = '/m/proof.js'
+PAGE_PROOF_SCRIPT = r"""(() => {
+    if (window.fetch && window.fetch.freevideoProof) return;
+    const COOKIE = /(?:^|;\s*)freevideo_proof=([0-9a-f]{64})(?:;|$)/, UNSAFE = /^(POST|PUT|PATCH|DELETE)$/i, HEADER = 'X-FreeVideo-CSRF';
+    const proof = () => { try { return COOKIE.exec(document.cookie || '')?.[1] || ''; } catch { return ''; } };
+    const own = url => { try { return new URL(url, location.href).origin === location.origin; } catch { return false; } };
+    const expired = async answer => {
+        if (!answer || answer.status !== 403) return false;
+        try { return (await answer.clone().json())?.error?.code === 'page_session_required'; } catch { return false; }
+    };
+    const native = window.fetch;
+    const proved = async function (input, init) {
+        let request;
+        try { request = new Request(input, init); } catch { return native.call(window, input, init); }
+        if (!UNSAFE.test(request.method) || !own(request.url) || !proof()) return native.call(window, input, init);
+        const send = () => {
+            const copy = request.clone();
+            const headers = new Headers(copy.headers);
+            headers.set(HEADER, proof());
+            return native.call(window, new Request(copy, {headers}));
+        };
+        const first = await send();
+        if (!await expired(first)) return first;
+        const again = await send();
+        if (await expired(again)) window.dispatchEvent(new CustomEvent('freevideo-proof-expired'));
+        return again;
+    };
+    proved.freevideoProof = true; proved.freevideoNative = native;
+    window.fetch = proved;
+    const XHR = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
+    if (!XHR) return;
+    const open = XHR.open, send = XHR.send, header = XHR.setRequestHeader;
+    XHR.open = function (method, url, ...rest) {
+        this.__freevideoChange = UNSAFE.test(String(method)) && own(url);
+        this.__freevideoProved = false;
+        return open.call(this, method, url, ...rest);
+    };
+    // A request that names its proof itself keeps it (a second value would be joined to the first, and refused).
+    XHR.setRequestHeader = function (name, value) {
+        if (String(name).toLowerCase() === HEADER.toLowerCase()) this.__freevideoProved = true;
+        return header.call(this, name, value);
+    };
+    XHR.send = function (body) {
+        const value = this.__freevideoChange && !this.__freevideoProved ? proof() : '';
+        if (value) { try { header.call(this, HEADER, value); } catch { /* already sent */ } }
+        return send.call(this, body);
+    };
+    XHR.open.freevideoProof = XHR.send.freevideoProof = XHR.setRequestHeader.freevideoProof = true;
+    XHR.open.freevideoNative = open; XHR.send.freevideoNative = send; XHR.setRequestHeader.freevideoNative = header;
+})();
+"""
+PROOF_TAG = b'<script src="' + PROOF_SCRIPT_PATH.encode() + b'"></script>'
+
+
+def inject_proof(html):
+    """ComfyUI's page with the proof script first in its head (unchanged when it has no head)."""
+    match = re.search(rb'<head(\s[^>]*)?>', html, re.IGNORECASE)
+    return html if match is None else html[:match.end()] + PROOF_TAG + html[match.end():]
+
+
 # Hop-by-hop headers belong to one connection; Content-Length follows the body actually sent.
 HOP_BY_HOP = frozenset(('connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
                         'te', 'trailer', 'transfer-encoding', 'upgrade', 'content-length'))
@@ -176,7 +286,7 @@ def forwarded(request):
             continue
         if lower == 'cookie':
             value = '; '.join(part for part in value.split(';') if part.strip() and
-                              part.split('=', 1)[0].strip() not in (COOKIE, DEVICE_COOKIE))
+                              part.split('=', 1)[0].strip() not in (COOKIE, DEVICE_COOKIE, PROOF_COOKIE))
             if not value:
                 continue
         headers.append((name, value))
@@ -188,13 +298,22 @@ def create(upstream, token, engine=None):
     sockets = 'ws' + upstream[len('http'):]
     client = []
     hop_secret = os.environ.pop(proxy_identity.ENV, '')
+    # The device proofs this proxy gives and checks: the hop secret, or one of its own when none was configured (the
+    # services behind it then trust nothing from it, and a browser still proves its changes here).
+    proof_secret = hop_secret or secrets.token_hex(32)
     auth = PasswordAuth(engine)
     login_lock = asyncio.Lock()
 
     def browser_headers(response, request):
         device = request.get('lan_device')
         if device and request.path in ('/m/', '/m/csrf'):
-            response.headers['X-FreeVideo-CSRF'] = proxy_identity.csrf(hop_secret, device)
+            response.headers['X-FreeVideo-CSRF'] = proxy_identity.csrf(proof_secret, device)
+        if device:
+            # The signed-in page reads its proof here (web/proxy_proof.js), with no request of its own; this proxy never
+            # takes the cookie as a proof, and other websites can neither read it nor have it sent.
+            value = proxy_identity.csrf(proof_secret, device)
+            if request.cookies.get(PROOF_COOKIE) != value:
+                response.set_cookie(PROOF_COOKIE, value, httponly=False, samesite='Strict', secure=request.secure, path='/')
         session = request.get('lan_session')
         if session and session['remember']:
             response.set_cookie(DEVICE_COOKIE, request.cookies[DEVICE_COOKIE], max_age=REMEMBER_SECONDS,
@@ -264,10 +383,22 @@ def create(upstream, token, engine=None):
         await client[0].close()
 
     async def forward(request):
-        body = request.content if request.body_exists else None
+        body = request.get('body', request.content if request.body_exists else None)
+        # ComfyUI's page for a signed-in browser gets the proof script first (inject_proof): asked for uncompressed.
+        page = request.method == 'GET' and bool(request.get('lan_device')) and request.path in ('/', '/index.html')
+        headers = [(name, value) for name, value in forwarding_headers(request) if not (page and name.lower() == 'accept-encoding')]
+        if page:
+            headers.append(('Accept-Encoding', 'identity'))  # the client would otherwise ask for a compressed answer itself
         try:
             async with client[0].request(request.method, URL(upstream + request.raw_path, encoded=True),
-                                                     headers=forwarding_headers(request), data=body, allow_redirects=False) as reply:
+                                                     headers=headers, data=body, allow_redirects=False) as reply:
+                if page and reply.status == 200 and reply.content_type == 'text/html' and not reply.headers.get('Content-Encoding'):
+                    response = web.Response(status=200, body=inject_proof(await reply.read()))
+                    for name, value in reply.headers.items():
+                        if name.lower() not in HOP_BY_HOP and name.lower() not in ('content-length', 'etag', 'last-modified'):
+                            response.headers.add(name, value)
+                    response.headers['Cache-Control'] = 'no-store'
+                    return browser_headers(response, request)
                 response = web.StreamResponse(status=reply.status, reason=reply.reason)
                 for name, value in reply.headers.items():
                     if name.lower() not in HOP_BY_HOP:
@@ -353,11 +484,20 @@ def create(upstream, token, engine=None):
             rest = [(k, v) for k, v in request.rel_url.query.items() if k != 'token']
             location = request.path + ('?' + urlencode(rest) if rest else '')
             return browser_headers(web.Response(status=303, headers={'Location': location}), request)
+        refused = await needs_proof(request, proof_secret)
+        if refused == 'too_large':
+            return browser_headers(web.json_response(dict(error=dict(code='request_too_large', message=FORM_TOO_LARGE)),
+                                                     status=413, headers={'Cache-Control': 'no-store'}), request)
+        if refused:
+            return browser_headers(web.json_response(dict(error=dict(code='page_session_required', message=PROOF_MISSING)),
+                                                     status=403, headers={'Cache-Control': 'no-store'}), request)
         if request.path.startswith('/m/') and request.path != LOGIN_PATH and request.method in ('GET', 'HEAD'):
             if not request.get('lan_device'):
                 return web.Response(status=403)
             if request.path == '/m/csrf':
-                response = web.json_response(dict(csrf=proxy_identity.csrf(hop_secret, request['lan_device'])))
+                response = web.json_response(dict(csrf=proxy_identity.csrf(proof_secret, request['lan_device'])))
+            elif request.path == PROOF_SCRIPT_PATH:
+                response = web.Response(text=PAGE_PROOF_SCRIPT if request.method == 'GET' else '', content_type='text/javascript', charset='utf-8')
             elif request.path == '/m/':
                 response = web.Response(text=PHONE_PAGE if request.method == 'GET' else '', content_type='text/html', charset='utf-8')
             else:

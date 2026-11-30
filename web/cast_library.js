@@ -3,6 +3,8 @@ import {agentInterfaceEnabled} from './agent_connect.js';
 import {issueButton} from './issue_button.js';
 import { skin } from './glass/library.js';
 import {userMessage} from './user_message.js';
+import { holdShortWordsIn } from './i18n.js';
+import { holdFileName } from './media_upload.js';
 const CAST_ISSUE = ['Character library', '角色库'];
 
 // The optional generator owns its UI and job lifecycle; keep its contract here.
@@ -37,11 +39,26 @@ const button = (className, label, action) => {
 const path = id => '/freevideo/agent/cast/' + encodeURIComponent(id);
 // A row whose items wrap their words stands as a column (data-stack) where one word is wider than its item: on a
 // narrow window and in languages with long words, no word is cut or broken. Measured again when the row's width changes.
-function stackWhenTooWide(row, items) {
+// The lines a box's text takes (its text's own boxes, not those of what holds a word with the next one).
+function lineCount(node) {
+    const tops = [];
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+        const range = document.createRange(); range.selectNodeContents(text);
+        for (const rect of range.getClientRects()) if (rect.width > 0) tops.push(rect.top);
+    }
+    tops.sort((a, b) => a - b);
+    return tops.reduce((count, top, i) => count + (i === 0 || top - tops[i - 1] > 4 ? 1 : 0), 0);
+}
+// Too narrow, besides a word wider than its item: an item of four lines or more, or a short word held with the next
+// one (holdShortWordsIn) that has to break inside its piece. The row then stands as a column.
+const tooNarrow = (node, most) => node.scrollWidth > node.clientWidth + 1 || (most && lineCount(node) > most)
+    || [...node.querySelectorAll('.fv-keep')].some(piece => lineCount(piece) > 1);
+function stackWhenTooWide(row, items, {most = 0} = {}) {
     const fit = () => {
         if (!row.isConnected) return;
         delete row.dataset.stack;
-        if (items().some(node => node.offsetParent !== null && node.scrollWidth > node.clientWidth + 1)) row.dataset.stack = 'true';
+        if (items().some(node => node.offsetParent !== null && tooNarrow(node, most))) row.dataset.stack = 'true';
     };
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
     observer?.observe(row);
@@ -171,7 +188,10 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
         const photoTab = button('', text('From a photo', '从照片生成'), () => select('photo')); photoTab.hidden = true;
         for (const tab of [photoTab, uploadTab, aiTab]) tab.setAttribute('role', 'tab');
         // The three tabs share the width and wrap their words; one under another where a word does not fit its tab.
-        const tabFit = stackWhenTooWide(tabs, () => [photoTab, uploadTab, aiTab].filter(tab => !tab.hidden));
+        // A tab's short words stay with the next word (Russian, Ukrainian); a tab that would take four lines makes the
+        // tabs a column, as a word wider than its tab does.
+        for (const tab of [photoTab, uploadTab, aiTab]) holdShortWordsIn(tab);
+        const tabFit = stackWhenTooWide(tabs, () => [photoTab, uploadTab, aiTab].filter(tab => !tab.hidden), {most: 3});
         // Tab panels are dialog-local, so multiple material panels can coexist.
         const uploadPane = el('div', 'fv-cast-upload'), views = el('div', 'fv-cast-views');
         const aiPane = el('div', 'fv-cast-generate'); aiPane.hidden = true;
@@ -194,7 +214,9 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
         tipOf(aiTab, text('Generate with AI', 'AI 生成'), views4 ? text('Make the face close-up, front, side and back from a prompt', '按提示词生成脸部特写、正面、侧面和背面')
             : text('Make the images from a prompt', '按提示词生成图片'));
         tipOf(photoTab, text('From a photo', '从照片生成'), text('Make the face close-up, front, side and back from one photo of the person', '用一张人物照片生成脸部特写、正面、侧面和背面'));
-        const issue = issueButton(text, () => ({where: CAST_ISSUE, message: status.textContent})); issue.hidden = true;
+        // shown: what the message line says on screen (it may also hold a fuller text for screen readers).
+        let shown = '';
+        const issue = issueButton(text, () => ({where: CAST_ISSUE, message: shown})); issue.hidden = true;
         // A character's voice, under the pictures: the stretch of an audio file or a video with sound from the start chosen
         // here to the end of the file, at most 15 s; the server keeps that stretch as the card's clip (agent/cast.py).
         const voiceBox = el('section', 'fv-cast-voicefield'); voiceBox.hidden = scene;
@@ -231,9 +253,20 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
         dialog.append(top, name, tabs, photoPane, uploadPane, imagePane, aiPane, voiceBox, status, issue, actions); tabs.append(photoTab, uploadTab, aiTab);
 
         // A refresh notice is plain secondary text; only failures are shown as errors.
-        const message = (content, notice = false) => {
+        const message = (content, notice = false, spoken = '', fileName = '') => {
             if (closed) return;
-            status.textContent = content; status.hidden = !content; status.classList.toggle('fv-cast-notice', notice);
+            shown = content;
+            // A fuller text for screen readers (a refused file's whole name): the line shown is hidden from them instead.
+            if (spoken && spoken !== content) {
+                const seen = el('span', '', content); seen.setAttribute('aria-hidden', 'true');
+                status.replaceChildren(seen, el('span', 'fv-cast-sr', spoken));
+            }
+            else status.textContent = content;
+            // A refused file's name stays on one line with its quotes (media_upload.js holdFileName).
+            if (fileName) holdFileName(status.querySelector('[aria-hidden=true]') || status, fileName);
+            // A short word (Russian "не") stays on the line of the word it goes with, as in the tabs.
+            holdShortWordsIn(status);
+            status.hidden = !content; status.classList.toggle('fv-cast-notice', notice);
             issue.hidden = !content || notice;
         };
         const aiBusy = () => aiState.busy || !!generator?.isBusy() || Object.keys(makers).some(key => makerStates[key]?.busy || makers[key]?.isBusy());
@@ -260,7 +293,7 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
             save.hidden = !!current && !makerStates[current]?.done;
             if (missing) { save.setAttribute('aria-disabled', 'true'); save.title = missing; save.dataset.fvTipWhy = missing; }
             else { save.removeAttribute('aria-disabled'); save.removeAttribute('title'); delete save.dataset.fvTipWhy; }
-            if (before && before !== missing && status.textContent === before) message('');
+            if (before && before !== missing && shown === before) message('');
             for (let index = 0; index < slotUI.length; index++) {
                 slotUI[index].choose.disabled = busy; slotUI[index].remove.disabled = busy;
             }
@@ -396,7 +429,7 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
         function mark(index, content = '') {
             const {slot, problem} = slotUI[index];
             // Clear the line only while it still holds this tile's words, not a later message.
-            if (markedBelow === index) { markedBelow = -1; if (status.textContent === problem.dataset.message) message(''); }
+            if (markedBelow === index) { markedBelow = -1; if (shown === problem.dataset.message) message(''); }
             problem.dataset.message = content;
             // One line per clause, so "这张图片" is never split across lines.
             problem.replaceChildren(...content.replace(/([，。]|\. )/g, '$1\n').split('\n').filter(Boolean).map(part => el('span', 'fv-cast-slot-line', part)));
@@ -516,7 +549,11 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
                     await load();
                     message(text('Changed elsewhere. Showing the latest version.', '已在别处修改，已显示最新内容'), true);
                 } catch (error) { message(userMessage(error, text, text('Could not show the latest version. Close and open it again.', '未能显示最新内容，请关闭后重新打开。'))); }
-            } else message(userMessage(error, text));
+            } else {
+                const said = userMessage(error, text);
+                const own = said === error?.message;
+                message(said, false, own && typeof error?.spoken === 'string' ? error.spoken : '', own && typeof error?.fileName === 'string' ? error.fileName : '');
+            }
         }
         async function saveCard() {
             if (closed || save.disabled) return;

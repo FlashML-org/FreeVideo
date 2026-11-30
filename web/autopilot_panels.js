@@ -46,16 +46,26 @@ export function statusText(job, t, fraction = null) {
 }
 
 // A time of day for today, with the day before it otherwise; nothing when the time is not known. `short` drops the
-// hour from earlier days (a list where the date is enough).
-export function localTime(value, t, now = new Date(), {short = false, language = LANGUAGE} = {}) {
+// hour from earlier days (a list where the date is enough). `inSentence` is the form that stands inside a sentence
+// ("restored up to …"): each language's own words, never a capitalised "Yesterday" in mid-sentence.
+export function localTime(value, t, now = new Date(), {short = false, language = LANGUAGE, inSentence = false} = {}) {
     const at = value instanceof Date ? value : typeof value === 'number' ? new Date(value * (value < 1e12 ? 1000 : 1)) : value ? new Date(value) : null;
     if (!at || Number.isNaN(at.getTime())) return '';
     const hm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
     const day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
     const days = Math.round((day(now) - day(at)) / 86400000);
     if (days === 0) return hm;
-    if (days === 1) return short ? t('Yesterday', '昨天') : t('Yesterday {hm}', '昨天 {hm}', { hm });
     const thisYear = at.getFullYear() === now.getFullYear(), year = at.getFullYear(), date = at.getDate();
+    if (inSentence) {
+        if (days === 1) return t('yesterday at {time}', '昨天 {time}', { time: hm });
+        const day = language !== 'en' && language !== 'zh-Hans'
+            ? new Intl.DateTimeFormat(language, {...(thisYear ? {} : {year: 'numeric'}), month: 'short', day: 'numeric'}).format(at)
+            : t(...(thisYear ? [`${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getMonth()]} ${date}`, `${at.getMonth() + 1}月${date}日`]
+                : [`${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getMonth()]} ${date}, ${year}`, `${year}年${at.getMonth() + 1}月${date}日`]));
+        // i18n-no-han
+        return t('{date} at {time}', '{date} {time}', { date: day, time: hm });
+    }
+    if (days === 1) return short ? t('Yesterday', '昨天') : t('Yesterday {hm}', '昨天 {hm}', { hm });
     // A language file's page: the date as that language writes it.
     if (language !== 'en' && language !== 'zh-Hans') return new Intl.DateTimeFormat(language, {...(thisYear ? {} : {year: 'numeric'}), month: 'short',
         ...(short && !thisYear ? {} : {day: 'numeric'}), ...(short ? {} : {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'})}).format(at);

@@ -2,6 +2,7 @@
 import json
 import errno
 from pathlib import Path
+import os
 import re
 import sys
 
@@ -693,6 +694,19 @@ ENVIRONMENT_FILES = 'Files are missing or changed in these ComfyUI environment p
 
 # Windows refused to load a file (Smart App Control or another application control policy).
 APPLICATION_CONTROL = r'WinError 4551|Application Control policy has blocked'
+# What happened, what can be done, and what turning it off costs: one line each, as the launcher looks each line up.
+# Facts only; the card does not advise turning it off.
+APPLICATION_CONTROL_LINES = (
+    ('Smart App Control in Windows blocked files that FreeVideo needs, so FreeVideo cannot run on this computer.',
+     'Windows 的“智能应用控制”拦截了 FreeVideo 需要的文件，FreeVideo 无法在这台电脑上运行。'),
+    ('Smart App Control cannot make an exception for one program. FreeVideo can run only if it is turned off: '
+     'search Windows for "Smart App Control" and open its settings.',
+     '智能应用控制不能为单个程序设置例外。只有关闭它，FreeVideo 才能运行：在 Windows 搜索中输入“智能应用控制”，打开它的设置。'),
+    ("Turning it off lowers Windows' protection against unknown programs. On some versions of Windows, "
+     'it can be turned on again only by resetting Windows.',
+     '关闭后，Windows 对未知程序的防护会降低；在部分 Windows 版本上，关闭后只有重置 Windows 才能重新打开。'),
+)
+APPLICATION_CONTROL_ACTION = tuple('\n'.join(line[zh] for line in APPLICATION_CONTROL_LINES) for zh in (0, 1))
 
 # vc_runtime.require() before the first import of torch, or torch's own error when c10.dll could not be loaded or did not
 # initialize (Windows error 126 or 1114), or torch_python.dll could not be loaded (126). c10.dll needs only the Visual C++
@@ -707,6 +721,28 @@ VC_RUNTIME_TITLE = ('The Microsoft Visual C++ runtime is missing or not working'
 # The card's "Download runtime" key opens Microsoft's page (Main.qml, vcRuntimeLink); the person installs it there.
 VC_RUNTIME_NEXT = ('Choose "Download runtime", download and install the {arch} version from the Microsoft page, then choose "Retry installation".',
                    '请点击“下载运行库”，在微软页面下载并安装 {arch} 版本，然后点击“重试安装”。')
+# local_models.CrowdedFolder: a model folder held too many files, or too many possible models, to check one by one. The
+# folder is filled in after the sentence is translated ({folder}); a folder the person added under "Reuse models" on the
+# launcher's Models page can also be removed there.
+MODEL_FOLDER_CROWDED = r'^\[MODEL_FOLDER_CROWDED\] (.+)$'
+MODEL_FOLDER_CROWDED_TITLE = ('Too many files to check in a model folder', '模型文件夹中的文件太多，无法检查')
+MODEL_FOLDER_CROWDED_REUSED = (
+    '"{folder}" holds too many files that could be models for FreeVideo to check one by one. Skip this folder and '
+    'download the models instead, or remove it from "Reuse models" on the Models page.',
+    '“{folder}”里可能是模型的文件太多，FreeVideo 无法逐个核对。可以跳过这个文件夹、改为下载需要的模型，或在“模型”页的“复用已有模型”里把它移除。')
+MODEL_FOLDER_CROWDED_FOUND = (
+    '"{folder}" holds too many files that could be models for FreeVideo to check one by one. Skip this folder and '
+    'download the models instead.',
+    '“{folder}”里可能是模型的文件太多，FreeVideo 无法逐个核对。可以跳过这个文件夹，改为下载需要的模型。')
+# With offline packages nothing is downloaded: the folder is removed from "Reuse models", or a package's own folder tidied.
+MODEL_FOLDER_CROWDED_OFFLINE_REUSED = (
+    '"{folder}" holds too many files that could be models for FreeVideo to check one by one. Offline packages cannot '
+    'download the models instead, so remove this folder from "Reuse models" on the Models page.',
+    '“{folder}”里可能是模型的文件太多，FreeVideo 无法逐个核对。使用离线包时不能改为下载，请在“模型”页的“复用已有模型”里把它移除。')
+MODEL_FOLDER_CROWDED_OFFLINE_PACKAGE = (
+    '"{folder}" holds too many files that could be models for FreeVideo to check one by one. Move the files that are '
+    'not models out of this folder, then try again.',
+    '“{folder}”里可能是模型的文件太多，FreeVideo 无法逐个核对。请把不是模型的文件移出这个文件夹，然后重试。')
 VC_RUNTIME_FILES = ('Not loaded: %s', '未能加载：%s')
 VC_RUNTIME_FILE = ('%s (Windows error %s)', '%s（Windows 错误 %s）')
 VC_RUNTIME_JOIN = ('; ', '；')
@@ -1091,7 +1127,7 @@ CHECK_ACTIONS = {
 
 
 def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_repair=False, repairs_comfy=False,
-                      unavailable='none', model_package='', exception=None, launch=False, check=False):
+                      unavailable='none', model_package='', exception=None, launch=False, check=False, reuse_folders=(), crowded_folder='', offline=False):
     """Short guidance for known failures; callers retain the full error separately.
 
     other_disk: the launcher can offer another disk with enough room (macOS).
@@ -1103,6 +1139,10 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         class names and errno, no text), when the message is that exception's str(); it tells an unexpected
         failure from a message the launcher wrote itself.
     launch: the failure is of starting FreeVideo, whose button is "Retry launch" (LAUNCH_ACTIONS).
+    reuse_folders: the folders the person added under "Reuse models" on the Models page; one of them that held too much to
+        check can be removed there.
+    crowded_folder: that folder as the unredacted error names it; the card shows it whole (the text handed in is redacted).
+    offline: the failure is of preparing offline packages, which download nothing: the folder cannot be skipped there.
     """
     if not value:
         return dict(title='', detail='', action='', kind='')
@@ -1114,6 +1154,17 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
     cause = re.sub(r'^(?:[A-Za-z_][\w.]*(?:Error|Exception)):\s*', '', causes[index]) if len(causes) > index else ''
     if cause == ENGINE_BUSY:
         return dict(title=ENGINE_BUSY_TITLE[zh], detail=ENGINE_BUSY_DETAIL[zh], action='', kind='engine-busy')
+    crowded = re.search(MODEL_FOLDER_CROWDED, text, re.M)
+    if crowded:
+        folder = crowded_folder or crowded.group(1).strip()
+        same = lambda path: os.path.normcase(os.path.normpath(str(path)))
+        removable = same(folder) in {same(path) for path in reuse_folders or ()}
+        if offline:
+            detail = MODEL_FOLDER_CROWDED_OFFLINE_REUSED if removable else MODEL_FOLDER_CROWDED_OFFLINE_PACKAGE
+        else:
+            detail = MODEL_FOLDER_CROWDED_REUSED if removable else MODEL_FOLDER_CROWDED_FOUND
+        return dict(title=MODEL_FOLDER_CROWDED_TITLE[zh], kind='model-folder-crowded', folder=folder, removable=removable,
+                    offline=bool(offline), detail=detail[zh], action='')
     from .offline_errors import alias_failure, guidance
     if alias_failure(text):
         return dict(title=guidance('title', zh), detail=guidance('runtime-alias', zh),
@@ -1481,11 +1532,10 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
           'Controlled folder access, and the exclusions list), then click Retry installation.',
           '安全软件或 Windows 的保护功能拦截了 FreeVideo 运行环境中的 Python 文件。请在其中允许 FreeVideo 所在的文件夹'
           '（Windows 安全中心：病毒和威胁防护 → 管理勒索软件防护 → 受控文件夹访问，以及排除项），然后点“重试安装”。')),
-        # Windows refuses PyTorch's unsigned DLLs under Smart App Control; reinstalling changes nothing.
+        # Windows refuses unsigned files under Smart App Control: PyTorch's DLLs, or the loader files Triton builds on
+        # this computer. Reinstalling changes nothing, and it has no exception for one program.
         (APPLICATION_CONTROL, 'app-control',
-         ('Windows blocked some runtime files', 'Windows 拦截了运行组件'),
-         ('Smart App Control in Windows blocked these files. Search Windows for "Smart App Control", or open Windows Security → App & browser control → Smart App Control settings.',
-          'Windows 的“智能应用控制”拦截了这些文件。在 Windows 中搜索“智能应用控制”，或打开“Windows 安全中心 → 应用和浏览器控制 → 智能应用控制设置”。')),
+         ('Windows blocked some runtime files', 'Windows 拦截了运行组件'), APPLICATION_CONTROL_ACTION),
         (r'PermissionError|Access is denied|Permission denied|WinError 5\b|os error 5\b', 'permission',
          ('Access denied', '访问被拒绝'),
          ('Choose an installation folder you can write to, then retry.', '选择有写入权限的安装目录后重试。')),

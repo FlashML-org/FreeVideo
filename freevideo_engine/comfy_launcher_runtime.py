@@ -1265,6 +1265,7 @@ class Controller:
             # package) has nothing to reuse; it must not stop the installation.
             extra = [p for p in dict.fromkeys(extra) if p.strip() and io_path(Path(p).expanduser()).is_dir()]
             self.setup.inspect(dict(root=str(engine), extra_libraries=extra, copy=False,
+                skip_libraries=[p for p in values.get('skip_libraries') or [] if isinstance(p, str)],
                 sampling_caches=bool(values.get('sampling_caches')), prepared_format=values.get('prepared_format'),
                 **({'download_list': True} if checked else {}), **({'only': 'image'} if values.get('only') == 'image' else {}),
                 frontend=dict(root=descriptor['root'], separate=descriptor['separate'], download=fresh,

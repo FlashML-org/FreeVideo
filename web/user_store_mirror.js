@@ -1,5 +1,6 @@
 // What the page keeps only in this browser (prompt histories and presets, picture prompts, tags and favorites, subtitle
-// presets, export settings, the editor's unsent saves, recent LoRAs), also kept in the engine's user data
+// presets, export settings, the editor's unsent saves and each saved edit's typed words and queued parts, recent LoRAs,
+// an unsent feedback text), also kept in the engine's user data
 // (/freevideo/user-store, freevideo_engine/user_store.py). The browser's copy stays the one the page reads and
 // writes: a change here is sent there, read back and checked; the engine's copy is written into the browser only for
 // a key the browser does not have at all (a new address or port, or site data cleared). ComfyUI's unsaved workflow
@@ -8,8 +9,11 @@
 
 const KEYS = new Set(['freevideo.prompts.history', 'freevideo.prompts.presets', 'freevideo.imageView.prompts',
     'freevideo.imageView.presets', 'freevideo.imageView.meta', 'freevideo.library.tags', 'freevideo.library.picture-favorites',
-    'freevideo.subtitle-presets', 'freevideo.editor.export-settings', 'freevideo_lora_recent', 'freevideo_image_loras']);
+    'freevideo.subtitle-presets', 'freevideo.editor.export-settings', 'freevideo_lora_recent', 'freevideo_image_loras',
+    'freevideo.feedback-draft']);
 const OUTBOX = /^fv-editor-outbox(?::[A-Za-z0-9_-]{1,64})?$/;
+// A saved edit's view (editor.js viewPrefix): an unsaved edit's (draft:…) lives only in its tab.
+const VIEW = /^fv-editor-view:e-[0-9a-f]{32}$/;
 const DRAFT = /^Comfy\.Workflow\.Draft[^\x00-\x1f\x7f]{0,200}$/;
 const BASE = '/freevideo/user-store';
 const WAIT = 800;
@@ -23,7 +27,7 @@ const TRIES = 3;
 const PAUSE = 60_000, PAUSE_MAX = 30 * 60_000;
 
 // Whether a key is kept in the engine too, and whether it may ever be written back into the browser.
-export const kept = key => typeof key === 'string' && (KEYS.has(key) || OUTBOX.test(key) || DRAFT.test(key));
+export const kept = key => typeof key === 'string' && (KEYS.has(key) || OUTBOX.test(key) || VIEW.test(key) || DRAFT.test(key));
 export const restorable = key => kept(key) && !DRAFT.test(key);
 export const isDraft = key => typeof key === 'string' && DRAFT.test(key);
 
@@ -98,9 +102,10 @@ export function createMirror({storage, request, persist = () => undefined, write
     }
 
     async function call(method, key, body) {
+        csrf ||= globalThis.__freevideoProof?.() || null;  // handed over by the sign-in proxy (web/proxy_proof.js); none here
         const headers = csrf ? {'X-FreeVideo-CSRF': csrf} : {};
         let answer = await ask(method, key == null ? BASE : path(key), body, headers);
-        if (answer.status === 403 && answer.body?.error === 'forbidden') {
+        if (answer.status === 403 && (answer.body?.error === 'forbidden' || answer.body?.error?.code === 'page_session_required')) {
             // Through the sign-in proxy a write carries this device's proof (asked for again when the one held is
             // refused: the proxy restarted); a page on this machine never needs it.
             const held = csrf;

@@ -243,11 +243,12 @@ class IdleEncoder:
 
 def watch(endpoint, worker_request, environment, descriptor, result_path, cancelled, ram_budget_bytes, result, memory,
           *, started=None, held=None, stop=None, module='freevideo_engine.encode_worker',
-          capability='encoder-weight-preload'):
+          capability='encoder-weight-preload', progress=None):
     """Run one weights-only request in the resident worker under ``descriptor`` and watch it until it ends; the
     worker is appended to ``held`` as soon as it exists, so the caller can stop it. ``stop`` (an event) cancels it
     like the cancel file. ``module`` and ``capability``: the encoder's placement, or the video model's preload
-    (freevideo_engine.worker, 'engine-preload').
+    (freevideo_engine.worker, 'engine-preload'). ``progress``, when given, is called with each memory sample of the
+    worker and its process id (the video model's preload tells a video that waits for it whether it still moves).
 
     Every speculative request in the resident worker is watched here, so this is the one place that decides how long
     a cancelled request has to yield: KEPT_YIELD_SECONDS while the worker keeps video models, else YIELD_SECONDS, and
@@ -270,6 +271,8 @@ def watch(endpoint, worker_request, environment, descriptor, result_path, cancel
     while worker.poll() is None:
         sample = memory.sample(worker.pid)
         used = inference_memory_sample(sample)
+        if progress is not None:
+            progress(sample, worker.pid)
         if used is None or used > ram_budget_bytes or inference_headroom(sample) < (2 if windows() else 1)*2**30:
             cancelled.touch(exist_ok=True)
             result.update(state='released', reason='Live RAM pressure interrupted speculative loading')

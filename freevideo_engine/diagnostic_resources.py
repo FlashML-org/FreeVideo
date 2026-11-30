@@ -105,7 +105,8 @@ def checkpoint_change(value):
     if value.get('source') in ('path', 'handle'):
         result['source'] = value['source']
     fields = value.get('fields', ())
-    result['fields'] = [field for field in ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+    # content_sample: only the metadata change time moved, and the shard's header or sampled blocks no longer match.
+    result['fields'] = [field for field in ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns', 'content_sample')
                         if field in sequence(fields)]
     return result
 

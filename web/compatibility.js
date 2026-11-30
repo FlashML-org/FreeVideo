@@ -2,7 +2,7 @@ import { api } from '../../scripts/api.js';
 import './fv_select.js';
 import './glass/library.js';
 import {userMessage} from './user_message.js';
-import { isChinese, translator } from './i18n.js';
+import { isChinese, keepShortWordsIn, translator } from './i18n.js';
 import { localized } from './i18n_tables.js';
 
 // FreeVideo's own reason keeps the lead-in that says what failed; browser or program wording becomes a plain sentence.
@@ -70,10 +70,10 @@ export function compatibilityCard({t: tt = t, api: client0 = api} = {}) {
     const element = node('div', 'st-card st-compat');
     const head = node('div', 'st-row has-ic');
     const tile = node('span', 'st-ic'); const text = node('div', 'st-rt'); const title = node('b', '', tt('Compatibility level', '兼容档位')); const line = node('span', '', tt('Loading settings…', '正在读取设置…'));
-    text.append(title, line); const end = node('div', 'st-re'); head.append(tile, text, end);
+    text.append(keepShortWordsIn(title), keepShortWordsIn(line)); const end = node('div', 'st-re'); head.append(tile, text, end);
     const autoRow = node('div', 'st-row'); const autoText = node('div', 'st-rt');
-    autoText.append(node('b', '', tt('Raise the level automatically after an unexpected interruption', '意外中断后自动提高档位')),
-        node('span', '', tt('After raising it, a few smooth generations bring it back down', '提高后，连续顺利完成几次会再降回来')));
+    autoText.append(keepShortWordsIn(node('b', '', tt('Raise the level automatically after an unexpected interruption', '意外中断后自动提高档位'))),
+        keepShortWordsIn(node('span', '', tt('After raising it, a few smooth generations bring it back down', '提高后，连续顺利完成几次会再降回来'))));
     const autoEnd = node('div', 'st-re'); autoRow.append(autoText, autoEnd);
     const note = node('p', 'st-note', tt('Applies from the next generation. Higher levels have the GPU handle less at a time, so generation is slower and the picture differs slightly; resolution, duration and steps stay the same.', '从下一次生成起生效。档位越高，显卡每次处理的数据越少，生成越慢，画面也会有细微差别；分辨率、时长和步数不变。'));
     const foot = node('div', 'st-foot'); const status = node('p', 'st-slot'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
@@ -82,6 +82,7 @@ export function compatibilityCard({t: tt = t, api: client0 = api} = {}) {
     foot.append(status, revert, save);
     const mac = node('div', 'st-row'); const macText = node('div', 'st-rt'); macText.append(node('b', '', tt('This computer needs no compatibility level', '这台电脑不需要兼容档位')), node('span', '', tt('Generation on this computer shares its memory, so the level does not apply.', '这台电脑生成时共用内存，兼容档位不适用。')));
     mac.append(macText, node('div', 'st-re')); mac.hidden = true;
+    keepShortWordsIn(note); macText.querySelectorAll('b, span').forEach(part => keepShortWordsIn(part));
     element.append(head, autoRow, note, foot, mac);
     const level = document.createElement('select'); level.setAttribute('aria-label', tt('Compatibility level', '兼容档位'));
     [tt('Off', '关闭'), tt('Level 1', '1 级'), tt('Level 2', '2 级'), tt('Level 3', '3 级')].forEach((name, i) => { const o = node('option', '', name); o.value = String(i); level.append(o); });

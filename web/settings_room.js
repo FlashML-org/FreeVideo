@@ -38,7 +38,7 @@ if (typeof document !== 'undefined') {
 
 import { nearestAllowed } from './field_note.js';
 import { cn, t, INSTALLED_HINT, gib, bytesText, atLeast, WAIT_REFUSAL, reportable, reportText, failureText, setupError, SECTIONS, sectionOf } from './settings_words.js';
-import { holdNames, holdNamesIn, holdPhrase, isChinese, languageUrl } from './i18n.js';
+import { holdNames, holdNamesIn, holdPhrase, isChinese, keepShortWordsUnder, languageUrl } from './i18n.js';
 import { languagePicker, addressLanguage } from './language_picker.js';
 import { localized } from './i18n_tables.js';
 export { failureText, sectionOf, SECTIONS, bytesText };
@@ -285,6 +285,7 @@ export async function openSetup(options) {
 
     // Folders: set once and rarely again, folded away.
     const folders = fold({iconName: 'folder', title: t('Advanced: installation and model folders', '高级：安装位置与模型文件夹'), sub: ''});
+    folders.sub.dataset.fvPlain = '';  // it shows the installation folder, as the user typed it
     const inputs = el("div", 'st-sub');
     const rootLabel = el('label', 'st-label'); rootLabel.append(el('span', '', t("Installation folder", "安装位置")));
     const root = el("input"); root.type = "text"; root.spellcheck = false; root.autocomplete = 'off';
@@ -396,7 +397,7 @@ export async function openSetup(options) {
     const loraVerdicts = createVerdicts((path, options) => api.fetchApi(path, options));
     let loraLoaded = false, loraRun = 0;
     const loraRow = name => {
-        const r = row({iconName: 'layers', title: name.split('/').pop(), sub: t('Checking…', '正在检查…'), cls: 'st-lrow'});
+        const r = row({iconName: 'layers', title: name.split('/').pop(), sub: t('Checking…', '正在检查…'), cls: 'st-lrow', plain: true});
         setTip(r.title, {name});
         const chip = el('span', 'st-chip', t('Checking', '检查中')); r.end.append(chip);
         const more = el('div', 'st-sub st-ldetail'); more.hidden = true;
@@ -699,9 +700,12 @@ export async function openSetup(options) {
     tip(preloadSwitch, t('Preload ahead', '积极预加载'), t('Load the models early when a generation looks near', '判断快要生成时提前加载模型'));
     preloadSwitch.onchange = () => setPreloadMode(preloadSwitch.checked ? 'eager' : 'conservative');
     later(onPreload(mode => { preloadSwitch.checked = mode === 'eager'; }));
-    const preloadRow = row({iconName: 'gauge', title: t('Preload ahead', '积极预加载'),
-        sub: t('When off, nothing takes VRAM before a generation; models already used stay loaded for the next one.',
-            '关闭后不会在生成前主动占用显存；用过的模型仍会保留，改提示词继续生成不受影响。'), end: [preloadSwitch]});
+    const preloadSub = unified => unified
+        ? t('When off, nothing takes unified memory before a generation; models already used stay loaded for the next one.',
+            '关闭后不会在生成前主动占用统一内存；用过的模型仍会保留，改提示词继续生成不受影响。')
+        : t('When off, nothing takes VRAM before a generation; models already used stay loaded for the next one.',
+            '关闭后不会在生成前主动占用显存；用过的模型仍会保留，改提示词继续生成不受影响。');
+    const preloadRow = row({iconName: 'gauge', title: t('Preload ahead', '积极预加载'), sub: preloadSub(false), end: [preloadSwitch]});
     advanced.append(groupHead(t('Model loading', '模型加载')), card(preloadRow.element));
     // Performance measurement. A measurement, not a setting: it changes nothing about this installation, it reports
     // what this machine measures so the choices that are currently limited to one platform can be settled.
@@ -714,7 +718,10 @@ export async function openSetup(options) {
     const calibrateStatus = slot();
     calibrateStatus.textContent = t('Measures this computer and writes a report; no setting changes.', '测量本机性能并生成报告，不改变任何设置。');
     const calibrateFoot = el('div', 'st-foot'); calibrateFoot.append(calibrateStatus, calibrateButton);
-    advanced.append(groupHead(t('Performance measurement', '性能测量')), card(repeatsRow.element, calibrateFoot));
+    // It measures NVIDIA graphics cards only; on a Mac (unified memory) the group is hidden with the compatibility level.
+    const calibrateHead = groupHead(t('Performance measurement', '性能测量'));
+    const calibrateCard = card(repeatsRow.element, calibrateFoot);
+    advanced.append(calibrateHead, calibrateCard);
 
     // ════════════ Version & updates ════════════
     const about = pane('about', t('Version & updates', '版本与更新'));
@@ -774,36 +781,52 @@ export async function openSetup(options) {
     }
 
     // ── Right dock content: this computer, what FreeVideo keeps on disk, quick actions ──
+    // A value in this dock is in one of three states: still being read (a thin skeleton about as wide as its usual
+    // value, shown only once the reading has taken 300 ms, with the words kept for a screen reader), read, or not given
+    // by this computer (said in words, never a dash).
+    const notDetected = t('Not detected', '未检测到'), notRead = t('Not available right now', '暂时无法读取');
+    const dockValue = width => { const node = el('b', 'is-wait', t('Reading…', '正在读取…')); node.style.setProperty('--st-skel', `${width}px`); return node; };
+    const setValue = (node, text, missing = false) => { node.textContent = text; node.classList.remove('is-wait', 'is-show'); node.classList.toggle('is-none', missing); };
     const machineHead = el('div', 'st-rh', t('This computer', '本机'));
-    const gpuName = el('div', 'st-gpu'); gpuName.hidden = true;
+    const gpuName = el('div', 'st-gpu'); gpuName.hidden = true; gpuName.dataset.fvPlain = '';
     const meterRow = label => {
-        const box = el('div', 'st-meter'); const line = el('div', 'l'); const value = el('b', '', '—');
-        line.append(el('span', '', label), value); const m = bar(); box.append(line, m); return {box, value, m};
+        const box = el('div', 'st-meter'); const line = el('div', 'l'); const value = dockValue(72);
+        line.append(el('span', '', label), value); const m = bar(); m.classList.add('is-wait'); box.append(line, m); return {box, value, m};
     };
     const vram = meterRow(t('VRAM', '显存'));
-    const tempBox = el('div', 'st-meter'); const tempLine = el('div', 'l'); const tempValue = el('b', '', '—');
+    const tempBox = el('div', 'st-meter'); const tempLine = el('div', 'l'); const tempValue = dockValue(40);
     tempLine.append(el('span', '', t('Temperature', '温度')), tempValue); tempBox.append(tempLine);
-    const disk = el('div', 'st-meter'); const diskLine = el('div', 'l'); const diskValue = el('b', '', '—');
+    const disk = el('div', 'st-meter'); const diskLine = el('div', 'l'); const diskValue = dockValue(64);
     diskLine.append(el('span', '', t('Disk free', '磁盘可用')), diskValue); disk.append(diskLine);
     const usageHead = el('div', 'st-rh', t('FreeVideo keeps', 'FreeVideo 占用'));
-    const usageLine = el('div', 'st-meter'); const usageL = el('div', 'l'); const usageValue = el('b', '', '—');
+    const usageLine = el('div', 'st-meter'); const usageL = el('div', 'l'); const usageValue = dockValue(48);
     usageL.append(el('span', '', t('Temporary files', '临时文件')), usageValue); usageLine.append(usageL);
     const rightBody = el('div', 'st-rb'); rightBody.append(gpuName, vram.box, tempBox, disk);
     const usageBody = el('div', 'st-rb'); usageBody.append(usageLine);
     right.append(machineHead, rightBody, usageHead, usageBody);
-    let monitorTimer = 0;
+    let monitorTimer = 0, machineRead = false, skeletonTimer = 0;
+    // The video memory has its bar only with a reading: no empty bar for a card that gives none.
+    const paintMachine = s => {
+        gpuName.textContent = s.name || ''; gpuName.hidden = !s.name;
+        vram.m.classList.remove('is-wait', 'is-show'); vram.m.hidden = !s.memory_total;
+        if (s.memory_total) { setValue(vram.value, `${gib(s.memory_used)} / ${gib(s.memory_total)}`); vram.m.set(s.memory_used / s.memory_total); }
+        else setValue(vram.value, notDetected, true);
+        if (s.temperature != null) setValue(tempValue, `${s.temperature} °C`); else setValue(tempValue, notDetected, true);
+        if (s.disk_free != null) setValue(diskValue, gib(s.disk_free)); else setValue(diskValue, notRead, true);
+    };
     const readMachine = async () => {
         clearTimeout(monitorTimer);
         if (!dialog.open) return;
+        // The skeletons show only once the first reading has taken 300 ms, so a quick one does not flash them.
+        if (!skeletonTimer) skeletonTimer = setTimeout(() => { for (const node of right.querySelectorAll('.is-wait')) node.classList.add('is-show'); }, 300);
         try {
             const response = await api.fetchApi('/freevideo/monitor', {signal: AbortSignal.timeout(6000)});
-            const s = response.ok ? await response.json() : {};
-            gpuName.textContent = s.name || ''; gpuName.hidden = !s.name;
-            if (s.memory_total) { vram.value.textContent = `${gib(s.memory_used)} / ${gib(s.memory_total)}`; vram.m.set(s.memory_used / s.memory_total); }
-            else { vram.value.textContent = '—'; vram.m.set(0); }
-            tempValue.textContent = s.temperature != null ? `${s.temperature} °C` : '—';
-            diskValue.textContent = s.disk_free != null ? gib(s.disk_free) : '—';
-        } catch { /* The dock keeps the last reading. */ }
+            if (!response.ok) throw new Error();
+            paintMachine(await response.json()); machineRead = true;
+        } catch {
+            // The dock keeps the last reading; with none yet, it says so in place of the skeletons.
+            if (!machineRead) { vram.m.hidden = true; vram.m.classList.remove('is-wait', 'is-show'); for (const node of [vram.value, tempValue, diskValue]) setValue(node, notRead, true); }
+        }
         monitorTimer = setTimeout(readMachine, 3000);
     };
 
@@ -976,6 +999,8 @@ export async function openSetup(options) {
     document.body.append(dialog);
     dialog.showModal();
     dialog.append(sheet);
+    // Russian and Ukrainian: short words of every text the room shows, now or later, stay with the next word.
+    keepShortWordsUnder(dialog);
     // Light the Settings entry of this room's top bar once topbar.js has taken the header over; the version entry
     // opens the Version page here.
     const lightEntry = () => {
@@ -1007,9 +1032,9 @@ export async function openSetup(options) {
             const response = await api.fetchApi('/freevideo/library/working-files');
             const {bytes} = await response.json();
             if (!response.ok || !Number.isFinite(bytes)) throw new Error();
-            usageValue.textContent = storageAmount(bytes);
+            setValue(usageValue, storageAmount(bytes));
             if (bytes > 0) storageSay(storageAmount(bytes), true); else storageSay(t('Nothing to clear up', '没有可清理的文件'), false);
-        } catch { storageSay(t('The output folder cannot be accessed.', '无法访问输出文件夹'), true); }
+        } catch { storageSay(t('The output folder cannot be accessed.', '无法访问输出文件夹'), true); setValue(usageValue, notRead, true); }
     };
     storageClear.onclick = async () => {
         storageClear.disabled = true;
@@ -1022,7 +1047,7 @@ export async function openSetup(options) {
                 : (freed > 0 ? `Freed ${storageAmount(freed)}. ` : '') + `${left} ${left === 1 ? 'item' : 'items'} could not be deleted.`, true);
             else if (freed > 0) storageSay(t('Freed {size}', '已释放 {size}', { size: storageAmount(freed) }), false);
             else storageSay(t('Nothing to clear up', '没有可清理的文件'), false);
-            if (!(left > 0)) usageValue.textContent = storageAmount(0);
+            if (!(left > 0)) setValue(usageValue, storageAmount(0));
         } catch { storageSay(t('The output folder cannot be accessed.', '无法访问输出文件夹'), true); }
     };
     storageCheck();
@@ -1298,6 +1323,8 @@ export async function openSetup(options) {
         reserveHead.firstChild.textContent = unified ? t('Reserved unified memory', '预留统一内存') : t('Reserved VRAM', '预留显存');
         // Mac generation shares unified memory and has no compatibility levels.
         compat.setUnified(unified);
+        calibrateHead.hidden = calibrateCard.hidden = unified;
+        preloadRow.sub.textContent = preloadSub(unified);
         reserve.setAttribute('aria-label', reserveHead.firstChild.textContent);
         reserve.min = unified ? '1' : '0.2';
         reserveAuto.checked = value?.[reserveField] == null;
@@ -1476,13 +1503,13 @@ export async function openSetup(options) {
             [t("Already here", "已有模型"), bytesText(value.existing_model_bytes_size_matched || 0)],
             [t("Reused from this computer", "复用本地模型"), bytesText(local.reused_bytes || 0), t('Linked {linked} · copied {copied}', '链接 {linked} · 复制 {copied}', { linked: bytesText(local.linked_bytes || 0), copied: bytesText(local.copy_bytes || 0) })],
             [t("Extra disk space", "额外占用磁盘"), bytesText(disksNeeded)],
-            [t("Graphics card", "显卡"), gpu.name || "—"],
+            [t("Graphics card", "显卡"), gpu.name || "—", '', true],
         ];
         if (value.prepared_model) facts.push([t("Model version", "模型版本"), value.prepared_model.scale_granularity === "int8_convrot" ? t("Slim int8", "精简 int8 版") : t("Slim FP8", "精简 FP8 版"),
             t("No conversion on this computer", "无需本地转换")]);
         const list = el('dl', 'st-facts');
-        for (const [key, shownValue, small] of facts) {
-            const box = el('div'); const dd = el('dd', '', shownValue); cutTip(dd, shownValue);
+        for (const [key, shownValue, small, plain] of facts) {
+            const box = el('div'); const dd = el('dd', '', shownValue); cutTip(dd, shownValue); if (plain) dd.dataset.fvPlain = '';
             if (small) dd.append(el('small', '', small));
             box.append(el('dt', '', key), dd); list.append(box);
         }
@@ -1607,7 +1634,7 @@ export async function openSetup(options) {
     };
     cancel.onclick = async () => { try { render(await request("cancel")); poll(); } catch (error) { fail(error); } };
     dialog.addEventListener('close', () => {
-        clearTimeout(pollTimer); clearTimeout(monitorTimer); clearTimeout(imageTimer); clearTimeout(swapTimer);
+        clearTimeout(pollTimer); clearTimeout(monitorTimer); clearTimeout(imageTimer); clearTimeout(swapTimer); clearTimeout(skeletonTimer);
         for (const dispose of disposers) { try { dispose(); } catch { /* Gone already. */ } }
         compat.dispose?.();
         watchAfterClose();

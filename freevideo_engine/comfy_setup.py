@@ -313,15 +313,23 @@ class Setup:
             raise ValueError('FreeVideo setup is already running')
         root = self.validate_root(value.get('root'))
         extra = value.get('extra_libraries', [])
-        if not isinstance(extra, list) or not isinstance(value.get('copy', False), bool):
+        skipped = value.get('skip_libraries', [])
+        if (not isinstance(extra, list) or not isinstance(value.get('copy', False), bool) or not isinstance(skipped, list)
+                or any(not isinstance(path, str) for path in skipped)):
             raise ValueError('Invalid setup choices')
         # Folders the user chose are validated and kept first; folders found
-        # automatically fill the remaining places.
+        # automatically fill the remaining places. A folder the person chose to skip (it held too much to check) is
+        # left out of this check only; nothing is saved.
         chosen = library_roots(extra, skip_missing=True)
         libraries = library_roots(chosen + discover_libraries(self.folder_paths), keep_first=True)
+        if skipped:
+            left_out = set(library_roots(skipped, skip_missing=True))
+            libraries = [path for path in libraries if path not in left_out]
         io_path(self.logs).mkdir(parents=True, exist_ok=True)
         manifest = self.logs / ('libraries-' + uuid.uuid4().hex + '.json')
-        save(manifest, dict(version=1, roots=libraries))
+        # The plan worker adds the saved model folders itself, so the folders to skip travel in the manifest too; the
+        # installation that follows this check runs with the same manifest.
+        save(manifest, dict(version=1, roots=libraries, **({'skip': skipped} if skipped else {})))
         # A download that cannot resume (for example a Xet partial) starts again
         # instead of pausing every retry; the old partial is set aside.
         arguments = ['setup', '--reuse-models-manifest', str(manifest), '--allow-model-restart']
@@ -386,6 +394,9 @@ class Setup:
         polls, and it refuses to start beside queued generation work rather
         than competing with it for the card.
         """
+        if sys.platform == 'darwin':
+            # The sweep measures NVIDIA cards; a Mac generates through its own backend and has nothing to measure here.
+            raise ValueError('Needs an NVIDIA graphics card')
         state = self.status()
         # Order matters: a machine with no installation cannot calibrate no
         # matter how idle the worker is, and being told to wait for a task it

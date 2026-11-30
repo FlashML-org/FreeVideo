@@ -170,7 +170,7 @@ export function createImageGenClient(fetchImpl = globalThis.fetch.bind(globalThi
         // after it, even when the page is closed; history-undo brings a batch back.
         async historyTrash(files) { const answer = await post('history-trash', {files}); return {items: answer.items || [], failed: answer.failed || [], batch: answer.batch || null}; },
         historyUndo: batch => post('history-undo', {batch}),
-        // The prompts and sizes of a new character's five pictures (the Agent's cards use the same ones).
+        // The prompts and sizes of a new character's four views (the Agent's cards use the same ones).
         castViews: async (description, kind = 'character') => (await post('cast-views', {description, kind})).views,
         async upload(file) {
             // Never under the user's own file name: a random name the service knows as a temporary page upload, removed

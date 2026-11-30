@@ -38,6 +38,9 @@ export const REPEAT_MS = 10000;
 let lastOpened = {key: '', at: -Infinity, url: ''};
 // The address of the form opened last: the way to it again when a click within REPEAT_MS opened nothing.
 export const lastIssueURL = () => lastOpened.url;
+// Forgets the form opened last, so the next click opens one whatever it reports (checks that open the same report in
+// separate cases, on a clock that does not move, start each case from here).
+export const forgetOpened = () => { lastOpened = {key: '', at: -Infinity, url: ''}; };
 // Opens the prefilled form for `value` ({where, message, kind, facts}); also used by a notice's "Report a problem".
 // Returns false when it was the same report again within REPEAT_MS, so nothing opened.
 export async function openIssue(t, value, open = (url, features) => globalThis.open?.(url, '_blank', features), now = () => Date.now()) {

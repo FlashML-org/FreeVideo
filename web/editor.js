@@ -10,7 +10,7 @@ import {openSetup} from './setup.js';
 import {feedbackButton, guideButton} from './feedback.js';
 import {issueButton} from './issue_button.js';
 import * as model from './editor_model.js';
-import {discardEmptyEdit, hiddenEmptyEdit, deleteEditText} from './editor_lifecycle.js';
+import {discardEmptyEdit, hiddenEmptyEdit, deleteEditText, stemsHeldText} from './editor_lifecycle.js';
 import {createEditorState} from './editor_state.js';
 import {createEditorStore, sourceKey, mediaURL, isReportableSaveFailure} from './editor_store.js';
 import {createPicturePoster} from './editor_poster.js';
@@ -415,8 +415,20 @@ export function openEditor({api, app, from = null, panel = {}, components: given
     headerActions.append(phoneAccess.element, guideButton(t), feedbackButton(t), settingsButton);
     top.append(brand, navigation, headerActions);
     const projectRow = el('div', 'fv-ed-project-row');
-    const saveState = button('', () => { if (queue.dirty) void retrySave(); }, 'fv-ed-save-state'); saveState.setAttribute('role', 'status');
+    const saveState = button('', () => { if (queue.dirty) void retrySave(); }, 'fv-ed-save-state'); saveState.setAttribute('role', 'status'); saveState.dataset.fvTipSide = 'below';
     projectRow.append(title, saveState, exportBox);
+    // A name the shown save state would cut short gets the row to itself; the state (and Export) go on the line below.
+    // Measured one-line each time, so a wider window or a shorter name brings the single row back.
+    function fitProjectRow() {
+        if (disposed) return;
+        delete projectRow.dataset.stacked; delete element.dataset.projectStacked;
+        projectRow.dataset.saveShown = saveState.dataset.shown === 'true' ? 'true' : 'false';
+        const label = title.firstElementChild;
+        if (saveState.dataset.shown !== 'true' || !label || label.scrollWidth <= label.clientWidth + 1) return;
+        projectRow.dataset.stacked = 'true'; element.dataset.projectStacked = 'true';
+    }
+    const projectRowWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(() => fitProjectRow()) : null;
+    projectRowWatch?.observe(projectRow);
     // The header fit only keeps the shared entries readable now; the name has its own row.
     const headerName = el('button'); headerName.append(el('span'));
     const headerFit = fitEditorHeader(top, brand, headerName, navigation, headerActions);
@@ -554,7 +566,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
     const noticeTimers = new Set();
     // `report: false` keeps a problem's 20 s and its name but leaves out "Report a problem", for a cause that is not a fault.
     // `facts` (what the server said about a failed request) go with "Report a problem" into the report's details.
-    function notify(text, where = null, kind = null, action = null, {report = true, facts = null} = {}) {
+    function notify(text, where = null, kind = null, action = null, {report = true, facts = null, stay = false} = {}) {
         if (disposed) return;
         if (!text) { for (const timer of noticeTimers) clearTimeout(timer); noticeTimers.clear(); notices.replaceChildren(); return; }
         const last = notices.lastElementChild;
@@ -573,6 +585,8 @@ export function openEditor({api, app, from = null, panel = {}, components: given
         else card.append(words, close);
         notices.append(card);
         while (notices.children.length > 3) notices.firstElementChild.remove();
+        // A notice that must be read (changes that were lost) stays until it is closed.
+        if (stay) return card;
         const timer = setTimeout(() => { noticeTimers.delete(timer); card.remove(); }, where ? 20000 : 9000); noticeTimers.add(timer);
         return card;
     }
@@ -644,6 +658,8 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             if (step === 'generate' && genbar && out === notify) genbar.say(text, false, null, true); else out(text);
             return {ok: false, reason: code, say: text};
         }
+        // Not a fault: the separated-sound tracks still hold parts, so Audio 2 stays (no "Report a problem").
+        if (code === 'stems_present') { const text = stemsHeldText(t); out(text); return {ok: false, reason: code, say: text}; }
         if (['busy', 'locked', 'text', 'audio_full', 'overlap', 'range', 'no_audio'].includes(code)) {
             if (['locked', 'audio_full', 'overlap', 'range'].includes(code)) tracks?.flashBlocked?.(value.displayFrame);
             const said = {busy: t('This part is generating.', '这一段正在生成。'), locked: t('This track is locked.', '这条轨道已锁定。'),
@@ -715,21 +731,38 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             EDITOR_ISSUE, failureKind('save', {reason: saveReason(error)}));
     }});
     // Whether the edit is saved, beside its name only when it needs attention: a failed save (which offers to save
-    // again from there), changes left unsaved, or saving that takes longer than 2 s. A saved edit shows nothing; the
-    // place is kept, so nothing beside it moves.
+    // again from there), changes left unsaved, or saving that takes longer than 2 s. A saved edit shows nothing, and
+    // the name has that room (on a phone the name is otherwise held back to leave the state and Export theirs).
     let savingSince = 0, saveShowTimer = null;
+    // Changes the server has not taken yet and this computer could not keep either (the edit is too large for the
+    // browser's storage, or that storage is full): closing or reloading the page asks first, as the image editor does.
+    let unloadGuard = false;
+    function beforeUnload(event) { event.preventDefault(); event.returnValue = ''; }
+    function syncUnloadGuard() {
+        const exposed = !disposed && queue.dirty && !queue.locallyRetained && !discardOnSwitch;
+        if (exposed === unloadGuard) return;
+        unloadGuard = exposed;
+        window[exposed ? 'addEventListener' : 'removeEventListener']('beforeunload', beforeUnload);
+    }
     function updateSaveState() {
         if (disposed) return;
-        const now = !queue.dirty ? 'saved' : queue.failure || discardOnSwitch ? 'unsaved' : 'saving';
+        syncUnloadGuard();
+        // Changes neither saved nor kept on this computer read as not saved at once, with a warning dot, until saved.
+        const pageOnly = unloadGuard;
+        const now = !queue.dirty ? 'saved' : queue.failure || discardOnSwitch || pageOnly ? 'unsaved' : 'saving';
         savingSince = now === 'saving' ? savingSince || performance.now() : 0;
         const slow = now === 'saving' && performance.now() - savingSince >= 2000;
         clearTimeout(saveShowTimer);
         if (now === 'saving' && !slow) saveShowTimer = setTimeout(updateSaveState, 2020 - (performance.now() - savingSince));
         saveState.dataset.shown = String(now === 'unsaved' || slow);
-        if (saveState.dataset.state === now) return;
-        saveState.dataset.state = now;
+        fitProjectRow();
+        if (saveState.dataset.state === now && saveState.dataset.pageOnly === String(pageOnly)) return;
+        saveState.dataset.state = now; saveState.dataset.pageOnly = String(pageOnly);
         saveState.textContent = {saved: t('Saved', '已保存'), saving: t('Saving…', '正在保存…'), unsaved: t('Not saved', '未保存')}[now];
-        tip(saveState, {name: saveState.textContent, use: now === 'unsaved' ? t('Click to save the changes again', '点击重新保存改动')
+        tip(saveState, {name: saveState.textContent, use: pageOnly
+            ? t('These changes have not been saved and are only in this page. Keep the page open until they are saved; closing it now would lose them.',
+                '这些改动还没有保存，只在当前页面里。请保持页面打开，直到保存完成；现在关闭会丢失这些改动。')
+            : now === 'unsaved' ? t('Click to save the changes again', '点击重新保存改动')
             : t('Changes save by themselves as you edit', '改动会自动保存')});
     }
     async function retrySave() {
@@ -999,7 +1032,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
     function updateTop() {
         updateSaveState();
         const name = state.record.name || new Date().toLocaleDateString();
-        if (title.firstElementChild?.textContent !== name) { title.replaceChildren(el('span', '', name), icon('m4 6 4 4 4-4')); headerFit.check(); }
+        if (title.firstElementChild?.textContent !== name) { title.replaceChildren(el('span', '', name), icon('m4 6 4 4 4-4')); headerFit.check(); fitProjectRow(); }
         title.title = state.record.name;
         // The name may be cut short on a narrow window; its tip says it whole (the tip's own label is cut at 40 characters).
         title.dataset.fvTip = 'editor.name'; title.dataset.fvTipName = name;
@@ -2688,7 +2721,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
     window.addEventListener('freevideo-view', otherView); listeners.push(() => window.removeEventListener('freevideo-view', otherView));
     function teardown() {
         if (disposed) return;
-        releaseTakes(); rememberView(); disposed = true; handle.kept = false; poster.dispose(); music.dispose(); narration.dispose(); voice.dispose(); voiceInstall.dispose(); guide?.dispose(); transportControls.dispose(); toolbarMore.dispose(); player.dispose();
+        releaseTakes(); rememberView(); disposed = true; syncUnloadGuard(); projectRowWatch?.disconnect(); handle.kept = false; poster.dispose(); music.dispose(); narration.dispose(); voice.dispose(); voiceInstall.dispose(); guide?.dispose(); transportControls.dispose(); toolbarMore.dispose(); player.dispose();
         textTools.dispose(); adjust.dispose(); notes.dispose(); pictureEdit.dispose();
         audio.dispose(); stems?.dispose(); recording.dispose(); headerFit.dispose();
         cleanupBar?.();

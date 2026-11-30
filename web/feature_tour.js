@@ -3,7 +3,7 @@ import {readGuideRecord, saveGuideRecord, guideRecord, CARDS_OFF} from './first_
 import './glass/library.js';
 import {openAnchor, anchorOpen, closeAnchor} from './feature_tour_layer.js';
 import {reducedMotion} from './context_menu.js';
-import { isChinese, translator, fill } from './i18n.js';
+import { isChinese, translator, fill, holdShortWordsIn } from './i18n.js';
 import { localized } from './i18n_tables.js';
 
 export const TOUR_TEXT = {
@@ -21,6 +21,40 @@ const el = (tag, cls, text) => { const node = document.createElement(tag); if (c
 const tip = (node, name, use = '', key = '') => { node.dataset.fvTipName = name; if (use) node.dataset.fvTipUse = use; if (key) node.dataset.fvTipKey = key; return node; };
 const contexts = new Map();
 let active = null, opening = false;
+// A narrow card: its example goes above the title where the column beside it would leave the words less than 160 px
+// (data-stack on the card), and its buttons stand one under another, at the right, in each shape whose line does not
+// hold them (data-stack on its foot lists those shapes; the stylesheet stacks them only in a shape it lists). The
+// decision is the same whatever shape, height and place the card has right now: the words are measured in the wide
+// shape laid out side by side, the buttons in every shape the card may take (shapes, as the layer is given them), each
+// with the card's own decision applied. The tour layer re-places the card, and may change its
+// shape, whenever the card's size changes; a decision that followed the card's current shape turned over at each
+// re-placing and the card went back and forth. Measured again when the card's size changes (the same answer stops it
+// there) and once the page's fonts have loaded. Returns the stop.
+function fitCard(pop, body, foot, shapes = ['stand']) {
+    if (!pop || !body || !foot) return () => {};
+    const set = (node, value) => { if (value && node.dataset.stack !== value) node.dataset.stack = value; else if (!value && node.dataset.stack !== undefined) delete node.dataset.stack; };
+    const fit = () => {
+        if (!pop.isConnected) return;
+        const shape = pop.dataset.shape, was = pop.dataset.stack, wasFoot = foot.dataset.stack;
+        delete pop.dataset.stack; delete foot.dataset.stack;
+        let stack = false; const footStack = [];
+        if (shapes.includes('wide')) { pop.dataset.shape = 'wide'; stack = body.getBoundingClientRect().width < 160; }
+        for (const tried of shapes) {
+            pop.dataset.shape = tried;
+            if (tried === 'wide' && stack) pop.dataset.stack = 'true'; else delete pop.dataset.stack;
+            if (foot.scrollWidth > foot.clientWidth + 0.5) footStack.push(tried);
+        }
+        // Put back what was there, then write only what changed.
+        if (shape === undefined) delete pop.dataset.shape; else pop.dataset.shape = shape;
+        if (was === undefined) delete pop.dataset.stack; else pop.dataset.stack = was;
+        if (wasFoot !== undefined) foot.dataset.stack = wasFoot;
+        set(pop, stack ? 'true' : ''); set(foot, footStack.join(' '));
+    };
+    const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
+    watch?.observe(pop); fit();
+    document.fonts?.ready?.then(fit);
+    return () => watch?.disconnect();
+}
 export function registerTourWorkspace(context) {
     contexts.set(context.dialog, context);
     return () => { contexts.delete(context.dialog); if (active?.owner === context.dialog) active.close(); if (anchorOpen()?.owner === context.dialog) closeAnchor('now'); };
@@ -240,10 +274,10 @@ function cardMedia(card, videos, t, text, reduced) {
 function openAnchorCard({api, cn, loaded, owner, automatic = true, badge = ''}) {
     const t = translator(cn), text = localized(CARD_TEXT, t), reduced = reducedMotion();
     const scope = owner?.isConnected ? owner : document;
-    let index = 0, media = null, layer = null, finished = false;
+    let index = 0, media = null, layer = null, finished = false, unfit = () => {};
     const stopAll = () => { media?.stop?.(); for (const {videos} of loaded) for (const video of videos) video.pause(); };
     const finish = reason => {
-        if (reason === 'replace' || finished) return; finished = true; stopAll(); release(loaded); active = null;
+        if (reason === 'replace' || finished) return; finished = true; unfit(); stopAll(); release(loaded); active = null;
         // Putting a card away counts as seen; a card that left with its view, or whose control went away, comes again.
         if (!['leave', 'gone', 'dialog'].includes(reason)) markTourSeen(api, loaded.slice(0, index + 1).map(item => item.card));
     };
@@ -283,10 +317,12 @@ function openAnchorCard({api, cn, loaded, owner, automatic = true, badge = ''}) 
             const done = button(text.gotIt, 'fill', [text.gotIt, text.gotItUse, 'Esc']); done.dataset.fvTourPrimary = '';
             done.onclick = () => layer?.close('fade', 'dismiss'); foot.append(done);
         }
-        body.append(head, el('p', 'fv-tour-text', localized(card.line, t)), live, foot);
+        body.append(holdShortWordsIn(head), holdShortWordsIn(el('p', 'fv-tour-text', localized(card.line, t))), live, foot);
         const keep = found?.keep || [];
-        layer = openAnchor({owner, target: found ? (TARGETS[card.target] || found.node) : null, keep, level: 2, shapes: card.quality ? ['stand'] : ['stand', 'wide'],
+        const shapes = card.quality ? ['stand'] : ['stand', 'wide'];
+        layer = openAnchor({owner, target: found ? (TARGETS[card.target] || found.node) : null, keep, level: 2, shapes,
             content: [media.box, body], ghost: card.target === 'sound-range', focus, label: title.id, onClose: finish});
+        unfit(); unfit = fitCard(layer?.pop, body, foot, shapes);
         if (!reduced) for (const video of media.playing()) video.play().catch(() => {});
         for (const video of videos) video.onerror = () => { if (loaded[index]?.videos.includes(video)) layer?.close('now', 'gone'); };
     }

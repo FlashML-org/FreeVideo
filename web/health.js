@@ -15,7 +15,13 @@ const t = (en, zh) => cn ? zh : en;
 // t for the other modules' texts, which hold {name} placeholders.
 const filled = (en, zh, values) => (cn ? zh : en).replace(/\{(\w+)\}/g, (whole, name) => values && Object.hasOwn(values, name) ? String(values[name]) : whole);
 // launcher.js removes this flag during setup; read it before that.
-const launchVisit = query.get('freevideo') === 'launch';
+let launchVisit = query.get('freevideo') === 'launch';
+// A refresh of the tab the launcher opened: the address no longer has the flag, but the tab keeps freevideo.launched
+// (launch_visit.js, read here directly because this file imports nothing at load). Whether it counts as the launch is
+// decided in check(), as launcher.js decides it.
+const launchMark = !launchVisit && (() => {
+    try { return sessionStorage.getItem('freevideo.launched') === '1'; } catch { return false; }
+})();
 // Every script this folder ships; a test keeps the list in step with web/*.js.
 export const MODULES = ['video_enlarge.js', 'batch_line_media.js', 'user_store_mirror.js', 'audio_original.js', 'chat_data.js', 'phone_model.js', 'phone.js', 'lan_access.js', 'monitor_panel.js', 'qrcodegen.js', 'agent_activity.js', 'agent_tasks.js', 'agent_confirm_settings.js', 'private_pin.js', 'private_settings.js', 'agent_connect.js', 'agent_session.js', 'autopilot.js', 'autopilot_chat.js', 'chat_attachments.js', 'autopilot_conversations.js', 'browser_extension.js', 'caret_rect.js', 'chain_support.js', 'chain_rules.js', 'timed_prompt.js', 'capability_view.js', 'cast_generate.js', 'cast_mention.js', 'cast_overlay.js', 'cast_source.js', 'compatibility.js', 'entry_showcase.js', 'engine_exit.js', 'error_panel.js', 'first_run_guide.js', 'fonts.js', 'freevideo.js', 'generation_progress.js',
     'editor.js', 'editor_actions.js', 'editor_lifecycle.js', 'editor_adjust.js', 'editor_adjust_picture.js', 'editor_picture_fields.js', 'editor_picture_session.js', 'editor_preview_picture.js', 'editor_entry.js', 'editor_expand.js', 'editor_export_dialog.js', 'editor_first_frame.js', 'editor_media_references.js', 'editor_references.js', 'middle_frames.js', 'editor_genbar.js', 'editor_duration.js', 'editor_geometry.js', 'editor_library.js', 'editor_menu.js', 'editor_stems.js', 'editor_record.js', 'editor_record_model.js', 'editor_voice.js', 'editor_voice_install.js', 'editor_voice_model.js', 'editor_voice_store.js', 'editor_model.js', 'editor_frame.js', 'editor_player.js', 'editor_room.js', 'editor_select.js', 'editor_state.js', 'editor_store.js', 'editor_tracks.js', 'editor_generation.js', 'editor_transport.js', 'editor_transport_model.js', 'editor_audio.js', 'editor_audio_model.js', 'editor_audio_notes.js', 'editor_audio_replace.js', 'editor_audio_rules.js', 'editor_music.js', 'editor_music_model.js', 'editor_speed.js', 'editor_speed_model.js', 'editor_failure.js', 'editor_header_fit.js', 'studio_header_fit.js',
@@ -33,7 +39,7 @@ export const MODULES = ['video_enlarge.js', 'batch_line_media.js', 'user_store_m
     'studio_console.js', 'studio_stage.js', 'prompt_library.js',
     'autopilot_panels.js', 'autopilot_tips.js', 'autopilot_history.js', 'a11y.js', 'topbar.js', 'view_switch_place.js', 'view_navigation_fit.js', 'editor_tips.js', 'editor_narration.js', 'editor_narration_model.js', 'editor_beats_model.js', 'empty_frame.js', 'studio_compare.js', 'image_library.js', 'fv_select.js', 'preview_style.js',
     'feature_tour_layer.js', 'settings_room.js', 'settings_kit.js', 'settings_words.js', 'language_picker.js',
-    'image_works.js', 'cast_photo.js', 'editor_opening.js', 'editor_poster.js', 'topbar_state.js', 'preload_setting.js', 'private_offers.js', 'cast_face_crop.js', 'cast_from_image.js', 'context_fallback.js', 'studio_warm.js',
+    'image_works.js', 'cast_photo.js', 'editor_opening.js', 'editor_poster.js', 'topbar_state.js', 'preload_setting.js', 'private_offers.js', 'proxy_proof.js', 'cast_face_crop.js', 'cast_from_image.js', 'context_fallback.js', 'studio_warm.js',
     'pose_body.js', 'pose_props.js', 'pose_stage.js', 'pose_tool.js', 'release_media.js', 'ui_speed.js',
     'lora_menu.js', 'upscale_offer.js', 'user_message.js', 'workflow_drafts.js', 'comfy_templates.js'];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -496,7 +502,7 @@ function withdrawWhenOpened(missing) {
         if (!workspaceOpened()) return;
         clearInterval(timer);
         const rest = lastProblems.filter(problem => problem !== missing);
-        if (rest.every(problem => problem.advice === 'plugin')) { card?.remove(); card = null; lastProblems = []; send('ready', []); }
+        if (rest.every(problem => problem.advice === 'plugin')) { removeCard(); lastProblems = []; send('ready', []); }
         else { show(rest); send('error', rest); }
     }, 250);
 }
@@ -680,9 +686,21 @@ function addQuoteFaces() {
 
 const dismissKey = problems => 'freevideo.health.closed:' + problems.map(p => p.text).sort().join('|');
 const dismissed = problems => { try { return sessionStorage.getItem(dismissKey(problems)) === '1'; } catch { return false; } };
+// The card goes; when the focus was in it, it returns to the page's main area (the view in front, or ComfyUI's
+// canvas), never to the bare page where the next key would reach nothing.
+function removeCard() {
+    const inside = !!card?.contains(document.activeElement);
+    card?.remove(); card = null;
+    if (!inside) return;
+    const host = window.FreeVideoShell?.overlayHost?.();
+    const main = host && host !== document.body && host.isConnected ? host : document.getElementById('graph-canvas');
+    if (!main) return;
+    if (main.tabIndex < 0 && !main.hasAttribute('tabindex')) main.tabIndex = -1;
+    main.focus({preventScroll: true});
+}
 function dismiss() {
     try { if (lastProblems.length) sessionStorage.setItem(dismissKey(lastProblems), '1'); } catch { /* Shown again after a reload. */ }
-    card?.remove(); card = null;
+    removeCard();
 }
 // On the window in the capture phase, registered before any view opens: a view's key routing (dialog_keys) stops the
 // event there, and the card's Esc must not close the view under it.
@@ -701,7 +719,7 @@ function rawDetails(problems) {
 function show(problems, asked = false) {
     opening?.finish(); opening = null;
     lastProblems = problems;
-    if (!asked && dismissed(problems)) { card?.remove(); card = null; return; }
+    if (!asked && dismissed(problems)) { removeCard(); return; }
     addQuoteFaces();
     card?.remove();
     card = document.createElement('section');
@@ -824,7 +842,10 @@ function send(state, problems) {
     if (same === sent) return;
     sent = same;
     const body = JSON.stringify(Object.keys(openingTimes).length ? {...report, opening: {...openingTimes}} : report);
-    fetch(new URL('../../api/freevideo/launcher/ui', base), {method: 'POST', headers: {'Content-Type': 'application/json'}, body, keepalive: true})
+    // Through the sign-in proxy the change carries this device's proof: the rule of web/proxy_proof.js, written out here
+    // because this file imports nothing at load.
+    const proof = /(?:^|;\s*)freevideo_proof=([0-9a-f]{64})(?:;|$)/.exec(document.cookie || '')?.[1];
+    fetch(new URL('../../api/freevideo/launcher/ui', base), {method: 'POST', headers: {'Content-Type': 'application/json', ...(proof ? {'X-FreeVideo-CSRF': proof} : {})}, body, keepalive: true})
         .catch(() => { /* An older or stopped server; the card on the page still shows the problem. */ });
 }
 document.addEventListener('visibilitychange', async () => {
@@ -851,7 +872,24 @@ async function check() {
     // freevideo.js marks itself ready in its setup; launcher.js reports once
     // the workflow is open and in front.
     await waitFor(() => window.FreeVideoUI?.ready, 10000);
-    const launched = launchVisit ? await waitFor(() => reports.find(r => r.type === 'launch'), 30000) : null;
+    // A refresh of the launcher's tab is the launch only where launcher.js takes it so: where ComfyUI keeps no workflow
+    // drafts. With drafts on, ComfyUI brings its own tabs back and launcher.js sends no report, so nothing is waited for.
+    if (launchMark) {
+        const drafts = await import('./workflow_drafts.js').catch(() => null);
+        try { launchVisit = drafts?.workflowPersist(app) === false; } catch { launchVisit = false; }
+    }
+    // A slow machine's first start can take far longer to open the workflow than half a minute. A page that is ready and
+    // has seen no failure of launcher.js waits as long as the opening screen may stay (OPENING_LIMIT from the page's
+    // start), as the workspace check below does; otherwise half a minute, as before.
+    let launched = null;
+    if (launchVisit) {
+        const since = Date.now();
+        // launcher.js could not load (named by its file), or its setup failed (named by its extension, as ComfyUI names it).
+        const launcherFailed = () => seen.some(row => /(^|[\/\s])launcher\.js\b|\bFreeVideo\.Launcher\b/.test(row.text));
+        await waitFor(() => (launched = reports.find(r => r.type === 'launch'))
+            || (Date.now() - since >= 30000 && (!window.FreeVideoUI?.ready || launcherFailed())),
+            Math.max(30000, openingLimit() - performance.now()));
+    }
     // FreeVideo is in front: the page itself now says what it is doing.
     if (window.FreeVideoUI?.ready) { opening?.finish(); opening = null; }
     // Opening the workspace waits for an animation frame.
@@ -866,6 +904,8 @@ async function check() {
     // FreeVideo's delays it. Give it the rest of the minute before naming it.
     if (!window.FreeVideoUI?.ready && !problems.length) await waitFor(() => window.FreeVideoUI?.ready, 50000);
     opening?.finish(); opening = null;
+    // launcher.js has not said that the workflow opened. It may still say so later: the card then takes this back.
+    const notReported = {text: t('The page did not finish loading. Reload and try again.', '页面未能加载完成，请刷新后再试。'), detail: 'The FreeVideo workflow did not open: launcher.js did not report back.', advice: 'reload'};
     const notStarted = {text: t('The page did not finish loading. Reload and try again.', '页面未能加载完成，请刷新后再试。'), detail: 'FreeVideo’s scripts loaded, but ComfyUI did not start them.', advice: 'reload'};
     if (!window.FreeVideoUI?.ready && !problems.length) {
         problems.push(notStarted);
@@ -874,14 +914,14 @@ async function check() {
             if (!window.FreeVideoUI?.ready) return;
             clearInterval(timer);
             if (!card || !lastProblems.length || !lastProblems.every(p => p === notStarted || p.advice === 'plugin')) return;
-            card.remove(); card = null; lastProblems = [];
+            removeCard(); lastProblems = [];
             send('ready', []);
         }, 1000);
     }
     if (!problems.length) problems.push(...await diagnoseStyles());
     let checkStudio = false;
     if (launchVisit && !problems.length) {
-        if (!launched) problems.push({text: t('The page did not finish loading. Reload and try again.', '页面未能加载完成，请刷新后再试。'), detail: 'The FreeVideo workflow did not open: launcher.js did not report back.', advice: 'reload'});
+        if (!launched) problems.push(notReported);
         else if (launched.error) problems.push(reportText(launched));
         else if (!studioWorkflow(app.graph)) problems.push({text: t('The interface opened another workspace; FreeVideo is in another tab.', '界面打开了另一个工作区，FreeVideo 在其他标签页中。'), detail: 'ComfyUI shows another workflow.', advice: 'relaunch'});
         else checkStudio = true;
@@ -894,6 +934,13 @@ async function check() {
     }
     // Later failures, such as the workspace failing to open from a node.
     listener = item => {
+        if (item.type === 'launch' && !item.error && lastProblems.includes(notReported)) {
+            // The workflow opened after all, later than the check waited: the card no longer says it did not.
+            const rest = lastProblems.filter(problem => problem !== notReported);
+            if (rest.every(problem => problem.advice === 'plugin')) { removeCard(); lastProblems = []; send('ready', []); }
+            else { show(rest); send('error', rest); }
+            return;
+        }
         if (item.type !== 'error') return;
         // Opening from the menu is a click the user just made: its failure leads the card and shows even after an earlier card was closed.
         const asked = item.where === 'menu', fresh = reportText(item);
@@ -928,6 +975,9 @@ async function check() {
     problems.push(...lastProblems);
     // Started while this check was waiting for the page to be in front.
     if (window.FreeVideoUI?.ready && problems.includes(notStarted)) problems.splice(problems.indexOf(notStarted), 1);
+    // Reported while this check was waiting for the page to be in front.
+    if (problems.includes(notReported) && reports.some(item => item.type === 'launch' && !item.error))
+        problems.splice(problems.indexOf(notReported), 1);
     if (problems.length) {
         problems.push(...pluginErrors());
         show(distinct(problems)); send('error', distinct(problems));

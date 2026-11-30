@@ -47,16 +47,18 @@ CLOSE_UP = dict(aspect='1:1', seconds=4)
 SCENE = dict(aspect='16:9', seconds=6)
 PROP = dict(aspect='1:1', seconds=4)
 
-# The sheet of every view a shot carries for each person, put together here from the card's own pictures: up to six
-# equal cells (three to a row) on a light grey ground, each picture scaled whole and centred, no text.
-SHEET_VERSION = 1
-SHEET_ORDER = ('front', 'three_quarter', 'side', 'back', 'face')  # then any other label, in card order
-SHEET_CELL = (736, 828)
+# The sheet of every view a shot carries for each person, put together here from the card's own pictures, as the
+# new-character dialog draws its own (web/cast_photo.js SHEET): one row of four cells of one height on a light grey ground,
+# the first cell (the face close-up) 1.4 times as wide as the other three (front, side, back), no text (compose_sheet says
+# how each picture fits its cell). A card with fewer pictures keeps the same size; the cells it has no picture for stay ground.
+SHEET_VERSION = 2
+SHEET_ORDER = ('face', 'front', 'side', 'back', 'three_quarter')  # then any other label, in card order
+SHEET_CELLS = ((1030, 1302), (736, 1302), (736, 1302), (736, 1302))
 SHEET_GAP = 48
 SHEET_GROUND = (238, 238, 238)
-SHEET_COLUMNS = 3
-SHEET_MAX = 6
-SHEET_SIZE = (SHEET_COLUMNS * SHEET_CELL[0] + (SHEET_COLUMNS + 1) * SHEET_GAP, 2 * SHEET_CELL[1] + 3 * SHEET_GAP)  # 2400 x 1800
+SHEET_MAX = len(SHEET_CELLS)
+SHEET_FILL = .03  # how far a picture's shape may differ from its cell's and still fill it (a 4:5 close-up in the face cell)
+SHEET_SIZE = (sum(width for width, _ in SHEET_CELLS) + (SHEET_MAX + 1) * SHEET_GAP, SHEET_CELLS[0][1] + 2 * SHEET_GAP)  # 3478 x 1398
 _SHEETS_SEEN = set()
 
 
@@ -1165,14 +1167,17 @@ def _sheet_intact(path):
 
 
 def compose_sheet(pictures, out):
-    """Write one PNG of these pictures (two to six, as file bytes or paths): always three columns by two rows of
-    equal cells, a light grey ground (cells with no picture stay empty), each picture scaled whole to fit its cell
-    and centred, nothing cropped, no text."""
+    """Write one PNG of these pictures (two to four, as file bytes or paths), in the given order: always one row of the
+    four cells of SHEET_CELLS (the first one wider), a light grey ground (cells with no picture stay empty), no text.
+    A picture of about its cell's shape (within SHEET_FILL, as the views made for a card are) fills the cell, so the four
+    share their top and bottom edges, the few pixels over trimmed evenly from its sides; any other picture is scaled
+    whole to fit its cell and centred, nothing cropped."""
     import io
     from PIL import Image, ImageOps
-    (width, height), gap = SHEET_CELL, SHEET_GAP
+    gap = SHEET_GAP
     sheet = Image.new('RGB', SHEET_SIZE, SHEET_GROUND)
-    for index, source in enumerate(pictures[:SHEET_MAX]):
+    left = gap
+    for (width, height), source in zip(SHEET_CELLS, pictures):
         with Image.open(io.BytesIO(source) if isinstance(source, bytes) else source) as opened:
             picture = ImageOps.exif_transpose(opened)
             if picture.mode in ('RGBA', 'LA', 'P'):
@@ -1180,10 +1185,12 @@ def compose_sheet(pictures, out):
                 picture = picture.convert('RGBA')
                 flat.paste(picture, mask=picture.getchannel('A'))
                 picture = flat
-            picture = ImageOps.contain(picture.convert('RGB'), (width, height), Image.LANCZOS)
-        row, column = divmod(index, SHEET_COLUMNS)
-        sheet.paste(picture, (gap + column * (width + gap) + (width - picture.width) // 2,
-                              gap + row * (height + gap) + (height - picture.height) // 2))
+            picture = picture.convert('RGB')
+            shape = (picture.width / picture.height) / (width / height)
+            picture = (ImageOps.fit(picture, (width, height), Image.LANCZOS) if abs(shape - 1) <= SHEET_FILL
+                       else ImageOps.contain(picture, (width, height), Image.LANCZOS))
+        sheet.paste(picture, (left + (width - picture.width) // 2, gap + (height - picture.height) // 2))
+        left += width + gap
     sheet.save(out, format='PNG')
 
 

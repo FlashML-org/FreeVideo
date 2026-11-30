@@ -20,6 +20,10 @@ SPEED_TEST_REASONS = {
                 '测速超时，网络可能较慢。请再点击“测速”。'),
     'other': ('The speed test did not finish. Click "Test speed" again.', '测速未完成，请再点击“测速”。'),
 }
+# Reason 'denied': the result could not be written because the installation folder is closed to this account. Testing
+# again does not help, so it says what to do instead, in the installation folder failure card's words.
+SPEED_TEST_DENIED = ('Windows does not let this account create folders in this location. Choose a folder in the user folder or on another drive.',
+                     'Windows 不允许当前账户在这个位置创建文件夹。请改选用户文件夹或其他硬盘上的文件夹。')
 
 
 def speed_test_reason(error):
@@ -197,10 +201,13 @@ class Probe:
                         save(root/'download-settings.json',value)
                         self.state=dict(status='complete',root=str(root),**result)
                 except Exception as error:
+                    from .denied_access import engine_folder_error
+                    # Where the result cannot be written, trying again does not help: the folder is closed to this account.
+                    reason='denied' if engine_folder_error(error,root) is not None else speed_test_reason(error)
                     with self.lock:
                         # Provider exceptions can contain request headers/URLs.
                         self.state=dict(status='failed',root=str(root),
-                            error=SPEED_TEST_FAILED,reason=speed_test_reason(error))
+                            error=SPEED_TEST_FAILED,reason=reason)
             self.thread=threading.Thread(target=work,daemon=True)
             self.thread.start()
             return dict(self.state)

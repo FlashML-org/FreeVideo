@@ -4,6 +4,8 @@ import { restorePromptDraft } from './prompt_draft.js';
 import { takePortMarker } from './port_notice.js';
 import { launcherRestoreFinished } from './workspace_restore.js';
 import { clonePrompt } from './optional_inputs.js';
+import { isLaunchVisit } from './launch_visit.js';
+import { workflowPersist } from './workflow_drafts.js';
 
 // health.js names what failed; files loaded before it queue their reports.
 const health = item => (window.__freevideoHealth ||= []).push(item);
@@ -198,9 +200,16 @@ app.registerExtension({
     async setup() {
         takePortMarker();
         const url = new URL(window.location.href);
-        if (url.searchParams.get('freevideo') !== 'launch') return;
-        url.searchParams.delete('freevideo');
-        window.history.replaceState(window.history.state, '', url);
+        // The launcher's visit, or a refresh of that tab (launch_visit.js keeps the mark for the tab): where ComfyUI keeps
+        // no workflow drafts (the FreeVideo-installed ComfyUI), only this brings FreeVideo's workflow back after a refresh.
+        if (!isLaunchVisit(url.search, window.sessionStorage)) return;
+        // Where ComfyUI keeps workflow drafts, a refresh is left to it, as before: it brings its tabs back with every edit
+        // and the tab that was in front. A setting not readable yet counts as drafts kept.
+        if (url.searchParams.get('freevideo') !== 'launch' && workflowPersist(app) !== false) return;
+        if (url.searchParams.get('freevideo') === 'launch') {
+            url.searchParams.delete('freevideo');
+            window.history.replaceState(window.history.state, '', url);
+        }
         let workflow;
         const cached = cachedStudioProject();
         try {

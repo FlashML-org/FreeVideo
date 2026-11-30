@@ -7,7 +7,7 @@ import {FEATURE_TOUR, readyCards} from './feature_tour_content.js';
 import {SHOWCASE_TEXT, SHOWCASE_ASSET} from './entry_showcase.js';
 import {isolateDialogKeys, listenDialogKey, routeDialogKey} from './dialog_keys.js';
 import {reducedMotion} from './context_menu.js';
-import { isChinese, translator, translatorFor, fill } from './i18n.js';
+import { isChinese, translator, translatorFor, fill, holdShortWordsIn } from './i18n.js';
 import { localized, pageLang, promptText } from './i18n_tables.js';
 
 // i18n-table
@@ -175,6 +175,19 @@ function stepLine(step) {
 }
 
 let current = null, follow = null;
+// Steps whose words would get less than 180 px beside "Take me there": the button goes under the words (data-narrow on
+// the list). Measured as laid out side by side, and again when the list's width changes. Returns the stop.
+function fitSteps(list) {
+    if (!list) return () => {};
+    const fit = () => {
+        if (!list.isConnected) return;
+        delete list.dataset.narrow;
+        if ([...list.querySelectorAll(':scope > li > .fv-book-step')].some(step => step.getBoundingClientRect().width < 180)) list.dataset.narrow = 'true';
+    };
+    const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
+    watch?.observe(list); fit();
+    return () => watch?.disconnect();
+}
 
 /** Open the tutorial. chapter: an id in tutorial_book_content.js; tab: 'chapters' | 'examples'; example: a feature card id. */
 export function openTutorialBook({chapter = TUTORIAL_CHAPTERS[0].id, tab = 'chapters', example = null, note = ''} = {}) {
@@ -184,6 +197,7 @@ export function openTutorialBook({chapter = TUTORIAL_CHAPTERS[0].id, tab = 'chap
     const lang = language(), t = translator(lang === 'zh'), text = localized(COPY, t), L = value => Array.isArray(value) ? t(...value) : localized(value, t);
     const restore = document.activeElement;
     const state = {tab, chapter: chapterOf(chapter) ? chapter : TUTORIAL_CHAPTERS[0].id, example, query: '', tocOnly: false, note};
+    let unfitSteps = () => {};
     const dialog = el('dialog', 'fv-book'); dialog.lang = pageLang();
     dialog.setAttribute('aria-labelledby', 'fv-book-title'); dialog.dataset.fvTipScope = '';
     // Head: name, the two pages (Chapters, Examples), contents (phones) and close.
@@ -289,7 +303,8 @@ export function openTutorialBook({chapter = TUTORIAL_CHAPTERS[0].id, tab = 'chap
         };
         pn.append(side(prevId, text.prev, 'is-prev', true), side(nextId, text.next, 'is-next', false));
         inner.append(pn);
-        page.replaceChildren(inner);
+        page.replaceChildren(holdShortWordsIn(inner));
+        unfitSteps(); unfitSteps = fitSteps(inner.querySelector('ol.fv-book-steps'));
         markRead(id);
     }
     // Whether another view now lies over the book.
@@ -347,7 +362,7 @@ export function openTutorialBook({chapter = TUTORIAL_CHAPTERS[0].id, tab = 'chap
             }
         }
         box.append(grid);
-        page.replaceChildren(box);
+        page.replaceChildren(holdShortWordsIn(box));
     }
     function drawExample() {
         const card = FEATURE_TOUR.find(c => c.id === state.example);
@@ -380,7 +395,7 @@ export function openTutorialBook({chapter = TUTORIAL_CHAPTERS[0].id, tab = 'chap
         if (chapter && chapterOf(chapter)) { const r = button('fv-book-btn', t('Read the tutorial', '看教程'), [t('Read the tutorial', '看教程'), text.tips.read]); r.onclick = () => go({tab: 'chapters', chapter, example: null}); acts.append(r); }
         strip.append(acts, el('span', 'fv-book-hint', text.fills));
         box.append(back, eyebrow, h1, el('p', 'fv-book-sum', L(card.line)), pairBig, strip);
-        page.replaceChildren(box);
+        page.replaceChildren(holdShortWordsIn(box));
     }
     function go(next = {}) {
         const changedPage = (next.chapter && next.chapter !== state.chapter) || (next.tab && next.tab !== state.tab) || ('example' in next && next.example !== state.example);
@@ -404,6 +419,7 @@ export function openTutorialBook({chapter = TUTORIAL_CHAPTERS[0].id, tab = 'chap
         if (at < 0) return; event.preventDefault(); items[Math.max(0, Math.min(items.length - 1, at + (event.key === 'ArrowDown' ? 1 : -1)))].focus();
     });
     dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
+    dialog.addEventListener('close', () => unfitSteps());
     dialog.addEventListener('close', () => {
         dialog.querySelectorAll('video').forEach(video => video.pause());
         disposeKeys(); removeKeys(); dialog.remove(); current = null;

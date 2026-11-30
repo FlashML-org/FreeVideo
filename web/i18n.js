@@ -68,13 +68,16 @@ export const pageLanguage = () => LANGUAGE === 'zh-Hans' ? 'zh-CN' : LANGUAGE;
 // Names held together on screen. The language files and the code keep plain text; what the page shows holds a button's
 // or a level's name on one line: a name in paired quotes (any language's marks, up to 32 characters) and a quality
 // level's Chinese name get a word joiner (U+2060) between ideographs and no-break spaces, as the launcher's t() does.
+// Quotes are paired whatever their length; a longer quoted name is left as written (it may wrap), so its closing mark
+// never pairs with the next name's opening mark and the words between two names are never held as one.
 // Copying and reports turn it back into plain text (plainText).
 const ideograph = ch => { const n = ch.codePointAt(0); return n >= 0x2e80 && n <= 0x9fff || n >= 0xf900 && n <= 0xfaff || n >= 0x20000; };
 const holdName = name => {
     const chars = Array.from(name.replace(/\u2060/g, '').replace(/ /g, '\u00a0'));  // held once, also when held text is filled into another
     return chars.map((c, i) => i && (ideograph(c) || ideograph(chars[i - 1])) ? '\u2060' + c : c).join('');
 };
-const QUOTED = /"([^"\n]{1,32})"|“([^“”\n]{1,32})”|「([^「」\n]{1,32})」|『([^『』\n]{1,32})』|«([^«»\n]{1,32})»|„([^„“”\n]{1,32})“/g;
+const QUOTED = /"([^"\n]+)"|“([^“”\n]+)”|「([^「」\n]+)」|『([^『』\n]+)』|«([^«»\n]+)»|„([^„“”\n]+)“/g;
+const HELD_NAME_MAX = 32;
 // The quality levels' names as the Chinese files write them (Simplified and Traditional), held by value wherever they stand.
 export const LEVEL_NAMES = ['极速档', '轻量档', '标准档', '精细档', '极致档', '極速檔', '輕量檔', '標準檔', '精細檔', '極致檔'];
 const LEVELS = new RegExp(LEVEL_NAMES.join('|'), 'g');
@@ -121,10 +124,123 @@ export function holdNamesIn(root) {
     }
     return root;
 }
+// Short words held to the word after them: Russian and Ukrainian set a one- or two-letter preposition, conjunction or
+// negation ("в", "с", "и", "не", "на", "від") on the line of the word it belongs to, never at the end of a line.
+// Words that lean on the word before them ("же", "ли", "бы") are not in the lists.
+export const SHORT_WORDS = Object.freeze({
+    ru: Object.freeze(['в', 'во', 'к', 'ко', 'с', 'со', 'о', 'об', 'от', 'до', 'по', 'за', 'на', 'из', 'у', 'и', 'а', 'но', 'да', 'не', 'ни']),
+    uk: Object.freeze(['в', 'у', 'з', 'із', 'зі', 'о', 'до', 'на', 'по', 'за', 'від', 'і', 'й', 'а', 'та', 'чи', 'не', 'ні']),
+});
+// What a held word may not be held into or out of: names already held whole, inputs, code and the notice's quoted name.
+// .st-path: a folder or file path shown for copying (Settings); [data-fv-plain]: other things the user named.
+const KEEP_SKIP = '.fv-keep, .fv-name, .fv-toast-name, [contenteditable="true"], input, textarea, select, script, style, code, kbd, pre, svg, .st-path, [data-fv-plain]';
+// An element that may move into the held piece with the word before it: inline words, never a control or a link.
+const KEEP_WITH = '.fv-name, .fv-book-ctl, b, strong, em, i, span:not([role]):not([tabindex]):not([class*=fv-tip])';
+const keepWord = list => `(?:${[...list].sort((a, b) => b.length - a.length).join('|')})`;
+// The words, each with its space, then the next word: a media label ("<Picture 1>") whole, else a run of anything but a
+// plain space (a name held with no-break spaces and word joiners stays one piece).
+const keepPatterns = lang => SHORT_WORDS[lang] && {
+    inside: new RegExp(`(^|[^\\p{L}\\p{N}\\-’'])((?:${keepWord(SHORT_WORDS[lang])} )+)(<(?:Picture|Video|Audio) \\d+>|[^ \\t\\n\\r]+)`, 'giu'),
+    atEnd: new RegExp(`(^|[^\\p{L}\\p{N}\\-’'])((?:${keepWord(SHORT_WORDS[lang])} )+)$`, 'iu'),
+};
+const keepPiece = doc => {
+    const piece = doc.createElement('span');
+    // An inline block is placed whole on a line when it fits; it is never wider than the line (max-width), so a piece
+    // longer than the line breaks inside rather than stand out of its box.
+    piece.className = 'fv-keep'; piece.style.display = 'inline-block'; piece.style.maxWidth = '100%';
+    return piece;
+};
+/** In a Russian or Ukrainian page, each short word of SHORT_WORDS in the element's text put in a span with the word
+ * after it, as written (plain spaces, no added character): find in page, copying and screen readers read the same text.
+ * Called again after the text changes; a word already held is left as it is. Other languages: the element as it is. */
+export function holdShortWordsIn(root, lang = LANGUAGE) {
+    const doc = root?.ownerDocument, patterns = keepPatterns(String(lang || '').split('-')[0]);
+    if (!doc || !patterns) return root;
+    const walker = doc.createTreeWalker(root, 4), texts = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode())
+        if (!node.parentElement?.closest(KEEP_SKIP) && /\S/.test(node.data)) texts.push(node);
+    for (const node of texts) {
+        const parts = [];
+        let last = 0;
+        for (const match of node.data.matchAll(patterns.inside)) {
+            const start = match.index + match[1].length, end = match.index + match[0].length;
+            if (start > last) parts.push(node.data.slice(last, start));
+            const piece = keepPiece(doc); piece.textContent = node.data.slice(start, end); parts.push(piece);
+            last = end;
+        }
+        // A short word that ends the text before an inline word element ("в " and a held name): the two go together.
+        const rest = node.data.slice(last), next = node.nextSibling, tail = patterns.atEnd.exec(rest);
+        let moved = null;
+        if (tail && next?.nodeType === 1 && next.matches(KEEP_WITH) && !next.matches(KEEP_SKIP.replace('.fv-name, ', '')) && !next.querySelector('a, button, input, [role], [tabindex]')) {
+            const at = last + tail.index + tail[1].length;
+            if (at > last) parts.push(node.data.slice(last, at));
+            moved = keepPiece(doc); moved.append(node.data.slice(at)); parts.push(moved);
+            last = node.data.length;
+        }
+        if (!parts.length) continue;
+        if (last < node.data.length) parts.push(node.data.slice(last));
+        // The text stays one piece around what it holds, as holdNamesIn keeps it: in a flex key ("Выполнять по шагам")
+        // the words are one item, not two items a gap apart that a screen reader reads as two lines. Its class tells
+        // code that reads a line's words (the status line's report) that it is still the line's text.
+        if (parts.length === 1 && !moved) node.replaceWith(parts[0]);
+        else { const whole = doc.createElement('span'); whole.className = 'fv-keep-run'; whole.append(...parts); node.replaceWith(whole); }
+        if (moved) moved.append(next);
+    }
+    return root;
+}
+
+/** The same holding for a page that draws its own text (the standalone page): the text cut into [piece, held] in order,
+ * which joined again is the text as written. A held piece (a short word with the word after it) goes in one inline-block
+ * span; the rest stays plain. A language without short words, or a text without any, gives [[text, false]]. */
+export function shortWordPieces(text, lang = LANGUAGE) {
+    const value = String(text ?? ''), patterns = keepPatterns(String(lang || '').split('-')[0]);
+    if (!patterns || !value) return [[value, false]];
+    const pieces = [];
+    let last = 0;
+    for (const match of value.matchAll(patterns.inside)) {
+        const start = match.index + match[1].length, end = match.index + match[0].length;
+        if (start > last) pieces.push([value.slice(last, start), false]);
+        pieces.push([value.slice(start, end), true]);
+        last = end;
+    }
+    if (last < value.length) pieces.push([value.slice(last), false]);
+    return pieces.length ? pieces : [[value, false]];
+}
+// The same for words that code may rewrite later (a settings row's line, a status): held now and again whenever its text
+// changes, in Russian and Ukrainian only. Holding again finds nothing new, so the watch settles after one pass.
+export function keepShortWordsIn(node, lang = LANGUAGE) {
+    if (!node || !SHORT_WORDS[String(lang || '').split('-')[0]]) return node;
+    holdShortWordsIn(node, lang);
+    if (typeof MutationObserver === 'function')
+        new MutationObserver(() => holdShortWordsIn(node, lang)).observe(node, {childList: true, characterData: true, subtree: true});
+    return node;
+}
+// The same for every piece of text that code writes anywhere inside a container later (a settings dialog): each new or
+// changed piece is held when it appears, in Russian and Ukrainian only. The watch is off while it holds, so its own
+// changes never call it again, and it runs before the page is drawn, so nothing is seen moving. Names, paths and other
+// things the user wrote are marked [data-fv-plain] and never held.
+export function keepShortWordsUnder(root, lang = LANGUAGE) {
+    if (!root || !SHORT_WORDS[String(lang || '').split('-')[0]] || typeof MutationObserver !== 'function') return root;
+    holdShortWordsIn(root, lang);
+    const options = {childList: true, characterData: true, subtree: true};
+    const watch = new MutationObserver(records => {
+        const changed = new Set();
+        for (const record of records) {
+            if (record.type === 'characterData') changed.add(record.target.parentElement);
+            else for (const node of record.addedNodes) changed.add(node.nodeType === 1 ? node : record.target);
+        }
+        watch.disconnect();
+        for (const node of changed) if (node?.isConnected) holdShortWordsIn(node, lang);
+        watch.observe(root, options);
+    });
+    watch.observe(root, options);
+    return root;
+}
 export function holdNames(text) {
     if (typeof text !== 'string' || !text) return text;
     return text.replace(QUOTED, (whole, ...groups) => {
         const name = groups.slice(0, 6).find(value => value !== undefined);
+        if (Array.from(name).length > HELD_NAME_MAX) return whole;
         return whole.slice(0, whole.length - name.length - 1) + holdName(name) + whole.slice(-1);
     }).replace(LEVELS, holdName).replace(LEVEL_AFTER_QUOTE, (whole, mark, word) => mark + '\u2060' + holdName(word))
         .replace(MODELS, (whole, before, name) => before + holdModel(name));

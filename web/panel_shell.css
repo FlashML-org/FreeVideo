@@ -83,7 +83,16 @@
 .fv-body[data-cols="3"] .fvs-console-prompt{background:none;border:0;padding:0;margin:0}
 .fv-body[data-cols="3"] .fvs-console-prompt .fv-section{margin:0;padding:0;border:0;background:none}
 .fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-tools{flex-wrap:wrap;height:auto;min-height:28px;row-gap:4px;gap:2px}
-.fv-body[data-cols="3"] .fv-sc-section .fv-enhance-bar{flex:1 0 100%;min-height:36px;padding:0;border:0}
+/* The rewrite keys (Cancel, rewrite again) stand in the key row's free space at the chips' height, so the row keeps its one line
+   while a rewrite starts, runs and ends; a row with too little room wraps as a whole. */
+.fv-body[data-cols="3"] .fv-sc-section .fv-enhance-bar{flex:0 0 auto;min-height:0;height:28px;padding:0;border:0;gap:2px}
+/* Too long even as icons (the two versions' names in a narrow column): the bar takes its own line, under the keys and Expand. */
+.fv-body[data-cols="3"] .fv-sc-tools[data-wrap=true]>.fv-enhance-bar{order:1;flex-basis:100%}
+/* The rewrite's line stands right under the key row, by the key it is about, with what the console's status slot gave it: small
+   muted text, the danger tint for an error, room to wrap. */
+.fv-body[data-cols="3"] .fv-sc-section .fv-enhance-status{margin:var(--fv-sp-4) 0 0;padding:0;border:0;background:none;font-size:var(--fv-fs-1);line-height:20px;color:var(--fv-fg3);white-space:normal;text-wrap:pretty}
+.fv-body[data-cols="3"] .fv-sc-section .fv-enhance-status[data-state=error]{color:var(--fv-danger);background:color-mix(in srgb,var(--fv-danger) 7%,transparent);border-radius:var(--fv-r-sm,8px);padding:var(--fv-sp-4) var(--fv-sp-8)}
+.fv-body[data-cols="3"] .fv-sc-section .fv-enhance-status .fv-issue-button{margin:var(--fv-sp-4) 0 0;min-height:24px;padding:0 var(--fv-sp-8)}
 .fv-body[data-cols="3"] .fv-sc-section .fv-iv-sec-inner>:is(.fvp-chip,.fvs-stepper){width:100%;justify-content:flex-start;box-sizing:border-box}
 /* quality: the four names as one segmented row, in place of the slider */
 .fv-body[data-cols="3"] .fv-effort-heading>span:first-child{display:none}
@@ -94,7 +103,9 @@
 /* the slider rail is not seen here (sampling_effort.js also takes it out of the tab order and the reader's tree): the four names are the control, a radio group the arrows move through */
 .fv-body[data-cols="3"] .fv-effort{position:relative}
 .fv-body[data-cols="3"] .fv-effort-rail{position:absolute;left:0;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none}
-.fv-body[data-cols="3"] .fv-effort-names{height:auto;margin:0;display:grid;grid-template-columns:repeat(4,1fr);gap:2px;padding:2px;border-radius:var(--fv-r-md,10px);background:var(--fv-ctl-bg,rgb(var(--fv-tint) / .06))}
+/* The strip is the second-pass switch's track (studio.css .fv-pass-mode): its ground and its line, so the level in use
+   stands out from it as the chosen half of the switch does. */
+.fv-body[data-cols="3"] .fv-effort-names{height:auto;margin:0;display:grid;grid-template-columns:repeat(4,1fr);gap:2px;padding:2px;border:1px solid var(--fv-border);border-radius:var(--fv-r-md,10px);background:var(--fv-bg)}
 /* With the Fast level listed (sampling_effort.js data-fast) the strip has five levels, one row of five. */
 .fv-body[data-cols="3"] .fv-effort-names[data-fast]{grid-template-columns:repeat(5,1fr)}
 /* The level's line under the strip, in the Quality section of the three-column create panel: a quiet note at
@@ -106,8 +117,23 @@
 .fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-section .fvp-level-use:empty::before{content:"\200b"}
 /* A video made in parts at the Fast level: the line says each part uses Light, in the warning's colour (studio.js sayLevel). */
 .fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-section .fvp-level-use[data-tone=warning]{color:var(--fv-warning)}
-.fv-studio .fv-body[data-cols="3"] .fv-effort .fv-effort-name{position:static;transform:none;height:28px;min-width:0;padding:0 2px;border-radius:var(--fv-r-sm,8px);font-size:var(--fv-fs-1,12px);line-height:28px;text-align:center;overflow:hidden;text-overflow:ellipsis}
-.fv-studio .fv-body[data-cols="3"] .fv-effort .fv-effort-name[data-active]{background:var(--fv-ctl-hover,rgb(var(--fv-tint) / .14));color:var(--fv-fg,inherit)}
+/* A level that can be chosen is in the text colour, as ready to press as the one in use; under the pointer its cell is one
+   step lighter, halfway from the track to the level in use and never as marked as it, in either theme. The level in use looks as the chosen half of the second-pass switch does (studio.css .fv-pass-mode): a
+   raised cell, the text colour, semibold. Only a level that cannot be chosen is grey (a level this
+   installation cannot use, or every level while the panel cannot change the quality), and its hover card says why. */
+.fv-studio .fv-body[data-cols="3"] .fv-effort .fv-effort-name{position:static;transform:none;height:28px;min-width:0;padding:0 2px;border-radius:var(--fv-r-sm,8px);color:var(--fv-ink,inherit);font-size:var(--fv-fs-1,12px);line-height:28px;text-align:center;overflow:hidden;text-overflow:ellipsis;transition:background-color var(--fv-dur-1,160ms) var(--fv-ease-out,ease-out),color var(--fv-dur-1,160ms) var(--fv-ease-out,ease-out)}
+.fv-studio .fv-body[data-cols="3"] .fv-effort .fv-effort-name:hover{background:color-mix(in srgb,var(--fv-raised) 50%,var(--fv-bg))}
+.fv-studio .fv-body[data-cols="3"] .fv-effort .fv-effort-name[data-active]{background:var(--fv-raised);color:var(--fv-ink,inherit);font-weight:var(--fv-semibold,600)}
+.fv-studio .fv-body[data-cols="3"] .fv-effort .fv-effort-name:is([data-unavailable],:disabled):not([data-active]){background:none;color:var(--fv-muted)}
+/* Light: the raised ground is almost the track's own, so in both controls the chosen cell is white with a 1 px line
+   (a border, not a shadow: glass/polish.css takes the switch's shadows away), on a track one step darker; white on this
+   track is 1.34:1, as the chosen cell on the track in dark. A hovered cell stays halfway between the two. The cells keep
+   a clear border of the same width, so nothing moves when the choice does. */
+.fv-studio .fv-body[data-cols="3"] .fv-effort .fv-effort-name{box-sizing:border-box;border:1px solid transparent;line-height:26px}
+:root[data-theme=light] .fv-studio .fv-body[data-cols="3"] :is(.fv-effort-names,.fv-pass-mode){background:#dcdfe4}
+:root[data-theme=light] .fv-studio .fv-body[data-cols="3"] :is(.fv-effort .fv-effort-name[data-active],.fv-pass-mode button[aria-checked=true]){background:#fff;border-color:var(--fv-border)}
+:root[data-theme=light] .fv-studio .fv-body[data-cols="3"] .fv-effort .fv-effort-name:not([data-active]):hover{background:color-mix(in srgb,#fff 50%,#dcdfe4)}
+:root[data-theme=light] .fv-studio .fv-body[data-cols="3"] .fv-effort .fv-effort-name:is([data-unavailable],:disabled):not([data-active]):hover{background:none}
 /* second pass: three equal segments */
 .fv-body[data-cols="3"] .fv-pass-mode{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;width:100%;box-sizing:border-box}
 .fv-body[data-cols="3"] .fv-pass-mode button{min-width:0;padding:0 2px;overflow:hidden;text-overflow:ellipsis}

@@ -119,6 +119,13 @@
 .fv-tour-pop .fv-tour-pair .fv-tour-to{display:grid;place-items:center;color:var(--fv-fg3)}
 .fv-tour-pop .fv-tour-live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media(prefers-reduced-motion:reduce){.fv-tour-layer,.fv-tour-layer *{transition:none!important;animation:none!important}.fv-tour-layer .fv-tour-ghost{transform:none;opacity:1}}
+/* A wide card too narrow for its example beside 160 px of words: the example above the title, the whole width; buttons
+   that do not fit one line in the card's shape: one under another, at the right (data-stack, fitCard in feature_tour.js). */
+.fv-tour-layer .fv-tour-pop[data-shape=wide][data-stack=true]{grid-template-columns:minmax(0,1fr);row-gap:var(--fv-sp-12,12px)}
+.fv-tour-pop[data-shape=wide][data-stack=true] .fv-tour-body{padding:var(--fv-sp-4,4px)}
+/* The foot lists the shapes whose line does not hold its buttons; they stack only while the card has one of those shapes. */
+.fv-tour-pop[data-shape=stand] .fv-tour-foot[data-stack~=stand],.fv-tour-pop[data-shape=wide] .fv-tour-foot[data-stack~=wide]{flex-direction:column;align-items:flex-end}
+.fv-tour-pop[data-shape=stand] .fv-tour-foot[data-stack~=stand] .fv-tour-grow,.fv-tour-pop[data-shape=wide] .fv-tour-foot[data-stack~=wide] .fv-tour-grow{display:none}
 /* Phones: the card spans the window less 12 px a side; the wide card's example shrinks; 40 px buttons. */
 @media(max-width:719px){
   .fv-tour-layer .fv-tour-pop,.fv-tour-layer .fv-tour-pop[data-shape=wide],.fv-tour-layer .fv-tour-pop[data-shape=text]{width:calc(100vw - 24px);max-width:none}

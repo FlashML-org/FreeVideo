@@ -138,13 +138,16 @@ export async function addConnectionFacts(error, api) {
         try { error.connection = await connectionFacts(api); } catch { /* The report only loses these facts. */ }
     return error;
 }
+// The sign-in proxy's own page script wraps fetch and XMLHttpRequest so changes carry the device's proof
+// (access_proxy.PAGE_PROOF_SCRIPT); it names what it wraps, and that is what is checked.
+const unwrapped = value => (typeof value === 'function' && value.freevideoProof && value.freevideoNative) || value;
 export function nativeFetch(fetchFunction = globalThis.fetch) {
-    try { return typeof fetchFunction === 'function' && /\[native code\]/.test(Function.prototype.toString.call(fetchFunction)); }
+    try { fetchFunction = unwrapped(fetchFunction); return typeof fetchFunction === 'function' && /\[native code\]/.test(Function.prototype.toString.call(fetchFunction)); }
     catch { return false; }
 }
 const nativeXHR = () => {
     try {
-        return ['open', 'send'].every(method => /\[native code\]/.test(Function.prototype.toString.call(XMLHttpRequest.prototype[method])));
+        return ['open', 'send'].every(method => /\[native code\]/.test(Function.prototype.toString.call(unwrapped(XMLHttpRequest.prototype[method]))));
     } catch { return false; }
 };
 export function userScriptName(text) {

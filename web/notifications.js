@@ -5,6 +5,7 @@
 // The list is kept in this browser (freevideo.notifications, 50 rows, a week). Also here: toast(), one short line
 // at the bottom of the window for things the command layer has to say.
 import { cutTip } from './cut_tip.js';
+import { holdShortWordsIn } from './i18n.js';
 import { setTip } from './tip_words.js';
 import { t, words, CN, glyph, floatingHost, reducedMotion, EASE, addSheet, openContextMenu } from './context_menu.js';
 import { jobs, ACTIVE, FINAL } from './task_store.js';
@@ -553,6 +554,7 @@ function buildToast(item, more) {
         msg.replaceChildren(spec.text.slice(0, at), piece, spec.text.slice(at + whole.length));
         cutTip(piece, name, inner);
     }
+    holdShortWordsIn(msg);
     if (spec.detail) { const small = document.createElement('small'); small.textContent = spec.detail; msg.append(small); }
     cutTip(msg, [spec.text, spec.detail].filter(Boolean).join(' · '));
     box.append(msg);
@@ -606,7 +608,8 @@ function showToast(item, more) {
     if (!reducedMotion() && next.animate) next.animate([{opacity: 0, transform: 'scaleX(.6)'}, {opacity: 1, transform: 'none'}], {duration: 200, easing: EASE});
     runTimer(item);
     toastResized();
-    if (item.spec.tone === 'fail') store().add({id: `toast:${Date.now()}`, type: 'toast', status: 'failed', title: item.spec.text, reason: item.spec.detail, at: Date.now()});
+    // A failure's row says its next step when the toast gives one (keep.sub), even where the row cuts its title short.
+    if (item.spec.tone === 'fail') store().add({id: `toast:${Date.now()}`, type: 'toast', status: 'failed', title: item.spec.text, reason: item.spec.keep?.sub || item.spec.detail, at: Date.now()});
     else if (item.spec.keep) store().add({id: item.spec.keep.id || `toast:${Date.now()}`, type: 'toast', status: 'notice', title: item.spec.keep.title || item.spec.text, reason: item.spec.keep.sub || item.spec.detail || (item.spec.action ? words(item.spec.action.label) : ''), setup: item.spec.keep.setup || null, at: Date.now()});
 }
 // A message that does not fit on one line beside its controls, at any width, takes its own row (notifications.css,

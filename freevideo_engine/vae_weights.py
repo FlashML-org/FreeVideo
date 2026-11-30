@@ -15,6 +15,7 @@ post-quantization stay FP32. Original checkpoint bytes are untouched.
 """
 from contextlib import contextmanager
 from pathlib import Path
+from .checkpoint_files import checkpoint_files
 
 
 # The initializers from_pretrained skips while constructing its skeleton.
@@ -239,7 +240,7 @@ def load_video_decoder(base, *, resident_blocks, weight_source=None, linear_fp16
     # which the RAM guard credits and the kernel can reclaim; Windows would
     # charge a mapping whole to commit, so there they are private copies, as
     # disable_mmap made them. The Linear cache converts every tensor it reads.
-    metrics = load_parameters(model, directory.glob('*.safetensors'), device_for_name=placement,
+    metrics = load_parameters(model, checkpoint_files(directory), device_for_name=placement,
                               linear_fp16=linear_fp16, mapped=not linear_fp16 and _mapped())
     if weight_source is not None:
         from .offload import initialize_streamed_layer
@@ -262,7 +263,7 @@ def load_video_encoder(base, *, before_upload=None, device='cuda'):
     model.post_quant_conv = None
     if before_upload is not None:
         before_upload(model)
-    metrics = load_state(model, directory.glob('*.safetensors'), device_for_name=lambda name: device,
+    metrics = load_state(model, checkpoint_files(directory), device_for_name=lambda name: device,
                          skip=('decoder.', 'post_quant_conv.'), mapped=_mapped())
     model.to(device).eval().requires_grad_(False)
     return model, metrics
@@ -275,7 +276,7 @@ def load_audio_vae(base, *, before_upload=None, device='cuda'):
     model = skeleton(AutoencoderKLMiniMaxH3Audio, directory)
     if before_upload is not None:
         before_upload(model)
-    metrics = load_state(model, directory.glob('*.safetensors'), device_for_name=lambda name: device,
+    metrics = load_state(model, checkpoint_files(directory), device_for_name=lambda name: device,
                          mapped=_mapped())
     model.to(device).eval().requires_grad_(False)
     return model, metrics

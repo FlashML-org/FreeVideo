@@ -4,7 +4,7 @@ Every warm-up (the start of the app, a return after a release, the creation pane
 the card: the first video after any of them still loaded the video model itself. Now the settings that decide whether
 a loaded video model can serve a request (``ModelBank.engine_parts``: the model pack and LoRAs, the size and length,
 the execution options the planner chose) are kept from the last successful video, and the warm-up loads the video
-model with them into the resident worker, once the encoder is in place:
+model with them into the resident worker, before the encoder when a video was used last and after it otherwise:
 
 - only into room that is free: the card holds the model beside everything on it now, and host memory holds the
   weights it keeps there beside the next encoder's start, as after a video (``ModelBank.settle``); nothing else is

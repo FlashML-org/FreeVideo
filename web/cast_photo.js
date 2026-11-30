@@ -16,6 +16,7 @@ import {createImageGenClient, imagePackUnavailableMessage, renderImageFailure, I
 import {createCastGenerator} from './cast_generate.js';
 import {faceCloseUp, dressMaskFile, facesCamera, repaintTook, closeUpShare, neutralCloseUp, CLOSEUP_FRAME} from './cast_face_crop.js';
 import {createOtherUsageNotice} from './other_usage.js';
+import { holdShortWordsIn } from './i18n.js';
 
 // Generation order per source; the order on screen and on the sheet is SHOW. The first view made is the one the others
 // are drawn from (the face from a picture; the front from a description).
@@ -23,18 +24,48 @@ const MAKE = Object.freeze({photo: Object.freeze(['face', 'front', 'side', 'back
     ai: Object.freeze(['front', 'face', 'side', 'back'])});
 const SHOW = Object.freeze(['face', 'front', 'side', 'back']);
 const VIEW_TITLES = Object.freeze({front: ['Front', '正面'], side: ['Side', '侧面'], back: ['Back', '背面'], face: ['Face', '脸部特写']});
-// The sheet: the cast sheet's rules (equal height, light grey ground, 48 px gaps, each picture whole and centred), one
-// row of four, the face cell 1.4 times as wide as a full-body cell.
-const SHEET = Object.freeze({body: [736, 1302], face: [1030, 1302], gap: 48, ground: 'rgb(238 238 238)'});
+// The sheet: the cast sheet's rules (equal height, light grey ground, 48 px gaps), one row of four, the face cell 1.4 times
+// as wide as a full-body cell; the engine draws the same sheet for a card made there (agent/cast.py SHEET_CELLS, SHEET_FILL).
+const SHEET = Object.freeze({body: [736, 1302], face: [1030, 1302], gap: 48, ground: 'rgb(238 238 238)', fill: .03});
+// Where each of the four pictures (in SHOW order, as {width, height}) goes on the sheet: the part of the picture drawn
+// (sx, sy, sw, sh) and where on the sheet (dx, dy, dw, dh). A picture of about its cell's shape (within SHEET.fill: the
+// 4:5 close-up, the full-body views) fills the cell, the few pixels over trimmed evenly from its sides, so the four share
+// their top and bottom edges (as agent/cast.py compose_sheet); a picture of another shape is drawn whole and centred.
+export function sheetLayout(pictures) {
+    const {body: [bw, bh], face: [fw], gap, fill} = SHEET;
+    let x = gap;
+    const cells = SHOW.map((view, i) => {
+        const {width, height} = pictures[i], cw = view === 'face' ? fw : bw, shape = (width / height) / (cw / bh);
+        let cell;
+        if (Math.abs(shape - 1) <= fill) {
+            const k = Math.max(cw / width, bh / height), sw = cw / k, sh = bh / k;
+            cell = {sx: (width - sw) / 2, sy: (height - sh) / 2, sw, sh, dx: x, dy: gap, dw: cw, dh: bh};
+        } else {
+            const k = Math.min(cw / width, bh / height), dw = Math.round(width * k), dh = Math.round(height * k);
+            cell = {sx: 0, sy: 0, sw: width, sh: height, dx: x + Math.round((cw - dw) / 2), dy: gap + Math.round((bh - dh) / 2), dw, dh};
+        }
+        x += cw + gap;
+        return cell;
+    });
+    return {width: fw + 3 * bw + 5 * gap, height: bh + 2 * gap, cells};
+}
 const ORIGINAL = 'photo:original';
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 // A row whose items wrap their words stands as a column (data-stack) where one word is wider than its item: on a
 // narrow window and in languages with long words, no word is cut or broken. Measured again when the row's width changes.
+// A short word held with the next one (holdShortWordsIn) that has to break inside its piece: the row is too narrow too.
+function keepBreaks(node) {
+    return [...node.querySelectorAll('.fv-keep')].some(piece => {
+        const tops = [];
+        for (const text of piece.childNodes) if (text.nodeType === 3) { const range = document.createRange(); range.selectNodeContents(text); for (const rect of range.getClientRects()) if (rect.width > 0) tops.push(rect.top); }
+        return tops.length > 1 && Math.max(...tops) - Math.min(...tops) > 4;
+    });
+}
 function stackWhenTooWide(row, items) {
     const fit = () => {
         if (!row.isConnected) return;
         delete row.dataset.stack;
-        if (items().some(node => node.offsetParent !== null && node.scrollWidth > node.clientWidth + 1)) row.dataset.stack = 'true';
+        if (items().some(node => node.offsetParent !== null && (node.scrollWidth > node.clientWidth + 1 || keepBreaks(node)))) row.dataset.stack = 'true';
     };
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
     observer?.observe(row);
@@ -175,7 +206,7 @@ export function mountCastPhoto({container, api, text, viewURL, onState = () => {
             ['text', tr('Describe', '按描述更换'), tr('Dress the views as described', '各视角按描述更换服装')],
             ['image', tr('Image', '上传服装图'), tr('Dress the views in the clothes of an image', '各视角换上服装图里的衣服')]];
     wear.dataset.count = String(modes.length);
-    const modeButtons = modes.map(([value, name, use]) => { const b = el('button', null, name); b.type = 'button'; b.setAttribute('role', 'radio'); b.dataset.value = value; tip(b, name, use); b.onclick = () => setWear(value); wear.append(b); return b; });
+    const modeButtons = modes.map(([value, name, use]) => { const b = holdShortWordsIn(el('button', null, name)); b.type = 'button'; b.setAttribute('role', 'radio'); b.dataset.value = value; tip(b, name, use); b.onclick = () => setWear(value); wear.append(b); return b; });
     const outfitSlot = slot({label: tr('Clothes image', '服装图'), empty: [tr('Add a clothes image', '添加服装图'), tr('Drop it here, or choose one', '拖到这里，或点击选择')],
         use: tr('An image of the clothes to wear', '要换上的服装图片'), onChange: () => { outfitRef = ''; render(); }});
     outfitSlot.element.classList.add('fv-cp-outfit-slot');
@@ -222,7 +253,7 @@ export function mountCastPhoto({container, api, text, viewURL, onState = () => {
         const cell = el('div', 'fv-cg-view'); cell.dataset.view = view; cell.tabIndex = 0; cell.setAttribute('role', 'button');
         const title = tr(...VIEW_TITLES[view]);
         const image = el('img'); image.alt = ''; image.draggable = false;
-        const label = el('span', 'fv-cp-label', title);
+        const label = holdShortWordsIn(el('span', 'fv-cp-label', title));
         const edited = el('span', 'fv-cp-edited', tr('Edited', '已编辑')); edited.hidden = true;
         const percent = el('span', 'fv-cg-percent'); const meter = el('i', 'fv-cg-meter'); const fill = el('b'); meter.append(fill);
         const tools = el('div', 'fv-cp-cell-tools');
@@ -455,18 +486,15 @@ export function mountCastPhoto({container, api, text, viewURL, onState = () => {
     async function picture(src) { const blob = await (await fetch(src)).blob(); return createImageBitmap(blob); }
     const shownFile = view => { const r = pictureOf(view); return edits[view]?.file || own[view]?.file || (r.original ? photoSlot.get().file : r.file); };
     async function sheet() {
-        const {body: [bw, bh], face: [fw], gap, ground} = SHEET;
-        const width = fw + 3 * bw + 5 * gap, height = bh + 2 * gap;
-        const canvas = new OffscreenCanvas(width, height), g = canvas.getContext('2d');
-        g.fillStyle = ground; g.fillRect(0, 0, width, height);
-        let x = gap;
+        const images = [];
         for (const view of SHOW) {
-            const r = pictureOf(view), cw = view === 'face' ? fw : bw;
-            const image = await picture(edits[view]?.url || own[view]?.url || (r.original ? photoSlot.get().url : viewURL(r.file)));
-            const k = Math.min(cw / image.width, bh / image.height), w = Math.round(image.width * k), h = Math.round(image.height * k);
-            g.drawImage(image, x + Math.round((cw - w) / 2), gap + Math.round((bh - h) / 2), w, h); image.close?.();
-            x += cw + gap;
+            const r = pictureOf(view);
+            images.push(await picture(edits[view]?.url || own[view]?.url || (r.original ? photoSlot.get().url : viewURL(r.file))));
         }
+        const {width, height, cells} = sheetLayout(images);
+        const canvas = new OffscreenCanvas(width, height), g = canvas.getContext('2d');
+        g.fillStyle = SHEET.ground; g.fillRect(0, 0, width, height);
+        cells.forEach(({sx, sy, sw, sh, dx, dy, dw, dh}, i) => { g.drawImage(images[i], sx, sy, sw, sh, dx, dy, dw, dh); images[i].close?.(); });
         const blob = await canvas.convertToBlob({type: 'image/png'});
         return new File([blob], 'character-sheet.png', {type: 'image/png'});
     }

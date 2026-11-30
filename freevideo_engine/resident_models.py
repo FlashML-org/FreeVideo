@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import time
+from .checkpoint_files import checkpoint_files
 
 import torch
 from . import usage_habit
@@ -538,7 +539,7 @@ class ModelBank:
         from .vae_weights import load_video_encoder
         directory = Path(base) / 'vae'
         identity = key(dict(files=[file_identity(path) for path in
-                           sorted([directory/'config.json', *directory.glob('*.safetensors')])],
+                           sorted([directory/'config.json', *checkpoint_files(directory)])],
                            device=str(device)))
         found = self.take('input_video_vae', identity)
         if found is not None:
@@ -554,7 +555,7 @@ class ModelBank:
         from .vae_weights import load_audio_vae
         directory = Path(base) / 'audio_vae'
         identity = key(dict(files=[file_identity(path) for path in
-                           sorted([directory/'config.json', *directory.glob('*.safetensors')])],
+                           sorted([directory/'config.json', *checkpoint_files(directory)])],
                            device=str(device)))
         found = self.take('input_audio_vae', identity)
         if found is not None:

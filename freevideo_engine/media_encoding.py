@@ -11,6 +11,7 @@ import json
 import math
 from contextlib import nullcontext
 from pathlib import Path
+from .checkpoint_files import checkpoint_files
 
 
 REFERENCE_FRAMES = 360  # 15 s at 24 fps, the longest H3 generation
@@ -331,7 +332,7 @@ def vae_identity(base):
     """File identity of the VAE encoder, matching existing model identity fields."""
     from .input_cache import digest
     directory = Path(base) / 'vae'
-    files = sorted(directory.glob('*.safetensors'))
+    files = checkpoint_files(directory)
     if not files:
         return None
     return {
@@ -437,7 +438,7 @@ def _latent_cache(root, base, device, *, folder='vae', recipe='reference-latent-
     from .input_cache import InputCache, digest
     from .paths import data_root
     directory = Path(base) / folder
-    files = sorted(directory.glob('*.safetensors'))
+    files = checkpoint_files(directory)
     if not files:
         return None
     kind = torch.device(device).type

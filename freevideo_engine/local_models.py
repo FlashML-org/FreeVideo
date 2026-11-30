@@ -1,6 +1,7 @@
 """Find pinned models in an existing library without changing that library."""
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import time
@@ -12,6 +13,24 @@ from .long_paths import io_path, resolved, plain
 BLOCK = 4 * 2**20
 MAX_ENTRIES = 200_000
 MAX_CANDIDATES = 2048
+# The line the launcher reads to name the folder that holds too much to check (failure_details.MODEL_FOLDER_CROWDED).
+CROWDED_MARKER = '[MODEL_FOLDER_CROWDED]'
+
+
+class CrowdedFolder(ValueError):
+    """A library folder holds too many files, or too many possible models, to check one by one."""
+    def __init__(self, message, folder):
+        super().__init__('%s\n%s %s' % (message, CROWDED_MARKER, plain(folder)))
+        self.folder = plain(folder)
+# A folder of sampling tables as the engine names it (adaln_assets.directory). Every generation has files of the same
+# few sizes, so the folders of earlier generations are never walked: only the ones a needed file names.
+TABLE_FOLDER = re.compile(r'adaln-tables-v2-[0-9a-f]{24}')
+# A needed file this small that is not a weight file (a config, a tokenizer list): when a library holds so many files of
+# such sizes that the candidates would pass MAX_CANDIDATES, only those under its own name (the file's, its link's, or
+# its hub blob's) stay candidates. Below the limit every file of the size is a candidate, as before: offline packages
+# and portable installations have no download to fall back on. Weights are found under any name, as people rename them.
+SMALL_FILE = 64 * 1024
+WEIGHTS = ('.safetensors', '.gguf', '.bin', '.pt', '.pth', '.ckpt', '.onnx')
 MAX_ROOTS = 64
 MAX_LISTED = 4096  # Paths accepted before duplicates and nested folders are merged.
 
@@ -184,7 +203,8 @@ def hash_source(path, row, progress=None, output=None):
     return digest.hexdigest(), before
 
 
-def files(directory, progress):
+def files(directory, progress, tables=frozenset()):
+    """The regular files under a library folder. Sampling-table folders other than ``tables`` are skipped."""
     directory = io_path(directory)
     seen = 0
     def failed(error):
@@ -195,12 +215,13 @@ def files(directory, progress):
             path = Path(root) / name
             info = path.lstat()
             if (name not in ('.git', '.venv', 'envs', 'node_modules', '__pycache__')
+                    and not (TABLE_FOLDER.fullmatch(name) and name not in tables)
                     and not stat.S_ISLNK(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400):
                 kept.append(name)
         directories[:] = kept
         seen += len(names) + len(directories)
         if seen > MAX_ENTRIES:
-            raise ValueError('Too many files to scan. Select a narrower model folder.')
+            raise CrowdedFolder('Too many files to scan. Select a narrower model folder.', directory)
         progress.send('scan', done=seen)
         for name in sorted(names):
             path = Path(root) / name
@@ -210,7 +231,7 @@ def files(directory, progress):
                 resolved = path.resolve(strict=True)
                 info = resolved.stat()
                 if stat.S_ISREG(info.st_mode):
-                    yield Path(plain(resolved)), info
+                    yield Path(plain(resolved)), info, name
             except (OSError, RuntimeError):
                 continue
 
@@ -226,15 +247,33 @@ def scan(directory, rows, *, prior=None, callback=None):
     by_size = {}
     for row in rows:
         by_size.setdefault(row['bytes'], []).append(row)
-    candidates, seen = [], set()
-    for path, info in files(directory, progress):
+    small_names = {}
+    for row in rows:
+        if row['bytes'] < SMALL_FILE and not row['file'].lower().endswith(WEIGHTS):
+            small_names.setdefault(row['bytes'], set()).update((Path(row['file']).name, expected(row)))
+    candidates, unnamed, seen = [], {}, set()
+    tables = frozenset(part for row in rows for part in Path(row['file']).parts if TABLE_FOLDER.fullmatch(part))
+    for path, info, link in files(directory, progress, tables):
         path = io_path(path)
         identity = (info.st_dev, info.st_ino) if info.st_ino else plain(path)
-        if info.st_size in by_size and identity not in seen:
-            candidates.append(path)
+        if info.st_size not in by_size:
+            continue
+        named = info.st_size not in small_names or bool({path.name, link} & small_names[info.st_size])
+        if identity in seen:
+            # A file first met under another name (a hub blob) and now reached through a link that names it.
+            if named and identity in unnamed:
+                candidates.append(unnamed.pop(identity))
+        else:
             seen.add(identity)
-            if len(candidates) > MAX_CANDIDATES:
-                raise ValueError('Too many possible models. Select a narrower model folder.')
+            # Small non-weight files under another name wait aside; they count only while the total stays in the limit.
+            if named:
+                candidates.append(path)
+            else:
+                unnamed[identity] = path
+        if len(candidates) > MAX_CANDIDATES:
+            raise CrowdedFolder('Too many possible models. Select a narrower model folder.', directory)
+    if len(candidates) + len(unnamed) <= MAX_CANDIDATES:
+        candidates += list(unnamed.values())
     # Prefer expected names/known HF blobs; still verify the actual content.
     names = {Path(row['file']).name for row in rows} | {expected(row) for row in rows}
     candidates.sort(key=lambda path: (path.name not in names, plain(path)))

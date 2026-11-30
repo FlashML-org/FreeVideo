@@ -32,14 +32,20 @@ KEYS = {
     'freevideo.library.tags': MB, 'freevideo.library.picture-favorites': MB,
     'freevideo.subtitle-presets': 256 * KB, 'freevideo.editor.export-settings': 256 * KB,
     'freevideo_lora_recent': 256 * KB, 'freevideo_image_loras': 256 * KB,
+    'freevideo.feedback-draft': 64 * KB,
 }
-# Keys with a part of their own after a fixed start: the editor's unsent saves (one per session) and a backup of
-# ComfyUI's unsaved workflow tabs. Each family holds at most COPIES keys.
-FAMILIES = (
-    ('fv-editor-outbox', re.compile(r'fv-editor-outbox(?::[A-Za-z0-9_-]{1,64})?'), 8 * MB),
-    ('comfy-workflow-draft', re.compile(r'Comfy\.Workflow\.Draft[^\x00-\x1f\x7f]{0,200}'), 8 * MB),
-)
+# Keys with a part of their own after a fixed start: the editor's unsent saves (one per session), a backup of
+# ComfyUI's unsaved workflow tabs, and each saved edit's view (what was typed for it and the parts queued to send).
+# Each family holds at most its number of keys (COPIES, or more for small values one per edit).
 COPIES = 32
+FAMILIES = (
+    ('fv-editor-outbox', re.compile(r'fv-editor-outbox(?::[A-Za-z0-9_-]{1,64})?'), 8 * MB, COPIES),
+    ('comfy-workflow-draft', re.compile(r'Comfy\.Workflow\.Draft[^\x00-\x1f\x7f]{0,200}'), 8 * MB, COPIES),
+    ('fv-editor-view', re.compile(r'fv-editor-view:e-[0-9a-f]{32}'), 256 * KB, 256),
+)
+# Families whose copies hold typed words anywhere inside them: one with the prompt of a deleted work is removed whole
+# (forget), reads as gone while that removal waits, and is not kept when it is sent again.
+SCREENED = ('comfy-workflow-draft', 'fv-editor-view')
 # The prompt histories, and the presets whose prompts stay in them when a deleted work had them too
 # (the page's own rule, prompt_library.js and image_view_prompts.js).
 HISTORIES = {'freevideo.prompts.history': 'freevideo.prompts.presets',
@@ -75,14 +81,14 @@ def limit(key):
         return None
     if key in KEYS:
         return KEYS[key]
-    for _, pattern, most in FAMILIES:
+    for _, pattern, most, _ in FAMILIES:
         if pattern.fullmatch(key):
             return most
     return None
 
 
 def family(key):
-    for name, pattern, _ in FAMILIES:
+    for name, pattern, _, _ in FAMILIES:
         if key not in KEYS and pattern.fullmatch(key):
             return name
     return None
@@ -160,7 +166,7 @@ def get(key, *, folder=None, salt_root=None, now=None):
     if key in HISTORIES:
         # A forget that could not write the file yet: the read already leaves those prompts out.
         value, _ = _without_forgotten(value, _stored_value(HISTORIES[key], folder), salt_root=salt_root, now=now)
-    elif family(key) == 'comfy-workflow-draft' and _forgotten_in(value, salt_root=salt_root, now=now):
+    elif family(key) in SCREENED and _forgotten_in(value, salt_root=salt_root, now=now):
         # A backup the forget could not remove yet reads as gone, as it will be.
         raise StoreError(404, 'absent', rev=0)
     return dict(key=key, rev=record['rev'], sha256=digest(value), value=value)
@@ -216,14 +222,15 @@ def put(key, value, rev, *, folder=None, salt_root=None, now=None):
         current = record['rev'] if record else 0
         if rev != current:
             raise StoreError(409, 'stale_revision', rev=current, sha256=record['sha256'] if record else None)
-        if family(key) == 'comfy-workflow-draft' and _forgotten_in(value, salt_root=salt_root, now=now):
-            # An older copy of a tab that still has a deleted creation's prompt (another browser, a phone): not kept,
+        if family(key) in SCREENED and _forgotten_in(value, salt_root=salt_root, now=now):
+            # An older copy of a tab or a view that still has a deleted creation's prompt (another browser, a phone): not kept,
             # and what was kept for it goes too. Nothing is kept now, so its next write starts from rev 0.
             _ROWS.pop(str(path), None)
             path.unlink(missing_ok=True)
             return dict(rev=0, sha256=digest(value), filtered=1)
-        if record is None and family(key) is not None and _family_count(family(key), folder) >= COPIES:
-            raise StoreError(413, 'too_many', limit=COPIES)
+        most_copies = _copies(family(key))
+        if record is None and family(key) is not None and _family_count(family(key), folder) >= most_copies:
+            raise StoreError(413, 'too_many', limit=most_copies)
         kept, filtered = value, 0
         if key in HISTORIES:
             kept, filtered = _without_forgotten(value, _stored_value(HISTORIES[key], folder), salt_root=salt_root, now=now)
@@ -251,6 +258,10 @@ def clear(keys=None, *, folder=None):
         if keys is None or row['key'] in keys:
             removed += delete(row['key'], folder=folder)
     return removed
+
+
+def _copies(name):
+    return next((copies for family_name, _, _, copies in FAMILIES if family_name == name), COPIES)
 
 
 def _family_count(name, folder):
@@ -355,8 +366,8 @@ def _forgotten_in(value, *, salt_root=None, now=None):
 def forget(hashes, *, folder=None, salt_root=None, now=None):
     """Take out of the kept histories every row whose prompt is one of ``hashes`` (keyed hashes of prompts only
     deleted works had), unless the matching presets keep it. Each changed history gets a new rev. A backup of
-    ComfyUI's unsaved workflow tabs that has one of those prompts anywhere in it is removed whole: it is never written
-    back, and the page sends it again, without the words, when the tab next changes. Returns how many history rows and
+    ComfyUI's unsaved workflow tabs, or an edit's view, that has one of those prompts anywhere in it is removed whole:
+    the browser keeps its own copy, and the page sends it again, without the words, when it next changes. Returns how many history rows and
     backups went. A file that cannot be changed now raises OSError, and the caller's next cleanup tries again."""
     hashes = {h for h in hashes or () if isinstance(h, str) and re.fullmatch('[0-9a-f]{64}', h)}
     if not hashes:
@@ -368,7 +379,7 @@ def forget(hashes, *, folder=None, salt_root=None, now=None):
     except FileNotFoundError:
         names = []
     for name in names:
-        if not (name.startswith('comfy-workflow-draft~') and FILE.fullmatch(name)):
+        if not (name.split('~', 1)[0] in SCREENED and '~' in name and FILE.fullmatch(name)):
             continue
         path = base / name
         with _lock(path):
