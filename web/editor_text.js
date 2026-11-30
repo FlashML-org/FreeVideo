@@ -209,8 +209,17 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
         updatePanel(kind);
     }
     // One press saves the subtitle look as a preset; one press on a preset sets it on every subtitle.
+    const presetShapes=new WeakMap();
     function renderPresets(host,current,replaced=false){
         const list=readPresets(),found=list.findIndex(value=>sameStyle(value,current));
+        // A change that leaves the saved looks and the look in use as they were (a save of the edit landing, a seek)
+        // keeps the row: its note, the focus and the key under the pointer stay. A rebuilt row keeps the focus on the
+        // same key (the look pressed, or the one now in its place), else on Save style or the first look.
+        const shape=JSON.stringify([list,current]);
+        if(!replaced&&presetShapes.get(host)===shape)return;
+        presetShapes.set(host,shape);
+        const had=host.contains(document.activeElement)?document.activeElement:null,chip=had?.closest('.fv-ed-preset');
+        const slot=had&&[chip?[...host.children].indexOf(chip):-1,had.classList.contains('fv-ed-preset-remove')?'.fv-ed-preset-remove':'.fv-ed-preset-apply'];
         host.replaceChildren();
         list.forEach((value,index)=>{
             const full={...SUBTITLE_DEFAULTS,...value},chip=el('span','fv-ed-preset');chip.dataset.current=String(index===found);
@@ -239,6 +248,7 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
             const note=el('span','fv-ed-preset-note',t('Replaced the oldest','已替换最早的一套'));note.setAttribute('role','status');host.append(note);
             setTimeout(()=>note.remove(),2000);
         }
+        if(slot)(slot[0]>=0&&host.children[slot[0]]?.querySelector(slot[1])||(!save.disabled&&save)||host.querySelector('.fv-ed-preset-apply'))?.focus();
     }
     function updatePanel(kind){
         const p=panels.get(kind),c=selectedText();if(!p||!c||c.text_kind!==kind)return;
