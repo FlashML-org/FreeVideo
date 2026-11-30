@@ -145,6 +145,11 @@ class Session:
     bundled = False
     # Update flow defaults; __init__ starts each launcher session from these.
     update_snoozed = {}
+    # Model folders this session leaves out of the check because they held too much to check (never saved).
+    skipped_model_folders = ()
+    skip_check_ran = False  # the check started with skipped folders has been seen running
+    # The "Reuse models" folder the Models page brings into view with its Remove focused (from a crowded-folder card).
+    focus_model_folder = ''
     update_intent = None
     update_source = 'launcher'
     update_waiting = update_restarting = False
@@ -425,6 +430,9 @@ class Session:
             self.persist()
 
     def edit(self, key, value):
+        if key == 'model_dirs':
+            # A changed list of folders starts afresh: nothing is skipped any more.
+            self.skipped_model_folders, self.skip_check_ran = (), False
         # A rejected entry stays explained until that field is accepted; the text is in the old
         # interface language after a switch.
         if self.field_error and key in (self.field_error.get('key'), 'language'):
@@ -634,6 +642,8 @@ class Session:
 
     def remove_folder(self, index):
         removed = self.form['model_dirs'][index]
+        if removed == self.focus_model_folder:
+            self.focus_model_folder = ''
         self.edit('model_dirs', [p for i, p in enumerate(self.form['model_dirs']) if i != index])
         self.edit('offline_models', [p for p in self.form['offline_models']
                                     if io_path(p) / 'models' != io_path(removed)])
@@ -742,6 +752,8 @@ class Session:
         """Only the visible automatic-setup option can request every quality level."""
         form = self.form if form is None else form
         values = dict(form, token=self.token, **extra)
+        if self.skipped_model_folders:
+            values['skip_libraries'] = list(self.skipped_model_folders)
         if self.image_only_choice(form):
             # MiniMax H3 Image alone: an automatic download of the engine and the image model, nothing of the video model.
             values.update(only='image', model_method='auto', offline_models=[], sampling_caches=False,
@@ -1018,6 +1030,37 @@ class Session:
         if last is None or now - last[0] > 5:
             last = self._nvidia_device_state = (now, nvidia_state())
         return last[1]
+
+    def skip_model_folder(self, folder):
+        """Check again without the model folder that held too much to check, for this session only: the models it
+        could have provided are downloaded instead. The folder stays in Settings."""
+        if not isinstance(folder, str) or not folder.strip():
+            return
+        self.skipped_model_folders = tuple(dict.fromkeys((*self.skipped_model_folders, folder)))
+        self.skip_check_ran = False
+        self.focus_model_folder = ''
+        self.controller.run('inspect', self.setup_values(self.repair_request or self.form))
+        self.page = 'progress'
+        self.model_groups = []
+        self.started = time.monotonic()
+
+    def manage_model_folder(self, folder):
+        """Back to the Models page with the folder that held too much to check in view, its Remove button focused."""
+        if not isinstance(folder, str) or folder not in (self.form.get('model_dirs') or []):
+            return
+        self.focus_model_folder = folder
+        self.page = 'models'
+
+    def _end_skip_when_check_ends(self):
+        """A skipped folder is for one check only: once the check that started with it has ended (reviewed, failed or
+        cancelled) the list is empty again. The installation after the review keeps it: it runs with that check's
+        manifest, which names the folders to skip."""
+        if not self.skipped_model_folders:
+            return
+        if self.controller.busy:
+            self.skip_check_ran = True
+        elif self.skip_check_ran:
+            self.skipped_model_folders, self.skip_check_ran = (), False
 
     def retry_kind(self):
         if self.importer.state.get('status') == 'error' and self.import_retry:
@@ -2884,6 +2927,7 @@ class Session:
             overall = dict(label=label, done=state.get('done'), total=state.get('total'))
         shortcut = row.get('shortcut') or {}
         # The offline import reports through self.error; what the idle installer last reported stays off its page.
+        self._end_skip_when_check_ends()
         raw_error = self._raw_error(installer=not self.offline_page())
         error = redacted_launcher_error(raw_error,
                                         [(self.token, '<REDACTED>')] if self.token else [])
@@ -3045,9 +3089,18 @@ class Session:
         repair_state = dict(can_repair=self.can_repair(), repairs_comfy=self.repairs_comfy(), unavailable=self.repair_unavailable())
         retry = self.retry_kind()
         launch = retry == 'launch'
+        import re
+        from .failure_details import MODEL_FOLDER_CROWDED
+        # The person's own folder, as the unredacted error names it: shown whole on the card, matched with "Reuse models".
+        crowded = re.search(MODEL_FOLDER_CROWDED, str(raw_error or ''), re.M)
         failure = self.both(lambda zh: launcher_failure(error, zh=zh, **repair_state, model_package=model_mismatch_package(raw_error, zh),
                                                         exception=row.get('exception') if own else None, launch=launch,
-                                                        check=retry == 'check'))
+                                                        check=retry == 'check', reuse_folders=self.form.get('model_dirs') or (),
+                                                        crowded_folder=crowded.group(1).strip() if crowded else '',
+                                                        offline=retry in ('import', 'prepare')))
+        if failure.get('kind') == 'model-folder-crowded':
+            # Translated with the placeholder; the path is shown whole, as found.
+            failure['detail'] = failure['detail'].replace('{folder}', failure['folder'])
         if retry == 'check' and '{button}' in failure.get('detail', ''):
             # The sentence was translated with the placeholder; the button keeps its own name in the interface language.
             from .i18n import fill
@@ -3162,6 +3215,7 @@ class Session:
             adaln_dialog=self.adaln_dialog_view(error, update),
             selected=bool(self.selected), can_repair=self.can_repair(), repair_offered=repair_offered, error=error,
             field_error=dict(self.field_error or {}), retry_kind=self.retry_kind(), notice=self.notice,
+            focus_model_folder=self.focus_model_folder,
             # Qt reads a list as an array; LEVELS is a tuple.
             compatibility=dict(self.compatibility, levels=list(self.compatibility.get('levels') or ())),
             report=dict(self.report, error=self.t(*EXPORT_FAILURES.get(self.report.get('reason') or 'other',

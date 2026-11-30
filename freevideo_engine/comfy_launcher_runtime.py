@@ -1265,6 +1265,7 @@ class Controller:
             # package) has nothing to reuse; it must not stop the installation.
             extra = [p for p in dict.fromkeys(extra) if p.strip() and io_path(Path(p).expanduser()).is_dir()]
             self.setup.inspect(dict(root=str(engine), extra_libraries=extra, copy=False,
+                skip_libraries=[p for p in values.get('skip_libraries') or [] if isinstance(p, str)],
                 sampling_caches=bool(values.get('sampling_caches')), prepared_format=values.get('prepared_format'),
                 **({'download_list': True} if checked else {}), **({'only': 'image'} if values.get('only') == 'image' else {}),
                 frontend=dict(root=descriptor['root'], separate=descriptor['separate'], download=fresh,
@@ -1447,7 +1448,7 @@ class Controller:
         self.state = dict(self.state, selection=dict(self.selection))
         self.refresh_access_links()
 
-    def _stop_without_cuda_devices(self, command, env, directory, context, source=None):
+    def _stop_without_cuda_devices(self, command, env, directory, context):
         """Stop before ComfyUI starts when the CUDA driver is there and shows no device.
 
         ComfyUI would import Torch and quit on the same fact ("No CUDA GPUs are available") before it
@@ -1455,14 +1456,11 @@ class Controller:
         with the environment ComfyUI gets, so a CUDA_VISIBLE_DEVICES that hides every card counts too.
         A machine without the CUDA driver library (AMD, Intel, Mac), a read that fails, a CPU-only
         control process and a started device executor all go on as before.
-        The child is ComfyUI's own Python (command[0]) with the installed engine (source): the packaged
-        Windows launcher cannot run a module itself.
         """
         if sys.platform == 'darwin' or '--cpu' in command or env.get('FREEVIDEO_EXECUTOR_DEVICE'):
             return
         from . import cuda_inventory
-        child = dict(python=command[0], source=source) if source is not None else {}
-        found = cuda_inventory.count_devices(env, **child)
+        found = cuda_inventory.count_devices(env)
         visible = env.get('CUDA_VISIBLE_DEVICES')
         if found is not None:
             cuda_inventory.remember(found, visible)
@@ -1472,7 +1470,7 @@ class Controller:
                  cuda_inventory.report_line(found, visible)]
         if visible is not None:
             # Only the variable is the cause when the driver shows a card without it: the card says so then.
-            free = cuda_inventory.count_devices({name: value for name, value in env.items() if name != 'CUDA_VISIBLE_DEVICES'}, **child)
+            free = cuda_inventory.count_devices({name: value for name, value in env.items() if name != 'CUDA_VISIBLE_DEVICES'})
             if free and free.get('library') is True and free.get('init') == 0 and (free.get('count') or 0) > 0:
                 lines.append('CUDA devices without CUDA_VISIBLE_DEVICES: %d' % free['count'])
         card = cuda_inventory.named_card()
@@ -1653,8 +1651,7 @@ class Controller:
         env = launch_view.environment_view(env, view)
         from .windows_ux import external_python
         if managed:
-            self._stop_without_cuda_devices(command, env, directory, context,
-                                            source=launch_view.value(selected['source'], view) if view.used else selected['source'])
+            self._stop_without_cuda_devices(command, env, directory, context)
         with self._server_lock, external_python(), io_path(self.server_log).open('wb') as log:
             if self._closed or self.cancelled.is_set():
                 raise RuntimeError('ComfyUI startup cancelled')

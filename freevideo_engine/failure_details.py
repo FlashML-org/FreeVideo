@@ -2,6 +2,7 @@
 import json
 import errno
 from pathlib import Path
+import os
 import re
 import sys
 
@@ -707,6 +708,28 @@ VC_RUNTIME_TITLE = ('The Microsoft Visual C++ runtime is missing or not working'
 # The card's "Download runtime" key opens Microsoft's page (Main.qml, vcRuntimeLink); the person installs it there.
 VC_RUNTIME_NEXT = ('Choose "Download runtime", download and install the {arch} version from the Microsoft page, then choose "Retry installation".',
                    '请点击“下载运行库”，在微软页面下载并安装 {arch} 版本，然后点击“重试安装”。')
+# local_models.CrowdedFolder: a model folder held too many files, or too many possible models, to check one by one. The
+# folder is filled in after the sentence is translated ({folder}); a folder the person added under "Reuse models" on the
+# launcher's Models page can also be removed there.
+MODEL_FOLDER_CROWDED = r'^\[MODEL_FOLDER_CROWDED\] (.+)$'
+MODEL_FOLDER_CROWDED_TITLE = ('Too many files to check in a model folder', '模型文件夹中的文件太多，无法检查')
+MODEL_FOLDER_CROWDED_REUSED = (
+    '"{folder}" holds too many files that could be models for FreeVideo to check one by one. Skip this folder and '
+    'download the models instead, or remove it from "Reuse models" on the Models page.',
+    '“{folder}”里可能是模型的文件太多，FreeVideo 无法逐个核对。可以跳过这个文件夹、改为下载需要的模型，或在“模型”页的“复用已有模型”里把它移除。')
+MODEL_FOLDER_CROWDED_FOUND = (
+    '"{folder}" holds too many files that could be models for FreeVideo to check one by one. Skip this folder and '
+    'download the models instead.',
+    '“{folder}”里可能是模型的文件太多，FreeVideo 无法逐个核对。可以跳过这个文件夹，改为下载需要的模型。')
+# With offline packages nothing is downloaded: the folder is removed from "Reuse models", or a package's own folder tidied.
+MODEL_FOLDER_CROWDED_OFFLINE_REUSED = (
+    '"{folder}" holds too many files that could be models for FreeVideo to check one by one. Offline packages cannot '
+    'download the models instead, so remove this folder from "Reuse models" on the Models page.',
+    '“{folder}”里可能是模型的文件太多，FreeVideo 无法逐个核对。使用离线包时不能改为下载，请在“模型”页的“复用已有模型”里把它移除。')
+MODEL_FOLDER_CROWDED_OFFLINE_PACKAGE = (
+    '"{folder}" holds too many files that could be models for FreeVideo to check one by one. Move the files that are '
+    'not models out of this folder, then try again.',
+    '“{folder}”里可能是模型的文件太多，FreeVideo 无法逐个核对。请把不是模型的文件移出这个文件夹，然后重试。')
 VC_RUNTIME_FILES = ('Not loaded: %s', '未能加载：%s')
 VC_RUNTIME_FILE = ('%s (Windows error %s)', '%s（Windows 错误 %s）')
 VC_RUNTIME_JOIN = ('; ', '；')
@@ -1091,7 +1114,7 @@ CHECK_ACTIONS = {
 
 
 def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_repair=False, repairs_comfy=False,
-                      unavailable='none', model_package='', exception=None, launch=False, check=False):
+                      unavailable='none', model_package='', exception=None, launch=False, check=False, reuse_folders=(), crowded_folder='', offline=False):
     """Short guidance for known failures; callers retain the full error separately.
 
     other_disk: the launcher can offer another disk with enough room (macOS).
@@ -1103,6 +1126,10 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         class names and errno, no text), when the message is that exception's str(); it tells an unexpected
         failure from a message the launcher wrote itself.
     launch: the failure is of starting FreeVideo, whose button is "Retry launch" (LAUNCH_ACTIONS).
+    reuse_folders: the folders the person added under "Reuse models" on the Models page; one of them that held too much to
+        check can be removed there.
+    crowded_folder: that folder as the unredacted error names it; the card shows it whole (the text handed in is redacted).
+    offline: the failure is of preparing offline packages, which download nothing: the folder cannot be skipped there.
     """
     if not value:
         return dict(title='', detail='', action='', kind='')
@@ -1114,6 +1141,17 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
     cause = re.sub(r'^(?:[A-Za-z_][\w.]*(?:Error|Exception)):\s*', '', causes[index]) if len(causes) > index else ''
     if cause == ENGINE_BUSY:
         return dict(title=ENGINE_BUSY_TITLE[zh], detail=ENGINE_BUSY_DETAIL[zh], action='', kind='engine-busy')
+    crowded = re.search(MODEL_FOLDER_CROWDED, text, re.M)
+    if crowded:
+        folder = crowded_folder or crowded.group(1).strip()
+        same = lambda path: os.path.normcase(os.path.normpath(str(path)))
+        removable = same(folder) in {same(path) for path in reuse_folders or ()}
+        if offline:
+            detail = MODEL_FOLDER_CROWDED_OFFLINE_REUSED if removable else MODEL_FOLDER_CROWDED_OFFLINE_PACKAGE
+        else:
+            detail = MODEL_FOLDER_CROWDED_REUSED if removable else MODEL_FOLDER_CROWDED_FOUND
+        return dict(title=MODEL_FOLDER_CROWDED_TITLE[zh], kind='model-folder-crowded', folder=folder, removable=removable,
+                    offline=bool(offline), detail=detail[zh], action='')
     from .offline_errors import alias_failure, guidance
     if alias_failure(text):
         return dict(title=guidance('title', zh), detail=guidance('runtime-alias', zh),
