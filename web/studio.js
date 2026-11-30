@@ -90,6 +90,9 @@ import { userMessage } from './user_message.js';
 import { fieldNote } from './field_note.js';
 import { isChinese, translator, holdShortWordsIn, LANGUAGE, SHORT_WORDS } from './i18n.js';
 
+// The writing guide's book: the key above the prompt and its item in the phone's More menu.
+const GUIDE_BOOK = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4.2C6.6 3.2 4.7 2.8 2.5 3v9.6c2.2-.2 4.1.2 5.5 1.2 1.4-1 3.3-1.4 5.5-1.2V3c-2.2-.2-4.1.2-5.5 1.2ZM8 4.2v9.6"/></svg>';
+
 const cn = isChinese();
 const t = translator(cn);
 // A dropped connection gets one plain sentence, not the browser's "Failed to fetch".
@@ -1061,7 +1064,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const promptHelp = el('a', null, 'fv-prompt-help');
     promptHelp.href = 'https://github.com/MiniMax-AI/MiniMax-H3/blob/main/skills/h3-prompt-writing/SKILL.md';
     promptHelp.target = '_blank'; promptHelp.rel = 'noopener noreferrer';
-    promptHelp.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4.2C6.6 3.2 4.7 2.8 2.5 3v9.6c2.2-.2 4.1.2 5.5 1.2 1.4-1 3.3-1.4 5.5-1.2V3c-2.2-.2-4.1.2-5.5 1.2ZM8 4.2v9.6"/></svg>';
+    promptHelp.innerHTML = GUIDE_BOOK;
     promptHelp.setAttribute('aria-label', t('How to write a prompt', '提示词写法'));
     tip(promptHelp, t('How to write a prompt', '提示词写法'), t('Open the guide to writing a good prompt', '打开提示词写法指南，写得更准'));
     // Expand: a large box for long prompts; Generate works from there too.
@@ -3759,9 +3762,12 @@ export function openStudio(node, {extendFrom = null} = {}) {
         }
     }
     function guideItem() {
-        const item = el('a', null, 'fv-action fv-action-secondary fvs-phone-only');
+        // As every other item of More: its icon (the book of the writing guide's key above the prompt) and its words; the
+        // arrow says it opens in a new window, the only item of the menu that leaves the page.
+        const item = el('a', null, 'fv-action fv-action-secondary fvs-phone-only fvs-guide-item');
         item.href = promptHelp.href; item.target = '_blank'; item.rel = 'noopener noreferrer';
-        item.append(el('span', t('How to write a prompt', '提示词写法')));
+        const glyph = el('span', null, 'fv-icon'); glyph.setAttribute('aria-hidden', 'true'); glyph.innerHTML = GUIDE_BOOK;
+        item.append(glyph, el('span', t('How to write a prompt ↗', '提示词写法 ↗')));
         item.dataset.fvTipName = t('How to write a prompt', '提示词写法'); item.dataset.fvTipUse = t('Open the guide to writing a good prompt', '打开提示词写法指南，写得更准');
         return item;
     }
