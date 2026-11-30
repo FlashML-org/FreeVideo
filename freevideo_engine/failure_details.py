@@ -694,6 +694,19 @@ ENVIRONMENT_FILES = 'Files are missing or changed in these ComfyUI environment p
 
 # Windows refused to load a file (Smart App Control or another application control policy).
 APPLICATION_CONTROL = r'WinError 4551|Application Control policy has blocked'
+# What happened, what can be done, and what turning it off costs: one line each, as the launcher looks each line up.
+# Facts only; the card does not advise turning it off.
+APPLICATION_CONTROL_LINES = (
+    ('Smart App Control in Windows blocked files that FreeVideo needs, so FreeVideo cannot run on this computer.',
+     'Windows 的“智能应用控制”拦截了 FreeVideo 需要的文件，FreeVideo 无法在这台电脑上运行。'),
+    ('Smart App Control cannot make an exception for one program. FreeVideo can run only if it is turned off: '
+     'search Windows for "Smart App Control" and open its settings.',
+     '智能应用控制不能为单个程序设置例外。只有关闭它，FreeVideo 才能运行：在 Windows 搜索中输入“智能应用控制”，打开它的设置。'),
+    ("Turning it off lowers Windows' protection against unknown programs. On some versions of Windows, "
+     'it can be turned on again only by resetting Windows.',
+     '关闭后，Windows 对未知程序的防护会降低；在部分 Windows 版本上，关闭后只有重置 Windows 才能重新打开。'),
+)
+APPLICATION_CONTROL_ACTION = tuple('\n'.join(line[zh] for line in APPLICATION_CONTROL_LINES) for zh in (0, 1))
 
 # vc_runtime.require() before the first import of torch, or torch's own error when c10.dll could not be loaded or did not
 # initialize (Windows error 126 or 1114), or torch_python.dll could not be loaded (126). c10.dll needs only the Visual C++
@@ -1519,11 +1532,10 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
           'Controlled folder access, and the exclusions list), then click Retry installation.',
           '安全软件或 Windows 的保护功能拦截了 FreeVideo 运行环境中的 Python 文件。请在其中允许 FreeVideo 所在的文件夹'
           '（Windows 安全中心：病毒和威胁防护 → 管理勒索软件防护 → 受控文件夹访问，以及排除项），然后点“重试安装”。')),
-        # Windows refuses PyTorch's unsigned DLLs under Smart App Control; reinstalling changes nothing.
+        # Windows refuses unsigned files under Smart App Control: PyTorch's DLLs, or the loader files Triton builds on
+        # this computer. Reinstalling changes nothing, and it has no exception for one program.
         (APPLICATION_CONTROL, 'app-control',
-         ('Windows blocked some runtime files', 'Windows 拦截了运行组件'),
-         ('Smart App Control in Windows blocked these files. Search Windows for "Smart App Control", or open Windows Security → App & browser control → Smart App Control settings.',
-          'Windows 的“智能应用控制”拦截了这些文件。在 Windows 中搜索“智能应用控制”，或打开“Windows 安全中心 → 应用和浏览器控制 → 智能应用控制设置”。')),
+         ('Windows blocked some runtime files', 'Windows 拦截了运行组件'), APPLICATION_CONTROL_ACTION),
         (r'PermissionError|Access is denied|Permission denied|WinError 5\b|os error 5\b', 'permission',
          ('Access denied', '访问被拒绝'),
          ('Choose an installation folder you can write to, then retry.', '选择有写入权限的安装目录后重试。')),
