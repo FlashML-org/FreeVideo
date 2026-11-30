@@ -10,8 +10,10 @@ export const MAX_UPLOAD_BYTES = 2 * 1024 ** 3;
 const failures = (name = '') => ({
     too_large: text('This file is over 2 GiB. Trim or compress it, then try again.', '文件超过 2 GiB，请先剪短或压缩后再上传。'),
     empty: text('This file is empty. Choose another file.', '这个文件是空的，请换一个文件。'),
-    unsupported: text('FreeVideo cannot use "{name}": this file type is not supported. Use a PNG, JPEG or WebP image, an MP4, MOV or WebM video, or WAV or MP3 audio.',
-        '无法使用“{name}”：不支持这种文件类型。请改用 PNG、JPEG 或 WebP 图片，MP4、MOV 或 WebM 视频，或 WAV 或 MP3 音频。', {name}),
+    // A file with no name of its own (a Blob) cannot be named: the plain request for a kind it takes.
+    unsupported: name ? text('FreeVideo cannot use "{name}": this file type is not supported. Use a PNG, JPEG or WebP image, an MP4, MOV or WebM video, or WAV or MP3 audio.',
+        '无法使用“{name}”：不支持这种文件类型。请改用 PNG、JPEG 或 WebP 图片，MP4、MOV 或 WebM 视频，或 WAV 或 MP3 音频。', {name})
+        : text('Choose an image, video or audio file', '请选择图片、视频或音频文件'),
     multiple: text('Upload one file at a time.', '一次只能上传一个文件。'),
     invalid: text('This file name cannot be used. Rename the file and try again.', '这个文件名不能使用，请改名后再试。'),
     disk_full: text('The upload stopped: the disk is full. Free some space, then try again.', '上传中断：磁盘空间不足，请清理出空间后重试。'),
@@ -110,7 +112,7 @@ export async function uploadMedia(api, file, {onProgress = null, timeoutMs = upl
     if (!response.ok) {
         const code = typeof result?.code === 'string' ? result.code : undefined, error = new Error(found[code] || generic());
         // The refusal names the file cut short (holdFileName keeps it on one line); screen readers get the sentence with the whole name.
-        if (code === 'unsupported') {
+        if (code === 'unsupported' && name) {
             error.fileName = name;
             if (shortFileName(name) !== name) error.spoken = failures(name).unsupported;
         }
