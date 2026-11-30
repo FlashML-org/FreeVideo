@@ -48,9 +48,10 @@
   align-self:center;width:max(min(100%,560px),min(100%,var(--fvs-stage-w,100%)));container-type:inline-size}
 /* A narrow bar keeps every action and drops the words of the quiet ones (their names stay in the hover card), so the
    bar stays one row under the picture. */
+/* The report key keeps its words at every width (replies send people to it by name); with no room it goes into More. */
 @container (max-width:920px){
-  .fv-studio.fv-create .fv-actions[data-layout=stage] .fv-action:not(.fv-action-primary):not(.fv-action-icon):not(.fv-reuse-done):not(.fv-more-item){width:var(--fv-ctl);padding:0}
-  .fv-studio.fv-create .fv-actions[data-layout=stage] .fv-action:not(.fv-action-primary):not(.fv-action-icon):not(.fv-reuse-done):not(.fv-more-item)>span:last-child{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .fv-studio.fv-create .fv-actions[data-layout=stage] .fv-action:not(.fv-action-primary):not(.fv-action-icon):not(.fv-reuse-done):not(.fv-more-item):not(.fv-action-report){width:var(--fv-ctl);padding:0}
+  .fv-studio.fv-create .fv-actions[data-layout=stage] .fv-action:not(.fv-action-primary):not(.fv-action-icon):not(.fv-reuse-done):not(.fv-more-item):not(.fv-action-report)>span:last-child{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 }
 .fvs-stagebar-start{display:flex;align-items:center;gap:var(--fv-sp-8);flex:1 1 auto;min-width:0;height:var(--fv-ctl-l)}
 /* Wider windows: the left side takes what the actions leave (it never pushes them to a second row); its words shorten
@@ -425,8 +426,8 @@
   @supports (field-sizing:content){.fv-studio.fv-create .fvs-console .fv-prompt-editor textarea{field-sizing:content;height:auto}}
   .fv-studio.fv-create .fvs-console .fv-prompt-tools{flex-direction:column;height:auto}
   .fv-studio.fv-create .fvs-console .fv-prompt-tools>.fv-prompt-help{display:none}
-  .fv-studio.fv-create .fvs-stagebar .fv-actions[data-layout=stage] .fv-action:not(.fv-action-primary):not(.fv-action-icon):not(.fv-more-item)>span:last-child{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-  .fv-studio.fv-create .fvs-stagebar .fv-actions[data-layout=stage] .fv-action:not(.fv-action-primary):not(.fv-more-item){width:var(--fv-ctl);padding:0}
+  .fv-studio.fv-create .fvs-stagebar .fv-actions[data-layout=stage] .fv-action:not(.fv-action-primary):not(.fv-action-icon):not(.fv-more-item):not(.fv-action-report)>span:last-child{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .fv-studio.fv-create .fvs-stagebar .fv-actions[data-layout=stage] .fv-action:not(.fv-action-primary):not(.fv-more-item):not(.fv-action-report){width:var(--fv-ctl);padding:0}
   .fv-studio.fv-create .fvs-tray[open]{max-height:52vh;padding:0 var(--fv-sp-16) var(--fv-sp-16)}
   .fvs-tray-head{margin-inline:calc(-1 * var(--fv-sp-16));padding-left:var(--fv-sp-16)}
   .fvs-history-place{display:none}
@@ -481,7 +482,10 @@
   .fv-studio.fv-create .fvs-stepper{height:var(--fv-touch)}
   .fv-studio.fv-create .fvs-console .fv-run-options>summary{height:var(--fv-touch)}
   .fv-studio.fv-create .fv-actions[data-layout=stage] .fv-action{height:var(--fv-touch);min-height:var(--fv-touch)}
-  .fv-studio.fv-create .fv-actions[data-layout=stage] .fv-action:not(.fv-action-primary):not(.fv-more-item){width:var(--fv-touch)}
+  .fv-studio.fv-create .fv-actions[data-layout=stage] .fv-action:not(.fv-action-primary):not(.fv-more-item):not(.fv-action-report){width:var(--fv-touch)}
+  /* The report key is as wide as its words need (never narrower than a touch); the icon keys share what is left, and
+     when the row cannot hold it, it goes into More rather than over its neighbours. */
+  .fv-studio.fv-create .fv-actions[data-layout=stage] .fv-action-report:not(.fv-more-item){width:auto;min-width:var(--fv-touch);padding:0 var(--fv-sp-8);flex:none}
   .fv-studio.fv-create .fvs-console .fv-enhance-toggle{min-height:var(--fv-touch)}
 }
 

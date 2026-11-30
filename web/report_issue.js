@@ -12,6 +12,17 @@ const gb = bytes => Number.isFinite(bytes) && bytes > 0 ? Math.round(bytes / 2 *
 export const REPORT_GONE = ['Report expired', '报告已过期'];
 export const reportFetchError = response => Object.assign(new Error('Report unavailable'), {gone: response?.status === 404});
 
+// A saved video's own report, by the number its record carries (the library's summary, a recent video's record):
+// the same redacted export the run's Download report gives, so the file is the same whichever place it came from.
+export const reportToken = value => (typeof value === 'string' && /^[a-f0-9]{32}$/.test(value) ? value : null);
+export async function downloadSavedReport(token, fetchApi = path => fetch(path)) {
+    const id = reportToken(token);
+    if (!id) throw Object.assign(new Error('Report unavailable'), {gone: true});
+    const response = await fetchApi(`/freevideo/report/${id}`);
+    if (!response.ok) throw reportFetchError(response);
+    return saveReport(await response.blob());
+}
+
 // The issue form, prefilled from the redacted report. The report carries no
 // prompt, reference or video, so neither does the address.
 export function reportIssueURL(report, productVersion = null) {

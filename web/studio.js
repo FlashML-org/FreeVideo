@@ -16,7 +16,8 @@ import { fitStudioHeader } from './studio_header_fit.js';
 import { agentInterfaceState } from './agent_connect.js';
 import { createUpdateNotice, createVersionInfo, productVersion } from './updates.js';
 import { createPortNotice } from './port_notice.js';
-import { focusReportTip, hideReportTip, reportIssue, reportTipClosed, showReportTip } from './report_issue.js';
+import { downloadSavedReport, focusReportTip, hideReportTip, reportIssue, reportTipClosed, showReportTip } from './report_issue.js';
+import { reportSource } from './report_source.js';
 import { issueButton } from './issue_button.js';
 import { skinSelect } from './fv_select.js';
 import { loraMenu } from './lora_menu.js';
@@ -2493,9 +2494,12 @@ export function openStudio(node, {extendFrom = null} = {}) {
             : (Number.isFinite(r.gpu_budget_bytes) ? `${t('VRAM budget', '可用显存预算')} ${number(r.gpu_budget_bytes, 2 ** 30, 'GiB')} · ${t('Device', '显卡总量')} ${number(r.gpu_total_bytes, 2 ** 30, 'GiB')}` : '');
         // One report entry: the diagnostic export joins the report menu once a result exists.
         progress.report.dataset.covered = 'true';
-        const reported = progress.hasReport();
+        // While a run is under way, an older video picked from the list keeps the run's progress (and its report) as it
+        // is: that video's own report is fetched by its number instead, and a video without one shows no report key.
+        const source = reportSource({chosen, busy, token: wanted, runHasReport: progress.hasReport()});
+        const reported = source !== null;
         const tipShowing = !!links.querySelector('.fv-report-tip:not(.fv-report-tip-leaving)');
-        links.replaceChildren(resultActions(r, t, {diagnostic: reported ? downloadReport : null,
+        links.replaceChildren(resultActions(r, t, {diagnostic: !source ? null : source.kind === 'saved' ? () => downloadSavedReport(source.token, path => api.fetchApi(path)) : downloadReport,
                                                    extend: saved => openExtendEditor(saved, node, {studio: dialog,
                                                        isCurrent: () => dialog.open && dialog.dataset.closing !== 'true' && topDialog() === dialog && result === r}),
                                                    secondPass: r.preview ? secondPass(r) : null, reuse: r.preview ? null : reuse, layout: 'stage',
