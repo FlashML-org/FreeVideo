@@ -3,7 +3,8 @@
 // - Keyboard focus shows it too (a control marked data-fv-tip-focus="off" shows it for the pointer only: a group the arrow keys
 //   move through would show a card at every press); a long press shows it on touch (and that press does not also tap the control).
 // - It never covers the control, the menu the control sits in, another open layer, or the picture when there is room
-//   elsewhere: below, above, then beside, measured at its real size and always kept inside the window.
+//   elsewhere: below, above, then beside, measured at its real size and always kept inside the window. On a card it
+//   stays next to its control when a side there leaves the card's words clear, and it moves with the control.
 // - It floats in the top layer, so it never changes the layout; it fades only, and not at all under reduced motion.
 // - A disabled control (disabled or aria-disabled) says why and how to undo it instead of what it does.
 // Where the words come from, first match wins:
@@ -191,9 +192,16 @@ const overlapArea = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(
 // avoid: rects the tip should not cover (other open layers, the picture).
 // around: the floating layer the control sits in (a menu, a popover, a tray); the tip goes outside it, lined up with
 // the control, so it never covers the layer's own words. Without room outside it, the control alone counts.
+// within: the words of a card the control sits in (a panel or a popover, inside its padding). The tip first tries the
+// control's own sides, GAP from it, where it covers none of those words (a card's buttons on its last line: below
+// them); only when every such side would cover them does it go outside the whole layer, as with around.
 // The first side that fits and covers nothing wins; otherwise the side that fits and covers least; if no side fits,
 // the side with the most room, pushed back inside the window. The tip never leaves the window.
-export function placeTip(target, size, view, {prefer = null, avoid = [], around = null} = {}) {
+export function placeTip(target, size, view, {prefer = null, avoid = [], around = null, within = null} = {}) {
+    if (within) {
+        const near = placeAt(target, size, view, {prefer, avoid: [...avoid, within], edge: target});
+        if (near.fits && !near.cover) return near;
+    }
     if (around) {
         const outside = placeAt(target, size, view, {prefer, avoid, edge: around});
         if (outside.fits) return outside;
@@ -233,7 +241,7 @@ function placeAt(target, size, view, {prefer, avoid, edge}) {
     // Whole pixels, and the rounding never pushes the card past the edge.
     const left = Math.max(MARGIN, Math.min(Math.round(best.left), Math.floor(view.width - MARGIN - width)));
     const top = Math.max(MARGIN, Math.min(Math.round(best.top), Math.floor(view.height - MARGIN - height)));
-    return {left, top, side: best.side, width: Math.round(width), fits};
+    return {left, top, side: best.side, width: Math.round(width), fits, cover: best.cover || 0};
 }
 
 // ── The tip itself ─────────────────────────────────────────────────────────────────────────────
@@ -303,13 +311,15 @@ const visibleRect = element => { const rect = element.getBoundingClientRect(); r
 function surroundings(element) {
     const avoid = [];
     let prefer = null;
-    let around = null;
+    let around = null, within = null;
     const menu = holderLayer(element);
     if (menu) {
         const rect = visibleRect(menu);
         if (rect && rect.height <= innerHeight * 0.6 && rect.width * rect.height < innerWidth * innerHeight * 0.45) {
             around = rect;
             if (menu.matches('[role=menu],[role=listbox],.fv-select-menu')) prefer = ['right', 'left', 'below', 'above'];
+            // A card (a panel, a popover, not a list or a tray): its words are what lies inside its padding.
+            else if (menu.matches('[popover],[role=dialog]')) within = paddingBox(menu, rect);
         }
     }
     for (const layer of document.querySelectorAll('[popover]:popover-open,[role=menu],[role=listbox],.fv-select-menu')) {
@@ -324,8 +334,14 @@ function surroundings(element) {
         if (rect && !(element.getBoundingClientRect().top >= rect.top && element.getBoundingClientRect().bottom <= rect.bottom &&
             element.getBoundingClientRect().left >= rect.left && element.getBoundingClientRect().right <= rect.right)) avoid.push(rect);
     }
-    return {avoid, prefer, around};
+    return {avoid, prefer, around, within};
 }
+const paddingBox = (node, rect) => {
+    const style = getComputedStyle(node), px = name => parseFloat(style[name]) || 0;
+    const left = rect.left + px('borderLeftWidth') + px('paddingLeft'), top = rect.top + px('borderTopWidth') + px('paddingTop');
+    const right = rect.right - px('borderRightWidth') - px('paddingRight'), bottom = rect.bottom - px('borderBottomWidth') - px('paddingBottom');
+    return {left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top)};
+};
 
 // The floating layer a control sits in: a menu, a popover, a panel that says it is a dialog, or an open tray that
 // floats (an open <details> taken out of the flow). Not the view itself, the top bar or the floating task window.
@@ -405,10 +421,15 @@ function follow(element) {
         watcher.observe(element, {attributes: true, attributeFilter: ['disabled', 'aria-disabled', 'data-fv-tip-name', 'data-fv-tip-use', 'data-fv-tip-key', 'data-fv-tip-why', 'data-fv-tip-off', 'data-fv-tip', 'aria-label', 'title']});
     }
     clearInterval(watch);
+    // A control that moves while its tip shows (a card that grows as its picture loads, a panel that slides) takes the
+    // tip with it.
+    const at = rect => `${Math.round(rect.left)},${Math.round(rect.top)},${Math.round(rect.width)},${Math.round(rect.height)}`;
+    let last = at(element.getBoundingClientRect());
     watch = setInterval(() => {
         if (shown !== element) { clearInterval(watch); return; }
         const rect = element.isConnected ? element.getBoundingClientRect() : null;
-        if (!rect || (!rect.width && !rect.height) || element.closest('[inert],[hidden]')) hideTip({now: true});
+        if (!rect || (!rect.width && !rect.height) || element.closest('[inert],[hidden]')) { hideTip({now: true}); return; }
+        if (at(rect) !== last) { last = at(rect); position(element); }
     }, 250);
 }
 
