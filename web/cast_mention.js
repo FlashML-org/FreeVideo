@@ -7,6 +7,8 @@ export const MAX_PICTURES_EACH = 2;
 export const MAX_REFERENCES = 32;
 export const MAX_PROPS = 2;
 // Which of a card's pictures stands for the person after the sheet; the others follow in the card's own order.
+// three_quarter stays though new cards no longer get that view: older cards, and cards whose pictures were taken from a
+// turning video, carry it; the engine picks the same way (agent/drama.py FACE_ORDER).
 export const PICTURE_ORDER = ['face', 'front', 'three_quarter'];
 
 // subjects: [{name, description, pictures: [first, last] | null, audio: number | null}]. This is the one JS place for

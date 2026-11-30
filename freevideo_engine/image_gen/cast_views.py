@@ -7,16 +7,17 @@ a single wide picture from text.
 
 import re
 
-VIEWS = ('front', 'three_quarter', 'side', 'back', 'face')
+# A character's four views, as on the new-character dialog's 1 x 4 sheet (face close-up | front | side | back); the front
+# is made first, from the description or a photo, and the other three are edits of it.
+VIEWS = ('front', 'face', 'side', 'back')
 SETTING_VIEWS = ('scene',)
 PROP_VIEWS = ('prop',)
 
 SIZES = {
     'front': (832, 1472),
-    'three_quarter': (832, 1472),
     'side': (832, 1472),
     'back': (832, 1472),
-    'face': (1024, 1024),
+    'face': (1024, 1280),  # 4:5, the sheet's face cell (about 1.4 times as wide as a full-body one)
     'scene': (1344, 768),
     'prop': (1024, 1024),
 }
@@ -26,9 +27,6 @@ SAME = (' Keep the same person, facial features, hairstyle, clothes and accessor
         'feet visible, plain light grey background, soft even light. One photograph of one person.')
 
 _VIEW_TEXT = {
-    'three_quarter': ('Turn the person in image 1 toward the left side of the picture by 45 degrees. '
-                      'Turn the head and body together. Show the front-left three-quarter view, '
-                      'with both eyes visible.'),
     'side': ('将图1中的同一个人完全转向画面左边，呈现90度正侧面。鼻尖、胸口、脚尖朝向画面左边，'
              '只能看见一只眼睛，近侧肩膀遮住远侧肩膀。'),
     'back': ('将图1中的同一个人整个身体转过180度，完全背对镜头。'
