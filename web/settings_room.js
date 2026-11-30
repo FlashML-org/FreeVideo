@@ -700,9 +700,12 @@ export async function openSetup(options) {
     tip(preloadSwitch, t('Preload ahead', '积极预加载'), t('Load the models early when a generation looks near', '判断快要生成时提前加载模型'));
     preloadSwitch.onchange = () => setPreloadMode(preloadSwitch.checked ? 'eager' : 'conservative');
     later(onPreload(mode => { preloadSwitch.checked = mode === 'eager'; }));
-    const preloadRow = row({iconName: 'gauge', title: t('Preload ahead', '积极预加载'),
-        sub: t('When off, nothing takes VRAM before a generation; models already used stay loaded for the next one.',
-            '关闭后不会在生成前主动占用显存；用过的模型仍会保留，改提示词继续生成不受影响。'), end: [preloadSwitch]});
+    const preloadSub = unified => unified
+        ? t('When off, nothing takes unified memory before a generation; models already used stay loaded for the next one.',
+            '关闭后不会在生成前主动占用统一内存；用过的模型仍会保留，改提示词继续生成不受影响。')
+        : t('When off, nothing takes VRAM before a generation; models already used stay loaded for the next one.',
+            '关闭后不会在生成前主动占用显存；用过的模型仍会保留，改提示词继续生成不受影响。');
+    const preloadRow = row({iconName: 'gauge', title: t('Preload ahead', '积极预加载'), sub: preloadSub(false), end: [preloadSwitch]});
     advanced.append(groupHead(t('Model loading', '模型加载')), card(preloadRow.element));
     // Performance measurement. A measurement, not a setting: it changes nothing about this installation, it reports
     // what this machine measures so the choices that are currently limited to one platform can be settled.
@@ -715,7 +718,10 @@ export async function openSetup(options) {
     const calibrateStatus = slot();
     calibrateStatus.textContent = t('Measures this computer and writes a report; no setting changes.', '测量本机性能并生成报告，不改变任何设置。');
     const calibrateFoot = el('div', 'st-foot'); calibrateFoot.append(calibrateStatus, calibrateButton);
-    advanced.append(groupHead(t('Performance measurement', '性能测量')), card(repeatsRow.element, calibrateFoot));
+    // It measures NVIDIA graphics cards only; on a Mac (unified memory) the group is hidden with the compatibility level.
+    const calibrateHead = groupHead(t('Performance measurement', '性能测量'));
+    const calibrateCard = card(repeatsRow.element, calibrateFoot);
+    advanced.append(calibrateHead, calibrateCard);
 
     // ════════════ Version & updates ════════════
     const about = pane('about', t('Version & updates', '版本与更新'));
@@ -1317,6 +1323,8 @@ export async function openSetup(options) {
         reserveHead.firstChild.textContent = unified ? t('Reserved unified memory', '预留统一内存') : t('Reserved VRAM', '预留显存');
         // Mac generation shares unified memory and has no compatibility levels.
         compat.setUnified(unified);
+        calibrateHead.hidden = calibrateCard.hidden = unified;
+        preloadRow.sub.textContent = preloadSub(unified);
         reserve.setAttribute('aria-label', reserveHead.firstChild.textContent);
         reserve.min = unified ? '1' : '0.2';
         reserveAuto.checked = value?.[reserveField] == null;

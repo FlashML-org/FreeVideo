@@ -394,6 +394,9 @@ class Setup:
         polls, and it refuses to start beside queued generation work rather
         than competing with it for the card.
         """
+        if sys.platform == 'darwin':
+            # The sweep measures NVIDIA cards; a Mac generates through its own backend and has nothing to measure here.
+            raise ValueError('Needs an NVIDIA graphics card')
         state = self.status()
         # Order matters: a machine with no installation cannot calibrate no
         # matter how idle the worker is, and being told to wait for a task it
