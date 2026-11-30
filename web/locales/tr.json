@@ -2271,6 +2271,7 @@
  "FreeVideo asks before deleting a video, and a video used in an edit cannot be deleted.": "FreeVideo bir videoyu silmeden önce sorar; bir kurguda kullanılan video silinemez.",
  "FreeVideo cannot read its own files": "FreeVideo kendi dosyalarını okuyamıyor",
  "FreeVideo cannot run from this disk": "FreeVideo bu diskten çalışamaz",
+ "FreeVideo cannot use \"{name}\": this file type is not supported. Use a PNG, JPEG or WebP image, an MP4, MOV or WebM video, or WAV or MP3 audio.": "FreeVideo “{name}” dosyasını kullanamıyor: Bu dosya türü desteklenmiyor. PNG, JPEG veya WebP görsel, MP4, MOV veya WebM video ya da WAV veya MP3 ses dosyası kullanın.",
  "FreeVideo closed unexpectedly while generating.": "FreeVideo üretim sırasında beklenmedik şekilde kapandı.",
  "FreeVideo could not be opened from the menu": "FreeVideo menüden açılamadı",
  "FreeVideo could not reach the network.": "FreeVideo ağa ulaşamadı.",

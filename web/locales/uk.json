@@ -2300,6 +2300,7 @@
  "FreeVideo asks before deleting a video, and a video used in an edit cannot be deleted.": "Перед видаленням відео FreeVideo запитує підтвердження, а відео, використане в монтажі, видалити не можна.",
  "FreeVideo cannot read its own files": "FreeVideo не може прочитати власні файли",
  "FreeVideo cannot run from this disk": "FreeVideo не може працювати з цього диска",
+ "FreeVideo cannot use \"{name}\": this file type is not supported. Use a PNG, JPEG or WebP image, an MP4, MOV or WebM video, or WAV or MP3 audio.": "FreeVideo не може використати «{name}»: цей тип файлів не підтримується. Використайте зображення PNG, JPEG або WebP, відео MP4, MOV або WebM чи аудіо WAV або MP3.",
  "FreeVideo closed unexpectedly while generating.": "FreeVideo несподівано закрився під час генерації.",
  "FreeVideo could not be opened from the menu": "Не вдалося відкрити FreeVideo з меню",
  "FreeVideo could not reach the network.": "FreeVideo не вдалося підключитися до мережі.",

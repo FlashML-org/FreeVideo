@@ -2230,6 +2230,7 @@
  "FreeVideo asks before deleting a video, and a video used in an edit cannot be deleted.": "O FreeVideo pede confirmação antes de excluir um vídeo, e um vídeo usado em uma edição não pode ser excluído.",
  "FreeVideo cannot read its own files": "O FreeVideo não consegue ler os próprios arquivos",
  "FreeVideo cannot run from this disk": "O FreeVideo não pode ser executado neste disco",
+ "FreeVideo cannot use \"{name}\": this file type is not supported. Use a PNG, JPEG or WebP image, an MP4, MOV or WebM video, or WAV or MP3 audio.": "O FreeVideo não pode usar \"{name}\": este tipo de arquivo não é compatível. Use uma imagem PNG, JPEG ou WebP, um vídeo MP4, MOV ou WebM, ou um áudio WAV ou MP3.",
  "FreeVideo closed unexpectedly while generating.": "O FreeVideo foi fechado inesperadamente durante a geração.",
  "FreeVideo could not be opened from the menu": "Não foi possível abrir o FreeVideo pelo menu",
  "FreeVideo could not reach the network.": "O FreeVideo não conseguiu acessar a rede.",

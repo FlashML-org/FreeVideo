@@ -2287,6 +2287,7 @@
  "FreeVideo asks before deleting a video, and a video used in an edit cannot be deleted.": "FreeVideo meminta konfirmasi sebelum menghapus video, dan video yang digunakan dalam suntingan tidak dapat dihapus.",
  "FreeVideo cannot read its own files": "FreeVideo tidak dapat membaca file miliknya sendiri",
  "FreeVideo cannot run from this disk": "FreeVideo tidak dapat berjalan dari disk ini",
+ "FreeVideo cannot use \"{name}\": this file type is not supported. Use a PNG, JPEG or WebP image, an MP4, MOV or WebM video, or WAV or MP3 audio.": "FreeVideo tidak dapat menggunakan “{name}”: jenis file ini tidak didukung. Gunakan gambar PNG, JPEG, atau WebP; video MP4, MOV, atau WebM; atau audio WAV atau MP3.",
  "FreeVideo closed unexpectedly while generating.": "FreeVideo tertutup secara tidak terduga saat menghasilkan.",
  "FreeVideo could not be opened from the menu": "FreeVideo tidak dapat dibuka dari menu",
  "FreeVideo could not reach the network.": "FreeVideo tidak dapat menjangkau jaringan.",
