@@ -801,7 +801,8 @@ function show(problems, asked = false) {
         card.popover = 'manual';
         Object.assign(card.style, {right: 'auto', bottom: 'auto', margin: '0'});
         raise();
-    }
+    } else place();
+    keepReachable();
     consoleError.call(console, '[FreeVideo] Page check:\n' + details(problems));
 }
 // A modal such as an unstyled workspace sits in the top layer; a manual
@@ -821,6 +822,27 @@ function raise() {
         if (card.parentElement !== host) host.append(card);
         card.showPopover();
     } catch { /* Shown below the dialog instead. */ }
+    place();
+}
+// Below the top bar, never over it: its view switch and status stay in reach while the card is up.
+function place() {
+    if (!card) return;
+    const bottoms = [...document.querySelectorAll('[data-fv-topbar], dialog[open] > .fv-header')].filter(onScreen)
+        .map(bar => bar.getBoundingClientRect().bottom).filter(bottom => bottom > 0 && bottom < innerHeight / 3);
+    const top = Math.round(bottoms.length ? Math.max(...bottoms) + 8 : 16);
+    card.style.top = top + 'px';
+    card.style.maxHeight = `calc(100vh - ${top + 16}px)`;
+}
+// A view that opens over the card (the creative workspace is a modal dialog) comes to the screen only after its 'open'
+// changed, when the card was still put on the page: everything outside a modal is inert, so the card would show but
+// take no click. While the card is up it follows the view in front, and its place below the bar.
+let keeper = null;
+function keepReachable() {
+    if (keeper) return;
+    keeper = setInterval(() => {
+        if (!card?.isConnected) { clearInterval(keeper); keeper = null; return; }
+        if (card.parentElement !== cardHost()) raise(); else place();
+    }, 500);
 }
 new MutationObserver(() => raise())
     .observe(document.documentElement, {subtree: true, attributeFilter: ['open']});
