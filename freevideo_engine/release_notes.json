@@ -2,15 +2,37 @@
   "schema": 1,
   "product_version": "0.6.19",
   "en": {
-    "summary": "0.6.19 fixes an error message and a wait of about 15 seconds each time ComfyUI started in the single-file Windows version.",
+    "summary": "0.6.19 fixes the error window and the wait of about 15 seconds each time the single-file Windows version started ComfyUI, and improves model reuse, how the first video starts, the edit view, character pictures, settings, the access link, and Russian and Ukrainian line breaks.",
     "changes": [
-      "Windows: With the single-file FreeVideo.exe, starting ComfyUI no longer shows \"Unhandled exception in script\" and no longer takes about 15 seconds longer."
+      "Windows: With the single-file FreeVideo.exe, starting ComfyUI no longer shows \"Unhandled exception in script\" and no longer takes about 15 seconds longer.",
+      "Launcher and opening screen: When Windows Smart App Control blocks a file, the card says what it blocked, what you can do and what turning it off costs. Refreshing the tab the launcher opened brings back FreeVideo's workflow instead of ComfyUI's default one. Before installing, when the chosen folder cannot be written while you pick the connection or download source or test the speed, the launcher asks you to choose another folder. A launch whose workflow opens late is no longer reported as failed; the opening screen stays, and the card goes away by itself when the page reports in.",
+      "Reusing models: Older sampling tables in a model library no longer stop setup, and many small files of the same size no longer make the check give up. When one folder holds too much to check, the launcher names it and offers to skip it for this check and download instead, or to remove it under Reuse models. Only a checkpoint's own weight files are read; other .safetensors files beside them are left alone.",
+      "Starting a video: After a warm-up, the video model is loaded first when a video was made last, so the next video starts sooner. A video started while that model is still loading waits for it and shows the model loading, instead of stopping the load and starting over. A run no longer stops when only a model file's change time moved, for example after a backup or a virus scan, while its content is the same.",
+      "Character pictures: New character cards get one sheet of four views: a face close-up, front, side and back. The three-quarter view is no longer made. A photo saved as .jfif or with no extension can now be used for a character, and a file type FreeVideo cannot use is named with the reason.",
+      "Creation panel: The quality levels you can choose look ready to press, and the one in use stands out in dark and light; only a level that cannot be used is grey. A rewrite that your own edit made out of date says so instead of disappearing, and the keys under the prompt stay on one line while a rewrite runs. Hover tips sit next to their control, feature cards keep one layout instead of switching back and forth, and a two-line notice puts its icon beside the first line.",
+      "Edit view, saving: Closing or reloading the page asks first while changes are neither saved nor kept on this computer. Every Not saved state shows in the caution colour with the reason below it, and restored changes say up to when they were kept, in words such as \"yesterday\".",
+      "Edit view, tracks: Remove Audio 2 also removes the empty separated tracks, and Reattach audio adds Audio 2 back; when Audio 2 cannot be removed yet, the key says why. While a part generates, Cancel is no longer hidden under the creation bar. The recording bar keeps the microphone you chose when it is opened again.",
+      "Settings: On This computer, a value still being read shows a thin placeholder, and one this computer does not give says Not detected instead of an empty bar. The models card's title wraps instead of being cut off. On a Mac, the performance measurement is not offered, and Preload ahead says it uses unified memory.",
+      "Saved data: The words typed in a saved edit, its queued parts and unsent feedback are also kept in FreeVideo's user data.",
+      "Access link: When FreeVideo is used through the access link, only the page opened with that link can make changes. Large downloads through the link are split so they complete, and a change refused because the connection expired says what to do next.",
+      "Languages and narrow windows: In Russian and Ukrainian, one- and two-letter words stay on the line of the word that follows them, and in Russian, taking something out of a list or a queue no longer says Delete. Long names in quotation marks are no longer matched with the wrong quotes. In narrow windows, tutorial steps put Take me there under their words and feature card buttons stay on screen."
     ]
   },
   "zh": {
-    "summary": "0.6.19 修复了 Windows 单文件版每次启动 ComfyUI 时弹出的错误提示和约 15 秒的等待。",
+    "summary": "0.6.19 修复了 Windows 单文件版每次启动 ComfyUI 时弹出的错误提示和约 15 秒的等待，并改进了模型复用、第一个视频的启动、剪辑视图、人物图、设置、访问链接，以及俄语和乌克兰语的换行。",
     "changes": [
-      "Windows：使用单文件版 FreeVideo.exe 时，启动 ComfyUI 不再弹出 “Unhandled exception in script”，也不再多等约 15 秒。"
+      "Windows：使用单文件版 FreeVideo.exe 时，启动 ComfyUI 不再弹出 “Unhandled exception in script”，也不再多等约 15 秒。",
+      "启动器和开场画面：Windows 的“智能应用控制”拦下文件时，卡片会写明拦下了什么、可以怎么做、关掉它的代价。刷新启动器打开的标签页时，会恢复 FreeVideo 的工作流，而不是 ComfyUI 的默认工作流。安装前选择连接方式、下载源或测速时，所选文件夹写不进去，启动器会提示换一个文件夹。工作流打开得晚的启动不再被报为失败：开场画面保留，页面报到后卡片自动消失。",
+      "复用模型：模型库里旧版本的采样表不再让安装停下，大量大小相同的小文件也不再让检查放弃。某个文件夹内容太多、检查不过来时，启动器会写出这个文件夹，可以在这次检查中跳过它改为下载，或在“复用已有模型”里移除它。只读取检查点自己的权重文件，旁边其他的 .safetensors 文件不再读取。",
+      "开始生成视频：上次生成的是视频时，预热会先载入视频模型，下一个视频开始得更快。在这个模型还在载入时开始的视频会等它载完，并显示正在载入模型，不再打断载入重新开始。模型文件内容没变、只是修改时间变了（例如备份或杀毒软件扫描之后），生成不再因此中止。",
+      "人物图：新建人物卡时生成一张四视角的图：面部特写、正面、侧面和背面，不再生成四分之三侧面。扩展名是 .jfif 或没有扩展名的照片现在也能用来建人物；FreeVideo 用不了的文件类型，会写出文件名和原因。",
+      "创作面板：能选的画质档位看起来就能按，正在用的那一档在深色和浅色下都突出；只有用不了的档位是灰色。你自己的修改让改写结果过时时，会写明这一点，不再直接消失；改写进行中，提示词下方的按键保持一行。悬停提示贴着对应的按钮出现；功能卡片的版面固定，不再来回跳；两行的提示条，图标和第一行文字对齐。",
+      "剪辑视图·保存：改动既没保存、也没存在本机时，关闭或刷新页面前会先确认。所有“未保存”状态都用提醒色，原因写在下方；恢复的改动会写明保存到什么时候，用“昨天”这样的说法。",
+      "剪辑视图·轨道：“移除声音 2”会一并移除空的分离轨，“放回原声”会把声音 2 加回来；声音 2 暂时不能移除时，按钮会说明原因。片段生成中，“取消”不再被创作栏盖住。录音条再次打开时，保留之前选的麦克风。",
+      "设置：“本机”里还在读取的数值显示一条细的占位，本机提供不了的数值写“未检测到”，不再显示空的条。模型卡片的标题会换行，不再被截断。在 Mac 上不再提供性能测量，“积极预加载”写明用的是统一内存。",
+      "保存的内容：剪辑里打的字、排队的片段和还没发送的反馈，也会保存到 FreeVideo 的用户数据中。",
+      "访问链接：通过访问链接使用 FreeVideo 时，只有用这个链接打开的页面才能做改动。通过链接下载大文件时会分段进行，能够下载完成；连接过期导致改动被拒时，提示会写明下一步。",
+      "语言和窄窗口：俄语和乌克兰语里，一两个字母的短词和后面的词保持在同一行；俄语里从列表或队列中移出时，不再写成“删除”。引号里的长名字不再和错误的引号配对。窄窗口下，教程步骤把“带我去”放在文字下方，功能卡片的按钮留在屏幕内。"
     ]
   },
   "history": [
