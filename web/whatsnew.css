@@ -143,7 +143,7 @@
 .fv-whatsnew-grow{flex:1}
 .fv-whatsnew-dots{display:flex;gap:var(--fv-sp-4,4px)}
 .fv-whatsnew-dots i{width:6px;height:6px;border-radius:50%;background:var(--fv-line2,var(--fv-border))}
-.fv-whatsnew-dots i.on{width:16px;border-radius:3px;background:var(--fv-accent-ink,var(--fv-accent))}
+.fv-whatsnew-dots i.on{width:16px;border-radius:var(--fv-r-pill,999px);background:var(--fv-accent-ink,var(--fv-accent))}
 :root:root .fv-whatsnew .fv-whatsnew-foot .fv-whatsnew-open{display:inline-flex;align-items:center;gap:var(--fv-sp-8,8px)}
 :root:root .fv-whatsnew .fv-whatsnew-foot [hidden]{display:none}
 @media (max-width:520px){

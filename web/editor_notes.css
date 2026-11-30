@@ -18,7 +18,7 @@
 /* Block numbers take the top-left corner, so planned lengths move right beside them. */
 .fv-ed-track-view[data-hx-noted] .fv-ed-planned-label{left:24px}
 /* The block's number sits on a small dark chip, so it reads on any picture and in either theme (white on .78 near-black). */
-.fv-ed-block-number{position:absolute;left:4px;top:4px;z-index:2;padding:2px 4px;border-radius:4px;background:rgb(10 12 16 / .78);color:#fff;font:700 12px/1 var(--fv-font);pointer-events:none}
+.fv-ed-block-number{position:absolute;left:4px;top:4px;z-index:2;padding:2px 4px;border-radius:var(--fv-r-xs,4px);background:rgb(10 12 16 / .78);color:#fff;font:700 12px/1 var(--fv-font);pointer-events:none}
 .fv-ed-user-mark{position:absolute;right:4px;top:4px;z-index:2;display:grid;place-items:center;width:16px;height:16px;border-radius:var(--fv-r-xs);background:rgba(0,0,0,.55);color:#fff;pointer-events:none}
 .fv-ed-user-mark .fv-ed-glyph{width:11px;height:11px}
 .fv-ed-clip[data-hx-pbv] .fv-ed-user-mark{right:auto;left:22px}

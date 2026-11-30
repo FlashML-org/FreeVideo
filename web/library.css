@@ -477,7 +477,8 @@ dialog.fv-studio.fv-library::backdrop{background:var(--lib-page)}
 .fv-library .fv-library-viewer-bar{flex-wrap:wrap;justify-content:center;row-gap:var(--fv-sp-4,4px);height:auto;min-height:48px;padding-block:3px;
   /* Centred between both edges at the width of its keys: from left 50% it could only take half the window before wrapping. */
   left:16px;right:16px;width:fit-content;margin-inline:auto;transform:none;
-  /* Half its one-row height: a pill on one row, rounded corners on two. */
+  /* Half its one-row height (48 px): a pill on one row, the same corners on two. Like 50% on a dot, it is a shape that
+     follows from the bar's size, not a step on the radius scale (listed in tests/shell_token_lint.mjs SIZED_RADII). */
   border-radius:24px}
 .fv-library-compare-slider>.fv-library-compare-over{position:absolute;inset:0;width:100%;height:100%;max-height:none;background:#05070a}
 /* Visual alignment (AUDIT 14): one left line at 16 px for the back arrow, the places and the section labels; one right

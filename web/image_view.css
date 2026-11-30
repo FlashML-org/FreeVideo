@@ -762,7 +762,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 :root[data-theme=light] .fv-iv .fv-iv-draft b{color:var(--fv-fg2)}
 :root[data-theme=light] .fv-iv .fv-iv-layout{--lb-line:rgb(20 24 32 / .45);--lb-on:#1b2430;--lb-chip:#1b2430;--lb-chip-ink:#fff;--lb-text:var(--fv-fg);--lb-text-shadow:none;--lb-handle:#fff;--lb-handle-edge:#1b2430}
 .fv-iv .fv-iv-layout[hidden]{display:none}
-.fv-iv .fv-iv-lbox{position:absolute;box-sizing:border-box;border:1px solid var(--lb-line);border-radius:2px;cursor:move}
+.fv-iv .fv-iv-lbox{position:absolute;box-sizing:border-box;border:1px solid var(--lb-line);border-radius:0;cursor:move}
 .fv-iv .fv-iv-lbox[data-empty=true]{border-style:dashed}
 .fv-iv .fv-iv-lbox[data-selected=true]{border:2px solid var(--lb-on);--lb-line:var(--lb-on)}
 .fv-iv .fv-iv-lbox[data-selected=true][data-empty=true]{border-style:dashed}
@@ -804,7 +804,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fv-iv-lbar .fv-iv-lbox-input{position:static;flex:1;width:auto;height:44px;margin:0;box-shadow:none;padding:0 12px;border:1px solid var(--fv-line,rgb(255 255 255 / .16));
   border-radius:var(--fv-r-sm,8px);background:var(--fv-ctl-bg,transparent);color:inherit;font:inherit;font-size:16px}
 .fv-iv-lbar-done{flex:none;min-width:64px;height:44px;border:0;border-radius:var(--fv-r-sm,8px);background:var(--fv-accent,#4c8dff);color:#fff;font:inherit;font-weight:600}
-.fv-iv-lhint{position:fixed;z-index:2147483000;padding:4px 8px;border-radius:6px;background:var(--fv-shell-bg,#0b121c);color:var(--fv-fg,#fff);font-size:var(--fv-fs-1,12px);
+.fv-iv-lhint{position:fixed;z-index:2147483000;padding:4px 8px;border-radius:var(--fv-r-sm,8px);background:var(--fv-shell-bg,#0b121c);color:var(--fv-fg,#fff);font-size:var(--fv-fs-1,12px);
   box-shadow:0 4px 14px rgb(0 0 0 / .3);pointer-events:none;animation:fv-iv-lhint 1.6s ease forwards}
 @keyframes fv-iv-lhint{0%,70%{opacity:1}100%{opacity:0}}
 @media(prefers-reduced-motion:reduce){.fv-iv-lhint{animation:none}}
