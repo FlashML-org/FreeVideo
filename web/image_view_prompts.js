@@ -3,6 +3,8 @@
 // shape, size and seed (and optionally the prompt), applied in one click.
 import { el, t, tip, button, readStore, writeStore } from './image_view_ui.js';
 import { privacyOffered } from './private_offers.js';
+// Through the sign-in proxy a change carries this device's proof (web/proxy_proof.js); nothing on this computer.
+const proofHeader = () => { const proof = globalThis.__freevideoProof?.(); return proof ? {'X-FreeVideo-CSRF': proof} : {}; };
 
 export const HISTORY_KEY = 'freevideo.imageView.prompts';
 export const PRESET_KEY = 'freevideo.imageView.presets';
@@ -35,7 +37,7 @@ export async function forgetDeletedPrompts({fetchImpl = (...args) => globalThis.
     if (!texts.length || !await offered()) return 0;
     let answer;
     try {
-        const response = await fetchImpl('/freevideo/private/forgotten', {method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({prompts: texts})});
+        const response = await fetchImpl('/freevideo/private/forgotten', {method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json', ...proofHeader()}, body: JSON.stringify({prompts: texts})});
         if (!response?.ok) return 0;
         answer = await response.json();
     } catch { return 0; }

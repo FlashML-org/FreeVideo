@@ -496,6 +496,8 @@ export function createEditorStore(api, {t = en => en, notify = () => {}, onGener
                 const release = () => { uploads.delete(upload); xhr.onload = xhr.onerror = null; xhr.upload.onprogress = null; };
                 const upload = {xhr, release, reject}; uploads.add(upload);
                 xhr.open('POST', api.apiURL?.('/freevideo/editor/import') || '/freevideo/editor/import');
+                const proof = globalThis.__freevideoProof?.();  // through the sign-in proxy (web/proxy_proof.js)
+                if (proof) xhr.setRequestHeader('X-FreeVideo-CSRF', proof);
                 xhr.setRequestHeader('X-FreeVideo-Filename', encodeURIComponent(file.name));
                 xhr.setRequestHeader('Content-Type', 'application/octet-stream');
                 xhr.upload.onprogress = event => { if (event.lengthComputable) progress(event.loaded / event.total); };

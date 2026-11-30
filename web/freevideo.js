@@ -6,6 +6,9 @@ import { installNativeErrorGuard } from './native_errors.js';
 import { installTranslateGuard } from './translate_guard.js';
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+// Through the sign-in proxy every change ComfyUI's page and FreeVideo make proves this device (web/proxy_proof.js; it
+// also installs itself when ComfyUI loads it, this is in case it loads later).
+import('./proxy_proof.js').then(({installProof}) => installProof(api)).catch(() => {});
 import { openEditorView } from './editor_loader.js';
 import { beginWorkspaceRestore, finishWorkspaceRestore, waitForLauncherRestore } from './workspace_restore.js';
 import { skinSelect } from './fv_select.js';

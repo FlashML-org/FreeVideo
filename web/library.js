@@ -1785,7 +1785,14 @@ export function openLibrary(t, options = {}) {
         const zips = payloads.length > 1 ? t(' in {count} zip files', '，分成 {count} 个压缩包', { count: payloads.length }) : '';
         const missing = left > 0 ? t(', {left} could not be read', '，其中 {left} 个无法读取', { left }) : '';
         say((count === 1 ? t('Downloading 1 creation', '正在下载 1 个作品') : t('Downloading {count} creations', '正在下载 {count} 个作品', { count })) + zips + missing, left > 0);
-        try { await postZips(api, payloads, {alive: () => !disposed}); }
+        // An answer that is not the file lands in the form's hidden frame; it is said here, not lost there.
+        const onFailure = code => {
+            if (disposed) return;
+            if (code === 'page_session_required' && globalThis.__freevideoProofExpired) globalThis.__freevideoProofExpired();
+            else say(code === 'request_too_large' ? t('Too many creations for one download. Download them in smaller groups.', '一次下载的作品太多，请分几次下载。')
+                : t('Could not start the download. Try again.', '无法开始下载，请重试。'), true);
+        };
+        try { await postZips(api, payloads, {alive: () => !disposed, onFailure}); }
         catch { say(t('Could not start the download. Try again.', '无法开始下载，请重试。'), true); }
     }
     async function favoritePicked() {

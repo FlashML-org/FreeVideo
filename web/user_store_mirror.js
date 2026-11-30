@@ -102,9 +102,10 @@ export function createMirror({storage, request, persist = () => undefined, write
     }
 
     async function call(method, key, body) {
+        csrf ||= globalThis.__freevideoProof?.() || null;  // handed over by the sign-in proxy (web/proxy_proof.js); none here
         const headers = csrf ? {'X-FreeVideo-CSRF': csrf} : {};
         let answer = await ask(method, key == null ? BASE : path(key), body, headers);
-        if (answer.status === 403 && answer.body?.error === 'forbidden') {
+        if (answer.status === 403 && (answer.body?.error === 'forbidden' || answer.body?.error?.code === 'page_session_required')) {
             // Through the sign-in proxy a write carries this device's proof (asked for again when the one held is
             // refused: the proxy restarted); a page on this machine never needs it.
             const held = csrf;

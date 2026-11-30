@@ -12,6 +12,9 @@ HEADER = 'X-FreeVideo-Proxy-Hop'
 PEER = 'X-FreeVideo-Proxy-Peer'
 ORIGIN = 'X-FreeVideo-Proxy-Origin'
 DEVICE = 'X-FreeVideo-Proxy-Device'
+# The proof a signed-in browser sends with a change (a form post, which cannot send a header: a PROOF_FIELD field).
+CSRF_HEADER = 'X-FreeVideo-CSRF'
+PROOF_FIELD = 'fv_csrf'
 
 
 @lru_cache(maxsize=1)
@@ -44,8 +47,10 @@ def device(request):
     return request.headers.get(DEVICE, '') if trusted(request) else ''
 
 
+def proof_matches(secret, identity, offered):
+    """Whether `offered` is the proof csrf() gives this device under this hop secret (compared in constant time)."""
+    return bool(secret and identity and offered) and hmac.compare_digest(offered.encode(), csrf(secret, identity).encode())
+
+
 def check_csrf(request):
-    identity = device(request)
-    offered = request.headers.get('X-FreeVideo-CSRF', '')
-    secret = request.app.get(app_key(), '')
-    return bool(identity and offered) and hmac.compare_digest(offered.encode(), csrf(secret, identity).encode())
+    return proof_matches(request.app.get(app_key(), ''), device(request), request.headers.get(CSRF_HEADER, ''))

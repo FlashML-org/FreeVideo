@@ -23,6 +23,8 @@ function sendWithProgress(api, body, onProgress, timeoutMs) {
     return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', api.apiURL('/freevideo/media/upload'), true);
+        const proof = globalThis.__freevideoProof?.();  // through the sign-in proxy (web/proxy_proof.js)
+        if (proof) xhr.setRequestHeader('X-FreeVideo-CSRF', proof);
         xhr.setRequestHeader('Comfy-User', api.user ?? '');
         xhr.timeout = timeoutMs;
         xhr.upload.onprogress = event => { if (event.lengthComputable && event.total > 0) onProgress(Math.min(1, event.loaded / event.total)); };

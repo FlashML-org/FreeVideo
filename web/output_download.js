@@ -41,9 +41,20 @@ export function zipItems(rows) {
     }
     return items;
 }
+// One form's encoded size, at most: well under what the sign-in proxy reads of a form (access_proxy.FORM_PROOF_BYTES),
+// so long names (each Chinese character is 9 bytes in a form) split into more zips instead of failing unseen.
+export const ZIP_FORM_BYTES = 1 << 20;
+const formBytes = value => encodeURIComponent(JSON.stringify(value)).length;
 export function zipPayloads(rows, workflow = exportKeepsWorkflow()) {
-    const items = zipItems(rows), payloads = [];
-    for (let at = 0; at < items.length; at += ZIP_LIMIT) payloads.push({items: items.slice(at, at + ZIP_LIMIT), workflow: Boolean(workflow)});
+    const items = zipItems(rows), payloads = [], room = ZIP_FORM_BYTES - 512;  // the field names, the flag and the proof
+    let current = null, size = 0;
+    for (const item of items) {
+        const bytes = formBytes(item) + 3;  // and its comma
+        if (!current || current.items.length >= ZIP_LIMIT || size + bytes > room) {
+            current = {items: [], workflow: Boolean(workflow)}; payloads.push(current); size = formBytes(current);
+        }
+        current.items.push(item); size += bytes;
+    }
     return payloads;
 }
 // What each request can pack right now, asked before the form is posted (the answer to a form lands in a hidden frame,
@@ -61,21 +72,36 @@ export async function checkZips(api, payloads) {
     return answers;
 }
 let zipFrames = 0;
-export function postZip(api, payload, {doc = document, keep = 600000} = {}) {
+// A form's answer that is not the file lands in its hidden frame (a file is saved and leaves the frame as it was):
+// onFailure(code) hears it, with the error code it names (page_session_required, request_too_large) or ''.
+export function postZip(api, payload, {doc = document, keep = 600000, onFailure = null} = {}) {
     const name = `fv-zip-${Date.now().toString(36)}-${++zipFrames}`;
     const frame = doc.createElement('iframe'); frame.name = name; frame.hidden = true; frame.setAttribute('aria-hidden', 'true'); frame.tabIndex = -1;
     const form = doc.createElement('form'); form.method = 'post'; form.action = api.apiURL('/freevideo/library/download-zip'); form.target = name; form.hidden = true;
     const field = doc.createElement('input'); field.type = 'hidden'; field.name = 'payload'; field.value = JSON.stringify(payload);
-    form.append(field); doc.body.append(frame, form);
+    form.append(field);
+    // A form sends no header: through the sign-in proxy it carries this device's proof as a field (web/proxy_proof.js),
+    // never in its address.
+    const proof = globalThis.__freevideoProof?.();
+    if (proof) { const proved = doc.createElement('input'); proved.type = 'hidden'; proved.name = 'fv_csrf'; proved.value = proof; form.append(proved); }
+    frame.addEventListener('load', () => {
+        let page = null;
+        try { page = frame.contentDocument; } catch { /* not this page's: nothing to read */ }
+        if (!page || page.location?.href === 'about:blank') return;
+        let code = '';
+        try { code = JSON.parse(page.body?.textContent || '')?.error?.code || ''; } catch { /* not an answer of ours */ }
+        onFailure?.(typeof code === 'string' ? code : '');
+    });
+    doc.body.append(frame, form);
     form.submit(); form.remove();
     // The frame stays while the browser takes the file, then goes.
     setTimeout(() => frame.remove(), keep);
 }
 // Sends every payload, about a second apart; resolves when the last one is submitted.
-export async function postZips(api, payloads, {doc = document, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), gap = 1000, alive = () => true, keep} = {}) {
+export async function postZips(api, payloads, {doc = document, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), gap = 1000, alive = () => true, keep, onFailure = null} = {}) {
     for (let at = 0; at < payloads.length; at++) {
         if (at) { await wait(gap); if (!alive()) return; }
-        postZip(api, payloads[at], keep === undefined ? {doc} : {doc, keep});
+        postZip(api, payloads[at], keep === undefined ? {doc, onFailure} : {doc, keep, onFailure});
     }
 }
 

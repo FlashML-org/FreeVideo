@@ -4,6 +4,8 @@
 // prompt and seed value when asked); files are never stored, only names, and a missing LoRA is named when applied.
 import { fieldNote } from './field_note.js';
 import {privacyOffered} from './private_offers.js';
+// Through the sign-in proxy a change carries this device's proof (web/proxy_proof.js); nothing on this computer.
+const proofHeader = () => { const proof = globalThis.__freevideoProof?.(); return proof ? {'X-FreeVideo-CSRF': proof} : {}; };
 
 export const HISTORY_KEY = 'freevideo.prompts.history', PRESET_KEY = 'freevideo.prompts.presets';
 export const HISTORY_MAX = 60, PRESET_MAX = 30;
@@ -35,7 +37,7 @@ export async function forgetDeletedPrompts({storage, fetchImpl = (...args) => gl
     if (!texts.length || !(await offered())) return 0;
     let answer;
     try {
-        const response = await fetchImpl('/freevideo/private/forgotten', {method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({prompts: texts})});
+        const response = await fetchImpl('/freevideo/private/forgotten', {method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json', ...proofHeader()}, body: JSON.stringify({prompts: texts})});
         if (!response?.ok) return 0;
         answer = await response.json();
     } catch { return 0; }

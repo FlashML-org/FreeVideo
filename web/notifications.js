@@ -608,7 +608,8 @@ function showToast(item, more) {
     if (!reducedMotion() && next.animate) next.animate([{opacity: 0, transform: 'scaleX(.6)'}, {opacity: 1, transform: 'none'}], {duration: 200, easing: EASE});
     runTimer(item);
     toastResized();
-    if (item.spec.tone === 'fail') store().add({id: `toast:${Date.now()}`, type: 'toast', status: 'failed', title: item.spec.text, reason: item.spec.detail, at: Date.now()});
+    // A failure's row says its next step when the toast gives one (keep.sub), even where the row cuts its title short.
+    if (item.spec.tone === 'fail') store().add({id: `toast:${Date.now()}`, type: 'toast', status: 'failed', title: item.spec.text, reason: item.spec.keep?.sub || item.spec.detail, at: Date.now()});
     else if (item.spec.keep) store().add({id: item.spec.keep.id || `toast:${Date.now()}`, type: 'toast', status: 'notice', title: item.spec.keep.title || item.spec.text, reason: item.spec.keep.sub || item.spec.detail || (item.spec.action ? words(item.spec.action.label) : ''), setup: item.spec.keep.setup || null, at: Date.now()});
 }
 // A message that does not fit on one line beside its controls, at any width, takes its own row (notifications.css,
