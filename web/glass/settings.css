@@ -308,7 +308,8 @@ dialog.fv-set .st-hic.is-accent{background:var(--fv-accent-soft);color:var(--fv-
 @media (prefers-reduced-motion:no-preference){dialog.fv-set .st-hic.is-run .fv-i{animation:st-bob 1.4s var(--fv-ease-out) infinite}}
 @keyframes st-bob{50%{translate:0 2px}}
 dialog.fv-set .st-ht{min-width:0}
-dialog.fv-set .st-ht h2{margin:0;font-size:var(--fv-fs-3);line-height:var(--fv-lh-3);font-weight:var(--fv-fw-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The card's title wraps instead of being cut short: a long one (an error, a longer language, a phone) takes a second line. */
+dialog.fv-set .st-ht h2{margin:0;font-size:var(--fv-fs-3);line-height:var(--fv-lh-3);font-weight:var(--fv-fw-3);overflow-wrap:break-word;hyphens:auto;text-wrap:pretty}
 dialog.fv-set .st-ht p{margin:var(--fv-sp-2) 0 0;font-size:var(--fv-fs-1);line-height:var(--fv-lh-1);color:var(--fv-fg3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 dialog.fv-set .st-ht p .st-path{color:var(--fv-fg3)}
 dialog.fv-set .st-ha{display:flex;align-items:center;gap:var(--fv-sp-8)}
@@ -449,8 +450,8 @@ dialog.fv-set .st-mi[aria-checked=true] .ck{visibility:visible}
   dialog.fv-set .st-mhead{position:relative;display:flex;align-items:center;justify-content:space-between;margin-bottom:var(--fv-sp-16)}
   dialog.fv-set .st-picker{height:var(--fv-touch);padding:0 var(--fv-sp-16);border-radius:var(--fv-rad-pill);background:rgb(var(--fv-tint) / var(--fv-a1));box-shadow:inset 0 0 0 1px var(--fv-edge);color:var(--fv-fg);font-weight:var(--fv-fw-3)}
   dialog.fv-set .st-mhead .st-close{width:var(--fv-touch);height:var(--fv-touch)}
-  dialog.fv-set .st-hero{height:288px}
-  dialog.fv-set .st-hero[data-state=failed],dialog.fv-set .st-hero[data-state=readerr]{height:auto;min-height:288px}
+  /* At least the phone card's height; a title wrapped onto more lines makes it taller instead of squeezing its body. */
+  dialog.fv-set .st-hero{height:auto;min-height:288px}
   dialog.fv-set .st-hero-top{grid-template-columns:var(--fv-sp-40) minmax(0,1fr);row-gap:var(--fv-sp-12)}
   dialog.fv-set .st-ha{grid-column:1 / -1;flex-wrap:wrap}
   dialog.fv-set .st-ha .st-btn{flex:1;height:var(--fv-touch)}
