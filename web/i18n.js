@@ -68,13 +68,16 @@ export const pageLanguage = () => LANGUAGE === 'zh-Hans' ? 'zh-CN' : LANGUAGE;
 // Names held together on screen. The language files and the code keep plain text; what the page shows holds a button's
 // or a level's name on one line: a name in paired quotes (any language's marks, up to 32 characters) and a quality
 // level's Chinese name get a word joiner (U+2060) between ideographs and no-break spaces, as the launcher's t() does.
+// Quotes are paired whatever their length; a longer quoted name is left as written (it may wrap), so its closing mark
+// never pairs with the next name's opening mark and the words between two names are never held as one.
 // Copying and reports turn it back into plain text (plainText).
 const ideograph = ch => { const n = ch.codePointAt(0); return n >= 0x2e80 && n <= 0x9fff || n >= 0xf900 && n <= 0xfaff || n >= 0x20000; };
 const holdName = name => {
     const chars = Array.from(name.replace(/\u2060/g, '').replace(/ /g, '\u00a0'));  // held once, also when held text is filled into another
     return chars.map((c, i) => i && (ideograph(c) || ideograph(chars[i - 1])) ? '\u2060' + c : c).join('');
 };
-const QUOTED = /"([^"\n]{1,32})"|“([^“”\n]{1,32})”|「([^「」\n]{1,32})」|『([^『』\n]{1,32})』|«([^«»\n]{1,32})»|„([^„“”\n]{1,32})“/g;
+const QUOTED = /"([^"\n]+)"|“([^“”\n]+)”|「([^「」\n]+)」|『([^『』\n]+)』|«([^«»\n]+)»|„([^„“”\n]+)“/g;
+const HELD_NAME_MAX = 32;
 // The quality levels' names as the Chinese files write them (Simplified and Traditional), held by value wherever they stand.
 export const LEVEL_NAMES = ['极速档', '轻量档', '标准档', '精细档', '极致档', '極速檔', '輕量檔', '標準檔', '精細檔', '極致檔'];
 const LEVELS = new RegExp(LEVEL_NAMES.join('|'), 'g');
@@ -237,6 +240,7 @@ export function holdNames(text) {
     if (typeof text !== 'string' || !text) return text;
     return text.replace(QUOTED, (whole, ...groups) => {
         const name = groups.slice(0, 6).find(value => value !== undefined);
+        if (Array.from(name).length > HELD_NAME_MAX) return whole;
         return whole.slice(0, whole.length - name.length - 1) + holdName(name) + whole.slice(-1);
     }).replace(LEVELS, holdName).replace(LEVEL_AFTER_QUOTE, (whole, mark, word) => mark + '\u2060' + holdName(word))
         .replace(MODELS, (whole, before, name) => before + holdModel(name));
