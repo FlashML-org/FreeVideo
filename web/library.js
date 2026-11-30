@@ -81,6 +81,11 @@ const line = name => {
 let opened;
 // Leaving the room keeps it (closed, with its state, its stage and its scroll); opening again shows it as it was.
 let parked = null;
+// Why the server kept a creation: these the user can settle (other files in its folder, an edit or a continuation that
+// uses it, a run that holds it), so no report key; every other reason (no permission, not saved, edits unreadable)
+// gets one, whether one creation or several were deleted.
+const USER_SETTLES = ['foreign-files', 'editor-in-use', 'continuation-in-use', 'in-use'];
+const reportable = reason => !USER_SETTLES.includes(reason);
 const CACHE_KEY = 'freevideo.library.cache';
 // A picture's thumbnail: made once here from the picture (about 320 px wide, WebP) and kept in Cache Storage under its
 // file name (the engine never reuses a name), with the picture's own size; later openings and reloads use it at once.
@@ -1081,7 +1086,7 @@ export function openLibrary(t, options = {}) {
         if (result.removed.has(key)) { notice.textContent = ''; return; }
         const skipped = result.skipped.find(item => item.id === row.id);
         throw Object.assign(new Error(skipped ? refusal(skipped.reason, skipped.kept || []) : result.why || t('Could not delete this creation.', '无法删除这条作品。')), {
-            reportable: skipped ? !['foreign-files', 'editor-in-use', 'continuation-in-use', 'in-use'].includes(skipped.reason) : !result.why,
+            reportable: skipped ? reportable(skipped.reason) : !result.why,
         });
     }
     // --- Selecting several creations ---
@@ -1847,6 +1852,12 @@ export function openLibrary(t, options = {}) {
             notes.splice(1, 0, open);
         }
         if (undoFailure) notes.push(issueButton(t, () => ({where: ['Delete or restore creations', '删除或恢复作品'], message: undoFailure})));
+        else if (undoNote && keptReport?.text === undoNote) {
+            const {text, reasons} = keptReport;
+            // The reasons travel as fixed codes in the report's summary: one per creation kept for a reason the user
+            // cannot settle (those kept because they are in use are not reported).
+            notes.push(issueButton(t, () => ({where: ['Delete or restore creations', '删除或恢复作品'], message: text, facts: {kept_reasons: reasons.join(',')}})));
+        }
         const settle = () => { if (undoRows().length || pictureBin.list().length) { showUndo(); return; } undoNote = null; undoFailure = ''; undoBar.replaceChildren(); undoBar.classList.remove(NOTED); undoBar.hidden = true; };
         // A line that can run to a second line (why some were kept) gets the selection bar's corners (library.css).
         undoBar.replaceChildren(); undoBar.classList.toggle(NOTED, notes.some(node => node.classList?.contains('fv-library-skipped'))); undoBar.hidden = !deletedCount && !notes.length;
@@ -1945,10 +1956,17 @@ export function openLibrary(t, options = {}) {
     // What a delete kept: one creation asked for alone says why in full (and which edit uses it, with Open edit);
     // several say how many stayed and why (the line already says how many went), and those stay selected.
     let keptOpen = null;
+    // The reasons, in the note keptNote last wrote, that the user cannot settle (a report key follows that note).
+    let keptReport = null;
     const stamp = value => videoTimestamp({created_at: value}, t);
     function keptNote(asked, skipped) {
-        keptOpen = null;
+        keptOpen = null; keptReport = null;
         if (!skipped.length) return null;
+        const note = keptText(asked, skipped), reasons = skipped.map(row => row.reason).filter(reportable);
+        if (note && reasons.length) keptReport = {text: note, reasons};
+        return note;
+    }
+    function keptText(asked, skipped) {
         if (asked === 1) {
             const row = skipped[0], said = row.reason === 'editor-in-use' ? editsText(t, row.edits, stamp) : null;
             if (said) { keptOpen = said; return said.text; }
