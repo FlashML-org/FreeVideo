@@ -13,16 +13,49 @@ _TORCH_DTYPES = {'BOOL': 'bool', 'U8': 'uint8', 'I8': 'int8', 'I16': 'int16',
 
 
 _IDENTITY_FIELDS = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+# The fields that say the file itself was replaced or written. st_ctime_ns alone also moves when only the file's
+# metadata changes (a hard link made or removed, permissions, attributes a scanner writes): the content is then
+# checked against the shard's fingerprint before the run is stopped.
+_STRONG = 4
+# The fingerprint: the safetensors header and four 64 KiB blocks of the data, at its start, a third, two thirds
+# and its end.
+_SAMPLE = 64 * 1024
 
 
 def _file_identity(value):
     return tuple(getattr(value, name) for name in _IDENTITY_FIELDS)
 
 
+def _fingerprint(path):
+    """sha256 of a shard's header and four fixed sample blocks of its data (256 KiB read in all)."""
+    import hashlib
+    import struct
+    digest = hashlib.sha256()
+    with Path(path).open('rb', buffering=0) as stream:
+        head = stream.read(8)
+        if len(head) != 8:
+            raise ValueError('Invalid safetensors header size')
+        length = struct.unpack('<Q', head)[0]
+        size = Path(path).stat().st_size
+        if not 2 <= length <= min(100_000_000, size - 8):
+            raise ValueError('Invalid safetensors header size')
+        digest.update(head)
+        digest.update(stream.read(length))
+        start = 8 + length
+        span = max(0, size - start)
+        for offset in sorted({start, start + span // 3, start + 2 * span // 3, max(start, size - _SAMPLE)}):
+            stream.seek(offset)
+            digest.update(offset.to_bytes(8, 'little'))
+            digest.update(stream.read(_SAMPLE))
+    return digest.hexdigest()
+
+
 class CheckpointChangedError(ValueError):
-    def __init__(self, path, source, expected, observed):
-        self.checkpoint_change = dict(source=source, fields=[name for name, before, after
-            in zip(_IDENTITY_FIELDS, expected, observed) if before != after])
+    def __init__(self, path, source, expected, observed, content=False):
+        fields = [name for name, before, after in zip(_IDENTITY_FIELDS, expected, observed) if before != after]
+        if content:
+            fields.append('content_sample')
+        self.checkpoint_change = dict(source=source, fields=fields)
         super().__init__('Checkpoint changed during streamed inference: ' + str(path))
 
 
@@ -423,7 +456,8 @@ def host_view_fits(size, reserve=HOST_VIEW_RESERVE):
 class ConvertedStore:
     """Converted decoder layers that outlive one decode, for a resident process.
 
-    Entries belong to one checkpoint identity; a different one empties the store.
+    Entries belong to one checkpoint identity (each shard's device, file ID, size, mtime and content
+    fingerprint); a different one empties the store. A shard whose metadata alone changed keeps them.
     """
 
     def __init__(self):
@@ -470,6 +504,11 @@ class SafetensorLayers:
         self.converted_refused = 0
         self.files = {}
         self.handle_files = {}
+        self.fingerprints = {}
+        # Baselines move when only st_ctime_ns changed and the content still matches; reader threads check too.
+        self.identity_lock = threading.Lock()
+        # (path, 'path' or 'handle'): how often only st_ctime_ns moved while the content still matched.
+        self.ctime_only = {}
         self.keys = {}
         self.byte_ranges = {}
         # Layers that pinning could not hold but RAM can: read-only views of
@@ -492,6 +531,7 @@ class SafetensorLayers:
         self.reads_delay_compute = False
         for path in sorted(set(Path(p).resolve() for p in paths)):
             self.files[path] = self.identity(path)
+            self.fingerprints[path] = _fingerprint(path)
             with _open_safetensors(path, framework='np') as handle:
                 # safe_open validates the file layout first. Retain only its
                 # header offsets, never tensor storage or a file mapping.
@@ -529,7 +569,8 @@ class SafetensorLayers:
             # A resident process keeps the layers for its next request; they are
             # served only while the checkpoint files, layers and dtype are unchanged.
             self.converted = converted_store.bind(
-                (tuple(sorted((str(path), identity) for path, identity in self.files.items())),
+                (tuple(sorted((str(path), identity[:_STRONG], self.fingerprints[path])
+                              for path, identity in self.files.items())),
                  self.prefixes, str(self.intermediate_dtype)))
             self.converted_bytes = converted_store.size()
             self.converted_store = converted_store
@@ -541,7 +582,38 @@ class SafetensorLayers:
     def check(self, path):
         observed = self.identity(path)
         if observed != self.files[path]:
-            raise CheckpointChangedError(path, 'path', self.files[path], observed)
+            self._changed(path, 'path', self.files, observed)
+
+    def check_handle(self, path, observed):
+        if observed != self.handle_files[path]:
+            self._changed(path, 'handle', self.handle_files, observed)
+
+    def _changed(self, path, source, baselines, observed):
+        """The identity moved. A change of the file itself stops the run; a change of st_ctime_ns alone is checked
+        against the shard's fingerprint and, while the content matches, becomes the new baseline.
+
+        Known limit: a shard rewritten in place at the same size, outside the header and the four sampled blocks,
+        with its mtime written back, matches the fingerprint and the run goes on reading old and new weights mixed.
+        Only a deliberate rewrite does that; replacing a file (a new file ID) or writing it normally (mtime) still
+        stops the run."""
+        import logging
+        with self.identity_lock:
+            expected = baselines[path]
+            if observed == expected:
+                return   # another reader already took this change
+            if observed[:_STRONG] != expected[:_STRONG]:
+                raise CheckpointChangedError(path, source, expected, observed)
+            try:
+                same = _fingerprint(path) == self.fingerprints[path]
+            except (OSError, ValueError):
+                same = False
+            if not same:
+                raise CheckpointChangedError(path, source, expected, observed, content=True)
+            baselines[path] = observed
+            count = self.ctime_only[(path, source)] = self.ctime_only.get((path, source), 0) + 1
+        if count == 1:
+            logging.warning('[FreeVideo] Only the metadata change time of %s moved during streamed inference '
+                            '(%s); its content still matches, the run goes on', path.name, source)
 
     def stage_into(self, index, layout, planes):
         """Read matching tensor bytes directly into the existing CPU slot.
@@ -703,9 +775,7 @@ class SafetensorLayers:
                         stream = streams.get(path)
                         if stream is None:
                             stream = streams[path] = opened.enter_context(path.open('rb', buffering=0))
-                            observed = _file_identity(os.fstat(stream.fileno()))
-                            if observed != self.handle_files[path]:
-                                raise CheckpointChangedError(path, 'handle', self.handle_files[path], observed)
+                            self.check_handle(path, _file_identity(os.fstat(stream.fileno())))
                         stream.seek(position)
                         done = 0
                         while done < len(target):
@@ -828,9 +898,7 @@ class SafetensorLayers:
         views, mappings = {}, []
         for path, entries in reads.items():
             with path.open('rb', buffering=0) as stream:
-                observed = _file_identity(os.fstat(stream.fileno()))
-                if observed != self.handle_files[path]:
-                    raise CheckpointChangedError(path, 'handle', self.handle_files[path], observed)
+                self.check_handle(path, _file_identity(os.fstat(stream.fileno())))
                 try:
                     mapping = mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ)
                 except OSError:
