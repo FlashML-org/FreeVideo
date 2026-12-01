@@ -441,44 +441,6 @@
           "剪辑视图细节：标题栏不再被时间线拖动层遮住；手机宽度下工具条完整放在一行；关闭剪辑视图后，“找不到上次的剪辑”提示随之清除；界面变慢的提示会保留在通知列表中，直到手动关闭。"
         ]
       }
-    },
-    {
-      "product_version": "0.6.7",
-      "en": {
-        "summary": "0.6.7 improves prompt enhancement for MOSS-Image, lets merged videos be upscaled, offers lossless sound on export, gives videos, audio and dropdowns FreeVideo's own play bar and menu, makes the Edit view smoother, explains more failures, and cleans up more thoroughly when a work is deleted.",
-        "changes": [
-          "Prompt enhancement for MOSS-Image: with MOSS-Image, prompts are enhanced the way Qwen-Image's are; when the service refuses an enhancement request, the cause is named.",
-          "Prompt enhancement is steadier on smaller graphics cards: on cards with less video memory, such as 8 GB, enhancing a prompt no longer fails for lack of video memory.",
-          "Steadier use of Qwen-Image and MOSS-Image together: on a 12 GB card, making a picture with Qwen-Image and then switching to MOSS-Image no longer fails for lack of memory.",
-          "Upscale takes merged videos: a merged video can be upscaled to the largest size, and a video that cannot be enlarged says why.",
-          "Sound format on export: the export window adds a Sound option beside the frame rate, Compatible or Lossless. Lossless exports a .mov with uncompressed sound; it is not available with Audio only or for a range without sound.",
-          "One play bar and one menu: videos and audio use FreeVideo's own play bar, where a click plays or pauses a video and long audio and video can be dragged to any point; every dropdown in FreeVideo pages opens the FreeVideo menu instead of the system list.",
-          "A smoother Edit view: the preview has more room, the Media, LoRA and Advanced windows are no longer covered by the timeline, the buttons stay on one line in a narrow window, and Escape during a replace-audio step cancels only the replacement.",
-          "Over-long prompts are explained first: in the Image view and the Edit view, a prompt over the engine's limit says by how much before it is submitted, instead of being refused afterwards.",
-          "More failures explain what happened: a picture failure names the step where it failed, and a picture moved or deleted in the Edit view is named with a way to import it again.",
-          "More accurate graphics card notices: the laptop GeForce RTX 2050 is no longer listed as an unsupported card, and an old driver shows the driver update notice.",
-          "Steadier on a Mac with tight memory: when a Mac runs short of memory midway, generation retries once in a way that uses less memory instead of stopping.",
-          "Cleaner deletion: related traces in pictures, uploads, thumbnails and logs are removed, and deleted videos no longer appear in the finished-task record."
-        ]
-      },
-      "zh": {
-        "summary": "0.6.7 改进 MOSS-Image 的提示词增强，合并后的视频可以放大，导出可选无损声音；播放条和下拉菜单统一为 FreeVideo 自己的样式，剪辑视图更顺手，更多失败会说明原因，删除作品时清理得更干净。",
-        "changes": [
-          "提示词增强适配 MOSS-Image：使用 MOSS-Image 时，提示词按 Qwen-Image 的改写方式增强；改写请求被服务拒绝时，会说明原因。",
-          "提示词增强在显存较小的显卡上更稳：在 8 GB 等显存较小的显卡上，提示词增强不再因显存不足而失败。",
-          "先后使用 Qwen-Image 和 MOSS-Image 更稳：12 GB 显存的显卡上，先用 Qwen-Image 出图再换 MOSS-Image，不再因内存不足而失败。",
-          "视频放大支持合并后的视频：合并后的视频可以放大到最大尺寸；无法放大的视频会说明原因。",
-          "导出可选声音格式：导出窗口在帧率旁新增“声音”选项，可选“通用”或“无损”。选择“无损”时导出为 .mov 文件，声音不压缩；内容选“只声音”或所选范围没有声音时不可选。",
-          "播放条和下拉菜单统一：视频和音频使用 FreeVideo 自己的播放条，点击视频即可播放或暂停，长音频和视频可拖动进度；页面中的所有下拉选择都使用 FreeVideo 菜单，不再弹出系统列表。",
-          "剪辑视图更顺手：预览更宽敞，“素材”“LoRA”“高级选项”窗口不再被时间线遮住，窄窗口下按钮保持在一行，替换声音时按 Esc 只取消替换。",
-          "提示词过长时先说明：图像视图和剪辑视图中，超过引擎限制的提示词在提交前就会提示超出多少，不再提交后才被拒绝。",
-          "更多失败会说明原因：图片失败会指出出错的步骤；剪辑中的图片被移动或删除时，会说明并给出重新导入的办法。",
-          "显卡提示更准确：笔记本 GeForce RTX 2050 不再被列为不支持的显卡，驱动过旧时会显示更新驱动的提示。",
-          "Mac 内存紧张时更稳：Mac 生成中途内存不足时，会自动换一种更省内存的方式重试一次，不再直接停止。",
-          "删除作品清理更干净：图片、上传文件、缩略图和日志中的相关残留一并清除，已删除的视频不再出现在已完成任务记录中。"
-        ]
-      },
-      "important": true
     }
   ]
 }
