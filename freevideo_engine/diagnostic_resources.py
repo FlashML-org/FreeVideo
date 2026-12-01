@@ -420,6 +420,10 @@ def weight_placement(value):
     for key in ('host_prefetch_disabled_reason', 'host_prefetch_shared_reason'):
         if value.get(key) in ('host_headroom', 'host_allocation_refused', 'live_host_pressure'):
             result[key] = value[key]
+    for key, names in (('host_prefetch_shared_limit', ('commit', 'physical')),
+                       ('host_pin_limit', ('commit', 'physical', 'nonlocal'))):
+        if value.get(key) in names:
+            result[key] = value[key]
     return result
 
 

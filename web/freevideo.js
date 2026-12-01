@@ -853,6 +853,7 @@ function resultPanel(node) {
         panel.append(stats, links, progress.stall, progress.report);
         for (const row of value.reference_trims || []) panel.append(el("div", referenceTrimText(row, text), "fv-note fv-trim-note"));
         if (value.low_memory && !value.result_cache_hit) resultNotes.push(el("div", text('Generation was slow; try a lower resolution or shorter video.', '生成较慢，可降低分辨率或缩短时长后再试。'), "fv-note"));
+        if (value.virtual_memory && !value.result_cache_hit) resultNotes.push(el("div", text('Generation was slower because Windows was low on virtual memory. Increasing virtual memory can make it faster.', '这次生成因 Windows 虚拟内存不足而变慢。调大虚拟内存可以加快生成。'), "fv-note"));
         if (value.thermal && !value.result_cache_hit) resultNotes.push(el("div", thermalText(value.thermal, text), "fv-note"));
         if (value.power_limit && !value.result_cache_hit) resultNotes.push(el("div", powerLimitText(value.power_limit, text), "fv-note"));
         const shared = value.shared_gpu && !value.result_cache_hit ? sharedGpuText(value.shared_gpu, text) : '';

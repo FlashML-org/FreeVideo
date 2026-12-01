@@ -2275,6 +2275,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         catch (error) { resultActionFailed(error); throw error; }
     };
     const memoryNote = el('div', t('This run used the low-memory mode, so it was slower. A lower resolution or a shorter video is faster.', '这次用了省显存方式，所以较慢。降低分辨率或缩短时长会更快。'), 'fv-note'); memoryNote.hidden = true;
+    const virtualMemoryNote = el('div', t('Generation was slower because Windows was low on virtual memory. Increasing virtual memory can make it faster.', '这次生成因 Windows 虚拟内存不足而变慢。调大虚拟内存可以加快生成。'), 'fv-note'); virtualMemoryNote.hidden = true;
     const thermalNote = el('div', '', 'fv-note'); thermalNote.hidden = true;
     const powerNote = el('div', '', 'fv-note'); powerNote.hidden = true;
     const sharedGpuNote = el('div', '', 'fv-note'); sharedGpuNote.hidden = true;
@@ -2283,8 +2284,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
     output.append(status, reuseRow, progress.stall, progress.report, prewarm);
     // The actions join the bar under the picture; the numbers and notes go into its Details (one place to look).
     stageBar.end.append(links);
-    stageBar.element.querySelector('.fvs-info-panel').prepend(stats, budget, trimNote, memoryNote, thermalNote, powerNote, sharedGpuNote, keepSoundNote, encoderNote);
-    stageBar.details = [stats, budget, trimNote, memoryNote, thermalNote, powerNote, sharedGpuNote, keepSoundNote, encoderNote];
+    stageBar.element.querySelector('.fvs-info-panel').prepend(stats, budget, trimNote, memoryNote, virtualMemoryNote, thermalNote, powerNote, sharedGpuNote, keepSoundNote, encoderNote);
+    stageBar.details = [stats, budget, trimNote, memoryNote, virtualMemoryNote, thermalNote, powerNote, sharedGpuNote, keepSoundNote, encoderNote];
     const failure = createErrorPanel(t, reportRoute);
     // The failure card opens on the picture it replaces (no new video was made), so it is seen without scrolling;
     // its close button puts the earlier picture back, and the next run clears it anyway.
@@ -2516,6 +2517,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const trims = Array.isArray(r.reference_trims) ? r.reference_trims : [];
         trimNote.textContent = trims.map(row => referenceTrimText(row, t)).join('\n'); trimNote.hidden = !trims.length;
         memoryNote.hidden = !r.low_memory || !!r.result_cache_hit;
+        virtualMemoryNote.hidden = !r.virtual_memory || !!r.result_cache_hit;
         thermalNote.textContent = r.thermal ? thermalText(r.thermal, t) : ''; thermalNote.hidden = !r.thermal || !!r.result_cache_hit;
         powerNote.textContent = r.power_limit ? powerLimitText(r.power_limit, t) : ''; powerNote.hidden = !r.power_limit || !!r.result_cache_hit;
         sharedGpuNote.textContent = r.shared_gpu ? sharedGpuText(r.shared_gpu, t) : ''; sharedGpuNote.hidden = !sharedGpuNote.textContent || !!r.result_cache_hit;

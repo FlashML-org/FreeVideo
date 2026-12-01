@@ -2463,6 +2463,7 @@
  "Generation unavailable · retry": "Generierung nicht verfügbar · Wiederholen",
  "Generation was interrupted": "Die Generierung wurde unterbrochen",
  "Generation was slow; try a lower resolution or shorter video.": "Die Generierung war langsam; versuchen Sie eine niedrigere Auflösung oder ein kürzeres Video.",
+ "Generation was slower because Windows was low on virtual memory. Increasing virtual memory can make it faster.": "Die Generierung war langsamer, weil Windows wenig virtuellen Arbeitsspeicher hatte. Mehr virtueller Arbeitsspeicher kann sie beschleunigen.",
  "Generation was stopped": "Die Generierung wurde gestoppt",
  "Generations": "Generierungen",
  "Generations are running or queued. Install after they finish, or cancel them first.": "Generierungen laufen oder warten in der Warteschlange. Installieren Sie nach deren Abschluss oder brechen Sie sie zuerst ab.",

@@ -2492,6 +2492,7 @@
  "Generation unavailable · retry": "Генерация недоступна · повторить",
  "Generation was interrupted": "Генерация прервана",
  "Generation was slow; try a lower resolution or shorter video.": "Генерация шла медленно; попробуйте уменьшить разрешение или длительность видео.",
+ "Generation was slower because Windows was low on virtual memory. Increasing virtual memory can make it faster.": "Генерация шла медленнее, потому что Windows не хватало виртуальной памяти. Увеличение виртуальной памяти может ускорить генерацию.",
  "Generation was stopped": "Генерация остановлена",
  "Generations": "Генерации",
  "Generations are running or queued. Install after they finish, or cancel them first.": "Выполняются или ожидают в очереди генерации. Выполните установку после их завершения или сначала отмените их.",

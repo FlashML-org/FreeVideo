@@ -79,6 +79,27 @@ def code_identity():
     return dict(version=__version__, files_sha256=values)
 
 
+def virtual_memory_short(engine):
+    """What Windows virtual memory running out cost this request, or None.
+
+    Only limits measured while it ran and named 'commit' count: the page file a
+    person can enlarge. 'pinned' when loading locked fewer model layers in memory
+    than planned; 'read_ahead' with the sampling passes (1-based) that gave up
+    their extra read-ahead block. Low physical memory, a GPU driver limit or a
+    refused allocation are not this, and other systems record no commit limit.
+    """
+    engine = mapping(engine)
+    passes = engine.get('sampling_passes')
+    rows = [mapping(row) for row in passes] if isinstance(passes, list) and passes else [engine]
+    read_ahead = [index for index, row in enumerate(rows, 1)
+                  if mapping(row.get('offload')).get('host_prefetch_shared_reason') in ('live_host_pressure', 'host_headroom')
+                  and mapping(row.get('offload')).get('host_prefetch_shared_limit') == 'commit']
+    pinned = mapping(engine.get('load_breakdown')).get('host_pin_limit') == 'commit'
+    if not (pinned or read_ahead):
+        return None
+    return dict(pinned=pinned, read_ahead=read_ahead)
+
+
 def summarize(report, engine, encoding):
     profile = mapping(report.get('profile'))
     policy = mapping(profile.get('policy'))
@@ -210,6 +231,17 @@ def summarize(report, engine, encoding):
             helpers['helpers_mean_percent'], OtherPrograms.share_percent, round(100 * helpers['share'])),
             message_zh='这次请求计算期间，FreeVideo 的其他任务占用了约 %d%% 的显卡，其中 %d%% 的时间里不低于 %d%%，所以比独占显卡时慢。' % (
             helpers['helpers_mean_percent'], round(100 * helpers['share']), OtherPrograms.share_percent)))
+    short = virtual_memory_short(engine)
+    if short:
+        done = (['locked fewer model layers in memory while loading'] if short['pinned'] else []) + (
+            ['gave up its extra read-ahead block in sampling pass%s %s' % ('es' if len(short['read_ahead']) > 1 else '',
+                                                                          ' and '.join(map(str, short['read_ahead'])))]
+            if short['read_ahead'] else [])
+        done_zh = (['加载时少锁定了部分模型层'] if short['pinned'] else []) + (
+            ['第 %s 遍采样停用了额外的提前读取缓冲' % '、'.join(map(str, short['read_ahead']))] if short['read_ahead'] else [])
+        hints.append(dict(kind='measured', message='Windows was low on virtual memory (system commit) during this request, '
+            'so FreeVideo %s. Increasing virtual memory can make generation faster.' % ' and '.join(done),
+            message_zh='这次请求中 Windows 虚拟内存（提交内存）不足，FreeVideo 因此%s。调大虚拟内存可以加快生成。' % '，'.join(done_zh)))
     attempts = report.get('resource_attempts', [])
     failures = [dict(state=r.get('state'), failure=r.get('failure')) for r in attempts
                 if isinstance(r, dict) and r.get('failure')] if isinstance(attempts, list) else []
@@ -261,6 +293,8 @@ def summarize(report, engine, encoding):
             host_prefetch_buffer_bytes=offload.get('host_prefetch_buffer_bytes'),
             host_prefetch_disabled_reason=offload.get('host_prefetch_disabled_reason'),
             host_prefetch_shared_reason=offload.get('host_prefetch_shared_reason'),
+            host_prefetch_shared_limit=offload.get('host_prefetch_shared_limit'),
+            host_pin_limit=mapping(engine.get('load_breakdown')).get('host_pin_limit'),
             h2d_seconds=offload.get('h2d_seconds'), timing_scope='Transfer/wait timers may overlap; do not add to wall time.',
             pinning_scope='pin_host_gb is requested decimal GB. pinned_model_bytes is actual weight payload; '
                           'pinned_host_allocated_bytes includes rounded active and cached host allocations at load. '

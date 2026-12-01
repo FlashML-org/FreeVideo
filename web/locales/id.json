@@ -2500,6 +2500,7 @@
  "Generation unavailable · retry": "Pembuatan tidak tersedia · coba lagi",
  "Generation was interrupted": "Pembuatan terputus",
  "Generation was slow; try a lower resolution or shorter video.": "Pembuatan lambat; coba resolusi lebih rendah atau video lebih pendek.",
+ "Generation was slower because Windows was low on virtual memory. Increasing virtual memory can make it faster.": "Pembuatan lebih lambat karena memori virtual Windows hampir habis. Menambah memori virtual dapat mempercepat pembuatan.",
  "Generation was stopped": "Pembuatan dihentikan",
  "Generations": "Pembuatan",
  "Generations are running or queued. Install after they finish, or cancel them first.": "Ada pembuatan yang sedang berjalan atau dalam antrean. Instal setelah semuanya selesai, atau batalkan terlebih dahulu.",
