@@ -2147,7 +2147,7 @@ class Service:
         if budget is None:
             return
         from PIL import Image
-        from .image_policy import FLOOR_MARGIN, plan_image
+        from .image_policy import FLOOR_MARGIN, plan_image, windows_decode_margin
         # An Apple GPU plans against half the machine's memory and keeps the full margin there.
         floor = None if self.unified_total(machine) is not None else FLOOR_MARGIN
         reference_pixels = 0
@@ -2155,8 +2155,9 @@ class Service:
             with Image.open(path) as image:
                 scale = (1024**2 / (image.width * image.height)) ** .5
                 reference_pixels += round(image.width * scale) * round(image.height * scale)
+        decode_margin = windows_decode_margin()
         plan = plan_image(gpu_budget_bytes=budget, width=value['width'], height=value['height'],
-                          reference_pixels=reference_pixels, floor_margin_bytes=floor)
+                          reference_pixels=reference_pixels, floor_margin_bytes=floor, untiled_decode_margin_bytes=decode_margin)
         least = None
         if fit and not plan.feasible:
             width, height = value['width'], value['height']
@@ -2170,7 +2171,8 @@ class Service:
                     break
                 fitted_width, fitted_height = (side, other) if landscape else (other, side)
                 candidate = plan_image(gpu_budget_bytes=budget, width=fitted_width, height=fitted_height,
-                                       reference_pixels=reference_pixels, floor_margin_bytes=floor)
+                                       reference_pixels=reference_pixels, floor_margin_bytes=floor,
+                                       untiled_decode_margin_bytes=decode_margin)
                 least = candidate
                 if candidate.feasible:
                     value.update(width=fitted_width, height=fitted_height,

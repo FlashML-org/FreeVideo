@@ -99,6 +99,11 @@ EARLY_STAGES = ('encode', 'reference_encode')
 # the full margin: at 2048x2048 the whole process measured 1.5 GiB (no reference) and 1.6 GiB (one reference) above their allocated peak,
 # and that gap grows with the picture.
 FLOOR_MARGIN = 1.25 * GiB
+# Whole-image decoding on Windows. Exceeding the card there does not fail: WDDM backs the excess with system memory and the decode
+# runs about a thousand times slower, with no error to recover from. The allocator also never trims its cache for lack of room, and
+# the plan's usual margin leaves 0.2 GiB between the measured whole process and the card. A request whose whole-image decode would
+# come that close decodes with fewer blocks kept on the card, and in tiles when even none kept does not leave this much.
+WDDM_DECODE_MARGIN = 3.0 * GiB
 MARGIN_FRACTION = 0.06
 MIN_HOST_WORKING = 4 * GiB        # beyond the weights: images, tokenizer, the process itself
 
@@ -176,8 +181,15 @@ def stage_peaks(shape, dit_resident, te_resident, *, width, height, reference_pi
     return stages
 
 
+def windows_decode_margin():
+    """The margin whole-image decoding keeps on Windows (``untiled_decode_margin_bytes``); None elsewhere."""
+    import os
+    return WDDM_DECODE_MARGIN if os.name == 'nt' else None
+
+
 def plan_image(*, gpu_budget_bytes, host_available_bytes=None, width=1024, height=1024,
-               reference_pixels=0, shape=None, link_bytes_per_second=None, sequence_rows=0, floor_margin_bytes=None):
+               reference_pixels=0, shape=None, link_bytes_per_second=None, sequence_rows=0, floor_margin_bytes=None,
+               untiled_decode_margin_bytes=None):
     """Choose the decoding and the residency for one request.
 
     The decoding comes first: whole-image decoding is several times faster than
@@ -194,11 +206,16 @@ def plan_image(*, gpu_budget_bytes, host_available_bytes=None, width=1024, heigh
     ``floor_margin_bytes`` (None: no relaxation) is the margin the smallest layout's text stage and reference encode need; the
     denoise and the decode keep the full margin. A request whose smallest layout fits with that but not with the full margin everywhere
     is admitted with nothing kept on the card; every other budget plans as before.
+
+    ``untiled_decode_margin_bytes`` (None: the usual margin) is the margin a whole-image decode keeps, where it is larger than the
+    usual one; the other stages and the tiled decodes keep the usual margin. See ``WDDM_DECODE_MARGIN``.
     """
     shape = shape or ImageShape()
     margin = int(max(MIN_MARGIN, MARGIN_FRACTION * gpu_budget_bytes))
     limit = int(gpu_budget_bytes) - margin
     floor_margin = margin if floor_margin_bytes is None else min(margin, int(floor_margin_bytes))
+    decode_limit = int(gpu_budget_bytes) - (margin if untiled_decode_margin_bytes is None
+                                            else max(margin, int(untiled_decode_margin_bytes)))
     reasons = []
     kwargs = dict(width=width, height=height, reference_pixels=reference_pixels, sequence_rows=sequence_rows)
 
@@ -206,7 +223,10 @@ def plan_image(*, gpu_budget_bytes, host_available_bytes=None, width=1024, heigh
         return stage_peaks(shape, kd, kt, vae_tiling=tiling, vae_tile_size=tile_size, dit_kept=kept, **kwargs)
 
     def fits(kd, kt, tiling, tile_size, kept=None):
-        return max(peaks(kd, kt, tiling, tile_size, kept).values()) <= limit
+        stages = peaks(kd, kt, tiling, tile_size, kept)
+        if not tiling and stages['decode'] > decode_limit:
+            return False
+        return max(stages.values()) <= limit
 
     kd = kt = kept = 0
     tiling, tile_size = True, SMALL_VAE_TILE
