@@ -89,7 +89,7 @@ import { toast, toastHeight } from './notifications.js';
 import { mediaQueue } from './work_media.js';
 import { userMessage } from './user_message.js';
 import { fieldNote } from './field_note.js';
-import { isChinese, translator, holdShortWordsIn, LANGUAGE, SHORT_WORDS } from './i18n.js';
+import { isChinese, translator, holdShortWordsIn, keepShortWordsUnder, LANGUAGE, SHORT_WORDS } from './i18n.js';
 import { promptText } from './i18n_tables.js';
 
 // The writing guide's book: the key above the prompt and its item in the phone's More menu.
@@ -2285,6 +2285,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
     // The actions join the bar under the picture; the numbers and notes go into its Details (one place to look).
     stageBar.end.append(links);
     stageBar.element.querySelector('.fvs-info-panel').prepend(stats, budget, trimNote, memoryNote, virtualMemoryNote, thermalNote, powerNote, sharedGpuNote, keepSoundNote, encoderNote);
+    // Russian and Ukrainian: a short word in the Details' notes stays with the next word, also when a note is rewritten.
+    keepShortWordsUnder(stageBar.element.querySelector('.fvs-info-panel'));
     stageBar.details = [stats, budget, trimNote, memoryNote, virtualMemoryNote, thermalNote, powerNote, sharedGpuNote, keepSoundNote, encoderNote];
     const failure = createErrorPanel(t, reportRoute);
     // The failure card opens on the picture it replaces (no new video was made), so it is seen without scrolling;

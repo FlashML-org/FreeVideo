@@ -52,7 +52,7 @@ import { attach as attachPlayer } from './glass/player_bar.js';
 import { enlarged, toggleEnlarge } from './video_enlarge.js';
 import { userMessage } from './user_message.js';
 import { AUDIO_USE, usesOriginal, checkOriginal, checkedLength, failureText, multipleText, createUseSwitch, originalBlocked, stuckText, liftBlock } from './audio_original.js';
-import { isChinese, translator, LANGUAGE, pageLanguage } from './i18n.js';
+import { isChinese, translator, keepShortWordsUnder, LANGUAGE, pageLanguage } from './i18n.js';
 // What the page keeps only in this browser is also kept in the engine's user data (user_store_mirror.js); the
 // page reads and writes this browser's copy as before.
 try { installMirror({app}); } catch { /* the page works as it did */ }
@@ -227,6 +227,8 @@ function mediaPanel(node, mount = null) {
     panel.tabIndex = 0;
     const toolbar = el("div", undefined, "fv-toolbar");
     const note = el("div", "", "fv-note"); note.setAttribute("role", "status");
+    // Russian and Ukrainian: a short word in the panel's messages stays with the next word, whatever writes them.
+    keepShortWordsUnder(note);
     const cards = el("div"), connections = el("div", undefined, "fv-connected");
     const picker = el("input"); picker.type = "file"; picker.multiple = true;
     picker.accept = acceptList(["image", "video", "audio"]); picker.hidden = true;
@@ -704,6 +706,8 @@ function resultPanel(node) {
         node.onRemoved = function (...args) { picker.dispose(); window.removeEventListener('freevideo-reference-prompt', changed); return removed?.apply(this, args); };
     }
     const panel = el("div", undefined, "fv-panel"); panel.dataset.freevideo = "result";
+    // Russian and Ukrainian: a short word in the result's notes stays with the next word, also when they are written again.
+    keepShortWordsUnder(panel);
     // Grow the node for the panel's new height. A node that is already tall
     // enough keeps its size, so lay its widgets out again; otherwise the result
     // panel keeps its earlier height and clips the progress area.
