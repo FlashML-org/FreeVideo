@@ -39,6 +39,8 @@ TEMPLATE = 'FreeVideo-All-in-One.json'
 # Best-effort cancellation must not hold application shutdown hostage. The
 # daemon's join is a wall-clock bound even if a server trickles HTTP bytes.
 SHUTDOWN_CANCEL_SECONDS = 3.
+# What a task this launcher stopped says; failure_details shows it as a stop, not as an error.
+STOPPED = 'Stopped; files retained'
 SHUTDOWN_REQUEST_SECONDS = .5
 # After this long the card says ComfyUI is still loading; the wait goes on while the process lives, up to
 # the limit. The log is no signal: importing Torch and its libraries can print nothing for minutes.
@@ -836,6 +838,7 @@ class Controller:
         self.thread = None
         self._access_poll_thread = None
         self.cancelled = threading.Event()
+        self.stop_reason = 'stop'  # 'exit' when closing the launcher stopped the task
         self.server = None
         # The ComfyUI this launcher started that ran out its start wait without ever answering: its pid and when it
         # was created, so the next Connect stops that one process tree and no other program (_connect_comfy).
@@ -1182,6 +1185,7 @@ class Controller:
             # A link check in flight finishes first, so it cannot overwrite this task's state.
             poll.join()
         self.cancelled.clear()
+        self.stop_reason = 'stop'
         self.state = dict(self.state, status='running', action=operation, error=None, exception=None, denied=None, task={}, overall={},
                           model_groups=[] if operation == 'inspect' else self.state.get('model_groups', []))
         if operation in ('connect', 'launch', 'configure_access'):
@@ -1208,17 +1212,19 @@ class Controller:
         self.thread = threading.Thread(target=work, daemon=True)
         self.thread.start()
 
-    def cancel(self):
+    def cancel(self, reason='stop'):
+        if not self.cancelled.is_set():
+            self.stop_reason = reason
         self.cancelled.set()
         if self.setup:
-            self.setup.runner.cancel()
+            self.setup.runner.cancel(self.stop_reason)
 
     def close(self):
         """Stop only the process tree created by this launcher instance."""
         with self._server_lock:
             self._closed = True
         try:
-            self.cancel()
+            self.cancel('exit')
         finally:
             self.stop_owned_server(grace=3)
 
@@ -1232,13 +1238,14 @@ class Controller:
             if phase.get('total') and self.section:
                 self.stage(self.section, done=phase.get('done', 0), total=phase['total'], label=phase.get('label', ''))
             if self.cancelled.is_set():
-                self.setup.runner.cancel()
+                self.setup.runner.cancel(self.stop_reason)
             if not row['busy'] and row['status'] != 'running':
+                if self.cancelled.is_set() or row['status'] == 'cancelled':
+                    # This launcher stopped setup: setup's own words on the way out ("interrupted by signal") are no failure.
+                    raise RuntimeError(STOPPED)
                 if row['status'] != 'complete' and not (row.get('action') == 'plan' and row.get('plan')):
                     raise RuntimeError(row.get('error') or row.get('tail', '') or 'Installation stopped before it finished; completed files are retained. '
                                        'Select Continue to resume.')
-                if self.cancelled.is_set():
-                    raise RuntimeError('Stopped; files retained')
                 return row
             self.cancelled.wait(.1)
 

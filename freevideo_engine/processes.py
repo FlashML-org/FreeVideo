@@ -270,6 +270,42 @@ def termination_handler(handler):
     return {name: signal.signal(name, once) for name in names}
 
 
+# Windows console control events (SetConsoleCtrlHandler); Python turns each of them into SIGBREAK.
+CONSOLE_EVENTS = {0: 'Ctrl+C', 1: 'Ctrl+Break', 2: 'console closed', 5: 'Windows sign-out', 6: 'Windows shutdown or restart'}
+
+
+def interruption_message(signum, event=None):
+    """What setup raises when a stop signal ends it; the Windows console event, when one came, tells a sign-out or a
+    shutdown apart (failure_details.setup_stopped reads it)."""
+    return 'Setup interrupted by signal %s%s' % (
+        signum, '' if event is None else '; Windows console event %d (%s)' % (event, CONSOLE_EVENTS.get(event, 'other')))
+
+
+def console_event_recorder():
+    """(last, remove): last() is the Windows console control event this process received last, or None; remove() stops
+    recording. The handler only records and lets the next handler (Python's own, which raises SIGBREAK) run; elsewhere
+    nothing is recorded."""
+    if not windows():
+        return (lambda: None), (lambda: None)
+    import ctypes
+    from ctypes import wintypes
+    seen = []
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+    def record(kind):
+        seen.append(int(kind))
+        return False
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.SetConsoleCtrlHandler.argtypes = [ctypes.c_void_p, wintypes.BOOL]
+    kernel32.SetConsoleCtrlHandler.restype = wintypes.BOOL
+    added = bool(kernel32.SetConsoleCtrlHandler(ctypes.cast(record, ctypes.c_void_p), True))
+
+    def remove():
+        if added:
+            kernel32.SetConsoleCtrlHandler(ctypes.cast(record, ctypes.c_void_p), False)
+    remove.handler = record  # the callback must outlive the registration
+    return (lambda: seen[-1] if seen else None), remove
+
+
 def restore_handlers(previous):
     for name, handler in previous.items():
         signal.signal(name, handler)

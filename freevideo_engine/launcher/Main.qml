@@ -206,6 +206,8 @@ ApplicationWindow {
     function plainText(text) { return String(text ?? "").replace(/\u2060/g, "").replace(/\u00a0/g, " ") }
     function reportOpened(error, title) { return s.report_opened === plainText(error) + "\u0001" + plainText(title) }
     readonly property bool notAFault: s.failure.kind === "setup-busy" || s.failure.kind === "update-busy" || s.failure.kind === "busy"
+    // A stopped installation is no fault either, but it keeps "Export report" and its button resumes.
+    readonly property bool setupStopped: s.failure.kind === "setup-stopped" || s.failure.kind === "setup-stopped-session"
     // No NVIDIA card, or one below the supported generation: a report cannot change it, so no "Report a problem" (the
     // export stays). Driver problems keep it.
     readonly property bool unsupportedGpu: s.failure.kind === "gpu-vendor" || s.failure.kind === "gpu-architecture"
@@ -362,6 +364,8 @@ ApplicationWindow {
     }
     function retryText() {
         if (s.retry_kind === "check") return t("Check again", "重新检查")
+        // The stop note names this button.
+        if (s.retry_kind === "install" && setupStopped) return t("Check & resume", "检查并继续")
         // The failure text names the button that rechecks, so the button carries the same name.
         if (s.retry_kind === "launch" && s.failure.kind === "disk") return t("Check again", "重新检查")
         if (s.retry_kind === "launch" && s.failure.kind === "comfy-restart") return t("Connect again", "重新连接")
@@ -599,7 +603,8 @@ ApplicationWindow {
                     id: failureCard
                     objectName: "failureCard"; visible: !!s.error; Layout.fillWidth: true
                     implicitHeight: failureBody.implicitHeight + 36; radius: theme.radiusMd
-                    color: theme.dangerSubtle; border.color: theme.dangerLine
+                    // A stopped installation is no error: the neutral card, not the red one.
+                    color: setupStopped ? theme.surface : theme.dangerSubtle; border.color: setupStopped ? theme.border : theme.dangerLine
                     // A new problem settles in above the page, like other state cards.
                     transform: Translate { id: failureShift }
                     onVisibleChanged: if (visible) failureIn.restart()
@@ -610,7 +615,7 @@ ApplicationWindow {
                     }
                     ColumnLayout {
                         id: failureBody; x: 18; y: 18; width: parent.width - 36; spacing: 10
-                        FText { text: holdNames(s.failure.title) || t("Couldn’t complete this step", "暂时未能完成"); color: theme.danger; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                        FText { objectName: "failureTitle"; text: holdNames(s.failure.title) || t("Couldn’t complete this step", "暂时未能完成"); color: setupStopped ? theme.text : theme.danger; font.weight: Font.DemiBold; Layout.fillWidth: true }
                         // One paragraph per line, 8 px apart, so what happened, what to do and what it costs read apart.
                         ColumnLayout {
                             objectName: "failureParagraphs"; visible: !!(s.failure.detail || s.failure.action); Layout.fillWidth: true; spacing: 8
@@ -664,7 +669,7 @@ ApplicationWindow {
                             FButton { objectName: "vcRuntimeLink"; visible: s.failure.kind === "vc-runtime"
                                       text: t("Download runtime ↗", "下载运行库 ↗"); onClicked: backend.link("https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist") }
                             FButton { objectName: "exportError"; visible: !diskFailure && !notAFault && s.failure.kind !== "model-folder-crowded"; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: backend.exportReport() }
-                            FButton { objectName: "reportProblem"; visible: s.failure.kind !== "model-folder-crowded" && !diskFailure && !notAFault && !unsupportedGpu && s.failure.kind !== "port-taken" && s.failure.kind !== "comfy-restart" && s.failure.kind !== "comfy-folder" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
+                            FButton { objectName: "reportProblem"; visible: s.failure.kind !== "model-folder-crowded" && !diskFailure && !notAFault && !setupStopped && !unsupportedGpu && s.failure.kind !== "port-taken" && s.failure.kind !== "comfy-restart" && s.failure.kind !== "comfy-folder" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
                         }
                         FButton {
                             objectName: "showError"; visible: !notAFault; text: t("Technical details", "技术详情"); flat: true

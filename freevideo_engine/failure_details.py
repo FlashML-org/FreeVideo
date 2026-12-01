@@ -1126,6 +1126,31 @@ CHECK_ACTIONS = {
 }
 
 
+# A setup that was stopped is no failure: this launcher stopped it (the Stop button, or closing the launcher), Windows signed
+# out or shut down, or something else sent it a stop signal. Completed files are kept and "Check & resume" continues.
+# The title already says it stopped, so a plain stop does not say it again; the card is neutral, not an error.
+SETUP_STOPPED_TITLE = ('Installation stopped', '安装已停止')
+SETUP_STOPPED = {
+    'setup-stopped': ('Completed files are kept; select Check & resume to continue.',
+                      '已完成的文件会保留，点“检查并继续”可继续安装。'),
+    'setup-stopped-session': ('Installation stopped when Windows signed out or restarted. Completed files are kept; '
+                              'select Check & resume to continue.',
+                              '安装因 Windows 注销或重启而停止。已完成的文件会保留，点“检查并继续”可继续安装。'),
+}
+_SETUP_INTERRUPTED = re.compile(r'^(?:KeyboardInterrupt: )?Setup interrupted by signal \d+(?:; Windows console event (\d+)\b.*)?$')
+
+
+def setup_stopped(text):
+    """'setup-stopped', 'setup-stopped-session' (Windows sign-out or shutdown) or '' for the first line of a failure."""
+    first = next((line.strip() for line in str(text).splitlines() if line.strip()), '')
+    if first in ('Stopped; files retained', 'RuntimeError: Stopped; files retained'):
+        return 'setup-stopped'
+    found = _SETUP_INTERRUPTED.match(first)
+    if not found:
+        return ''
+    return 'setup-stopped-session' if found.group(1) in ('5', '6') else 'setup-stopped'
+
+
 def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_repair=False, repairs_comfy=False,
                       unavailable='none', model_package='', exception=None, launch=False, check=False, reuse_folders=(), crowded_folder='', offline=False):
     """Short guidance for known failures; callers retain the full error separately.
@@ -1154,6 +1179,10 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
     cause = re.sub(r'^(?:[A-Za-z_][\w.]*(?:Error|Exception)):\s*', '', causes[index]) if len(causes) > index else ''
     if cause == ENGINE_BUSY:
         return dict(title=ENGINE_BUSY_TITLE[zh], detail=ENGINE_BUSY_DETAIL[zh], action='', kind='engine-busy')
+    # The stop note names the installation's Check & resume; a launch failure keeps its own card and Retry launch.
+    stopped = '' if launch else setup_stopped(text)
+    if stopped:
+        return dict(title=SETUP_STOPPED_TITLE[zh], detail=SETUP_STOPPED[stopped][zh], action='', kind=stopped)
     crowded = re.search(MODEL_FOLDER_CROWDED, text, re.M)
     if crowded:
         folder = crowded_folder or crowded.group(1).strip()
