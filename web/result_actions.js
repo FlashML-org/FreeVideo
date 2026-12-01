@@ -276,6 +276,58 @@ function moreMenu(t, items) {
     return menu;
 }
 
+// When the bar under the picture has no room left (the work's name beside it is already as short as it gets), the
+// report key goes into More, as an item with the same words; it comes back when there is room again (never an
+// icon alone). Room is measured, not set by a width: on a wide window the bar no longer fits beside the name and would
+// drop to a line of its own; on a phone, where the keys have their own rows, the report key would start a row alone.
+function fitReport(bar, report, menu) {
+    const panel = menu.querySelector('.fv-more-menu');
+    const home = () => { if (report.parentElement !== bar) { report.classList.remove('fv-more-item'); report.removeAttribute('role'); bar.insertBefore(report, menu); } };
+    const away = () => { report.classList.add('fv-more-item'); report.setAttribute('role', 'menuitem'); panel.prepend(report); };
+    const fits = () => {
+        const row = bar.closest('.fvs-stagebar');
+        if (!row) return true;
+        if (getComputedStyle(bar).flexWrap !== 'wrap') {
+            const start = row.firstElementChild;
+            if (start && start !== bar && bar.getBoundingClientRect().top >= start.getBoundingClientRect().bottom - 1) return false;
+            if (bar.getBoundingClientRect().right > row.getBoundingClientRect().right + 1) return false;
+            // The work's name gets its shortest width first (6 em, or all of it when it is shorter): below that there is no room.
+            const name = row.querySelector('.fvs-summary-name');
+            if (name && name.textContent.trim()) {
+                const least = Math.min(parseFloat(getComputedStyle(name).fontSize) * 6, name.scrollWidth);
+                if (name.getBoundingClientRect().width + 1 < least) return false;
+            }
+            return true;
+        }
+        // On a phone the keys after Download share one row: the report key fits only if all of them, More included,
+        // stay on the row it starts on.
+        const row2 = [...bar.children].filter(key => !key.classList.contains('fv-action-primary') && key.checkVisibility?.() !== false);
+        const top = report.getBoundingClientRect().top;
+        return row2.every(key => Math.abs(key.getBoundingClientRect().top - top) < 2);
+    };
+    const place = () => {
+        if (!bar.isConnected) return;
+        home();
+        if (!fits()) away();
+        // More holds nothing else: it shows only while the report key is in it.
+        menu.hidden = !panel.childElementCount;
+    };
+    menu.hidden = !panel.childElementCount;
+    if (typeof ResizeObserver !== 'function') return;
+    let frame = 0;
+    const watch = new ResizeObserver(() => { cancelAnimationFrame(frame); frame = requestAnimationFrame(place); });
+    const attach = () => {
+        const row = bar.closest('.fvs-stagebar');
+        if (!row) return;
+        // The row keeps its width while what is beside the bar grows or shrinks: watch those as well.
+        for (const part of [row, row.firstElementChild, row.querySelector('.fvs-summary-name'), bar]) if (part) watch.observe(part);
+        place();
+        document.fonts?.ready.then(() => { if (bar.isConnected) place(); });
+    };
+    // The bar is built before it is placed on the page.
+    queueMicrotask(attach);
+}
+
 export function resultActions(record, t, {diagnostic = null, secondPass = null, remove = null, extend = null, reuse = null, favorite = null, layout = '', more = []} = {}) {
     const bar = document.createElement('div'); bar.className = 'fv-actions';
     const stage = layout === 'stage';
@@ -379,9 +431,8 @@ export function resultActions(record, t, {diagnostic = null, secondPass = null, 
     if (diagnostic) {
         const reportLabel = t('Download report', '下载报告');
         const report = action('button', reportLabel, 'report', 'fv-action-secondary fv-action-report');
-        report.title = t('Diagnostic report: hardware, settings and timings', '诊断报告：硬件、设置和耗时');
         report.dataset.fvTipName = reportLabel; report.dataset.fvTipUse = t('Hardware, settings and timings, to send us', '硬件、设置和耗时，可发给我们');
-        if (stage) { report.classList.add('fv-action-icon'); report.setAttribute('aria-label', reportLabel); }
+        // Written out in every layout: replies to reports send people to it by this name, so it is never an icon alone.
         const text = report.lastElementChild;
         let problem;
         report.onclick = async () => {
@@ -400,12 +451,19 @@ export function resultActions(record, t, {diagnostic = null, secondPass = null, 
             }
             finally { report.disabled = gone; }
         };
-        bar.append(report);
+        // In a video's details it follows Download video, as in the viewer of Creations; under the video in Create the
+        // keys keep their order and the report key closes the row.
+        if (!stage && download?.parentElement === bar) download.after(report); else bar.append(report);
     }
     if (remove) bar.append(deleteAction(t, remove));
     if (stage) {
         const rest = [copy, ...more].filter(Boolean);
-        if (rest.length) bar.append(moreMenu(t, rest));
+        const reportKey = bar.querySelector('.fv-action-report');
+        if (rest.length || reportKey) {
+            const menu = moreMenu(t, rest);
+            bar.append(menu);
+            if (reportKey) fitReport(bar, reportKey, menu);
+        }
     }
     return bar;
 }

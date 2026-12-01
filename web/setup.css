@@ -133,5 +133,5 @@
 .fv-setup .fv-private-limit{width:auto;flex:none}
 .fv-setup .fv-private-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px;margin-top:8px}
 .fv-setup .fv-private-cell{display:flex;flex-direction:column;gap:4px;margin:0;min-width:0}
-.fv-setup .fv-private-cell img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:6px;background:var(--fv-surface-2,#0002)}
+.fv-setup .fv-private-cell img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:var(--fv-r-sm,8px);background:var(--fv-surface-2,#0002)}
 .fv-setup .fv-private-cell figcaption{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

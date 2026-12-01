@@ -449,6 +449,8 @@ class Runner:
         self.logs = Path(plain(logs or launcher_root() / 'runs'))
         self.process = self.thread = None
         self.cancelled = threading.Event()
+        # Why this launcher stopped the run: 'stop' (the Stop button) or 'exit' (closing the launcher); None otherwise.
+        self.stop_reason = None
         self.lock = threading.Lock()
 
     @property
@@ -459,10 +461,13 @@ class Runner:
         if self.busy:
             raise RuntimeError('A launcher task is already running')
         self.cancelled.clear()
+        self.stop_reason = None
         self.thread = threading.Thread(target=self._run, args=(action, Path(root), list(arguments)), daemon=True)
         self.thread.start()
 
-    def cancel(self):
+    def cancel(self, reason='stop'):
+        if not self.cancelled.is_set():
+            self.stop_reason = reason
         self.cancelled.set()
         def stop():
             with self.lock:
@@ -603,6 +608,9 @@ class Runner:
             result = dict(action=action, status='cancelled' if self.cancelled.is_set() else 'complete' if code == 0 else 'failed',
                 returncode=code, error=error, wall_seconds=time.monotonic()-started, root=str(root), log=plain(run),
                 lines=lines, failed_with=failed_with, winerror=winerror)
+            if self.cancelled.is_set():
+                # This launcher stopped it: what setup printed on the way out (its interruption) is not a failure.
+                result.update(stopped_by='launcher', stop_reason=self.stop_reason or 'stop')
             try:
                 save(run / 'status.json', result)
             except OSError as failure:

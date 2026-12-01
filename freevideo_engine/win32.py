@@ -107,6 +107,24 @@ def process_exited(pid):
         lib.CloseHandle(handle)
 
 
+def process_start_tick(pid):
+    """When process `pid` was created (GetProcessTimes, 100 ns since 1601), or None when it cannot be read. A pid that
+    Windows gave to a later process reads differently."""
+    if type(pid) is not int or not 0 < pid <= 0xffffffff:
+        return None
+    lib = kernel32()
+    handle = lib.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        times = [QWORD() for _ in range(4)]
+        if not lib.GetProcessTimes(handle, *(C.byref(t) for t in times)):
+            return None
+        return times[0].value
+    finally:
+        lib.CloseHandle(handle)
+
+
 def file_change_time_ns(path):
     """NTFS ChangeTime, unlike Windows stat().st_ctime (creation time).
 

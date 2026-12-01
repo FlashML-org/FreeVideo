@@ -8,6 +8,7 @@ import { savedSettings } from './result_reuse.js';
 import { listenDialogKey, topDialog } from './dialog_keys.js';
 import { isNetworkTypeError, connectionLostText } from './browser_extension.js';
 import { issueButton } from './issue_button.js';
+import { downloadSavedReport, reportToken, REPORT_GONE } from './report_issue.js';
 import { fileFailureText, responseFileReason } from './file_failure.js';
 import { userMessage } from './user_message.js';
 import { applyTasks, toggledTask } from './task_groups.js';
@@ -80,6 +81,11 @@ const line = name => {
 let opened;
 // Leaving the room keeps it (closed, with its state, its stage and its scroll); opening again shows it as it was.
 let parked = null;
+// Why the server kept a creation: these the user can settle (other files in its folder, an edit or a continuation that
+// uses it, a run that holds it), so no report key; every other reason (no permission, not saved, edits unreadable)
+// gets one, whether one creation or several were deleted.
+const USER_SETTLES = ['foreign-files', 'editor-in-use', 'continuation-in-use', 'in-use'];
+const reportable = reason => !USER_SETTLES.includes(reason);
 const CACHE_KEY = 'freevideo.library.cache';
 // A picture's thumbnail: made once here from the picture (about 320 px wide, WebP) and kept in Cache Storage under its
 // file name (the engine never reuses a name), with the picture's own size; later openings and reloads use it at once.
@@ -941,7 +947,11 @@ export function openLibrary(t, options = {}) {
             if (changed) mountPlayer(row);
             links.dataset.favorite = String(!!row.favorite);
             date.textContent = workName(row); geometry.textContent = row.kind === 'image' ? pictureDimensions(row) : dimensions(row);
+            // A work that keeps its run's report offers it here too, under the same name as in Create; one without it
+            // (imported, merged, made before reports were kept) shows no report key.
+            const report = reportToken(row.report_id);
             links.replaceChildren(row.kind === 'image' ? pictureActions(row) : resultActions(row, t, {
+                diagnostic: report ? () => downloadSavedReport(report, path => api.fetchApi(path)) : null,
                 extend: extendSaved,
                 reuse: row.preview ? null : reuseNow(),
                 secondPass: row.preview && secondPassRunner() ? () => secondPass(row) : null,
@@ -1076,7 +1086,7 @@ export function openLibrary(t, options = {}) {
         if (result.removed.has(key)) { notice.textContent = ''; return; }
         const skipped = result.skipped.find(item => item.id === row.id);
         throw Object.assign(new Error(skipped ? refusal(skipped.reason, skipped.kept || []) : result.why || t('Could not delete this creation.', '无法删除这条作品。')), {
-            reportable: skipped ? !['foreign-files', 'editor-in-use', 'continuation-in-use', 'in-use'].includes(skipped.reason) : !result.why,
+            reportable: skipped ? reportable(skipped.reason) : !result.why,
         });
     }
     // --- Selecting several creations ---
@@ -1842,6 +1852,12 @@ export function openLibrary(t, options = {}) {
             notes.splice(1, 0, open);
         }
         if (undoFailure) notes.push(issueButton(t, () => ({where: ['Delete or restore creations', '删除或恢复作品'], message: undoFailure})));
+        else if (undoNote && keptReport?.text === undoNote) {
+            const {text, reasons} = keptReport;
+            // The reasons travel as fixed codes in the report's summary: one per creation kept for a reason the user
+            // cannot settle (those kept because they are in use are not reported).
+            notes.push(issueButton(t, () => ({where: ['Delete or restore creations', '删除或恢复作品'], message: text, facts: {kept_reasons: reasons.join(',')}})));
+        }
         const settle = () => { if (undoRows().length || pictureBin.list().length) { showUndo(); return; } undoNote = null; undoFailure = ''; undoBar.replaceChildren(); undoBar.classList.remove(NOTED); undoBar.hidden = true; };
         // A line that can run to a second line (why some were kept) gets the selection bar's corners (library.css).
         undoBar.replaceChildren(); undoBar.classList.toggle(NOTED, notes.some(node => node.classList?.contains('fv-library-skipped'))); undoBar.hidden = !deletedCount && !notes.length;
@@ -1940,10 +1956,17 @@ export function openLibrary(t, options = {}) {
     // What a delete kept: one creation asked for alone says why in full (and which edit uses it, with Open edit);
     // several say how many stayed and why (the line already says how many went), and those stay selected.
     let keptOpen = null;
+    // The reasons, in the note keptNote last wrote, that the user cannot settle (a report key follows that note).
+    let keptReport = null;
     const stamp = value => videoTimestamp({created_at: value}, t);
     function keptNote(asked, skipped) {
-        keptOpen = null;
+        keptOpen = null; keptReport = null;
         if (!skipped.length) return null;
+        const note = keptText(asked, skipped), reasons = skipped.map(row => row.reason).filter(reportable);
+        if (note && reasons.length) keptReport = {text: note, reasons};
+        return note;
+    }
+    function keptText(asked, skipped) {
         if (asked === 1) {
             const row = skipped[0], said = row.reason === 'editor-in-use' ? editsText(t, row.edits, stamp) : null;
             if (said) { keptOpen = said; return said.text; }
@@ -2330,7 +2353,24 @@ export function openLibrary(t, options = {}) {
             ? viewerAction(t('Run second pass', '继续二采'), t('Finish the full-resolution video', '从预览继续生成全分辨率视频'), icon('reuse'), () => { closeViewer(); secondPass(row); })
             : viewerAction(t('Reuse settings', '复用设置'), row.preview ? t('A first-pass preview: finish it first', '这是一采预览，先继续二采') : t('Fill the creation panel with these settings', '把这次的设置填回创作面板'), icon('reuse'), () => { closeViewer(); reuseSaved(row); });
         if (row.preview && !secondPassRunner()) again.disabled = true;
-        foot.append(download, extendButton, again, more);
+        foot.append(download);
+        // The work's own report, written out after Download as in the details and in Create, when the work kept one.
+        const kept = reportToken(row.report_id);
+        if (kept) {
+            const label = t('Download report', '下载报告');
+            const report = viewerAction(label, t('Hardware, settings and timings, to send us', '硬件、设置和耗时，可发给我们'), icon('report'), async () => {
+                const text = report.lastElementChild;
+                report.disabled = true; text.textContent = t('Preparing…', '正在整理…');
+                let gone = false;
+                // As the details' key says it: a report the service no longer keeps stays off; any other failure can be retried.
+                try { await downloadSavedReport(kept, path => api.fetchApi(path)); text.textContent = label; }
+                catch (error) { gone = Boolean(error?.gone); text.textContent = gone ? t(...REPORT_GONE) : t('Report unavailable · retry', '报告暂不可用 · 重试'); }
+                finally { report.disabled = gone; }
+            });
+            report.classList.add('fv-library-viewer-report');
+            foot.append(report);
+        }
+        foot.append(extendButton, again, more);
         return foot;
     }
     function viewerMenu(row, key, anchorNode) {

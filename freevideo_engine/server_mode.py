@@ -281,7 +281,7 @@ def _load(models, videos, images, beside=False):
             if kind == 'video':
                 if later and not _video_fits():
                     continue
-                answer = videos.warm(dict(level='full', mode='eager'))
+                answer = videos.warm(dict(level='full', mode='eager'), origin='startup')
                 if answer.get('warm') == 'loading' and videos.thread is not None:
                     videos.thread.join()
             elif kind == 'image' and images is not None:

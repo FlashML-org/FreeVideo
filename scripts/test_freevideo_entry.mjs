@@ -666,9 +666,21 @@ test('main browser entry registers both views and preserves node hooks', async t
                     }
                     owner.inputs = [{name: 'reference_audio', link: null}, {name: 'reference', link: 1}];
                     owner.onConnectionsChange(); await Promise.resolve(); assertWarning(true);
-                    // Uploaded audio has its own use switch and does not satisfy the connected input.
+                    // Uploaded audio has its own use switch: the warning points to the card while it is a reference.
                     owner.widgets[0].value = JSON.stringify([{file: 'voice.wav', role: 'reference'}]);
+                    owner.onConfigure(); await Promise.resolve();
+                    assert.equal(plainText(warning.textContent), language === 'zh'
+                        ? '请在音频卡片上选“原样使用”，或把“音频用途”改为“参考”后再生成。'
+                        : 'Choose "Use as is" on the audio card, or set "Audio use" to "reference", before generating.');
+                    assert.equal(warning.classList.contains('fv-error'), true);
+                    // A card used as is says it all: the node's setting has nothing left to warn about.
+                    owner.widgets[0].value = JSON.stringify([{file: 'voice.wav', role: 'reference', use: 'original'}]);
+                    owner.onConfigure(); await Promise.resolve(); assertWarning(false);
+                    assert.equal(warning.classList.contains('fv-error'), false);
+                    // A card that is turned off is not sent, so the warning is back.
+                    owner.widgets[0].value = JSON.stringify([{file: 'voice.wav', role: 'reference', use: 'original', enabled: false}]);
                     owner.onConfigure(); await Promise.resolve(); assertWarning(true);
+                    owner.widgets[0].value = '[]';
                     widget.value = ''; owner.onConfigure(); await Promise.resolve();
                     assert.equal(widget.value, 'reference'); assertWarning(false);
                     widget.value = 'original'; owner.inputs = [];

@@ -2356,7 +2356,9 @@ export function openEditor({api, app, from = null, panel = {}, components: given
     const audio = createAudioIntegration({state, player, t, error, adjust, library: libraryHost, store});
     stems = createStemsIntegration({state, api, queue, store, t, error, notify, toolbar, show: job => genbar?.update(job),
         restore: () => genbar?.update(mostRecentJob ? barJob(jobStatuses.get(mostRecentJob)) : null)});
-    const recording = createEditorRecord({state, player, t, error, notify, button: recordTool, bar: element, library: {importFiles: (files, options) => actions.importFiles(files, options)}});
+    const recording = createEditorRecord({state, player, t, error, notify, button: recordTool, bar: element, library: {importFiles: (files, options) => actions.importFiles(files, options)},
+        changed: () => tracks?.refresh()});
+    actions.recordingActive = () => recording.active;
     element.insertBefore(recording.element, tracksHost);
     registerEditorShortcuts(AUDIO_SHORTCUTS, speedShortcuts);
     adjust.register('speed', createSpeedComponent({state, t, onError: error}));

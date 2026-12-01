@@ -7,7 +7,7 @@ from . import launcher_bridge
 from .comfy_continuation import optional_text
 from .monitoring import power_limited, thermal_slowdown, shared_gpu_note, worker_gpu
 from .paths import data_root
-from .support_report import encoder_sizes
+from .support_report import encoder_sizes, virtual_memory_short
 
 
 def saved_video(output, output_directory):
@@ -258,7 +258,10 @@ def connect_assets(assets, *, first=None, last=None, reference=None, reference_a
     from .original_audio import fields, original
     audio_fields = fields(dict(kind='audio', use=audio_use))
     if audio_fields and reference_audio is None:
-        raise ValueError('Connect audio before selecting Use as is')
+        # The node's setting is for connected audio. With nothing connected it can only repeat a card's own choice.
+        if original(result) is None:
+            raise ValueError('Connect audio before selecting Use as is')
+        audio_fields = {}
     original(dict(references=[*result.get('references', []), *([dict(kind='audio', **audio_fields)]
                   if reference_audio is not None else [])]))
     connected = {name: value for name, value in (('first', first), ('last', last),
@@ -310,6 +313,7 @@ def output_summary(report, relative_video):
                 geometry=dict(report.get('geometry', {}), **(report.get('output_size') or {})),
                 sampling_plan=sampling_plan(report),
                 low_memory=bool(report.get('low_memory_mode')),
+                virtual_memory=virtual_memory_short(video) is not None,
                 thermal=thermal_slowdown(worker_gpu(report)),
                 power_limit=power_limited(worker_gpu(report)),
                 shared_gpu=shared_gpu_note(worker_gpu(report)),

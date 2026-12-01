@@ -203,5 +203,7 @@ def register():
                     roots=private_refs.held_roots())
     private_refs.start_sweeps(sweep_context)
     private_refs.register_routes(server, web, folder_paths, sweep_context)
+    from . import first_generation
+    first_generation.register_routes(server, web, folder_paths)
 
     server._freevideo_upload_registered = True

@@ -198,6 +198,8 @@ class Engine:
         from .system import windows
         incremental_pinning = stream_weights and bool(pin_host_gb) and windows()
         prepared_pins = dict(logical=0, reserved=0, seconds=0., views=0, unread=0, unread_bytes=0)
+        # The limit that first locked fewer layers than planned (see offload.live_pin_limits).
+        pin_limits = []
         streamed_refiner_count = (len(model.token_refiner.refiner_blocks)
                                   if stream_weights and offload_refiner and not cache_refined_text else 0)
         if stream_weights and not adaln_cache:
@@ -241,7 +243,7 @@ class Engine:
             if loading_retains(streamed_source, layer, pin_budget_bytes=budget,
                                headroom_bytes=self.weight_cache_headroom_bytes,
                                nonlocal_reserve_bytes=self.nonlocal_reserve_bytes,
-                               commit_reserve_bytes=self.gpu_commit_reserve()):
+                               commit_reserve_bytes=self.gpu_commit_reserve(), limits=pin_limits):
                 return None
             tensors = streamed_source.placeholders(layer, self.cache / f'blocks/{index:02d}.safetensors')
             if tensors is not None:
@@ -261,7 +263,7 @@ class Engine:
                     pin_budget_bytes=max(0, int(pin_host_gb * 1e9) - prepared_pins['reserved']),
                     headroom_bytes=self.weight_cache_headroom_bytes,
                     nonlocal_reserve_bytes=self.nonlocal_reserve_bytes,
-                    commit_reserve_bytes=self.gpu_commit_reserve())
+                    commit_reserve_bytes=self.gpu_commit_reserve(), limits=pin_limits)
                 prepared_pins['logical'] += logical
                 prepared_pins['reserved'] += reserved
                 prepared_pins['seconds'] += time.perf_counter() - tick
@@ -475,7 +477,7 @@ class Engine:
                                                            headroom_bytes=host_headroom,
                                                            nonlocal_reserve_bytes=self.nonlocal_reserve_bytes,
                                                            commit_reserve_bytes=self.gpu_commit_reserve(),
-                                                           progress=pin_report)
+                                                           progress=pin_report, limits=pin_limits)
                 pin_seconds = time.perf_counter() - pin_start
             self.pinned_host_allocated_bytes = self.device_backend.host_memory_stats()['allocated_bytes.current']
             print(json.dumps({'event': 'host_weights_pinned', 'seconds': pin_seconds,
@@ -513,6 +515,7 @@ class Engine:
                                'host_view_reserve_bytes': self.host_view_reserve_bytes,
                                'weight_cache_pin_order': pin_order,
                                'host_pinning_during_load': incremental_pinning,
+                               'host_pin_limit': pin_limits[0] if pin_limits else None,
                                'host_views_adopted_during_load': prepared_pins['views'],
                                'streamed_blocks_unread_during_load': prepared_pins['unread'],
                                'streamed_bytes_unread_during_load': prepared_pins['unread_bytes'],

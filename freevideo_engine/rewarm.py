@@ -233,5 +233,5 @@ class Probe:
     def load(self):
         videos, images = self.services()
         if self.model == 'video':
-            return videos.warm(dict(level='full', mode='eager'))
+            return videos.warm(dict(level='full', mode='eager'), origin='rewarm')
         return images.warm(dict(model=self.held, level='full', mode='eager'))

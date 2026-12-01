@@ -2969,8 +2969,11 @@ def run_main(argv, shown):
               'then run the same command again.\n%s' % (str(error).strip() or type(error).__name__, report_hint()),
               file=sys.stderr)
         return 1
+    # Registered after Python's own handler, so it sees the event first: a sign-out or shutdown is then told apart from a stop.
+    # It exists before the signal handler below, which reads it.
+    console_event, stop_recording = processes.console_event_recorder()
     def interrupted(signum, frame):
-        raise KeyboardInterrupt('Setup interrupted by signal %s' % signum)
+        raise KeyboardInterrupt(processes.interruption_message(signum, console_event()))
     previous = processes.termination_handler(interrupted)
     try:
         ui.start(installer.run_dir)
@@ -2981,6 +2984,8 @@ def run_main(argv, shown):
         installer.state['status'] = 'complete'
     except BaseException as error:
         installer.state.update(status='failed', error='%s: %s' % (type(error).__name__, error))
+        if console_event() is not None:
+            installer.state['console_event'] = console_event()
         prepare_end(ui, False)
         ui.phase('Setup interrupted' if isinstance(error, KeyboardInterrupt) else 'Setup failed', ui.done, ui.total)
     finally:
@@ -2993,6 +2998,7 @@ def run_main(argv, shown):
         except OSError as error:
             installer.state.update(status='failed', error='Could not save final setup status: ' + repr(error))
         finally:
+            stop_recording()
             processes.restore_handlers(previous)
             installer.locks.close()
             ui.close()

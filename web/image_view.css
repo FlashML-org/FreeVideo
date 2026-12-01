@@ -259,6 +259,14 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fv-iv .fv-iv-check{display:flex;align-items:center;gap:8px;font-size:var(--fv-fs-1,12px);color:var(--fv-fg2);cursor:pointer}
 :is(.fv-iv,.fv-work-column) .fv-iv-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:32px 12px;color:var(--fv-fg3);font-size:var(--fv-fs-2,13px);text-align:center}
 :is(.fv-iv,.fv-work-column) .fv-iv-empty .fv-iv-icon{width:28px;height:28px;stroke-width:1.4;opacity:.8}
+/* No works at all (studio_works.js): the line, then three faint solid placeholders laid out as the tiles are (same
+   columns, gap, shape and corners), from the top of the page rather than its middle. */
+:is(.fv-iv,.fv-work-column) .fv-iv-works-body>.fv-iv-empty[data-none=true]{flex:none;justify-content:flex-start;align-items:stretch;padding:var(--fv-sp-8,8px) 0 0;padding-bottom:0}
+:is(.fv-iv,.fv-work-column) .fv-iv-ghosts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.fv-iv[data-density=compact] .fv-iv-ghosts{grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+:is(.fv-iv,.fv-work-column) .fv-iv-ghost{aspect-ratio:1;border-radius:var(--fv-rad-ctl,12px);background:rgb(0 0 0 / .18)}
+/* No dashed line: in this product a dashed frame means something can be added there, and these take nothing. */
+:root[data-theme=light] :is(.fv-iv,.fv-work-column) .fv-iv-ghost{background:rgb(20 24 32 / .05)}
 :is(.fv-iv,.fv-work-column) .fv-iv-empty-small{padding:16px 8px;font-size:var(--fv-fs-1,12px)}
 :is(.fv-iv,.fv-work-column) .fv-iv-empty-small .fv-iv-icon{width:20px;height:20px}
 
@@ -762,7 +770,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 :root[data-theme=light] .fv-iv .fv-iv-draft b{color:var(--fv-fg2)}
 :root[data-theme=light] .fv-iv .fv-iv-layout{--lb-line:rgb(20 24 32 / .45);--lb-on:#1b2430;--lb-chip:#1b2430;--lb-chip-ink:#fff;--lb-text:var(--fv-fg);--lb-text-shadow:none;--lb-handle:#fff;--lb-handle-edge:#1b2430}
 .fv-iv .fv-iv-layout[hidden]{display:none}
-.fv-iv .fv-iv-lbox{position:absolute;box-sizing:border-box;border:1px solid var(--lb-line);border-radius:2px;cursor:move}
+.fv-iv .fv-iv-lbox{position:absolute;box-sizing:border-box;border:1px solid var(--lb-line);border-radius:0;cursor:move}
 .fv-iv .fv-iv-lbox[data-empty=true]{border-style:dashed}
 .fv-iv .fv-iv-lbox[data-selected=true]{border:2px solid var(--lb-on);--lb-line:var(--lb-on)}
 .fv-iv .fv-iv-lbox[data-selected=true][data-empty=true]{border-style:dashed}
@@ -804,7 +812,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fv-iv-lbar .fv-iv-lbox-input{position:static;flex:1;width:auto;height:44px;margin:0;box-shadow:none;padding:0 12px;border:1px solid var(--fv-line,rgb(255 255 255 / .16));
   border-radius:var(--fv-r-sm,8px);background:var(--fv-ctl-bg,transparent);color:inherit;font:inherit;font-size:16px}
 .fv-iv-lbar-done{flex:none;min-width:64px;height:44px;border:0;border-radius:var(--fv-r-sm,8px);background:var(--fv-accent,#4c8dff);color:#fff;font:inherit;font-weight:600}
-.fv-iv-lhint{position:fixed;z-index:2147483000;padding:4px 8px;border-radius:6px;background:var(--fv-shell-bg,#0b121c);color:var(--fv-fg,#fff);font-size:var(--fv-fs-1,12px);
+.fv-iv-lhint{position:fixed;z-index:2147483000;padding:4px 8px;border-radius:var(--fv-r-sm,8px);background:var(--fv-shell-bg,#0b121c);color:var(--fv-fg,#fff);font-size:var(--fv-fs-1,12px);
   box-shadow:0 4px 14px rgb(0 0 0 / .3);pointer-events:none;animation:fv-iv-lhint 1.6s ease forwards}
 @keyframes fv-iv-lhint{0%,70%{opacity:1}100%{opacity:0}}
 @media(prefers-reduced-motion:reduce){.fv-iv-lhint{animation:none}}

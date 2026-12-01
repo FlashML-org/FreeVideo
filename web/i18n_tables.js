@@ -12,10 +12,17 @@ export const localized = (value, t) => walk(value?.en, value?.zh, t) ?? '';
 
 // An example's prompt: what the models read and people may edit, so it is not translated. Chinese on a Chinese page
 // (in Traditional characters on a Traditional one), English on every other. cn: what the caller read, as isChinese().
-export function promptText(pair, cn = i18n.isChinese()) {
+// On a Traditional page the language file's own words for the example come first (the same key as t(en, zh): converted
+// and then reviewed, scripts/i18n_hant.py); an example the file does not hold is converted character by character.
+// language, catalog: the page's, unless a caller (a test) names others.
+export function promptText(pair, cn = i18n.isChinese(), {language = i18n.LANGUAGE, catalog = i18n.CATALOG} = {}) {
     const [en, zh] = Array.isArray(pair) ? pair : [pair?.en, pair?.zh];
     if (!cn || !zh) return en ?? '';
-    return /^zh-hant/i.test(i18n.LANGUAGE || '') && i18n.fromSimplified ? i18n.fromSimplified(i18n.CATALOG, zh) : zh;
+    if (!/^zh-hant/i.test(language || '')) return zh;
+    const held = key => catalog && Object.prototype.hasOwnProperty.call(catalog, key) && typeof catalog[key] === 'string' ? catalog[key] : null;
+    const own = en ? held(en + i18n.KEY_SEPARATOR + zh) ?? held(en) : null;
+    if (own) return own;
+    return i18n.fromSimplified ? i18n.fromSimplified(catalog, zh) : zh;
 }
 
 // The English texts a shown text can stand for on a page of a language file (a label is matched against patterns written

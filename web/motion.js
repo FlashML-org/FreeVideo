@@ -7,6 +7,8 @@ export function closeDialog(dialog) {
     if (!dialog.open || dialog.dataset.closing === 'true') return;
     // Escape does not close a whole view (the shell marks the view's last Escape); its tabs move between views.
     if (dialog.dataset.fvSurface === 'view' && performance.now() - (dialog.fvEscapedAt ?? -1e9) < 80 && !globalThis.FreeVideoShell?.switching?.()) return;
+    // A view a switch holds on screen until the next one is drawn closes at once for everyone (its picture stays).
+    if (globalThis.FreeVideoShell?.holds?.(dialog)) { dialog.close(); return; }
     if (globalThis.FreeVideoShell?.switching?.()) {
         // The browser delivers a dialog's close event with the next frame, and frames are held while a switch takes
         // its pictures: the view's close handler (which opens the next view) runs now instead, once.

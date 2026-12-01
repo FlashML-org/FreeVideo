@@ -1620,6 +1620,9 @@ class Service:
         prompt = value.get('prompt')
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 2000:
             raise ValueError('invalid_prompt')
+        # A picture is asked for: a generation started (the creation panel's first-run examples stop, first_generation.py).
+        from .. import first_generation
+        first_generation.mark()
         model = value.get('model')
         if model is not None and model not in image_model.MODELS:
             raise ValueError('invalid_request')

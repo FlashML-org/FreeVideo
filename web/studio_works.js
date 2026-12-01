@@ -54,7 +54,7 @@ export function studioWorks({load, thumb, favorite = async () => true, onShow, o
     links.append(...[entry, el('span', 'fv-iv-grow')].filter(Boolean)); foot.append(links);
     root.append(head, tools, chips, sortMenu, body, foot);
 
-    let rows = [], selected = '', filter = 'all', sort = 'new', selecting = false, words = '', request = 0, disposed = false, order = [], unfolded = null, picks = [], failMark = null;
+    let rows = [], loaded = false, selected = '', filter = 'all', sort = 'new', selecting = false, words = '', request = 0, disposed = false, order = [], unfolded = null, picks = [], failMark = null;
     const tiles = new Map(), prompts = new Map(), byVideo = new Map(), names = new Map(), unnamed = t('Video', '视频');
     const originals = watch(grid, tile => { const row = byVideo.get(tile.dataset.file); return row ? {row} : null; });
     const key = row => row.video;
@@ -189,6 +189,11 @@ export function studioWorks({load, thumb, favorite = async () => true, onShow, o
         if (sort === 'old') list.reverse(); else if (sort === 'fav') list.sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite));
         return list;
     };
+    function ghosts() {
+        const row = el('div', 'fv-iv-ghosts'); row.setAttribute('aria-hidden', 'true');
+        for (let index = 0; index < 3; index++) row.append(el('div', 'fv-iv-ghost'));
+        return row;
+    }
     function paint() {
         const list = shown();
         for (const b of [chipAll, chipFav]) { const on = (b === chipFav) === (filter === 'fav'); b.setAttribute('aria-selected', String(on)); b.setAttribute('aria-pressed', String(on)); }
@@ -198,9 +203,13 @@ export function studioWorks({load, thumb, favorite = async () => true, onShow, o
         grid.replaceChildren(...(running ? [runTile] : []), ...list.map(row => { const tile = tileFor(row); tile.classList.toggle('fv-iv-current', key(row) === selected); tile.classList.toggle('fv-iv-fav', !!row.favorite); return tile; }));
         order = list.map(key);
         fold(); paintPicks(); paintSort();
-        // No work at all: the page stays empty; a search or the star that hides every work says so.
-        empty.hidden = list.length > 0 || !rows.length;
-        empty.replaceChildren(...(empty.hidden ? [] : [icon('search'), el('span', '', t('Nothing matches', '没有符合条件的视频'))]));
+        // No work at all (read, nothing running): a line says where videos will appear, over three faint outlines of a
+        // tile's size (not pictures, not controls). A search or the star that hides every work says so instead.
+        const none = loaded && !rows.length && !running;
+        empty.hidden = !none && (list.length > 0 || !rows.length);
+        empty.dataset.none = String(none);
+        empty.replaceChildren(...(empty.hidden ? [] : none ? [el('span', '', t('Videos you generate appear here.', '生成的视频会显示在这里。')), ghosts()]
+            : [icon('search'), el('span', '', t('Nothing matches', '没有符合条件的视频'))]));
     }
     // The works page is too narrow for the sentence: a small mark beside the search names the failure on hover and reads again on a press (disabled
     // while it reads; it stays if the read fails again and goes once it works). A reply that asks for a restart has nothing
@@ -228,7 +237,7 @@ export function studioWorks({load, thumb, favorite = async () => true, onShow, o
         try {
             const data = await load(t, {limit});
             if (disposed || mine !== request) return rows;
-            rows = (data.items || []).filter(row => row?.video && row.kind !== 'image');
+            rows = (data.items || []).filter(row => row?.video && row.kind !== 'image'); loaded = true;
             byVideo.clear(); for (const row of rows) byVideo.set(key(row), row);
             for (const video of [...tiles.keys()]) if (!byVideo.has(video)) { originals.unobserve(tiles.get(video)); tiles.get(video).remove(); tiles.delete(video); }
             // The tiles already made show the new row (a star, a task).

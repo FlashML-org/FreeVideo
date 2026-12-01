@@ -16,7 +16,8 @@ import { fitStudioHeader } from './studio_header_fit.js';
 import { agentInterfaceState } from './agent_connect.js';
 import { createUpdateNotice, createVersionInfo, productVersion } from './updates.js';
 import { createPortNotice } from './port_notice.js';
-import { focusReportTip, hideReportTip, reportIssue, reportTipClosed, showReportTip } from './report_issue.js';
+import { downloadSavedReport, focusReportTip, hideReportTip, reportIssue, reportTipClosed, showReportTip } from './report_issue.js';
+import { reportSource } from './report_source.js';
 import { issueButton } from './issue_button.js';
 import { skinSelect } from './fv_select.js';
 import { loraMenu } from './lora_menu.js';
@@ -88,7 +89,11 @@ import { toast, toastHeight } from './notifications.js';
 import { mediaQueue } from './work_media.js';
 import { userMessage } from './user_message.js';
 import { fieldNote } from './field_note.js';
-import { isChinese, translator, holdShortWordsIn, LANGUAGE, SHORT_WORDS } from './i18n.js';
+import { isChinese, translator, holdShortWordsIn, keepShortWordsUnder, LANGUAGE, SHORT_WORDS } from './i18n.js';
+import { promptText } from './i18n_tables.js';
+
+// The writing guide's book: the key above the prompt and its item in the phone's More menu.
+const GUIDE_BOOK = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4.2C6.6 3.2 4.7 2.8 2.5 3v9.6c2.2-.2 4.1.2 5.5 1.2 1.4-1 3.3-1.4 5.5-1.2V3c-2.2-.2-4.1.2-5.5 1.2ZM8 4.2v9.6"/></svg>';
 
 const cn = isChinese();
 const t = translator(cn);
@@ -1061,7 +1066,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const promptHelp = el('a', null, 'fv-prompt-help');
     promptHelp.href = 'https://github.com/MiniMax-AI/MiniMax-H3/blob/main/skills/h3-prompt-writing/SKILL.md';
     promptHelp.target = '_blank'; promptHelp.rel = 'noopener noreferrer';
-    promptHelp.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4.2C6.6 3.2 4.7 2.8 2.5 3v9.6c2.2-.2 4.1.2 5.5 1.2 1.4-1 3.3-1.4 5.5-1.2V3c-2.2-.2-4.1.2-5.5 1.2ZM8 4.2v9.6"/></svg>';
+    promptHelp.innerHTML = GUIDE_BOOK;
     promptHelp.setAttribute('aria-label', t('How to write a prompt', '提示词写法'));
     tip(promptHelp, t('How to write a prompt', '提示词写法'), t('Open the guide to writing a good prompt', '打开提示词写法指南，写得更准'));
     // Expand: a large box for long prompts; Generate works from there too.
@@ -1230,7 +1235,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if ((!fastPack.present || fastPack.published === false) && fastOn()) chooseEffort(effort.levels().find(tier => tier.name === 'Light'));
         // Files not yet on the download sources: the level is not listed (fast_pack.published).
         if (fastPack.published !== fastPublished) { fastPublished = fastPack.published; effort.setLevels(fastLevels()); }
-        if (qualityChip.element.isConnected) paintQuality();
+        // The level's line is in the quality column on a wide window and in the chip's panel otherwise: repaint it wherever it is shown.
+        if (qualityChip.element.isConnected || levelUse.isConnected) paintQuality();
     }});
     cleanup.push(() => fastPack.dispose());
     // The Edit view sends the level only while this panel lists it with its files here (editor.js).
@@ -1849,11 +1855,55 @@ export function openStudio(node, {extendFrom = null} = {}) {
     stage.dataset.fvTaskStage = 'studio';
     // Before the first video: one quiet line under the empty frame's icon says where to start.
     stage.style.setProperty('--fvs-empty-hint', JSON.stringify(t('Describe a scene to start', '写一句描述，开始生成')));
+    // Before this FreeVideo ever generated (first_generation.py), three example prompts under that line: one fills the
+    // prompt box and generates nothing. Not while the box has words; never again once anything was made (deleting every
+    // work does not bring them back). An engine that cannot say shows none.
+    const examples = el('div', null, 'fvs-examples'); examples.setAttribute('role', 'group'); examples.setAttribute('aria-label', t('Example', '示例'));
+    let neverGenerated = false;
+    let placeExamples = () => {};
+    const paintExamples = () => { examples.dataset.on = String(neverGenerated && !prompt.value.trim() && stage.dataset.empty === 'true'); placeExamples(); };
+    // Prompts are what the model reads: Chinese on a Chinese page, English on every other (promptText, as the first-run
+    // guide and the tutorial book's examples); the button's hover card follows the page's language.
+    for (const words of [['A red fox runs through fresh snow at dawn, in soft golden light.', '黎明时分，一只红狐狸在新雪里奔跑，光线柔和金黄。'],
+        ['Waves roll onto a quiet beach at sunset as the camera slowly pans right.', '日落时，海浪涌上安静的海滩，镜头缓缓向右平移。'],
+        ['A street musician plays the violin in the rain under a neon sign.', '雨中，一位街头艺人在霓虹招牌下拉小提琴。']].map(pair => promptText(pair))) {
+        const example = el('button', null, 'fvs-example'); example.type = 'button'; example.textContent = words;
+        example.dataset.fvTipName = t('Example', '示例'); example.dataset.fvTipUse = t('Fill in this example prompt', '把这条示例填进提示词');
+        example.onclick = () => { prompt.value = words; prompt.dispatchEvent(new Event('input', {bubbles: true})); prompt.focus(); paintExamples(); };
+        examples.append(example);
+    }
+    paintExamples();
+    prompt.addEventListener('input', paintExamples);
+    void Promise.resolve(api.fetchApi('/freevideo/first-generation', {cache: 'no-store'}))
+        .then(reply => reply?.ok ? reply.json() : null)
+        .then(value => { if (!disposed) { neverGenerated = value?.generated === false; paintExamples(); } }, () => {});
     const stageMedia = el('div', null, 'fv-stage-media');
+    // Russian and Ukrainian: a short word in the stage's own note (a video that cannot be opened) stays with the next word.
+    keepShortWordsUnder(stageMedia);
     // The next generation's empty frame: the stage itself, at the chosen (or pointed-at) shape, with its pixels.
     const nextSize = el('span', null, 'fvs-next-size');
     let nextShown = false;
-    stage.append(stageMedia); previewSpace.append(stage);
+    stage.append(stageMedia, examples); previewSpace.append(stage);
+    // A stage too short for them (a phone) has the examples just under it, over the player and bar it keeps room for
+    // and which show nothing yet; otherwise they stand in it, under its line.
+    // The frame's icon, its line and the examples stand as one group in the middle of the stage, at least 16 px from its
+    // top and bottom; where they do not fit (a phone, a low laptop window, a long language) the examples stand just under
+    // the stage instead. Nothing is made smaller or cut.
+    placeExamples = () => {
+        if (examples.dataset.on !== 'true') { stage.style.removeProperty('--fvs-group-shift'); return; }
+        if (examples.parentElement !== stage) stage.append(examples);
+        examples.dataset.place = 'in'; delete previewSpace.dataset.examples;
+        // From the icon's top (12 px above the middle) to the examples' foot (56 px under the middle, then their height).
+        const group = 12 + 56 + examples.offsetHeight;
+        const fits = stage.clientHeight > 0 && group + 2 * 16 <= stage.clientHeight;
+        if (fits) { stage.style.setProperty('--fvs-group-shift', Math.round(12 - group / 2) + 'px'); return; }
+        stage.style.removeProperty('--fvs-group-shift');
+        examples.dataset.place = 'below'; previewSpace.dataset.examples = 'below'; previewSpace.append(examples);
+    };
+    const examplesWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(() => placeExamples()) : null;
+    examplesWatch?.observe(stage);
+    const stageEmpty = new MutationObserver(paintExamples); stageEmpty.observe(stage, {attributes: true, attributeFilter: ['data-empty']});
+    cleanup.push(() => { examplesWatch?.disconnect(); stageEmpty.disconnect(); examples.remove(); });
     // Plays two seconds either side of a seam and stops there; pausing or jumping elsewhere hands the video back.
     let seamFrame = 0;
     function playAround(seconds) {
@@ -1874,6 +1924,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
     }
     cleanup.push(() => cancelAnimationFrame(seamFrame));
     const progress = createGenerationProgress(t, undefined, {compact: true, api}); stage.append(progress.element);
+    // Russian and Ukrainian: the progress card's lines (step, live line, the memory and retry notices) hold their short words.
+    keepShortWordsUnder(progress.element);
     const chainLine = el('div', '', 'fv-muted fv-chain-position'); chainLine.hidden = true; progress.element.prepend(chainLine);
     // The queued count sits after the part number; a line too narrow for both puts the count on its own line.
     const setChainLine = text => {
@@ -2227,16 +2279,21 @@ export function openStudio(node, {extendFrom = null} = {}) {
         catch (error) { resultActionFailed(error); throw error; }
     };
     const memoryNote = el('div', t('This run used the low-memory mode, so it was slower. A lower resolution or a shorter video is faster.', '这次用了省显存方式，所以较慢。降低分辨率或缩短时长会更快。'), 'fv-note'); memoryNote.hidden = true;
+    const virtualMemoryNote = el('div', t('Generation was slower because Windows was low on virtual memory. Increasing virtual memory can make it faster.', '这次生成因 Windows 虚拟内存不足而变慢。调大虚拟内存可以加快生成。'), 'fv-note'); virtualMemoryNote.hidden = true;
     const thermalNote = el('div', '', 'fv-note'); thermalNote.hidden = true;
     const powerNote = el('div', '', 'fv-note'); powerNote.hidden = true;
     const sharedGpuNote = el('div', '', 'fv-note'); sharedGpuNote.hidden = true;
     const encoderNote = el('div', '', 'fv-note'); encoderNote.hidden = true;
     const keepSoundNote = el('div', keepSoundText(t), 'fv-note'); keepSoundNote.hidden = true;
     output.append(status, reuseRow, progress.stall, progress.report, prewarm);
+    // Russian and Ukrainian: the stalled-progress line holds its short words too (the status line has its own watch above).
+    keepShortWordsUnder(progress.stall);
     // The actions join the bar under the picture; the numbers and notes go into its Details (one place to look).
     stageBar.end.append(links);
-    stageBar.element.querySelector('.fvs-info-panel').prepend(stats, budget, trimNote, memoryNote, thermalNote, powerNote, sharedGpuNote, keepSoundNote, encoderNote);
-    stageBar.details = [stats, budget, trimNote, memoryNote, thermalNote, powerNote, sharedGpuNote, keepSoundNote, encoderNote];
+    stageBar.element.querySelector('.fvs-info-panel').prepend(stats, budget, trimNote, memoryNote, virtualMemoryNote, thermalNote, powerNote, sharedGpuNote, keepSoundNote, encoderNote);
+    // Russian and Ukrainian: a short word in the Details' notes stays with the next word, also when a note is rewritten.
+    keepShortWordsUnder(stageBar.element.querySelector('.fvs-info-panel'));
+    stageBar.details = [stats, budget, trimNote, memoryNote, virtualMemoryNote, thermalNote, powerNote, sharedGpuNote, keepSoundNote, encoderNote];
     const failure = createErrorPanel(t, reportRoute);
     // The failure card opens on the picture it replaces (no new video was made), so it is seen without scrolling;
     // its close button puts the earlier picture back, and the next run clears it anyway.
@@ -2468,6 +2525,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const trims = Array.isArray(r.reference_trims) ? r.reference_trims : [];
         trimNote.textContent = trims.map(row => referenceTrimText(row, t)).join('\n'); trimNote.hidden = !trims.length;
         memoryNote.hidden = !r.low_memory || !!r.result_cache_hit;
+        virtualMemoryNote.hidden = !r.virtual_memory || !!r.result_cache_hit;
         thermalNote.textContent = r.thermal ? thermalText(r.thermal, t) : ''; thermalNote.hidden = !r.thermal || !!r.result_cache_hit;
         powerNote.textContent = r.power_limit ? powerLimitText(r.power_limit, t) : ''; powerNote.hidden = !r.power_limit || !!r.result_cache_hit;
         sharedGpuNote.textContent = r.shared_gpu ? sharedGpuText(r.shared_gpu, t) : ''; sharedGpuNote.hidden = !sharedGpuNote.textContent || !!r.result_cache_hit;
@@ -2489,9 +2547,12 @@ export function openStudio(node, {extendFrom = null} = {}) {
             : (Number.isFinite(r.gpu_budget_bytes) ? `${t('VRAM budget', '可用显存预算')} ${number(r.gpu_budget_bytes, 2 ** 30, 'GiB')} · ${t('Device', '显卡总量')} ${number(r.gpu_total_bytes, 2 ** 30, 'GiB')}` : '');
         // One report entry: the diagnostic export joins the report menu once a result exists.
         progress.report.dataset.covered = 'true';
-        const reported = progress.hasReport();
+        // While a run is under way, an older video picked from the list keeps the run's progress (and its report) as it
+        // is: that video's own report is fetched by its number instead, and a video without one shows no report key.
+        const source = reportSource({chosen, busy, token: wanted, runHasReport: progress.hasReport()});
+        const reported = source !== null;
         const tipShowing = !!links.querySelector('.fv-report-tip:not(.fv-report-tip-leaving)');
-        links.replaceChildren(resultActions(r, t, {diagnostic: reported ? downloadReport : null,
+        links.replaceChildren(resultActions(r, t, {diagnostic: !source ? null : source.kind === 'saved' ? () => downloadSavedReport(source.token, path => api.fetchApi(path)) : downloadReport,
                                                    extend: saved => openExtendEditor(saved, node, {studio: dialog,
                                                        isCurrent: () => dialog.open && dialog.dataset.closing !== 'true' && topDialog() === dialog && result === r}),
                                                    secondPass: r.preview ? secondPass(r) : null, reuse: r.preview ? null : reuse, layout: 'stage',
@@ -3218,7 +3279,9 @@ export function openStudio(node, {extendFrom = null} = {}) {
         // A request that is not accepted leaves the node mode as the user had it; a retry turns it on again.
         // Once the server has taken a request it stays taken; only a request it never took is undone.
         let held = null, accepted = false, snapshot = null;
-        const onAccepted = () => { accepted = true; };
+        // A request taken by the queue is a generation started: the first-run examples go then (the engine remembers it
+        // too), not on a Generate that stopped short (an empty box, a missing model, a value to fix).
+        const onAccepted = () => { accepted = true; neverGenerated = false; paintExamples(); };
         try {
             stopNote = ''; lastQueueError = null; failure.clear(); node.freevideoFailure = ''; node.freevideoFailureReport = null;
             capturing = true; updateRunButton(); status.dataset.error = 'false'; runOptions.open = false;
@@ -3758,9 +3821,12 @@ export function openStudio(node, {extendFrom = null} = {}) {
         }
     }
     function guideItem() {
-        const item = el('a', null, 'fv-action fv-action-secondary fvs-phone-only');
+        // As every other item of More: its icon (the book of the writing guide's key above the prompt) and its words; the
+        // arrow says it opens in a new window, the only item of the menu that leaves the page.
+        const item = el('a', null, 'fv-action fv-action-secondary fvs-phone-only fvs-guide-item');
         item.href = promptHelp.href; item.target = '_blank'; item.rel = 'noopener noreferrer';
-        item.append(el('span', t('How to write a prompt', '提示词写法')));
+        const glyph = el('span', null, 'fv-icon'); glyph.setAttribute('aria-hidden', 'true'); glyph.innerHTML = GUIDE_BOOK;
+        item.append(glyph, el('span', t('How to write a prompt ↗', '提示词写法 ↗')));
         item.dataset.fvTipName = t('How to write a prompt', '提示词写法'); item.dataset.fvTipUse = t('Open the guide to writing a good prompt', '打开提示词写法指南，写得更准');
         return item;
     }

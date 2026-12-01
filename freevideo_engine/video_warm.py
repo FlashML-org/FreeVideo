@@ -118,6 +118,10 @@ class VideoWarmer:
         self.thread = None
         self.halt = threading.Event()
         self.level = None
+        # Who asked for the warm-up under way: 'page' (the creation panel), or the engine itself: 'startup' (loading what
+        # was used last, server_mode) or 'rewarm' (loading it again once pressure ended, rewarm.py). The page's cancel
+        # stops only its own.
+        self.origin = None
         self.last = None
         # True while the warm-up holds the installation lease (lease_held).
         self.leased = False
@@ -130,7 +134,7 @@ class VideoWarmer:
     def alive(self):
         return self.thread is not None and self.thread.is_alive()
 
-    def warm(self, value):
+    def warm(self, value, *, origin='page'):
         if (not isinstance(value, dict) or value.get('level', 'light') not in LEVELS
                 or value.get('mode', 'eager') not in MODES):
             raise ValueError('invalid_request')
@@ -152,13 +156,13 @@ class VideoWarmer:
             return skipped('pack_missing')
         with self.mutex:
             if self.alive() and (self.level == 'full' or level == 'light'):
-                # Already on its way at this level or above.
+                # Already on its way at this level or above (the page's full joins the start's load, which stays its).
                 return dict(warm='loading', level=self.level)
         self.stop()
         with self.mutex:
             self.halt = threading.Event()
             self.joined = threading.Event()
-            self.level = level
+            self.level, self.origin = level, origin
             self.thread = threading.Thread(target=self.run, args=(level, root, machine, self.halt),
                                            name='freevideo-video-warm', daemon=True)
             self.thread.start()
@@ -370,8 +374,15 @@ class VideoWarmer:
         return result
 
     def cancel(self):
-        """The page left the panel: the warm-up and its own file read stop; a kept worker stays to its idle hold."""
+        """The page left the panel: the warm-up it asked for and its own file read stop; a kept worker stays to its idle
+        hold. A load the engine started itself (at start, or again after pressure) goes on to its end, and its worker
+        then stays like any other (a page closed or reloaded while it loads would otherwise leave the card empty); a
+        video or a picture still stops it at once (stop)."""
         from .encoder_prewarm import IDLE
+        with self.mutex:
+            engine = self.alive() and self.origin != 'page'
+        if engine:
+            return dict(warm='kept', reason=self.origin)
         self.stop()
         if IDLE.report is not None and Path(IDLE.report).name == 'video-warm.json':
             IDLE.stop()

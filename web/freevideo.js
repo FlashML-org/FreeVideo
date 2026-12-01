@@ -52,7 +52,7 @@ import { attach as attachPlayer } from './glass/player_bar.js';
 import { enlarged, toggleEnlarge } from './video_enlarge.js';
 import { userMessage } from './user_message.js';
 import { AUDIO_USE, usesOriginal, checkOriginal, checkedLength, failureText, multipleText, createUseSwitch, originalBlocked, stuckText, liftBlock } from './audio_original.js';
-import { isChinese, translator, LANGUAGE, pageLanguage } from './i18n.js';
+import { isChinese, translator, keepShortWordsUnder, LANGUAGE, pageLanguage } from './i18n.js';
 // What the page keeps only in this browser is also kept in the engine's user data (user_store_mirror.js); the
 // page reads and writes this browser's copy as before.
 try { installMirror({app}); } catch { /* the page works as it did */ }
@@ -227,6 +227,8 @@ function mediaPanel(node, mount = null) {
     panel.tabIndex = 0;
     const toolbar = el("div", undefined, "fv-toolbar");
     const note = el("div", "", "fv-note"); note.setAttribute("role", "status");
+    // Russian and Ukrainian: a short word in the panel's messages stays with the next word, whatever writes them.
+    keepShortWordsUnder(note);
     const cards = el("div"), connections = el("div", undefined, "fv-connected");
     const picker = el("input"); picker.type = "file"; picker.multiple = true;
     picker.accept = acceptList(["image", "video", "audio"]); picker.hidden = true;
@@ -464,8 +466,12 @@ function mediaPanel(node, mount = null) {
             setTip(chip, {name: source?.title || source?.type || label}); connections.append(chip);
         }
         const middleProblem = middleNotice(active, {first, last, references: refs, seconds: videoSeconds()}, text);
-        const audioUnlinked = node.widgets?.find(w => w.name === 'audio_use')?.value === 'original' && !linked('reference_audio');
-        message(audioUnlinked ? text('Connect audio to "Reference audio", or set "Audio use" to "reference", before generating.', '请连接“参考音频”，或把“音频用途”改为“参考”后再生成。') : refs > 32 ? text('There are more than 32 references; remove some before generating.', '参考素材超过 32 个，可移除部分后再生成。') : continuing && active.filter(row => row.role === 'reference' && mediaKind(row.file) === 'image').length > 3 ? text('When extending, only the first 3 images are used.', '接续时只用前 3\u00a0张图片。') : (first || last || middle.length) && continuing ? (middle.length ? middleLabels.continuing(text) : text("When extending a video, the first and last frames are used as references.", "接续视频时，首尾帧会用作参考图。")) : first > 1 || last > 1 ? text("Keep only one first frame and one last frame enabled.", "首帧和尾帧各只能启用一张图片。") : middleProblem ? middleProblem : middleInfo(active, videoSeconds(), text) ? middleInfo(active, videoSeconds(), text) : "", Boolean(audioUnlinked || refs > 32 || first > 1 || last > 1 || middleProblem && !continuing));
+        const audioUnlinked = node.widgets?.find(w => w.name === 'audio_use')?.value === 'original' && !linked('reference_audio') && !active.some(usesOriginal);
+        // With an audio card in the panel, "use as is" is chosen on that card.
+        const audioHint = !audioUnlinked ? '' : active.some(row => mediaKind(row.file) === 'audio')
+            ? text('Choose "Use as is" on the audio card, or set "Audio use" to "reference", before generating.', '请在音频卡片上选“原样使用”，或把“音频用途”改为“参考”后再生成。')
+            : text('Connect audio to "Reference audio", or set "Audio use" to "reference", before generating.', '请连接“参考音频”，或把“音频用途”改为“参考”后再生成。');
+        message(audioHint ? audioHint : refs > 32 ? text('There are more than 32 references; remove some before generating.', '参考素材超过 32 个，可移除部分后再生成。') : continuing && active.filter(row => row.role === 'reference' && mediaKind(row.file) === 'image').length > 3 ? text('When extending, only the first 3 images are used.', '接续时只用前 3\u00a0张图片。') : (first || last || middle.length) && continuing ? (middle.length ? middleLabels.continuing(text) : text("When extending a video, the first and last frames are used as references.", "接续视频时，首尾帧会用作参考图。")) : first > 1 || last > 1 ? text("Keep only one first frame and one last frame enabled.", "首帧和尾帧各只能启用一张图片。") : middleProblem ? middleProblem : middleInfo(active, videoSeconds(), text) ? middleInfo(active, videoSeconds(), text) : "", Boolean(audioUnlinked || refs > 32 || first > 1 || last > 1 || middleProblem && !continuing));
         if (!rows.length && !connections.childElementCount) cards.append(el("div", text("Drop images or video here", "拖入图片或视频"), "fv-empty"));
         if (!rows.length && connections.childElementCount) cards.append(el('div', text('Media comes from the connected inputs; no upload is needed.', '素材来自已连接的输入，无需上传。'), 'fv-connected-card'));
         rows.forEach((row, index) => {
@@ -700,6 +706,8 @@ function resultPanel(node) {
         node.onRemoved = function (...args) { picker.dispose(); window.removeEventListener('freevideo-reference-prompt', changed); return removed?.apply(this, args); };
     }
     const panel = el("div", undefined, "fv-panel"); panel.dataset.freevideo = "result";
+    // Russian and Ukrainian: a short word in the result's notes stays with the next word, also when they are written again.
+    keepShortWordsUnder(panel);
     // Grow the node for the panel's new height. A node that is already tall
     // enough keeps its size, so lay its widgets out again; otherwise the result
     // panel keeps its earlier height and clips the progress area.
@@ -853,6 +861,7 @@ function resultPanel(node) {
         panel.append(stats, links, progress.stall, progress.report);
         for (const row of value.reference_trims || []) panel.append(el("div", referenceTrimText(row, text), "fv-note fv-trim-note"));
         if (value.low_memory && !value.result_cache_hit) resultNotes.push(el("div", text('Generation was slow; try a lower resolution or shorter video.', '生成较慢，可降低分辨率或缩短时长后再试。'), "fv-note"));
+        if (value.virtual_memory && !value.result_cache_hit) resultNotes.push(el("div", text('Generation was slower because Windows was low on virtual memory. Increasing virtual memory can make it faster.', '这次生成因 Windows 虚拟内存不足而变慢。调大虚拟内存可以加快生成。'), "fv-note"));
         if (value.thermal && !value.result_cache_hit) resultNotes.push(el("div", thermalText(value.thermal, text), "fv-note"));
         if (value.power_limit && !value.result_cache_hit) resultNotes.push(el("div", powerLimitText(value.power_limit, text), "fv-note"));
         const shared = value.shared_gpu && !value.result_cache_hit ? sharedGpuText(value.shared_gpu, text) : '';

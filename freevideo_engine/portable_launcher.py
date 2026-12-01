@@ -320,8 +320,8 @@ class PortableController(Controller):
     def progress_keywords(self, **row):
         self.progress(row)
 
-    def cancel(self):
-        super().cancel()
+    def cancel(self, reason='stop'):
+        super().cancel(reason)
         if self.child is not None:
             processes.stop(self.child)
 

@@ -9,10 +9,10 @@
 :where(body input[type=range]:is([class^="fv-"],[class*=" fv-"],[class^="sgf"],[class*=" sgf"])):disabled{opacity:.5;cursor:default}
 :where(body [class^="fv-"],body [class*=" fv-"],body [class^="sgf"],body [class*=" sgf"],body [data-fv-tip-scope]) :where(input[type=range])::-webkit-slider-runnable-track,
 :where(body input[type=range]:is([class^="fv-"],[class*=" fv-"],[class^="sgf"],[class*=" sgf"]))::-webkit-slider-runnable-track{
-  height:4px;border-radius:2px;background:var(--fv-line2,var(--fv-border,rgb(255 255 255 / .14)))}
+  height:4px;border-radius:var(--fv-r-pill,999px);background:var(--fv-line2,var(--fv-border,rgb(255 255 255 / .14)))}
 :where(body [class^="fv-"],body [class*=" fv-"],body [class^="sgf"],body [class*=" sgf"],body [data-fv-tip-scope]) :where(input[type=range])::-moz-range-track,
 :where(body input[type=range]:is([class^="fv-"],[class*=" fv-"],[class^="sgf"],[class*=" sgf"]))::-moz-range-track{
-  height:4px;border-radius:2px;background:var(--fv-line2,var(--fv-border,rgb(255 255 255 / .14)))}
+  height:4px;border-radius:var(--fv-r-pill,999px);background:var(--fv-line2,var(--fv-border,rgb(255 255 255 / .14)))}
 :where(body [class^="fv-"],body [class*=" fv-"],body [class^="sgf"],body [class*=" sgf"],body [data-fv-tip-scope]) :where(input[type=range])::-webkit-slider-thumb,
 :where(body input[type=range]:is([class^="fv-"],[class*=" fv-"],[class^="sgf"],[class*=" sgf"]))::-webkit-slider-thumb{
   -webkit-appearance:none;appearance:none;width:14px;height:14px;margin-top:-5px;border:0;border-radius:50%;background:var(--fv-accent);box-shadow:0 1px 3px rgb(0 0 0 / .35)}

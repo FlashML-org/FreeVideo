@@ -1126,6 +1126,31 @@ CHECK_ACTIONS = {
 }
 
 
+# A setup that was stopped is no failure: this launcher stopped it (the Stop button, or closing the launcher), Windows signed
+# out or shut down, or something else sent it a stop signal. Completed files are kept and "Check & resume" continues.
+# The title already says it stopped, so a plain stop does not say it again; the card is neutral, not an error.
+SETUP_STOPPED_TITLE = ('Installation stopped', '安装已停止')
+SETUP_STOPPED = {
+    'setup-stopped': ('Completed files are kept; select Check & resume to continue.',
+                      '已完成的文件会保留，点“检查并继续”可继续安装。'),
+    'setup-stopped-session': ('Installation stopped when Windows signed out or restarted. Completed files are kept; '
+                              'select Check & resume to continue.',
+                              '安装因 Windows 注销或重启而停止。已完成的文件会保留，点“检查并继续”可继续安装。'),
+}
+_SETUP_INTERRUPTED = re.compile(r'^(?:KeyboardInterrupt: )?Setup interrupted by signal \d+(?:; Windows console event (\d+)\b.*)?$')
+
+
+def setup_stopped(text):
+    """'setup-stopped', 'setup-stopped-session' (Windows sign-out or shutdown) or '' for the first line of a failure."""
+    first = next((line.strip() for line in str(text).splitlines() if line.strip()), '')
+    if first in ('Stopped; files retained', 'RuntimeError: Stopped; files retained'):
+        return 'setup-stopped'
+    found = _SETUP_INTERRUPTED.match(first)
+    if not found:
+        return ''
+    return 'setup-stopped-session' if found.group(1) in ('5', '6') else 'setup-stopped'
+
+
 def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_repair=False, repairs_comfy=False,
                       unavailable='none', model_package='', exception=None, launch=False, check=False, reuse_folders=(), crowded_folder='', offline=False):
     """Short guidance for known failures; callers retain the full error separately.
@@ -1154,6 +1179,10 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
     cause = re.sub(r'^(?:[A-Za-z_][\w.]*(?:Error|Exception)):\s*', '', causes[index]) if len(causes) > index else ''
     if cause == ENGINE_BUSY:
         return dict(title=ENGINE_BUSY_TITLE[zh], detail=ENGINE_BUSY_DETAIL[zh], action='', kind='engine-busy')
+    # The stop note names the installation's Check & resume; a launch failure keeps its own card and Retry launch.
+    stopped = '' if launch else setup_stopped(text)
+    if stopped:
+        return dict(title=SETUP_STOPPED_TITLE[zh], detail=SETUP_STOPPED[stopped][zh], action='', kind=stopped)
     crowded = re.search(MODEL_FOLDER_CROWDED, text, re.M)
     if crowded:
         folder = crowded_folder or crowded.group(1).strip()
@@ -1401,8 +1430,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         # Both carry ComfyUI's log, whose unrelated lines must not pick the card.
         (r'ComfyUI is still starting or could not load FreeVideo', 'comfy-nodes',
          ('ComfyUI did not load FreeVideo', 'ComfyUI 未加载 FreeVideo'),
-         ('Click Retry. If it stops here again, the ComfyUI log in the details shows why the FreeVideo nodes did not load; export the report to send it.',
-          '请点“重试”。仍然停在这里时，可以导出报告。')),
+         ('Choose "Retry launch". If it stops here again, the ComfyUI log in the details shows why the FreeVideo nodes did not load; export the report and send it to us.',
+          '请点“重试启动”。仍然停在这里时，详情中的 ComfyUI 日志会说明 FreeVideo 节点为什么没有加载；请导出报告发给我们。')),
         (r'ComfyUI is already running\. Restart it once', 'comfy-restart',
          ('Restart ComfyUI to load FreeVideo', '需要重启 ComfyUI 才能加载 FreeVideo'),
          ('Close the ComfyUI that is running now, then click "Connect again".', '请关闭正在运行的 ComfyUI，然后点击“重新连接”。')),
@@ -2138,10 +2167,14 @@ def generation_failure(run, exit_code=None, *, repair=None):
     return value
 
 
-def startup_failure(message, log, *, exit_code=None, context=None, crash=None):
+def startup_failure(message, log, *, exit_code=None, context=None, crash=None, checks=None):
     detail = _read(Path(log), 8192, tail=True).strip()
     if exit_code is not None:
         message += '\nProcess exit code: ' + str(exit_code)
+    if checks:
+        # What the launcher's checks of the started ComfyUI found while it waited: no folder, only fixed words.
+        message += '\nChecks over %d s: %s' % (checks['seconds'], ', '.join(
+            '%s (%d)' % item for item in sorted(checks['found'].items())))
     if crash:
         # The module Windows recorded for this process's crash (crash_event.read), or why it could not be read.
         from .crash_event import line

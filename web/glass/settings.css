@@ -503,7 +503,7 @@ dialog.fv-set .st-search input:focus-visible{outline:none}
    The launcher uses the same sizes and colours. */
 dialog.fv-set .st-lang{position:relative;flex:none}
 dialog.fv-set .st-lang-btn{display:inline-flex;align-items:center;gap:var(--fv-sp-8);height:32px;padding:0 var(--fv-sp-12);
-  border:0;border-radius:8px;background:var(--fv-ctl-bg);box-shadow:inset 0 0 0 1px var(--fv-line);color:var(--fv-fg);font:inherit;cursor:pointer}
+  border:0;border-radius:var(--fv-r-sm,8px);background:var(--fv-ctl-bg);box-shadow:inset 0 0 0 1px var(--fv-line);color:var(--fv-fg);font:inherit;cursor:pointer}
 dialog.fv-set .st-lang-btn .fv-i{width:16px;height:16px}
 dialog.fv-set .st-lang-btn .fv-i:last-child{width:12px;height:12px;opacity:.7}
 dialog.fv-set .st-lang-btn:hover{background:var(--fv-ctl-hover,rgb(255 255 255 / .1))}
@@ -522,7 +522,7 @@ dialog.fv-set .st-lang-list{position:relative;overflow-y:auto;outline:none}
 dialog.fv-set .st-lang-list{scrollbar-width:none}
 dialog.fv-set .st-lang-list::-webkit-scrollbar{display:none}
 dialog.fv-set .st-lang-track{position:absolute;right:3px;width:4px;pointer-events:none}
-dialog.fv-set .st-lang-track>i{display:block;width:4px;border-radius:2px;background:rgb(255 255 255 / .3)}
+dialog.fv-set .st-lang-track>i{display:block;width:4px;border-radius:var(--fv-r-pill,999px);background:rgb(255 255 255 / .3)}
 :root[data-theme=light] dialog.fv-set .st-lang-track>i{background:rgb(30 40 60 / .3)}
 dialog.fv-set .st-lang-opt{display:flex;align-items:center;gap:var(--fv-sp-8);height:32px;padding:0 var(--fv-sp-12) 0 var(--fv-sp-8);
   border-radius:var(--fv-r-sm);color:var(--fv-fg);font-weight:400;cursor:pointer;white-space:nowrap}
@@ -539,7 +539,7 @@ dialog.fv-set .st-lang-none{padding:var(--fv-sp-8) 0;color:var(--fv-fg3);text-al
 dialog.fv-set .st-btn.is-danger{background:#d93f45;color:#fff}
 dialog.fv-set .st-btn.is-danger:not(:disabled):hover{background:#c5353b;color:#fff}
 dialog.fv-set .st-btn[aria-disabled=true]{opacity:.45;cursor:default}
-dialog.fv-set .st-confirm{margin:0 14px 12px 58px;padding:12px 14px;border-radius:10px;border:1px solid rgb(229 72 77 / .45);background:rgb(229 72 77 / .10);display:flex;flex-direction:column;gap:10px}
+dialog.fv-set .st-confirm{margin:0 14px 12px 58px;padding:12px 14px;border-radius:var(--fv-r-sm,8px);border:1px solid rgb(229 72 77 / .45);background:rgb(229 72 77 / .10);display:flex;flex-direction:column;gap:10px}
 dialog.fv-set .st-confirm[hidden]{display:none}
 dialog.fv-set .st-confirm p{margin:0;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
 dialog.fv-set .st-confirm .st-keys{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}

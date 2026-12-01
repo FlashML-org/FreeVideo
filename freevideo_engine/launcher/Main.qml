@@ -31,7 +31,8 @@ ApplicationWindow {
     property string modelInfo: "video"
     property bool modelInfoOpen: false
     property bool closePending: false
-    // What closing asks about the ComfyUI this launcher started: "running" or "generating"; "" is no question.
+    // What closing asks about the ComfyUI this launcher started: "running", "generating", or "unknown" (its queue
+    // could not be read); "" is no question.
     property string closeChoice: ""
     property string closePlace: "tray"
     property bool cleanupConfirm: false
@@ -205,6 +206,8 @@ ApplicationWindow {
     function plainText(text) { return String(text ?? "").replace(/\u2060/g, "").replace(/\u00a0/g, " ") }
     function reportOpened(error, title) { return s.report_opened === plainText(error) + "\u0001" + plainText(title) }
     readonly property bool notAFault: s.failure.kind === "setup-busy" || s.failure.kind === "update-busy" || s.failure.kind === "busy"
+    // A stopped installation is no fault either, but it keeps "Export report" and its button resumes.
+    readonly property bool setupStopped: s.failure.kind === "setup-stopped" || s.failure.kind === "setup-stopped-session"
     // No NVIDIA card, or one below the supported generation: a report cannot change it, so no "Report a problem" (the
     // export stays). Driver problems keep it.
     readonly property bool unsupportedGpu: s.failure.kind === "gpu-vendor" || s.failure.kind === "gpu-architecture"
@@ -361,6 +364,8 @@ ApplicationWindow {
     }
     function retryText() {
         if (s.retry_kind === "check") return t("Check again", "重新检查")
+        // The stop note names this button.
+        if (s.retry_kind === "install" && setupStopped) return t("Check & resume", "检查并继续")
         // The failure text names the button that rechecks, so the button carries the same name.
         if (s.retry_kind === "launch" && s.failure.kind === "disk") return t("Check again", "重新检查")
         if (s.retry_kind === "launch" && s.failure.kind === "comfy-restart") return t("Connect again", "重新连接")
@@ -397,10 +402,10 @@ ApplicationWindow {
         if (choice) { closePlace = backend.returnPlace(); closeChoice = choice }
         else backend.close()
     }
-    // The tray's Exit: only a video being generated still gets the choice, so it is never stopped unasked.
+    // The tray's Exit: only a video being generated, or one that may be, still gets the choice, so it is never stopped unasked.
     function exitAfterQuestions() {
         var choice = backend.closeChoice()
-        if (choice === "generating") { closePlace = backend.returnPlace(); closeChoice = choice }
+        if (choice === "generating" || choice === "unknown") { closePlace = backend.returnPlace(); closeChoice = choice }
         else backend.close()
     }
     function askExit() {
@@ -598,7 +603,8 @@ ApplicationWindow {
                     id: failureCard
                     objectName: "failureCard"; visible: !!s.error; Layout.fillWidth: true
                     implicitHeight: failureBody.implicitHeight + 36; radius: theme.radiusMd
-                    color: theme.dangerSubtle; border.color: theme.dangerLine
+                    // A stopped installation is no error: the neutral card, not the red one.
+                    color: setupStopped ? theme.surface : theme.dangerSubtle; border.color: setupStopped ? theme.border : theme.dangerLine
                     // A new problem settles in above the page, like other state cards.
                     transform: Translate { id: failureShift }
                     onVisibleChanged: if (visible) failureIn.restart()
@@ -609,7 +615,7 @@ ApplicationWindow {
                     }
                     ColumnLayout {
                         id: failureBody; x: 18; y: 18; width: parent.width - 36; spacing: 10
-                        FText { text: holdNames(s.failure.title) || t("Couldn’t complete this step", "暂时未能完成"); color: theme.danger; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                        FText { objectName: "failureTitle"; text: holdNames(s.failure.title) || t("Couldn’t complete this step", "暂时未能完成"); color: setupStopped ? theme.text : theme.danger; font.weight: Font.DemiBold; Layout.fillWidth: true }
                         // One paragraph per line, 8 px apart, so what happened, what to do and what it costs read apart.
                         ColumnLayout {
                             objectName: "failureParagraphs"; visible: !!(s.failure.detail || s.failure.action); Layout.fillWidth: true; spacing: 8
@@ -663,7 +669,7 @@ ApplicationWindow {
                             FButton { objectName: "vcRuntimeLink"; visible: s.failure.kind === "vc-runtime"
                                       text: t("Download runtime ↗", "下载运行库 ↗"); onClicked: backend.link("https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist") }
                             FButton { objectName: "exportError"; visible: !diskFailure && !notAFault && s.failure.kind !== "model-folder-crowded"; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: backend.exportReport() }
-                            FButton { objectName: "reportProblem"; visible: s.failure.kind !== "model-folder-crowded" && !diskFailure && !notAFault && !unsupportedGpu && s.failure.kind !== "port-taken" && s.failure.kind !== "comfy-restart" && s.failure.kind !== "comfy-folder" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
+                            FButton { objectName: "reportProblem"; visible: s.failure.kind !== "model-folder-crowded" && !diskFailure && !notAFault && !setupStopped && !unsupportedGpu && s.failure.kind !== "port-taken" && s.failure.kind !== "comfy-restart" && s.failure.kind !== "comfy-folder" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
                         }
                         FButton {
                             objectName: "showError"; visible: !notAFault; text: t("Technical details", "技术详情"); flat: true
@@ -2275,6 +2281,13 @@ ApplicationWindow {
                   "正在生成视频。退出会停止 FreeVideo 和这次生成；后台运行时生成会继续，可从任务栏重新打开此窗口。")
                 : t("A video is being generated. Exit stops FreeVideo and this generation. In the background, the generation continues, and this window can be reopened from the tray icon.",
                   "正在生成视频。退出会停止 FreeVideo 和这次生成；后台运行时生成会继续，可从托盘图标重新打开此窗口。"))
+              : closeChoice === "unknown"
+              ? (closePlace === "menubar" ? t("FreeVideo could not check whether a video is being generated. Exit stops FreeVideo and any generation in progress. In the background, FreeVideo keeps running, and this window can be reopened from the menu bar icon.",
+                  "未能确认是否有视频正在生成。退出会停止 FreeVideo 和可能正在进行的生成；后台运行时 FreeVideo 继续运行，可从菜单栏图标重新打开此窗口。")
+                : closePlace === "taskbar" ? t("FreeVideo could not check whether a video is being generated. Exit stops FreeVideo and any generation in progress. In the background, FreeVideo keeps running, and this window can be reopened from the taskbar.",
+                  "未能确认是否有视频正在生成。退出会停止 FreeVideo 和可能正在进行的生成；后台运行时 FreeVideo 继续运行，可从任务栏重新打开此窗口。")
+                : t("FreeVideo could not check whether a video is being generated. Exit stops FreeVideo and any generation in progress. In the background, FreeVideo keeps running, and this window can be reopened from the tray icon.",
+                  "未能确认是否有视频正在生成。退出会停止 FreeVideo 和可能正在进行的生成；后台运行时 FreeVideo 继续运行，可从托盘图标重新打开此窗口。"))
               : (closePlace === "menubar" ? t("Exit stops FreeVideo. In the background, FreeVideo keeps running, and this window can be reopened from the menu bar icon.",
                   "退出会停止 FreeVideo。后台运行时 FreeVideo 继续运行，可从菜单栏图标重新打开此窗口。")
                 : closePlace === "taskbar" ? t("Exit stops FreeVideo. In the background, FreeVideo keeps running, and this window can be reopened from the taskbar.",

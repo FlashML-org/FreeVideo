@@ -42,6 +42,16 @@ def _pin_reservation(sizes):
 
 def live_pin_capacity(*, headroom_bytes=None, nonlocal_reserve_bytes=None, commit_reserve_bytes=0):
     """Bytes that page-locking may take now, beyond the working headroom."""
+    return min(live_pin_limits(headroom_bytes=headroom_bytes, nonlocal_reserve_bytes=nonlocal_reserve_bytes,
+                               commit_reserve_bytes=commit_reserve_bytes).values())
+
+
+def live_pin_limits(*, headroom_bytes=None, nonlocal_reserve_bytes=None, commit_reserve_bytes=0):
+    """What page-locking may take now under each limit: 'physical', 'commit' and 'nonlocal'.
+
+    The capacity is the smallest; its name says which limit locked fewer layers.
+    Only 'commit' is the Windows virtual memory a person can enlarge.
+    """
     # Charge free physical memory only. Effective availability credits this
     # tree's reclaimable mapped pages, which is right for measuring pressure
     # but wrong for deciding how much to lock: locked pages cannot be
@@ -64,6 +74,7 @@ def live_pin_capacity(*, headroom_bytes=None, nonlocal_reserve_bytes=None, commi
         raise ValueError('Pinning must preserve at least 2 GiB of host working space')
     memory = system_memory()
     available = memory.get('physical_available_bytes') or memory['available_bytes']
+    limits = dict(physical=available - headroom_bytes)
     commit_available = memory.get('commit_available_bytes')
     if commit_available is not None:
         # WDDM charges this process's GPU allocations to system commit as they
@@ -73,8 +84,7 @@ def live_pin_capacity(*, headroom_bytes=None, nonlocal_reserve_bytes=None, commi
         # workspace, and live pressure then switched off host read-ahead and
         # the step cache for the rest of the request. The caller passes that
         # unreserved allocator room; physical RAM is not charged for it.
-        available = min(available, commit_available - commit_reserve_bytes)
-    cap = available - headroom_bytes
+        limits['commit'] = commit_available - commit_reserve_bytes - headroom_bytes
     from .system import windows
     if windows():
         # Free RAM does not bound locked pages on Windows: the WDDM non-local
@@ -93,17 +103,41 @@ def live_pin_capacity(*, headroom_bytes=None, nonlocal_reserve_bytes=None, commi
                 pinned = 0
             capacity = max(0, memory['total_bytes'] // 2 - pinned - reserve)
         if capacity is not None:
-            cap = min(cap, capacity)
-    return cap
+            limits['nonlocal'] = capacity
+    return limits
+
+
+def pin_limit(needed=None, **pin_options):
+    """The limit that kept `needed` bytes from being locked now, or None if none did or it cannot be read.
+
+    'commit' only when Windows commit alone was short: with physical memory or
+    the GPU driver's limit short as well, more virtual memory would not have
+    made room, so the smallest of those is named instead. Without `needed`,
+    the limits that set the capacity now.
+    """
+    try:
+        limits = live_pin_limits(**pin_options)
+    except Exception:
+        # Only a report label: a failed reading must never stop loading.
+        return None
+    if needed is None:
+        needed = min(limits.values()) + 1
+    short = {name: value for name, value in limits.items() if value < needed}
+    others = {name: value for name, value in short.items() if name != 'commit'}
+    if others:
+        return min(others, key=others.get)
+    return 'commit' if short else None
 
 
 @torch.no_grad()
 def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_reserve_bytes=None,
-                      commit_reserve_bytes=0, progress=None):
+                      commit_reserve_bytes=0, progress=None, limits=None):
     """Pack immutable CPU parameters into persistent pinned planes, one per dtype.
 
     This optional mode trades pageable/mapped storage for locked host residency.
     Rebinding preserves parameter values and permits direct asynchronous H2D.
+    The first group the live capacity leaves out, but the budget would take,
+    puts the name of the limit into an empty `limits` list (see live_pin_limits).
     """
     if type(commit_reserve_bytes) is not int or commit_reserve_bytes < 0:
         raise ValueError('Commit reserve must be a nonnegative byte count')
@@ -126,6 +160,7 @@ def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_r
 
     cap = live_pin_capacity(headroom_bytes=headroom_bytes, nonlocal_reserve_bytes=nonlocal_reserve_bytes,
                             commit_reserve_bytes=commit_reserve_bytes)
+    budget = max_bytes
     max_bytes = cap if max_bytes is None else min(max_bytes, cap)
 
     groups, sizes, reserved = [], [], 0
@@ -133,6 +168,10 @@ def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_r
         current_sizes = [sum(p.numel() * p.element_size() for p in parameters) for _, parameters in entries]
         current_reserve = _pin_reservation(current_sizes)
         if reserved + current_reserve > max_bytes:
+            if limits == [] and (budget is None or reserved + current_reserve <= budget):
+                limits.append(pin_limit(reserved + current_reserve, headroom_bytes=headroom_bytes,
+                                        nonlocal_reserve_bytes=nonlocal_reserve_bytes,
+                                        commit_reserve_bytes=commit_reserve_bytes))
             continue
         groups.extend(entries)
         sizes.extend(current_sizes)
@@ -221,6 +260,29 @@ HOST_PREFETCH_HEADROOM = 1 * 2**30
 HOST_FILE_READ_WAIT = 0.2
 
 
+def _host_prefetch_limit(extra_bytes):
+    """Which memory left no room for the extra staging block: 'commit' or 'physical'.
+
+    'commit' only when Windows commit alone was short of what the block needs:
+    with physical memory short as well, more virtual memory would not have
+    made room.
+    """
+    from .system import system_memory
+    try:
+        memory = system_memory()
+        physical = memory.get('physical_available_bytes')
+        if physical is None:
+            physical = memory['available_bytes']
+        commit = memory.get('commit_available_bytes')
+        needed = HOST_PREFETCH_HEADROOM + extra_bytes
+        if commit is not None and commit < needed <= physical:
+            return 'commit'
+    except Exception:
+        # Only a report label: a failed reading must never stop sampling.
+        pass
+    return 'physical'
+
+
 def _host_prefetch_fits(extra_bytes):
     """Speculative staging must fit both live physical RAM and Windows commit."""
     from .system import system_memory
@@ -303,7 +365,7 @@ def unload_streamed_layer(layer, source, index):
 
 @torch.no_grad()
 def prepare_streamed_layer(layer, source, index, *, pin_budget_bytes, headroom_bytes, nonlocal_reserve_bytes=None,
-                           commit_reserve_bytes=0):
+                           commit_reserve_bytes=0, limits=None):
     """Retain one affordable pinned layer or release it before loading the next.
 
     Return logical pinned bytes and the charged allocator reservation. A partial
@@ -318,7 +380,7 @@ def prepare_streamed_layer(layer, source, index, *, pin_budget_bytes, headroom_b
     if 0 < reserved <= pin_budget_bytes:
         pinned = pin_layer_weights([layer], max_bytes=pin_budget_bytes, headroom_bytes=headroom_bytes,
                                    nonlocal_reserve_bytes=nonlocal_reserve_bytes,
-                                   commit_reserve_bytes=commit_reserve_bytes)
+                                   commit_reserve_bytes=commit_reserve_bytes, limits=limits)
         if pinned == sum(sizes.values()) and all(value.is_pinned() for _, value in cpu_weights(layer)):
             return pinned, reserved
     unload_streamed_layer(layer, source, index)
@@ -328,7 +390,7 @@ def prepare_streamed_layer(layer, source, index, *, pin_budget_bytes, headroom_b
     return 0, 0
 
 
-def loading_retains(source, index, *, pin_budget_bytes, **pin_options):
+def loading_retains(source, index, *, pin_budget_bytes, limits=None, **pin_options):
     """Whether preparing a streamed layer may keep what loading reads: a pin or a view.
 
     The checks of prepare_streamed_layer (planned budget, then the live cap of
@@ -340,8 +402,11 @@ def loading_retains(source, index, *, pin_budget_bytes, **pin_options):
     sizes = source.layer_bytes(index)
     size = sum(sizes.values())
     reservation = _pin_reservation(sizes.values())
-    if 0 < reservation <= pin_budget_bytes and reservation <= live_pin_capacity(**pin_options) - size:
-        return True
+    if 0 < reservation <= pin_budget_bytes:
+        if reservation <= live_pin_capacity(**pin_options) - size:
+            return True
+        if limits == []:
+            limits.append(pin_limit(reservation + size, **pin_options))
     from .streamed_weights import host_view_fits
     return source.host_views is not None and host_view_fits(size, source.host_view_reserve)
 
@@ -461,6 +526,7 @@ class LayerOffloader:
         # reason below); reports keep this field for earlier versions.
         self.host_prefetch_disabled_reason = None
         self.host_prefetch_shared_reason = None
+        self.host_prefetch_shared_limit = None
         self.host_slots = []
         self.host_executor = None
         self.host_pending = {}
@@ -506,6 +572,7 @@ class LayerOffloader:
                     self.host_slots.append(Slot(host=host, device={}))
             else:
                 self.host_prefetch_shared_reason = 'host_headroom'
+                self.host_prefetch_shared_limit = _host_prefetch_limit(extra)
             self.host_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='freevideo-host-stage')
             self.host_prefetch = True
         for index, layer in enumerate(self.layers if manage_hooks else []):
@@ -681,6 +748,7 @@ class LayerOffloader:
                 # through the shared staging buffer holds no more memory than
                 # reading on demand does.
                 self.host_prefetch_shared_reason = 'live_host_pressure'
+                self.host_prefetch_shared_limit = _host_prefetch_limit(0)
                 self.host_extra_returning = True
         if self.host_extra_returning and all(read.slot is not self.host_slots[-1] for read in self.host_pending.values()):
             # A read already queued into the block is used first.
@@ -925,6 +993,7 @@ class LayerOffloader:
                 'host_prefetch_file_ahead_reads': self.host_file_ahead_reads,
                 'host_prefetch_disabled_reason': self.host_prefetch_disabled_reason,
                 'host_prefetch_shared_reason': self.host_prefetch_shared_reason,
+                'host_prefetch_shared_limit': self.host_prefetch_shared_limit,
                 'disk_read_ahead': self.read_ahead.stats() if self.read_ahead is not None else {'enabled': False},
                 'disk_read_ahead_before_cache': self.read_ahead_before_cache,
                 'timing_note': 'Host staging, buffer waits and H2D may overlap compute. Prefetch wait can include '

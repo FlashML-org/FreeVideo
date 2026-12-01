@@ -280,6 +280,9 @@ class FreeVideoGenerate(io.ComfyNode):
         # every generation to a card's own process, so one reaching here was not sent.
         if control_process():
             raise RuntimeError(NOT_DISPATCHED)
+        # A generation starts: the creation panel stops offering its first-run example prompts (first_generation.py).
+        from . import first_generation
+        first_generation.mark()
         from server import PromptServer
         from .comfy_chain import block_context, block_finished, report_fields
         refine_from, continue_from = optional_text(refine_from), optional_text(continue_from)
