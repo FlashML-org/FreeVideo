@@ -1878,6 +1878,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
         .then(reply => reply?.ok ? reply.json() : null)
         .then(value => { if (!disposed) { neverGenerated = value?.generated === false; paintExamples(); } }, () => {});
     const stageMedia = el('div', null, 'fv-stage-media');
+    // Russian and Ukrainian: a short word in the stage's own note (a video that cannot be opened) stays with the next word.
+    keepShortWordsUnder(stageMedia);
     // The next generation's empty frame: the stage itself, at the chosen (or pointed-at) shape, with its pixels.
     const nextSize = el('span', null, 'fvs-next-size');
     let nextShown = false;
@@ -1922,6 +1924,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
     }
     cleanup.push(() => cancelAnimationFrame(seamFrame));
     const progress = createGenerationProgress(t, undefined, {compact: true, api}); stage.append(progress.element);
+    // Russian and Ukrainian: the progress card's lines (step, live line, the memory and retry notices) hold their short words.
+    keepShortWordsUnder(progress.element);
     const chainLine = el('div', '', 'fv-muted fv-chain-position'); chainLine.hidden = true; progress.element.prepend(chainLine);
     // The queued count sits after the part number; a line too narrow for both puts the count on its own line.
     const setChainLine = text => {
@@ -2282,6 +2286,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const encoderNote = el('div', '', 'fv-note'); encoderNote.hidden = true;
     const keepSoundNote = el('div', keepSoundText(t), 'fv-note'); keepSoundNote.hidden = true;
     output.append(status, reuseRow, progress.stall, progress.report, prewarm);
+    // Russian and Ukrainian: the stalled-progress line holds its short words too (the status line has its own watch above).
+    keepShortWordsUnder(progress.stall);
     // The actions join the bar under the picture; the numbers and notes go into its Details (one place to look).
     stageBar.end.append(links);
     stageBar.element.querySelector('.fvs-info-panel').prepend(stats, budget, trimNote, memoryNote, virtualMemoryNote, thermalNote, powerNote, sharedGpuNote, keepSoundNote, encoderNote);
