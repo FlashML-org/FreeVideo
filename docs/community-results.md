@@ -155,11 +155,33 @@ Thanks to the community members who sent diagnostic reports. FreeVideo already r
 | RTX&nbsp;Spark&nbsp;N1X | 110&nbsp;GB | 32&nbsp;GB | 1344×768 | 7.3&nbsp;s | Medium | 0.6.13 | 639&nbsp;s¹² | 0.6.14 | 627&nbsp;s&nbsp;(−12&nbsp;s) |
 | RTX&nbsp;Spark&nbsp;N1X | 110&nbsp;GB | 32&nbsp;GB | 1344×768 | 10.1&nbsp;s | Medium | 0.6.13 | 728&nbsp;s | 0.6.14 | 715&nbsp;s&nbsp;(−13&nbsp;s) |
 | M1&nbsp;Max | Unified | 32&nbsp;GB | 1344×768 | 10.1&nbsp;s | High | 0.5.3 | 27578&nbsp;s¹² | 0.5.3 | Already&nbsp;optimal¹⁸ |
+| 3060 | 12&nbsp;GB | 32&nbsp;GB | 544×960 | 10.1&nbsp;s | Light | 0.5.1 | 667&nbsp;s | 0.6.3 | 610&nbsp;s&nbsp;(−57&nbsp;s) |
+| M5&nbsp;Max | Unified | 128&nbsp;GB | 1344×768 | 6.6&nbsp;s | Medium | 0.4.26 | 936&nbsp;s | 0.4.26 | Already&nbsp;optimal |
+| 3090 | 24&nbsp;GB | 32&nbsp;GB | 768×1344 | 11.5&nbsp;s | Light | 0.4.17 | 518&nbsp;s | 0.5.0 | 477&nbsp;s&nbsp;(−41&nbsp;s) |
+| 4070&nbsp;Ti&nbsp;SUPER | 16&nbsp;GB | 32&nbsp;GB | 1344×768 | 5.2&nbsp;s | Light | 0.4.22 | 387&nbsp;s | 0.4.25 | 370&nbsp;s&nbsp;(−17&nbsp;s) |
+| 3060&nbsp;Laptop | 6&nbsp;GB | 40&nbsp;GB | 960×544 | 10.8&nbsp;s | Light | 0.4.22 | 1620&nbsp;s | 0.4.24 | 1290–1460&nbsp;s |
+| A4500 | 20&nbsp;GB | 48&nbsp;GB | 1344×768 | 14.4&nbsp;s | Light | 0.4.22 | 1499&nbsp;s | 0.4.25 | 1350–1450&nbsp;s |
+| 4060&nbsp;Ti | 8&nbsp;GB | 32&nbsp;GB | 1344×768 | 10.1&nbsp;s | Light | 0.4.23 | 576&nbsp;s | 0.4.24 | 550&nbsp;s&nbsp;(−26&nbsp;s) |
+| 5060&nbsp;Ti | 16&nbsp;GB | 32&nbsp;GB | 1344×768 | 10.1&nbsp;s | Medium | 0.4.24 | 1207&nbsp;s | 0.4.25 | 1190&nbsp;s&nbsp;(−17&nbsp;s) |
+| 4070&nbsp;Ti&nbsp;SUPER | 16&nbsp;GB | 32&nbsp;GB | 1344×768 | 12.3&nbsp;s | Light | 0.4.24 | 491&nbsp;s | 0.4.25 | 480&nbsp;s&nbsp;(−11&nbsp;s) |
+| 4070&nbsp;Laptop | 8&nbsp;GB | 64&nbsp;GB | 768×1344 | 15.1&nbsp;s | Max | 0.4.23 | 11163&nbsp;s | 0.4.23 | Already&nbsp;optimal |
+| 5080&nbsp;Laptop | 16&nbsp;GB | 64&nbsp;GB | 1344×768 | 10.1&nbsp;s | Medium | 0.4.24 | 833&nbsp;s | 0.4.24 | Already&nbsp;optimal |
+| 4060&nbsp;Laptop | 8&nbsp;GB | 16&nbsp;GB | 864×1184 | 10.8&nbsp;s | Light | 0.4.24 | 893&nbsp;s | 0.4.24 | Already&nbsp;optimal |
+| 5080 | 16&nbsp;GB | 48&nbsp;GB | 1920×1088 | 20&nbsp;s | Max | 0.4.25 | 3625&nbsp;s | 0.4.25 | Already&nbsp;optimal |
+| 3060 | 12&nbsp;GB | 32&nbsp;GB | 1344×768 | 10.1&nbsp;s | Light | 0.4.25 | 975&nbsp;s | 0.4.25 | Already&nbsp;optimal |
+| 5060&nbsp;Laptop | 8&nbsp;GB | 16&nbsp;GB | 1344×768 | 10.1&nbsp;s | Medium | 0.4.25 | 1143&nbsp;s | 0.4.25 | Thermal‑limited¹ |
+| 5060&nbsp;Laptop | 8&nbsp;GB | 16&nbsp;GB | 1344×768 | 15.1&nbsp;s | Light | 0.4.25 | 1688&nbsp;s | 0.4.25 | GPU&nbsp;shared²⁰ |
+| 5060 | 8&nbsp;GB | 64&nbsp;GB | 1024×1536 | 11.5&nbsp;s | Light | 0.4.26 | 971&nbsp;s | 0.4.26 | Already&nbsp;optimal |
+| 5060&nbsp;Ti | 16&nbsp;GB | 64&nbsp;GB | 768×1344 | 8&nbsp;s | Medium | 0.4.30 | 1544&nbsp;s¹² | 0.4.30 | Already&nbsp;optimal |
+| 4060&nbsp;Ti | 16&nbsp;GB | 48&nbsp;GB | 768×1344 | 16.5&nbsp;s | Light | 0.4.18 | 999&nbsp;s | 0.4.18 | Already&nbsp;optimal |
+| 3060 | 12&nbsp;GB | 32&nbsp;GB | 768×1344 | 10.1&nbsp;s | Light | 0.4.36 | 969&nbsp;s | 0.4.36 | Already&nbsp;optimal |
+| M2&nbsp;Max | Unified | 32&nbsp;GB | 544×960 | 10.1&nbsp;s | Custom¹⁹ | 0.4.28 | 2264&nbsp;s | 0.4.31 | 1660&nbsp;s&nbsp;(−604&nbsp;s)¹⁹ |
+| 4060&nbsp;Laptop | 8&nbsp;GB | 32&nbsp;GB | 1344×768 | 10.1&nbsp;s | Light | 0.4.33 | 949&nbsp;s | 0.4.33 | Virtual&nbsp;memory‑limited²¹ |
 
 - Time: end to end, from submission until the video is saved.
 - After: the estimated time, derived from the report's stage times and from complete planned runs on our test machines (RTX 3090 and RTX 5060 Ti on Windows, RTX PRO 6000 on Linux) under the reporting machine's VRAM and RAM limits, not from reruns on that machine.
 - Already optimal: weight placement and transfers on this machine are already the fastest they can be; the time depends on the GPU's compute and the chosen quality level.
-- ¹ Thermal-limited: the GPU spent most of the run in thermal slowdown (3070 Laptop: 229 MHz on average at 89 °C; A5000 Laptop: 882 MHz on average; 3060 Laptop: 1496 MHz on average at 81 °C), so cooling limited the time.
+- ¹ Thermal-limited: the GPU spent most of the run in thermal slowdown (3070 Laptop: 229 MHz on average at 89 °C; A5000 Laptop: 882 MHz on average; 3060 Laptop: 1496 MHz on average at 81 °C; 5060 Laptop: 1650 MHz on average at 85 °C), so cooling limited the time.
 - ² This machine still runs the FP8 model; the estimate is for the int8 model, a one-click upgrade in the launcher since 0.3.0.
 - ³ Preview: only the first pass, at half resolution. With 16 GB of RAM most of the model is read from the drive at every step (about 80 MB/s on this machine), which takes most of the time.
 - ⁴ The report had no diagnostic file; the estimate replays the plan for this machine's configuration and measures the same request on our test machines.
@@ -177,3 +199,6 @@ Thanks to the community members who sent diagnostic reports. FreeVideo already r
 - ¹⁶ GPU shared: another program was using about 40% of the graphics card during the first nine of the eleven steps, which took 103–128 s each against about 55 s once it stopped. With the card free, the same request is estimated at about 830 s.
 - ¹⁷ Power-limited: the system's power limit lowered the graphics card's clock as the run went on, from about 1943 MHz at 49 W in the first step to about 1285 MHz at 23 W in the ninth and about 995 MHz while decoding. Without this slowdown, the same request is estimated at about 2500 s.
 - ¹⁸ From 0.6.14 this machine can use the Fast level, estimated at about 5700 s.
+- ¹⁹ Custom: a single pass of 2 steps. The estimate assumes the same Metal error occurs again (this run stopped once and repeated its first step); from 0.4.31 the retry continues after the last completed step. Without the error, the same request takes about 1520 s.
+- ²⁰ GPU shared: other programs were using about 35% of the graphics card while this request was computing, and at least 20% of it for 79% of that time. FreeVideo 0.4.25 already places this request in the best way for this machine.
+- ²¹ Virtual memory-limited: in the second pass about 40 s of each 124 s step was spent waiting for model weights to be read from the drive, as Windows was low on memory and FreeVideo read fewer weights in advance. When the model was loaded, Windows had about 11.3 GB of commit memory available against 17.9 GB of free RAM, not enough to lock the planned 4.4 GB of weights in memory. FreeVideo 0.6.19 still plans this request the same way; more Windows virtual memory lets FreeVideo lock those weights.
