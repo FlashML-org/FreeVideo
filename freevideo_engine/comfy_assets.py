@@ -258,7 +258,10 @@ def connect_assets(assets, *, first=None, last=None, reference=None, reference_a
     from .original_audio import fields, original
     audio_fields = fields(dict(kind='audio', use=audio_use))
     if audio_fields and reference_audio is None:
-        raise ValueError('Connect audio before selecting Use as is')
+        # The node's setting is for connected audio. With nothing connected it can only repeat a card's own choice.
+        if original(result) is None:
+            raise ValueError('Connect audio before selecting Use as is')
+        audio_fields = {}
     original(dict(references=[*result.get('references', []), *([dict(kind='audio', **audio_fields)]
                   if reference_audio is not None else [])]))
     connected = {name: value for name, value in (('first', first), ('last', last),

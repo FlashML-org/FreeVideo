@@ -40,6 +40,7 @@ def graph_audio(prompt, node):
             assets = json.loads(assets)
             if not isinstance(assets, list):
                 raise AudioUseError('audio_use_invalid')
+            before = len(rows)
             for asset in assets:
                 if not isinstance(asset, dict):
                     raise AudioUseError('audio_use_invalid')
@@ -51,7 +52,9 @@ def graph_audio(prompt, node):
                         rows.append(dict(kind='audio', file=asset['file'], **options))
             use = audio_use_option(inputs.get('audio_use'))
             if isinstance(use, str) and fields(dict(kind='audio', use=use)):
-                rows.append(dict(kind='audio', use='original'))
+                # With nothing connected, the node's setting repeats a card's choice: one sound, not two.
+                if inputs.get('reference_audio') is not None or len(rows) == before:
+                    rows.append(dict(kind='audio', use='original'))
         elif kind == 'FreeVideoReference':
             use = audio_use_option(inputs.get('use'))
             if isinstance(use, str) and fields(dict(kind='audio', use=use)):
