@@ -598,7 +598,15 @@ def retryable(message):
     return any(s in message for s in ('timed out', 'timeout', 'connection', 'could not resolve', 'failed to download',
         'failed to fetch', 'network is unreachable', 'ssl', 'tls', 'http status', 'status code',
         'requested url returned error', 'no solution found', 'no matching distribution', 'could not find a version',
-        'rpc failed', 'early eof', 'unable to access', 'remote end hung up', 'couldn\'t connect', 'proxy'))
+        'rpc failed', 'early eof', 'unable to access', 'remote end hung up', 'couldn\'t connect', 'proxy',
+        'too slow', 'empty reply from server', 'recv failure', 'send failure', 'transfer closed'))
+
+
+# Git translates its own messages ("fatal: unable to access") into the system language, and the words above are
+# English. These two settings choose English messages only, for the Git processes FreeVideo starts: LC_MESSAGES covers
+# a system language set by LANG, LANGUAGE one set by LC_ALL. Character encoding and the user's own settings stay as
+# they are.
+GIT_ENGLISH = {'LC_MESSAGES': 'C', 'LANGUAGE': 'en'}
 
 
 def connection_failure(message):
@@ -2332,7 +2340,7 @@ def clone(target, url, commit, *, sparse=None, partial=False, run=None, network=
     target = Path(target)
     network = installed_plan(env) if network is None else network
     env = proxy_environment(env)
-    env.update(GIT_TERMINAL_PROMPT='0', GIT_HTTP_LOW_SPEED_LIMIT='1024', GIT_HTTP_LOW_SPEED_TIME='20')
+    env.update(GIT_TERMINAL_PROMPT='0', GIT_HTTP_LOW_SPEED_LIMIT='1024', GIT_HTTP_LOW_SPEED_TIME='20', **GIT_ENGLISH)
     # Git refuses a repository whose folder it cannot show to belong to the current user (a drive without owners, such as
     # exFAT, a network or removable drive, or a folder made by another account) and then answers `git config` in it with
     # "not in a git directory". The repositories handled here are FreeVideo's own; the setting reaches only these Git
