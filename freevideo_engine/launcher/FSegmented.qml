@@ -14,11 +14,39 @@ Rectangle {
     property bool compact: false
     // What to become when the names do not fit on one line: "list" (one option per row) or "rows" (two rows).
     property string wrap: "list"
+    // Milliseconds a keyboard choice waits before it is picked, for sets whose choice starts something (a download
+    // source): the choice shows at once, and only where the keys stop (or when focus leaves the set) is it picked once.
+    property int settle: 0
     signal picked(string value)
+    // A keyboard choice not picked yet, shown as chosen meanwhile; cleared when the set's own value reaches it.
+    property string pending: ""
     readonly property int currentIndex: {
+        var value = pending !== "" ? pending : current
         for (var i = 0; i < options.length; ++i)
-            if (options[i].value === current) return i
+            if (options[i].value === value) return i
         return -1
+    }
+    onCurrentChanged: if (pending === current) pending = ""
+    // Pick the waiting choice once; nothing when the keys came back to the set's own value.
+    function commit() {
+        if (pending === "" || pending === current) { pending = ""; return }
+        picked(pending)
+        forgetTimer.restart()
+    }
+    function flush() {
+        if (!settleTimer.running) return
+        settleTimer.stop()
+        commit()
+    }
+    Timer { id: settleTimer; interval: group.settle; onTriggered: group.commit() }
+    // A pick the set's value never followed (a save that failed) stops being shown after a while.
+    Timer { id: forgetTimer; interval: 2000; onTriggered: group.pending = "" }
+    // Focus went to something outside the set (Tab, a click elsewhere): pick the waiting choice. The view that holds the
+    // set calls flush() itself before it closes.
+    function focusLeft() {
+        for (var i = 0; i < repeater.count; ++i)
+            if (repeater.itemAt(i) && repeater.itemAt(i).activeFocus) return
+        flush()
     }
     readonly property int roomyPad: compact ? 8 : 12
     readonly property int tightPad: 6
@@ -43,6 +71,25 @@ Rectangle {
         : mode === "rows" ? (options.length >= 4 && options.length % 2 === 0 ? options.length / 2 : 1) : Math.max(1, options.length)
     readonly property int lines: Math.ceil(Math.max(1, options.length) / columns)
     readonly property real cell: compact ? theme.heightSm - 10 : theme.heightSm - 4
+    // The keyboard: the set is one Tab stop (the chosen one, else the first). On a line ←/→, in a list ↑/↓, in two rows
+    // also ↑/↓ by a row; Home and End go to the ends; moving wraps and chooses, as radio buttons do.
+    readonly property int tabStop: currentIndex >= 0 ? currentIndex : 0
+    function keyMove(from, event) {
+        var n = options.length, to = -1
+        var list = columns === 1 && n > 1
+        if (event.key === Qt.Key_Right && !list) to = (from + 1) % n
+        else if (event.key === Qt.Key_Left && !list) to = (from - 1 + n) % n
+        else if (event.key === Qt.Key_Down && (list || columns < n)) to = (from + (list ? 1 : columns)) % n
+        else if (event.key === Qt.Key_Up && (list || columns < n)) to = (from - (list ? 1 : columns) + n * columns) % n
+        else if (event.key === Qt.Key_Home) to = 0
+        else if (event.key === Qt.Key_End) to = n - 1
+        if (to < 0 || n < 2) return
+        event.accepted = true
+        repeater.itemAt(to).forceActiveFocus(Qt.TabFocusReason)
+        if (to === currentIndex) return
+        if (settle > 0) { forgetTimer.stop(); pending = options[to].value; settleTimer.restart() }
+        else picked(options[to].value)
+    }
     implicitHeight: lines * cell + (lines - 1) * grid.rowSpacing + 6
     implicitWidth: Math.max(1, options.length) * (compact ? 48 : 104) + 6
     radius: theme.radiusSm + 1; color: theme.bg; border.color: theme.border
@@ -77,6 +124,10 @@ Rectangle {
                 Layout.preferredWidth: group.mode === "tight" ? contentItem.implicitWidth + leftPadding + rightPadding : 1
                 padding: 0; leftPadding: group.mode === "tight" ? group.tightPad : group.roomyPad; rightPadding: leftPadding
                 hoverEnabled: true
+                // Only one choice of the set takes Tab; the others are reached with the arrow keys (or a click).
+                focusPolicy: index === group.tabStop ? Qt.StrongFocus : Qt.ClickFocus
+                Keys.onPressed: function(event) { group.keyMove(index, event) }
+                onActiveFocusChanged: if (!activeFocus) Qt.callLater(group.focusLeft)
                 contentItem: Text {
                     text: segment.modelData.label
                     font.pixelSize: group.compact ? theme.micro : theme.body - 1
@@ -92,7 +143,7 @@ Rectangle {
                     radius: theme.radiusSm - 2; color: "transparent"
                     border.width: segment.visualFocus ? 2 : 0; border.color: theme.accent
                 }
-                onClicked: group.picked(modelData.value)
+                onClicked: { settleTimer.stop(); group.pending = ""; group.picked(modelData.value) }
                 Accessible.role: Accessible.RadioButton
                 Accessible.name: modelData.label
                 Accessible.checked: active

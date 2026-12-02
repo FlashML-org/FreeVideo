@@ -1500,6 +1500,8 @@ ApplicationWindow {
     FPopup {
         id: settings; objectName: "settingsDialog"
         visible: settingsOpen; onClosed: settingsOpen = false
+        // Closing Settings leaves its sets of choices: a keyboard choice still waiting is picked first, as leaving with Tab.
+        onAboutToHide: { proxyModeChoice.flush(); sourceChoiceGroup.flush() }
         width: Math.min(700, win.width-50); height: Math.min(700, win.height-50)
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         ColumnLayout {
@@ -1526,7 +1528,8 @@ ApplicationWindow {
                         FGroup {
                             Layout.fillWidth: true; title: t("Connection", "连接模式")
                             FSegmented {
-                                objectName: "proxyMode"; Layout.fillWidth: true; current: s.proxy_mode
+                                // A keyboard choice is picked where the keys stop: each pick tests and switches the connection.
+                                id: proxyModeChoice; objectName: "proxyMode"; settle: 500; Layout.fillWidth: true; current: s.proxy_mode
                                 onPicked: function(value) { backend.selectProxyMode(value) }
                                 options: [{value: "auto", label: t("Auto (recommended)", "自动（推荐）")}, {value: "proxy", label: t("Proxy only", "仅代理")}, {value: "direct", label: t("Direct only", "仅直连")}]
                             }
@@ -1538,7 +1541,7 @@ ApplicationWindow {
                         FGroup {
                             Layout.fillWidth: true; title: t("Download source", "下载源")
                             FSegmented {
-                                objectName: "sourceChoice"; Layout.fillWidth: true; current: s.source; onPicked: function(value) { backend.selectSource(value) }
+                                id: sourceChoiceGroup; objectName: "sourceChoice"; settle: 500; Layout.fillWidth: true; current: s.source; onPicked: function(value) { backend.selectSource(value) }
                                 options: [{value: "auto", label: t("Automatic", "自动选择")}, {value: "official", label: "Hugging Face"}, {value: "hf-mirror", label: t("HF Mirror", "HF 镜像")}, {value: "modelscope", label: t("ModelScope", "魔搭")}]
                             }
                             FText { text: t("Downloads continue from the new source, keeping progress where supported.", "切换后继续下载，支持续传的文件会保留进度。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
