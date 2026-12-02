@@ -564,11 +564,19 @@ def route_environment(network, family, name, env=None, route=None):
     return proxy.environment(env, selected, git=family == 'git')
 
 
+# Repositories the GitHub mirror refuses (HTTP 403) under their current name and still serves under an earlier name
+# that GitHub answers with the same repository. Only the mirror's address changes; GitHub itself is asked for the
+# published address, and a Git download is still checked against its pinned commit.
+MIRROR_PATHS = {'ghfast': {'/comfy-org/comfyui.git': '/comfyanonymous/ComfyUI.git'}}
+
+
 def urls(network, family, original, env=None):
     origin = SOURCES[family]['official']
     if not original.startswith(origin + '/'):
         return [('original', original)]
-    return [(name, source_url(family, name, env) + original[len(origin):]) for name in ordered(network, family)]
+    path = original[len(origin):]
+    return [(name, source_url(family, name, env) + MIRROR_PATHS.get(name, {}).get(path.lower(), path))
+            for name in ordered(network, family)]
 
 
 def event(network, **details):
@@ -590,7 +598,15 @@ def retryable(message):
     return any(s in message for s in ('timed out', 'timeout', 'connection', 'could not resolve', 'failed to download',
         'failed to fetch', 'network is unreachable', 'ssl', 'tls', 'http status', 'status code',
         'requested url returned error', 'no solution found', 'no matching distribution', 'could not find a version',
-        'rpc failed', 'early eof', 'unable to access', 'remote end hung up', 'couldn\'t connect', 'proxy'))
+        'rpc failed', 'early eof', 'unable to access', 'remote end hung up', 'couldn\'t connect', 'proxy',
+        'too slow', 'empty reply from server', 'recv failure', 'send failure', 'transfer closed'))
+
+
+# Git translates its own messages ("fatal: unable to access") into the system language, and the words above are
+# English. These two settings choose English messages only, for the Git processes FreeVideo starts: LC_MESSAGES covers
+# a system language set by LANG, LANGUAGE one set by LC_ALL. Character encoding and the user's own settings stay as
+# they are.
+GIT_ENGLISH = {'LC_MESSAGES': 'C', 'LANGUAGE': 'en'}
 
 
 def connection_failure(message):
@@ -2324,7 +2340,12 @@ def clone(target, url, commit, *, sparse=None, partial=False, run=None, network=
     target = Path(target)
     network = installed_plan(env) if network is None else network
     env = proxy_environment(env)
-    env.update(GIT_TERMINAL_PROMPT='0', GIT_HTTP_LOW_SPEED_LIMIT='1024', GIT_HTTP_LOW_SPEED_TIME='20')
+    env.update(GIT_TERMINAL_PROMPT='0', GIT_HTTP_LOW_SPEED_LIMIT='1024', GIT_HTTP_LOW_SPEED_TIME='20', **GIT_ENGLISH)
+    # Git refuses a repository whose folder it cannot show to belong to the current user (a drive without owners, such as
+    # exFAT, a network or removable drive, or a folder made by another account) and then answers `git config` in it with
+    # "not in a git directory". The repositories handled here are FreeVideo's own; the setting reaches only these Git
+    # processes and is never written to a file.
+    env['GIT_CONFIG_PARAMETERS'] = ' '.join(filter(None, (env.get('GIT_CONFIG_PARAMETERS', '').strip(), git_parameter('safe.directory=*'))))
     git = env.get('FREEVIDEO_GIT') or 'git'
     replacing = False
     if io_path(target).exists():
@@ -2401,7 +2422,7 @@ def clone(target, url, commit, *, sparse=None, partial=False, run=None, network=
                 # repository again a few times before giving up with a plain explanation.
                 for pause in REPOSITORY_RETRY_SECONDS:
                     event(network, category='git', source=name, route=route, file=target.name, action='repository-missing',
-                          commit=commit, wait_seconds=pause)
+                          commit=commit, wait_seconds=pause, head_present=io_path(work / '.git' / 'HEAD').is_file())
                     try:
                         remove_tree(work)
                     except OSError:

@@ -26,7 +26,16 @@ export async function agentGet(api, path, options = {}) {
     }
 }
 
-// A restarted FreeVideo forgets page sessions: fetch a new one once and repeat.
+// A restarted FreeVideo forgets page sessions, and one is also gone after its hours run out or when another copy
+// on this computer replaced the cookie. Routes the page may drive without the token then answer 401 unauthorized
+// (the page never sends one); the page-only routes answer 403 page_session_required.
+async function forgotten(response) {
+    if (response.status !== 401 && response.status !== 403) return false;
+    const value = await response.clone().json().catch(() => null);
+    return value?.error?.code === (response.status === 401 ? 'unauthorized' : 'page_session_required');
+}
+
+// A forgotten page session is fetched again once and the call repeated.
 export async function agentPost(api, path, body) {
     return agentSend(api, 'POST', path, body);
 }
@@ -36,9 +45,7 @@ export async function agentSend(api, method, path, body, headers = {}) {
         const response = await api.fetchApi(path, {method, credentials: 'same-origin',
             headers: {'Content-Type': 'application/json', ...headers, ...await agentHeaders(api)},
             ...(body === undefined ? {} : {body: JSON.stringify(body)})});
-        if (response.status !== 403 || attempt) return response;
-        const value = await response.clone().json().catch(() => null);
-        if (value?.error?.code !== 'page_session_required') return response;
+        if (attempt || !await forgotten(response)) return response;
         sessions.delete(api);
     }
 }
@@ -50,9 +57,7 @@ export async function agentUpload(api, path, body, signal) {
     for (let attempt = 0; ; attempt++) {
         const response = await api.fetchApi(path, {method: 'POST', credentials: 'same-origin', signal, body,
             headers: {'Content-Type': 'application/octet-stream', ...await agentHeaders(api)}});
-        if (response.status !== 403 || attempt) return response;
-        const value = await response.clone().json().catch(() => null);
-        if (value?.error?.code !== 'page_session_required') return response;
+        if (attempt || !await forgotten(response)) return response;
         sessions.delete(api);
     }
 }

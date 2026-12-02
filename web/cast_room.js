@@ -3,7 +3,7 @@
 // the cast library's (cast_library.js); this file only lays them out in the room.
 import { createCastLibrary } from './cast_library.js';
 import { pageLanguage } from './i18n.js';
-import { agentInterfaceState } from './agent_connect.js';
+import { agentInterfaceState, refusalHint } from './agent_connect.js';
 import { agentSend } from './agent_session.js';
 import { uploadMedia } from './media_upload.js';
 import { issueButton } from './issue_button.js';
@@ -140,12 +140,14 @@ export function createCastRoom({api, t, viewURL: outputURL}) {
         }
         message.replaceChildren();
         collection.dataset.empty = String(!ordered.length);
-        if (state === 'off') message.textContent = t('The assistant features are turned off on this computer, so the character library is unavailable. Turn that setting back on and restart FreeVideo to use it.', '这台电脑关闭了助手功能，角色库因此不可用。重新打开该设置并重启 FreeVideo 后可以使用。');
+        // Not ready (no private token this startup): the connection card's sentence, to restart; nothing was turned off.
+        if (state === 'not_ready') message.textContent = refusalHint('not_ready', t);
+        else if (state === 'off') message.textContent = t('The assistant features are turned off on this computer, so the character library is unavailable. Turn that setting back on and restart FreeVideo to use it.', '这台电脑关闭了助手功能，角色库因此不可用。重新打开该设置并重启 FreeVideo 后可以使用。');
         else if (state === 'error') { message.textContent = t('The character library could not be read. Try Refresh.', '角色库暂时无法读取，请点击刷新。'); message.append(issueButton(t, () => ({where: ['Character library', '角色库'], message: message.firstChild?.textContent || ''}))); }
         else if (state === 'loading' && !rows.length) message.textContent = t('Loading…', '正在读取…');
         else if (!ordered.length) message.textContent = query ? t('No name matches this search.', '没有符合搜索的名称。')
             : t('Saved characters, scenes and props appear here. Press New to add one from images.', '保存的角色、场景和道具会出现在这里。点“新建”用图片添加。');
-        create.disabled = state === 'off';
+        create.disabled = state === 'off' || state === 'not_ready';
         const chosen = selected ? rows.find(row => row.id === selected) : null;
         if (selected && !chosen) clearDetail();
         // Saved from the Edit dialog: the details read the card again (its pictures, name and voice).
@@ -239,8 +241,10 @@ export function createCastRoom({api, t, viewURL: outputURL}) {
     }
     const offs = KINDS.map(kind => libraries[kind].subscribe(() => render()));
     async function refresh() {
-        state = (await agentInterfaceState(api)) === 'off' ? 'off' : 'loading'; render();
-        if (state === 'off') return;
+        // Not ready (no private token this startup) has no library to read either; it says to restart.
+        const interfaceState = await agentInterfaceState(api);
+        state = ['off', 'not_ready'].includes(interfaceState) ? interfaceState : 'loading'; render();
+        if (state !== 'loading') return;
         try { await Promise.all(KINDS.map(kind => libraries[kind].refresh())); state = 'ready'; }
         catch { state = 'error'; }
         render();

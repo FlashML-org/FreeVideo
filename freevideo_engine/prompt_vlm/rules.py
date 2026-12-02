@@ -803,6 +803,13 @@ def image_picture_text(value, row, ratio):
 
 def image_caption(text, value):
     """The rewritten prompt from the model's reply: H3's JSON, Qwen's edit JSON or Qwen's plain text."""
+    return image_caption_added(text, value)[0]
+
+
+def image_caption_added(text, value):
+    """(caption, labels): the rewritten prompt, with one sentence at the end for each <Picture N> of the user's prompt
+    it does not write, and the labels added. A one-picture edit is often written about "the image" or "the photo", and
+    Qwen's published edit rewriting has fixed sentences with no picture in them (colorizing, restoring)."""
     style = image_style(value)
     if style in ('qwen-en', 'qwen-zh'):
         caption = text
@@ -817,7 +824,13 @@ def image_caption(text, value):
         given = {row['number'] for row in value['media']}
         caption = PROSE_PICTURE.sub(lambda m: '<Picture %s>' % m.group(1) if int(m.group(1)) in given else m.group(0),
                                     caption.replace('\n', ' '))
-    return validate_image(caption, value)
+    if not isinstance(caption, str) or not caption.strip():
+        return validate_image(caption, value), []
+    written = label_forms(caption, value)
+    missing = [each for each in dict.fromkeys('<%s %s>' % found for found in LABEL.findall(value['text'])) if each not in written]
+    if missing:
+        caption = caption.rstrip() + ' ' + ' '.join(ADDED_REFERENCE['reference'] % each for each in missing)
+    return validate_image(caption, value), missing
 
 
 def validate_image(text, value):

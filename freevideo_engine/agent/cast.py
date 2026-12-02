@@ -19,7 +19,7 @@ import shutil
 import threading
 import uuid
 
-from . import assets, errors, operation_receipts, schema, spec
+from . import assets, errors, operation_receipts, schema, spec, voice_clean
 from .jobs import ACTIVE, DONE, JobError, iso
 
 CARD = re.compile(r'c[0-9a-f]{12}')
@@ -527,6 +527,9 @@ class Cast:
                             'Send voice.media with audio, and voice.start and voice.end 2 to 15 seconds apart.')
         if written < end - start - .01:
             end = start + written  # The audio ended before the requested end: the card shows the clip it has.
+        separate = voice_clean.separator(self.jobs)
+        if separate:
+            voice_clean.clean(port.input_path(clip), separate)  # Music under the pauses would be copied into every line.
         return dict(media=kept, start=start, end=round(end, 3), clip=dict(file=clip))
 
     # Operations ---------------------------------------------------------------------------------------

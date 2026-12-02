@@ -1,41 +1,74 @@
 {
   "schema": 1,
-  "product_version": "0.6.20",
+  "product_version": "0.6.21",
   "en": {
-    "summary": "0.6.20 explains when low virtual memory on Windows slowed a generation, keeps finished files when an installation is stopped, lets an audio card's \"Use as is\" work without a connected reference, and improves view switching, the launcher, the Create panel, the edit view and Creations.",
+    "summary": "0.6.21 continues an installation from another download source when a mirror download fails, fixes generation stopping on a Mac after choosing Fast, removes background music from character voice samples on NVIDIA graphics cards, and improves the launcher, prompt rewriting, Autopilot, the edit view, Settings, the Create panel and diagnostic reports.",
     "changes": [
-      "Windows: When a generation was slower because Windows was low on virtual memory, the note after it says so and suggests increasing virtual memory.",
-      "Installation: When an installation is stopped, by you or because Windows signed out or restarted, the launcher says it stopped and that finished files are kept, and Check & resume continues it, instead of showing an error.",
-      "Launcher: When FreeVideo cannot check whether a video is being generated, the close window says so instead of saying one is running. The close window fits small windows and long translations, and its buttons stack when needed.",
-      "Audio: An audio card set to \"Use as is\" now works when the Media node is also set to \"Use as is\" with nothing connected to Reference audio, and the related messages point to the card's switch.",
-      "Switching views: Moving between views no longer shows ComfyUI's node graph for a moment, also on computers without view transitions, and the tab you pressed is highlighted at once.",
-      "Starting a video: Closing or refreshing the page in the first minutes after FreeVideo starts no longer releases the model being prepared for the next video.",
-      "Create panel: Before your first video, three example prompts below the stage fill in the prompt when chosen, and the empty Creations column says where videos will appear. The note under the quality levels updates as soon as the Fast level appears. Download report has a visible label below the video and is also in a video's details in Creations. The page check card no longer covers the top bar and can be used.",
-      "Edit view, recording: An empty recording track stays hidden until you record. When the microphone chosen before is missing or busy, or no microphone is found, the recording bar says which and what to do next.",
-      "Edit view, tracks and text: Solo and lock on separated tracks look ready to press, and a locked recording track says how to unlock it. The narration panel's Listen button shows its icon again, and saving a text style no longer loses the focus or the notice in the saved styles row.",
-      "Creations: When creations cannot be deleted because an edit uses them, the message names the edit and can open it.",
-      "Phone layout: Prompt tips in the Create view's \"...\" menu now has its icon.",
-      "Russian and Ukrainian: In the Create view's details and progress notes, one- and two-letter words stay on the line of the word that follows them."
+      "Installation: When downloading the ComfyUI source from a mirror in China fails or stalls, the installation continues from another download source, and the needed source code is also fetched when the installation folder belongs to a different user.",
+      "Launcher: When an engine update fails while waiting for the current video to finish, the launcher returns to its state before the update, and when the graphics acceleration check does not pass, the error details name each check that did not pass. In a narrow launcher window, settings tabs and choice names show in full without breaking inside a word, and choice sets work from the keyboard: Tab moves into a set, the arrow keys move between its choices, and Home and End go to the first and last.",
+      "Mac: Choosing Fast after opening the Create panel no longer makes generation and the queue stop with an error.",
+      "Character voices: When a character's voice sample has background music in its pauses, FreeVideo removes that music on NVIDIA graphics cards, so the voice-over no longer carries the sample's music; if it cannot be separated, the original sample is kept.",
+      "Prompt rewriting: Rewriting a prompt no longer fails for lack of graphics memory on cards with less memory; when there really is not enough, it says how much more is needed. On the Images page, a rewrite that leaves out a reference picture's label no longer fails as a whole: the label is added back and the notice says which pictures were added.",
+      "Autopilot: When the assistant service could not start this time, the Autopilot tab still shows and says to restart FreeVideo.",
+      "Edit view: Separating vocals from music and redoing a line's voice-over renew an expired page session by themselves instead of failing as unauthorized.",
+      "Settings: Version & updates shows a summary of each release's notes first, and the full notes when expanded.",
+      "Create panel: The Quality row shows the estimated time directly, with even spacing at every window width.",
+      "Diagnostic reports: The diagnostics sent with feedback now say why the engine last stopped."
     ]
   },
   "zh": {
-    "summary": "0.6.20 会说明 Windows 虚拟内存不足导致的生成变慢，安装被停止时保留已完成的文件，让音频卡片的“原样使用”在未接参考音频时也能用，并改进了视图切换、启动器、创作面板、剪辑视图和作品库。",
+    "summary": "0.6.21 让安装在国内镜像下载失败时自动换到其他下载源，修复 Mac 上选择“极速”后生成停止的问题，在 NVIDIA 显卡上去掉角色语音样本里的背景音乐，并改进了启动器、提示词改写、AI 全自动、剪辑视图、设置、创作面板和诊断报告。",
     "changes": [
-      "Windows：生成因 Windows 虚拟内存不足而变慢时，生成结束后的说明会写明这一点，并建议调大虚拟内存。",
-      "安装：安装被你停止，或因 Windows 注销、重启而停止时，启动器会写明安装已停止、已完成的文件会保留，点“检查并继续”可继续安装，不再当作错误显示。",
-      "启动器：未能确认是否有视频正在生成时，关闭窗口会如实说明，不再说有视频正在生成。关闭窗口能放进较小的窗口和较长的译文，按钮放不下时上下排列。",
-      "音频：音频卡片选了“原样使用”、素材节点也设为“原样使用”且没有接参考音频时，可以正常生成；相关提示会写明在卡片上选择的办法。",
-      "视图切换：在视图之间切换时不再短暂露出 ComfyUI 的节点图，没有视图过渡效果的电脑上也一样；按下的页签会立刻亮起。",
-      "开始生成视频：FreeVideo 启动后的头几分钟里关闭或刷新页面，为下一条视频准备的模型不会再被放掉。",
-      "创作面板：第一次生成前，舞台下方有三条示例提示词，选中后会填进提示词框；作品栏为空时会写明生成的视频会出现在这里。极速档出现后，质量档下方的说明立即更新。“下载报告”在视频下方带文字显示，作品库的视频详情里也有。页面检查的卡片不再盖住顶栏，并且可以操作。",
-      "剪辑视图·录音：没有内容的录音轨在录音前不显示。之前选的麦克风不在或被占用，或者找不到麦克风时，录音条会写明是哪种情况和下一步。",
-      "剪辑视图·轨道和文字：分离轨的独奏和锁定键看起来就能按，录音轨锁定时会写明怎么解锁。旁白面板的“试听”键重新显示图标；保存文字样式时，样式那一行的焦点和提示不再丢失。",
-      "作品库：作品因被剪辑使用而不能删除时，提示会写出是哪个剪辑，并能打开它。",
-      "手机版式：创作视图“⋯”菜单里的“提示词写法”有了图标。",
-      "俄语和乌克兰语：创作视图的详情和进度说明里，一两个字母的短词和后面的词保持在同一行。"
+      "安装：从国内镜像下载 ComfyUI 源码失败或卡住，会自动换到其他下载源继续；安装文件夹的所有者和当前用户不同时，也能正常取得所需的源码。",
+      "启动器：引擎更新在等待当前视频完成时失败，启动器会恢复到更新前的状态；显卡加速检查没有通过时，错误详情会写明是哪一项。启动器窗口较窄时，设置页签和选项名称完整显示，不在词中间断开；选项组可以用键盘操作：按 Tab 进入一组，用方向键在选项间移动，按 Home、End 跳到第一项和最后一项。",
+      "Mac：打开创作面板后选择“极速”，生成和队列不再报错停止。",
+      "角色配音：角色的语音样本在停顿处带有背景音乐时，FreeVideo 会在 NVIDIA 显卡上自动去掉这段音乐，配音时不再带上原样本里的配乐；未能分离时保留原样本。",
+      "提示词改写：显存较小的显卡改写提示词时不再因显存不足而失败；显存确实不够时，会写明还差多少。图片页的改写漏掉参考图的图号时，会自动补回并说明补了哪几张，不再因此整次改写失败。",
+      "AI 全自动：助手服务这次未能启动时，“AI 全自动”页签照常显示，并提示重启 FreeVideo。",
+      "剪辑视图：分离人声和伴奏、修改台词配音时，页面会话过期后会自动续上，不再因“未授权”而失败。",
+      "设置：“版本与更新”中，更新说明先显示摘要，展开后显示全文。",
+      "创作面板：“质量”一行直接显示预计用时，各种窗口宽度下间距一致。",
+      "诊断报告：反馈附带的诊断信息会写明引擎上一次停止的原因。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.6.20",
+      "en": {
+        "summary": "0.6.20 explains when low virtual memory on Windows slowed a generation, keeps finished files when an installation is stopped, lets an audio card's \"Use as is\" work without a connected reference, and improves view switching, the launcher, the Create panel, the edit view and Creations.",
+        "changes": [
+          "Windows: When a generation was slower because Windows was low on virtual memory, the note after it says so and suggests increasing virtual memory.",
+          "Installation: When an installation is stopped, by you or because Windows signed out or restarted, the launcher says it stopped and that finished files are kept, and Check & resume continues it, instead of showing an error.",
+          "Launcher: When FreeVideo cannot check whether a video is being generated, the close window says so instead of saying one is running. The close window fits small windows and long translations, and its buttons stack when needed.",
+          "Audio: An audio card set to \"Use as is\" now works when the Media node is also set to \"Use as is\" with nothing connected to Reference audio, and the related messages point to the card's switch.",
+          "Switching views: Moving between views no longer shows ComfyUI's node graph for a moment, also on computers without view transitions, and the tab you pressed is highlighted at once.",
+          "Starting a video: Closing or refreshing the page in the first minutes after FreeVideo starts no longer releases the model being prepared for the next video.",
+          "Create panel: Before your first video, three example prompts below the stage fill in the prompt when chosen, and the empty Creations column says where videos will appear. The note under the quality levels updates as soon as the Fast level appears. Download report has a visible label below the video and is also in a video's details in Creations. The page check card no longer covers the top bar and can be used.",
+          "Edit view, recording: An empty recording track stays hidden until you record. When the microphone chosen before is missing or busy, or no microphone is found, the recording bar says which and what to do next.",
+          "Edit view, tracks and text: Solo and lock on separated tracks look ready to press, and a locked recording track says how to unlock it. The narration panel's Listen button shows its icon again, and saving a text style no longer loses the focus or the notice in the saved styles row.",
+          "Creations: When creations cannot be deleted because an edit uses them, the message names the edit and can open it.",
+          "Phone layout: Prompt tips in the Create view's \"...\" menu now has its icon.",
+          "Russian and Ukrainian: In the Create view's details and progress notes, one- and two-letter words stay on the line of the word that follows them."
+        ]
+      },
+      "zh": {
+        "summary": "0.6.20 会说明 Windows 虚拟内存不足导致的生成变慢，安装被停止时保留已完成的文件，让音频卡片的“原样使用”在未接参考音频时也能用，并改进了视图切换、启动器、创作面板、剪辑视图和作品库。",
+        "changes": [
+          "Windows：生成因 Windows 虚拟内存不足而变慢时，生成结束后的说明会写明这一点，并建议调大虚拟内存。",
+          "安装：安装被你停止，或因 Windows 注销、重启而停止时，启动器会写明安装已停止、已完成的文件会保留，点“检查并继续”可继续安装，不再当作错误显示。",
+          "启动器：未能确认是否有视频正在生成时，关闭窗口会如实说明，不再说有视频正在生成。关闭窗口能放进较小的窗口和较长的译文，按钮放不下时上下排列。",
+          "音频：音频卡片选了“原样使用”、素材节点也设为“原样使用”且没有接参考音频时，可以正常生成；相关提示会写明在卡片上选择的办法。",
+          "视图切换：在视图之间切换时不再短暂露出 ComfyUI 的节点图，没有视图过渡效果的电脑上也一样；按下的页签会立刻亮起。",
+          "开始生成视频：FreeVideo 启动后的头几分钟里关闭或刷新页面，为下一条视频准备的模型不会再被放掉。",
+          "创作面板：第一次生成前，舞台下方有三条示例提示词，选中后会填进提示词框；作品栏为空时会写明生成的视频会出现在这里。极速档出现后，质量档下方的说明立即更新。“下载报告”在视频下方带文字显示，作品库的视频详情里也有。页面检查的卡片不再盖住顶栏，并且可以操作。",
+          "剪辑视图·录音：没有内容的录音轨在录音前不显示。之前选的麦克风不在或被占用，或者找不到麦克风时，录音条会写明是哪种情况和下一步。",
+          "剪辑视图·轨道和文字：分离轨的独奏和锁定键看起来就能按，录音轨锁定时会写明怎么解锁。旁白面板的“试听”键重新显示图标；保存文字样式时，样式那一行的焦点和提示不再丢失。",
+          "作品库：作品因被剪辑使用而不能删除时，提示会写出是哪个剪辑，并能打开它。",
+          "手机版式：创作视图“⋯”菜单里的“提示词写法”有了图标。",
+          "俄语和乌克兰语：创作视图的详情和进度说明里，一两个字母的短词和后面的词保持在同一行。"
+        ]
+      }
+    },
     {
       "product_version": "0.6.19",
       "en": {
@@ -408,37 +441,6 @@
           "应答超时的提示更准确：FreeVideo 没有及时应答时，部分原先显示“连接已断开”的情况改为显示“FreeVideo 没有响应”，并提醒先查看队列；队列操作没有得到应答时，提醒查看队列中的实际状态。",
           "教程新增三章：“放大视频”，说明如何把视频放大到更大的尺寸或 4K 级别；“一次生成多条”（批量、每行一条描述、循环）；“整理作品”（标签、筛选、对比、最近删除）。另补充参考视频“仅参考构图”和在作品库中右键预览继续二采的用法，更新角色、场景和道具与首帧、尾帧搭配使用的说明，以及作品库多选和收藏位置的说明。",
           "显存与内存为同一片的 NVIDIA 电脑（如 DGX Spark）：规划时这片内存只算一次，并为系统留出一部分。Windows on Arm 电脑：安装时按电脑架构选择下载内容，这类电脑上无法使用配音。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.8",
-      "en": {
-        "summary": "0.6.8 keeps models on the graphics card more often when pictures and videos alternate, has background preparation give the card back sooner when a generation starts, lets results be upscaled from their own menu, makes tutorial chapters searchable from the command palette, and explains more failures.",
-        "changes": [
-          "Fewer reloads when pictures and videos alternate: when only system memory is short, models already on the graphics card are no longer cleared with it; after a picture, the video model returns to the card; when both cannot fit, the one used last stays.",
-          "A new generation gets the graphics card sooner: when Generate is clicked, background compiling and text-encoder preparation stop within seconds and give the card back instead of finishing first.",
-          "Less waiting in the second pass on 8 GB cards: on cards with less video memory, the second pass no longer waits for the processor to join intermediate results; the output is identical.",
-          "Upscale from the result menu: a result's \"⋯\" menu offers \"Upscale to W × H\", the same as the library's right-click menu.",
-          "Search the tutorial from the command palette: while text is typed in the command palette, matching tutorial chapters are listed after the related actions, and choosing one opens that chapter; Chinese and English chapter names and common terms can all be searched.",
-          "Launcher path tip: a folder's full path is shown as a tip only when the path is cut off.",
-          "More failures explain their cause: the prompt model and dubbing say when they fail for lack of disk space; a failure whose cause the engine has stated is no longer shown as an unexplained process exit and gets advice for that cause; on a Mac, using reference media together with first and last frames explains that one of the two has to be kept, and what to do next.",
-          "More accurate LoRA check: step-distillation acceleration LoRAs saved in other layouts are recognized as acceleration LoRAs, and language-model LoRAs are identified as such.",
-          "Edit view details: the title bar is no longer covered by the timeline's drag layers; at phone width the toolbar fits in one row; closing the Edit view clears the \"last edit not found\" notice; the slow-interface notice stays in the notification list until it is closed."
-        ]
-      },
-      "zh": {
-        "summary": "0.6.8 让图片与视频交替使用时模型更多留在显卡上，开始生成时后台准备工作更快让出显卡；结果菜单可以直接放大，命令面板可以搜索教程章节，更多失败会说明原因。",
-        "changes": [
-          "图片和视频交替使用时更少重复载入：只是电脑内存紧张时，已在显卡上的模型不再被一并清出；图片用完后，视频模型会重新回到显卡；两者放不下时，保留最近使用的一个。",
-          "开始生成更快接手显卡：点击生成时，后台的编译和文本编码器准备会在几秒内停下并让出显卡，不再等它们做完。",
-          "8 GB 显卡第二遍更少等待：显存较小时，第二遍不再等待处理器拼接中间结果，画面与之前完全一致。",
-          "结果菜单可以放大：生成结果的“⋯”菜单中可直接选择“放大到 宽 × 高”，与作品库右键菜单一致。",
-          "命令面板可以搜索教程：在命令面板中输入文字时，匹配的教程章节会列在相关操作之后，选择即可打开该章；中文、英文章节名和常用说法都可搜索。",
-          "启动器路径提示：文件夹路径只在显示不全时才出现完整路径提示。",
-          "更多失败会说明原因：提示词模型和配音因磁盘空间不足失败时会说明；引擎已写明原因的失败不再显示为原因不明的进程退出，并给出对应的处理建议；在 Mac 上同时使用参考素材和首尾帧时，会说明需要保留其中一种，以及下一步怎么做。",
-          "LoRA 检查更准确：以其他方式保存的步数蒸馏加速 LoRA 也能被识别为加速 LoRA；语言模型的 LoRA 会被如实指出。",
-          "剪辑视图细节：标题栏不再被时间线拖动层遮住；手机宽度下工具条完整放在一行；关闭剪辑视图后，“找不到上次的剪辑”提示随之清除；界面变慢的提示会保留在通知列表中，直到手动关闭。"
         ]
       }
     }

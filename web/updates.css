@@ -119,6 +119,22 @@ dialog.fv-set .st-notes ul.fv-release-list li{grid-column:1/-1;display:grid;grid
 dialog.fv-set .st-notes ul.fv-release-list li:not([data-hx-tag])>.fv-release-text{grid-column:1/-1}
 dialog.fv-set .st-notes .fv-release-tag{justify-self:start;max-width:11em;padding:1px var(--fv-sp-8,8px);border-radius:var(--fv-rad-xs,4px);background:var(--fv-ctl-bg);color:var(--fv-accent-ink);font-size:var(--fv-fs-1,12px);line-height:18px;text-wrap:balance;overflow-wrap:anywhere}
 dialog.fv-set .st-notes .fv-release-text{min-width:0;text-wrap:pretty}
+/* A change of more than one sentence: its first sentence is the button that opens the rest under it; a version it
+   skips opens its changes from its number. A chevron at the end turns when open. */
+dialog.fv-set .st-notes .fv-release-fold{display:inline;min-height:0;margin:0;padding:0;border:0;border-radius:var(--fv-rad-xs,4px);background:none;color:inherit;font:inherit;text-align:start;cursor:pointer}
+dialog.fv-set .st-notes .fv-release-fold:hover .fv-release-fold-words{text-decoration:underline;text-decoration-color:var(--fv-line2,#ffffff40);text-underline-offset:3px}
+dialog.fv-set .st-notes .fv-release-fold:focus-visible{outline:2px solid var(--fv-accent-line,#6db8fa);outline-offset:2px}
+dialog.fv-set .st-notes .fv-release-fold-mark{display:inline-block;width:6px;height:6px;margin:0 2px 2px 8px;border-right:1.5px solid var(--fv-fg3,#9aa3b2);border-bottom:1.5px solid var(--fv-fg3,#9aa3b2);transform:rotate(45deg);vertical-align:middle;transition:transform var(--fv-dur-1,160ms) var(--fv-ease-out,ease-out)}
+dialog.fv-set .st-notes .fv-release-fold[aria-expanded=true] .fv-release-fold-mark{transform:translateY(2px) rotate(-135deg)}
+dialog.fv-set .st-notes .fv-release-more{display:block;margin-top:var(--fv-sp-4,4px);color:var(--fv-fg2,#c9d0db)}
+dialog.fv-set .st-notes .fv-release-more[hidden],dialog.fv-set .st-notes .fv-release-list[hidden]{display:none}
+/* A sentence's button is a block (a button never flows inline: as an inline block its baseline would be its last line,
+   and the label beside it would sit there); a version's sits on its heading's line. */
+dialog.fv-set .st-notes .fv-release-text>.fv-release-fold{display:block;width:100%}
+dialog.fv-set .st-notes h4 .fv-release-fold{display:inline-flex;align-items:center;font-weight:inherit}
+@media(prefers-reduced-motion:reduce){dialog.fv-set .st-notes .fv-release-fold-mark{transition:none}}
+/* Narrow: every label on its own line above its words, folded or not (a sentence's button is a block). */
+@container (max-width:420px){dialog.fv-set .st-notes ul.fv-release-list li>.fv-release-tag{display:table;margin:0 0 var(--fv-sp-4,4px)}}
 @container (max-width:420px){
   dialog.fv-set .st-notes ul.fv-release-list{grid-template-columns:minmax(0,1fr)}
   dialog.fv-set .st-notes ul.fv-release-list li{display:block}

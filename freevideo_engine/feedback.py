@@ -51,13 +51,16 @@ def scrub(value):
     return TOKEN.sub('<token>', EMAIL.sub('<email>', value))
 
 
-def summary(report, machine=None):
+def summary(report, machine=None, engine_exit=None):
     """The diagnostic summary: the same redacted fields the report form uses, no prompt or picture.
 
     report is the parsed diagnostic report of the latest generation (or None);
-    machine is the installation's machine record (or None).
+    machine is the installation's machine record (or None);
+    engine_exit is why the ComfyUI before this one stopped (engine_exit.public: numbers and fixed words), or None.
     """
     out = {}
+    if isinstance(engine_exit, dict) and engine_exit:
+        out['engine_exit'] = engine_exit
     hardware = {}
     if isinstance(machine, dict) and isinstance(machine.get('hardware'), dict):
         hardware.update({k: v for k, v in machine['hardware'].items() if k in HARDWARE_KEYS})
@@ -126,4 +129,13 @@ def collect(report_id=None):
             machine = dict(machine, hardware=setup_hardware(machine))
     except Exception:  # Setup problems must not stop a suggestion from being sent.
         machine = None
-    return summary(report, machine)
+    stopped = None
+    try:
+        # A failure card's message cannot say why the engine stopped while it is gone; once it answers again, a
+        # suggestion carries the stop of this launcher run, as a diagnostic report does. An earlier run's is left out.
+        from .comfy_bridge import installation_root
+        from .engine_exit import current, public
+        stopped = public(current(installation_root()))
+    except Exception:
+        stopped = None
+    return summary(report, machine, stopped)

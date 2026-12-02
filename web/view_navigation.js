@@ -49,7 +49,8 @@ export function viewChanged(view, node, {remember = true} = {}) {
 // interface is off; a check that failed leaves it in place and asks again, waiting longer each time.
 let agentState = null, agentRun = null;
 const agentTabs = new Set();
-const asState = on => on === true || on === 'on' ? 'on' : on === false || on === 'off' ? 'off' : 'unknown';
+// not_ready (no private token this startup) is an answer too: the tab shows and is not asked again until a restart.
+const asState = on => on === true || on === 'on' ? 'on' : on === false || on === 'off' ? 'off' : on === 'not_ready' ? 'not_ready' : 'unknown';
 // On the Autopilot page itself the tab always shows.
 function showAgentTab(button, state = agentState) {
     if (!button.dataset.here) button.hidden = state === 'off';

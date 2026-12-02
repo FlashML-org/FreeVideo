@@ -22,14 +22,17 @@ export function connectionSentence(address, t) {
     return t('Connect to FreeVideo: open {url} and follow the instructions.', '请连接 FreeVideo：打开 {url} 并按说明操作。', { url });
 }
 
-// Whether this FreeVideo has the Agent interface on: 'on', 'off' or 'unknown'. Only an explicit `enabled: false`
-// is off; a check that failed (no answer, an error status, an unreadable reply) is not an answer.
+// Whether this FreeVideo has the Agent interface on: 'on', 'off', 'not_ready' or 'unknown'. Only an explicit
+// `enabled: false` is off; with `reason: 'not_ready'` it is on but could not start this time (no private token: a
+// restart retries), so its entries stay and say so. A check that failed (no answer, an error status, an unreadable
+// reply) is not an answer.
 export async function agentInterfaceState(api) {
     try {
         const response = await api.fetchApi('/freevideo/agent', {cache: 'no-store'});
         if (!response.ok) return 'unknown';
-        const enabled = (await response.json())?.enabled;
-        return enabled === true ? 'on' : enabled === false ? 'off' : 'unknown';
+        const value = await response.json();
+        const enabled = value?.enabled;
+        return enabled === true ? 'on' : enabled === false ? (value?.reason === 'not_ready' ? 'not_ready' : 'off') : 'unknown';
     } catch { return 'unknown'; }
 }
 
@@ -268,11 +271,13 @@ export function agentConnectCard(t, api, shown = () => true, changed = () => {})
             if (!issue) { issue = issueButton(t, () => ({where: ['Assistant connection', '助手连接'], message: refusal ? `${label.textContent} (HTTP ${refusal.status}${refusal.code ? ' ' + refusal.code : ''}${refusal.reason ? ' ' + refusal.reason : ''}${opened ? ', opened by ' + opened : ''})` : label.textContent, kind: refusal?.code || noAnswer})); button.after(issue); }
         } else if (issue) { issue.remove(); issue = null; }
         next.hidden = !!issue;
+        // Not ready does not mend by retrying: only the sentence (restart) and Report a problem stay.
+        button.hidden = !text && refusal?.code === 'not_ready';
         button.disabled = !text && failures < 3;
         button.title = !text && failures < 3 ? t('Getting the connection address…', '正在获取连接地址…') : '';
         tip(button, !text && failures >= 3 ? 'retryAddress' : 'copyConnect', t, {why: button.disabled ? t('Getting the connection address…', '正在获取连接地址…') : ''});
         // Asked for focus (Reconnect from the light) while the address was still loading: it goes there once usable.
-        if (wantFocus && !button.disabled && active()) { wantFocus = false; button.focus?.({preventScroll: true}); }
+        if (wantFocus && !button.disabled && !button.hidden && active()) { wantFocus = false; button.focus?.({preventScroll: true}); }
         status.hidden = !!text; status.textContent = !text && failures < 3 ? t('Getting the connection address…', '正在获取连接地址…') : !text ? refusalHint(refusal?.code, t, undefined, undefined, refusal || {}) || noAnswerHint(noAnswer, t) : '';
     };
     render();
@@ -319,7 +324,10 @@ export function agentConnectCard(t, api, shown = () => true, changed = () => {})
             note.hidden = noteSeen() || !(Array.isArray(connect.agents) && connect.agents.length > 0);
             failures = 0; refusal = null; noAnswer = null; render();
             if (await state === 'unknown') { state = agentInterfaceState(api); changed(await state); }
-        } catch { if (current === generation) { noAnswer = refusal ? null : lacked; failures++; render(); } }
+        } catch {
+            // Not ready (no private token this startup) does not mend by asking again: its sentence (restart) shows at once.
+            if (current === generation) { noAnswer = refusal ? null : lacked; failures = refusal?.code === 'not_ready' ? 3 : failures + 1; render(); }
+        }
         finally {
             if (current === generation) {
                 controller = null;

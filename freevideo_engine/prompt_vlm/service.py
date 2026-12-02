@@ -238,7 +238,7 @@ class Service:
                 self.prestart_cleanup_threads.discard(threading.current_thread())
 
     def environment(self, root):
-        from ..comfy_environment import isolated_environment
+        from ..comfy_environment import isolated_environment, native_allocator
         from ..comfy_bridge import source_root
         from .worker import PRESTART_ENV
         from .. import processes, resident_process
@@ -246,7 +246,9 @@ class Service:
         # No inherited lease, handle, session or prestart mode in an idle worker.
         for name in ('FREEVIDEO_RUNTIME_LOCK_FD', processes.HANDLE_ENV, resident_process.ENV, PRESTART_ENV):
             env.pop(name, None)
-        return env
+        # The placement is planned for the native allocator under the Windows limit. Under ComfyUI's asynchronous one
+        # that limit counts only live tensors: its pool keeps the streamed layers' freed copies until the card is full.
+        return native_allocator(env)
 
     @staticmethod
     def spawn(root, machine, env, descriptor=None):
@@ -656,7 +658,11 @@ class Service:
                                   freed=waited['freed'] + freed)
                     self.progress(dict(gpu_wait=dict(waited)))
             if not freed:
-                self.progress(dict(phase='failed', error='out_of_memory', gpu_holders=self.gpu_holders(machine)))
+                failure = dict(phase='failed', error='out_of_memory', gpu_holders=self.gpu_holders(machine))
+                # How much more the model needed than it could use: the page says when closing the listed programs cannot free it.
+                if short is not None:
+                    failure['gpu_short_bytes'] = short
+                self.progress(failure)
                 return
             with self.mutex:
                 for key in ('error', 'exception', 'error_details', 'oom_source', 'gpu_holders', 'gpu_short_bytes'):

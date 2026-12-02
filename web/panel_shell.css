@@ -97,9 +97,22 @@
 /* quality: the four names as one segmented row, in place of the slider */
 .fv-body[data-cols="3"] .fv-effort-heading>span:first-child{display:none}
 .fv-body[data-cols="3"] .fv-effort-heading{justify-content:flex-end;margin:0 0 6px}
-/* The heading holds only the time estimate here; with none to show (the Fast level, a length not yet planned) it keeps its own
-   line (an empty character at the estimate's size), so the levels do not jump up and down as a level is chosen. */
-.fv-body[data-cols="3"] .fv-effort-estimate:empty::before{content:"\200b"}
+/* The time estimate sits on the Quality title's line, at its right (the time alone; the whole estimate, with first-time setup
+   or the parts, is its hover card, and the reader's text in .fv-effort-estimate): the levels sit right under the title and
+   never move when an estimate comes or goes. While one is on its way a short placeholder of the text's height stands there. */
+.fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-section[data-section=quality]{position:relative}
+.fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-section[data-section=quality] .fv-effort{position:static}
+.fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-section[data-section=quality] .fv-effort-heading{position:absolute;top:0;right:var(--fv-sc-side,16px);height:36px;max-width:60%;margin:0;align-items:center}
+.fv-body[data-cols="3"] .fv-effort-estimate{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.fv-body[data-cols="3"] .fv-effort-time{display:inline-block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fv-fs-1,12px);line-height:16px;color:var(--fv-fg3,var(--fv-muted));font-variant-numeric:tabular-nums}
+.fv-body[data-cols="3"] .fv-effort-time[data-busy]{width:56px;height:12px;border-radius:6px;background:var(--fv-ctl-bg,rgb(var(--fv-tint) / .08));animation:fv-effort-wait 1.2s ease-in-out infinite alternate}
+@keyframes fv-effort-wait{from{opacity:.45}to{opacity:1}}
+/* As tall as the title's row, which is 44 px where controls grow to be touched (a11y.css). */
+@media (max-width:720px){.fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-section[data-section=quality] .fv-effort-heading{height:44px}}
+@media (prefers-reduced-motion:reduce){.fv-body[data-cols="3"] .fv-effort-time[data-busy]{animation:none}}
+/* The column's rhythm: 8 px from a group's title to its content, 8 px + the rule + 8 px between groups, 16 px at the sides
+   (12 on a phone). Only this column: the image page shares the group rules (image_view.css). */
+.fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-section{--fv-sc-side:16px;padding-left:var(--fv-sc-side);padding-right:var(--fv-sc-side)}
 /* the slider rail is not seen here (sampling_effort.js also takes it out of the tab order and the reader's tree): the four names are the control, a radio group the arrows move through */
 .fv-body[data-cols="3"] .fv-effort{position:relative}
 .fv-body[data-cols="3"] .fv-effort-rail{position:absolute;left:0;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none}
@@ -168,6 +181,7 @@
 .fv-body[data-cols="3"] .fv-sc-section .fvs-tray::details-content{content-visibility:visible;display:block;height:auto}
 /* under 720 px: one column, the preview on top and the settings below it; the works column folds away */
 @media(max-width:719px){
+  .fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-section{--fv-sc-side:12px}
   .fv-studio.fv-create .fv-body[data-cols="3"]{display:flex;flex-direction:column;gap:12px;overflow:auto;overscroll-behavior:contain;--ps-gut:8px}
   .fv-studio.fv-create .fv-body[data-cols="3"]>.fv-preview-column{order:1;flex:none;width:100%;height:min(480px,62vh);min-height:260px;scrollbar-gutter:auto}
   .fv-studio.fv-create .fv-body[data-cols="3"]>.fv-controls{order:2;flex:none;width:100%;overflow:visible}

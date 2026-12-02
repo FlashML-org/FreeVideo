@@ -152,11 +152,14 @@ export function createSamplingEffort(t, {onChange, onPreview = () => {}, levels 
     const custom = el('span', 'fv-effort-custom', t('Custom', '自定义')); custom.hidden = true;
     const label = el('span', '', t('Quality', '质量'));
     const estimate = el('span', 'fv-effort-estimate');
+    // The time alone, where the layout shows it on the Quality title's line (the Create panel's column, panel_shell.css):
+    // the whole estimate (first-time setup, parts) is its hover card and stays in .fv-effort-estimate for readers.
+    const time = el('span', 'fv-effort-time'); time.setAttribute('aria-hidden', 'true');
     const warning = el('div', 'fv-effort-warning'); warning.hidden = true; warning.setAttribute('aria-live', 'polite');
     // Ways out of what the warning says (the Fast level where a length does not fit): buttons under it.
     const ways = el('div', 'fv-effort-ways'); ways.hidden = true;
     // The names under the track show the level; the heading does not repeat it.
-    header.append(label, custom, estimate);
+    header.append(label, custom, estimate, time);
     const rail = el('div', 'fv-effort-rail'); rail.tabIndex = 0;
     rail.setAttribute('role', 'slider'); rail.setAttribute('aria-label', label.textContent);
     rail.setAttribute('aria-valuemin', '0');
@@ -423,5 +426,16 @@ export function createSamplingEffort(t, {onChange, onPreview = () => {}, levels 
         setWays(list = []) {
             ways.replaceChildren(...list.map(way => { const b = el('button', 'fv-effort-way', way.label); b.type = 'button'; b.dataset.way = way.id; b.onclick = way.run; return b; }));
             ways.hidden = !list.length;
-        }, setEstimate(text, title = '', parts = 0) { estimate.textContent = text; if (parts > 1) estimate.dataset.parts = String(parts); else delete estimate.dataset.parts; if (title) estimate.title = title; else estimate.removeAttribute('title'); }, dispose};
+        },
+        // `short`: the time alone (the whole text when not given); `busy`: an estimate is on its way (a short placeholder).
+        setEstimate(text, title = '', parts = 0, {short = text, busy = false} = {}) {
+            // `title` (what the estimate leaves out, such as a prompt rewrite) is the page's hover card, never a native one.
+            estimate.textContent = text; if (parts > 1) estimate.dataset.parts = String(parts); else delete estimate.dataset.parts;
+            const tip = (node, use) => { if (use) { node.dataset.fvTipName = t('Generation time', '生成耗时'); node.dataset.fvTipUse = use; } else { delete node.dataset.fvTipName; delete node.dataset.fvTipUse; } };
+            tip(estimate, title ? [text, title].filter(Boolean).join(' · ') : '');
+            time.textContent = busy ? '' : short;
+            if (busy) time.dataset.busy = 'true'; else delete time.dataset.busy;
+            const whole = busy ? t('Estimating time…', '正在估算用时…') : [text, title].filter(Boolean).join(' · ');
+            tip(time, whole && (busy || whole !== short) ? whole : '');
+        }, dispose};
 }

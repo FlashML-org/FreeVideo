@@ -447,6 +447,28 @@ def kernel_check_lines(rows, limit=6, width=240):
     return ''.join('\n' + line for line in lines)
 
 
+# The lines kernel_check_lines writes under the cause: one per failed check ("<backend>: <its last line>"), and the summary
+# lines around them.
+_KERNEL_CHECK_LINE = re.compile(r'(?:Required linear kernel did not pass\.|No attention backend passed\.'
+                                r'|\d+ more failed checks are in the saved details\.|[a-z][a-z0-9-]*: .*)')
+
+
+def _without_kernel_check_lines(text):
+    """The failed kernel checks' cause without the lines kernel_check_lines put under it, when matching failure guidance.
+
+    Those lines tell the reader why each check failed; one that mentions memory, a denied file or a missing package must
+    not turn the card into that failure's guidance. The complete text stays in the caller's retained and copied output.
+    """
+    kept, below_cause = [], False
+    # A traceback also quotes the raising source line, so every line holding the cause is followed.
+    for line in text.split('\n'):
+        if below_cause and _KERNEL_CHECK_LINE.fullmatch(line):
+            continue
+        below_cause = KERNEL_CHECKS_FAILED in line
+        kept.append(line)
+    return '\n'.join(kept)
+
+
 def with_kernel_check_lines(error, hardware):
     """The error of failed GPU kernel checks followed by what each failed check reported; any other error as it is."""
     if not str(error).startswith(KERNEL_CHECKS_FAILED):
@@ -1171,7 +1193,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
     """
     if not value:
         return dict(title='', detail='', action='', kind='')
-    text = _without_ready_curl_diagnostics(str(value))
+    text = _without_kernel_check_lines(_without_ready_curl_diagnostics(str(value)))
     # Match only the cause position, never an echoed input or a log line below it.
     # Holder diagnostics follow this exact cause; they are not part of its signature.
     causes = [line.strip() for line in text.splitlines() if line.strip()]

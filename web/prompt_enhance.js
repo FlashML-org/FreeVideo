@@ -1,5 +1,6 @@
 import {isNetworkTypeError, connectionLostText, detectBrowserExtension, browserExtensionAdvice} from './browser_extension.js';
 import {parse as parseTimed} from './timed_prompt.js';
+import {keepShortWordsIn} from './i18n.js';
 
 // Words that ask a person to say something particular. Talk and chat are left out: people chatting in a cafe is
 // background voices, where unclear speech is what was asked for.
@@ -189,6 +190,8 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     cancel.dataset.fvTipName = t('Cancel', '取消'); cancel.dataset.fvTipUse = t('Stop rewriting; keep the prompt as written', '停止改写，保留原来的提示词');
     const status = el('div', null, 'fv-enhance-status'); status.setAttribute('role', 'status');
     const statusText = el('span', null, 'fv-enhance-status-text');
+    // A short Russian or Ukrainian word stays with the word after it each time the line changes (only those languages).
+    keepShortWordsIn(statusText);
     const meter = el('div', null, 'fv-enhance-meter'), fill = el('i');
     meter.setAttribute('role', 'progressbar'); meter.setAttribute('aria-valuemin', '0'); meter.setAttribute('aria-valuemax', '100');
     // The shared "Report a problem" button, handed in by the page.
@@ -315,7 +318,8 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     };
     // The feedback carries only the check's name, its category and whether the retry had run; the local counts stay on this computer.
     const checkFacts = check => ({check: check.name, check_category: check.category, check_retried: check.retried});
-    // Media labels the rewrite left out that the engine added at the end of the scene: labels only, as the box writes them.
+    // Media labels the rewrite left out that the engine added at the end of the scene: labels only; the note writes them
+    // as the box does (restore: "@Image2" on the picture page).
     const addedOf = row => (Array.isArray(row?.diagnostics?.references_added) ? row.diagnostics.references_added : [])
         .filter(each => typeof each === 'string' && /^<(?:Picture|Video|Audio) \d{1,2}>$/.test(each)).slice(0, 16);
     const addedText = labels => labels.length === 1
@@ -339,6 +343,13 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     // Other programs holding graphics memory, as the server measured them; no-break spaces keep name, size and unit on one line.
     const holderNames = holders => (Array.isArray(holders) ? holders : []).slice(0, 3)
         .map(row => `${String(row?.name || '').slice(0, 60)}\u00a0${((row?.bytes || 0) / 2 ** 30).toFixed(1)}\u00a0GiB`).join(t(', ', '、'));
+    // Closing the listed programs frees only what they hold: when that is less than the model was short, naming them
+    // would send the user to close programs for nothing, so the sentence says how much is missing instead (null: say the programs).
+    const shortOf = error => {
+        const short = error?.short, listed = (Array.isArray(error?.holders) ? error.holders : [])
+            .reduce((sum, row) => sum + (Number.isFinite(row?.bytes) && row.bytes > 0 ? row.bytes : 0), 0);
+        return Number.isFinite(short) && short > 0 && short > listed ? { short: Math.max(0.1, short / 2 ** 30).toFixed(1) } : null;
+    };
     const reasonOf = error => String(error?.message || '').replace(/[A-Za-z]:[\\/][^\s'"]*|\/[^\s'"]+\/[^\s'"]*/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
     // A dropped request names a browser extension only when the error carries evidence of one.
     const networkText = error => {
@@ -373,7 +384,10 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             ? t('The prompt and references are about {percent}% over the rewriting limit. Shorten the prompt or use fewer references, or use the original.',
                 '提示词和参考图超出改写上限约 {percent}%，请精简提示词或减少参考图，或使用原文。', contextNumbers(error))
             : t('The scene is too long for this model. Shorten it or use the original.', '内容超出改写模型容量，请精简或使用原文。'),
-        out_of_memory: holderNames(error?.holders)
+        out_of_memory: shortOf(error)
+            ? t('Not enough graphics memory to rewrite: about {short}\u00a0GiB more is needed, even with other programs closed. Use the original.',
+                '显存不足，无法改写：还差约 {short}\u00a0GiB，关闭其他程序也不够。请使用原文。', shortOf(error))
+            : holderNames(error?.holders)
             ? t('Not enough graphics memory to rewrite. In use: {programs}. Close the listed programs and rewrite again, or use the original.',
                 '显存不足，无法改写。正在占用：{programs}。关闭上述程序后可重新改写，或使用原文。', { programs: holderNames(error.holders) })
             : t('Not enough memory to rewrite. Close other GPU apps or use the original.', '改写时内存不足，请关闭其他显卡程序或使用原文。'),
@@ -405,7 +419,10 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             : error?.context
             ? t('The prompt and references are about {percent}% over the rewriting limit. Shorten them before rewriting again.', '提示词和参考图超出改写上限约 {percent}%，精简后可再改写。', contextNumbers(error))
             : t('The scene is too long for the rewrite model.', '内容超出改写模型容量。'),
-        out_of_memory: holderNames(error?.holders)
+        out_of_memory: shortOf(error)
+            ? t('Not enough graphics memory to rewrite: about {short}\u00a0GiB more is needed, even with other programs closed.',
+                '显存不足，无法改写：还差约 {short}\u00a0GiB，关闭其他程序也不够。', shortOf(error))
+            : holderNames(error?.holders)
             ? t('Not enough graphics memory to rewrite. In use: {programs}. Close the listed programs before rewriting again.',
                 '显存不足，无法改写。正在占用：{programs}。关闭上述程序后可重新改写。', { programs: holderNames(error.holders) })
             : t('Not enough memory to rewrite. Close other GPU apps before rewriting again.', '改写时内存不足，关闭其他显卡程序后可再改写。'),
@@ -528,7 +545,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
                     const check = row.error === 'invalid_output' ? checkOf(row) : null;
                     const context = row.error === 'context_length' ? contextOf(row) : null;
                     memoryFacts = row.error === 'out_of_memory' ? {...factsOf(row.diagnostics), ...failureOf(row)} : check ? checkFacts(check) : context ? {...context} : null;
-                    throw Object.assign(new Error(row.error || 'rewrite_failed'), {ramBytes: row.diagnostics?.ram_required_bytes, holders: row.gpu_holders, check, context});
+                    throw Object.assign(new Error(row.error || 'rewrite_failed'), {ramBytes: row.diagnostics?.ram_required_bytes, holders: row.gpu_holders, short: row.gpu_short_bytes, check, context});
                 }
                 if (row.phase === 'cancelled') throw new Error(action === 'install' ? 'download_failed' : 'cancelled');
                 if (disposed) throw new Error('cancelled');
@@ -642,7 +659,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             const restored = restore(result.text);
             if (edits !== versions.value.edits || !versions.accept(key, context(), display(restored), restored)) throw new Error('stale');
             const added = addedOf(result);
-            apply(); show(added.length ? addedText(added) : '', added.length ? 'note' : '', null, undefined, false);
+            apply(); show(added.length ? addedText(added.map(restore)) : '', added.length ? 'note' : '', null, undefined, false);
         };
         running = Promise.resolve().then(execute).catch(error => {
             // A cancel says nothing. A rewrite the user's own edit outdated is not used, and the line says so (until the
@@ -668,7 +685,10 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         unreadable_video: t('Could not read frames from this video. Choose another file.', '无法读取这个视频的画面，请换一个文件。'),
         unsupported_media: t('Only images and videos can be turned into a prompt.', '只能用图片或视频生成提示词。'),
         invalid_media: t('Could not read this image. Choose another file.', '无法读取这张图片，请换一个文件。'),
-        out_of_memory: holderNames(error?.holders)
+        out_of_memory: shortOf(error)
+            ? t('Not enough graphics memory to write the prompt: about {short}\u00a0GiB more is needed, even with other programs closed. Write the prompt yourself instead.',
+                '显存不足，无法生成提示词：还差约 {short}\u00a0GiB，关闭其他程序也不够。请自己写提示词。', shortOf(error))
+            : holderNames(error?.holders)
             ? t('Not enough graphics memory. In use: {programs}. Close them and try again.', '显存不足，无法生成提示词。正在占用：{programs}。关闭后再试。', { programs: holderNames(error.holders) })
             : t('Not enough graphics memory. Close other GPU apps and try again.', '显存不足，请关闭其他显卡程序后再试。'),
         ram_space: t('Loading needs about {size} GiB of free RAM. Close other programs and try again.', '加载需约 {size} GiB 可用内存，请关闭其他程序后再试。', { size: gib(error?.ramBytes || ramBytes) }),

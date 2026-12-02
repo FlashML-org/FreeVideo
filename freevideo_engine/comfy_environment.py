@@ -39,6 +39,24 @@ def configure_control(command, environment):
     return [*command, '--cpu'], env
 
 
+def native_allocator(env):
+    """``env`` with CUDA's native caching allocator where ComfyUI had chosen the asynchronous one.
+
+    ComfyUI turns ``backend:cudaMallocAsync`` on in its own process and every child inherits it. The video worker
+    names its allocator itself; the picture and prompt workers take this one, so their card memory is counted by the
+    allocator their placement plans were measured with."""
+    selected = env.get('PYTORCH_ALLOC_CONF', env.get('PYTORCH_CUDA_ALLOC_CONF'))
+    if not selected or 'cudaMallocAsync' not in selected:
+        return env
+    options = ['backend:native' if option.strip() == 'backend:cudaMallocAsync' else option
+               for option in selected.split(',')]
+    if 'backend:native' not in options:
+        options.insert(0, 'backend:native')
+    value = ','.join(option for option in options if 'cudaMallocAsync' not in option)
+    env.update(PYTORCH_ALLOC_CONF=value, PYTORCH_CUDA_ALLOC_CONF=value)
+    return env
+
+
 def isolated_environment(root, source, environ=None):
     """Remove inherited Python/package targets only in the engine's child."""
     from .proxy import inherited

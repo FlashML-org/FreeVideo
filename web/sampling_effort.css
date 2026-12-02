@@ -8,6 +8,8 @@
 .fv-effort-heading{display:flex;align-items:baseline;gap:8px;margin:0 0 10px;color:var(--fv-muted,#969a9f);font:12px/1.5 var(--fv-font,system-ui)}
 /* A held phrase in the estimate (" · includes first-time setup") has no break inside; a column narrower than it breaks
    it anywhere rather than spilling over. */
+/* The time alone (sampling_effort.js) shows only where a layout places it (panel_shell.css). */
+.fv-effort-time{display:none}
 .fv-effort-estimate{margin-left:auto;font-variant-numeric:tabular-nums;text-align:right;font-size:11px;overflow-wrap:anywhere}
 .fv-effort-warning{margin:-4px 0 10px;color:var(--fv-warning);font:11px/1.5 var(--fv-font,system-ui);text-align:left;text-wrap:pretty}
 /* The Fast level's download line in the same window: no one-character last line. */

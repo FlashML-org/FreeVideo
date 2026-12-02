@@ -236,7 +236,12 @@ def initialize(root, progress=lambda **kw: None):
         # foreign ready machine.json or precompiled GPU cache ships in a ZIP.
         from .kernel_capabilities import available_backends, readiness, receipt_path
         progress(stage='gpu', detail='Testing acceleration', done=0, total=1)
-        available_backends(hardware)
+        try:
+            available_backends(hardware)
+        except RuntimeError as error:
+            # A launcher error arrives as pasted text: it names each failed check and its last line, as a request's does.
+            from .failure_details import with_kernel_check_lines
+            raise with_kernel_check_lines(error, hardware) from None
         if machine['prepared_format'] == 'int8_convrot':
             rows = json.loads(io_path(receipt_path()).read_text(encoding='utf-8')).get('kernel_probes', [])
             if not readiness(rows).get('int8_ready'):
