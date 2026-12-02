@@ -2325,6 +2325,11 @@ def clone(target, url, commit, *, sparse=None, partial=False, run=None, network=
     network = installed_plan(env) if network is None else network
     env = proxy_environment(env)
     env.update(GIT_TERMINAL_PROMPT='0', GIT_HTTP_LOW_SPEED_LIMIT='1024', GIT_HTTP_LOW_SPEED_TIME='20')
+    # Git refuses a repository whose folder it cannot show to belong to the current user (a drive without owners, such as
+    # exFAT, a network or removable drive, or a folder made by another account) and then answers `git config` in it with
+    # "not in a git directory". The repositories handled here are FreeVideo's own; the setting reaches only these Git
+    # processes and is never written to a file.
+    env['GIT_CONFIG_PARAMETERS'] = ' '.join(filter(None, (env.get('GIT_CONFIG_PARAMETERS', '').strip(), git_parameter('safe.directory=*'))))
     git = env.get('FREEVIDEO_GIT') or 'git'
     replacing = False
     if io_path(target).exists():
@@ -2401,7 +2406,7 @@ def clone(target, url, commit, *, sparse=None, partial=False, run=None, network=
                 # repository again a few times before giving up with a plain explanation.
                 for pause in REPOSITORY_RETRY_SECONDS:
                     event(network, category='git', source=name, route=route, file=target.name, action='repository-missing',
-                          commit=commit, wait_seconds=pause)
+                          commit=commit, wait_seconds=pause, head_present=io_path(work / '.git' / 'HEAD').is_file())
                     try:
                         remove_tree(work)
                     except OSError:
