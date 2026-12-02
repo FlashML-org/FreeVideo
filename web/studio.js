@@ -1681,6 +1681,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
         }[kind]();
     }
     function refreshFast() { showEffortEstimate(); if (qualityChip.element.isConnected) qualityChip.place(); }
+    // An estimate without its first-time setup phrase: the time alone, for the Quality title's line (the phrase is its hover card).
+    function timeAlone(text) { const note = setupNote(t); return text && text.endsWith(note) ? text.slice(0, -note.length) : text; }  // a declaration: the Fast level path uses it while the panel opens
     function showEffortEstimate(steps = Number(baseSteps.value), twoPassPlan = twoPass.checked, cache = stepCacheNow(), factor = upscaleNow()) {
         effort.setWarning(''); effort.setWays();
         // The time shown for the current plan goes with its request (a previewed level is not the plan).
@@ -1689,7 +1691,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (!arguments.length && fastOn()) {
             // Its time where the planner has one; a video made in parts is sampled at Light.
             const cell = fastCell();
-            effort.setEstimate(cell?.fits ? cell.estimate : '', cell?.fits && cell.estimate ? rewriteTip(rewriteExtra()) : '');
+            effort.setEstimate(cell?.fits ? cell.estimate : '', cell?.fits && cell.estimate ? rewriteTip(rewriteExtra(), true) : '', 0, {short: timeAlone(cell?.fits ? cell.estimate : '')});
             if (cell?.fits && cell.estimate && cell.seconds > 0) show({estimate_seconds: cell.seconds});
             // In the three-column Quality section this sentence is the level's own line, under the levels (sayLevel), so the
             // levels do not move; the Quality window keeps it above them.
@@ -1707,7 +1709,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if ((lengthControl.capabilityState === 'pending' || lengthControl.capabilityState === 'unavailable')
             && (lengthControl.needsPlan || lengthControl.plan?.count > 1)) {
             const waiting = lengthControl.estimating ? t('Estimating time…', '正在估算用时…') : '';
-            effort.setEstimate([parts, waiting].filter(Boolean).join(' · '), '', lengthControl.plan?.count > 1 ? lengthControl.plan.count : 0);
+            effort.setEstimate([parts, waiting].filter(Boolean).join(' · '), '', lengthControl.plan?.count > 1 ? lengthControl.plan.count : 0, {short: '', busy: Boolean(waiting)});
             return;
         }
         if (lengthControl.plan?.single && Number(seconds.value) > 60) { effort.setEstimate(''); return; }
@@ -1717,14 +1719,15 @@ export function openStudio(node, {extendFrom = null} = {}) {
             const seconds = steps === Number(baseSteps.value) && twoPassPlan === twoPass.checked && cache === stepCacheNow() && factor === upscaleNow()
                 ? sumPartEstimates(plan, lengthControl.estimate) : null;
             effort.setEstimate(seconds > 0 ? t('{count} parts · about {minutes} min', '分 {count} 段 · 约 {minutes} 分钟', { count: plan.count, minutes: Math.ceil(seconds / 60) })
-                : t('{count} parts', '分 {count} 段', { count: plan.count }), '', plan.count);
+                : t('{count} parts', '分 {count} 段', { count: plan.count }), '', plan.count,
+                {short: seconds > 0 ? t('About {minutes} min', '约 {minutes} 分钟', { minutes: Math.ceil(seconds / 60) }) : ''});
             show(partsShown(seconds, plan));
             return;
         }
         const rewriting = rewriteExtra();
         const rangeEstimate = capabilityView?.estimate(steps, twoPassPlan, arguments.length ? 3 : Number(refineSteps.value), cache, factor, rewriting);
         if (rangeEstimate) {
-            effort.setEstimate(rangeEstimate, rewriteTip(rewriting));
+            effort.setEstimate(rangeEstimate, rewriteTip(rewriting, true), 0, {short: timeAlone(rangeEstimate)});
             show({estimate_seconds: capabilityView.estimateSeconds(steps, twoPassPlan, arguments.length ? 3 : Number(refineSteps.value), cache, factor, rewriting)});
             effort.setWarning(capabilityView.warning(steps, twoPassPlan, arguments.length ? 3 : Number(refineSteps.value), cache, factor));
             return;
@@ -1742,7 +1745,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const high = Math.max(low + 1, Math.ceil((estimate.high_seconds + rewriting) / scale));
         const unit = minutes ? t('min', '分钟') : t('s', '秒');
         const extra = estimate.includes_text_encoding ? '' : t(' + prompt', ' + 提示词准备');
-        effort.setEstimate(`${t('~', '约 ')}${low}–${high} ${unit}${extra}`, rewriteTip(rewriting));
+        effort.setEstimate(`${t('~', '约 ')}${low}–${high} ${unit}${extra}`, rewriteTip(rewriting, true));
         show({estimate_range: [estimate.low_seconds + rewriting, estimate.high_seconds + rewriting]});
     }
     function refreshEffortEstimate(force = false) {
