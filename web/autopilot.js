@@ -100,7 +100,8 @@ export function openAutopilotView(node, {studio = null, initialPrompt = '', init
         // The card gives way to the conversation: typing can start at once.
         const arrived = talking && chat.element.hidden && (card.element.contains(document.activeElement) || document.activeElement === lamp);
         // A check that failed keeps the card up: its retry is the way back.
-        card.element.hidden = !(ready || on === 'unknown') || talking; chat.element.hidden = !talking;
+        // Not ready (no private token this startup): the card says to restart.
+        card.element.hidden = !(ready || on === 'unknown' || on === 'not_ready') || talking; chat.element.hidden = !talking;
         body.dataset.view = talking ? 'chat' : 'connect';
         if (talking) chat.sync();
         if (arrived) chat.input.focus();

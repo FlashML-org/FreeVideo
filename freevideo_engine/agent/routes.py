@@ -854,8 +854,9 @@ def register():
         from .guide import connection_discovery
         root = installation_root()
         if root in token_failures:
-            # No token this startup: the same single answer as when it is off, so the page shows no agent controls.
-            return reply({'enabled': False})
+            # No token this startup: not on, but not switched off either. The page keeps its Autopilot entry and says to
+            # restart (reason not_ready), where an interface switched off (FREEVIDEO_AGENT=0) shows no agent controls.
+            return reply({'enabled': False, 'reason': 'not_ready'})
         return reply(connection_discovery(root, request.scheme + '://' + request.host, request[query_key].get('lang')))
 
     @routes.get('/freevideo/agent/session')
