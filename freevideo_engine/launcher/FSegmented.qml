@@ -71,13 +71,17 @@ Rectangle {
         : mode === "rows" ? (options.length >= 4 && options.length % 2 === 0 ? options.length / 2 : 1) : Math.max(1, options.length)
     readonly property int lines: Math.ceil(Math.max(1, options.length) / columns)
     readonly property real cell: compact ? theme.heightSm - 10 : theme.heightSm - 4
-    // The keyboard: the set is one Tab stop (the chosen one, else the first). On a line ←/→, in a list ↑/↓, in two rows
-    // also ↑/↓ by a row; Home and End go to the ends; moving wraps and chooses, as radio buttons do.
+    // The keyboard: the set is one Tab stop (the chosen one, else the first). A set of choices takes all four arrows, as
+    // radio buttons do: ←/↑ the previous choice, →/↓ the next, however it stands. Page tabs (wrap: "rows") take ←/→ on a
+    // line, ↑/↓ one per row, and in two rows also ↑/↓ by a row. Home and End go to the ends; moving wraps and chooses.
     readonly property int tabStop: currentIndex >= 0 ? currentIndex : 0
     function keyMove(from, event) {
         var n = options.length, to = -1
         var list = columns === 1 && n > 1
-        if (event.key === Qt.Key_Right && !list) to = (from + 1) % n
+        var choices = wrap !== "rows"
+        if (choices && (event.key === Qt.Key_Right || event.key === Qt.Key_Down)) to = (from + 1) % n
+        else if (choices && (event.key === Qt.Key_Left || event.key === Qt.Key_Up)) to = (from - 1 + n) % n
+        else if (event.key === Qt.Key_Right && !list) to = (from + 1) % n
         else if (event.key === Qt.Key_Left && !list) to = (from - 1 + n) % n
         else if (event.key === Qt.Key_Down && (list || columns < n)) to = (from + (list ? 1 : columns)) % n
         else if (event.key === Qt.Key_Up && (list || columns < n)) to = (from - (list ? 1 : columns) + n * columns) % n
