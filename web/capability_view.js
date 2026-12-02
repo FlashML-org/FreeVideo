@@ -431,7 +431,8 @@ export function createCapabilityView({node, api, t, getState, onPick, onEstimate
         // does not, why (the limit past this size's longest length) and the planner's ways out.
         const fast = grid?.fast_mode;
         // Read from the grid alone: the chart's surface follows the steps of a plain level, which the Fast level has not.
-        if (!fast?.listed) return null;
+        // A Mac's answer is the listing alone (fast_only, no sizes or lengths): nothing to read for this size there.
+        if (!fast?.listed || !Array.isArray(grid.sizes) || !Array.isArray(grid.lengths)) return null;
         const i = grid.sizes.findIndex(s => s.width === Number(value(node, 'width')) && s.height === Number(value(node, 'height')));
         if (i < 0) return null;
         // A listed length is read from its cell; any other from the longest request that fits this size (the frames a
