@@ -47,6 +47,7 @@ def _shipped():
     try:
         from . import network
         addresses += [url for table in network.SOURCES.values() for url in table.values()]
+        addresses += [network.SOURCES['github'][name] + path for name, table in network.MIRROR_PATHS.items() for path in table.values()]
         addresses += list(network.PYTHON_MIRRORS.values())
     except Exception:
         pass

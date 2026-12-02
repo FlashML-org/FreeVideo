@@ -564,11 +564,19 @@ def route_environment(network, family, name, env=None, route=None):
     return proxy.environment(env, selected, git=family == 'git')
 
 
+# Repositories the GitHub mirror refuses (HTTP 403) under their current name and still serves under an earlier name
+# that GitHub answers with the same repository. Only the mirror's address changes; GitHub itself is asked for the
+# published address, and a Git download is still checked against its pinned commit.
+MIRROR_PATHS = {'ghfast': {'/comfy-org/comfyui.git': '/comfyanonymous/ComfyUI.git'}}
+
+
 def urls(network, family, original, env=None):
     origin = SOURCES[family]['official']
     if not original.startswith(origin + '/'):
         return [('original', original)]
-    return [(name, source_url(family, name, env) + original[len(origin):]) for name in ordered(network, family)]
+    path = original[len(origin):]
+    return [(name, source_url(family, name, env) + MIRROR_PATHS.get(name, {}).get(path.lower(), path))
+            for name in ordered(network, family)]
 
 
 def event(network, **details):
