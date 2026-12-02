@@ -10,8 +10,13 @@ foreach ($name in @('PYTHONPATH', 'PYTHONUTF8', 'PYTHONIOENCODING', 'UV_PYTHON_I
     $freevideoSavedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 try {
-    if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitOperatingSystem) {
-        throw 'Use native Windows x64, or the Linux ./freevideo entry point.'
+    # Windows is asked through .NET: the OS environment variable can be changed on a computer, and PowerShell 7 on
+    # Linux or macOS reports Unix here.
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+        throw 'This command needs Windows. On Linux, run ./freevideo instead.'
+    }
+    if (-not [Environment]::Is64BitOperatingSystem) {
+        throw 'FreeVideo needs 64-bit Windows. This Windows is 32-bit.'
     }
     . (Join-Path $PSScriptRoot 'freevideo_engine\windows_bootstrap.ps1')
     $env:PYTHONPATH = $PSScriptRoot
