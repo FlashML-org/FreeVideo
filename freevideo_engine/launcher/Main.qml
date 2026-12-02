@@ -84,8 +84,41 @@ ApplicationWindow {
                 return whole.slice(0, whole.length - name.length - 1) + hold(name) + whole.slice(-1)
             })
     }
+    // Russian and Ukrainian: a one- or two-letter preposition, conjunction or negation stays on the line of the word after
+    // it (the page's SHORT_WORDS in web/i18n.js). Done where the text is shown; the language files keep plain spaces.
+    readonly property var shortWords: ({
+        ru: ["в", "во", "к", "ко", "с", "со", "о", "об", "от", "до", "по", "за", "на", "из", "у", "и", "а", "но", "да", "не", "ни"],
+        uk: ["в", "у", "з", "із", "зі", "о", "до", "на", "по", "за", "від", "і", "й", "а", "та", "чи", "не", "ні"]
+    })
+    function holdShortWords(text, language) {
+        const words = shortWords[String(language || uiLanguage).split("-")[0]]
+        if (!words) return text
+        const list = words.slice().sort((a, b) => b.length - a.length).join("|")
+        const pattern = new RegExp("(^|[^A-Za-z0-9\u00c0-\u024f\u0400-\u04ff\u2019'\-])(" + list + ") ", "gi")
+        let out = String(text ?? ""), before
+        // Two short words in a row ("и в") are joined one pass at a time.
+        do { before = out; out = out.replace(pattern, function (whole, lead, word) { return lead + word + "\u00a0" }) } while (out !== before)
+        return out
+    }
+    // Whether words fit beside a button in a row of the given width: every word whole on its line and the words in at most
+    // two lines (ideographs break between characters). The row's button goes under the words otherwise.
+    FontMetrics { id: bodyMetrics; font.family: backend.fontFamily; font.pixelSize: theme.body }
+    FontMetrics { id: microMetrics; font.family: backend.fontFamily; font.pixelSize: theme.micro }
+    function fitsBeside(room, title, note) {
+        if (room <= 0) return false
+        const ideographs = /[\u2e80-\u9fff\uf900-\ufaff]/
+        const fits = (text, metrics) => {
+            const words = String(text || "").split(/[ \t\n]+/).filter(w => w)
+            for (const word of words) {
+                const widest = ideographs.test(word) ? Math.max(...Array.from(word).map(c => metrics.advanceWidth(c))) : metrics.advanceWidth(word)
+                if (widest > room) return false
+            }
+            return metrics.advanceWidth(String(text || "")) <= room * 2
+        }
+        return fits(title, bodyMetrics) && fits(note, microMetrics)
+    }
     function t(en, zh, values) {
-        return holdNames(translated(en, zh, values))
+        return holdShortWords(holdNames(translated(en, zh, values)))
     }
     function translated(english, chinese, values) {
         if (uiLanguage === "zh-Hans") return fill(chinese, values)
@@ -1473,6 +1506,8 @@ ApplicationWindow {
             anchors.fill: parent; spacing: 18
             RowLayout { Layout.fillWidth: true; FText { text: t("Settings", "设置"); font.pixelSize: theme.section + 2; font.weight: Font.DemiBold; Layout.fillWidth: true } FButton { text: "×"; Accessible.name: t("Close settings", "关闭设置"); implicitWidth: 36; implicitHeight: theme.height; leftPadding: 4; rightPadding: 4; flat: true; onClicked: settingsOpen = false } }
             FSegmented {
+                // Page tabs: two rows of equal tabs when their names do not fit on one.
+                objectName: "settingsTabs"; wrap: "rows"
                 Layout.fillWidth: true; current: settingsTab; onPicked: function(value) { settingsTab = value }
                 options: [{value: "downloads", label: t("Downloads", "下载")}, {value: "general", label: t("Preferences", "偏好")}, {value: "advanced", label: t("Environment", "环境")}]
             }
@@ -1503,19 +1538,21 @@ ApplicationWindow {
                         FGroup {
                             Layout.fillWidth: true; title: t("Download source", "下载源")
                             FSegmented {
-                                Layout.fillWidth: true; current: s.source; onPicked: function(value) { backend.selectSource(value) }
+                                objectName: "sourceChoice"; Layout.fillWidth: true; current: s.source; onPicked: function(value) { backend.selectSource(value) }
                                 options: [{value: "auto", label: t("Automatic", "自动选择")}, {value: "official", label: "Hugging Face"}, {value: "hf-mirror", label: t("HF Mirror", "HF 镜像")}, {value: "modelscope", label: t("ModelScope", "魔搭")}]
                             }
                             FText { text: t("Downloads continue from the new source, keeping progress where supported.", "切换后继续下载，支持续传的文件会保留进度。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                             FDivider {}
-                            RowLayout {
-                                Layout.fillWidth: true; spacing: 12
+                            GridLayout {
+                                // The button goes under the words when beside them a word would have to break.
+                                Layout.fillWidth: true; columnSpacing: 12; rowSpacing: 8
+                                columns: fitsBeside(width - speedTestButton.implicitWidth - columnSpacing, speedTitle.text, speedNote.text) ? 2 : 1
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 2
-                                    FText { text: t("Connection speed", "连接速度"); Layout.fillWidth: true }
-                                    FText { text: s.probe.status === "running" ? t("Testing sources: {done}/{total}", "正在测速：{done}/{total}", {done: s.probe.progress?.done || 0, total: s.probe.progress?.total || "…"}) : t("Compare sources on this computer.", "比较本机下载源速度。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                                    FText { id: speedTitle; text: t("Connection speed", "连接速度"); Layout.fillWidth: true }
+                                    FText { id: speedNote; text: s.probe.status === "running" ? t("Testing sources: {done}/{total}", "正在测速：{done}/{total}", {done: s.probe.progress?.done || 0, total: s.probe.progress?.total || "…"}) : t("Compare sources on this computer.", "比较本机下载源速度。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                                 }
-                                FButton { text: s.probe.status === "running" ? t("Testing…", "测速中…") : t("Test speed", "测速"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; enabled: s.probe.status !== "running"; onClicked: backend.speedTest() }
+                                FButton { id: speedTestButton; objectName: "speedTestButton"; text: s.probe.status === "running" ? t("Testing…", "测速中…") : t("Test speed", "测速"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; enabled: s.probe.status !== "running"; onClicked: backend.speedTest() }
                             }
                             FText { visible: !!s.probe.error; text: s.probe.error || ""; font.pixelSize: theme.micro; color: theme.danger; Layout.fillWidth: true }
                             FText { visible: !!s.probe.network_unavailable; text: t("No sources reachable. Check your network or connection mode.", "下载源均无法连接，请检查网络或切换连接模式。"); font.pixelSize: theme.micro; color: theme.danger; Layout.fillWidth: true }
@@ -1534,10 +1571,11 @@ ApplicationWindow {
                             Layout.fillWidth: true; title: t("Hugging Face token · optional", "Hugging Face 令牌 · 可选")
                             FField { Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: s.token_set ? t("Token set for this session", "本次已设置令牌") : "hf_…"; enabled: !s.busy; onEditingFinished: backend.edit("token", text) }
                             FText { objectName: "tokenError"; visible: s.field_error.key === "token"; text: visible ? s.field_error.message : ""; color: theme.danger; font.pixelSize: theme.micro; Layout.fillWidth: true }
-                            RowLayout {
-                                Layout.fillWidth: true; spacing: 12
-                                FText { text: t("Use your account's download quota. Kept for this session only.", "使用账号下载额度，仅本次打开有效。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
-                                FButton { text: t("Get a token ↗", "获取令牌 ↗"); flat: true; implicitHeight: theme.heightSm - 2; font.pixelSize: theme.micro + 1; onClicked: backend.link("https://huggingface.co/settings/tokens") }
+                            GridLayout {
+                                Layout.fillWidth: true; columnSpacing: 12; rowSpacing: 4
+                                columns: fitsBeside(width - tokenLinkButton.implicitWidth - columnSpacing, "", tokenNote.text) ? 2 : 1
+                                FText { id: tokenNote; text: t("Use your account's download quota. Kept for this session only.", "使用账号下载额度，仅本次打开有效。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                                FButton { id: tokenLinkButton; objectName: "tokenLinkButton"; text: t("Get a token ↗", "获取令牌 ↗"); flat: true; implicitHeight: theme.heightSm - 2; font.pixelSize: theme.micro + 1; onClicked: backend.link("https://huggingface.co/settings/tokens") }
                             }
                         }
                     }
@@ -1557,14 +1595,17 @@ ApplicationWindow {
                                 }
                             }
                             FDivider {}
-                            RowLayout {
-                                Layout.fillWidth: true; spacing: 12
+                            GridLayout {
+                                // Beside the words while they keep a fair width; under them in a narrow window, so no word breaks.
+                                objectName: "updatesRow"
+                                Layout.fillWidth: true; columnSpacing: 12; rowSpacing: 8
+                                columns: fitsBeside(width - checkUpdatesButton.implicitWidth - columnSpacing, updatesTitle.text, updatesNote.text) ? 2 : 1
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 2
-                                    FText { text: t("Updates", "更新"); Layout.fillWidth: true }
-                                    FText { text: t("Settings are kept in Documents across updates.", "设置保存在文档目录中，更新后保留。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                                    FText { id: updatesTitle; text: t("Updates", "更新"); Layout.fillWidth: true }
+                                    FText { id: updatesNote; text: t("Settings are kept in Documents across updates.", "设置保存在文档目录中，更新后保留。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                                 }
-                                FButton { objectName: "checkUpdatesButton"; text: s.update.check_requested ? s.update.check_text : t("Check for updates", "检查更新"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; onClicked: { manualUpdate = true; backend.checkUpdates("") } }
+                                FButton { id: checkUpdatesButton; objectName: "checkUpdatesButton"; text: s.update.check_requested ? s.update.check_text : t("Check for updates", "检查更新"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; onClicked: { manualUpdate = true; backend.checkUpdates("") } }
                             }
                             FButton { text: t("Version & release notes", "版本与更新说明") + " · " + releaseVersion(currentRelease); flat: true; Layout.fillWidth: true; onClicked: releaseNotesOpen = true }
                         }
