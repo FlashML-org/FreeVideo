@@ -388,13 +388,14 @@ function fillNotes(body, cn) {
         heading.dataset.fvTipName = displayVersion(release); heading.dataset.fvTipUse = build.textContent;
         const notes = localizedNotes(release, cn), summary = document.createElement('p');
         summary.textContent = notes?.summary || t('No release notes were included with this version.', '此版本未附带更新说明。'); section.append(summary);
-        section.append(changeList(notes?.changes));
+        section.append(changeList(notes?.changes, {fold: t}));
         if (release === value?.available) {
             for (const row of earlierNotes(release, value?.current_release?.product_version)) {
-                const earlier = localizedNotes(row, cn);
-                const name = document.createElement('h4'); name.textContent = 'v' + row.product_version;
-                const text = document.createElement('p'); text.textContent = earlier?.summary || '';
-                section.append(name, text, changeList(earlier?.changes));
+                // A version it skips: its number and summary; its changes open from the number.
+                const earlier = localizedNotes(row, cn), list = changeList(earlier?.changes, {fold: t});
+                const name = document.createElement('h4'), text = document.createElement('p'); text.textContent = earlier?.summary || '';
+                if (list.childElementCount) name.append(foldButton('v' + row.product_version, list, t)); else name.textContent = 'v' + row.product_version;
+                section.append(name, text, list);
             }
         }
         body.append(section);
@@ -438,13 +439,45 @@ function noteRows(release, cn) {
     if (notes?.changes?.length) rows.push(changeList(notes.changes));
     return rows;
 }
-// The changes as "label + sentence" rows (the update window and Settings › Version & updates alike).
-function changeList(changes) {
+// A change's first sentence, and the rest ('' when it has one). A full stop ends a sentence only before a space, so
+// "0.6.18" or "e.g.x" stay whole; the Chinese marks end one where they stand.
+export function firstSentence(text) {
+    const match = /^([\s\S]+?(?:[.!?](?=\s)|[。！？]))\s*([\s\S]+)$/.exec(String(text ?? '').trim());
+    return match ? [match[1], match[2]] : [String(text ?? '').trim(), ''];
+}
+let folds = 0;
+// A button that shows or hides `target` (hidden at first) and says which on its own (aria-expanded; the hover card
+// offers to expand while it is closed).
+function foldButton(label, target, t) {
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'fv-release-fold';
+    const words = document.createElement('span'); words.className = 'fv-release-fold-words'; words.textContent = label;
+    const mark = document.createElement('span'); mark.className = 'fv-release-fold-mark'; mark.setAttribute('aria-hidden', 'true');
+    button.append(words, mark);
+    target.id ||= 'fv-release-fold-' + ++folds; target.hidden = true;
+    button.setAttribute('aria-controls', target.id);
+    const paint = () => {
+        button.setAttribute('aria-expanded', String(!target.hidden));
+        button.dataset.fvTipName = label;
+        if (target.hidden) button.dataset.fvTipUse = t('Expand', '展开'); else delete button.dataset.fvTipUse;
+    };
+    button.onclick = () => { target.hidden = !target.hidden; paint(); };
+    paint();
+    return button;
+}
+// The changes as "label + sentence" rows (the update window and Settings › Version & updates alike). With `fold` (a
+// translator), a change of more than one sentence shows its first and opens to the rest.
+function changeList(changes, {fold = null} = {}) {
     const list = document.createElement('ul'); list.className = 'fv-release-list';
     for (const item of changes || []) {
         const [topic, sentence] = splitChange(item), row = document.createElement('li');
         if (topic) { const tag = document.createElement('span'); tag.className = 'fv-release-tag'; tag.textContent = topic; row.append(tag); }
-        const text = document.createElement('span'); text.className = 'fv-release-text'; text.textContent = sentence; row.append(text);
+        const text = document.createElement('span'); text.className = 'fv-release-text';
+        const [first, rest] = fold ? firstSentence(sentence) : [sentence, ''];
+        if (rest) {
+            const more = document.createElement('span'); more.className = 'fv-release-more'; more.textContent = rest;
+            text.append(foldButton(first, more, fold), more);
+        } else text.textContent = sentence;
+        row.append(text);
         list.append(row);
     }
     return list;
