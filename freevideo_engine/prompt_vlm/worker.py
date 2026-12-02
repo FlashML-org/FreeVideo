@@ -586,7 +586,7 @@ def run_mode(folder, value, stats):
 
 def image(folder, value, stats):
     """One rewritten picture prompt, with the reference pictures in view; text leaves only via stdout."""
-    from .rules import (IMAGE_INPUT_TOKENS, IMAGE_OUTPUT_TOKENS, ContextLength, InvalidOutput, image_caption,
+    from .rules import (IMAGE_INPUT_TOKENS, IMAGE_OUTPUT_TOKENS, ContextLength, InvalidOutput, image_caption_added,
                         image_instruction, image_picture_text, image_style, image_tokens, image_user_text)
     limit = IMAGE_OUTPUT_TOKENS
     stats.update(stage='imports', pid=os.getpid(), image_count=len(value['media']), mode='image', answer_tokens=limit,
@@ -630,7 +630,9 @@ def image(folder, value, stats):
         stats.setdefault('output_rejections', []).append(error.details)
         raise error
     try:
-        caption = image_caption(text, value)
+        caption, added = image_caption_added(text, value)
+        if added:
+            stats['references_added'] = added
     except ValueError as error:
         if hasattr(error, 'details'):
             stats.setdefault('output_rejections', []).append(error.details)

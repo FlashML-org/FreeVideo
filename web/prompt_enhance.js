@@ -315,7 +315,8 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     };
     // The feedback carries only the check's name, its category and whether the retry had run; the local counts stay on this computer.
     const checkFacts = check => ({check: check.name, check_category: check.category, check_retried: check.retried});
-    // Media labels the rewrite left out that the engine added at the end of the scene: labels only, as the box writes them.
+    // Media labels the rewrite left out that the engine added at the end of the scene: labels only; the note writes them
+    // as the box does (restore: "@Image2" on the picture page).
     const addedOf = row => (Array.isArray(row?.diagnostics?.references_added) ? row.diagnostics.references_added : [])
         .filter(each => typeof each === 'string' && /^<(?:Picture|Video|Audio) \d{1,2}>$/.test(each)).slice(0, 16);
     const addedText = labels => labels.length === 1
@@ -642,7 +643,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             const restored = restore(result.text);
             if (edits !== versions.value.edits || !versions.accept(key, context(), display(restored), restored)) throw new Error('stale');
             const added = addedOf(result);
-            apply(); show(added.length ? addedText(added) : '', added.length ? 'note' : '', null, undefined, false);
+            apply(); show(added.length ? addedText(added.map(restore)) : '', added.length ? 'note' : '', null, undefined, false);
         };
         running = Promise.resolve().then(execute).catch(error => {
             // A cancel says nothing. A rewrite the user's own edit outdated is not used, and the line says so (until the
