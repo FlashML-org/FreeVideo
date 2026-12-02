@@ -658,7 +658,11 @@ class Service:
                                   freed=waited['freed'] + freed)
                     self.progress(dict(gpu_wait=dict(waited)))
             if not freed:
-                self.progress(dict(phase='failed', error='out_of_memory', gpu_holders=self.gpu_holders(machine)))
+                failure = dict(phase='failed', error='out_of_memory', gpu_holders=self.gpu_holders(machine))
+                # How much more the model needed than it could use: the page says when closing the listed programs cannot free it.
+                if short is not None:
+                    failure['gpu_short_bytes'] = short
+                self.progress(failure)
                 return
             with self.mutex:
                 for key in ('error', 'exception', 'error_details', 'oom_source', 'gpu_holders', 'gpu_short_bytes'):
