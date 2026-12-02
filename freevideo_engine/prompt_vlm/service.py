@@ -238,7 +238,7 @@ class Service:
                 self.prestart_cleanup_threads.discard(threading.current_thread())
 
     def environment(self, root):
-        from ..comfy_environment import isolated_environment
+        from ..comfy_environment import isolated_environment, native_allocator
         from ..comfy_bridge import source_root
         from .worker import PRESTART_ENV
         from .. import processes, resident_process
@@ -246,7 +246,9 @@ class Service:
         # No inherited lease, handle, session or prestart mode in an idle worker.
         for name in ('FREEVIDEO_RUNTIME_LOCK_FD', processes.HANDLE_ENV, resident_process.ENV, PRESTART_ENV):
             env.pop(name, None)
-        return env
+        # The placement is planned for the native allocator under the Windows limit. Under ComfyUI's asynchronous one
+        # that limit counts only live tensors: its pool keeps the streamed layers' freed copies until the card is full.
+        return native_allocator(env)
 
     @staticmethod
     def spawn(root, machine, env, descriptor=None):
