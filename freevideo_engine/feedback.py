@@ -57,6 +57,13 @@ HARDWARE_KEYS = ('gpu_name', 'vram_total', 'ram_total', 'system', 'architecture'
 MEMORY_KEYS = ('physical_available_bytes', 'commit_available_bytes', 'available_bytes', 'total_bytes')
 
 
+# A compiler's line (and column) right after a file name on a Windows drive or share path ("x.cu(42): warning ...",
+# MSVC and nvcc): a Windows folder name holds no colon, so what follows is the reason, whatever the file type.
+# web/error_panel.js COMPILER_LINE reads it the same way.
+COMPILER_LINE = re.compile(r'\.[A-Za-z0-9]{1,12}(?=\(\d+(?:,\d+)?\):)')
+WINDOWS_PLACE = re.compile(r'(?i:file:(?://[^/\s"\'<>]*)?/*)?(?:[A-Za-z]:[\\/]|\\\\)')
+
+
 def _place(match):
     value = match.group(0)
     code = WINDOWS_CODE_AT_END.search(value)
@@ -65,6 +72,9 @@ def _place(match):
     last = re.split(r'[\\/]', value)[-1]
     # A user's own folder (under Users, /home, /var/home, a profiles share ...) goes as a whole: its name
     # may hold a dot and a space ("J.R Smith").
+    line = None if ends_at_user_folder(value) or not WINDOWS_PLACE.match(value) else COMPILER_LINE.search(last)
+    if line:
+        return '<path>' + last[line.end():]
     name = None if ends_at_user_folder(value) else AFTER_FILE_NAME.search(last)
     words = last[name.end():] if name else ''
     return '<path>' + (words if WORDS_AFTER_FILE.match(words) else '')

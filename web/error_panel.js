@@ -254,10 +254,15 @@ const endsAtUserFolder = path => {
 // ("libcudart.so.12: cannot open ..."): its baseline always kept them and this one always removed them, so neither
 // side leaves more than it did before.
 const WORDS_AFTER_FILE_POSIX = /^[,;)\]]/;
+// A compiler's line (and column) right after a file name on a Windows drive or share path ("x.cu(42): warning ...",
+// MSVC and nvcc): a Windows folder name holds no colon, so what follows is the reason, whatever the file type.
+const COMPILER_LINE = /\.[A-Za-z0-9]{1,12}(?=\(\d+(?:,\d+)?\):)/;
 const pathRemoved = (path, posix) => {
     const code = path.match(WINDOWS_CODE_AT_END);
     if (code) return '<PATH REMOVED> ' + code[1];
     const last = path.split(/[\\/]/).pop();
+    const line = posix || endsAtUserFolder(path) ? null : last.match(COMPILER_LINE);
+    if (line) return '<PATH REMOVED>' + last.slice(line.index + line[0].length);
     const name = endsAtUserFolder(path) ? null : last.match(AFTER_FILE_NAME);
     const words = name ? last.slice(name.index + name[0].length) : '';
     return '<PATH REMOVED>' + ((posix ? WORDS_AFTER_FILE_POSIX : WORDS_AFTER_FILE).test(words) ? words : '');
