@@ -60,6 +60,34 @@ def verified(path, row, stamps, *, mode='auto', hf_directory=None, producer_rece
     return matches
 
 
+# The other files a failed step names after its first error; the rest are counted.
+LISTED_UNREACHABLE = 5
+
+
+def raise_unreachable(errors):
+    """Once every other model file is done: fail with the first file no source could provide, naming the others.
+
+    Each name is the file's own name from the pinned model list (download_one sets it), never a folder on this
+    computer, so no part of the user's paths is added to the report."""
+    if not errors:
+        return
+    first = errors[0]
+    if len(errors) > 1:
+        more = len(errors) - 1
+        first.args = (str(first) + '\n%d more model file%s could not be downloaded from any source either: %s'
+                      % (more, '' if more == 1 else 's', unreachable_names(errors[1:])),) + tuple(first.args[1:])
+    raise first
+
+
+def unreachable_names(errors):
+    """Up to LISTED_UNREACHABLE file names (model_file), then how many more."""
+    names = [getattr(error, 'model_file', None) or 'a model file' for error in errors]
+    listed = ', '.join(names[:LISTED_UNREACHABLE])
+    if len(names) > LISTED_UNREACHABLE:
+        listed += ' and %d more' % (len(names) - LISTED_UNREACHABLE)
+    return listed
+
+
 def models(plan):
     retained = []
     try:
@@ -202,6 +230,11 @@ def _models(plan, retained):
             emit('model_verification_progress', state='failed', files_total=len(local_files))
             raise
 
+    # A file whose every source failed does not stop the others: they finish first, then the step fails
+    # naming it (and how many more). Any other error (no space, a stop, a damaged file) stops at once,
+    # and still names the files no source could provide before it.
+    unreachable = []
+
     def download_missing():
         networking = dict(plan.get('network', {}))
         parent_check = networking.get('resource_check')
@@ -260,8 +293,10 @@ def _models(plan, retained):
                     # Keep compatibility with small test/tool integrations
                     # that implement the historic five-argument hook.
                     model_transfer.download(row, path, download_plan, progress, model_headers)
-            except BaseException:
+            except BaseException as error:
                 model_progress.update(row, phase='paused')
+                if isinstance(error, network.DownloadError):
+                    error.model_file = Path(row['file']).name
                 raise
             # download verified the complete content before renaming. Save the
             # final inode stamp without a second pass through large model files.
@@ -292,22 +327,33 @@ def _models(plan, retained):
                         last[0] = time.monotonic()
                 # Setup's approval to start a file over when its source cannot resume
                 # (model_transfer passes it for the large files) covers the tables too.
-                network.download(network.model_urls(networking, row), path, row['sha256'], progress,
-                                 network=dict(networking, quiet=True, allow_model_restart=plan.get('allow_model_restart', False)),
-                                 size=row['bytes'],
-                                 category=network.model_family(row), headers_for=model_headers,
-                                 keep_partial=True, stall_seconds=30, slow_seconds=15, low_speed_limit=64 * 1024)
+                try:
+                    network.download(network.model_urls(networking, row), path, row['sha256'], progress,
+                                     network=dict(networking, quiet=True, allow_model_restart=plan.get('allow_model_restart', False)),
+                                     size=row['bytes'],
+                                     category=network.model_family(row), headers_for=model_headers,
+                                     keep_partial=True, stall_seconds=30, slow_seconds=15, low_speed_limit=64 * 1024)
+                except network.DownloadError as error:
+                    error.model_file = Path(row['file']).name
+                    raise
                 complete(row, path, dict(file_identity(path, row), method='full_content_hash_resumable_download'),
                          'download', 'download')
             with ThreadPoolExecutor(max_workers=min(6, len(entries)), thread_name_prefix='sampling-download') as small_pool:
                 started = [small_pool.submit(fetch, entry) for entry in entries]
-                done, _ = wait(started, return_when=FIRST_EXCEPTION)
-                failed = next((future for future in started if future in done and future.exception()), None)
-                if failed is not None:
-                    stopped.set()
-                    for future in started:
-                        future.cancel()
-                    raise failed.exception()
+                pending = set(started)
+                while pending:
+                    done, pending = wait(pending, return_when=FIRST_EXCEPTION)
+                    failed = [future for future in started if future in done and future.exception() is not None]
+                    unreachable.extend(future.exception() for future in failed
+                                       if isinstance(future.exception(), network.DownloadError)
+                                       and future.exception() not in unreachable)
+                    stop = next((future for future in failed
+                                 if not isinstance(future.exception(), network.DownloadError)), None)
+                    if stop is not None:
+                        stopped.set()
+                        for future in started:
+                            future.cancel()
+                        raise stop.exception()
         small = [entry for entry in missing if entry[0].get('sampling_file')]
         large = [entry for entry in missing if not entry[0].get('sampling_file')]
         if small:
@@ -320,7 +366,11 @@ def _models(plan, retained):
         # from being started at once.
         if workers == 1:
             for entry in large:
-                download_one(entry)
+                try:
+                    download_one(entry)
+                except network.DownloadError as error:
+                    unreachable.append(error)
+            raise_unreachable(unreachable)
             return
         # Do not turn this into an unbounded file pool: each transfer child
         # has its own native range buffers and process guard. Two slots are
@@ -359,12 +409,15 @@ def _models(plan, retained):
             with condition:
                 state['active'] -= 1
                 state['finished'] += 1
+                if isinstance(error, network.DownloadError) and state['error'] is None:
+                    unreachable.append(error)
+                    error = None  # the next file goes on; the step fails once all are done
                 if error is not None and state['error'] is None:
                     state['error'] = error
                     stopped.set()
                 # Files without a transport callback (a copied-in file or a
-                # tiny fallback transfer) still advance the pipeline after
-                # they finish.
+                # tiny fallback transfer, or one whose sources all failed)
+                # still advance the pipeline after they finish.
                 if error is None and state['active'] == 0 and state['finished'] < len(large):
                     submit_next()
                 condition.notify_all()
@@ -376,6 +429,7 @@ def _models(plan, retained):
                     condition.wait(.2)
             if state['error'] is not None:
                 raise state['error']
+            raise_unreachable(unreachable)
         finally:
             if state['error'] is not None:
                 stopped.set()
@@ -399,8 +453,11 @@ def _models(plan, retained):
             # The first worker to fail stops the other, which then raises a
             # cancellation. Report the failure that stopped preparation.
             cause = next((f for f in failures if not isinstance(f, CancelledError)), None)
-            if cause is not None and isinstance(error, CancelledError):
-                raise cause
+            stopping = cause if cause is not None and isinstance(error, CancelledError) else error
+            if unreachable and not isinstance(stopping, network.DownloadError):
+                stopping.add_note('Before setup stopped, no source could provide: ' + unreachable_names(unreachable))
+            if stopping is not error:
+                raise stopping
             raise
     # JSON is valid YAML and safely represents spaces and punctuation in paths.
     save(root / 'encoder-paths.yaml', {'freevideo': {'base_path': str(encoder_dir), 'text_encoders': 'text_encoders/'}})

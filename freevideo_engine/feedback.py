@@ -3,7 +3,9 @@
 Only the redacted fields the report form already uses: version, hardware,
 settings and timings. No prompt, reference or picture is read here.
 """
+from functools import lru_cache
 import json
+from pathlib import Path
 import re
 
 from .exit_diagnostics import OWN_MEMORY_KEYS
@@ -84,10 +86,53 @@ def _found(match):
     return site(match) if match.group('scheme') else _place(match)
 
 
+# The pinned model lists FreeVideo ships. Their file names are public, and a report must say which one failed;
+# some are long enough for TOKEN ("minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors").
+MODEL_MANIFESTS = ('dependencies.json', 'model_files.json', 'prepared_models.json', 'fast_pack.json',
+                   'image_gen/image_models.json')
+
+
+@lru_cache(maxsize=1)
+def _model_file_names():
+    """A pattern for the pinned model file names TOKEN would take, each as a whole name; None when there are none."""
+    names = set()
+    def walk(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if isinstance(item, str) and (key == 'file' or key.endswith('_file')):
+                    names.add(Path(item).name)
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+    for name in MODEL_MANIFESTS:
+        try:
+            walk(json.loads((Path(__file__).parent / name).read_text(encoding='utf-8')))
+        except (OSError, ValueError):
+            continue
+    names = sorted((name for name in names if TOKEN.search(name)), key=len, reverse=True)
+    if not names:
+        return None
+    return re.compile(r'(?<![A-Za-z0-9_.\-])(?:' + '|'.join(map(re.escape, names)) + r')(?![A-Za-z0-9_\-])')
+
+
+def _tokens_removed(value):
+    """TOKEN as it always was; only a pinned model file name, word for word, is held aside and put back."""
+    pattern = _model_file_names()
+    if pattern is None or '\0' in value:
+        return TOKEN.sub('<token>', value)
+    held = []
+    def hold(match):
+        held.append(match.group(0))
+        return '\0%d\0' % (len(held) - 1)
+    value = TOKEN.sub('<token>', pattern.sub(hold, value))
+    return re.sub(r'\0(\d+)\0', lambda match: held[int(match.group(1))], value)
+
+
 def scrub(value):
     value = AUTHORIZATION.sub(r'\1\2\3<redacted>', str(value))
     value = PLACE.sub(_found, value)
-    return TOKEN.sub('<token>', EMAIL.sub('<email>', value))
+    return _tokens_removed(EMAIL.sub('<email>', value))
 
 
 def summary(report, machine=None, engine_exit=None):
