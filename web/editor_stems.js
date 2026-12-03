@@ -5,6 +5,7 @@ import {sourceKey} from './editor_store.js';
 import {showSoundBubble, markSoundBubbleSeen, isBubbleRemover} from './sound_bubble.js';
 import {tip} from './editor_tips.js';
 import {randomUUID} from './random_id.js';
+import {refusalHint, refusalDetail, localhostAddress} from './agent_connect.js';
 
 const ROOT = '/freevideo/agent/v1';
 const ACTIVE = ['waiting', 'queued', 'running', 'cancelling'];
@@ -29,11 +30,25 @@ const children = (record, id) => record.tracks.flatMap(track => track.clips).fil
 // A sound clip is split into dialogue, music and ambience. The job leaves the project alone (lay: false); this page
 // places the three parts itself, so its own saves never clash with the job and the placement can be undone.
 export function createStemsIntegration({state, api, queue, store, t, error, notify, show, restore, toolbar}) {
-    let running = null, disposed = false, available = false, unsubscribe = null;
+    let running = null, disposed = false, available = false, away = null, unsubscribe = null;
     const say = (value, fallback) => {
         const code = value?.code || value?.error?.code, text = FAILURES[code];
         if (text) notify(t(...text)); else error(value?.error || value || new Error(fallback), 'stems');
     };
+    // Nothing reached FreeVideo or the page session was refused: say why and what to do instead of a bare failure. A page that
+    // is not the one on the computer running FreeVideo is told where to open it; a service that did not start, to restart.
+    const unsent = (value, fallback = 'stems_failed') => {
+        const code = value?.code;
+        if (code === 'local_only' || code === 'origin_forbidden') {
+            const hint = code === 'local_only' ? refusalHint(code, t, 'IP address', localhostAddress())
+                : refusalHint(code, t, undefined, undefined, refusalDetail(value));
+            // The next step is the point of the sentence: shown whole, never cut to two lines.
+            notify(t('Tracks cannot be separated on this page. {hint}', '这个页面无法分离音轨。{hint}', { hint }), null, null, null, {whole: true});
+        } else if (code === 'not_ready') notify(t('Separating tracks is not ready. Restart FreeVideo, then retry.', '分离音轨尚未就绪，请重启 FreeVideo 后重试。'), null, null, null, {whole: true});
+        else say(value, fallback);
+    };
+    // The request's own answer when it said nothing readable: its HTTP status names it in the report.
+    const unread = (response, answer) => answer || (response ? {code: 'http_' + response.status} : null);
     const phaseWords = progress => {
         const detail = (() => { try { return JSON.parse(progress?.detail || 'null'); } catch { return null; } })();
         switch (progress?.phase) {
@@ -86,6 +101,10 @@ export function createStemsIntegration({state, api, queue, store, t, error, noti
             const response = await api.fetchApi('/freevideo/stems-support', {cache: 'no-store'});
             const value = response.ok ? await response.json() : null;
             available = value?.available === true;
+            // Why the engine counts this page as not on its computer: its refusal, as a refused page session would give it.
+            const refusal = value?.refusal;
+            away = value?.reason !== 'not_local' ? null : ['local_only', 'origin_forbidden'].includes(refusal?.code)
+                ? {code: refusal.code, details: Array.isArray(refusal.details) ? refusal.details : []} : {code: 'local_only'};
         } catch { available = false; }
         if (available && !disposed && toolbar) {
             const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -114,6 +133,8 @@ export function createStemsIntegration({state, api, queue, store, t, error, noti
     async function ready() {
         await capability;
         if (!available) { notify(t('Separating audio is not available on this computer.', '这台电脑暂不支持分离音轨。')); return false; }
+        // A page not on the computer running FreeVideo keeps the entries; the press says where to open it, and sends nothing.
+        if (away) { unsent(away); return false; }
         await queue.flush();
         if (queue.dirty || !state.record.id) { notify(t('The edit could not be saved yet. Try again.', '编辑内容尚未保存，请稍后重试。')); return false; }
         return true;
@@ -126,9 +147,11 @@ export function createStemsIntegration({state, api, queue, store, t, error, noti
             const project = state.record.id, ref = randomUUID();
             const body = {revision: state.record.revision, clip_id: clipId, lay: false, ref};
             paint('start', phaseWords());
-            const response = await retryAgentPost(api, `${ROOT}/projects/${encodeURIComponent(project)}/stems`, body);
-            const answer = await response?.json().catch(() => null);
-            if (!response?.ok || !answer?.job?.id && !answer?.jobs?.[0]?.id) { say(answer, 'stems_failed'); return false; }
+            let thrown = null;
+            const response = await retryAgentPost(api, `${ROOT}/projects/${encodeURIComponent(project)}/stems`, body, {failed: value => { thrown = value; }});
+            if (!response) { unsent(thrown); return false; }
+            const answer = await response.json().catch(() => null);
+            if (!response.ok || !answer?.job?.id && !answer?.jobs?.[0]?.id) { say(unread(response, answer), 'stems_failed'); return false; }
             tool.job = (answer.job || answer.jobs[0]).id;
             let job = answer.job || answer.jobs[0];
             while (!disposed && ACTIVE.includes(job.status)) {
@@ -153,7 +176,7 @@ export function createStemsIntegration({state, api, queue, store, t, error, noti
             }
             return true;
         } catch (value) {
-            if (value?.name !== 'AbortError') say(value, 'stems_failed');
+            if (value?.name !== 'AbortError') unsent(value);
             return false;
         } finally { running = null; sync(); restore(); }
     }
@@ -167,12 +190,14 @@ export function createStemsIntegration({state, api, queue, store, t, error, noti
         try {
             if (!await ready()) return false;
             const body = {revision: state.record.revision, clip_id: clipId, ref: randomUUID()};
-            const response = await retryAgentPost(api, `${ROOT}/projects/${encodeURIComponent(state.record.id)}/stems/export`, body);
-            const answer = await response?.json().catch(() => null);
-            if (!response?.ok) { say(answer, 'stems_failed'); return false; }
+            let thrown = null;
+            const response = await retryAgentPost(api, `${ROOT}/projects/${encodeURIComponent(state.record.id)}/stems/export`, body, {failed: value => { thrown = value; }});
+            if (!response) { unsent(thrown); return false; }
+            const answer = await response.json().catch(() => null);
+            if (!response.ok) { say(unread(response, answer), 'stems_failed'); return false; }
             notify(t('Saved the tracks to {folder}', '分轨已保存到 {folder}', { folder: answer.folder }));
             return true;
-        } catch (value) { say(value, 'stems_failed'); return false; }
+        } catch (value) { unsent(value); return false; }
     }
     return {separate, cancel, exportStems, active: () => !!running,
         dispose() { disposed = true; hideBubble(); stops.forEach(stop => stop()); stops = []; unsubscribe?.(); holder?.remove(); button = holder = null; }};

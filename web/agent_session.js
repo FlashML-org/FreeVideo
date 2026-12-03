@@ -5,7 +5,12 @@ export async function agentHeaders(api) {
     if (!pending) {
         pending = api.fetchApi('/freevideo/agent/session', {cache: 'no-store', credentials: 'same-origin'})
             .then(async response => {
-                if (!response.ok) throw new Error('Agent page session unavailable');
+                if (!response.ok) {
+                    // The refusal keeps the engine's code (local_only, origin_forbidden, not_ready) so a control can say why.
+                    const error = (await response.json().catch(() => null))?.error;
+                    throw Object.assign(new Error('Agent page session unavailable'), {status: response.status,
+                        ...(typeof error?.code === 'string' ? {code: error.code} : {}), ...(Array.isArray(error?.details) ? {details: error.details} : {})});
+                }
                 const value = await response.json();
                 return {'X-FreeVideo-CSRF': value.csrf};
             });
@@ -62,13 +67,14 @@ export async function agentUpload(api, path, body, signal) {
     }
 }
 
-export async function retryAgentPost(api, path, body, {retry = async () => body, accept = () => true} = {}) {
+// `failed` hears what each attempt threw (a lost connection, a refused page session), since a null answer alone cannot say.
+export async function retryAgentPost(api, path, body, {retry = async () => body, accept = () => true, failed = () => {}} = {}) {
     for (let attempt = 0; attempt < 2; attempt++) {
         let response = null;
         try {
             response = await agentPost(api, path, body);
             if (response?.ok && await accept(response)) return response;
-        } catch { /* Retry below, including an unreadable response body. */ }
+        } catch (value) { failed(value); /* Retry below, including an unreadable response body. */ }
         if (attempt) return response?.ok ? null : response;
         body = await retry(response);
         if (!body) return response;

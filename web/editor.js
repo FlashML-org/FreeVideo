@@ -566,12 +566,14 @@ export function openEditor({api, app, from = null, panel = {}, components: given
     const noticeTimers = new Set();
     // `report: false` keeps a problem's 20 s and its name but leaves out "Report a problem", for a cause that is not a fault.
     // `facts` (what the server said about a failed request) go with "Report a problem" into the report's details.
-    function notify(text, where = null, kind = null, action = null, {report = true, facts = null, stay = false} = {}) {
+    function notify(text, where = null, kind = null, action = null, {report = true, facts = null, stay = false, whole = false} = {}) {
         if (disposed) return;
         if (!text) { for (const timer of noticeTimers) clearTimeout(timer); noticeTimers.clear(); notices.replaceChildren(); return; }
         const last = notices.lastElementChild;
         if (last?.dataset.text === text) last.remove();
         const card = el('div', 'fv-ed-notice'); card.setAttribute('role', 'status'); card.dataset.text = text;
+        // `whole`: the sentence carries the next step (where to open FreeVideo), so it is never cut to two lines with an ellipsis.
+        if (whole) card.dataset.whole = 'true';
         // The sentence in a span of its own: it is what is measured to see whether the project row holds it whole.
         const words = el('span', 'fv-ed-notice-text'); words.append(el('span', 'fv-ed-notice-line', text));
         // Its hover says it whole wherever it stands.
@@ -2199,8 +2201,9 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             fitNotices();
         };
         // In the project row a sentence wraps to two lines and ends in … past that. Only when the row leaves the newest notice
-        // too little room for its keys or for a readable sentence (a long name in a narrow window) do the notices take a line
-        // of their own at the top of the picture, as on a phone, where they wrap whole. Measured each time something changes.
+        // too little room for its keys or for a readable sentence (a long name in a narrow window), or a sentence that carries
+        // the next step would be cut, do the notices take a line of their own at the top of the picture, as on a phone, where
+        // they wrap whole. Measured each time something changes.
         function fitNotices() {
             if (disposed || element.dataset.trayPlace !== 'inspector') return;
             if (notices.parentNode !== projectRow) projectRow.insertBefore(notices, exportBox);
@@ -2211,7 +2214,9 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             const right = card?.getBoundingClientRect().right;
             const keysOut = card && [...card.querySelectorAll('.fv-issue-button, .fv-ed-notice-action, .fv-ed-notice-close')].some(key => key.getBoundingClientRect().right > right + 1);
             const squeezed = line && line.scrollHeight > line.clientHeight + 1 && line.clientWidth < 96;
-            if (keysOut || squeezed) { notices.dataset.hxSpill = 'true'; element.append(notices); }
+            // A sentence that carries the next step takes the line of its own when two lines in the row would cut it.
+            const cut = card?.dataset.whole === 'true' && line && line.scrollHeight > line.clientHeight + 1;
+            if (keysOut || squeezed || cut) { notices.dataset.hxSpill = 'true'; element.append(notices); }
         }
         if (typeof MutationObserver === 'function') {
             const changed = new MutationObserver(fitNotices);

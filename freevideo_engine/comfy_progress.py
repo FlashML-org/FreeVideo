@@ -515,7 +515,18 @@ def register():
                 return bool(available() and stems_supported(installation()[1]))
             except (OSError, ValueError):
                 return False
-        return web.json_response({'available': await asyncio.to_thread(offered)}, headers={'Cache-Control': 'no-store'})
+        # Separating runs on the page session, which only a page opened on this computer can hold. A page opened from
+        # another address or device keeps the entries, and is told at the press where to open FreeVideo instead.
+        from .agent import access
+        from .agent.jobs import JobError
+        answer = {'available': await asyncio.to_thread(offered)}
+        try:
+            access.check(request, local=True)
+        except JobError as refused:
+            # The refusal in its fixed words (local_only, or origin_forbidden with port, origin or name and the port FreeVideo
+            # answers on), so the press says the same next step a refused page session would.
+            answer.update(reason='not_local', refusal=dict(code=refused.code, details=refused.details.get('details') or []))
+        return web.json_response(answer, headers={'Cache-Control': 'no-store'})
 
     @server.routes.get('/freevideo/progress')
     async def progress(request):
