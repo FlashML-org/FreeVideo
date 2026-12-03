@@ -2067,9 +2067,11 @@ def register():
 
     @server.routes.post('/freevideo/library/open-folder')
     async def open_folder(request):
-        # It opens a window on the computer running FreeVideo, so only that computer may ask.
+        # It opens a window on the computer running FreeVideo, so only that computer may ask: the LAN access proxy
+        # forwards other devices' requests from this computer too, and from_this_machine tells them apart.
         # The custom header keeps other websites from posting to it without the browser's pre-check.
-        if request.remote not in ('127.0.0.1', '::1') or request.headers.get('X-FreeVideo-Library') != '1':
+        from .comfy_monitor import from_this_machine
+        if not from_this_machine(request) or request.headers.get('X-FreeVideo-Library') != '1':
             raise web.HTTPForbidden(text='Open the folder on the computer that runs FreeVideo')
         try:
             body = await request.json()
