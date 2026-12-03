@@ -382,8 +382,9 @@ def stage_rows(value, canvas):
     from .macos_runtime import conditioning_tokens, load_conditioning
     shape = geometry(canvas['width'], canvas['height'], frames=canvas['frames'])
     task = value.get('task', 't2va')
+    # The engine's own load in this process takes what this read keeps (macos_runtime.saved_conditioning).
     prompt, _, conditions = load_conditioning(value['conditioning'], 'cpu', task=task, canvas=shape,
-                                              target=value['canvas'])
+                                              target=value['canvas'], keep=True)
     shape.update(conditioning_tokens(task, shape, conditions))
     return sequence_tokens(shape, prompt.shape[0])
 
