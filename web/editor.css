@@ -628,6 +628,8 @@
 
 /* The creation panel's own bar stands in for the description, size, duration and quality controls (editor.js). */
 .fv-ed-genbar.fv-ed-genbar-borrowed{height:auto;flex-wrap:wrap;align-content:flex-start;align-items:flex-start}
+/* On a phone the progress words share a line with Cancel: they stand on its middle, not its top edge. */
+@media(max-width:680px){.fv-ed-genbar.fv-ed-genbar-borrowed[data-mode=running]>.fv-ed-gen-hint{align-self:center}}
 /* The borrowed bar is the creation panel's console with its own frame: the editor adds no second frame around it, and no
    backdrop filter, which would make the bar the box its windows (Media, LoRA, Advanced) are placed in and drop them onto the timeline. */
 .fv-editor .fv-ed-genbar.fv-ed-genbar-borrowed{padding:0;border:0;background:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}
@@ -654,6 +656,10 @@
    width on one line. The description's tools move from the key's column to the strip under the text, next to the key,
    and the text shows two lines while it is not being typed in, so the console is no taller than before. */
 .fv-editor .fv-ed-genbar-borrowed[data-lent-row=narrow]{--fv-ed-cancel-top:25px;--fv-ed-cancel-bottom:auto}
+/* 681 to 760 px is the creation panel's phone layout, where Generate sizes itself to its words (44 px high, as wide as they
+   are): the Cancel that stands on it while a part generates takes its measured box (editor.js fitLentBar), so the key's
+   edges do not show round it. */
+@media(min-width:681px) and (max-width:760px){.fv-editor .fv-ed-genbar-borrowed[data-mode=running][data-voice=false]>button.fv-ed-cancel:not([hidden]){top:var(--fv-ed-cancel-key-top,25px);bottom:auto;right:var(--fv-ed-cancel-key-right,17px);width:var(--fv-ed-cancel-key-w,140px);height:var(--fv-ed-cancel-key-h,80px)}}
 .fv-editor .fv-ed-genbar-borrowed[data-lent-row=narrow] .fv-studio.fv-create .fvs-console .fvs-chips{grid-column:1/-1}
 .fv-editor .fv-ed-genbar-borrowed[data-lent-row=narrow] .fv-studio.fv-create .fvs-console>.fv-runbar{grid-row:1/span 2}
 .fv-editor .fv-ed-genbar-borrowed[data-lent-row=narrow] .fv-studio.fv-create .fvs-console-prompt{display:flex;flex-direction:column}

@@ -294,6 +294,20 @@ function fitLentBar(host, t) {
     // both directions and from the first look: the measure is the same in either layout (the chips' widths and the first
     // column do not change with it), so one threshold cannot switch back and forth. A row that folded (fitRow) is not
     // measured with its words: it is narrow.
+    // In the panel's phone layout (760 px and less) the key sizes itself to its words, in height too, so the editor's Cancel
+    // that stands on it while a part generates takes the key's measured box (editor.css) instead of the fixed 140 by 80 px.
+    const CANCEL_BOX = ['--fv-ed-cancel-key-top', '--fv-ed-cancel-key-right', '--fv-ed-cancel-key-w', '--fv-ed-cancel-key-h'];
+    const placeCancel = () => {
+        const key = phone?.matches && [...con.querySelectorAll('.fv-runrow>.fv-primary')].find(node => node.offsetParent !== null);
+        if (!key) { CANCEL_BOX.forEach(name => host.style.removeProperty(name)); return; }
+        const box = key.getBoundingClientRect(), own = host.getBoundingClientRect();
+        // Cancel is placed in the bar's padding box: its border is left out.
+        const top = box.top - own.top - host.clientTop, right = own.left + host.clientLeft + host.clientWidth - box.right;
+        [top, right, box.width, box.height].forEach((value, index) => {
+            const text = `${Math.round(value * 10) / 10}px`;
+            if (host.style.getPropertyValue(CANCEL_BOX[index]) !== text) host.style.setProperty(CANCEL_BOX[index], text);
+        });
+    };
     const decide = () => {
         if (!con.isConnected) return;
         if (!phone?.matches) sizeKey(); else host.style.removeProperty('--fv-ed-key-w');
@@ -309,15 +323,24 @@ function fitLentBar(host, t) {
             stack = keyColumn > 0 && inner - keyColumn - (parseFloat(style.columnGap) || 0) < PROMPT_MIN;
         }
         if ((host.dataset.lentStack === 'true') !== stack) { if (stack) host.dataset.lentStack = 'true'; else delete host.dataset.lentStack; }
+        placeCancel();
     };
     let keyColumn = 0;
     const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(decide) : null;
     watch?.observe(con); watch?.observe(row);
+    // The key's own size follows its words (Generate, then what it says while the part is under way).
+    con.querySelectorAll('.fv-runrow>.fv-primary').forEach(key => watch?.observe(key));
+    // The key also moves without changing size: the editor's own keys above the lent bar (Continue after a stop) come and
+    // go with the run, and the bar's mode changes. Measured again then, so Cancel stands on the key from the first frame.
+    const moved = typeof MutationObserver === 'function' ? new MutationObserver(placeCancel) : null;
+    moved?.observe(host, {attributes: true, attributeFilter: ['data-mode'], childList: true});
+    const shown = typeof MutationObserver === 'function' ? new MutationObserver(placeCancel) : null;
+    shown?.observe(host, {attributes: true, attributeFilter: ['hidden'], subtree: true});
     const changes = new MutationObserver(decide);
     changes.observe(row, {attributes: true, attributeFilter: ['data-fold'], childList: true, subtree: true, characterData: true});
     rails?.addEventListener?.('change', decide); phone?.addEventListener?.('change', decide);
     decide();
-    return () => { watch?.disconnect(); changes.disconnect(); rails?.removeEventListener?.('change', decide); phone?.removeEventListener?.('change', decide); delete host.dataset.lentRow; delete host.dataset.lentStack; host.style.removeProperty('--fv-ed-key-w'); };
+    return () => { watch?.disconnect(); changes.disconnect(); moved?.disconnect(); shown?.disconnect(); rails?.removeEventListener?.('change', decide); phone?.removeEventListener?.('change', decide); delete host.dataset.lentRow; delete host.dataset.lentStack; host.style.removeProperty('--fv-ed-key-w'); CANCEL_BOX.forEach(name => host.style.removeProperty(name)); };
 }
 
 // `components` replaces the optional progress module (see loadEditorComponents); tests also pass their generation stand-in here.
