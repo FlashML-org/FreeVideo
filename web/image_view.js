@@ -597,7 +597,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         if (globalThis.FreeVideoShell?.setTheme) globalThis.FreeVideoShell.setTheme(next); else document.documentElement.dataset.theme = next;
         paintSettings();
     });
-    const KEYS = [[`${mod}+Enter`, t('Generate', '生成')], ['← →', t('Previous / next image', '上一张 / 下一张')], ['F', t('Add to or remove from favorites', '收藏 / 取消收藏')], [`${mod} / Shift`, t('Pick several creations to compare', '多选作品即可对比')], ['I', t('Image facts', '图片信息')], ['Delete', t('Delete (to recently deleted)', '删除（移到最近删除）')],
+    const KEYS = [[`${mod}+Enter`, t('Generate', '生成')], ['← →', t('Previous / next image', '上一张 / 下一张')], ['F', t('Add to or remove from favorites', '收藏 / 取消收藏')], [`${mod} / Shift`, t('Pick several creations to compare', '多选作品可以对比')], ['I', t('Image facts', '图片信息')], ['Delete', t('Delete (to recently deleted)', '删除（移到最近删除）')],
         [`${mod}+F`, t('Search creations', '搜索作品')], [`${mod}+A`, t('Select all while selecting', '多选时全选')], ['Esc', t('Close the top layer', '关闭最上层')]];
     keysPop.append(...KEYS.map(([k, what]) => { const r = el('div', 'fv-iv-key-row'); r.append(el('span', '', what), el('kbd', 'fv-iv-kbd', k)); return r; }));
     keysBtn.addEventListener('click', () => { keysPop.hidden = !keysPop.hidden; keysBtn.setAttribute('aria-pressed', String(!keysPop.hidden)); });

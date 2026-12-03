@@ -321,7 +321,7 @@ export function historyPanel({pictureURL, thumbURL = pictureURL, queue = null, o
                     tile.classList.toggle('fv-iv-fav', state.meta.isFav(row.file));
                     const open = tile.firstChild, words = promptOfRow(row);
                     tip(open, words ? (words.length > 40 ? words.slice(0, 40) + '…' : words) : t('Image', '图片'),
-                        state.selecting ? t('Click to pick; Shift picks a run', '点选；按住 Shift 连选') : t('Show it on the stage; pick several to compare', '在中间显示；多选即可对比'));
+                        state.selecting ? t('Click to pick; Shift picks a run', '点选；按住 Shift 连选') : t('Show it on the stage; pick several to compare', '在中间显示；多选可以对比'));
                     open.setAttribute('aria-pressed', String(state.selecting ? state.picked.has(row.file) : row.file === state.shownFile));
                     open.setAttribute('aria-selected', String(state.selecting ? state.picked.has(row.file) : row.file === state.shownFile));
                     nodes.push(tile);
