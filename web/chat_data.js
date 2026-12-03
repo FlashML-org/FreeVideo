@@ -33,8 +33,9 @@ export function chatEntries(state) {
     return list.map(item => item.type === 'message' && item.role === 'user'
         ? {...item, taken: item.read === true || item.seq <= state.read || item.seq < answered} : item);
 }
-// Whether a sentence sent now reaches anyone: the agent is waiting for one, or is at work and will come back for it.
-export const canSend = state => state.agent?.connected === true && (state.agent.listening !== false || state.active > 0);
+// Whether a sentence can be sent now: an agent is connected (it has called within ten minutes). One that is not waiting
+// right now (a turn-based agent between its turns) reads it in the next answer it gets; the page says so (unread).
+export const canSend = state => state.agent?.connected === true;
 
 export function newId() {
     const bytes = crypto.getRandomValues(new Uint8Array(12));
