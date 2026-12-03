@@ -726,13 +726,15 @@ def _plain(path):
 
 def _same_file(one, other):
     """The same file under two names (a hard link): the same device and file number, as os.path.samefile compares,
-    without following links. Windows gives every NTFS file its number too; a file system that gives none (0) never
-    matches."""
+    without following links, and more than one name on both. Windows gives every NTFS file its number too. A file
+    system that gives no number (0), or reports one number for different files (some network shares and FUSE file
+    systems, where every file has one name), never matches."""
     try:
         first, second = os.lstat(one), os.lstat(other)
     except OSError:
         return False
     return (stat.S_ISREG(first.st_mode) and stat.S_ISREG(second.st_mode) and first.st_ino != 0
+            and first.st_nlink > 1 and second.st_nlink > 1
             and (first.st_dev, first.st_ino) == (second.st_dev, second.st_ino))
 
 
