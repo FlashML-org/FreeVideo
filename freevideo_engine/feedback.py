@@ -16,11 +16,36 @@ MAX_DIAGNOSTICS = 3000
 # Anything that looks like a file location or a long secret-like token is replaced.
 # A location may contain spaces, so it is removed to the end of the line or quote, except what follows
 # a file name in its last part: "C:\\Users\\...\\x.exe rename denied" keeps "rename denied". A drive
-# letter is not the end of a word ("http://..." is no drive "p:").
+# letter is not the end of a word ("http://..." is no drive "p:"). A path relative to the current folder (./, ..\)
+# counts too, except FreeVideo's own commands (./setup.sh, .\freevideo.ps1, ./freevideo). An extension is one of
+# FILE_TYPES, in one case (.mp4, .MP4): "mr.smithsonian" is a name. After the engine's own <PATH> marker, one name
+# stays and the rest of a path goes ("<PATH>/Jonq Smith/x.txt").
 # A file URL first (file:///home/..., file://localhost/C:/..., %-escaped): its slashes would not start a path below.
 PATH = re.compile(r'''(?<![\w/])(?i:file):(?://[^/\s"'<>]*)?(?:/+|(?=[A-Za-z]:[\\/]))[^'"<>|\r\n]*'''
-                  r'|(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\|~[\\/])[^\'"<>|\r\n]+|(?<![\w/.])/[\w.\-]+(?:/[^\'"<>|\r\n]+)+')
-AFTER_FILE_NAME = re.compile(r'\.[A-Za-z0-9]{1,8}(?=[\s:,;)])')
+                  r'|(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\|~[\\/]|(?<![\w.])\.{1,2}[\\/](?!(?:setup|test)\.(?:sh|ps1)(?![\w/\\-]|\.\w)|freevideo(?:\.ps1)?(?![\w/\\-]|\.\w)))[^\'"<>|\r\n]+|(?<=<PATH>)/[^\'"<>|\r\n]*[\\/][^\'"<>|\r\n]*|(?<![\w/.])/[\w.\-]+(?:/[^\'"<>|\r\n]+)+')
+# The file types a report names (web/error_panel.js FILE_TYPES): after one of them, in one case, the words that follow
+# stay. Any other ".word" is part of a folder name ("jonq.smith files", "my.trip to x"), and the path goes whole.
+FILE_TYPES = (
+    'mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v', 'gif', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff', 'wav',
+    'mp3', 'flac', 'ogg', 'm4a', 'aac', 'srt', 'safetensors', 'ckpt', 'pt', 'pth', 'bin', 'gguf', 'onnx', 'parquet',
+    'npz', 'npy', 'pkl', 'pickle', 'msgpack', 'sqlite', 'sqlite3', 'db', 'h5', 'txt', 'log', 'json', 'jsonl',
+    'yaml', 'yml', 'toml', 'ini', 'cfg', 'csv', 'md', 'html', 'xml', 'py', 'pyd', 'pyc', 'js', 'mjs', 'ts', 'cu',
+    'cuh', 'dll', 'so', 'dylib', 'exe', 'msi', 'sh', 'ps1', 'bat', 'cmd', 'whl', 'zip', 'tgz', 'gz', 'tar', 'xz',
+    '7z', 'part', 'tmp', 'bak', 'dmg', 'appimage',
+)
+# A shared library may carry its version (libcudart.so.12). A type in mixed case ("Clip.Mp4") is no file type: on
+# Linux a folder name may hold a colon ("Clip.Mp4: Jonq"), so the words after it would be a name.
+AFTER_FILE_NAME = re.compile(r'\.(?:%s)(?=[\s:,;)\]])' % '|'.join(
+    FILE_TYPES + tuple(name.upper() for name in FILE_TYPES) + (r'so(?:\.\d+)+', r'SO(?:\.\d+)+')))
+# The web report (web/error_panel.js WORDS_AFTER_FILE_POSIX) does not give back words after a colon on a Linux path,
+# where a folder name may hold one; this summary does ("libcudart.so.12: cannot open ..."): its baseline always kept
+# them and the web report's always removed them, so neither side leaves more than it did before.
+# The words after a file name stay only when punctuation starts them (": denied", ", retry"). "x.mp4 copied" and
+# "x.txt (it was moved)." go whole with the path, like a folder named "movie.part two" or "movie.part (Jonq parts).".
+WORDS_AFTER_FILE = re.compile(r'[:,;)\]]')
+# A Windows error code that ends a path's line ("...: Access is denied. (os error 5)"): the code stays, the system's
+# words before it go with the path. web/error_panel.js reads paths the same way.
+WINDOWS_CODE_AT_END = re.compile(r'(\((?:os error|WinError) \d+\)|\[WinError \d+\])\s*$', re.IGNORECASE)
 TOKEN = re.compile(r'\b[A-Za-z0-9_\-]{32,}\b')
 # One pass, so a path inside a kept address ("/-/binary/...") is not taken for a local one.
 PLACE = re.compile(PATH.pattern + '|' + URL.pattern)
@@ -34,11 +59,15 @@ MEMORY_KEYS = ('physical_available_bytes', 'commit_available_bytes', 'available_
 
 def _place(match):
     value = match.group(0)
+    code = WINDOWS_CODE_AT_END.search(value)
+    if code:
+        return '<path> ' + code.group(1)
     last = re.split(r'[\\/]', value)[-1]
     # A user's own folder (under Users, /home, /var/home, a profiles share ...) goes as a whole: its name
     # may hold a dot and a space ("J.R Smith").
     name = None if ends_at_user_folder(value) else AFTER_FILE_NAME.search(last)
-    return '<path>' + (value[len(value) - len(last) + name.end():] if name else '')
+    words = last[name.end():] if name else ''
+    return '<path>' + (words if WORDS_AFTER_FILE.match(words) else '')
 
 
 def _found(match):
