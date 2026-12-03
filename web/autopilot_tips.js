@@ -83,7 +83,6 @@ export const WHY = Object.freeze({
     sceneOnly: ['A ready scene takes words only', '现成场景只接受文字'],
     creating: ['A new chat is being made', '正在新建对话'],
     stopping: ['It is stopping', '正在停止'],
-    notListening: ['Ask the assistant to continue in its own window', '请在助手的窗口里让它继续'],
 });
 
 // Sets the hover words on `node`; `why` (a reason a disabled control cannot be used) replaces the purpose line.
