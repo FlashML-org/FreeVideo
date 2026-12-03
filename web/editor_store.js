@@ -228,7 +228,7 @@ export function createEditorStore(api, {t = en => en, notify = () => {}, onGener
         if (id && !disposed) sessionTimer = clock.setTimeout(() => { activateProject(activeProject).catch(() => {}); }, 20000);
         return sessionWrites;
     }
-    const notice = (key, en, zh) => { if (!once.has(key)) { once.add(key); notify(t(en, zh)); } };
+    const notice = (key, en, zh, options) => { if (!once.has(key)) { once.add(key); notify(t(en, zh), ...(options ? [null, null, null, options] : [])); } };
     const request = (path, options) => api.fetchApi(path, options);
     async function json(path, options, fallback = null) {
         const response = await request(path, options);
@@ -409,7 +409,7 @@ export function createEditorStore(api, {t = en => en, notify = () => {}, onGener
                 },
                 onConflict: (record, nameSuffix) => { state.adopt({id: null, revision: 0, nameSuffix}); },
                 onCopied: () => notice('conflict', 'This edit was changed elsewhere, so your changes here were saved as a copy.', '这个剪辑在别处改过，这里的改动已另存为副本。'),
-                onMemory: () => notice('memory', 'Changes are kept in this page for now. Update and restart to save them.', '改动暂存在这个页面里，更新并重启后会保存。'),
+                onMemory: () => notice('memory', 'Changes are kept in this page for now. Update and restart to save them.', '改动暂存在这个页面里，更新并重启后会保存。', {whole: true}),
                 // Automatic retries stay quiet; switching away while unsaved warns in editor.js.
                 onError: error => onFailed(error)});
             const reset = queue.reset;
