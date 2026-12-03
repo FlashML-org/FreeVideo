@@ -95,6 +95,7 @@
 .fvs-info:not([open])>.fvs-info-panel{display:none}
 .fv-studio.fv-create .fvs-info-panel .fv-stats{animation:none;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--fv-sp-8);margin:0;border:0;background:none;border-radius:0;text-align:left}
 .fv-studio.fv-create .fvs-info-panel .fv-stat{padding:var(--fv-sp-8) var(--fv-sp-12);border-radius:var(--fv-rad-ctl);background:var(--fv-ctl-bg)}
+.fv-studio.fv-create .fvs-info-panel .fv-stat[data-wide]{grid-column:1/-1}
 .fv-studio.fv-create .fvs-info-panel .fv-stat strong{font-size:var(--fv-fs-3);font-weight:600}
 .fv-studio.fv-create .fvs-info-panel .fv-stat span{margin-top:var(--fv-sp-2);font-size:var(--fv-fs-1);color:var(--fv-fg3)}
 .fv-studio.fv-create .fvs-info-panel .fv-budget{margin:0;text-align:left;font-size:var(--fv-fs-1);color:var(--fv-fg3)}

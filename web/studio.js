@@ -2544,6 +2544,9 @@ export function openStudio(node, {extendFrom = null} = {}) {
         // Cells without a number are left out, and the rest share the width; none at all hides the strip.
         const present = shown.filter(value => value !== '—').length;
         stats.dataset.count = String(present);
+        // In two columns a lone cell, or the last of an odd number, takes the whole row instead of leaving half of it empty.
+        const visible = metrics.map(e => e.parentElement).filter(box => !box.hidden);
+        visible.forEach((box, i) => box.toggleAttribute('data-wide', present % 2 === 1 && i === visible.length - 1));
         if (!present) stats.hidden = true;
         budget.textContent = r.result_cache_hit || r.preview ? '' : unified
             ? (Number.isFinite(r.unified_reserve_bytes) ? `${t('Reserved unified memory', '预留统一内存')} ${number(r.unified_reserve_bytes, 2 ** 30, 'GiB')}` : '')
