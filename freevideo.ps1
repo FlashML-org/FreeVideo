@@ -276,9 +276,13 @@ try {
             $freevideoDiagPresent = Test-Path -LiteralPath $freevideoPython -PathType Leaf
             $freevideoDiagProbe = 'not run'
             if ($freevideoDiagPresent) {
-                $freevideoDiagText = (& $freevideoPython @freevideoPythonPrefix -B -X utf8 -c 'import sys; print(sys.version.split()[0])' 2>&1 | Select-Object -First 1 | Out-String).Trim()
+                # All of the output first, then the code: a pipeline stopped at its first line (Select-Object -First)
+                # leaves $LASTEXITCODE as it was before the check, or -1 in Windows PowerShell.
+                $freevideoDiagOutput = @(& $freevideoPython @freevideoPythonPrefix -B -X utf8 -c 'import sys; print(sys.version.split()[0])' 2>&1)
+                $freevideoDiagCode = $LASTEXITCODE
+                $freevideoDiagText = ($freevideoDiagOutput | Select-Object -First 1 | Out-String).Trim()
                 if ($freevideoDiagText.Length -gt 80) { $freevideoDiagText = $freevideoDiagText.Substring(0, 80) }
-                $freevideoDiagProbe = 'exit code ' + $LASTEXITCODE + ', printed: ' + $freevideoDiagText
+                $freevideoDiagProbe = 'exit code ' + $freevideoDiagCode + ', printed: ' + $freevideoDiagText
             }
             $freevideoDiagNote = 'The setup step ended with exit code ' + $freevideoExit + ' (' + $freevideoDiagHex + '). Python file present: ' + $freevideoDiagPresent + '; a short check of it ended with ' + $freevideoDiagProbe + '; Python path: ' + $freevideoPython
             Write-Host $freevideoDiagNote
