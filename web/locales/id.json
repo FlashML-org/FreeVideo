@@ -65,6 +65,14 @@
    "Choose \"Redub\" to speak the changed lines again.": {
     "rule": "glossary",
     "reason": "quotes the short \"Redub\" button"
+   },
+   "making music": {
+    "rule": "consistency",
+    "reason": "lowercase task name filled into the sentence \"FreeVideo is {task}…\" / \"…finishes {task}\" after a colon, so it is a noun phrase; the capitalised key with the same Chinese is a progress status line in the progressive form"
+   },
+   "separating tracks": {
+    "rule": "consistency",
+    "reason": "lowercase task name filled into the sentence \"FreeVideo is {task}…\" / \"…finishes {task}\" after a colon, so it is a noun phrase; the capitalised key with the same Chinese is a progress status line in the progressive form"
    }
   }
  },
@@ -2334,6 +2342,7 @@
  "FreeVideo is not responding": "FreeVideo tidak merespons",
  "FreeVideo is ready": "FreeVideo siap",
  "FreeVideo is ready. Open the browser again, or copy the address and open it by hand.\n": "FreeVideo sudah siap. Buka browser lagi, atau salin alamatnya lalu buka secara manual.\n",
+ "FreeVideo is {task}. Try again when it finishes.": "FreeVideo sedang sibuk: {task}. Coba lagi setelah selesai.",
  "FreeVideo keeps": "Digunakan FreeVideo",
  "FreeVideo needs no acceleration LoRA.␟FreeVideo 无需添加加速 LoRA": "FreeVideo tidak memerlukan LoRA akselerasi.",
  "FreeVideo needs no acceleration LoRA.␟FreeVideo 无需添加加速 LoRA。": "FreeVideo tidak memerlukan LoRA akselerasi.",
@@ -5050,6 +5059,7 @@
  "Starting␟启动中": "Memulai",
  "Starting␟正在开始": "Memulai",
  "Starts after the one before it": "Dimulai setelah tugas sebelumnya",
+ "Starts when FreeVideo finishes {task}": "Mulai setelah FreeVideo selesai: {task}",
  "Starts when the current video finishes": "Dimulai setelah video saat ini selesai",
  "Startup interrupted": "Proses memulai terhenti",
  "Start␟入门": "Memulai",
@@ -6654,6 +6664,7 @@
  "dolly out": "dolly mundur",
  "download": "mengunduh",
  "downloading files": "mengunduh file",
+ "dubbing": "sulih suara",
  "encoding": "enkode",
  "ends with a space or a dot, which Windows does not allow": "diakhiri dengan spasi atau titik, yang tidak diizinkan Windows",
  "expected {expected}, file has {actual}": "seharusnya {expected}, file berisi {actual}",
@@ -6672,6 +6683,7 @@
  "incomplete files may restart": "file yang belum selesai mungkin diunduh ulang",
  "initialize": "inisialisasi",
  "installing packages": "menginstal paket",
+ "installing, updating or repairing": "instalasi, pembaruan, atau perbaikan",
  "is a name Windows reserves for devices (such as CON, NUL or COM1)": "merupakan nama yang dicadangkan Windows untuk perangkat (seperti CON, NUL, atau COM1)",
  "it came out too long or empty": "hasilnya terlalu panjang atau kosong",
  "latent_save": "Penyimpanan latent",
@@ -6682,6 +6694,8 @@
  "low angle": "sudut rendah",
  "macOS did not allow the app in its folder to be replaced. Move FreeVideo to the Applications folder, or download the new version from the release page.": "macOS tidak mengizinkan aplikasi di foldernya diganti. Pindahkan FreeVideo ke folder Applications, atau unduh versi baru dari halaman rilis.",
  "made for another model": "dibuat untuk model lain",
+ "making an image": "pembuatan gambar",
+ "making music": "pembuatan musik",
  "min": "mnt",
  "minutes": "menit",
  "model files": "file model",
@@ -6703,6 +6717,8 @@
  "permission denied": "izin ditolak",
  "plan_failed␟故事或镜头数量不合适，请补充后再试。": "Cerita atau jumlah shot tidak sesuai. Lengkapi lalu coba lagi.",
  "plan_failed␟未能把故事排成合格剧本，请补充镜头内容后再试。": "Cerita tidak dapat disusun menjadi naskah yang layak. Lengkapi isi shot lalu coba lagi.",
+ "preloading the video model": "pramuat model video",
+ "preparing GPU acceleration": "persiapan akselerasi GPU",
  "preparing downloads": "menyiapkan unduhan",
  "preset": "preset",
  "preview": "pratinjau",
@@ -6712,6 +6728,7 @@
  "resume-refused": "Sumber ini tidak mendukung lanjutan unduhan",
  "retry": "coba lagi",
  "retry (\\d+) in (\\d+)s": "Mencoba ulang unduhan",
+ "rewriting a prompt": "penulisan ulang prompt",
  "route-retry": "Beralih koneksi",
  "runtime components": "komponen runtime",
  "s": "dtk",
@@ -6723,6 +6740,7 @@
  "second pass model": "model tahap kedua",
  "security software reported the file as a threat": "perangkat lunak keamanan melaporkan file sebagai ancaman",
  "send": "mengirim",
+ "separating tracks": "pemisahan trek",
  "setup": "instalasi",
  "shard (\\d+ / \\d+)": "Mengunduh",
  "slow motion": "gerak lambat",

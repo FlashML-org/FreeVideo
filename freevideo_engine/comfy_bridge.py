@@ -2007,6 +2007,13 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 environment.pop(ENV, None)
             else:
                 environment[ENV] = OWNER.start(root, source, machine['python'], environment, busy=True)
+        # A task of this server that holds the GPU-work lock and gives it back (a picture worker still stopping or started
+        # again since, a prompt rewrite under way, a preload asked to stop) is waited for a bounded time, with the task
+        # named, instead of failing at once.
+        from .locking import wait_for_own_holders
+        state['own_lock_wait'] = wait_for_own_holders(
+            said=lambda task: send_progress({'label': 'Waiting for another FreeVideo task', 'waiting_task': task}),
+            stopped=lambda: bool(interrupted and interrupted()))
         with _device_generation_lease(environment) as held, (run / 'generate.log').open('wb') as log:
             process = processes.popen(command, env=environment, cwd=source, stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True, supervise=True, pass_fds=held)
@@ -2027,7 +2034,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 if changed:
                     # The launcher shows its Repair card when it next reads the page check.
                     request_repair(changed)
-                raise RuntimeError(generation_failure(run, process.returncode, repair=hint))
+                from .locking import own_holders
+                raise RuntimeError(generation_failure(run, process.returncode, repair=hint, own_holders=own_holders()))
         report = json.loads(output.with_suffix('.request.json').read_text(encoding='utf-8'))
         engine = json.loads(output.with_suffix('.engine.json').read_text(encoding='utf-8'))
         if hide_tail_frames and report.get('hide_tail') == dict(requested=True, used=False, reason='too_long'):

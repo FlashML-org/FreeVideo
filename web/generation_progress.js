@@ -1,5 +1,6 @@
 // One whole-video estimate and the same five rows in Studio and the node view.
 import { pageLanguage } from './i18n.js';
+import { BUSY_TASKS } from './busy_tasks.js';
 import { saveReport, reportIssue, showReportTip, focusReportTip, REPORT_GONE, reportFetchError } from './report_issue.js';
 import { issueButton } from './issue_button.js';
 import { previewStyle, loadPreviewStyle, onPreviewStyle, hintWanted, markHintSeen, sheetLayout } from './preview_style.js';
@@ -54,8 +55,14 @@ const SUBACTIVITY_LABELS = {
     'Saving decoded video': 'save', 'Saving decoded audio': 'save',
     'Waiting for free memory before the second pass': 'memory_wait',
 };
+// A video waiting for a task of this FreeVideo that holds the GPU (comfy_bridge: locking.wait_for_own_holders).
+const OWN_WAIT = 'Waiting for another FreeVideo task';
+const ownWait = (message, t) => message.label === OWN_WAIT && Object.hasOwn(BUSY_TASKS, message.waiting_task)
+    ? t('Starts when FreeVideo finishes {task}', '{task}完成后开始', { task: t(...BUSY_TASKS[message.waiting_task]) }) : '';
 function subactivity(message, activity, t) {
     const phase = message.phase || message.timing_phase || message.stage;
+    // The wait keeps its own line, whatever the silence: it has no usual length.
+    if (ownWait(message, t)) return {key: 'own_wait', text: ownWait(message, t)};
     const label = message.label;
     let key = SUBACTIVITY_LABELS[label];
     const sampling = ['pass1', 'pass2', 'preview'].includes(activity?.key);
@@ -183,6 +190,8 @@ function activityLabel(message, t, plan = {}, secondPass = false, references = f
 function baseActivityLabel(message, t, plan = {}, secondPass = false, references = false) {
     const phase = message.phase || message.timing_phase || message.stage;
     const named = key => ({key, text: t(...ACTIVITY[key])});
+    const waiting = ownWait(message, t);
+    if (waiting) return {key: 'prepare', text: waiting};
     if (phase === 'dependencies' && message.stage === 'probe') return named('prepare');
     // The queue's prompts rewritten before their videos (queued_rewrite.py), counted when there are several.
     if (phase === 'queued_rewrite') return {key: 'rewrite', text: valid(message.total) && message.total > 1
@@ -958,7 +967,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
     function drawActivity(age, ended) {
         // Waiting for memory has no usual length: its line stands alone, with no "so far (usually about …)". The
         // loading after it is a segment of its own, timed from its start.
-        const paused = !ended && age > 15 && detail?.key !== 'memory_wait';
+        const paused = !ended && age > 15 && !['memory_wait', 'own_wait'].includes(detail?.key);
         const base = ended ? (overall.status === 'complete' || state.phase === 'complete' ? savedText() : t('Stopped', '已停止'))
             : paused ? detail?.text || stageText() : stageText();
         if (label.textContent !== base) renderLabel(base, base === labelText ? labelParts : null);

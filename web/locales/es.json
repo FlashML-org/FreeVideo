@@ -16,6 +16,14 @@
    "pan left": {
     "rule": "length",
     "reason": "paneo a la izquierda is the standard phrase and needs the preposition; no shorter form"
+   },
+   "making music": {
+    "rule": "consistency",
+    "reason": "lowercase task name filled into the sentence \"FreeVideo is {task}…\" / \"…finishes {task}\" after a colon, so it is a noun phrase; the capitalised key with the same Chinese is a progress status line in the progressive form"
+   },
+   "separating tracks": {
+    "rule": "consistency",
+    "reason": "lowercase task name filled into the sentence \"FreeVideo is {task}…\" / \"…finishes {task}\" after a colon, so it is a noun phrase; the capitalised key with the same Chinese is a progress status line in the progressive form"
    }
   }
  },
@@ -2285,6 +2293,7 @@
  "FreeVideo is not responding": "FreeVideo no responde",
  "FreeVideo is ready": "FreeVideo está listo",
  "FreeVideo is ready. Open the browser again, or copy the address and open it by hand.\n": "FreeVideo está listo. Vuelva a abrir el navegador o copie la dirección y ábrala manualmente.\n",
+ "FreeVideo is {task}. Try again when it finishes.": "FreeVideo está ocupado con: {task}. Vuelva a intentarlo cuando termine.",
  "FreeVideo keeps": "FreeVideo ocupa",
  "FreeVideo needs no acceleration LoRA.␟FreeVideo 无需添加加速 LoRA": "FreeVideo no necesita LoRA de aceleración.",
  "FreeVideo needs no acceleration LoRA.␟FreeVideo 无需添加加速 LoRA。": "FreeVideo no necesita LoRA de aceleración.",
@@ -5001,6 +5010,7 @@
  "Starting␟启动中": "Iniciando",
  "Starting␟正在开始": "Iniciando",
  "Starts after the one before it": "Comienza después de la anterior",
+ "Starts when FreeVideo finishes {task}": "Empieza cuando FreeVideo termine: {task}",
  "Starts when the current video finishes": "Comienza cuando termina el video actual",
  "Startup interrupted": "Inicio interrumpido",
  "Start␟入门": "Inicio",
@@ -6605,6 +6615,7 @@
  "dolly out": "retroceso de cámara",
  "download": "descargar",
  "downloading files": "descarga de archivos",
+ "dubbing": "doblaje",
  "encoding": "codificación",
  "ends with a space or a dot, which Windows does not allow": "termina en espacio o punto, algo que Windows no permite",
  "expected {expected}, file has {actual}": "se esperaba {expected}, el archivo tiene {actual}",
@@ -6623,6 +6634,7 @@
  "incomplete files may restart": "los archivos incompletos pueden reiniciarse",
  "initialize": "inicializar",
  "installing packages": "instalando paquetes",
+ "installing, updating or repairing": "instalación, actualización o reparación",
  "is a name Windows reserves for devices (such as CON, NUL or COM1)": "es un nombre que Windows reserva para dispositivos (como CON, NUL o COM1)",
  "it came out too long or empty": "el resultado era demasiado largo o estaba vacío",
  "latent_save": "Guardado de latentes",
@@ -6633,6 +6645,8 @@
  "low angle": "contrapicado",
  "macOS did not allow the app in its folder to be replaced. Move FreeVideo to the Applications folder, or download the new version from the release page.": "macOS no permitió reemplazar la aplicación en su carpeta. Mueva FreeVideo a la carpeta Aplicaciones o descargue la nueva versión desde la página de versiones.",
  "made for another model": "creado para otro modelo",
+ "making an image": "creación de una imagen",
+ "making music": "creación de música",
  "min": "min",
  "minutes": "minutos",
  "model files": "archivos de modelo",
@@ -6654,6 +6668,8 @@
  "permission denied": "permiso denegado",
  "plan_failed␟故事或镜头数量不合适，请补充后再试。": "Error de planificación",
  "plan_failed␟未能把故事排成合格剧本，请补充镜头内容后再试。": "Error de planificación",
+ "preloading the video model": "precarga del modelo de video",
+ "preparing GPU acceleration": "preparación de la aceleración de GPU",
  "preparing downloads": "preparando descargas",
  "preset": "Preajuste",
  "preview": "vista previa",
@@ -6663,6 +6679,7 @@
  "resume-refused": "no admite reanudar",
  "retry": "reintentar",
  "retry (\\d+) in (\\d+)s": "reintento \\1 en \\2s",
+ "rewriting a prompt": "reescritura del prompt",
  "route-retry": "cambiando ruta",
  "runtime components": "componentes de tiempo de ejecución",
  "s": "s",
@@ -6674,6 +6691,7 @@
  "second pass model": "modelo de segunda pasada",
  "security software reported the file as a threat": "el software de seguridad marcó el archivo como amenaza",
  "send": "enviar",
+ "separating tracks": "separación de pistas",
  "setup": "instalación",
  "shard (\\d+ / \\d+)": "fragmento \\1",
  "slow motion": "cámara lenta",

@@ -8,6 +8,14 @@
    "Share": {
     "rule": "length",
     "reason": "Compartilhar is the standard word for the share action; no shorter equivalent"
+   },
+   "making music": {
+    "rule": "consistency",
+    "reason": "lowercase task name filled into the sentence \"FreeVideo is {task}…\" / \"…finishes {task}\" after a colon, so it is a noun phrase; the capitalised key with the same Chinese is a progress status line in the progressive form"
+   },
+   "separating tracks": {
+    "rule": "consistency",
+    "reason": "lowercase task name filled into the sentence \"FreeVideo is {task}…\" / \"…finishes {task}\" after a colon, so it is a noun phrase; the capitalised key with the same Chinese is a progress status line in the progressive form"
    }
   }
  },
@@ -2277,6 +2285,7 @@
  "FreeVideo is not responding": "O FreeVideo não está respondendo",
  "FreeVideo is ready": "O FreeVideo está pronto",
  "FreeVideo is ready. Open the browser again, or copy the address and open it by hand.\n": "O FreeVideo está pronto. Abra o navegador novamente ou copie o endereço e abra-o manualmente.\n",
+ "FreeVideo is {task}. Try again when it finishes.": "O FreeVideo está ocupado com: {task}. Tente novamente quando terminar.",
  "FreeVideo keeps": "FreeVideo mantém",
  "FreeVideo needs no acceleration LoRA.␟FreeVideo 无需添加加速 LoRA": "O FreeVideo não precisa de LoRA de aceleração.",
  "FreeVideo needs no acceleration LoRA.␟FreeVideo 无需添加加速 LoRA。": "O FreeVideo não precisa de LoRA de aceleração.",
@@ -4993,6 +5002,7 @@
  "Starting␟启动中": "Iniciando",
  "Starting␟正在开始": "Iniciando",
  "Starts after the one before it": "Começa depois do item anterior",
+ "Starts when FreeVideo finishes {task}": "Começa quando o FreeVideo terminar: {task}",
  "Starts when the current video finishes": "Começa quando o vídeo atual terminar",
  "Startup interrupted": "Inicialização interrompida",
  "Start␟入门": "Início",
@@ -6597,6 +6607,7 @@
  "dolly out": "dolly out",
  "download": "baixar",
  "downloading files": "baixando arquivos",
+ "dubbing": "dublagem",
  "encoding": "codificando",
  "ends with a space or a dot, which Windows does not allow": "termina com espaço ou ponto, o que o Windows não permite",
  "expected {expected}, file has {actual}": "esperado {expected}, o arquivo tem {actual}",
@@ -6615,6 +6626,7 @@
  "incomplete files may restart": "arquivos incompletos podem reiniciar",
  "initialize": "inicializar",
  "installing packages": "instalando pacotes",
+ "installing, updating or repairing": "instalação, atualização ou reparo",
  "is a name Windows reserves for devices (such as CON, NUL or COM1)": "é um nome que o Windows reserva para dispositivos (como CON, NUL ou COM1)",
  "it came out too long or empty": "o resultado ficou longo demais ou vazio",
  "latent_save": "Salvamento dos latentes",
@@ -6625,6 +6637,8 @@
  "low angle": "ângulo baixo",
  "macOS did not allow the app in its folder to be replaced. Move FreeVideo to the Applications folder, or download the new version from the release page.": "O macOS não permitiu substituir o aplicativo em sua pasta. Mova o FreeVideo para a pasta Aplicativos ou baixe a nova versão na página de versões.",
  "made for another model": "feito para outro modelo",
+ "making an image": "criação de uma imagem",
+ "making music": "criação de música",
  "min": "min",
  "minutes": "minutos",
  "model files": "arquivos de modelo",
@@ -6646,6 +6660,8 @@
  "permission denied": "permissão negada",
  "plan_failed␟故事或镜头数量不合适，请补充后再试。": "A história ou o número de tomadas não é adequado. Complemente as informações e tente novamente.",
  "plan_failed␟未能把故事排成合格剧本，请补充镜头内容后再试。": "Não foi possível organizar a história em um roteiro válido. Complemente o conteúdo das tomadas e tente novamente.",
+ "preloading the video model": "pré-carregamento do modelo de vídeo",
+ "preparing GPU acceleration": "preparação da aceleração da GPU",
  "preparing downloads": "preparando downloads",
  "preset": "predefinição",
  "preview": "prévia",
@@ -6655,6 +6671,7 @@
  "resume-refused": "retomada recusada",
  "retry": "repetir",
  "retry (\\d+) in (\\d+)s": "nova tentativa \\1 em \\2s",
+ "rewriting a prompt": "reescrita do prompt",
  "route-retry": "trocando de conexão",
  "runtime components": "componentes de execução",
  "s": "s",
@@ -6666,6 +6683,7 @@
  "second pass model": "modelo da segunda passagem",
  "security software reported the file as a threat": "o software de segurança sinalizou o arquivo como ameaça",
  "send": "enviar",
+ "separating tracks": "separação de faixas",
  "setup": "instalação",
  "shard (\\d+ / \\d+)": "fragmento \\1",
  "slow motion": "câmera lenta",

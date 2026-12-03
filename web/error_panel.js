@@ -6,6 +6,7 @@ import {detectBrowserExtension, browserExtensionAdvice, extensionSteps, isNetwor
 import {SAMPLING_EFFORTS, STEP_CACHES, UPSCALE_FACTORS, tableLevel} from './sampling_effort.js';
 import {failureIssue, failureStage} from './failure_issue.js';
 import {knownEngineExit, knownLoopStalls} from './engine_exit.js';
+import {BUSY_TASKS, ownBusyTask} from './busy_tasks.js';
 import {focusReportTip, hideReportTip, reportIssue, showReportTip} from './report_issue.js';
 import { skin } from './glass/library.js';
 const reports = new WeakSet();
@@ -568,8 +569,12 @@ export function failureAdvice(value, t, known = knownError(value)) {
     // ComfyUI and worker tracebacks carry English exceptions. Translate these
     // actionable failures through the existing signature/advice path.
     for (const {key, title, summary} of PLAIN_ERRORS) {
-        if (key === known)
-            return {...row(key, title, summary, ['', '']), plain: true};
+        if (key !== known) continue;
+        // A video this FreeVideo's own task kept waiting: the card says which task (busy_tasks.js).
+        const own = key === 'engine-busy' ? ownBusyTask(text) : null;
+        if (own) return {...row(key, title, summary, ['', '']), plain: true,
+            summary: t('FreeVideo is {task}. Try again when it finishes.', 'FreeVideo 正在{task}，请在完成后重试。', { task: t(...BUSY_TASKS[own]) })};
+        return {...row(key, title, summary, ['', '']), plain: true};
     }
     // A reference video turned into depth (depth_reference.py) failed: the cause in people's words and the
     // next step, in both languages; the engine's own sentence stays in the details below.
@@ -1085,7 +1090,8 @@ export function createErrorPanel(t, route = null) {
             explanation.textContent = t('The cause could not be identified automatically. The original error is in Technical details.', '未能自动识别原因，原始错误见“技术详情”。');
             explanation.hidden = false;
         }
-        if (generated && !action.textContent) {
+        // Another task holding the engine is not a fault: its card says what to wait for, with no "try again" sentence.
+        if (generated && !action.textContent && advice.kind !== 'engine-busy') {
             action.textContent = github.hidden ? t('Try again. If it still fails, export the report and send it to us.', '请重试。仍然失败时，请导出报告并发给我们。')
                 : t('Try again. If it still fails, choose "Report a problem" to send us the report.', '请重试。仍然失败时，请点击“提交问题”发送报告。');
             action.hidden = false;
