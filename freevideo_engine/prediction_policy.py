@@ -46,6 +46,63 @@ def _patch(options):
     return dict(resident_blocks=resident, pin_host_gb=pin, prefetch=prefetch, stream_weights=streamed)
 
 
+def _adopt_measured_pins(base, rows, identity, current, profile_options, system):
+    """The current plan with its pins capped at what this machine locked when a run of this placement was cut short.
+
+    Windows pins streamed layers while loading, layer by layer, against the
+    memory and commit left at that moment, so a run can lock far less than
+    its plan asked for: an 8 GB laptop planned 4.35 GB and locked none. The
+    plan's own figure follows free memory and differs from run to run, so a
+    run is matched on everything but the pins, and only when its plan asked
+    for at least as much as this one. Whole-layer rounding alone, which
+    leaves every run a little under its plan, is not a cut: only a shortfall
+    of a layer or more is. The cap is rounded up to the megabyte, so the next
+    run locks the same layers and the cap does not creep downwards. That
+    margin holds while pinned blocks round to at most 1 MiB, so the cap is
+    planned only under that allocator setting. Once capped, a plan that asks
+    for no more than the cut run did (plus one layer) keeps the cap and does
+    not try to lock everything again.
+    """
+    import math
+    from .policy import BLOCK_BYTES
+    pin = current['engine'].get('pin_host_gb')
+    allocator = current.get('allocator_config')
+    threshold = dict(item.split(':', 1) for item in str(allocator or '').split(',') if ':' in item).get(
+        'pinned_max_round_threshold_mb')
+    if system != 'Windows' or type(pin) not in (int, float) or pin <= 0 or threshold != '1':
+        return base, None
+    for row in reversed(rows):
+        if (not isinstance(row, dict) or row.get('identity') != identity
+                or row.get('outcome', row.get('state')) != 'success' or not isinstance(row.get('config'), dict)):
+            continue
+        config = row['config']
+        try:
+            recorded = profile_options(config)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+        engine = recorded['engine']
+        planned = engine.get('pin_host_gb')
+        raw = config.get('engine') if isinstance(config.get('engine'), dict) else config
+        locked = raw.get('pinned_model_bytes', config.get('pinned_model_bytes'))
+        if (type(planned) not in (int, float) or type(locked) is not int or locked < 0
+                or _arithmetic(recorded) != _arithmetic(current)
+                or engine.get('resident_blocks') != current['engine'].get('resident_blocks')
+                or engine.get('stream_weights') is not True or current['engine'].get('stream_weights') is not True
+                or pin * 1e9 > planned * 1e9 + BLOCK_BYTES or planned * 1e9 - locked < BLOCK_BYTES):
+            continue
+        cap = math.ceil(locked / 1e6) / 1e3
+        if cap >= pin:
+            return base, None
+        adopted = copy.deepcopy(base)
+        adopted['engine']['pin_host_gb'] = cap
+        if isinstance(adopted.get('policy'), dict) and isinstance(adopted['policy'].get('engine'), dict):
+            adopted['policy']['engine']['pin_host_gb'] = cap
+        return adopted, dict(planned_gb=pin, locked_gb=cap, source_attempt=row.get('id'),
+            reason='Pins capped at what this machine locked: a complete run of this placement that asked for %.3f GB '
+                   'locked %.3f GB, against the memory and commit left while loading' % (planned, locked / 1e9))
+    return base, None
+
+
 def _same_request_recompute(current, observed, canvas, measured, text_tokens, observation):
     """Reuse only the already shipped FF recovery on a complete matching input shape.
 
@@ -132,6 +189,8 @@ def select(base, canvas, hardware, history_rows, identity, *, reject=None, text_
     """
     from .prediction import predict, profile_options
     rows = list(deque(history_rows if history_rows is not None else (), maxlen=HISTORY_LIMIT))
+    current = profile_options(base)
+    base, measured_pins = _adopt_measured_pins(base, rows, identity, current, profile_options, (hardware.to_dict() if hasattr(hardware, 'to_dict') else hardware).get('system'))
     current = profile_options(base)
     arithmetic = _arithmetic(current)
     target_tokens = _tokens(canvas)
@@ -328,4 +387,7 @@ def select(base, canvas, hardware, history_rows, identity, *, reject=None, text_
                     numerical_class='same-shape-ff-recompute' if reused_recompute else 'placement-only', capacity_certified=False,
                     scope=('Existing same-shape FF recovery and original request. Historical predictions remain bounded by live resources.'
                            if reused_recompute else 'Same arithmetic and original request. Historical predictions remain bounded by live resources.'))
+    if measured_pins is not None:
+        # Without this a reader of the plan would take the policy's larger figure for what the run holds.
+        decision['measured_pins'] = measured_pins
     return result, decision

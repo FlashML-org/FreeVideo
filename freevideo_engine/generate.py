@@ -1210,6 +1210,9 @@ def _run(args):
                 profile, decision = select(profile, canvas, hardware, observations, resource_identity,
                                            text_tokens=tokens)
                 report['history_placement'] = decision
+                if decision.get('measured_pins'):
+                    # Kept in the diagnostic report: the plan's pins are what this machine locked, not the policy's figure.
+                    report['measured_pins'] = decision['measured_pins']
                 report['profile'] = profile
                 from .adaptive import recovered_compute
                 profile, report['recovered_compute'] = recovered_compute(profile, history, resource_identity, canvas)
