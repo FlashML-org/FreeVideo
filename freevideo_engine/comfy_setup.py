@@ -378,7 +378,11 @@ class Setup:
         receipt = self.logs / ('approved-' + uuid.uuid4().hex + '.json')
         save(receipt, self.plan)
         selection = self.selection
-        self.state = dict(status='running', action='setup')
+        # Setup replaces engine packages. The resident worker keeps the ones it loaded after a video (on Windows
+        # SageAttention's .pyd files cannot then be removed or replaced, and uv stops with "failed to rename file"),
+        # so it is closed first, as the launcher stops its idle ComfyUI before setup and as calibrate does.
+        released = self._release_workers()
+        self.state = dict(status='running', action='setup', released=released)
         self.events.reset()
         self.plan = None  # Consent cannot be replayed, even if a worker fails.
         self.runner.start('setup', selection['root'], [*selection['arguments'], '--plain',
@@ -433,6 +437,17 @@ class Setup:
         # a card that size when it is actually free. Best effort and in this
         # order: the workers exit first, so emptying the cache afterwards
         # returns what they held.
+        released = self._release_workers()
+        self.state = dict(status='running', action='calibrate', run=str(run),
+                          released=released)
+        self.events.reset()
+        self.runner.start('calibrate', str(root), arguments)
+        return self.status()
+
+    def _release_workers(self):
+        """Stop the idle prewarm, close the resident worker and unload ComfyUI's models, best effort and in this
+        order (the workers exit first, so emptying the cache afterwards returns what they held). Returns what was
+        released, and the type of any error."""
         released = []
         for name, release in (('idle_prewarm', self._stop_idle_prewarm),
                               ('resident_worker', self._close_resident_worker),
@@ -442,11 +457,7 @@ class Setup:
                 released.append(name)
             except Exception as error:
                 released.append('%s failed: %s' % (name, type(error).__name__))
-        self.state = dict(status='running', action='calibrate', run=str(run),
-                          released=released)
-        self.events.reset()
-        self.runner.start('calibrate', str(root), arguments)
-        return self.status()
+        return released
 
     def _stop_idle_prewarm(self):
         from .background_compile import COMPILE

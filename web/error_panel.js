@@ -317,7 +317,11 @@ function reportRedactor(detail, context) {
             if (path === './setup.sh') return prefix + path;
             if (prefix === '>' && whole.slice(0, offset + 1).endsWith('<PATH>') && !/[\\/]/.test(path.slice(1))) return prefix + path;
             const source = path.replace(/\\/g, '/').match(/\/([A-Za-z0-9_.-]+\.(?:py|js|ts|mjs))(?=[:\s]|$)/);
-            return prefix + (source ? '<PATH>/' + source[1] + path.slice(path.indexOf(source[1]) + source[1].length) : '<PATH REMOVED>');
+            // A path runs to the closing bracket, so it takes the Windows error after it ("...: Access is denied.
+            // (os error 5)", "[WinError 32]"): the code stays, the system's words around it go with the path.
+            const code = source ? null : path.match(/(?:\(os error|\[WinError) \d+$/i);
+            return prefix + (source ? '<PATH>/' + source[1] + path.slice(path.indexOf(source[1]) + source[1].length)
+                : '<PATH REMOVED>' + (code ? ' ' + code[0] : ''));
         });
         text = text.replace(/data:[^\s"'<>]+/gi, '<DATA REMOVED>');
         return text;

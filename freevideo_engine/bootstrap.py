@@ -279,6 +279,38 @@ def environment_seeded(folder):
     return any(folder.glob('Lib/site-packages/pip')) or any(folder.glob('lib/python*/site-packages/pip'))
 
 
+def wheel_files_installed(wheel, site_packages):
+    """Whether every file a wheel's RECORD lists (its .dist-info folder aside) is in site_packages with the hash the
+    RECORD gives. False when the wheel or any file cannot be read. A package installed from this very wheel passes;
+    one from another build, or with a file missing or changed, does not."""
+    import base64
+    site_packages = Path(site_packages)
+    try:
+        with zipfile.ZipFile(wheel) as archive:
+            records = [name for name in archive.namelist()
+                       if name.count('/') == 1 and name.endswith('.dist-info/RECORD')]
+            if len(records) != 1:
+                return False
+            info = records[0].split('/')[0] + '/'
+            rows = list(csv.reader(archive.read(records[0]).decode('utf-8').splitlines()))
+        checked = 0
+        for row in rows:
+            if not row or row[0].startswith(info):
+                continue
+            name, digest = row[0], row[1] if len(row) > 1 else ''
+            target = (site_packages / name).resolve()
+            if ('..' in Path(name).parts or Path(name).is_absolute() or not digest.startswith('sha256=')
+                    or site_packages.resolve() not in target.parents):
+                return False
+            value = hashlib.sha256(target.read_bytes()).digest()
+            if base64.urlsafe_b64encode(value).rstrip(b'=').decode('ascii') != digest[len('sha256='):]:
+                return False
+            checked += 1
+        return checked > 0 and (site_packages / info / 'METADATA').is_file()
+    except (OSError, ValueError, UnicodeDecodeError, zipfile.BadZipFile, csv.Error):
+        return False
+
+
 def environment_python_orphaned(python, runner=None):
     """True when an environment's Python file is there but the interpreter it forwards to is gone.
 
@@ -2392,8 +2424,13 @@ class Installer:
         wheel = directory / unquote(urlsplit(spec['url']).path.rsplit('/', 1)[-1])
         reused = wheel.is_file()
         self.fetch(spec['url'], wheel, spec['sha256'])
-        self.command('sage2-windows-wheel-install', [uv, 'pip', 'install', '--python', python,
-                     '--no-deps', '--reinstall-package', 'sageattention', wheel])
+        # A process that loaded SageAttention keeps its .pyd files, which Windows then neither removes nor replaces:
+        # installing the same files again would fail on them. A package already installed from this wheel stays.
+        if wheel_files_installed(wheel, Path(python).parent.parent / 'Lib' / 'site-packages'):
+            self.ui.write('SageAttention %s is already installed from this package; keeping it.\n' % spec['version'])
+        else:
+            self.command('sage2-windows-wheel-install', [uv, 'pip', 'install', '--python', python,
+                         '--no-deps', '--reinstall-package', 'sageattention', wheel])
         record = dict(spec, filename=wheel.name, reused=reused, cache=str(directory),
                       build_run=str(self.run_dir), kernel_validation='pending',
                       architecture=self.plan['inventory']['hardware']['capability'])
