@@ -330,6 +330,9 @@ function fitLentBar(host, t) {
     watch?.observe(con); watch?.observe(row);
     // The key's own size follows its words (Generate, then what it says while the part is under way).
     con.querySelectorAll('.fv-runrow>.fv-primary').forEach(key => watch?.observe(key));
+    // The note above the bar takes a row of its own when its sentence does not fit and pushes the lent panel down: the key
+    // moves with it without changing size.
+    const note = host.querySelector(':scope>.fv-ed-gen-note'); if (note) watch?.observe(note);
     // The key also moves without changing size: the editor's own keys above the lent bar (Continue after a stop) come and
     // go with the run, and the bar's mode changes. Measured again then, so Cancel stands on the key from the first frame.
     const moved = typeof MutationObserver === 'function' ? new MutationObserver(placeCancel) : null;
