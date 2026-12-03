@@ -6373,6 +6373,7 @@
  "Waiting for a reply · {minutes} min {seconds} s": "Yanıt bekleniyor · {minutes} dk {seconds} sn",
  "Waiting for a reply · {s} s": "Yanıt bekleniyor · {s} sn",
  "Waiting for earlier tasks": "Önceki görevler bekleniyor",
+ "Waiting for free memory before the second pass": "İkinci geçişten önce boş bellek bekleniyor",
  "Waiting for generation to be ready": "Üretimin hazır olması bekleniyor",
  "Waiting for scan": "Tarama bekleniyor",
  "Waiting for the GPU": "GPU bekleniyor",

@@ -6332,6 +6332,7 @@
  "Waiting for a reply · {minutes} min {seconds} s": "Aguardando resposta · {minutes} min {seconds} s",
  "Waiting for a reply · {s} s": "Aguardando resposta · {s} s",
  "Waiting for earlier tasks": "Aguardando as tarefas anteriores",
+ "Waiting for free memory before the second pass": "Aguardando memória disponível antes da segunda passagem",
  "Waiting for generation to be ready": "Aguardando a geração ficar pronta",
  "Waiting for scan": "Aguardando verificação",
  "Waiting for the GPU": "Aguardando a GPU",

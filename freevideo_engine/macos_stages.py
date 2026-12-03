@@ -351,7 +351,8 @@ def stage_compute(resource, canvas, retry=False, avoid_mlx=False, fast_mode=None
     from .geometry import geometry
     from .macos_compute import fast_budget, plan
     from .system import system_memory
-    available = system_memory()['available_bytes'] - resource['reserve_bytes']
+    from .macos_runtime import kept_bytes
+    available = system_memory()['available_bytes'] + kept_bytes() - resource['reserve_bytes']
     budget = fast_budget(int(max(0, min(resource['allocator_capacity_bytes'], available))), fast_mode)
     shape = geometry(canvas['width'], canvas['height'], frames=canvas['frames'])
     tokens = rows['total'] if rows is not None else shape['video_tokens'] + 1024
@@ -394,6 +395,8 @@ def stage_rows(value, canvas):
 # back can take a few seconds to show as available, so the pass waits that long before it ends instead.
 SHORTFALL_WAIT_SECONDS = 60
 SHORTFALL_POLL_SECONDS = 3
+MODEL_LOAD = 'Loading native MPS model'
+MEMORY_WAIT = 'Waiting for free memory before the second pass'
 
 
 def shortfall_bytes(compute):
@@ -409,9 +412,15 @@ def fitting_compute(plan_stage, phase):
     """The pass's partitions once its smallest ones fit the live allowance; MemoryError when they never do."""
     compute = plan_stage()
     deadline = time.monotonic() + SHORTFALL_WAIT_SECONDS
+    waiting = bool(shortfall_bytes(compute)) and phase == 'refinement'
+    if waiting:
+        # The page says the second pass waits for memory, then goes back to loading once it fits.
+        print(json.dumps(dict(event='model_load_phase', phase=MEMORY_WAIT)), flush=True)
     while shortfall_bytes(compute) and time.monotonic() < deadline:
         time.sleep(SHORTFALL_POLL_SECONDS)
         compute = plan_stage()
+    if waiting and not shortfall_bytes(compute):
+        print(json.dumps(dict(event='model_load_phase', phase=MODEL_LOAD)), flush=True)
     if shortfall_bytes(compute):
         from .macos_compute import LAYER_BYTES, PREFETCH_BYTES, GiB
         needed = compute['estimated_working_bytes'] + LAYER_BYTES + PREFETCH_BYTES
@@ -489,7 +498,7 @@ def worker(value):
             if refining and not sampling['enabled']:
                 raise ValueError('Refinement is absent from this sampling plan')
             initial = torch.load(artifacts / 'upscaled.pt', map_location='cpu', weights_only=True) if refining else None
-            print(json.dumps(dict(event='model_load_phase', phase='Loading native MPS model')), flush=True)
+            print(json.dumps(dict(event='model_load_phase', phase=MODEL_LOAD)), flush=True)
             retry = value.get('memory_retry') is True
             canvas = sampling['second' if refining else 'first']
             # A request that knows its text rows (macos_generate, after encoding) plans with its actual rows. A

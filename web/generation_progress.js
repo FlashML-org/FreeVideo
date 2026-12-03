@@ -25,6 +25,8 @@ const SUBACTIVITY = {
     depth: ['Extracting depth from the reference video', '正在提取参考视频的深度'],
     lines: ['Drawing lines from the reference video', '正在把参考视频转成线稿'],
     load: ['Loading the video model', '正在载入视频模型'],
+    // A Mac second pass waiting up to a minute for memory other processes give back (macos_stages.fitting_compute).
+    memory_wait: ['Waiting for free memory before the second pass', '正在等待可用内存，随后开始二采'],
     first: ['Running the first step (it takes longer the first time a size is used or after an update)',
         '正在进行第一步（首次使用这个尺寸或更新后，第一步要多花一些时间）'],
     upscale: ['Upscaling the video', '正在放大画面'],
@@ -50,6 +52,7 @@ const SUBACTIVITY_LABELS = {
     'Loading video VAE': 'decoder', 'Loading and decoding audio': 'audio', 'Saving MP4 and audio': 'save',
     'Decoding the video': 'decode', 'Processing video colors': 'decode', 'Decoding audio': 'audio',
     'Saving decoded video': 'save', 'Saving decoded audio': 'save',
+    'Waiting for free memory before the second pass': 'memory_wait',
 };
 function subactivity(message, activity, t) {
     const phase = message.phase || message.timing_phase || message.stage;
@@ -134,7 +137,7 @@ const LABEL_ACTIVITY = {
         'Encoding long references', 'Encoding long references in smaller blocks'],
     load: ['Loading the video model', 'Loading video model', 'Loading native MPS model', 'Loading cached video model',
         'Preparing offloaded weight storage', 'Video model ready', 'Loading LoRAs', 'Preparing two-pass upscaler',
-        'Low-memory mode for this GPU'],
+        'Low-memory mode for this GPU', 'Waiting for free memory before the second pass'],
     refine: ['Upscaling before the second pass', 'Continuing from the preview', 'Reusing the completed first pass'],
     decode: ['Loading video VAE', 'Decoding video and audio', 'Decoding the video', 'Decoding video tiles',
         'Loading and decoding audio', 'Processing video colors', 'Decoding audio',
@@ -953,7 +956,9 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         }
     }
     function drawActivity(age, ended) {
-        const paused = !ended && age > 15;
+        // Waiting for memory has no usual length: its line stands alone, with no "so far (usually about …)". The
+        // loading after it is a segment of its own, timed from its start.
+        const paused = !ended && age > 15 && detail?.key !== 'memory_wait';
         const base = ended ? (overall.status === 'complete' || state.phase === 'complete' ? savedText() : t('Stopped', '已停止'))
             : paused ? detail?.text || stageText() : stageText();
         if (label.textContent !== base) renderLabel(base, base === labelText ? labelParts : null);

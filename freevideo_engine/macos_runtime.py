@@ -97,6 +97,29 @@ def saved_conditioning(path, keep=False):
     return value
 
 
+def kept_bytes():
+    """Bytes of the tensors a planning read keeps for the engine: memory this process gives back once the engine
+    has taken them, which a stage's allowance counts as available, as it did when the planning read kept nothing."""
+    if not _KEPT:
+        return 0
+    import torch
+    storages = {}
+    def walk(item):
+        # Views of one storage (a saved file can hold several) are its memory once.
+        if isinstance(item, torch.Tensor):
+            storage = item.untyped_storage()
+            storages[storage.data_ptr()] = storage.nbytes()
+        elif isinstance(item, dict):
+            for each in item.values():
+                walk(each)
+        elif isinstance(item, (list, tuple)):
+            for each in item:
+                walk(each)
+    for _, value in _KEPT.values():
+        walk(value)
+    return sum(storages.values())
+
+
 def load_conditioning(path, device, *, task, canvas, target=None, keep=False):
     """Validate H3 inputs; resize keyframes and retain complete reference rows."""
     import torch

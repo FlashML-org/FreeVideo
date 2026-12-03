@@ -6389,6 +6389,7 @@
  "Waiting for a reply · {minutes} min {seconds} s": "Menunggu balasan · {minutes} mnt {seconds} dtk",
  "Waiting for a reply · {s} s": "Menunggu balasan · {s} dtk",
  "Waiting for earlier tasks": "Menunggu tugas sebelumnya",
+ "Waiting for free memory before the second pass": "Menunggu memori tersedia sebelum tahap kedua",
  "Waiting for generation to be ready": "Menunggu pembuatan siap",
  "Waiting for scan": "Menunggu pemindaian",
  "Waiting for the GPU": "Menunggu GPU",
