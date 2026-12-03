@@ -391,6 +391,9 @@ def run(args):
                 seed=args.seed, canvas=canvas, sampling=sampling, resources=resource)
             if continuation is not None:
                 engine['continuation'] = continuation
+            if text_tokens is not None:
+                # Each sampling stage counts its packed rows as this admission did (macos_stages.stage_rows).
+                engine['text_tokens'] = text_tokens
             if hide_tail_frames:
                 engine['hide_tail_frames'] = hide_tail_frames
             if fast_spec is not None:

@@ -5,6 +5,7 @@ whole process tree and records one continuous engine log and memory observation.
 """
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -335,14 +336,16 @@ def run(value):
         save(path, result)
 
 
-def stage_compute(resource, canvas, retry=False, avoid_mlx=False, fast_mode=None):
+def stage_compute(resource, canvas, retry=False, avoid_mlx=False, fast_mode=None, rows=None):
     """Partitions for this sampling stage from its live unified-memory allowance.
 
     The supervisor's policy fixes the reserve and allocator ceiling; the stage
     process sees its own live availability, which is larger after the encoder
     or a previous stage exited. Explicit `compute_plan: False` keeps the
     reference partitions. A retry after running out of memory takes the
-    smallest grouped-projection partitions."""
+    smallest grouped-projection partitions. `rows` are the stage's packed rows
+    (stage_rows), as request admission counts them; without them, the video rows
+    and 1024 more stand for text, sound and references."""
     if resource.get('compute_plan') is False:
         return {}
     from .geometry import geometry
@@ -351,7 +354,8 @@ def stage_compute(resource, canvas, retry=False, avoid_mlx=False, fast_mode=None
     available = system_memory()['available_bytes'] - resource['reserve_bytes']
     budget = fast_budget(int(max(0, min(resource['allocator_capacity_bytes'], available))), fast_mode)
     shape = geometry(canvas['width'], canvas['height'], frames=canvas['frames'])
-    tokens, frames = shape['video_tokens'] + 1024, shape['latent_frames']
+    tokens = rows['total'] if rows is not None else shape['video_tokens'] + 1024
+    frames = shape['latent_frames']
     result = plan(budget, tokens, frames=frames, allow_bounded=True, force_bounded=retry)
     if avoid_mlx:
         result['attention_impl'] = 'torch'
@@ -363,7 +367,58 @@ def stage_compute(resource, canvas, retry=False, avoid_mlx=False, fast_mode=None
         except Exception:
             result['attention_impl'] = 'torch'
     result.update(fast_kernels=resource.get('fast_kernels', True), tokens=tokens, frames=frames)
+    if rows is not None:
+        result['packed_rows'] = rows
     return result
+
+
+def stage_rows(value, canvas):
+    """The packed rows of one sampling stage: the actual text rows, the generated sound and the reference rows.
+
+    The same count as request admission and joined admission make (macos_compute.sequence_tokens with
+    macos_runtime.conditioning_tokens); a reference video takes many rows at either canvas."""
+    from .geometry import geometry
+    from .macos_compute import sequence_tokens
+    from .macos_runtime import conditioning_tokens, load_conditioning
+    shape = geometry(canvas['width'], canvas['height'], frames=canvas['frames'])
+    task = value.get('task', 't2va')
+    prompt, _, conditions = load_conditioning(value['conditioning'], 'cpu', task=task, canvas=shape,
+                                              target=value['canvas'])
+    shape.update(conditioning_tokens(task, shape, conditions))
+    return sequence_tokens(shape, prompt.shape[0])
+
+
+# A pass whose smallest partitions need more than its whole allowance (the plan's own margin used up as
+# well) runs out of memory partway, and so does its retry. Memory that the previous stage's process gave
+# back can take a few seconds to show as available, so the pass waits that long before it ends instead.
+SHORTFALL_WAIT_SECONDS = 60
+SHORTFALL_POLL_SECONDS = 3
+
+
+def shortfall_bytes(compute):
+    """Bytes the planned smallest partitions need beyond the pass's whole allowance; 0 when they fit or other
+    partitions were planned. The estimate counts one decoded layer and the prefetch, not the plan's margin."""
+    if not compute.get('bounded_buffers'):
+        return 0
+    from .macos_compute import LAYER_BYTES, PREFETCH_BYTES
+    return max(0, compute['estimated_working_bytes'] + LAYER_BYTES + PREFETCH_BYTES - compute['budget_bytes'])
+
+
+def fitting_compute(plan_stage, phase):
+    """The pass's partitions once its smallest ones fit the live allowance; MemoryError when they never do."""
+    compute = plan_stage()
+    deadline = time.monotonic() + SHORTFALL_WAIT_SECONDS
+    while shortfall_bytes(compute) and time.monotonic() < deadline:
+        time.sleep(SHORTFALL_POLL_SECONDS)
+        compute = plan_stage()
+    if shortfall_bytes(compute):
+        from .macos_compute import LAYER_BYTES, PREFETCH_BYTES, GiB
+        needed = compute['estimated_working_bytes'] + LAYER_BYTES + PREFETCH_BYTES
+        raise MemoryError('MPS generation reached the unified-memory limit before the %s started: '
+                          'it needs at least %.1f GiB and %.1f GiB is available' % (
+                              'second pass' if phase == 'refinement' else 'first pass',
+                              math.ceil(needed / GiB * 10) / 10, math.floor(compute['budget_bytes'] / GiB * 10) / 10))
+    return compute
 
 
 def worker(value):
@@ -435,8 +490,13 @@ def worker(value):
             initial = torch.load(artifacts / 'upscaled.pt', map_location='cpu', weights_only=True) if refining else None
             print(json.dumps(dict(event='model_load_phase', phase='Loading native MPS model')), flush=True)
             retry = value.get('memory_retry') is True
-            compute = stage_compute(resource, sampling['second' if refining else 'first'], retry=retry,
-                                    avoid_mlx=value.get('avoid_mlx') is True, fast_mode=value.get('fast_tier'))
+            canvas = sampling['second' if refining else 'first']
+            # A request that knows its text rows (macos_generate, after encoding) plans with its actual rows. A
+            # continuation's context rows are not counted here yet: it keeps the earlier estimate.
+            rows = (stage_rows(value, canvas) if value.get('text_tokens') is not None and continuation is None
+                    and resource.get('compute_plan') is not False else None)
+            compute = fitting_compute(lambda: stage_compute(resource, canvas, retry=retry,
+                avoid_mlx=value.get('avoid_mlx') is True, fast_mode=value.get('fast_tier'), rows=rows), phase)
             result['compute'] = compute
             if retry:
                 result['memory_retry'] = True
