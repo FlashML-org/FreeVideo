@@ -140,7 +140,14 @@ def timing_record(report, gpu_uuid, system, *, stage_details=True):
         flow='preview' if preview else 'full', stages=stages,
         sampling_geometry={k: plan[k] for k in ('first', 'second') if plan.get(k)},
         references=task_has_references(video.get('config', {}).get('task', 't2va')),
-        model_resident=video.get('resident_engine_cache_hit'))
+        model_resident=video.get('resident_engine_cache_hit'),
+        # Whether the text encoder and the video decoder were already in memory, how long the decoder took to load
+        # and the decode and save as measured (decode_save above also carries time outside the stages, which a
+        # process started afresh spends): a request that finds them in memory skips that time (_stage_forecast).
+        encoder_resident=encoding.get('resident_encoder_cache_hit') if type(encoding.get('resident_encoder_cache_hit')) is bool else None,
+        decoder_resident=video.get('resident_vae_cache_hit') if type(video.get('resident_vae_cache_hit')) is bool else None,
+        decoder_load=video.get('vae_load_seconds') if positive(video.get('vae_load_seconds')) else None,
+        decode_measured=video.get('decode_save_seconds') if positive(video.get('decode_save_seconds')) else None)
     return record
 
 
@@ -330,6 +337,15 @@ def _stage_forecast(records, request, cold_flags, prior):
     if recent and all(positive(row.get('recorded_epoch')) for row in recent):
         recent = sorted(recent, key=lambda row: row['recorded_epoch'], reverse=True)
     cached = cold_flags.get('encode_cached') is True
+    # What this request finds already in memory, when known (False: it is there, True: it must be loaded): the
+    # video model (and with it the kernels its first step prepares), the text encoder and the video decoder.
+    model_cold, encoder_cold, decoder_cold = (cold_flags.get(key) if type(cold_flags.get(key)) is bool else None
+                                              for key in ('model_cold', 'encoder_cold', 'decoder_cold'))
+
+    def other(row, key, cold):
+        # A run that found the part in the other state: its time for that part does not describe this request.
+        return cold is not None and type(row.get(key)) is bool and row[key] == cold
+    other_state = False
     for row in recent:
         # A damaged record must not stop the estimate, nor leave part of itself
         # behind: its samples are kept only when the whole record computes.
@@ -344,13 +360,23 @@ def _stage_forecast(records, request, cold_flags, prior):
             r1, r2, rd = canvases(dict(row['shape'], two_pass=row['two_pass'],
                                      sampling_geometry=row.get('sampling_geometry'), flow=row.get('flow', 'full')))
             stages = row.get('stages') or {}
-            if same_task and same_refs and row.get('text_measured') and positive(stages.get('encode')):
+            model_other = other(row, 'model_resident', model_cold)
+            other_state = other_state or model_other
+            if (same_task and same_refs and row.get('text_measured') and positive(stages.get('encode'))
+                    and not other(row, 'encoder_resident', encoder_cold)):
                 found.append(('encode', stages['encode']))
-            if same_lora and row.get('model_resident') is False and positive(stages.get('load')):
+            # A load is timed from runs that loaded the model as this one will: from disk, or kept in memory.
+            if same_lora and row.get('model_resident') is (model_cold is False) and positive(stages.get('load')):
                 found.append(('load', stages['load']))
             if _near(decode['width'] * decode['height'] * decode['frames'], rd['width'] * rd['height'] * rd['frames']):
-                if positive(stages.get('decode_save')):
-                    found.append(('decode_save', stages['decode_save']))
+                seconds = stages.get('decode_save')
+                if other(row, 'decoder_resident', decoder_cold):
+                    # A decoder loaded then and kept now: the decode and save as measured, without that load; kept
+                    # then and loaded now: nothing says how long the load takes.
+                    seconds = (row['decode_measured'] - row['decoder_load'] if decoder_cold is False
+                               and positive(row.get('decoder_load')) and positive(row.get('decode_measured')) else None)
+                if positive(seconds):
+                    found.append(('decode_save', seconds))
             similar_passes = row['two_pass'] == request.get('two_pass', True)
             # A step cache changes the first pass only; its steps and totals stay with their own cache.
             same_cache = row.get('step_cache') == request.get('step_cache')
@@ -362,16 +388,25 @@ def _stage_forecast(records, request, cold_flags, prior):
                     continue
                 part = row['passes'][i-1]
                 seconds = part['seconds'] + (count-part['steps']) * part['incremental']
+                if model_other and model_cold is False and positive(part.get('first')):
+                    # A model loaded for that run prepared its kernels in the first step; a model kept in memory
+                    # has them, so its first step costs about one more step.
+                    seconds -= max(0., part['first'] - part['incremental'])
+                elif model_other:
+                    seconds = None
                 if positive(seconds):
                     found.append((f'pass{i}', seconds))
-                if positive(part.get('first')):
+                if positive(part.get('first')) and not model_other:
                     found.append((f'pass{i}_first', part['first']))
                 if positive(part['incremental']):
                     found.append((f'pass{i}_warm', part['incremental']))
             if similar_passes and same_task and same_lora and positive(stages.get('upscale')):
                 found.append(('upscale', stages['upscale']))
+            # A whole run describes this request only with the same parts already in memory; otherwise the stages
+            # above, each from runs in this request's state, make up the estimate.
             if (request.get('flow', 'full') == row.get('flow', 'full') and similar_passes and same_task and same_lora
-                    and same_refs and same_cache):
+                    and same_refs and same_cache and not model_other
+                    and not other(row, 'encoder_resident', encoder_cold) and not other(row, 'decoder_resident', decoder_cold)):
                 total = row['request_seconds'] + (counts[0] - row['base_steps']) * row['passes'][0]['incremental']
                 if counts[1]:
                     total += (counts[1] - row['refine_steps']) * row['passes'][1]['incremental']
@@ -420,6 +455,15 @@ def _stage_forecast(records, request, cold_flags, prior):
             stages = {k: v * seconds / max(sum(weights.values()), .001) for k, v in weights.items()}
         result.update(seconds=seconds, stages=stages)
         # Unrounded warm step costs, so live steps can scale this machine's history.
+        result['warm'] = {key: median(samples[key + '_warm']) for key in ('pass1', 'pass2')
+                          if samples[key + '_warm']}
+    elif other_state and any(samples[key] for key in STAGES):
+        # Only runs that loaded the model while this request finds it in memory: no whole run describes it, but
+        # their stages, each taken as this request will run it, do.
+        stages = {key: (median(samples[key]) if samples[key] else prior[key]) for key in STAGES}
+        if cached:
+            stages['encode'] = 0.
+        result.update(seconds=sum(stages.values()), stages=stages)
         result['warm'] = {key: median(samples[key + '_warm']) for key in ('pass1', 'pass2')
                           if samples[key + '_warm']}
     return result

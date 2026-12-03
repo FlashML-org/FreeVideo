@@ -162,6 +162,10 @@ _DECODE_PARTS = {'Loading video VAE': 'vae_load', 'Decoding the video': 'video_d
                  'Loading and decoding audio': 'audio_load_decode', 'Saving MP4 and audio': 'encode'}
 
 
+# Acceptance M2: the most the bar rises in one second while it follows a time left measured on this run.
+MEASURED_RISE = .08
+
+
 class WholeVideoProgress:
     """One elapsed/remaining clock, bounded by evidence of completed work.
 
@@ -308,9 +312,18 @@ class WholeVideoProgress:
             vars(self).clear()
             vars(self).update(saved)
 
-    def configure(self, *, plan=None, media=None, conditioning=False, placement=None, sampled=None, reference=None):
+    def configure(self, *, plan=None, media=None, conditioning=False, placement=None, sampled=None, reference=None,
+                  kept=None):
         """Use facts already obtained by the bridge; never inspect media/models."""
         self._late_history()
+        before = self._target(self.clock()) if kept else None
+        if kept:
+            # The models the resident worker kept from the last request (resident_process decisions): this one
+            # neither loads them nor prepares the video model's kernels again.
+            if 'engine' in kept:
+                self.cold_flags['model_cold'] = False
+            if 'video_vae' in kept:
+                self.cold_flags['decoder_cold'] = False
         from .media_request import task_for
         if sampled:
             # The engine samples this canvas, which can differ from the requested size.
@@ -362,6 +375,16 @@ class WholeVideoProgress:
             if type(seconds) in (int, float) and math.isfinite(seconds) and seconds > 0:
                 self.request['reference_seconds'] = float(seconds)
         self._reforecast()
+        if before is not None:
+            self._settle(before)
+
+    def _settle(self, before):
+        """The estimate fell because this request skips work (a model already in memory): the time left shown
+        drops by as much at once, since that work is known not to happen, not estimated away."""
+        self.remaining_target = self._target(self.clock())
+        drop = before - self.remaining_target
+        if drop > 0:
+            self.remaining_shown = max(self.remaining_target, self.remaining_shown - drop)
 
     def _reforecast(self, *, reset_source=False):
         from .stage_estimate import predict_prior, STAGES
@@ -404,6 +427,9 @@ class WholeVideoProgress:
         # Decoder substeps remain useful after sampling speed is measured.
         for part in self.DECODE_PARTS:
             seconds = _timing_seconds(stages.get(part + '_seconds'))
+            if part == 'vae_load' and self.cold_flags.get('decoder_cold') is False:
+                # The decoder is already in memory: the worker's forecast of its load does not apply.
+                seconds = None
             if seconds is not None:
                 self.decode_parts[part] = seconds
         # Worker predictions lack the bridge's two-record similarity evidence;
@@ -768,7 +794,14 @@ class WholeVideoProgress:
             self.rise_window.popleft()
         if self.max_rise is not None:
             base = self.rise_window[0][1] if self.rise_window else self.fraction
-            limit = min(limit, base + self.max_rise)
+            rise = self.max_rise
+            if self.remaining_source == 'measured':
+                # Acceptance M2: with the time left measured on this run, the bar moves evenly with it and reaches
+                # the end when the time left does, so it never waits there and jumps to 100%; it still never passes
+                # the time-left fraction or the ceiling below, and never rises more than MEASURED_RISE in a second
+                # (a measured time left that turns short while the bar is behind does not make it leap).
+                rise = max(rise, min(MEASURED_RISE, (1. - base) / max(self.remaining_shown, 1.)))
+            limit = min(limit, base + rise)
         self.fraction = max(self.fraction, min(limit, candidate, ceiling))
         if not self.rise_window or self.rise_window[-1][1] != self.fraction:
             if len(self.rise_window) > 1 and self.rise_window[-1][0] == now:
@@ -825,12 +858,21 @@ class WholeVideoProgress:
                 self.phase_started = now - inside
                 if waiting_for_pass:
                     dt = min(dt, inside)
+        flags, before = dict(self.cold_flags), self._target(now)
         if event.get('event') == 'conditioning_cache_hit':
             self.cold_flags['encode_cached'] = True
         if event.get('event') == 'conditioning_reused':
             self.cold_flags['encode_cached'] = True
-        if event.get('event') == 'encoder_device_reuse':
+        if event.get('event') == 'encoder_device_reuse' or (event.get('event') == 'encoder_cache_hit'
+                                                             and event.get('gpu_ready') is True):
             self.cold_flags['encoder_cold'] = False
+        if event.get('event') == 'loaded' and type(event.get('resident_cache_hit')) is bool:
+            # The video model says whether it was already in memory: the stages after the load follow from that.
+            self.cold_flags['model_cold'] = not event['resident_cache_hit']
+        if self.cold_flags != flags:
+            # What this run finds in memory or in the prompt cache changes what it still has to do.
+            self._reforecast()
+            self._settle(before)
         if event.get('event') == 'compute_device':
             self.hardware.update(gpu_name=event.get('name') or self.hardware.get('gpu_name'))
             if _timing_seconds(event.get('vram_total_bytes')):
@@ -1957,6 +1999,9 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             from .resident_process import OWNER, ENV
             # Whether the models were kept for this request or released, and why.
             state['resident_since_last'] = OWNER.take_decisions()
+            whole_progress.configure(kept={role for row in state['resident_since_last'] if isinstance(row, dict)
+                                           and row.get('action') == 'kept' and isinstance(row.get('held'), list)
+                                           for role in row['held'] if isinstance(role, str)})
             if environment.get('FREEVIDEO_KEEP_MODELS', 'auto').lower() in ('0', 'off', 'false'):
                 OWNER.close()
                 environment.pop(ENV, None)
