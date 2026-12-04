@@ -2811,7 +2811,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
     liftMenu(keyMore, keyMenu);
     const syncKeyMore = () => {
         const state = passState();
-        keyMore.hidden = runMode !== 'single' || videoMissing || Boolean(state.hidden.preview) || Boolean(extension.source);
+        // Batch and loop take the choice as well: each video they add is a preview when it is chosen.
+        keyMore.hidden = videoMissing || Boolean(state.hidden.preview) || Boolean(extension.source);
         for (const b of keyChoices) setAttr(b, 'aria-pressed', String((b.dataset.choice === 'preview') === (state.mode === 'preview')));
         keyChoices[1].disabled = state.disabled.preview && !(state.mode === 'preview');
         keyMenuWhy.hidden = !fastOn() && !previewStepsWrong(); keyMenuWhy.textContent = fastOn() ? fastRowWords() : previewStepsWrong() ? previewNeedsSteps() : '';
@@ -2937,8 +2938,9 @@ export function openStudio(node, {extendFrom = null} = {}) {
             {stage: 'execution', node, graph: app.graph, ...(error.joining ? {progress: {phase: 'save'}} : {})});
         node.freevideoFailureReport = report; node.freevideoFailure = errorText(report);
     }
-    function lineLabel() {
+    function lineLabel(previews) {
         const n = lineTexts().length;
+        if (previews) return !n ? t('Add previews', '添加预览') : n === 1 ? t('Add 1 preview', '添加 1 个预览') : t('Add {n} previews', '添加 {n} 个预览', { n });
         return !n ? t('Add videos', '添加视频') : n === 1 ? t('Add 1 video', '添加 1 个视频') : t('Add {n} videos', '添加 {n} 个视频', { n });
     }
     function updateRunButton() {
@@ -2964,12 +2966,14 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const adding = queueState?.batch ? t('Adding {current}/{total}…',
             '正在添加 {current}/{total}…', { current: Math.min(queueState.batch.done + 1, queueState.batch.total), total: queueState.batch.total })
             : capturing ? t('Planning segments…', '正在规划分段…') : t('Adding…', '正在添加…');
+        // With a preview chosen in the key's menu every mode's label names previews: a batch or loop sends the choice with each video it adds.
+        const previews = !borrowed && previewFirst.checked && !previewFirst.disabled;
         const label = submitting ? adding
-            : chainReason || (byLine() ? lineLabel()
-            : runMode === 'batch' ? t('Add {count} videos', '添加 {count} 个视频', { count: count.value || '…' })
-            : runMode === 'loop' ? (queueState?.looping ? t('Looping', '循环中') : t('Start loop', '开始循环'))
+            : chainReason || (byLine() ? lineLabel(previews)
+            : runMode === 'batch' ? (previews ? t('Add {count} previews', '添加 {count} 个预览', { count: count.value || '…' }) : t('Add {count} videos', '添加 {count} 个视频', { count: count.value || '…' }))
+            : runMode === 'loop' ? (queueState?.looping ? t('Looping', '循环中') : previews ? t('Start preview loop', '开始循环预览') : t('Start loop', '开始循环'))
             : busy ? t('Add to queue', '加入队列')
-            : !borrowed && previewFirst.checked && !previewFirst.disabled ? t('Generate preview', '生成预览') : t('Generate video', '生成视频'));
+            : previews ? t('Generate preview', '生成预览') : t('Generate video', '生成视频'));
         paintKey(borrowed?.label?.() ?? label, borrowed ? true : !submitting && !chainReason);
         syncKeyMore();
         if (borrowed) generate.disabled = borrowed.disabled?.() ?? false;

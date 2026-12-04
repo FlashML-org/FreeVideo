@@ -272,7 +272,9 @@ function fitLentBar(host, t) {
         const twoLines = text => { let low = 1, high = Math.ceil(oneLine(text)); while (low < high) { const mid = (low + high) >> 1; if (lines(text, mid) <= 2) high = mid; else low = mid + 1; } return high; };
         let width = KEY_W;
         for (const text of [t('Generate video', '生成视频'), t('Add to queue', '加入队列'), t('Start loop', '开始循环'),
-            t('Add {count} videos', '添加 {count} 个视频', {count: 99}), t('Add videos', '添加视频'), t('Add 1 video', '添加 1 个视频'), t('Add {n} videos', '添加 {n} 个视频', {n: 99})]) {
+            t('Add {count} videos', '添加 {count} 个视频', {count: 99}), t('Add videos', '添加视频'), t('Add 1 video', '添加 1 个视频'), t('Add {n} videos', '添加 {n} 个视频', {n: 99}),
+            t('Add {count} previews', '添加 {count} 个预览', {count: 99}), t('Add previews', '添加预览'), t('Add 1 preview', '添加 1 个预览'), t('Add {n} previews', '添加 {n} 个预览', {n: 99}),
+            t('Start preview loop', '开始循环预览')]) {
             const one = Math.ceil(oneLine(text) + room);
             width = Math.max(width, one <= KEY_MAX ? one : Math.max(KEY_MAX, Math.ceil(twoLines(text) + room)));
         }
