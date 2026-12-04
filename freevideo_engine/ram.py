@@ -115,6 +115,7 @@ class ProcessMemory:
         self.rollups = {}
         self.last_tree = None
         self.estimated = False
+        self.full_available = None  # available memory (cgroup's when lower) at the last full reading
 
     @staticmethod
     def kilobytes(path):
@@ -125,9 +126,13 @@ class ProcessMemory:
     def sample(self, root_pid, *, pss_reuse_seconds=0.):
         """The tree's memory now. `pss_reuse_seconds` lets a watcher that samples many times a second reread a
         process's smaps_rollup (a walk over all its mappings, the costly part for a worker that maps a whole model) at
-        most that often: between reads its PSS is the last read plus whatever its RSS grew since (an upper bound for
-        pages it faulted in), and it is read again at once when its RSS grew by PSS_REREAD_GROWTH_BYTES or a process of
-        the tree ended. Available memory is always read afresh."""
+        most that often: between reads its PSS is the last read plus whatever its RSS grew since. For pages the tree
+        faults in that is an upper bound. Pages a process outside the tree shares with it and lets go of (unmapping a
+        shared /dev/shm file, say) count wholly here once it does, with RSS unchanged: the estimate can then be low, by
+        at most the reuse time, while available memory on the system has not changed. Every rollup is read again at
+        once when a process's RSS grew by PSS_REREAD_GROWTH_BYTES, a process of the tree ended, or available memory
+        fell by that much since the last full reading. Available memory itself is always read afresh, so a decision on
+        it never waits."""
         if self.macos is not None:
             return self.macos.sample(root_pid)
         if self.windows is not None:
@@ -135,8 +140,18 @@ class ProcessMemory:
         ordered = _tree(root_pid)
         rss = pss = file_pss = dirty_pss = count = 0
         file_counters_complete = True
-        # A process of the tree that ended changes how shared pages are split: every rollup is read again.
-        reread = self.last_tree is not None and not set(self.last_tree) <= set(ordered)
+        from .hardware import cgroup_memory
+        system = self.kilobytes(Path('/proc/meminfo'))
+        available = system['MemAvailable']
+        self.last_cgroup = cgroup_memory()
+        group_available = self.last_cgroup['available_bytes']
+        live_available = min(available, group_available) if group_available is not None else available
+        # Every rollup is read again when a process of the tree ended (it changes how shared pages are split) or when
+        # available memory fell by PSS_REREAD_GROWTH_BYTES since the last full reading (memory really used up, which
+        # the tree's RSS may not show), as RSS growth of that size does (in _rollup).
+        reread = ((self.last_tree is not None and not set(self.last_tree) <= set(ordered))
+                  or (self.full_available is not None
+                      and live_available < self.full_available - PSS_REREAD_GROWTH_BYTES))
         self.last_tree = ordered
         tree_read = tree_write = 0
         incomplete = []
@@ -180,10 +195,8 @@ class ProcessMemory:
                 if directory.exists() and not isinstance(error, ProcessLookupError):
                     incomplete.append(pid)
             rss += current_rss
-        from .hardware import cgroup_memory
-        system = self.kilobytes(Path('/proc/meminfo'))
-        available = system['MemAvailable']
-        self.last_cgroup = cgroup_memory()
+        if not self.estimated:
+            self.full_available = live_available
         # Each visible ancestor contains this process tree's protected file
         # pages. The smallest complete bound avoids attributing unrelated
         # host dirty pages to a dedicated container. Native Linux can use
@@ -199,7 +212,6 @@ class ProcessMemory:
         protected_file = min(protected_bounds) if protected_bounds else None
         inference_pss = inference_working_pss(
             {'Pss': pss, 'Pss_File': file_pss, 'Pss_Dirty': dirty_pss}, protected_file) if file_counters_complete else pss
-        group_available = self.last_cgroup['available_bytes']
         effective = min(available, group_available) if group_available is not None else available
         reclaimable = self.last_cgroup.get('reclaimable_available_bytes', group_available)
         inference_available = min(available, reclaimable) if reclaimable is not None else available
