@@ -498,6 +498,15 @@ class Setup:
                     try:
                         self.plan = preflight_json(value['output'])
                         self.state.update(plan=self.plan, plan_id=uuid.uuid4().hex)
+                        if value['status'] == 'failed':
+                            if (value.get('returncode') == 1 and not value.get('error') and not value.get('failed_with')
+                                    and self.plan.get('errors')):
+                                # The check ran to its end and listed what stands in the way of installing (it exits 1
+                                # then): the page shows that list. The whole log is not an error to show or report.
+                                self.state.update(status='complete', error=None)
+                            else:
+                                # A plan was printed, then the check failed anyway: say first how it ended.
+                                self.state['error'] = inspection_failed(value) + '\n' + (self.state.get('error') or '')
                     except ValueError:
                         self.state.update(status='failed', error=inspection_failed(value) + '\n' +
                                           (self.state.get('error') or value.get('output', '')))
