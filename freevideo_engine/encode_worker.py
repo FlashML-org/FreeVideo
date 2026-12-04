@@ -490,7 +490,8 @@ def _encode(args, request, resident, trace):
     if request.get('h3_image_references'):
         tokens = h3_image_presentation(clip, prompt, request['h3_image_references'])
     else:
-        tokens = clip.tokenize(prompt, **vision_kwargs)
+        from .media_encoding import engine_audio_tags
+        tokens = clip.tokenize(engine_audio_tags(prompt, vision_kwargs.get('minimax_ref_items')), **vision_kwargs)
     from .encoder_memory import token_counts
     loading['token_summary'] = token_counts(tokens)
     tokenize_seconds = time.perf_counter() - encode_started
@@ -629,10 +630,11 @@ def _encode(args, request, resident, trace):
         if early_reference is not None:
             # Reuse this loaded Qwen instance, its precision and recovery policy.
             # Re-tokenize: removing visual rows alone does not remove VL features.
-            from .media_encoding import reference_options
+            from .media_encoding import engine_audio_tags, reference_options
             extra_started = time.perf_counter()
             for step, stage_media in stages[1:]:
-                tokens = clip.tokenize(prompt, **reference_options(normalized, media_kwargs, step))
+                stage_options = reference_options(normalized, media_kwargs, step)
+                tokens = clip.tokenize(engine_audio_tags(prompt, stage_options.get('minimax_ref_items')), **stage_options)
                 size = input_size(tokens)
                 current.clear()
                 with readonly_pinning(torch, memory, nonlocal_reserve_bytes=_reserve(resident), register=register), \

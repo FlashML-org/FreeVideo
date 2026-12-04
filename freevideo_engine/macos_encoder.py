@@ -209,7 +209,8 @@ def encode(prompt, output, *, root, budget_bytes=3 * 2**30, reserve_bytes=2 * 2*
             # forward and output packing still execute through the CLIP API.
             clip.load_model = lambda tokens: clip.patcher
             print(json.dumps(dict(event='encoder_phase', stage='encoder_tokenize')), flush=True)
-            tokens = clip.tokenize(prompt, **vision_kwargs)
+            from .media_encoding import engine_audio_tags
+            tokens = clip.tokenize(engine_audio_tags(prompt, vision_kwargs.get('minimax_ref_items')), **vision_kwargs)
             release_mapped_pages([checkpoint])
             print(json.dumps(dict(event='encoder_phase', stage='encoder_compute')), flush=True)
             encoded = clip.encode_from_tokens_scheduled(tokens, show_pbar=False)

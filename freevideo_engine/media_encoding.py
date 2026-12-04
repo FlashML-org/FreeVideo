@@ -9,6 +9,7 @@ reported, never cut silently.
 """
 import json
 import math
+import re
 from contextlib import nullcontext
 from pathlib import Path
 from .checkpoint_files import checkpoint_files
@@ -284,7 +285,8 @@ def prepare(media, canvas, directory):
                 longer = longer or longer_audio
                 if soundtrack:
                     ref['audio'] = soundtrack
-                    ref_items.append({'type': 'audio'})
+                    # The encoder labels it <Audio N> like any sound; the prompt does not (engine_audio_tags).
+                    ref_items.append({'type': 'audio', 'video_sound': True})
                 selected = list(range(0, count, 12))
                 sampled = torch.from_numpy(np.array(pixels[selected])).float().div_(255)
                 if not row.get('guide'):
@@ -315,6 +317,29 @@ def prepare(media, canvas, directory):
         print(json.dumps({'event': 'reference_media', 'reference_video_tokens': rows,
                           'reference_seconds': seconds}), flush=True)
     return result, {'images': key_images} if key_images else {'minimax_ref_items': ref_items} if ref_items else {}
+
+
+AUDIO_TAG = re.compile(r'<Audio (\d+)>')
+
+
+def engine_audio_tags(prompt, items):
+    """The prompt with each <Audio N> as the encoder numbers that sound.
+
+    A prompt numbers the reference sounds as the page, the Agent and its guide do: audio files and voice-only videos in
+    reference order, while a reference video's own sound has no tag of its own. The encoder labels every sound it is
+    given, a video's own sound included (it comes just before that video), so after such a video the two numbers part.
+    A number that names no reference sound is left as written."""
+    numbers, encoder, own = {}, 0, 0
+    for item in items or ():
+        if not isinstance(item, dict) or item.get('type') != 'audio':
+            continue
+        encoder += 1
+        if not item.get('video_sound'):
+            own += 1
+            numbers[own] = encoder
+    if not isinstance(prompt, str) or all(own == encoder for own, encoder in numbers.items()):
+        return prompt
+    return AUDIO_TAG.sub(lambda match: '<Audio %d>' % numbers.get(int(match.group(1)), int(match.group(1))), prompt)
 
 
 def reference_options(normalized, options, step):
