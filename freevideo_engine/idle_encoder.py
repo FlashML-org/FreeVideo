@@ -58,6 +58,8 @@ YIELD_SECONDS = 6.
 # The same while the worker keeps video models: stopping it then also drops them, and the video loads them again
 # (about 30 s or more). The encoder's build is one native call that cannot stop midway (a few seconds).
 KEPT_YIELD_SECONDS = 20.
+# How often watch rereads a worker's PSS between its ten readings a second (see watch).
+PSS_REUSE_SECONDS = 1.
 
 
 def kept_models(endpoint):
@@ -268,12 +270,20 @@ def watch(endpoint, worker_request, environment, descriptor, result_path, cancel
     if started is not None:
         started(worker.pid)
     cancel_started, pressed = None, False
-    while worker.poll() is None:
-        sample = memory.sample(worker.pid)
+    floor = (2 if windows() else 1)*2**30
+    def pressure(sample):
         used = inference_memory_sample(sample)
+        return used is None or used > ram_budget_bytes or inference_headroom(sample) < floor
+    while worker.poll() is None:
+        # Ten readings a second keep the yield prompt; a worker's PSS (its smaps_rollup, a walk over every mapping of
+        # a whole model) is read at most once a second between them (ram.ProcessMemory.sample). Pressure is decided
+        # on a full reading only, so the estimate between reads never changes what happens.
+        sample = memory.sample(worker.pid, pss_reuse_seconds=PSS_REUSE_SECONDS)
+        if sample.get('pss_estimated') and pressure(sample):
+            sample = memory.sample(worker.pid)
         if progress is not None:
             progress(sample, worker.pid)
-        if used is None or used > ram_budget_bytes or inference_headroom(sample) < (2 if windows() else 1)*2**30:
+        if pressure(sample):
             cancelled.touch(exist_ok=True)
             result.update(state='released', reason='Live RAM pressure interrupted speculative loading')
             pressed = True
