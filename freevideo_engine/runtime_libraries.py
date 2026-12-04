@@ -31,7 +31,10 @@ MISMATCH = re.compile(r'SUBLIBRARY_VERSION_MISMATCH|SUBLIBRARY_LOADING_FAILED|CU
                       # the cuDNN file whose import failed (torch loads them all when imported),
                       # Linux the missing, damaged or mismatched file.
                       r'|(?:WinError (?:126|127|193)|DLL load failed|cannot open shared object file|undefined symbol)[^\n]*cudnn'
-                      r'|cudnn[^\n]*(?:cannot open shared object file|undefined symbol|file too short|invalid ELF header)', re.I)
+                      r'|cudnn[^\n]*(?:cannot open shared object file|undefined symbol|file too short|invalid ELF header)'
+                      # torchvision's own words when its native library did not load: a file of it missing or changed,
+                      # or a torchvision built for another PyTorch. The same check finds the first; the versions show the second.
+                      r'|operator torchvision::\w+ does not exist', re.I)
 
 
 def mismatch(error):
@@ -154,6 +157,26 @@ def loaded():
     return sorted(paths)
 
 
+TORCH_FAMILY = ('torch', 'torchvision', 'torchaudio')
+
+
+def torch_versions(site):
+    """The installed PyTorch family and the PyTorch each of torchvision and torchaudio was built for, from their
+    metadata only (nothing is imported): {'torch': '2.13.0+cu130', 'torchvision': ..., 'torchvision_needs': 'torch==2.13.0'}."""
+    found = {}
+    for distribution in importlib.metadata.distributions(path=[str(io_path(site))]):
+        name = (distribution.metadata['Name'] or '').lower()
+        if name not in TORCH_FAMILY or name in found:
+            continue
+        found[name] = distribution.version
+        if name != 'torch':
+            needs = [row.split(';', 1)[0].replace(' ', '') for row in distribution.requires or ()
+                     if re.match(r'^torch\s*[=<>!~]', row)]
+            if needs:
+                found[name + '_needs'] = ','.join(needs)
+    return found
+
+
 def diagnose(site=None):
     """What this process loaded and what differs on disk, for a failed request."""
     if site is None:
@@ -171,6 +194,10 @@ def diagnose(site=None):
         result['missing_files'] = {name: files for name, files in list(package_files(site).items())[:6]}
     except Exception as error:
         result['missing_files_error'] = '%s: %s' % (type(error).__name__, error)
+    try:
+        result['versions'] = torch_versions(site)
+    except Exception as error:
+        result['versions_error'] = '%s: %s' % (type(error).__name__, error)
     try:
         for path in loaded():
             inside = _canonical(os.path.dirname(path)) in directories

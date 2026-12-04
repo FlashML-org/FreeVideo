@@ -724,7 +724,9 @@ export function failureAdvice(value, t, known = knownError(value)) {
         return row('download', ['Download needs attention', '下载未完成'],
             ['A transfer failed or its received data did not match the expected file.', '传输中断，或收到的数据与预期文件不一致。'],
             ['Choose another download source in Settings and retry; download progress is kept.', '可在设置中切换下载源后重试，下载进度会保留。']);
-    if (/ModuleNotFoundError|No module named|DLL load failed/i.test(text))
+    // torchvision says this when its native library did not load: a missing or changed file, or a torchvision that
+    // does not match the installed PyTorch. Repair compares the versions and puts the pinned files back.
+    if (/ModuleNotFoundError|No module named|DLL load failed|operator torchvision::\w+ does not exist/i.test(text))
         return row('dependencies', ['A runtime component could not load', '运行组件无法加载'],
             ['A component needed to run FreeVideo could not load.', 'FreeVideo 所需的运行组件未能加载。'],
             ['Select "Repair" in the launcher under Settings > Environment. If it still fails, export the report and send it to us.', '可在启动器“设置 → 环境”里点“修复”。仍然失败时，请导出报告并发给我们。']);

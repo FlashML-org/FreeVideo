@@ -813,11 +813,15 @@ def vc_runtime_failure(text, zh=False):
                 action='', kind='vc-runtime')
 
 
+# torchvision's own error when its native library did not load (a missing or changed file, or a version that does not
+# match the installed PyTorch); Repair compares the versions and puts the pinned files back.
+TORCHVISION_UNLOADED = r'operator torchvision::\w+ does not exist'
+
 # Error lines ComfyUI may end on, as a sentence for the card; any other line stays in the technical details.
 STARTUP_ERRORS = (
     (r'CUDA (?:error: )?out of memory|OutOfMemoryError', ('Not enough video memory', '显存不足')),
     (r'^MemoryError|paging file is too small|WinError 1455', ('Not enough memory', '内存不足')),
-    (r'ModuleNotFoundError|No module named|DLL load failed', ('A required component is missing', '缺少必需的组件')),
+    (r'ModuleNotFoundError|No module named|DLL load failed|' + TORCHVISION_UNLOADED, ('A required component is missing', '缺少必需的组件')),
     (r'PermissionError|Access is denied|WinError 5\b', ('Access was denied', '访问被拒绝')),
 )
 
@@ -1607,8 +1611,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
          ('Click Repair to reinstall a complete copy of PyTorch. Models and videos are kept.',
           '请点“修复”，FreeVideo 会重新安装运行组件，模型和视频都会保留。')),
         # runtime_libraries.summary names packages whose files are gone (a numpy extension that cannot load).
-        (r'ModuleNotFoundError|No module named|DLL load failed|Files of these Python packages are missing or have changed',
-         'dependencies', *DEPENDENCIES),
+        (r'ModuleNotFoundError|No module named|DLL load failed|Files of these Python packages are missing or have changed|'
+         + TORCHVISION_UNLOADED, 'dependencies', *DEPENDENCIES),
         (r'CUDA (?:error: )?out of memory|torch\.OutOfMemoryError|Insufficient currently available memory|crossed its RAM budget|paging file is too small|WinError 1455|os error 1455', 'memory',
          ('Memory is unavailable for this step', '这一步可用内存不足'),
          ('Close other memory-heavy applications and retry. Copy the details if it continues.', '关闭占用内存较多的程序后重试；仍失败时可复制详情反馈。')),
