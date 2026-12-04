@@ -1266,7 +1266,7 @@ export async function openSetup(options) {
     // ════════════ The installer (its behaviour as before; its parts now live in the Models page and the plan sheet) ════════════
     let savedFolders = "", savedMissing = false;
     let calibrateWait = false;
-    let token, planId, busy = false, probeBusy = false, pollTimer, lastPlanId, planErrors = false, planStale = false, ready = false, waitSince;
+    let token, planId, busy = false, probeBusy = false, pollTimer, lastPlanId, planErrors = false, planProblems = [], planStale = false, ready = false, waitSince;
     let lastTask = {}, loaded = false, readFailed = false, wantSheet = false, busyLabel = '';
     // A click names what is happening at once, before the server has answered.
     const doing = (...pair) => { waitSince ??= Date.now(); state.className = 'st-state'; state.textContent = t(...pair); paintHero(); };
@@ -1310,6 +1310,8 @@ export async function openSetup(options) {
         use.hidden = !(kind === 'none' || kind === 'failed');
         reviewPlan.hidden = kind !== 'plan' && kind !== 'problem';
         setText(reviewPlan, kind === 'problem' ? t('See problems', '查看问题') : t('Review plan', '查看计划'));
+        if (kind === 'problem') tip(reviewPlan, t('See problems', '查看问题'), t('Installation cannot start until these are fixed.', '处理完这些问题后才能开始安装。'));
+        else tip(reviewPlan, t('Review plan', '查看计划'), t('See what will be installed and agree', '查看要安装的内容并确认'));
         inspect.hidden = busy || kind === 'loading';
         if (spotWait) landSpot();
         const extraCount = extra.value.split('\n').map(s => s.trim()).filter(Boolean).length;
@@ -1552,6 +1554,8 @@ export async function openSetup(options) {
         inputs.hidden = busy;
         if (task.plan_id && task.plan_id !== lastPlanId) {
             lastPlanId = task.plan_id; planErrors = Boolean(task.plan?.errors?.length); planStale = false;
+            // The card lists the same problems as the plan sheet, so they stay in view once the sheet is closed.
+            planProblems = planErrors ? task.plan.errors.map(failureText) : [];
             planId = planErrors ? undefined : task.plan_id;
             accept.checked = false; showPlan(task.plan);
             wantSheet = dialog.open;
@@ -1559,7 +1563,7 @@ export async function openSetup(options) {
         if (busy && sheet.open) sheet.close();
         const p = task.progress || {};
         state.className = 'st-state' + (task.status === "failed" ? " is-fail" : task.ready && !savedMissing ? " fv-ready" : "");
-        state.textContent = failureText(task.error) || (task.ready ? t("Ready to generate.", "准备就绪，可以开始生成。") : busy ? p.label || t("Checking configuration and local models…", "正在检查配置和本地模型…") : task.status === "complete" && task.action === "plan" ? (planId ? t("Review the plan, then install.", "请确认计划后安装。") : "") : task.status === "cancelled" ? t("Stopped. Files retained for resuming.", "已停止，文件保留，可继续安装。") : "");
+        state.textContent = failureText(task.error) || (task.ready ? t("Ready to generate.", "准备就绪，可以开始生成。") : busy ? p.label || t("Checking configuration and local models…", "正在检查配置和本地模型…") : task.status === "complete" && task.action === "plan" ? (planId ? t("Review the plan, then install.", "请确认计划后安装。") : planErrors ? planProblems.join("\n") : "") : task.status === "cancelled" ? t("Stopped. Files retained for resuming.", "已停止，文件保留，可继续安装。") : "");
         if (task.error) fault(state, task.error);
         const phases = task.phase_progress || {}, valid = Number.isFinite(p.total) && p.total > 0 && Number.isFinite(p.done) && p.done >= 0 && p.done <= p.total;
         overall.hidden = !busy;
