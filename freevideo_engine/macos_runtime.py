@@ -70,13 +70,63 @@ def upscale_latents(video, sampling, base, backend, checkpoint=None):
     return lifted, dict(stats, stage_seconds=time.monotonic() - tick, crop=dict(sampling['crop']))
 
 
-def load_conditioning(path, device, *, task, canvas, target=None):
+# What a stage worker's planning read of the saved conditioning keeps for the engine's own load in the same
+# process (macos_stages.stage_rows): {path: (size and modification time, containers)}. The engine takes it, so
+# the file is read once and nothing stays in memory through sampling; a changed file is read again.
+_KEPT = {}
+
+
+def _containers(item):
+    """Fresh dicts, lists and tuples around the same tensors: callers update their own copy of the containers."""
+    if isinstance(item, dict):
+        return {key: _containers(each) for key, each in item.items()}
+    if isinstance(item, (list, tuple)):
+        return type(item)(_containers(each) for each in item)
+    return item
+
+
+def saved_conditioning(path, keep=False):
+    """The saved conditioning file's contents on the CPU; `keep` holds them for the next read of the same file."""
+    import torch
+    stat = os.stat(path)
+    identity = (stat.st_size, stat.st_mtime_ns)
+    kept = _KEPT.pop(os.fspath(path), None)
+    value = kept[1] if kept is not None and kept[0] == identity else torch.load(path, map_location='cpu', weights_only=True)
+    if keep:
+        _KEPT[os.fspath(path)] = (identity, _containers(value))
+    return value
+
+
+def kept_bytes():
+    """Bytes of the tensors a planning read keeps for the engine: memory this process gives back once the engine
+    has taken them, which a stage's allowance counts as available, as it did when the planning read kept nothing."""
+    if not _KEPT:
+        return 0
+    import torch
+    storages = {}
+    def walk(item):
+        # Views of one storage (a saved file can hold several) are its memory once.
+        if isinstance(item, torch.Tensor):
+            storage = item.untyped_storage()
+            storages[storage.data_ptr()] = storage.nbytes()
+        elif isinstance(item, dict):
+            for each in item.values():
+                walk(each)
+        elif isinstance(item, (list, tuple)):
+            for each in item:
+                walk(each)
+    for _, value in _KEPT.values():
+        walk(value)
+    return sum(storages.values())
+
+
+def load_conditioning(path, device, *, task, canvas, target=None, keep=False):
     """Validate H3 inputs; resize keyframes and retain complete reference rows."""
     import torch
     from .conditioning import to_cache
     from .keyframes import first_pass_conditions, validate_conditioning
     from .media_conditioning import describe
-    value = torch.load(path, map_location='cpu', weights_only=True)
+    value = saved_conditioning(path, keep=keep)
     anchors = tuple(value.get('keyframe_anchors', ()))
     from .mid_keyframes import native_anchors
     inferred = {(): 't2va', ('first',): 'i2va', ('last',): 'l2va',

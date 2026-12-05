@@ -500,6 +500,24 @@ export function createEditorGenbar(host, {state, t, actions, text = ''}) {
     };
     const noteResize = typeof ResizeObserver === 'function' ? new ResizeObserver(fitNote) : null;
     noteResize?.observe(note); noteResize?.observe(host); noteResize?.observe(input); phone?.addEventListener?.('change', fitNote); fitNote();
+    // The lent bar (the creation panel's console) fills the generation row; while a part generates, the progress words take a
+    // line under it, and the row grows by that line so the words stay clear of the timeline toolbar below.
+    const fitHint = () => {
+        if (disposed) return;
+        let line = 0;
+        // On a phone the row already grows with what it holds.
+        if (!phone?.matches && host.classList.contains('fv-ed-genbar-borrowed') && host.dataset.mode === 'running' && !hint.hidden) {
+            const words = hint.getBoundingClientRect(), lent = host.querySelector(':scope > .fv-borrowed')?.getBoundingClientRect();
+            if (lent && words.height > 0 && words.top >= lent.bottom - 1) line = Math.ceil(words.height) + 8;
+        }
+        const editor = host.closest('.fv-editor');
+        if (editor && editor.style.getPropertyValue('--fv-ed-hint-growth') !== `${line}px`) editor.style.setProperty('--fv-ed-hint-growth', `${line}px`);
+    };
+    const hintResize = typeof ResizeObserver === 'function' ? new ResizeObserver(fitHint) : null;
+    hintResize?.observe(hint); hintResize?.observe(host);
+    // A change of mode with words of the same size resizes nothing: the mode itself is watched too.
+    const hintMode = typeof MutationObserver === 'function' ? new MutationObserver(fitHint) : null;
+    hintMode?.observe(host, {attributes: true, attributeFilter: ['data-mode']}); phone?.addEventListener?.('change', fitHint); fitHint();
     // The box shows the description of the planned parts chosen and is written to them when the choice moves
     // on, the box is left or Generate is pressed. What is typed with no part or range chosen goes to the next
     // part chosen that has no description yet.
@@ -691,7 +709,7 @@ export function createEditorGenbar(host, {state, t, actions, text = ''}) {
             if (!value && note.contains(retryService)) { retryService.remove(); note.hidden = true; }
             showService();
         }, getText() { expand.commit(); return input.value; }, shown: () => input.value, type(value) { input.value = value || ''; typed(); render(); }, leave() { input.onblur?.(); }, update(value) { status = value; render(); }, preview(selection) { previewSelection = selection; render(); }, setText(value) { input.value = value || ''; state.setRangeText(input.value); if (bound && input.value !== bound.text) { dirty = true; written = input.value; } render(); },
-        dispose() { disposed = true; ++serial; downloadWatch?.disconnect(); besideWatch?.disconnect(); for (const move of besideMoves.values()) move.cancel(); clearTimeout(noteTimer); clearTimeout(openTimer); stopPass?.(); stopEffort?.(); effortControl?.dispose(); passControl?.dispose(); document.removeEventListener('pointerdown', closePass, true); document.removeEventListener('pointerdown', closeHistoryOutside, true); clearTimeout(refNoticeTimer); duration.dispose(); unsubscribe(); resize?.disconnect(); noteResize?.disconnect(); emptyWatch?.disconnect(); phone?.removeEventListener?.('change', fitNote); host.closest('.fv-editor')?.style.removeProperty('--fv-ed-note-growth'); expand.dispose(); references?.dispose(); voicePanel?.dispose(); installPanel?.dispose(); voiceRow?.dispose(); assets?.dispose(); Object.values(pickers).forEach(picker => picker.dispose()); }};
+        dispose() { disposed = true; ++serial; downloadWatch?.disconnect(); besideWatch?.disconnect(); for (const move of besideMoves.values()) move.cancel(); clearTimeout(noteTimer); clearTimeout(openTimer); stopPass?.(); stopEffort?.(); effortControl?.dispose(); passControl?.dispose(); document.removeEventListener('pointerdown', closePass, true); document.removeEventListener('pointerdown', closeHistoryOutside, true); clearTimeout(refNoticeTimer); duration.dispose(); unsubscribe(); resize?.disconnect(); noteResize?.disconnect(); hintResize?.disconnect(); hintMode?.disconnect(); phone?.removeEventListener?.('change', fitHint); host.closest('.fv-editor')?.style.removeProperty('--fv-ed-hint-growth'); emptyWatch?.disconnect(); phone?.removeEventListener?.('change', fitNote); host.closest('.fv-editor')?.style.removeProperty('--fv-ed-note-growth'); expand.dispose(); references?.dispose(); voicePanel?.dispose(); installPanel?.dispose(); voiceRow?.dispose(); assets?.dispose(); Object.values(pickers).forEach(picker => picker.dispose()); }};
 }
 
 // A missing optional module leaves the editor's existing progress in place.

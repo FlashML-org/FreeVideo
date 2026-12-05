@@ -205,8 +205,8 @@ export function createCastRoom({api, t, viewURL: outputURL}) {
         nameLine.textContent = card.name || ONE[card.kind];
         metaLine.textContent = [ONE[card.kind], !images.length ? '' : images.length === 1 ? t('1 image', '1 张图') : t('{count} images', '{count} 张图', { count: images.length })].filter(Boolean).join(' · ');
         use.lastElementChild.textContent = t('Copy @{name}', '复制 @{name}', { name: card.name });
-        tip(use, t('Copy mention', '复制引用'), t('Paste it in a prompt to use this one', '粘贴到提示词里即可引用'));
-        hint.textContent = t('Type @{name} in a prompt to use it in a shot.', '在提示词中输入 @{name} 即可在镜头里使用。', { name: card.name });
+        tip(use, t('Copy mention', '复制引用'), t('Paste it in a prompt to use this one', '粘贴到提示词里可以引用'));
+        hint.textContent = t('Type @{name} in a prompt to use it in a shot.', '在提示词中输入 @{name}，可以在镜头里使用。', { name: card.name });
         voiceBox.replaceChildren();
         if (card.voice?.clip?.file || card.voice?.clip?.url) {
             voiceBox.append(el('div', t('Voice', '声音'), 'fv-cast-voice-label'));

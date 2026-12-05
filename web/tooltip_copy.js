@@ -120,7 +120,7 @@ export const TIPS = {
     'image.tier.high': {name: ['High', '高清'], use: ['About 16 MP, more detail, slower', '约 1600 万像素，更细更慢']},
     'image.model': {name: ['Model', '模型'], use: ['Choose which image model draws it', '选择用哪个模型生成']},
     'image.modelAction': {name: ['Model', '模型'], use: ['Install this model, or retry its download', '安装这个模型，或重试下载']},
-    'image.addModel': {name: ['Add model', '添加模型'], use: ['Download this model to use it here', '下载这个模型后即可使用']},
+    'image.addModel': {name: ['Add model', '添加模型'], use: ['Download this model to use it here', '下载这个模型后可以使用']},
     'image.advanced': {name: ['Advanced', '高级选项'], use: ['Seed and fine settings', '种子和细节设置']},
     'image.sample': {name: ['Example', '示例'], use: ['Fill in this example prompt', '把这条示例填进提示词']},
     'image.work': {name: ['Image', '图片'], use: ['Show this image large', '大图查看这张图片']},

@@ -1271,10 +1271,13 @@ export async function openSetup(options) {
     // A click names what is happening at once, before the server has answered.
     const doing = (...pair) => { waitSince ??= Date.now(); state.className = 'st-state'; state.textContent = t(...pair); paintHero(); };
     const fail = error => { waitSince = undefined; fault(state, error.message, error); state.className = "st-state is-fail"; if (shown !== 'models' && !busy) { /* The dot on Models says where to look. */ } paintHero(); };
-    const request = async (action, value) => {
+    const request = async (action, value, renewed) => {
         const response = await api.fetchApi("/freevideo/setup" + (action ? "/" + action : root.value ? '?root='+encodeURIComponent(root.value) : ""), action ? {
             method: "POST", headers: { "Content-Type": "application/json", "X-FreeVideo-Setup": token }, body: JSON.stringify(value || {}),
         } : {});
+        // A refused token means nothing ran: ComfyUI was restarted after this page read its token (or the first read failed).
+        // Read it again and send the same request once more.
+        if (response.status === 403 && action && !renewed) { token = (await request()).discovery.token; return request(action, value, true); }
         const result = await response.json(); if (!response.ok || result.error) throw new Error(result.error || response.statusText); return result;
     };
     // The card's headline, icon and actions follow the installer's state; its size never changes.

@@ -737,6 +737,9 @@ def download(row, path, plan, progress_callback, headers_for, *, transfer_comple
                       action='disk-cache', **cache.result())
 
 
+# A model file's sources redirect to a CDN (Hugging Face to its Xet storage). The first round keeps the short
+# connection wait, so a healthy source is as fast as before; when every source failed, the next round waits a few
+# seconds and gives each connection, the redirected one included, 15 s instead of 5 (network.PATIENT_CONNECT_SECONDS).
 def _download(row, path, plan, progress_callback, headers_for, *, transfer_complete=None):
     networking = dict(plan.get('network', {}), allow_model_restart=plan.get('allow_model_restart', False))
     candidates = network.model_urls(networking, row)
@@ -744,7 +747,8 @@ def _download(row, path, plan, progress_callback, headers_for, *, transfer_compl
     if plan.get('disk_mode') == 'extreme':
         network.download(candidates, path, row.get('sha256') or row['git_blob'], progress_callback,
             network=dict(networking, allow_model_restart=False), size=row['bytes'], headers_for=headers_for,
-            algorithm='sha256' if row.get('sha256') else 'sha1', git_blob=not row.get('sha256'), category=family)
+            algorithm='sha256' if row.get('sha256') else 'sha1', git_blob=not row.get('sha256'), category=family,
+            patient=True)
         return
     require_xet = plan.get('model_downloader') == 'xet' and row['bytes'] >= MIN_SDK_BYTES
     if require_xet:
@@ -828,7 +832,8 @@ def _download(row, path, plan, progress_callback, headers_for, *, transfer_compl
     # ``transfer_complete`` after its provider has closed the staged file.
     network.download(candidates, path, row.get('sha256') or row['git_blob'], progress_callback,
         network=networking, size=row['bytes'], headers_for=headers_for,
-        algorithm='sha256' if row.get('sha256') else 'sha1', git_blob=not row.get('sha256'), category=family)
+        algorithm='sha256' if row.get('sha256') else 'sha1', git_blob=not row.get('sha256'), category=family,
+        patient=True)
 
 
 if __name__ == '__main__':

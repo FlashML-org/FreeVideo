@@ -21,6 +21,71 @@ from .processes import inherited_fd
 LOCK_PATH = Path(os.environ.get('FREEVIDEO_LOCK_PATH', data_root() / 'engine.lock'))
 LOCK_ENV = 'FREEVIDEO_RUNTIME_LOCK_FD'
 ENGINE_BUSY = 'Setup, testing or generation is already using this installation/GPU lock. Retry after it finishes.'
+# The line a failed video adds under the holders when one of this FreeVideo's own tasks holds the GPU-work lock;
+# error_panel.js and failure_details name the task from its key (OWN_TASKS).
+OWN_HOLDER = 'Held by FreeVideo itself: '
+# This process's own tasks that take the GPU-work lock (engine.lock), by the module that takes it.
+OWN_TASK_MODULES = {
+    'freevideo_engine.image_gen.service': 'picture',
+    'freevideo_engine.prompt_vlm.service': 'prompt',
+    'freevideo_engine.music.service': 'music',
+    'freevideo_engine.stems.service': 'stems',
+    'freevideo_engine.dubbing.service': 'dubbing',
+    'freevideo_engine.video_warm': 'preload', 'freevideo_engine.idle_encoder': 'preload',
+    'freevideo_engine.encoder_prewarm': 'preload', 'freevideo_engine.resident_process': 'preload',
+    'freevideo_engine.background_compile': 'compile',
+    **{'freevideo_engine.' + name: 'setup' for name in (
+        'bootstrap', 'provision', 'managed', 'comfy_host', 'portable', 'offline_packages', 'image_gen.image_pack',
+        'installation_cleanup', 'package_cleanup', 'variant_cleanup', 'version_cleanup', 'model_guidance')},
+}
+# How long a video started from this server waits for each of its own tasks to give the lock back. Before it starts,
+# the video stops pictures (one under way included), preloading, the background compile, music and track separation,
+# which let go within seconds; the picture limit covers that stop and a picture that starts again in between. A prompt
+# rewrite under way is not stopped and finishes first. Dubbing and installing, updating or repairing are not stopped
+# and can take many minutes: the video says which one holds the lock at once instead of waiting.
+OWN_WAIT_SECONDS = dict(picture=180, prompt=120, music=60, stems=60, preload=30, compile=30, other=30,
+                        dubbing=0, setup=0)
+OWN_TASKS = tuple(OWN_WAIT_SECONDS)
+_OWN = {}
+_OWN_GUARD = threading.Lock()
+
+
+def _own_task():
+    """The task of the code that asked for a lease: the first caller outside this module and contextlib."""
+    frame = sys._getframe(1)
+    while frame is not None and frame.f_globals.get('__name__') in (__name__, 'contextlib'):
+        frame = frame.f_back
+    return OWN_TASK_MODULES.get(frame.f_globals.get('__name__') if frame is not None else None, 'other')
+
+
+def own_holders():
+    """This process's own tasks that hold the GPU-work lock now, in a fixed order."""
+    with _OWN_GUARD:
+        held = set(_OWN.values())
+    return [task for task in OWN_TASKS if task in held]
+
+
+def wait_for_own_holders(said=lambda task: None, stopped=lambda: False, poll=.25):
+    """Wait for this process's own tasks to give the GPU-work lock back, a bounded time per task.
+
+    A task that is not stopped for a video (OWN_WAIT_SECONDS 0) ends the wait at once: the video then fails naming
+    it. `said` is told the task waited for, once per task."""
+    started, told, deadline = time.monotonic(), [], None
+    while True:
+        held = own_holders()
+        if not held or stopped():
+            break
+        budget = max(OWN_WAIT_SECONDS[task] for task in held)
+        if any(OWN_WAIT_SECONDS[task] == 0 for task in held):
+            break
+        deadline = max(deadline or 0., started + budget)
+        if time.monotonic() >= deadline:
+            break
+        if held[0] not in told:
+            told.append(held[0])
+            said(held[0])
+        time.sleep(poll)
+    return dict(waited_seconds=round(time.monotonic() - started, 2), tasks=told, held=own_holders())
 
 
 def lock_holders(paths, *, deadline=None):
@@ -340,6 +405,7 @@ def runtime_lock(path=None, *, inherit=True, shared=False, wait_seconds=0):
         raise ValueError('Runtime lock wait must be finite and nonnegative')
     path = Path(path or os.environ.get('FREEVIDEO_LOCK_PATH', data_root() / 'engine.lock'))
     path.parent.mkdir(parents=True, exist_ok=True)
+    task = _own_task()
     inherited = inherited_fd() if inherit else None
     if inherited is None:
         stream = path.open('a+b')
@@ -388,8 +454,13 @@ def runtime_lock(path=None, *, inherit=True, shared=False, wait_seconds=0):
                     name_busy_lock(error, path, shared, wait_seconds)
                     raise
         # The body is outside the retry loop: a failed request must never rerun.
+        if inherited is None and path.name == 'engine.lock':
+            with _OWN_GUARD:
+                _OWN[id(stream)] = task
         yield stream.fileno()
     finally:
+        with _OWN_GUARD:
+            _OWN.pop(id(stream), None)
         if windows_shared_held:
             try:
                 windows_shared_unlock(stream.fileno())

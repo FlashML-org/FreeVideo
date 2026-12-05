@@ -294,6 +294,20 @@ function fitLentBar(host, t) {
     // both directions and from the first look: the measure is the same in either layout (the chips' widths and the first
     // column do not change with it), so one threshold cannot switch back and forth. A row that folded (fitRow) is not
     // measured with its words: it is narrow.
+    // In the panel's phone layout (760 px and less) the key sizes itself to its words, in height too, so the editor's Cancel
+    // that stands on it while a part generates takes the key's measured box (editor.css) instead of the fixed 140 by 80 px.
+    const CANCEL_BOX = ['--fv-ed-cancel-key-top', '--fv-ed-cancel-key-right', '--fv-ed-cancel-key-w', '--fv-ed-cancel-key-h'];
+    const placeCancel = () => {
+        const key = phone?.matches && [...con.querySelectorAll('.fv-runrow>.fv-primary')].find(node => node.offsetParent !== null);
+        if (!key) { CANCEL_BOX.forEach(name => host.style.removeProperty(name)); return; }
+        const box = key.getBoundingClientRect(), own = host.getBoundingClientRect();
+        // Cancel is placed in the bar's padding box: its border is left out.
+        const top = box.top - own.top - host.clientTop, right = own.left + host.clientLeft + host.clientWidth - box.right;
+        [top, right, box.width, box.height].forEach((value, index) => {
+            const text = `${Math.round(value * 10) / 10}px`;
+            if (host.style.getPropertyValue(CANCEL_BOX[index]) !== text) host.style.setProperty(CANCEL_BOX[index], text);
+        });
+    };
     const decide = () => {
         if (!con.isConnected) return;
         if (!phone?.matches) sizeKey(); else host.style.removeProperty('--fv-ed-key-w');
@@ -309,15 +323,24 @@ function fitLentBar(host, t) {
             stack = keyColumn > 0 && inner - keyColumn - (parseFloat(style.columnGap) || 0) < PROMPT_MIN;
         }
         if ((host.dataset.lentStack === 'true') !== stack) { if (stack) host.dataset.lentStack = 'true'; else delete host.dataset.lentStack; }
+        placeCancel();
     };
     let keyColumn = 0;
     const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(decide) : null;
     watch?.observe(con); watch?.observe(row);
+    // The key's own size follows its words (Generate, then what it says while the part is under way).
+    con.querySelectorAll('.fv-runrow>.fv-primary').forEach(key => watch?.observe(key));
+    // The key also moves without changing size: the editor's own keys above the lent bar (Continue after a stop) come and
+    // go with the run, and the bar's mode changes. Measured again then, so Cancel stands on the key from the first frame.
+    const moved = typeof MutationObserver === 'function' ? new MutationObserver(placeCancel) : null;
+    moved?.observe(host, {attributes: true, attributeFilter: ['data-mode'], childList: true});
+    const shown = typeof MutationObserver === 'function' ? new MutationObserver(placeCancel) : null;
+    shown?.observe(host, {attributes: true, attributeFilter: ['hidden'], subtree: true});
     const changes = new MutationObserver(decide);
     changes.observe(row, {attributes: true, attributeFilter: ['data-fold'], childList: true, subtree: true, characterData: true});
     rails?.addEventListener?.('change', decide); phone?.addEventListener?.('change', decide);
     decide();
-    return () => { watch?.disconnect(); changes.disconnect(); rails?.removeEventListener?.('change', decide); phone?.removeEventListener?.('change', decide); delete host.dataset.lentRow; delete host.dataset.lentStack; host.style.removeProperty('--fv-ed-key-w'); };
+    return () => { watch?.disconnect(); changes.disconnect(); moved?.disconnect(); shown?.disconnect(); rails?.removeEventListener?.('change', decide); phone?.removeEventListener?.('change', decide); delete host.dataset.lentRow; delete host.dataset.lentStack; host.style.removeProperty('--fv-ed-key-w'); CANCEL_BOX.forEach(name => host.style.removeProperty(name)); };
 }
 
 // `components` replaces the optional progress module (see loadEditorComponents); tests also pass their generation stand-in here.
@@ -566,12 +589,14 @@ export function openEditor({api, app, from = null, panel = {}, components: given
     const noticeTimers = new Set();
     // `report: false` keeps a problem's 20 s and its name but leaves out "Report a problem", for a cause that is not a fault.
     // `facts` (what the server said about a failed request) go with "Report a problem" into the report's details.
-    function notify(text, where = null, kind = null, action = null, {report = true, facts = null, stay = false} = {}) {
+    function notify(text, where = null, kind = null, action = null, {report = true, facts = null, stay = false, whole = false} = {}) {
         if (disposed) return;
         if (!text) { for (const timer of noticeTimers) clearTimeout(timer); noticeTimers.clear(); notices.replaceChildren(); return; }
         const last = notices.lastElementChild;
         if (last?.dataset.text === text) last.remove();
         const card = el('div', 'fv-ed-notice'); card.setAttribute('role', 'status'); card.dataset.text = text;
+        // `whole`: the sentence carries the next step (where to open FreeVideo), so it is never cut to two lines with an ellipsis.
+        if (whole) card.dataset.whole = 'true';
         // The sentence in a span of its own: it is what is measured to see whether the project row holds it whole.
         const words = el('span', 'fv-ed-notice-text'); words.append(el('span', 'fv-ed-notice-line', text));
         // Its hover says it whole wherever it stands.
@@ -2113,8 +2138,9 @@ export function openEditor({api, app, from = null, panel = {}, components: given
                 lent.dataset.fvGuide = mine;
                 return [() => { if (theirs) lent.dataset.fvGuide = theirs; else delete lent.dataset.fvGuide; if (own) own.dataset.fvGuide = mine; }];
             });
-            // The bar's height is the row's: the timeline below keeps what is left.
-            const fit = () => element.style.setProperty('--fv-ed-generation-row', `${Math.ceil(bar.shell.getBoundingClientRect().height) + 18}px`);
+            // The bar's height is the row's, plus the line the progress words take under it while a part generates
+            // (editor_genbar.js): the timeline below keeps what is left.
+            const fit = () => element.style.setProperty('--fv-ed-generation-row', `calc(${Math.ceil(bar.shell.getBoundingClientRect().height) + 18}px + var(--fv-ed-hint-growth, 0px))`);
             if (typeof ResizeObserver === 'function') { observer = new ResizeObserver(fit); observer.observe(bar.shell); }
             fit();
             // What the three ways in prefill and lock: a new part takes the edit's size and the selection's length; a part
@@ -2198,8 +2224,9 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             fitNotices();
         };
         // In the project row a sentence wraps to two lines and ends in … past that. Only when the row leaves the newest notice
-        // too little room for its keys or for a readable sentence (a long name in a narrow window) do the notices take a line
-        // of their own at the top of the picture, as on a phone, where they wrap whole. Measured each time something changes.
+        // too little room for its keys or for a readable sentence (a long name in a narrow window), or a sentence that carries
+        // the next step would be cut, do the notices take a line of their own at the top of the picture, as on a phone, where
+        // they wrap whole. Measured each time something changes.
         function fitNotices() {
             if (disposed || element.dataset.trayPlace !== 'inspector') return;
             if (notices.parentNode !== projectRow) projectRow.insertBefore(notices, exportBox);
@@ -2210,7 +2237,9 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             const right = card?.getBoundingClientRect().right;
             const keysOut = card && [...card.querySelectorAll('.fv-issue-button, .fv-ed-notice-action, .fv-ed-notice-close')].some(key => key.getBoundingClientRect().right > right + 1);
             const squeezed = line && line.scrollHeight > line.clientHeight + 1 && line.clientWidth < 96;
-            if (keysOut || squeezed) { notices.dataset.hxSpill = 'true'; element.append(notices); }
+            // A sentence that carries the next step takes the line of its own when two lines in the row would cut it.
+            const cut = card?.dataset.whole === 'true' && line && line.scrollHeight > line.clientHeight + 1;
+            if (keysOut || squeezed || cut) { notices.dataset.hxSpill = 'true'; element.append(notices); }
         }
         if (typeof MutationObserver === 'function') {
             const changed = new MutationObserver(fitNotices);

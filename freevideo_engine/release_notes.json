@@ -1,37 +1,74 @@
 {
   "schema": 1,
-  "product_version": "0.6.21",
+  "product_version": "0.6.22",
   "en": {
-    "summary": "0.6.21 continues an installation from another download source when a mirror download fails, fixes generation stopping on a Mac after choosing Fast, removes background music from character voice samples on NVIDIA graphics cards, and improves the launcher, prompt rewriting, Autopilot, the edit view, Settings, the Create panel and diagnostic reports.",
+    "summary": "0.6.22 fixes setup stopping on Windows computers where the OS environment variable has been changed, fixes installing SageAttention from Settings, lets a video wait for another FreeVideo task that is using the graphics card instead of failing, and improves model downloads, Mac memory use, Autopilot, the edit view, Settings, Creations and diagnostic reports.",
     "changes": [
-      "Installation: When downloading the ComfyUI source from a mirror in China fails or stalls, the installation continues from another download source, and the needed source code is also fetched when the installation folder belongs to a different user.",
-      "Launcher: When an engine update fails while waiting for the current video to finish, the launcher returns to its state before the update, and when the graphics acceleration check does not pass, the error details name each check that did not pass. In a narrow launcher window, settings tabs and choice names show in full without breaking inside a word, and choice sets work from the keyboard: Tab moves into a set, the arrow keys move between its choices, and Home and End go to the first and last.",
-      "Mac: Choosing Fast after opening the Create panel no longer makes generation and the queue stop with an error.",
-      "Character voices: When a character's voice sample has background music in its pauses, FreeVideo removes that music on NVIDIA graphics cards, so the voice-over no longer carries the sample's music; if it cannot be separated, the original sample is kept.",
-      "Prompt rewriting: Rewriting a prompt no longer fails for lack of graphics memory on cards with less memory; when there really is not enough, it says how much more is needed. On the Images page, a rewrite that leaves out a reference picture's label no longer fails as a whole: the label is added back and the notice says which pictures were added.",
-      "Autopilot: When the assistant service could not start this time, the Autopilot tab still shows and says to restart FreeVideo.",
-      "Edit view: Separating vocals from music and redoing a line's voice-over renew an expired page session by themselves instead of failing as unauthorized.",
-      "Settings: Version & updates shows a summary of each release's notes first, and the full notes when expanded.",
-      "Create panel: The Quality row shows the estimated time directly, with even spacing at every window width.",
-      "Diagnostic reports: The diagnostics sent with feedback now say why the engine last stopped."
+      "Installation: Setup on Windows no longer stops when other software has changed the OS environment variable, and a computer that is not Windows or not 64-bit is told which of the two it is. ComfyUI and FreeVideo's service also start when the SSLKEYLOGFILE environment variable points to a file that cannot be written.",
+      "Model downloads: A second attempt waits longer for a slow server that a download source redirects to. When a file cannot be downloaded from any source, the other files are still downloaded, and the files that failed are listed together at the end.",
+      "Settings: Installing SageAttention from Settings no longer fails because one of its files is in use, and a SageAttention already installed from the same package is kept instead of being installed again. After ComfyUI restarts, a Settings page that stayed open no longer asks to be reloaded; the next save or check works.",
+      "Busy graphics card: When another FreeVideo task, such as making a picture, rewriting a prompt or separating tracks, is using the graphics card, a video waits a limited time for it to finish and says which task it is waiting for. If the video still cannot start, its card names that task.",
+      "Create panel: A video made while the models from the previous video are still in memory gets an accurate time estimate, so the progress bar no longer stops partway and then jumps to the end. In a result's details, a single figure, or the last of an odd number, uses the full row.",
+      "Mac: When the second pass cannot fit in memory, FreeVideo waits briefly for memory to be freed, and otherwise stops before loading the model instead of running out of memory partway through; while it waits, the progress line says so. Each sampling stage reads its saved inputs only once.",
+      "Windows: When system memory is nearly used up, the next video with the same settings plans for the memory the previous one could actually lock instead of asking for more again, and the diagnostic report says so.",
+      "Autopilot: A sentence typed while the assistant is connected but not listening is now sent, and the line below says the assistant will read it the next time it connects.",
+      "Edit view: While a part generates, its progress words are no longer covered by the timeline toolbar, and in narrow windows Cancel lines up exactly with the Generate key. The note that changes are kept in this page shows in full. When separating vocals from music or exporting stems cannot reach FreeVideo, the message says why and what to do next; a page opened from another address or device keeps these buttons and says where to open FreeVideo.",
+      "Creations: A work whose video also has a second name in its folder can now be deleted, and the folder size counts that file once. A deleted creation no longer comes back as progress when the page is reopened. Open folder opens a window only for requests made on this computer, not for requests from another device through LAN access.",
+      "Diagnostic reports: File paths are removed completely, also when folder names contain brackets, spaces or dots, while the Windows error code, a compiler's line number and reason, and the names of FreeVideo's own model files are kept. When setup crashes, the note gives the exit code of the Python check itself.",
+      "Languages: Chinese interface wording is more formal in more places, and French quotation marks keep a non-breaking space inside."
     ]
   },
   "zh": {
-    "summary": "0.6.21 让安装在国内镜像下载失败时自动换到其他下载源，修复 Mac 上选择“极速”后生成停止的问题，在 NVIDIA 显卡上去掉角色语音样本里的背景音乐，并改进了启动器、提示词改写、AI 全自动、剪辑视图、设置、创作面板和诊断报告。",
+    "summary": "0.6.22 修复了 OS 环境变量被改动的 Windows 电脑上安装中止的问题，修复了在设置中安装 SageAttention 失败的问题，让视频在显卡被 FreeVideo 的其他任务占用时等它完成而不是直接失败，并改进了模型下载、Mac 内存使用、AI 全自动、剪辑视图、设置、作品库和诊断报告。",
     "changes": [
-      "安装：从国内镜像下载 ComfyUI 源码失败或卡住，会自动换到其他下载源继续；安装文件夹的所有者和当前用户不同时，也能正常取得所需的源码。",
-      "启动器：引擎更新在等待当前视频完成时失败，启动器会恢复到更新前的状态；显卡加速检查没有通过时，错误详情会写明是哪一项。启动器窗口较窄时，设置页签和选项名称完整显示，不在词中间断开；选项组可以用键盘操作：按 Tab 进入一组，用方向键在选项间移动，按 Home、End 跳到第一项和最后一项。",
-      "Mac：打开创作面板后选择“极速”，生成和队列不再报错停止。",
-      "角色配音：角色的语音样本在停顿处带有背景音乐时，FreeVideo 会在 NVIDIA 显卡上自动去掉这段音乐，配音时不再带上原样本里的配乐；未能分离时保留原样本。",
-      "提示词改写：显存较小的显卡改写提示词时不再因显存不足而失败；显存确实不够时，会写明还差多少。图片页的改写漏掉参考图的图号时，会自动补回并说明补了哪几张，不再因此整次改写失败。",
-      "AI 全自动：助手服务这次未能启动时，“AI 全自动”页签照常显示，并提示重启 FreeVideo。",
-      "剪辑视图：分离人声和伴奏、修改台词配音时，页面会话过期后会自动续上，不再因“未授权”而失败。",
-      "设置：“版本与更新”中，更新说明先显示摘要，展开后显示全文。",
-      "创作面板：“质量”一行直接显示预计用时，各种窗口宽度下间距一致。",
-      "诊断报告：反馈附带的诊断信息会写明引擎上一次停止的原因。"
+      "安装：其他软件改动了 OS 环境变量的 Windows 电脑，安装不再中止；不是 Windows 或不是 64 位的电脑，会写明是哪一项不符合。环境变量 SSLKEYLOGFILE 指向不可写的文件时，ComfyUI 和 FreeVideo 的服务也能正常启动。",
+      "模型下载：下载源跳转到的服务器较慢时，第二次尝试会多等一些时间。某个文件所有下载源都未能下载时，其他文件照常下载，未能下载的文件在最后一并列出。",
+      "设置：在设置中安装 SageAttention 不再因文件被占用而失败；已从同一个安装包装好的 SageAttention 会保留，不再重装。ComfyUI 重启后，开着的设置页不再要求重新载入，下一次保存或检查可以直接进行。",
+      "显卡被占用：FreeVideo 的其他任务（例如生成图片、改写提示词、分离音轨）正在使用显卡时，视频会在限定时间内等它完成，并写明在等哪个任务；仍未能开始时，卡片上会写出是哪个任务。",
+      "创作面板：上一个视频的模型还在内存中时，下一个视频的预计用时更准确，进度条不再停在中途后直接跳到结束。结果详情里只有一张图，或图数为单数时的最后一张，占满整行。",
+      "Mac：第二遍放不进内存时，FreeVideo 会稍等内存释放，仍然不够就在载入模型前停止，不再生成到一半才内存不足；等待期间进度行会写明。每个采样阶段只读取一次保存的输入。",
+      "Windows：系统内存快用完时，同样设置的下一个视频按上一个实际能锁定的内存来规划，不再重复要求更多，诊断报告会写明这一点。",
+      "AI 全自动：助手已连接但没在接收时输入的话，现在会发出，下方会写明助手下次连接时读取。",
+      "剪辑视图：片段生成中的进度文字不再被时间线工具栏盖住；窄窗口下“取消”和“生成”键完全对齐。“改动保存在本页”的提示完整显示。分离人声和伴奏、导出分轨未能连上 FreeVideo 时，提示会写明原因和下一步；从其他地址或设备打开的页面保留这些按钮，并写明应在哪里打开 FreeVideo。",
+      "作品库：视频在文件夹里另有一个名字的作品现在可以删除，文件夹大小只算一次。删掉的作品在重新打开页面后不再以进度的形式出现。“打开文件夹”只对在这台电脑上发出的请求打开窗口，经局域网访问从其他设备发出的请求不会打开。",
+      "诊断报告：文件夹名里带括号、空格或点时，路径也会整段去掉；Windows 错误码、编译器的行号和原因，以及 FreeVideo 自己模型文件的名字会保留。安装崩溃时，附注写的是 Python 检查本身的退出码。",
+      "语言：更多中文界面用语改为书面语；法语引号内保留不断行空格。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.6.21",
+      "en": {
+        "summary": "0.6.21 continues an installation from another download source when a mirror download fails, fixes generation stopping on a Mac after choosing Fast, removes background music from character voice samples on NVIDIA graphics cards, and improves the launcher, prompt rewriting, Autopilot, the edit view, Settings, the Create panel and diagnostic reports.",
+        "changes": [
+          "Installation: When downloading the ComfyUI source from a mirror in China fails or stalls, the installation continues from another download source, and the needed source code is also fetched when the installation folder belongs to a different user.",
+          "Launcher: When an engine update fails while waiting for the current video to finish, the launcher returns to its state before the update, and when the graphics acceleration check does not pass, the error details name each check that did not pass. In a narrow launcher window, settings tabs and choice names show in full without breaking inside a word, and choice sets work from the keyboard: Tab moves into a set, the arrow keys move between its choices, and Home and End go to the first and last.",
+          "Mac: Choosing Fast after opening the Create panel no longer makes generation and the queue stop with an error.",
+          "Character voices: When a character's voice sample has background music in its pauses, FreeVideo removes that music on NVIDIA graphics cards, so the voice-over no longer carries the sample's music; if it cannot be separated, the original sample is kept.",
+          "Prompt rewriting: Rewriting a prompt no longer fails for lack of graphics memory on cards with less memory; when there really is not enough, it says how much more is needed. On the Images page, a rewrite that leaves out a reference picture's label no longer fails as a whole: the label is added back and the notice says which pictures were added.",
+          "Autopilot: When the assistant service could not start this time, the Autopilot tab still shows and says to restart FreeVideo.",
+          "Edit view: Separating vocals from music and redoing a line's voice-over renew an expired page session by themselves instead of failing as unauthorized.",
+          "Settings: Version & updates shows a summary of each release's notes first, and the full notes when expanded.",
+          "Create panel: The Quality row shows the estimated time directly, with even spacing at every window width.",
+          "Diagnostic reports: The diagnostics sent with feedback now say why the engine last stopped."
+        ]
+      },
+      "zh": {
+        "summary": "0.6.21 让安装在国内镜像下载失败时自动换到其他下载源，修复 Mac 上选择“极速”后生成停止的问题，在 NVIDIA 显卡上去掉角色语音样本里的背景音乐，并改进了启动器、提示词改写、AI 全自动、剪辑视图、设置、创作面板和诊断报告。",
+        "changes": [
+          "安装：从国内镜像下载 ComfyUI 源码失败或卡住，会自动换到其他下载源继续；安装文件夹的所有者和当前用户不同时，也能正常取得所需的源码。",
+          "启动器：引擎更新在等待当前视频完成时失败，启动器会恢复到更新前的状态；显卡加速检查没有通过时，错误详情会写明是哪一项。启动器窗口较窄时，设置页签和选项名称完整显示，不在词中间断开；选项组可以用键盘操作：按 Tab 进入一组，用方向键在选项间移动，按 Home、End 跳到第一项和最后一项。",
+          "Mac：打开创作面板后选择“极速”，生成和队列不再报错停止。",
+          "角色配音：角色的语音样本在停顿处带有背景音乐时，FreeVideo 会在 NVIDIA 显卡上自动去掉这段音乐，配音时不再带上原样本里的配乐；未能分离时保留原样本。",
+          "提示词改写：显存较小的显卡改写提示词时不再因显存不足而失败；显存确实不够时，会写明还差多少。图片页的改写漏掉参考图的图号时，会自动补回并说明补了哪几张，不再因此整次改写失败。",
+          "AI 全自动：助手服务这次未能启动时，“AI 全自动”页签照常显示，并提示重启 FreeVideo。",
+          "剪辑视图：分离人声和伴奏、修改台词配音时，页面会话过期后会自动续上，不再因“未授权”而失败。",
+          "设置：“版本与更新”中，更新说明先显示摘要，展开后显示全文。",
+          "创作面板：“质量”一行直接显示预计用时，各种窗口宽度下间距一致。",
+          "诊断报告：反馈附带的诊断信息会写明引擎上一次停止的原因。"
+        ]
+      }
+    },
     {
       "product_version": "0.6.20",
       "en": {
@@ -404,43 +441,6 @@
           "打开“预设”后可正常生成：有设置需要修改时，会在对应位置说明原因，并可直接填写。",
           "“先出预览”跟随步数：工作流的一采步数不是 8 时，“先出预览”不可选并写明原因，按键直接生成视频。",
           "更新失败的报告更完整：在更新失败提示中点“提交问题”，报告会附上最近几行更新记录，其中的文件路径、IP 地址和访问令牌已移除。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.9",
-      "en": {
-        "summary": "0.6.9 improves canceling, track display and continuation in the Edit view; has the launcher restore missing program files and give clearer messages; explains more clearly when a performance measurement stops for lack of memory, when FreeVideo does not answer in time and when no NVIDIA graphics card is found; and adds three tutorial chapters.",
-        "changes": [
-          "More tracks in view in the Edit view: when the timeline cannot show every track, the sound tracks become slightly shorter so that as many as possible are visible; if they still do not fit, a fade at the bottom of the timeline shows that more tracks are below.",
-          "Smoother continuation in the Edit view: when a continued video finishes, its next part is made ready and the creation preview being watched stays open.",
-          "In a wider window, while a part is generating in the Edit view, Cancel stands on the greyed Generate key, where the mouse can reach it.",
-          "More recordings can be imported in the Edit view: WebM and MKV recordings that do not state their length can now be imported.",
-          "Clearer prompt when dubbing is stopped: in the Edit view, the confirmation says that lines already dubbed are kept and the rest can be dubbed again later.",
-          "The launcher restores missing program files: when files in its saved program folder are missing or empty, the launcher restores them from its built-in copy before setup or launch, then continues as usual. When a Windows setup step ends like a crash, the setup log gains one line with the exit code, a short check of that step's Python and its path.",
-          "Clearer launcher wording: the status heading says FreeVideo (such as Starting FreeVideo and FreeVideo stopped), and on the setup page the first step and the first option are called Runtime and New installation. The setting \"ComfyUI address\" is now called \"Server address\", and the message for a port in use says the same; when the LAN access ports are in use, the message says to close the programs using them, then turn LAN access on again.",
-          "Clearer explanation of the graphics card at setup: on Windows, when no NVIDIA driver is found and the computer lists only display devices from other makers, a virtual machine's included, the launcher says that no NVIDIA graphics card was found; when the graphics list cannot be read, the setup report says which step failed. FreeVideo still needs an NVIDIA graphics card with compute capability 8.0 or higher (such as the RTX 30 series or newer, professional cards included).",
-          "Clearer message when a performance measurement stops: when it stops because the computer ran out of available memory, Settings states the cause and the next step, and a problem can be reported. In a narrow window, a failure message in Settings grows with its text and shows in full.",
-          "Clearer notice when an answer is late: when FreeVideo does not answer in time, some cases that used to read as a lost connection now say FreeVideo is not responding and suggest checking the queue first; when a queue action gets no answer, the card suggests checking the queue's current state.",
-          "Three new tutorial chapters: Upscale a video, how to upscale a video to a larger size or to about 4K; making several videos at once (batch, one prompt per line, loop); and organizing creations (tags, filters, compare, recently deleted). The tutorial also covers \"Composition only\" for reference videos and running the second pass from a preview's right-click menu in Creations, and updates how characters, scenes and props work with first and last frames and the steps for selecting creations and finding Favorites.",
-          "NVIDIA computers whose video memory and system memory are one pool (such as DGX Spark): the plan counts the pool once and leaves a part of it for the system. Windows on Arm computers: setup chooses its downloads by the processor of the computer, and dubbing is not available on them."
-        ]
-      },
-      "zh": {
-        "summary": "0.6.9 改进剪辑视图的取消、轨道显示和接续生成；启动器自动补回缺失的程序文件，提示更清楚；性能测量因内存不足停止、FreeVideo 没有及时应答、没有找到 NVIDIA 显卡时，说明更清楚；教程新增三章。",
-        "changes": [
-          "剪辑视图轨道多时看得更全：时间线放不下所有轨道时，声音轨会略微变矮，让轨道尽量全部显示；仍放不下时，时间线下沿出现渐隐，提示下面还有轨道。",
-          "剪辑视图接续生成更顺畅：接续生成的视频完成后，下一段会照常备好，正在看的作品预览保持打开。",
-          "在较宽的窗口里，剪辑视图生成一段时，“取消”键移到变灰的“生成视频”键处，可以用鼠标点到。",
-          "剪辑视图可以导入更多录制文件：文件中没有写明时长的 WebM、MKV 录制文件现在可以导入。",
-          "停止配音时说明更准确：在剪辑视图中停止配音，确认框会说明已配好的台词会保留，其余台词可以稍后重新配音。",
-          "启动器自动补回缺失的程序文件：已保存的程序文件夹中有文件缺失或被清空时，启动器会在安装或启动前从自带的副本补回，然后照常继续。Windows 安装中某一步像崩溃一样结束时，安装日志会多记一行，写明退出码、对该步 Python 的简短检查和 Python 路径。",
-          "启动器用词更清楚：状态标题改用“FreeVideo”（如“正在启动 FreeVideo”“FreeVideo 已停止”），安装页的第一步和第一个选项改称“环境”和“全新安装”。设置项“ComfyUI 地址”改称“服务地址”，端口被占用时的提示也用这个名字；局域网访问的端口被占用时，提示关闭占用端口的程序，再重新开启局域网访问。",
-          "安装时的显卡说明更清楚：在 Windows 上找不到 NVIDIA 驱动、电脑里只有其他厂商的显示设备（包括虚拟机的）时，启动器会说明没有找到 NVIDIA 显卡；读不出显卡列表时，安装报告写明是哪一步。FreeVideo 仍需要计算能力 8.0 及以上的 NVIDIA 显卡（如 RTX 30 系列及更新，包括专业卡）。",
-          "性能测量停止时说明更清楚：性能测量因电脑可用内存不足而停止时，设置页会写明原因和下一步，并可以提交问题。设置页的失败说明在窄窗口中随文字变高，完整显示。",
-          "应答超时的提示更准确：FreeVideo 没有及时应答时，部分原先显示“连接已断开”的情况改为显示“FreeVideo 没有响应”，并提醒先查看队列；队列操作没有得到应答时，提醒查看队列中的实际状态。",
-          "教程新增三章：“放大视频”，说明如何把视频放大到更大的尺寸或 4K 级别；“一次生成多条”（批量、每行一条描述、循环）；“整理作品”（标签、筛选、对比、最近删除）。另补充参考视频“仅参考构图”和在作品库中右键预览继续二采的用法，更新角色、场景和道具与首帧、尾帧搭配使用的说明，以及作品库多选和收藏位置的说明。",
-          "显存与内存为同一片的 NVIDIA 电脑（如 DGX Spark）：规划时这片内存只算一次，并为系统留出一部分。Windows on Arm 电脑：安装时按电脑架构选择下载内容，这类电脑上无法使用配音。"
         ]
       }
     }

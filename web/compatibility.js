@@ -18,18 +18,24 @@ let current;
 const element = (tag, text) => { const node = document.createElement(tag); if (text) node.textContent = text; return node; };
 async function client(source = api) {
     const response = await source.fetchApi('/freevideo/setup');
-    const info = await response.json();
+    let info = await response.json();
     if (!response.ok) throw new Error(info.error || response.statusText);
-    return async (action, value = {}) => {
+    const call = async (action, value = {}, renewed) => {
         const response = await source.fetchApi('/freevideo/setup/compatibility-' + action, {
             method: 'POST', headers: {'Content-Type':'application/json','X-FreeVideo-Setup':info.discovery.token},
             body: JSON.stringify({root:info.discovery.root, ...value}),
         });
+        // A refused token means nothing ran: ComfyUI was restarted after the token was read. Read it again, send once more.
+        if (response.status === 403 && !renewed) {
+            const fresh = await source.fetchApi('/freevideo/setup'), again = await fresh.json();
+            if (fresh.ok) { info = again; return call(action, value, true); }
+        }
         // A reply that is not JSON (the server's plain-text error page) keeps its HTTP status for the message.
         const result = await response.json().catch(error => { error.status = response.status; throw error; });
         if (!response.ok || result.error) throw new Error(result.error || response.statusText);
         return result;
     };
+    return call;
 }
 // Same sheet as Settings: header with close, content, actions on the right.
 function dialog(title) {

@@ -724,8 +724,25 @@ def _plain(path):
     return stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)
 
 
+def _same_file(one, other):
+    """The same file under two names (a hard link): the same device and file number, as os.path.samefile compares,
+    without following links, and more than one name on both. Windows gives every NTFS file its number too. A file
+    system that gives no number (0), or reports one number for different files (some network shares and FUSE file
+    systems, where every file has one name), never matches."""
+    try:
+        first, second = os.lstat(one), os.lstat(other)
+    except OSError:
+        return False
+    return (stat.S_ISREG(first.st_mode) and stat.S_ISREG(second.st_mode) and first.st_ino != 0
+            and first.st_nlink > 1 and second.st_nlink > 1
+            and (first.st_dev, first.st_ino) == (second.st_dev, second.st_ino))
+
+
 def _foreign(folder):
-    """Names in a run folder that FreeVideo did not write, or that are links."""
+    """Names in a run folder that FreeVideo did not write, or that are links.
+
+    A named copy of video.mp4 that is the same file (FreeVideo 0.7 adds one, named after the canvas and the time, when
+    it exports) is FreeVideo's own."""
     folder = io_path(checked_real_path(folder))
     kept = []
     for entry in sorted(folder.iterdir()):
@@ -740,7 +757,7 @@ def _foreign(folder):
                     if not _plain(Path(parent) / name):
                         kept.append((Path(parent) / name).relative_to(folder).as_posix())
                 folders[:] = [name for name in folders if not is_junction(Path(parent) / name)]
-        elif not _OWNED_FILE.fullmatch(entry.name):
+        elif not _OWNED_FILE.fullmatch(entry.name) and not _same_file(entry, folder / 'video.mp4'):
             kept.append(entry.name)
     return kept
 
@@ -1283,6 +1300,12 @@ def _forget_works(root, facts):
     except Exception:
         logging.warning('[FreeVideo] Could not forget the report numbers of a deleted creation.', exc_info=True)
     try:
+        # The last progress message of the run that made it, which a reopened page would put on its stage again.
+        from .comfy_progress import STATE
+        STATE.forget_runs({fact['run'] for fact in facts})
+    except Exception:
+        logging.warning('[FreeVideo] Could not forget the progress of a deleted creation.', exc_info=True)
+    try:
         kept_receipts, kept_prompts = _kept_facts(root)
     except OSError:
         return
@@ -1791,6 +1814,7 @@ def folder_sizes(output_directory, identities):
             continue
         folder = root / identity
         total = 0
+        counted = set()  # a file with several names (a hard link, such as 0.7's named copy of the video) counts once
         try:
             if not _plain(folder):
                 continue
@@ -1799,7 +1823,13 @@ def folder_sizes(output_directory, identities):
                 for name in files:
                     try:
                         info = os.lstat(Path(parent) / name)
-                        total += info.st_size if stat.S_ISREG(info.st_mode) else 0
+                        if not stat.S_ISREG(info.st_mode):
+                            continue
+                        if info.st_nlink > 1 and info.st_ino:
+                            if (info.st_dev, info.st_ino) in counted:
+                                continue
+                            counted.add((info.st_dev, info.st_ino))
+                        total += info.st_size
                     except OSError:
                         pass
         except OSError:
@@ -2067,9 +2097,11 @@ def register():
 
     @server.routes.post('/freevideo/library/open-folder')
     async def open_folder(request):
-        # It opens a window on the computer running FreeVideo, so only that computer may ask.
+        # It opens a window on the computer running FreeVideo, so only that computer may ask: the LAN access proxy
+        # forwards other devices' requests from this computer too, and from_this_machine tells them apart.
         # The custom header keeps other websites from posting to it without the browser's pre-check.
-        if request.remote not in ('127.0.0.1', '::1') or request.headers.get('X-FreeVideo-Library') != '1':
+        from .comfy_monitor import from_this_machine
+        if not from_this_machine(request) or request.headers.get('X-FreeVideo-Library') != '1':
             raise web.HTTPForbidden(text='Open the folder on the computer that runs FreeVideo')
         try:
             body = await request.json()

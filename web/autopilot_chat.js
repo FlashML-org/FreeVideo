@@ -533,6 +533,9 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
     // The line says the message is too long until the words fit.
     let tooLong = false;
     const TOO_LONG = () => t('This message is too long; shorten it or send it in two parts', '这条消息太长，请缩短或分成两条发送');
+    // Sent to a connected agent that is not waiting right now (Lane): until it takes the sentence or waits again.
+    const SENT_UNREAD = () => t('Sent. The assistant reads it the next time it connects.', '已发送，助手下次连接时会读到。');
+    let unread = false;
     function say(text, failure = false) { if (text !== TOO_LONG()) tooLong = false; quoted(notice, text); cutTip(notice, text || ''); notice.hidden = !text; noticeIssue.hidden = !text || !failure; noticeAction.hidden = true; noticeAction.run = null; }
     function receipt(text, label, key, run) {
         say(text); noticeAction.textContent = label; noticeAction.run = run; noticeAction.hidden = false; tip(noticeAction, key, t);
@@ -1798,6 +1801,11 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
         const thinking = tail?.type !== 'job' && tail?.type !== 'confirm' && (localPending.some(entry => !entry.error) || !tail?.error && tail?.role === 'user') && state.agent.connected === true
             && (state.agent.listening !== false || tail.taken === true) && (localPending.length > 0 || !state.abandoned);
         stopMode = thinking && localPending.length === 0;
+        // The unread line goes once the agent has taken the sentence, waits again, or is gone (the connection row says so).
+        if (unread && (tail?.taken === true || state.agent.listening !== false || state.agent.connected !== true)) {
+            unread = false;
+            if (notice.textContent === SENT_UNREAD()) say('');
+        }
         // With no stage named: Sending… until the agent has taken the sentence, then the seconds since it took it.
         const sending = localPending.some(entry => !entry.error) || tail?.role === 'user' && tail.taken === false;
         const waitKey = thinking && !sending ? `${state.session}:${tail?.id ?? tail?.seq}` : null;
@@ -1938,6 +1946,10 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
                     supersededWhiteboxes.add(cardKey(entry.session, card.id));
                 acknowledge(entry);
                 if (!entry.session && value.session) entry.session = value.session;
+                // The answer says how the agent stands now (newer than the last read).
+                if (value.agent && typeof value.agent === 'object' && entry.session === state.session) state = {...state, agent: {...state.agent, ...value.agent}};
+                // Kept for an agent that is connected but not waiting right now: it reads it the next time it connects.
+                if (value.agent?.listening === false && !state.active && entry.session === state.session) { unread = true; say(SENT_UNREAD()); }
                 if (!stopped) { void poll(); void readConversations(true); }
                 return true;
             }

@@ -10,8 +10,13 @@ foreach ($name in @('PYTHONPATH', 'PYTHONUTF8', 'PYTHONIOENCODING', 'UV_PYTHON_I
     $freevideoSavedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 try {
-    if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitOperatingSystem) {
-        throw 'Use native Windows x64, or the Linux ./freevideo entry point.'
+    # Windows is asked through .NET: the OS environment variable can be changed on a computer, and PowerShell 7 on
+    # Linux or macOS reports Unix here.
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+        throw 'This command needs Windows. On Linux, run ./freevideo instead.'
+    }
+    if (-not [Environment]::Is64BitOperatingSystem) {
+        throw 'FreeVideo needs 64-bit Windows. This Windows is 32-bit.'
     }
     . (Join-Path $PSScriptRoot 'freevideo_engine\windows_bootstrap.ps1')
     $env:PYTHONPATH = $PSScriptRoot
@@ -271,9 +276,13 @@ try {
             $freevideoDiagPresent = Test-Path -LiteralPath $freevideoPython -PathType Leaf
             $freevideoDiagProbe = 'not run'
             if ($freevideoDiagPresent) {
-                $freevideoDiagText = (& $freevideoPython @freevideoPythonPrefix -B -X utf8 -c 'import sys; print(sys.version.split()[0])' 2>&1 | Select-Object -First 1 | Out-String).Trim()
+                # All of the output first, then the code: a pipeline stopped at its first line (Select-Object -First)
+                # leaves $LASTEXITCODE as it was before the check, or -1 in Windows PowerShell.
+                $freevideoDiagOutput = @(& $freevideoPython @freevideoPythonPrefix -B -X utf8 -c 'import sys; print(sys.version.split()[0])' 2>&1)
+                $freevideoDiagCode = $LASTEXITCODE
+                $freevideoDiagText = ($freevideoDiagOutput | Select-Object -First 1 | Out-String).Trim()
                 if ($freevideoDiagText.Length -gt 80) { $freevideoDiagText = $freevideoDiagText.Substring(0, 80) }
-                $freevideoDiagProbe = 'exit code ' + $LASTEXITCODE + ', printed: ' + $freevideoDiagText
+                $freevideoDiagProbe = 'exit code ' + $freevideoDiagCode + ', printed: ' + $freevideoDiagText
             }
             $freevideoDiagNote = 'The setup step ended with exit code ' + $freevideoExit + ' (' + $freevideoDiagHex + '). Python file present: ' + $freevideoDiagPresent + '; a short check of it ended with ' + $freevideoDiagProbe + '; Python path: ' + $freevideoPython
             Write-Host $freevideoDiagNote
