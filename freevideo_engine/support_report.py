@@ -10,7 +10,8 @@ import sys
 import time
 
 from . import __version__
-from .monitoring import OtherPrograms, power_limited, shared_gpu, thermal_slowdown, worker_gpu
+from .monitoring import OtherPrograms, last_samples, power_limited, shared_gpu, thermal_slowdown, worker_gpu
+from . import interrupted_runs
 from .diagnostics import Redactor, is_link, read_bounded
 from .diagnostic_resources import kernel_receipt
 from .monitoring import save
@@ -739,6 +740,12 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
         if fallback is not None:
             # The launcher started this ComfyUI for the multi-GPU queue, which could not start: why, as fixed words and counts.
             cleaned['multi_gpu_fallback'] = fallback
+        if live and restarted and bridge.get('status') in interrupted_runs.UNFINISHED:
+            # The run was cut off (a restart, a power loss, a forced stop): what the card did up to then, from the run's
+            # sample file only, as numbers.
+            samples = last_samples(engine_output.with_suffix('.engine.gpu.csv'))
+            if samples:
+                cleaned['gpu_samples'] = samples
         try:
             # When the engine's event loop was held up: what every thread was doing (file names, lines and functions only).
             from .comfy_bridge import installation_root

@@ -20,7 +20,7 @@ NAME = 'jobs-journal.json'
 LIMIT = 200
 KEEP_SECONDS = 7 * 24 * 3600
 # Only these fields are kept. A prompt, a reference name or a path never reaches the file: it records that a job ran, not what it was about.
-FIELDS = ('id', 'kind', 'origin', 'status', 'phase', 'created_at', 'started_at', 'finished_at', 'result', 'failure')
+FIELDS = ('id', 'kind', 'origin', 'status', 'phase', 'created_at', 'started_at', 'finished_at', 'result', 'failure', 'report')
 FINAL = ('done', 'failed', 'cancelled', 'interrupted')
 _LOCK = threading.Lock()
 _LOG = logging.getLogger(__name__)
@@ -29,6 +29,8 @@ _LOG = logging.getLogger(__name__)
 TIMES = ('created_at', 'started_at', 'finished_at')
 CODE = re.compile(r'[A-Za-z0-9_.:-]{1,64}')
 LIBRARY = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}/[A-Za-z0-9_-]{1,64}')
+# The id of a run's diagnostic report (comfy_progress.REPORTS).
+REPORT = re.compile(r'[0-9a-f]{32}')
 CHOICES = dict(kind=('video', 'image', 'chain'), status=('queued', 'running') + FINAL, origin=('page', 'agent'))
 
 
@@ -45,6 +47,9 @@ def clean(row):
                 out[key] = float(value)
         elif key in CHOICES:
             if value in CHOICES[key]:
+                out[key] = value
+        elif key == 'report':
+            if isinstance(value, str) and REPORT.fullmatch(value):
                 out[key] = value
         elif isinstance(value, str) and (CODE.fullmatch(value) or (key == 'result' and LIBRARY.fullmatch(value))):
             out[key] = value

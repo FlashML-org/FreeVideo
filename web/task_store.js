@@ -559,7 +559,9 @@ export function journalSource(store, {fetchJson, storage = null, interval = 3000
             finished_at: finished, ...(finite(entry.created_at) ? {created_at: entry.created_at * 1000} : {}),
             ...(finite(entry.started_at) ? {started_at: entry.started_at * 1000} : {}),
             ...(typeof entry.result === 'string' ? {result: {work: entry.result}} : {}),
-            ...(typeof entry.failure === 'string' ? {failure: {code: entry.failure}} : {})}, {quiet: true});
+            ...(typeof entry.failure === 'string' ? {failure: {code: entry.failure,
+                // A video cut off by a restart keeps its diagnostic report (interrupted_runs.py).
+                ...(typeof entry.report === 'string' && /^[a-f0-9]{32}$/.test(entry.report) ? {report_id: entry.report} : {})}} : {})}, {quiet: true});
     }
     async function read() {
         if (reading) return reading;

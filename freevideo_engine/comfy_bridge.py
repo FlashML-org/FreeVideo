@@ -20,6 +20,7 @@ from . import processes
 from .geometry import geometry
 from .comfy_environment import isolated_environment
 from .monitoring import save
+from . import interrupted_runs
 
 
 # Longer than the longest yield window of a speculative placement (idle_encoder.KEPT_YIELD_SECONDS when the
@@ -1420,6 +1421,8 @@ def upscale_frames(upscale_from, output_directory, *, source=None, environ=None,
     save(run / 'comfy-request.json', state)
     from .comfy_progress import REPORTS
     report_id = REPORTS.register(output)
+    if interrupted_runs.note(state, report_id):
+        save(run / 'comfy-request.json', state)
     started = time.monotonic()
     frames = saved['geometry'].get('frames') or 0
     label = 'Upscaling to %d × %d' % (width, height)
@@ -1783,6 +1786,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     whole_progress = _SafeProgress(whole_progress)
     from .comfy_progress import REPORTS
     report_id = REPORTS.register(output)
+    if interrupted_runs.note(state, report_id):
+        save(run / 'comfy-request.json', state)
     frame_state = [None]
     def send_progress(message, event=None):
         if progress:

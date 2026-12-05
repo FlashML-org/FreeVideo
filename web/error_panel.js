@@ -7,7 +7,7 @@ import {SAMPLING_EFFORTS, STEP_CACHES, UPSCALE_FACTORS, tableLevel} from './samp
 import {failureIssue, failureStage} from './failure_issue.js';
 import {knownEngineExit, knownLoopStalls} from './engine_exit.js';
 import {BUSY_TASKS, ownBusyTask} from './busy_tasks.js';
-import {focusReportTip, hideReportTip, reportIssue, showReportTip} from './report_issue.js';
+import {focusReportTip, hideReportTip, reportIssue, showReportTip, reportFetchError, saveReport, REPORT_GONE} from './report_issue.js';
 import { skin } from './glass/library.js';
 const reports = new WeakSet();
 const captured = new WeakMap();
@@ -813,6 +813,58 @@ function showFailureDialog(report, t) {
         close.className = ''; footer.append(reload);
     } else close.autofocus = true;
     dialog.append(panel.element, footer);
+    dialog.onclose = () => { if (activeDialog === dialog) activeDialog = null; dialog.remove(); };
+    document.body.append(dialog);
+    if (typeof dialog.showModal !== 'function') { dialog.remove(); return; }
+    activeDialog = dialog; dialog.showModal();
+}
+
+// A video cut off by a restart or a power loss (its line in the finished-job record carries the id of its diagnostic
+// report): there is no generation screen to go back to, so this says what happened and gives the report.
+export function showCutOffVideo(t, {report, fetchApi}) {
+    ensureFailureStyle();
+    activeDialog?.close();
+    const name = t("The video didn't finish", '这段视频未完成');
+    const dialog = document.createElement('dialog'); dialog.className = 'fv-failure-dialog'; dialog.setAttribute('aria-label', name);
+    const card = document.createElement('section'); card.className = 'fv-failure fv-failure-cut-off';
+    const head = document.createElement('div'); head.className = 'fv-failure-head';
+    const title = document.createElement('strong'); title.textContent = name; head.append(title);
+    const explanation = document.createElement('p');
+    explanation.textContent = t('FreeVideo restarted while this was being made, so it did not finish. Finished parts are in your creations.', 'FreeVideo 在生成过程中重新启动，这次未完成。已经完成的部分在作品里。');
+    holdShortWordsIn(explanation);
+    const status = document.createElement('p'); status.setAttribute('role', 'status'); status.hidden = true;
+    card.append(head, explanation, status);
+    const footer = document.createElement('div'); footer.className = 'fv-failure-footer';
+    const actions = document.createElement('div'); actions.className = 'fv-failure-actions fv-failure-buttons';
+    const download = document.createElement('button'); download.type = 'button'; download.textContent = t('Export report', '导出报告');
+    const github = document.createElement('button'); github.type = 'button'; github.className = 'fv-failure-github';
+    github.textContent = t('Report a problem', '提交问题');
+    const fetchReport = async () => {
+        const response = await fetchApi(`/freevideo/report/${encodeURIComponent(report)}`, {cache: 'no-store'});
+        if (!response.ok) throw reportFetchError(response);
+        return response.blob();
+    };
+    const save = async (button, then) => {
+        button.disabled = true; status.hidden = false; status.textContent = t('Preparing report…', '正在整理报告…');
+        try {
+            const blob = await fetchReport();
+            await saveReport(blob);
+            status.hidden = true; button.disabled = false;
+            if (dialog.open) then?.(blob);
+        } catch (error) {
+            status.textContent = error?.gone ? t(...REPORT_GONE) : t('The report is unavailable. Try again.', '报告暂不可用，请重试。');
+            button.disabled = Boolean(error?.gone);
+        }
+    };
+    download.onclick = () => save(download);
+    // As on a failure card: the file is saved first, and the tip opens the form it is dragged into.
+    github.onclick = () => save(github, blob => showReportTip(footer, github, t,
+        {mode: 'downloaded', submit: () => reportIssue(async () => blob, null, {save: false})}));
+    actions.append(download, github);
+    const close = document.createElement('button'); close.type = 'button'; close.className = 'fv-failure-primary';
+    close.textContent = t('Close', '关闭'); close.autofocus = true; close.onclick = () => dialog.close();
+    footer.append(actions, close);
+    dialog.append(card, footer);
     dialog.onclose = () => { if (activeDialog === dialog) activeDialog = null; dialog.remove(); };
     document.body.append(dialog);
     if (typeof dialog.showModal !== 'function') { dialog.remove(); return; }

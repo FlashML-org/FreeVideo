@@ -112,7 +112,9 @@ export function noteFromJob(row, previous, now = Date.now()) {
     if (!row || !NOTE_STATES.has(row.status)) return null;
     if (previous && previous.status === row.status) return null;
     if (!previous && (!row.finished_at || now - row.finished_at > LATE_MS)) return null;
-    return {id: `job:${row.id}:${row.status}`, type: 'job', job: row.id, kind: row.kind || 'video', status: row.status, view: row.view || null,
+    // A video cut off by a restart (interrupted_runs.py): the notice keeps the id of its diagnostic report.
+    const report = row.status === 'interrupted' && row.kind === 'video' && /^[a-f0-9]{32}$/.test(row.failure?.report_id || '') ? row.failure.report_id : null;
+    return {...(report ? {report} : {}), id: `job:${row.id}:${row.status}`, type: 'job', job: row.id, kind: row.kind || 'video', status: row.status, view: row.view || null,
         prompt: clean(row.meta?.text ?? row.prompt ?? '').slice(0, 400), file: row.result?.file || null, work: row.result?.id || row.result?.work || null, video: row.result?.video || null,
         reason: reasonOf(row.failure), at: row.finished_at || now};
 }
@@ -240,6 +242,12 @@ async function openNote(note) {
     if (note.type === 'agent') {
         try { if (globalThis.FreeVideoShell?.view?.() !== 'autopilot') await globalThis.FreeVideoShell?.go?.('autopilot'); } catch { /* The view did not open: stay. */ }
         dispatchEvent(new CustomEvent('freevideo-agent-task-open', {detail: {id: note.job}}));
+        return;
+    }
+    if (note.type === 'job' && note.report) {
+        // A video cut off by a restart has no generation screen to go back to: what happened, and its report.
+        const [{showCutOffVideo}, {api}] = await Promise.all([import('./error_panel.js'), import('../../scripts/api.js')]);
+        showCutOffVideo(t, {report: note.report, fetchApi: (path, options) => api.fetchApi(path, options)});
         return;
     }
     const row = jobs.get(note.job);
