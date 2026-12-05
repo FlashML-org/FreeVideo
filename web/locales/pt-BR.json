@@ -2305,6 +2305,7 @@
  "FreeVideo restarted": "FreeVideo reiniciado",
  "FreeVideo restarted and the export stopped. Export again.": "O FreeVideo foi reiniciado e a exportação foi interrompida. Exporte novamente.",
  "FreeVideo restarted during this task": "O FreeVideo foi reiniciado durante esta tarefa",
+ "FreeVideo restarted while this video was being generated, so it was not finished. Generate it again.": "O FreeVideo foi reiniciado enquanto este vídeo era gerado, por isso não foi concluído. Gere-o novamente.",
  "FreeVideo restarted while this was being made, so it did not finish. Finished parts are in your creations.": "O FreeVideo foi reiniciado enquanto isto era gerado, por isso não foi concluído. As partes concluídas estão nas suas criações.",
  "FreeVideo restarts once; open pages refresh automatically.": "O FreeVideo é reiniciado uma vez; as páginas abertas são atualizadas automaticamente.",
  "FreeVideo restarts once; running videos finish first.": "O FreeVideo reinicia uma vez; os vídeos em andamento terminam antes.",

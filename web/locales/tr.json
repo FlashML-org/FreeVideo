@@ -2346,6 +2346,7 @@
  "FreeVideo restarted": "FreeVideo yeniden başlatıldı",
  "FreeVideo restarted and the export stopped. Export again.": "FreeVideo yeniden başlatıldı ve dışa aktarma durdu. Yeniden dışa aktarın.",
  "FreeVideo restarted during this task": "FreeVideo bu görev sırasında yeniden başlatıldı",
+ "FreeVideo restarted while this video was being generated, so it was not finished. Generate it again.": "Bu video üretilirken FreeVideo yeniden başladığı için tamamlanmadı. Yeniden üretin.",
  "FreeVideo restarted while this was being made, so it did not finish. Finished parts are in your creations.": "Bu öğe hazırlanırken FreeVideo yeniden başladığı için işlem tamamlanmadı. Tamamlanan bölümler eserlerinizde.",
  "FreeVideo restarts once; open pages refresh automatically.": "FreeVideo bir kez yeniden başlar; açık sayfalar otomatik olarak yenilenir.",
  "FreeVideo restarts once; running videos finish first.": "FreeVideo bir kez yeniden başlatılır; çalışan videolar önce tamamlanır.",

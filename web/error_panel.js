@@ -1,5 +1,5 @@
 // Shared by the Studio and graph view. Text only; never render exception HTML.
-import { holdNames, holdShortWordsIn, plainText } from './i18n.js';
+import { holdNames, holdShortWordsIn, pageLanguage, plainText } from './i18n.js';
 import {readOtherUsage, otherUsageText} from './other_usage.js';
 import {pageRepair, repairAction, repairButton} from './repair_hint.js';
 import {detectBrowserExtension, browserExtensionAdvice, extensionSteps, isNetworkTypeError, connectionLostText, engineNotRunning, engineNotRunningText, engineNotResponding, engineNotRespondingText, isRequestTimeout, requestTimeoutText, requestTimeoutAction} from './browser_extension.js';
@@ -830,8 +830,11 @@ export function showCutOffVideo(t, {report, fetchApi}) {
     const head = document.createElement('div'); head.className = 'fv-failure-head';
     const title = document.createElement('strong'); title.textContent = name; head.append(title);
     const explanation = document.createElement('p');
-    explanation.textContent = t('FreeVideo restarted while this was being made, so it did not finish. Finished parts are in your creations.', 'FreeVideo 在生成过程中重新启动，这次未完成。已经完成的部分在作品里。');
+    // One video with no finished part to point to: a long video made in parts never gets here (job_record.running).
+    explanation.textContent = t('FreeVideo restarted while this video was being generated, so it was not finished. Generate it again.', 'FreeVideo 在生成过程中重新启动，这段视频未能完成，请重新生成。');
     holdShortWordsIn(explanation);
+    // Chinese lines break between phrases, not inside a word (see the CSS).
+    card.lang = pageLanguage();
     const status = document.createElement('p'); status.setAttribute('role', 'status'); status.hidden = true;
     card.append(head, explanation, status);
     const footer = document.createElement('div'); footer.className = 'fv-failure-footer';
@@ -932,7 +935,7 @@ function ensureFailureStyle() {
 .fv-failure code{display:inline-block;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:inherit;white-space:nowrap;background:var(--fv-raised);border-radius:var(--fv-r-xs,3px);padding:0 3px}
 .fv-failure-dialog{box-sizing:border-box;font-size:14px;width:min(560px,94vw);max-height:88vh;overflow:auto;padding:22px 24px;border:1px solid var(--fv-border,#45454a);border-radius:var(--fv-r-lg,16px);background:var(--fv-bg,#202126);color:var(--fv-ink,#eee);box-shadow:0 24px 80px #0008}
 .fv-failure-dialog::backdrop{background:#070a0db8;backdrop-filter:blur(6px)}.fv-failure-dialog>.fv-failure{border:0;margin:0 0 16px;padding:0}.fv-failure-dialog>button,.fv-failure-dialog .fv-failure-primary{display:block;margin-left:auto;background:var(--fv-accent,#6db8fa);border-color:var(--fv-accent,#6db8fa);color:var(--fv-bg,#111720);font-weight:var(--fv-semibold,600)}
-.fv-failure .fv-extension-steps{font-size:14px;line-height:1.6}.fv-failure-reload{order:-1}.fv-failure .fv-failure-copy{margin-top:8px}.fv-failure-footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.fv-failure-footer>.fv-failure-actions{margin-right:auto}
+.fv-failure-cut-off:lang(zh)>p{word-break:keep-all;overflow-wrap:anywhere}.fv-failure .fv-extension-steps{font-size:14px;line-height:1.6}.fv-failure-reload{order:-1}.fv-failure .fv-failure-copy{margin-top:8px}.fv-failure-footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.fv-failure-footer>.fv-failure-actions{margin-right:auto}
 .fv-failure-fold{border-top:1px solid var(--fv-border,#45454a);margin-top:12px;padding-top:2px}.fv-failure-fold>summary{display:flex;align-items:center;gap:8px;min-height:var(--fv-h-sm,32px);margin:0;list-style:none;cursor:pointer;color:var(--fv-muted,#bbb);font-size:13px}.fv-failure-fold>summary::-webkit-details-marker{display:none}
 .fv-failure-chevron{flex:none;width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);transition:transform .2s}.fv-failure-fold[open]>summary>.fv-failure-chevron{transform:rotate(45deg)}
 .fv-failure-dialog .fv-failure-head{display:block;margin-bottom:6px}.fv-failure-dialog .fv-failure-head>strong{font-size:16px;line-height:1.5}

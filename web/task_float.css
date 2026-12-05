@@ -120,6 +120,8 @@
 .sgf-ask, .sgf-fail { display: grid; gap: 4px; padding: 8px 8px 4px; }
 .sgf-ask b, .sgf-fail b { font-size: 13px; font-weight: 600; line-height: 20px; color: var(--f-fg); }
 .sgf-ask p, .sgf-fail p { margin: 0; font-size: 12px; line-height: 16px; color: var(--f-fg2); text-wrap: pretty; }
+/* Chinese lines of a cut-off video's card break between phrases, not inside a word. */
+.sgf-cut:lang(zh) p { word-break: keep-all; overflow-wrap: anywhere; }
 .sgf-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 12px; }
 .sgf .pill { height: 32px; padding-inline: 12px; border-radius: var(--fv-r-md); display: inline-flex; align-items: center; font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--f-fg); transition: background-color 160ms; }
 .sgf .pill:hover { background: var(--f-ctl); }

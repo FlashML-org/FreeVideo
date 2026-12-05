@@ -2346,6 +2346,7 @@
  "FreeVideo restarted": "FreeVideo перезапущен",
  "FreeVideo restarted and the export stopped. Export again.": "FreeVideo перезапущен, экспорт прерван. Повторите экспорт.",
  "FreeVideo restarted during this task": "FreeVideo был перезапущен во время этой задачи",
+ "FreeVideo restarted while this video was being generated, so it was not finished. Generate it again.": "FreeVideo перезапустился во время генерации этого видео, поэтому оно не завершено. Повторите генерацию.",
  "FreeVideo restarted while this was being made, so it did not finish. Finished parts are in your creations.": "FreeVideo перезапустился во время создания, поэтому задача не завершена. Готовые фрагменты находятся в ваших работах.",
  "FreeVideo restarts once; open pages refresh automatically.": "FreeVideo перезапустится один раз; открытые страницы обновятся автоматически.",
  "FreeVideo restarts once; running videos finish first.": "FreeVideo перезапустится один раз; выполняемые видео будут сначала завершены.",
