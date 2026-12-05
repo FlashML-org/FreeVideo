@@ -5,16 +5,29 @@ import QtQuick.Layouts
 Button {
     id: control
     property string detail: ""
-    // The narrowest this choice can be without cutting a word in the middle: its widest word (title or the line under
-    // it) plus the padding, the mark and the gap. Chinese and Japanese may break between any two characters.
-    readonly property real neededWidth: Math.ceil(Math.max(widestWord(text, titleMetrics), widestWord(detail, detailMetrics)))
-                                        + leftPadding + rightPadding + mark.width + contentItem.spacing
-    function widestWord(words, metrics) {
+    // Whether this choice reads well at half of its FChoiceRow (side by side with the other): its title on one line, no
+    // word of the line under it cut in the middle, and that line, when it wraps, not ending on a line of only one or two
+    // words (Chinese and Japanese: characters, a punctuation mark counting as one).
+    readonly property real pairRoom: (parent && parent.pairRow ? (parent.width - parent.columnSpacing) / 2 : width)
+                                     - leftPadding - rightPadding - mark.width - contentItem.spacing
+    readonly property bool fitsInPair: pairRoom > 0 && titleMetrics.advanceWidth(text) <= pairRoom
+                                       && widestUnit(detail, detailMetrics) <= pairRoom
+                                       && !(detailWhole.lineCount > 1 && detailWhole.lineCount > detailShort.lineCount)
+    readonly property var unitPattern: /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]|[^\s\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]+/g
+    function widestUnit(words, metrics) {
         let widest = 0
-        for (const word of String(words).match(/[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]|[^\s\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]+/g) || [])
-            widest = Math.max(widest, metrics.advanceWidth(word))
+        for (const unit of String(words).match(unitPattern) || [])
+            widest = Math.max(widest, metrics.advanceWidth(unit))
         return widest
     }
+    // The text without its last two units: if that has fewer lines, those two units were a line of their own.
+    function withoutLastTwo(words) {
+        const starts = [], pattern = new RegExp(unitPattern.source, 'g')
+        for (let found = pattern.exec(String(words)); found; found = pattern.exec(String(words))) starts.push(found.index)
+        return starts.length > 2 ? String(words).slice(0, starts[starts.length - 2]).replace(/\s+$/, '') : String(words)
+    }
+    FText { id: detailWhole; visible: false; width: Math.max(1, control.pairRoom); text: control.detail; font: detailText.font }
+    FText { id: detailShort; visible: false; width: Math.max(1, control.pairRoom); text: control.withoutLastTwo(control.detail); font: detailText.font }
     FontMetrics { id: titleMetrics; font: titleText.font }
     FontMetrics { id: detailMetrics; font: detailText.font }
     checkable: true
