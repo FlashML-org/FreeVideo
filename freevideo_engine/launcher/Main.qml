@@ -780,8 +780,8 @@ ApplicationWindow {
                 ColumnLayout {
                     objectName: "comfyPage"
                     visible: s.page === "comfy"; Layout.fillWidth: true; spacing: shortWindow ? 14 : 20
-                    RowLayout {
-                        Layout.fillWidth: true; spacing: 12
+                    FChoiceRow {
+                        objectName: "comfyMethodChoice"; Layout.fillWidth: true
                         FChoice {
                             objectName: "newComfyMethod"; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1; Layout.fillHeight: true
                             text: t("New installation", "全新安装")
@@ -875,9 +875,9 @@ ApplicationWindow {
                     visible: s.page === "models"; Layout.fillWidth: true; spacing: 16
                     // One model or the other, never both at once; the one not chosen can be added later in the app.
                     FText { objectName: "installModelHeading"; visible: !!s.model_choice; text: t("Which model to install?", "选择模型"); font.pixelSize: theme.strong; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                    RowLayout {
+                    FChoiceRow {
                         objectName: "installModelChoice"; visible: !!s.model_choice
-                        Layout.fillWidth: true; spacing: 12
+                        Layout.fillWidth: true
                         FChoice {
                             objectName: "installVideoModel"; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1; Layout.fillHeight: true
                             text: "MiniMax H3\u00a0Video"
@@ -939,10 +939,10 @@ ApplicationWindow {
                         FButton { text: t("Change", "更改"); flat: true; enabled: !s.busy; onClicked: backend.action("back", false) }
                     }
                     FText { visible: !s.image_only; text: usingRuntime ? t("Where should the models come from?", "选择模型来源") : t("How would you like to get the rest?", "选择下载方式"); font.pixelSize: theme.strong; font.weight: Font.DemiBold; Layout.fillWidth: true; Layout.topMargin: 6 }
-                    RowLayout {
+                    FChoiceRow {
                         // MiniMax H3 Image downloads by itself; the offline packages hold the video model.
                         objectName: "modelMethodChoice"; visible: !s.image_only
-                        Layout.fillWidth: true; spacing: 12
+                        Layout.fillWidth: true
                         FChoice {
                             objectName: "automaticMethod"; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1; Layout.fillHeight: true
                             text: t("Automatic download", "自动下载")
