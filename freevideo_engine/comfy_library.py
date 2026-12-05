@@ -741,8 +741,8 @@ def _same_file(one, other):
 def _foreign(folder):
     """Names in a run folder that FreeVideo did not write, or that are links.
 
-    A named copy of video.mp4 that is the same file (FreeVideo 0.7 adds one, named after the canvas and the time, when
-    it exports) is FreeVideo's own."""
+    A named copy of video.mp4 that is the same file (an export can add one, named after the canvas and the time) is
+    FreeVideo's own."""
     folder = io_path(checked_real_path(folder))
     kept = []
     for entry in sorted(folder.iterdir()):
@@ -1814,7 +1814,7 @@ def folder_sizes(output_directory, identities):
             continue
         folder = root / identity
         total = 0
-        counted = set()  # a file with several names (a hard link, such as 0.7's named copy of the video) counts once
+        counted = set()  # a file with several names (a hard link, such as a named copy of the video) counts once
         try:
             if not _plain(folder):
                 continue
