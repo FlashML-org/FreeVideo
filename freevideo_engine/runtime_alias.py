@@ -167,6 +167,7 @@ class _WinAPI:
             'CreateMutexW': ([ctypes.c_void_p, _BOOL, ctypes.c_wchar_p], _HANDLE),
             'WaitForSingleObject': ([_HANDLE, _DWORD], _DWORD),
             'ReleaseMutex': ([_HANDLE], _BOOL),
+            'GetDriveTypeW': ([ctypes.c_wchar_p], _DWORD),
         }
         for name, (arguments, result) in declarations.items():
             function = getattr(dll, name)
@@ -243,6 +244,9 @@ class _WinAPI:
                                                   ctypes.byref(disposition), ctypes.sizeof(disposition)))
 
 
+_DRIVE_REMOVABLE, _DRIVE_FIXED = 2, 3
+
+
 @lru_cache(maxsize=1)
 def _win_api():
     return _WinAPI()
@@ -284,6 +288,14 @@ class _Backend:
 
     def io(self, path):
         return io_path(path)
+
+    def local_drive(self, path):
+        """Whether the folder is on a fixed or removable drive (not a network, optical or RAM drive, nor one without a root)."""
+        drive = ntpath.splitdrive(str(path))[0]
+        try:
+            return bool(drive) and _win_api().GetDriveTypeW(drive + '\\') in (_DRIVE_REMOVABLE, _DRIVE_FIXED)
+        except (AttributeError, OSError, ValueError, TypeError, ctypes.ArgumentError):
+            return False
 
     def mkdir(self, path):
         path.mkdir(parents=True, exist_ok=True)
@@ -821,16 +833,41 @@ def _orphan_target(alias):
         target = _ordinary(_backend.readlink(io))
     if not target.is_absolute() or not any(_normal(alias) == _normal(item) for item in _candidates(target, alias.parent)):
         return None
-    try:
-        # Only a folder that is missing from a place that can be read counts as gone.
-        if not _backend.io(target.parent).is_dir():
-            return None
-        _backend.io(target).lstat()
-    except FileNotFoundError:
-        return target
-    except (OSError, ValueError):
-        pass
-    return None
+    return target if _gone(target) else None
+
+
+def _gone(target):
+    """The folder is missing, and so is every folder above it up to one that is there and can be read.
+
+    That folder must be an ordinary local folder: on a fixed or removable drive, no redirect of any kind (junction, mount
+    point, symbolic link or another reparse point) and listable. A missing drive, a network path or drive, a redirect or a
+    folder that cannot be read may only be out of reach, so a folder behind one of them does not count as gone. A whole
+    installation tree deleted from a drive that is there does: setup's own temporary and test folders are removed that way,
+    and so is a user's old FreeVideo folder.
+    """
+    if str(target).startswith(('\\\\', '//')):
+        return False
+    below = None
+    for place in (target, *target.parents):
+        io = _backend.io(place)
+        try:
+            info = io.lstat()
+        except FileNotFoundError:
+            below = place
+            continue
+        except (OSError, ValueError):
+            return False
+        if below is None or not stat.S_ISDIR(info.st_mode) or _backend.junction(io):
+            return False
+        if getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT or not _backend.local_drive(place):
+            return False
+        try:
+            with os.scandir(io) as entries:
+                next(entries, None)
+        except OSError:
+            return False
+        return True
+    return False
 
 
 def reclaim_views():
