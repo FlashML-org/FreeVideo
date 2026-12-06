@@ -367,6 +367,7 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
             result = None
             try:
                 from PIL import Image
+                from . import region_edit
                 with ExitStack() as stack, redirect_stdout(sys.stderr):
                     if inbox.cancel.is_set():
                         raise InterruptedError('cancelled')
@@ -392,6 +393,7 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                     if value.get('mask'):
                         region['edit_mask'] = stack.enter_context(Image.open(value['mask']))
                         region['edit_mask'].load()
+                        region['edit_mask'] = region_edit.fit_mask(region['edit_mask'], references[0].size)
                     loras = value.get('loras') or None
                     back_check = None
                     def preview(*, step, total, width, height, jpeg):

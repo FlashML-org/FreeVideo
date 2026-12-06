@@ -1644,10 +1644,10 @@ class Service:
                 raise ValueError('invalid_media')
             mask_path = self.media_path(mask)
             from PIL import Image
+            # A mask of another size is not refused: the worker scales it to the picture (nearest, so it stays a mask).
             try:
-                with Image.open(paths[0]) as picture, Image.open(mask_path) as drawn:
-                    if drawn.size != picture.size:
-                        raise ValueError('invalid_media')
+                with Image.open(paths[0]), Image.open(mask_path):
+                    pass
             except OSError:
                 raise ValueError('invalid_media') from None
         cast_view = value.get('cast_view')
