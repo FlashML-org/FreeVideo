@@ -359,11 +359,16 @@ def damaged(python, progress=None):
     return sorted({owner for row in found['changed'] for owner in row['owners']})
 
 
+# A package name as packaging and uv accept it (PEP 508).
+PACKAGE_NAME = re.compile(r'^([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9])$')
+
+
 def record_name(distribution, rows):
     """The package's name, and where its METADATA is when that file names no package (else None).
 
-    When an install needs a package whose METADATA names none, uv stops before installing anything
-    ("Metadata field Name not found"), and every retry or repair fails the same way. Such a package
+    When an install needs a package whose METADATA names none, or names one that is not a package
+    name, uv stops before installing anything ("Metadata field Name not found", "Not a valid package
+    or extra name"), and every retry or repair fails the same way. Such a package
     is named after its .dist-info folder, which RECORD lists, and is put back like one whose files
     are gone. Without that folder in RECORD the name is None.
     """
@@ -376,8 +381,9 @@ def record_name(distribution, rows):
         name = metadata_name_line(distribution, folder)
     except (OSError, ValueError):
         name = None
-    if name:
-        return name, None
+    # uv also stops at a Name that is not a package name (bytes that are not UTF-8 in it, read here as U+FFFD).
+    if name and PACKAGE_NAME.match(str(name).strip()):
+        return str(name).strip(), None
     if folder:
         return folder[:-len('.dist-info')].rsplit('-', 1)[0], folder + '/METADATA'
     return None, None
