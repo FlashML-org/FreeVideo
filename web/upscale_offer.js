@@ -150,13 +150,14 @@ const ROW_USE = {
 
 // How long, in one number (menu rows are narrow): under a minute, whole minutes, then half hours. `rate` appends the
 // 24 fps the detailed step always writes (or says it alone when the time is not known), for a source at another rate.
+// Every text is written out whole so each language's wording is collected as one string.
 export function upscaleTime(seconds, rate = false) {
-    const tail = rate ? [' · 24 fps', ' · 24 帧/秒'] : ['', ''];
     if (!(Number.isFinite(seconds) && seconds > 0)) return rate ? ['24 fps', '24 帧/秒'] : null;
-    if (seconds < 60) return [`Under 1 min${tail[0]}`, `不到 1 分钟${tail[1]}`];
+    if (seconds < 60) return rate ? ['Under 1 min · 24 fps', '不到 1 分钟 · 24 帧/秒'] : ['Under 1 min', '不到 1 分钟'];
     const minutes = Math.round(seconds / 60);
-    if (minutes < 60) return [`About {minutes} min${tail[0]}`, `约 {minutes} 分钟${tail[1]}`, { minutes }];
-    return [`About {hours} h${tail[0]}`, `约 {hours} 小时${tail[1]}`, { hours: Math.round(seconds / 1800) / 2 }];
+    if (minutes < 60) return rate ? ['About {minutes} min · 24 fps', '约 {minutes} 分钟 · 24 帧/秒', { minutes }] : ['About {minutes} min', '约 {minutes} 分钟', { minutes }];
+    const hours = Math.round(seconds / 1800) / 2;
+    return rate ? ['About {hours} h · 24 fps', '约 {hours} 小时 · 24 帧/秒', { hours }] : ['About {hours} h', '约 {hours} 小时', { hours }];
 }
 export const UPSCALE_QUEUED = ['Queued. It appears in "Creations" when done.', '已加入队列，完成后在“作品”里。'];
 export const UPSCALE_FAILED = ['Could not start upscaling: ', '无法开始放大：'];
