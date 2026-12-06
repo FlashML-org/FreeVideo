@@ -1,8 +1,21 @@
 """Whether the graphics card in this computer is still the one the installation was set up for."""
 import json
+import os
 from pathlib import Path
 
 from .long_paths import io_path
+
+
+def selected_device(devices):
+    """The card this computer's generation runs on among `devices`: the one CUDA_VISIBLE_DEVICES names, else the first.
+
+    The same choice a check makes (bootstrap.inventory), so the card named in the notice is the card machine.json
+    takes over.
+    """
+    from .bootstrap import select_gpu, visible_device_selector
+    rows = [dict(index=str(device.index), uuid=device.uuid, device=device) for device in devices]
+    found = select_gpu(rows, visible_device_selector(os.environ.get('CUDA_VISIBLE_DEVICES')), True)
+    return found[0]['device'] if len(found) == 1 else devices[0]
 
 
 def changed_device(root, devices=None):
@@ -27,7 +40,7 @@ def changed_device(root, devices=None):
         return None
     from .feedback import setup_hardware
     before = setup_hardware(machine).get('gpu_name')
-    return dict(before=before if isinstance(before, str) else '', after=devices[0].name)
+    return dict(before=before if isinstance(before, str) else '', after=selected_device(devices).name)
 
 
 # What a saved hardware record keeps: the card and the totals, never the free memory of the moment it was read.
