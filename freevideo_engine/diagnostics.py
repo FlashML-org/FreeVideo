@@ -94,6 +94,13 @@ class Redactor:
         self.known = set()   # what a person called things, as written (lower case, spaces joined)
 
     NAME_LABEL = '<NAME REMOVED>'
+    QUOTING = re.compile(r'error|message|reason|fail|detail|cause|warning|stderr|exception|traceback|note', re.I)
+
+    @classmethod
+    def engine_field(cls, key):
+        """Whether the field called `key` holds only what the engine wrote. One that tells what went wrong may quote what a
+        person wrote (a title in an error): it counts as theirs, and hides more."""
+        return not cls.QUOTING.search(str(key))
 
     def _own_name(self, text):
         return isinstance(text, str) and ' '.join(text.split()).lower() in self.known
@@ -176,10 +183,12 @@ class Redactor:
                 self.names.add(name.replace(' ', '%20'))
 
     @staticmethod
-    def _hide_name(value, name):
+    def _hide_name(value, name, engine=False):
         """Hide a name wherever it stands but in the engine's own sentences (engine_text, read from the code): a script
         without word boundaries anywhere; one word only as a whole word (a letter next to it keeps it, a digit or an
-        underscore does not: `Jonq_wedding`); several words in any case, with any spaces between."""
+        underscore does not: `Jonq_wedding`); several words in any case, with any spaces between. Only in a section the
+        engine wrote itself (`engine`: a log, a diagnostic field) its sentences and labels keep their words; a field that
+        may quote what a person wrote is not one, and hides the name everywhere."""
         label = '<NAME REMOVED>'
         if NO_WORD_BOUNDARY.search(name) or '\\u' in name:
             pattern, flags = re.escape(name), 0
@@ -192,7 +201,18 @@ class Redactor:
                            + (r'(?![^\W\d_])' if name[-1].isalnum() else ''))
             else:
                 pattern = body
-        return re.sub(pattern, lambda found: found.group(0) if engine_text.owned(value, *found.span()) else label, value, flags=flags)
+        if not re.search(pattern, value, flags):
+            return value
+        if not engine:
+            return re.sub(pattern, label, value, flags=flags)
+        covered = {}
+        def keep(found):
+            # What is covered is worked out once for the text and the spelling that stands there.
+            spelling = found.group(0).lower()
+            if spelling not in covered:
+                covered[spelling] = engine_text.covered(value, spelling)
+            return found.group(0) if found.start() in covered[spelling] else label
+        return re.sub(pattern, keep, value, flags=flags)
 
     def _learn_text(self, text):
         if text.strip():
@@ -220,14 +240,16 @@ class Redactor:
                 self.files.update((base, json.dumps(base, ensure_ascii=False)[1:-1], json.dumps(base)[1:-1], repr(base)[1:-1]))
         return long_paths.media_name(re.split(r'[\\/]', item.rstrip('\\/'))[-1]) if not item.startswith('<') else item
 
-    def text(self, value):
+    def text(self, value, engine=False):
+        """The text with what must not leave removed. `engine`: the text is a section the engine wrote (a log, a diagnostic
+        field), where its own sentences keep a name's word (engine_text); any other text hides a name wherever it stands."""
         value = plain_text(value)
         for name in sorted(self.files, key=len, reverse=True):
             value = value.replace(name, long_paths.media_name(name) if name in self.files and name[-1:] != '\\' else name)
         for prompt in sorted(self.prompts, key=len, reverse=True):
             value = self._hide_prompt(value, prompt)
         for name in sorted(self.names, key=len, reverse=True):
-            value = self._hide_name(value, name)
+            value = self._hide_name(value, name, engine)
         for secret in sorted(self.secrets, key=len, reverse=True):
             value = value.replace(secret, '<REDACTED>')
         for source, target in self.replacements:
@@ -298,13 +320,13 @@ class Redactor:
         # Windows PowerShell 5.1 redirects native output as UTF-16 by default.
         encoding = 'utf-16' if raw.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
         value = raw.decode(encoding, errors='replace')
-        def clean(item):
+        def clean(item, key=''):
             if isinstance(item, dict):
-                return {self.text(key): (self.path(v) if self._path_key(key) and isinstance(v, str)
-                                         else clean(v)) for key, v in item.items()}
+                return {self.text(k): (self.path(v) if self._path_key(k) and isinstance(v, str)
+                                       else clean(v, k)) for k, v in item.items()}
             if isinstance(item, list):
-                return [clean(v) for v in item]
-            return self.text(item) if isinstance(item, str) else item
+                return [clean(v, key) for v in item]
+            return self.text(item, engine=self.engine_field(key)) if isinstance(item, str) else item
         if suffix in ('.json', '.jsonl'):
             try:
                 if suffix == '.json':
@@ -317,7 +339,7 @@ class Redactor:
                 # Keep corrupt failure reports readable; do not discard the evidence.
                 value = re.sub(r'(?i)("(?:negative_)?prompt"\s*:\s*)"(?:[^"\\]|\\.)*"',
                                r'\1"<PROMPT REMOVED>"', value)
-        return self.text(value).encode('utf-8')
+        return self.text(value, engine=True).encode('utf-8')
 
 
 def read_bounded(path, limit=FILE_LIMIT):

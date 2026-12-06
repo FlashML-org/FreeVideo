@@ -696,12 +696,12 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
             path = (engine_output if suffix == '.engine.log' else output).with_suffix(suffix)
             if include_logs and path.is_file() and not is_link(path):
                 raw, truncated = read_bounded(path, 8192)
-                payload['log_tails'][suffix] = redactor.text(raw.decode('utf-8', errors='replace'))
+                payload['log_tails'][suffix] = redactor.text(raw.decode('utf-8', errors='replace'), engine=True)
         if bridge and include_logs:
             path = output.parent / 'generate.log'
             if path.is_file() and not is_link(path):
                 raw, _ = read_bounded(path, 8192)
-                payload['log_tails']['generate.log'] = redactor.text(raw.decode('utf-8', errors='replace'))
+                payload['log_tails']['generate.log'] = redactor.text(raw.decode('utf-8', errors='replace'), engine=True)
         def clean(value, key=''):
             if isinstance(value, dict):
                 return {k:clean(v, k) for k,v in value.items()}
@@ -713,7 +713,7 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
                 # letters, usernames, mounts and unrelated parent folders.
                 if redactor._path_key(key):
                     return redactor.path(value)
-                return redactor.text(value)
+                return redactor.text(value, engine=redactor.engine_field(key))
             return value
         suffix = '.live.debug.json' if live else '.debug.json'
         if _retry:

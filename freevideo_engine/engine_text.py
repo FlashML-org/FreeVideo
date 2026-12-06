@@ -56,26 +56,47 @@ def _index():
     return index
 
 
-def owned(text, start, end):
-    """Whether text[start:end], a name, stands inside a piece of the engine's own text with the text around it the same.
-    A piece of fewer than two other words does not count: a label, or a name with a verb, says nothing of who wrote the line."""
-    name = text[start:end].lower()
-    words = WORD.findall(name)
+@functools.cache
+def _candidates(name):
+    """The pieces of the engine's text that can cover `name` (lower case), each with where the name stands in it."""
+    words = set(WORD.findall(name))
     if not words:
-        return False
-    low = text.lower()
+        return ()
+    found = []
+    for piece in _index().get(min(words, key=lambda word: len(_index().get(word, ()))), ()):
+        if len(piece) <= len(name) or name not in piece:
+            continue
+        label = piece.rstrip().endswith(':') and not (set(WORD.findall(piece)) - words)
+        if not label and len(set(WORD.findall(piece)) - words) < MORE_WORDS:
+            continue
+        offsets, offset = [], piece.find(name)
+        while offset != -1:
+            offsets.append(offset)
+            offset = piece.find(name, offset + 1)
+        found.append((piece, tuple(offsets)))
+    return tuple(found)
+
+
+def covered(text, name):
+    """The places in `text` where `name` stands inside the engine's own text, as the set of positions it starts at.
+    Worked out once for a text and a name: every piece is looked for with str.find, the matches are then looked up."""
+    low, name = text.lower(), name.lower()
+    starts = set()
     try:
-        candidates = _index().get(words[0], ())
+        candidates = _candidates(name)
     except Exception:
         _LOG.debug('The engine\'s text could not be read.', exc_info=True)
-        return False
-    for piece in candidates:
-        if len(piece) <= len(name) or len(set(WORD.findall(piece)) - set(words)) < MORE_WORDS:
-            continue
-        offset = piece.find(name)
-        while offset != -1:
-            begin = start - offset
-            if begin >= 0 and low[begin:begin + len(piece)] == piece:
-                return True
-            offset = piece.find(name, offset + 1)
-    return False
+        return starts
+    for piece, offsets in candidates:
+        at = low.find(piece)
+        while at != -1:
+            starts.update(at + offset for offset in offsets)
+            at = low.find(piece, at + 1)
+    return starts
+
+
+def owned(text, start, end):
+    """Whether text[start:end], a name, stands inside a piece of the engine's own text with the text around it the same.
+    Pieces count when they hold two other words (a label, or a name with a verb, says nothing of who wrote the line),
+    or are a label with a colon, which the engine fills in ("Memory: {} GiB free")."""
+    return start in covered(text, text[start:end])
