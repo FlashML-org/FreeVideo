@@ -405,7 +405,8 @@ VOICE_SELECTION = obj(dict(clip_id=string(64), start=number(0, 36000, descriptio
                       description='The sound clip, or part of it, whose voice to change: the original sound, or its dialogue sub-track.')
 VOICE_LANGUAGE = string(8, pattern=r'^(auto|[a-z]{2,3})$', default='auto')
 VOICE_LINE = obj(dict(id=string(16, pattern=r'^l[0-9]{3,5}$'), start=number(0, 36000), end=number(0, 36000),
-                      text=string(2000, description='The line as the user wants it said.'),
+                      text=dict(type='string', maxLength=2000, pattern=r'^[^\x00]*$',
+                                description='The line as the user wants it said; empty (or only spaces) takes the original voice out and leaves that stretch silent.'),
                       original_text=string(2000, description='The line as it was recognised.'),
                       rate=number(.1, 60, description='Units spoken per second, from voice_lines.')),
                  ('id', 'start', 'end', 'text', 'original_text'))
@@ -432,7 +433,7 @@ VOICE_SHORTEN_FIELDS = dict(
     target_seconds=number(.1, 600), language=VOICE_LANGUAGE,
     context=array(string(2000), 0, 6, description='The lines before and after, for sense.'))
 VOICE_ESTIMATE_FIELDS = dict(
-    lines=array(obj(dict(id=string(16, pattern=r'^l[0-9]{3,5}$'), text=string(2000), original_text=string(2000),
+    lines=array(obj(dict(id=string(16, pattern=r'^l[0-9]{3,5}$'), text=dict(type='string', maxLength=2000, pattern=r'^[^\x00]*$'), original_text=string(2000),
                          rate=number(.1, 60), start=number(0, 36000), end=number(0, 36000)),
                     ('id', 'text', 'original_text')), 1, 200,
                 description='Every line of the selection; with start and end on the lines, each changed line also gets the room it has.'),

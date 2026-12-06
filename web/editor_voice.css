@@ -30,6 +30,8 @@
 .fv-ed-voice-extra[hidden]{display:none}
 .fv-ed-voice-over{color:var(--fv-warn,#e0a84a)}
 .fv-ed-voice-old,.fv-ed-voice-short{color:var(--fv-muted)}
+.fv-ed-voice-silent{color:var(--fv-ink)}
+.fv-ed-voice-line[data-silent=true] .fv-ed-voice-text{border-style:dashed}
 .fv-ed-voice-line[data-failed=true] .fv-ed-voice-mark{background:var(--fv-warn,#e0a84a)}
 .fv-editor .fv-ed-voice-link{height:auto;min-height:0;padding:0;border:0;background:transparent;color:var(--fv-accent,#6db8fa);font-size:12px}
 .fv-ed-voice-placeholder{height:36px;border-radius:var(--fv-r-sm);background:var(--fv-border);opacity:.4}
