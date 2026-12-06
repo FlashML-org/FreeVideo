@@ -2881,6 +2881,11 @@ export function openStudio(node, {extendFrom = null} = {}) {
         chain_resume_failed: t('Could not continue. Refresh the page and try again.', '未能继续生成，请刷新页面后再试。'),
     }[error?.message] || (error?.said ? t(...error.said) : null) || userMessage(error, t));
     let lastQueueError = null, connectionNotice = false;
+    // What the page knows of a run in progress when the queue read fails: the phase and step it last showed and the settings of the
+    // request it sent. Nothing when no run is shown, so an empty report still means nothing was running.
+    const runFacts = () => node.freevideoProgress && !node.freevideoProgress.chain && node.freevideoRunSnapshot
+        ? {snapshot: node.freevideoRunSnapshot, progress: node.freevideoProgress} : node.freevideoProgress ? {progress: node.freevideoProgress} : {};
+    let engineLost = false;
     watchEngineExit(api).catch(() => {});
     refreshLoopStalls(api);
     function showQueueError(error) {
@@ -2900,12 +2905,17 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const identity = error?.schema === 'freevideo.error-report' ? error : error?.loopStopped ? `${error.message} (loop stopped)` : error?.message || error;
         if (lastQueueError === identity) return;
         lastQueueError = identity;
-        const report = failure.show(error, error?.schema === 'freevideo.error-report', {stage: 'queue', node, graph: app.graph});
+        const report = failure.show(error, error?.schema === 'freevideo.error-report', {stage: 'queue', node, graph: app.graph, ...runFacts()});
         node.freevideoFailureReport = report; node.freevideoFailure = errorText(report);
         connectionNotice = isNetworkTypeError(error) && (!report.browser_extension || wrappedFetchOnly(report.browser_extension));
+        if (isNetworkTypeError(error)) engineLost = true;
     }
     // The queue read works again: take the lost-connection notice down. A failure card for anything else stays.
     function clearConnectionNotice() {
+        // The engine answers again after being lost: read why it stopped now, so the next report carries it.
+        if (engineLost) { engineLost = false; newEngineExit(api).then(record => {
+            if (record && !disposed && !connectionNotice && !status.textContent) status.textContent = engineExitText(record, t);
+        }).catch(() => {}); }
         if (!connectionNotice) return;
         connectionNotice = false;
         if (node.freevideoFailureReport?.stage !== 'queue') return;
@@ -2921,7 +2931,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     function showChainActionError(error) {
         if (disposed) return;
         lastQueueError = null;
-        const report = failure.show(error?.cause || error, false, {stage: 'queue', node, graph: app.graph});
+        const report = failure.show(error?.cause || error, false, {stage: 'queue', node, graph: app.graph, ...runFacts()});
         node.freevideoFailureReport = report; node.freevideoFailure = errorText(report);
     }
     // A part that stopped is one sentence on the status line; what ComfyUI said goes in the card, as a generation failure.
@@ -3353,6 +3363,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
             if (queuedEnhance) Object.assign(snapshot.output[node.id].inputs, {text: queuedEnhance.original,
                 freevideo_enhance: {...queuedEnhance, subjects: rewriteSubjects.map(subject => ({handle: subject.handle ?? subject.name}))}});
             const seedIndex = node.widgets.findIndex(w => w.name === 'seed');
+            // The request this node last sent, for a queue-stage report: its settings are read from it (the report keeps only numbers and fixed words).
+            node.freevideoRunSnapshot = snapshot;
             capturing = false;
             for (const section of controls.querySelectorAll('.fv-section')) section.inert = false;
             if (lengthPlan?.count > 1) {

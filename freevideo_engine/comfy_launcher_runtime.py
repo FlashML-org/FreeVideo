@@ -950,10 +950,25 @@ class Controller:
                         # Even failure to start the bounded helper must not
                         # prevent the original process-tree cleanup.
                         pass
+                was_open = self.server.poll() is None and self.state.get('status') == 'open'
                 processes.stop(self.server, grace=grace)
+                if was_open:
+                    self._record_own_stop(self.server)
                 self.server = None
                 self.server_address = None
                 self.unanswered_start = None
+
+    def _record_own_stop(self, server):
+        """Write that this launcher ended the engine while it was open (class stopped_by_us), so a report read later can
+        tell that from the system ending it or a crash. Never raises; a record that cannot be written is only missing."""
+        try:
+            from . import engine_exit
+            engine = (self.selection or {}).get('engine')
+            code = server.returncode
+            if engine and type(code) is int:
+                engine_exit.record(engine, code, self.server_log, session=self.launcher_session, requested_stop=True)
+        except Exception:
+            pass
 
     def stop_access_proxy(self):
         with self._server_lock:
