@@ -32,6 +32,11 @@ CARD_SPARE_BYTES = 1 << 30
 CAPABILITY = 'engine-preload'
 
 
+class LoadCancelled(Exception):
+    """Engine(should_stop=...) stopped between two blocks of its weights for a request that needs the card; nothing of it
+    is kept."""
+
+
 def path(root=None):
     override = os.environ.get('FREEVIDEO_LAST_VIDEO_MODEL')
     if override:

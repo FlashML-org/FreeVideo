@@ -15,6 +15,7 @@ from .resident_process import serve
 
 def preload(request, bank, torch):
     """A warm-up's video model with the last video's settings (see engine_preload); nothing is sampled."""
+    from . import engine_preload
     from .engine_preload import place
     from .monitoring import save
     from .runtime import Engine
@@ -23,11 +24,20 @@ def preload(request, bank, torch):
     allocation = request['gpu_budget_bytes']
     if request.get('sampling_gpu_limit_bytes'):
         allocation = min(allocation, request['sampling_gpu_limit_bytes'])
+    cancel = Path(request['cancel']) if request.get('cancel') else None
+    # A picture or a video that needs the card touches this file: the load stops between two blocks, not after all.
+    stopping = dict(should_stop=cancel.exists) if cancel is not None else {}
     factory = lambda: Engine(request['cache'], input_cache_dir=request.get('input_cache_dir'),
-                             gpu_allocation_bytes=int(allocation),
+                             gpu_allocation_bytes=int(allocation), **stopping,
                              **dict(request['engine_options'], canvas=request.get('geometry')))
     free = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
-    result = place(request, bank, factory, free_bytes=free, host_fits=bank.ram_fits)
+    try:
+        result = place(request, bank, factory, free_bytes=free, host_fits=bank.ram_fits)
+    except engine_preload.LoadCancelled as error:
+        import gc
+        gc.collect()
+        torch.cuda.empty_cache()
+        result = dict(state='cancelled', reason=str(error))
     print(json.dumps(dict(event='video_model_preload', **result)), flush=True)
     save(Path(request['metrics']), dict(result, success=True))
 

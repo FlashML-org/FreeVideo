@@ -2614,11 +2614,12 @@ class Service:
             self.close_segment_worker()
             from ..background_compile import COMPILE
             from ..encoder_prewarm import IDLE
-            COMPILE.stop()
+            from .. import video_warm
+            # A lease the video warm-up holds is not waited for: the warm-up is stopped just below.
+            COMPILE.stop(lease_held=video_warm.lease_held)
             if self.video_busy() or resident_process.OWNER.active:
                 raise BlockingIOError('busy_video')
             resident_process.OWNER.stop_prewarm()
-            from .. import video_warm
             video_warm.stop()
             IDLE.stop()
             from ..comfy_residency import release_native
