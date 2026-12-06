@@ -94,13 +94,15 @@ class Redactor:
         self.known = set()   # what a person called things, as written (lower case, spaces joined)
 
     NAME_LABEL = '<NAME REMOVED>'
-    QUOTING = re.compile(r'error|message|reason|fail|detail|cause|warning|stderr|exception|traceback|note', re.I)
+    # The fields the engine fills with its own fixed sentences and labels (read from the reports it writes). Any other
+    # field may hold what a person wrote or an error that quotes it: it counts as theirs, and hides more.
+    ENGINE_FIELDS = re.compile(r'(?:.*_(?:scope|metric|note|notes|policy|mode|config|observation)|notes|reasons|evidence|alignment|'
+                               r'accounting|precision|summary|free_line|gpu_report|gpu|gpu_name|[\w.-]+\.log)', re.I)
 
     @classmethod
     def engine_field(cls, key):
-        """Whether the field called `key` holds only what the engine wrote. One that tells what went wrong may quote what a
-        person wrote (a title in an error): it counts as theirs, and hides more."""
-        return not cls.QUOTING.search(str(key))
+        """Whether the field called `key` holds only what the engine wrote."""
+        return bool(cls.ENGINE_FIELDS.fullmatch(str(key)))
 
     def _own_name(self, text):
         return isinstance(text, str) and ' '.join(text.split()).lower() in self.known
