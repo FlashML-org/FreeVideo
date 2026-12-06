@@ -1,4 +1,4 @@
-"""Upscaling a finished 24 fps video by one 1.5x step.
+"""Upscaling a finished video by one 1.5x step (any frame rate: its pictures go onto the model's 24 fps clock).
 
 The video's own frames, encoded by the video VAE, take the place of a first
 pass: the learned latent upscale and three light refinement steps follow
@@ -7,13 +7,14 @@ pass: the learned latent upscale and three light refinement steps follow
 """
 import hashlib
 import json
+from fractions import Fraction
 from pathlib import Path
 
 FACTOR = 1.5
 # What one step runs, whatever the request's own settings say (comfy_bridge applies it). The page reads the frames
 # this computer admits for an upscale from the quality level with these steps (web/upscale_offer.js UPSCALE_PLAN).
 PLAN = dict(two_pass=True, base_steps=8, refine_steps=3, step_cache=None, upscale_factor=FACTOR)
-from .frame_upscale import NotUpscalable, packet_times, rate_of, size as largest_size, work_request as frame_work_request
+from .frame_upscale import NotUpscalable, packet_times, rate_of, work_request as frame_work_request
 
 
 class ShortSound(ValueError):
@@ -54,10 +55,6 @@ def work_request(output_directory, relative):
         raise NotUpscalable('unfinished')
     if state.get('preview'):
         raise NotUpscalable('preview')
-    fps = geometry.get('fps')
-    # A rate the request did not save is read from the file at the start of the step; one it saved must be 24 (to 0.2%).
-    if fps is not None and not (type(fps) in (int, float) and abs(fps / 24 - 1) <= .002):
-        raise NotUpscalable('fps', fps if type(fps) in (int, float) else None, largest_size(geometry.get('width'), geometry.get('height')))
     if size(geometry.get('width'), geometry.get('height')) is None:
         raise NotUpscalable('size_step')
     return video, state
@@ -71,9 +68,34 @@ def _digest(path):
     return value.hexdigest()
 
 
+def resample(times):
+    """(picture count, picks) on the model's own 24 fps clock for pictures shown at `times`: picks[k] is the index
+    of the picture (in order of time) shown at tick k, the one nearest to it. A video that keeps 24 fps exactly,
+    or whose pictures carry no times, is used picture for picture (picks None). Any other rate or a rate that
+    varies is read off the pictures' own times, so the result lasts as long as the video and its sound."""
+    if not times or any(value is None for value in times):
+        return len(times), None
+    ordered = sorted(times)
+    if len(ordered) == 1:
+        return 1, None
+    rate, even = rate_of(ordered)
+    if even and abs(rate / 24 - 1) < 1e-4:
+        return len(ordered), None
+    from bisect import bisect_left
+    spacing = (ordered[-1] - ordered[0]) / (len(ordered) - 1)
+    count = max(1, int((ordered[-1] - ordered[0] + spacing) * 24 + Fraction(1, 2)))
+    picks = []
+    for tick in range(count):
+        when = ordered[0] + Fraction(tick, 24)
+        at = bisect_left(ordered, when)
+        picks.append(at if at == 0 or (at < len(ordered) and ordered[at] - when < when - ordered[at - 1]) else at - 1)
+    return count, picks
+
+
 def source(path):
-    """Inspect a finished MP4: one 24 fps picture stream whose sides are multiples
-    of 64, and a sound track (copied as is). Returns its identity and size."""
+    """Inspect a finished MP4: one picture stream whose sides are multiples of 64, and a sound track
+    (copied as is). Any frame rate is taken: the pictures are put on the model's 24 fps clock by their own
+    times (resample), so the frame count returned is that clock's. Returns its identity and size."""
     import av
     path = Path(path).expanduser().resolve()
     if path.suffix.lower() != '.mp4' or not path.is_file():
@@ -90,13 +112,12 @@ def source(path):
         raise NotUpscalable('missing') from error
     if frames <= 0:
         raise NotUpscalable('missing')
-    rate, even = rate_of(times)
-    if not even:
-        raise NotUpscalable('fps', rate if rate and rate_of(times, rate)[1] else None, largest_size(width, height))
+    frames, _ = resample(times)
     if size(width, height) is None:
         raise NotUpscalable('size_step')
     return dict(output=str(path), sha256=_digest(path), bytes=path.stat().st_size,
-                width=width, height=height, frames=frames, fps=24)
+                width=width, height=height, frames=frames, fps=24,
+                source_frames=len(times))
 
 
 def audio_row(source_info):
@@ -182,25 +203,40 @@ def check(source_info, canvas, sampling_plan):
         raise ValueError('The upscale request does not match the video it upscales')
 
 
-def _frames(path, width, height, count):
-    """All frames as RGB uint8, the last one repeated up to the aligned count."""
+def _picks(path):
+    """resample's picks for this file's pictures."""
+    import av
+    with av.open(str(path)) as container:
+        return resample(packet_times(container, container.streams.video[0]))[1]
+
+
+def _frames(path, width, height, count, picks=None):
+    """All frames as RGB uint8, the last one repeated up to the aligned count. `picks` (resample) names the picture
+    each of the first frames shows; None takes the pictures in order."""
     import av
     import numpy as np
     pixels = np.empty((count, height, width, 3), dtype=np.uint8)
-    index = 0
+    wanted = {}
+    for tick, at in enumerate(picks if picks is not None else range(count)):
+        if tick < count:
+            wanted.setdefault(at, []).append(tick)
+    index = shown = 0
     with av.open(str(path)) as container:
         for frame in container.decode(video=0):
-            if index == count:
+            if index >= max(wanted, default=-1) + 1:
                 break
-            image = frame.to_ndarray(format='rgb24')
-            if image.shape != (height, width, 3):
-                raise ValueError('The video changed size; it cannot be upscaled')
-            pixels[index] = image
+            if index in wanted:
+                image = frame.to_ndarray(format='rgb24')
+                if image.shape != (height, width, 3):
+                    raise ValueError('The video changed size; it cannot be upscaled')
+                for tick in wanted[index]:
+                    pixels[tick] = image
+                    shown = max(shown, tick + 1)
             index += 1
-    if not index:
+    if not shown:
         raise NotUpscalable('missing')
-    pixels[index:] = pixels[index - 1]
-    return pixels, index
+    pixels[shown:] = pixels[shown - 1]
+    return pixels, shown
 
 
 def first_pass(request, torch, *, base, progress=None):
@@ -220,7 +256,7 @@ def first_pass(request, torch, *, base, progress=None):
     if (width, height) != (info['width'], info['height']):
         raise ValueError('The upscale request does not match the video it upscales')
     started = time.perf_counter()
-    pixels, used = _frames(path, width, height, frames)
+    pixels, used = _frames(path, width, height, frames, _picks(path))
     from .vae_weights import load_video_encoder
     from .media_encoding import encode_visual
     vae, _ = load_video_encoder(base)
