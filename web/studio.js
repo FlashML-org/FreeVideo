@@ -580,6 +580,7 @@ export function loraPanel(node, panel, {promptNode = null} = {}) {
                         const draft = feedbackDraft(row.name, verdict, described, t);
                         window.open(feedbackIssueURL(draft.text, productVersion(), draft.diagnostics, draft.title), '_blank', 'noopener');
                     });
+                    if (described.missing) { problem.replaceChildren(el('p', t('Cannot be used: ', '不能使用：') + described.reason)); if (row.enabled !== false) queueMicrotask(() => disableUnusable(row.name)); return; }
                     fold.append(el('summary', t('Details', '详情')), why, report);
                     problem.replaceChildren(el('p', (verdict.reason === 'int8-unmergeable' ? '' : t('Cannot be used: ', '不能使用：')) + described.reason), fold);
                     if (row.enabled !== false) queueMicrotask(() => disableUnusable(row.name));

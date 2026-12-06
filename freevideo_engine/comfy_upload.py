@@ -152,7 +152,11 @@ def register():
                 from .image_gen.loras import check_named_file
                 result = await asyncio.to_thread(check_named_file, name, folders=folder_paths)
             else:
-                path = resolve_loras(json.dumps([dict(name=name)]), folder_paths.get_filename_list('loras'),
+                listed = folder_paths.get_filename_list('loras')
+                if isinstance(name, str) and name.lower().endswith('.safetensors') and name not in listed:
+                    # A row whose file is gone (deleted, renamed, or a workflow from another machine).
+                    return web.json_response({'usable': False, 'reason': 'missing'}, headers={'Cache-Control': 'no-store'})
+                path = resolve_loras(json.dumps([dict(name=name)]), listed,
                                      lambda n: folder_paths.get_full_path_or_raise('loras', n))[0]['path']
                 result = await asyncio.to_thread(check_installed_file, path)
         except (OSError, ValueError, TypeError) as error:
