@@ -59,7 +59,7 @@ NO_WORD_BOUNDARY_RANGES = (
 NO_WORD_BOUNDARY = re.compile('[%s]' % ''.join('%s-%s' % (chr(low), chr(high)) for low, high in NO_WORD_BOUNDARY_RANGES))
 
 
-LORA_FILE_ERROR = re.compile(r'(\bThe LoRA ")[^\n]*?(" is (?:not in your ComfyUI loras folders|not a \.safetensors file))')
+LORA_FILE_ERROR = re.compile(r'(\bThe LoRA \\*")[^\n]*?(\\*" is (?:not in your ComfyUI loras folders|not a \.safetensors file))')
 
 
 class Redactor:

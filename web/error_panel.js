@@ -381,7 +381,7 @@ function reportRedactor(detail, context) {
     // keepLoras: the text the failure card shows names the LoRA file; the report and its issue keep the reason, not the name.
     const redact = (value, {keepLoras = false} = {}) => {
         let text = removeInputs(value);
-        if (!keepLoras) text = text.replace(/(\bThe LoRA ")[^\n]*?(" is (?:not in your ComfyUI loras folders|not a \.safetensors file))/g, '$1<LoRA file>$2');
+        if (!keepLoras) text = text.replace(/(\bThe LoRA \\*")[^\n]*?(\\*" is (?:not in your ComfyUI loras folders|not a \.safetensors file))/g, '$1<LoRA file>$2');
         // A local file written as a URL first (file:///C:/Users/..., file:/C:/..., file:C:/..., %-escaped): to the end of
         // its line like any path, spaces included, so no part of a user name is left after it.
         text = text.replace(FILE_URL, (_, prefix, path) => prefix + pathRemoved(path || '', !windowsPath(path || '')))
