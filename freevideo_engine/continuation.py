@@ -116,8 +116,27 @@ def previews_supported(backend=None):
 
 
 def validate_frames(frames):
+    """A canvas that was already made must be on the model's grid and long enough for a part."""
     if type(frames) is not int or frames < 39 or (frames - 5) % 17:
         raise ValueError(INVALID_FRAMES)
+
+
+def part_frames(frames):
+    """The count a request asks for, raised to the shortest part; geometry() rounds it up to the grid.
+
+    A count off the grid or below the shortest part is not refused: the video has the next count the
+    model makes, and the canvas reports both numbers (requested_frames, frames).
+    """
+    if type(frames) is not int or frames < 1:
+        raise ValueError('Frame count must be a positive integer.')
+    from .geometry import SHORTEST_FRAMES
+    return max(frames, SHORTEST_FRAMES)
+
+
+def used_frames(frames):
+    """The count of frames the video will have for a requested count."""
+    from .geometry import aligned_frames
+    return aligned_frames(part_frames(frames))
 
 
 def validate_route(*, task='t2va', two_pass=True, preview=False, refine_from=None,

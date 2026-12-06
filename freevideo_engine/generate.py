@@ -555,7 +555,7 @@ def hide_tail_geometry(canvas, prompt, requested=False, *, preview=False, max_fr
 def _run(args):
     from .hardware import detect
     from .geometry import geometry
-    from .continuation import (validate_frames, validate_route, prepare as prepare_continuation,
+    from .continuation import (part_frames, validate_route, prepare as prepare_continuation,
                                summary as continuation_summary, validate_snapshot, persist_snapshot, restore_snapshot,
                                audio_context, MISSING as CONTINUATION_MISSING)
     from .continuation_tail import pending as encoded_continuation, freeze as freeze_tail
@@ -611,7 +611,7 @@ def _run(args):
     original_audio, original_canvas = prepare_request(media, getattr(args, 'width', 1344),
         getattr(args, 'height', 768), continuation=continue_from is not None)
     if continue_from is not None and frames is not None:
-        validate_frames(frames)
+        frames = part_frames(frames)
     canvas = original_canvas or geometry(getattr(args, 'width', 1344), getattr(args, 'height', 768),
                       frames=frames, seconds=getattr(args, 'seconds', None))
     from .media_request import validate_middle

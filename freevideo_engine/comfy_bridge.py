@@ -1024,8 +1024,8 @@ def validate_request(prompt, width, height, seconds, seed, *, continue_from=None
     if type(seed) is not int or not 0 <= seed <= 2**53 - 1:
         raise ValueError('Seed must be an integer between 0 and 9007199254740991.')
     if frames is not None:
-        from .continuation import validate_frames
-        validate_frames(frames)
+        from .continuation import part_frames
+        frames = part_frames(frames)
     elif isinstance(seconds, bool) or not isinstance(seconds, (float, int)) or not math.isfinite(seconds):
         raise ValueError('Duration must be a positive number of seconds.')
     canvas = geometry(width, height, frames=frames, seconds=None if frames is not None else seconds)
