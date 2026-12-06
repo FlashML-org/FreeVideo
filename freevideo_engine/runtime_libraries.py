@@ -367,17 +367,37 @@ def record_name(distribution, rows):
     is named after its .dist-info folder, which RECORD lists, and is put back like one whose files
     are gone. Without that folder in RECORD the name is None.
     """
+    folder = next((f for f in (row[0].replace('\\', '/').split('/')[0] for row in rows if row)
+                   if f.endswith('.dist-info') and '-' in f), None)
     try:
         name = distribution.metadata.get('Name')
-    except (OSError, UnicodeDecodeError, ValueError):
+    except UnicodeDecodeError:
+        # Other bytes that are not UTF-8 do not stop uv while the Name line is there: read that line alone.
+        name = metadata_name_line(distribution, folder)
+    except (OSError, ValueError):
         name = None
     if name:
         return name, None
-    for row in rows:
-        folder = row[0].replace('\\', '/').split('/')[0] if row else ''
-        if folder.endswith('.dist-info') and '-' in folder:
-            return folder[:-len('.dist-info')].rsplit('-', 1)[0], folder + '/METADATA'
+    if folder:
+        return folder[:-len('.dist-info')].rsplit('-', 1)[0], folder + '/METADATA'
     return None, None
+
+
+def metadata_name_line(distribution, folder):
+    """The Name in the header of METADATA read with undecodable bytes replaced, or None."""
+    if not folder:
+        return None
+    try:
+        text = Path(distribution.locate_file(folder + '/METADATA')).read_bytes().decode('utf-8', errors='replace')
+    except (OSError, TypeError, ValueError):
+        return None
+    for line in text.split('\n'):
+        if not line.strip():
+            break
+        key, _, value = line.partition(':')
+        if key.strip().lower() == 'name' and value.strip():
+            return value.strip()
+    return None
 
 
 def incomplete(python):
