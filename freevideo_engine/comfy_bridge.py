@@ -1029,7 +1029,7 @@ def validate_request(prompt, width, height, seconds, seed, *, continue_from=None
     elif isinstance(seconds, bool) or not isinstance(seconds, (float, int)) or not math.isfinite(seconds):
         raise ValueError('Duration must be a positive number of seconds.')
     canvas = geometry(width, height, frames=frames, seconds=None if frames is not None else seconds,
-                      shortest=frames is not None)
+                      shortest=frames is not None and continue_from is not None)
     if continue_from is not None:
         from .continuation import validate_path, validate_route
         validate_route(two_pass=two_pass, preview=preview, refine_from=refine_from, media=media,

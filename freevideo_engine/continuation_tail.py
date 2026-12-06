@@ -55,7 +55,7 @@ def _picture(frame):
 
 
 def _rate(stream):
-    rate = float(stream_rate(stream) or 0)
+    rate = float(stream_rate(stream, guess_range=None) or 0)
     if 0 < rate < 10:
         raise ValueError(LOW_RATE)
     if not 10 <= rate <= 121:
