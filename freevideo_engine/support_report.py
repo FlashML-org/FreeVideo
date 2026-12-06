@@ -527,11 +527,14 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
                 notes.append('Log text omitted: prompt could not be read safely for redaction')
         redactor.structured(request)  # Learn prompts before redacting repeated error text.
         redactor.structured(bridge)
+        redactor.learn_names(request)
+        redactor.learn_names(bridge)
         preview = None
         try:
             preview = preview_receipts(preview_source, read_json) if preview_source else None
             if preview:
                 redactor.structured(preview[0])
+                redactor.learn_names(preview[0])
         except Exception:
             # A broken earlier request must not discard this request's report.
             preview = preview_source = None

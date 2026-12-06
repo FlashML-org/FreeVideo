@@ -2096,6 +2096,7 @@ def generation_failure(run, exit_code=None, *, repair=None, own_holders=()):
     lines = ['FreeVideo generation failed' + (' (exit %s)' % exit_code if exit_code is not None else '')]
     report = _report(run)
     redactor.structured(report)  # Collect prompt values without showing the request.
+    redactor.learn_names(report)
     # Read the whole bounded log, not a tail that could hide other output.
     # Managed failures contain only the exact busy sentence and optional holder
     # diagnostics. Other output must never acquire a busy classification.

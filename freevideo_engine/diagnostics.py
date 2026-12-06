@@ -69,6 +69,15 @@ def plain_lora_file(text):
     return LORA_FILE_PLACEHOLDER.sub(r'The selected LoRA file\1', text)
 
 
+# Fields a person fills in (a folder, a scene, a work, a character); the same fields of a request the report is made from.
+NAME_KEYS = frozenset(('title', 'scene', 'scene_name', 'character', 'character_name', 'library', 'library_name', 'folder',
+                       'folder_name', 'work', 'work_title', 'project', 'project_name'))
+# Their descriptions and lines: text the person wrote, hidden like a prompt (inside a screenplay only: the engine's own
+# records have an `action` too).
+TEXT_KEYS = frozenset(('look', 'voice', 'style', 'action', 'framing', 'camera', 'sound', 'line', 'how'))
+# Records the engine writes about itself: a `name` there is a model, a node, a preset or a graphics card, which a report keeps.
+MACHINE_KEYS = frozenset(('gpu', 'gpus', 'machine', 'system', 'models', 'nodes', 'preset', 'presets', 'resources', 'devices'))
+
 MEDIA_KEYS = frozenset(('image', 'images', 'audio', 'video', 'filename', 'file_name', 'reference', 'references',
                         'reference_image', 'reference_audio', 'reference_video', 'first_frame', 'last_frame', 'input_file', 'media'))
 
@@ -80,6 +89,7 @@ class Redactor:
         self.prompts = set()
         self.secrets = set()
         self.files = set()
+        self.names = set()
 
     def structured(self, value):
         if isinstance(value, dict):
@@ -105,6 +115,53 @@ class Redactor:
             return [self.structured(item) for item in value]
         return value
 
+    def learn_names(self, value, key=None):
+        """Learn what a person called things in a request (a work, a folder, a scene, a character) and wrote about them.
+
+        A name is hidden where it appears in the report's text; a Latin one needs 4 characters (as a prompt does, and
+        only as a whole word), one in a script without word boundaries 2. A `name` is learned only inside a screenplay,
+        a character or a cast, never in the engine's own records (MACHINE_KEYS)."""
+        if isinstance(value, dict):
+            screenplay = 'characters' in value or 'shots' in value
+            for field, item in value.items():
+                lowered = str(field).lower()
+                if lowered in MACHINE_KEYS:
+                    continue
+                if lowered == 'characters' and isinstance(item, dict):
+                    for ident, person in item.items():
+                        self._learn_name(ident)
+                        if isinstance(person, dict):
+                            self._learn_name(person.get('name'))
+                        self.learn_names(person, 'characters')
+                elif isinstance(item, str):
+                    if lowered in NAME_KEYS or (lowered == 'name' and screenplay) or (lowered == 'name' and key == 'characters'):
+                        self._learn_name(item)
+                    elif lowered in TEXT_KEYS and (key in ('characters', 'shots', 'lines') or (lowered == 'style' and screenplay)):
+                        self._learn_text(item)
+                elif lowered == 'cast' and isinstance(item, list):
+                    for one in item:
+                        self._learn_name(one)
+                else:
+                    self.learn_names(item, lowered)
+        elif isinstance(value, list):
+            for item in value:
+                self.learn_names(item, key)
+
+    def _learn_name(self, name):
+        if isinstance(name, str):
+            name = name.strip()
+            if len(name) >= SHORT_PROMPT or (len(name) >= 2 and NO_WORD_BOUNDARY.search(name)):
+                self.names.update(self._spellings(name))
+
+    def _learn_text(self, text):
+        if text.strip():
+            self.prompts.update(self._spellings(text))
+            self.prompts.update(line for line in text.splitlines() if line.strip())
+
+    @staticmethod
+    def _spellings(text):
+        return {text, repr(text)[1:-1], json.dumps(text, ensure_ascii=True)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
+
     @staticmethod
     def _is_media(item):
         return isinstance(item, str) and 0 < len(item) <= 260 and '\n' not in item and long_paths.MEDIA_NAME.match(item) is not None
@@ -128,6 +185,8 @@ class Redactor:
             value = value.replace(name, long_paths.media_name(name) if name in self.files and name[-1:] != '\\' else name)
         for prompt in sorted(self.prompts, key=len, reverse=True):
             value = self._hide_prompt(value, prompt)
+        for name in sorted(self.names, key=len, reverse=True):
+            value = self._hide_prompt(value, name, '<NAME REMOVED>')
         for secret in sorted(self.secrets, key=len, reverse=True):
             value = value.replace(secret, '<REDACTED>')
         for source, target in self.replacements:
@@ -154,7 +213,7 @@ class Redactor:
         return long_paths.media_names_removed(value)
 
     @staticmethod
-    def _hide_prompt(value, prompt):
+    def _hide_prompt(value, prompt, label='<PROMPT REMOVED>'):
         """Remove a prompt; one under 4 characters only as a whole word.
 
         "2" must not turn "2.00 GiB" into "<PROMPT REMOVED>.00 GiB". A short prompt is
@@ -164,7 +223,7 @@ class Redactor:
         "C++") has no such limit; a prompt in a script without word boundaries goes
         everywhere, and so does any prompt of 4 characters or more."""
         if len(prompt) >= SHORT_PROMPT or NO_WORD_BOUNDARY.search(prompt):
-            return value.replace(prompt, '<PROMPT REMOVED>')
+            return value.replace(prompt, label)
         if not any(ch.isalnum() for ch in prompt):
             return value  # spaces, ".", "-": nothing to hide, and removing them would ruin the text
         digits = prompt.isascii() and prompt.strip('0123456789.,') == '' and any(ch.isdigit() for ch in prompt)
@@ -174,7 +233,7 @@ class Redactor:
         if digits:
             left += r'(?<!\d[.,])'
             right += r'(?![.,]\d)'
-        return re.sub(left + re.escape(prompt) + right, '<PROMPT REMOVED>', value)
+        return re.sub(left + re.escape(prompt) + right, label, value)
 
     @staticmethod
     def _path_match(match):
