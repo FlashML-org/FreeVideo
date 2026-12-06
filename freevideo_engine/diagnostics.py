@@ -59,6 +59,9 @@ NO_WORD_BOUNDARY_RANGES = (
 NO_WORD_BOUNDARY = re.compile('[%s]' % ''.join('%s-%s' % (chr(low), chr(high)) for low, high in NO_WORD_BOUNDARY_RANGES))
 
 
+LORA_FILE_ERROR = re.compile(r'(\bThe LoRA ")[^\n]*?(" is (?:not in your ComfyUI loras folders|not a \.safetensors file))')
+
+
 class Redactor:
     def __init__(self, replacements=()):
         self.replacements = sorted(((str(a), b) for a, b in replacements if len(str(a)) > 1),
@@ -96,6 +99,9 @@ class Redactor:
             value = value.replace(secret, '<REDACTED>')
         for source, target in self.replacements:
             value = value.replace(source, target)
+        # The error for a LoRA that cannot be found names the file in the app; a report keeps the reason only
+        # (the same rule as the page's report in web/error_panel.js).
+        value = LORA_FILE_ERROR.sub(r'\1<LoRA file>\2', value)
         # An address keeps the path report_addresses keeps (on a repository host only FreeVideo's own
         # repositories), with no query or fragment; then no user or password, authorization or email.
         value = report_addresses.URL.sub(report_addresses.record, value)
