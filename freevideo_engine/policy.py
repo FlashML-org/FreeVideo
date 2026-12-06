@@ -588,7 +588,9 @@ def windows_gpu_output_workspace(video_tokens, *, prefetch=False, ff_stash=True,
     return workspace if ff_stash else workspace - tokens * FF_STASH_WIDTH * 2
 
 
-# The unified-memory architectures are ARM computers; their placement has no measurement behind this reserve.
+# Unified-memory architectures are ARM computers; their placement has no measurement behind this reserve. The CPU
+# architecture itself is not part of the hardware, so the compute capability stands in for it: a Windows ARM computer
+# with a separate card is not told apart from x86 and takes the reserve too, which only keeps fewer blocks resident.
 UNIFIED_MEMORY_ARCHITECTURES = ('blackwell-unified', 'blackwell-tegra')
 # Budgets above this have no measured workspace fit and reserve the statistics tensor separately.
 WINDOWS_STATISTICS_RESERVE_FROM = 18 * GiB
@@ -1882,7 +1884,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
         # the workspace. Blocks were counted to the byte, so the part of a block left over was all the room that
         # tensor had, and a Windows card that fragments could not hand it out.
         # The workspace curves of the 12 and 16 GB cards were fitted to measured peaks, which already hold that
-        # tensor; only the larger x86 cards, which have no such fit, reserve it separately.
+        # tensor; only the larger cards, which have no such fit, reserve it separately.
         statistics = (linear_statistics_bytes(head, effective_tokens) if gpu_budget > WINDOWS_STATISTICS_RESERVE_FROM
                       and hardware.architecture not in UNIFIED_MEMORY_ARCHITECTURES else 0)
         resident = min(resident, max(0, int((gpu_budget - windows_workspace - statistics) / block_bytes)))
