@@ -247,7 +247,18 @@ class VideoWarmer:
             return dict(placed, state='cancelled')
         # The worker is kept as after a video: released when idle, under pressure or for another task.
         owner.finished(warm=True, gpu=machine.get('gpu_uuid'))
+        self.wait_for_file_read(halt)
         return dict(placed, video_files=self.read_ahead(root, machine, encoder=False)['state'])
+
+    @staticmethod
+    def wait_for_file_read(halt):
+        """A file read that is still running (the start's read of the encoder file) ends before the video files are
+        read: scheduling another read stops the one under way, and a placement that ended sooner would cut it short.
+        A video or a picture that starts stops that read itself (IDLE.stop), so the wait ends with it."""
+        from .encoder_prewarm import IDLE
+        thread = IDLE.thread
+        while thread is not None and thread.is_alive() and not halt.is_set():
+            thread.join(timeout=.25)
 
     @staticmethod
     def place(endpoint, machine, environment, descriptor, halt):
