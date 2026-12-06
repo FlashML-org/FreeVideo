@@ -129,7 +129,7 @@ def sweep(output_root, since):
         for run in list(os.scandir(images)):
             if not run.is_dir(follow_symlinks=False):
                 continue
-            if _discarded(run.path, now):
+            if jobs_journal.REPORT.fullmatch(run.name) and _discarded(run.path, now):   # only the folders made here
                 _remove(run.path)
                 continue
             found += filter(None, [_cut_off(run.path, since, now)])
