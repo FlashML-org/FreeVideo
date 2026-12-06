@@ -3433,6 +3433,8 @@
  "No version of the required packages is available for this computer": "Gerekli paketlerin bu bilgisayar için uygun sürümü yok",
  "No video was changed": "Hiçbir video değiştirilmedi",
  "No voice available. Record or import a voice clip first.": "Kullanılabilir ses yok. Önce bir ses klibi kaydedin veya içe aktarın.",
+ "No words in this line. After dubbing, its original voice is removed and this part is silent.": "Bu replikte söz yok. Yeniden seslendirmeden sonra özgün sesi kaldırılır ve bu bölüm sessiz olur.",
+ "No words in this line. Its original voice has been removed and this part is silent. Choose Original to hear it again.": "Bu replikte söz yok. Özgün sesi kaldırıldı ve bu bölüm sessiz. Yeniden duymak için “Orijinal” seçeneğini seçin.",
  "Node": "Düğüm",
  "Nodes": "Düğümler",
  "None": "Yok",

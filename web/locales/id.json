@@ -3449,6 +3449,8 @@
  "No version of the required packages is available for this computer": "Versi paket yang diperlukan untuk komputer ini tidak tersedia",
  "No video was changed": "Tidak ada video yang diubah",
  "No voice available. Record or import a voice clip first.": "Tidak ada suara yang tersedia. Rekam atau impor klip suara terlebih dahulu.",
+ "No words in this line. After dubbing, its original voice is removed and this part is silent.": "Kalimat ini tidak berisi kata. Setelah sulih suara, suara aslinya dihapus dan bagian ini menjadi senyap.",
+ "No words in this line. Its original voice has been removed and this part is silent. Choose Original to hear it again.": "Kalimat ini tidak berisi kata. Suara aslinya telah dihapus dan bagian ini senyap. Pilih “Asli” untuk mendengarnya lagi.",
  "Node": "Node",
  "Nodes": "Node",
  "None": "Tidak ada",

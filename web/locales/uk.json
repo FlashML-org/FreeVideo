@@ -3454,6 +3454,8 @@
  "No version of the required packages is available for this computer": "Для цього комп’ютера немає відповідної версії потрібних пакетів",
  "No video was changed": "Жодне відео не змінено",
  "No voice available. Record or import a voice clip first.": "Немає доступного голосу. Спочатку запишіть або імпортуйте голосовий кліп.",
+ "No words in this line. After dubbing, its original voice is removed and this part is silent.": "У цій репліці немає слів. Після переозвучення її оригінальний голос буде вилучено, і цей фрагмент стане беззвучним.",
+ "No words in this line. Its original voice has been removed and this part is silent. Choose Original to hear it again.": "У цій репліці немає слів. Її оригінальний голос вилучено, і цей фрагмент беззвучний. Виберіть «Оригінал», щоб почути його знову.",
  "Node": "Вузол",
  "Nodes": "Вузли",
  "None": "Немає",

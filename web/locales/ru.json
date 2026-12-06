@@ -3433,6 +3433,8 @@
  "No version of the required packages is available for this computer": "Для этого компьютера нет подходящей версии необходимых пакетов",
  "No video was changed": "Ни одно видео не изменено",
  "No voice available. Record or import a voice clip first.": "Нет доступных голосов. Сначала запишите или импортируйте голосовой клип.",
+ "No words in this line. After dubbing, its original voice is removed and this part is silent.": "В этой реплике нет слов. После переозвучивания ее исходный голос будет удален, и этот фрагмент станет беззвучным.",
+ "No words in this line. Its original voice has been removed and this part is silent. Choose Original to hear it again.": "В этой реплике нет слов. Ее исходный голос удален, и этот фрагмент беззвучен. Выберите «Исходный», чтобы снова услышать его.",
  "Node": "Узел",
  "Nodes": "Узлы",
  "None": "Нет",

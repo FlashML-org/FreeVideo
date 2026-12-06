@@ -3392,6 +3392,8 @@
  "No version of the required packages is available for this computer": "Nenhuma versão dos pacotes necessários está disponível para este computador",
  "No video was changed": "Nenhum vídeo foi alterado",
  "No voice available. Record or import a voice clip first.": "Nenhuma voz disponível. Grave ou importe um clipe de voz primeiro.",
+ "No words in this line. After dubbing, its original voice is removed and this part is silent.": "Esta fala não tem palavras. Após a dublagem, a voz original é removida e esta parte fica em silêncio.",
+ "No words in this line. Its original voice has been removed and this part is silent. Choose Original to hear it again.": "Esta fala não tem palavras. A voz original foi removida e esta parte está em silêncio. Escolha \"Original\" para ouvi-la novamente.",
  "Node": "Nó",
  "Nodes": "Nós",
  "None": "Nenhum",
