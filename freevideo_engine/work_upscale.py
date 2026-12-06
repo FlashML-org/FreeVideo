@@ -115,12 +115,9 @@ def audio_row(source_info):
 # Why the detailed step cannot be made of a video that the quick 1.5x frame-wise size (frame_upscale) can still make.
 # Each is the whole line shown for that reason, in English and Chinese (whole sentences, so each language is translated as one).
 FRAME_ROUTE = dict(
-    no_request=('This video was made the quick 1.5× size, not the detailed one: it has no saved prompt and seed, which the detailed step samples with.',
-                '这段视频按快速 1.5× 尺寸生成，没有用精细档：它没有保存的提示词和种子，而精细档需要用它们采样。'),
-    size_step=('This video was made the quick 1.5× size, not the detailed one: its sides are not multiples of 64, which the detailed step needs.',
-               '这段视频按快速 1.5× 尺寸生成，没有用精细档：它的边长不是 64 的倍数，而精细档需要这样的边长。'),
-    sound_short=('This video was made the quick 1.5× size, not the detailed one: its sound ends before its pictures do, and the detailed step needs sound to the last picture.',
-                 '这段视频按快速 1.5× 尺寸生成，没有用精细档：它的声音比画面先结束，而精细档需要声音持续到最后一幅画面。'))
+    no_request=('This video cannot use the detailed upscale, so it was upscaled quickly: it has no saved prompt and seed.', '这段视频不能用精细放大，已改用快速放大：它没有保存提示词和种子。'),
+    size_step=('This video cannot use the detailed upscale, so it was upscaled quickly: its width or height is not a multiple of 64.', '这段视频不能用精细放大，已改用快速放大：它的宽或高不是 64 的倍数。'),
+    sound_short=('This video cannot use the detailed upscale, so it was upscaled quickly: its sound ends before its pictures.', '这段视频不能用精细放大，已改用快速放大：它的声音比画面先结束。'))
 
 
 def frame_route_instead(output_directory, relative):
