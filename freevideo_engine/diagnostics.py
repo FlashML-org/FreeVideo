@@ -149,9 +149,28 @@ class Redactor:
 
     def _learn_name(self, name):
         if isinstance(name, str):
-            name = name.strip()
+            name = ' '.join(name.split())
+            # A name that is only digits and dots reads like a version or a size ("1.5.2", "12.0"): not learned.
+            if re.fullmatch(r'[\d.,\s]*', name):
+                return
             if len(name) >= SHORT_PROMPT or (len(name) >= 2 and NO_WORD_BOUNDARY.search(name)):
                 self.names.update(self._spellings(name))
+                self.names.add(name.replace(' ', '%20'))
+
+    @staticmethod
+    def _hide_name(value, name):
+        """Hide a name: a script without word boundaries anywhere; one word only as a whole word (a letter next to it
+        keeps it, a digit or an underscore does not: `Jonq_wedding`); several words in any case, with any spaces between."""
+        label = '<NAME REMOVED>'
+        if NO_WORD_BOUNDARY.search(name) or '\\u' in name:
+            return value.replace(name, label)
+        words = re.split(r'(?:\s|%20)+', name)
+        body = r'(?:\s|%20)+'.join(re.escape(word) for word in words)
+        if len(words) == 1:
+            left = r'(?<![^\W\d_])' if name[0].isalnum() else ''
+            right = r'(?![^\W\d_])' if name[-1].isalnum() else ''
+            return re.sub(left + body + right, label, value, flags=re.I)
+        return re.sub(body, label, value, flags=re.I)
 
     def _learn_text(self, text):
         if text.strip():
@@ -186,7 +205,7 @@ class Redactor:
         for prompt in sorted(self.prompts, key=len, reverse=True):
             value = self._hide_prompt(value, prompt)
         for name in sorted(self.names, key=len, reverse=True):
-            value = self._hide_prompt(value, name, '<NAME REMOVED>')
+            value = self._hide_name(value, name)
         for secret in sorted(self.secrets, key=len, reverse=True):
             value = value.replace(secret, '<REDACTED>')
         for source, target in self.replacements:
