@@ -14,8 +14,11 @@ const MAX_ROWS = 6, MIN_LATIN = 3, MIN_WORD_LATER = 4, MIN_CJK = 2, MAX_CJK = 6;
 const CJK = /[\u3400-\u9fff]/;
 
 // The words ending at `caret` that begin a known term: {start, end, matches: [{term, form}]} or null.
+// Only the end of the text before the caret matters (a term is at most three short words, or six Chinese characters),
+// so a long prompt is not copied and scanned on every key.
+const REACH = 256;
 export function termMatches(text, caret = text.length, terms = TERMS) {
-    const before = String(text).slice(0, caret);
+    const before = String(text).slice(Math.max(0, caret - REACH), caret), offset = Math.max(0, caret - REACH);
     if (!before || /[@<]$/.test(before)) return null;
     const last = before[before.length - 1];
     if (CJK.test(last)) {
@@ -29,11 +32,13 @@ export function termMatches(text, caret = text.length, terms = TERMS) {
     // One, two or three trailing words, so that "dolly i" still finds "dolly in" and "dolly " lists what follows.
     const tail = before.match(/[A-Za-z][A-Za-z -]*$/);
     if (!tail) return null;
+    // When the run of letters reaches back past the part kept, its first word may be cut short: leave it out.
     const parts = tail[0].split(' ');
+    if (offset && tail[0].length === before.length) parts.shift();
     for (const words of [3, 2, 1]) {
         if (parts.length < words) continue;
         const fragment = parts.slice(-words).join(' '), query = fragment.toLowerCase(), start = caret - fragment.length;
-        if (query.length < MIN_LATIN || (start > 0 && /[\w@<]/.test(before[start - 1]))) continue;
+        if (query.length < MIN_LATIN || (start > 0 && /[\w@<]/.test(before[start - offset - 1]))) continue;
         const found = terms.filter(term => term.en.startsWith(query) && term.en !== query)
             .concat(words === 1 && query.length >= MIN_WORD_LATER ? terms.filter(term => !term.en.startsWith(query)
                 && term.en.split(/[ -]/).some(word => word.startsWith(query))) : []);
