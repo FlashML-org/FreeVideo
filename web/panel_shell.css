@@ -47,6 +47,17 @@
   .fv-studio.fv-create .fv-body[data-cols="3"][data-drawer=left]>.fv-controls,.fv-studio.fv-create .fv-body[data-cols="3"][data-drawer=right]>.fv-work-column{position:absolute;top:var(--ps-gut,12px);bottom:var(--ps-gut,12px);width:var(--fv-col-w,300px);background:rgb(var(--fv-solid2))}
   .fv-studio.fv-create .fv-body[data-cols="3"][data-drawer=left]>.fv-controls{left:var(--ps-gut,12px)}.fv-studio.fv-create .fv-body[data-cols="3"][data-drawer=right]>.fv-work-column{right:var(--ps-gut,12px)}
 }
+/* 720–959 px, wide or tall: the settings rail ends in a Generate key (the main button's accent), with a ring while a run goes on */
+.fv-body[data-cols="3"] .fv-iv-rail .fv-sc-rail-generate{display:none}
+@media(min-width:720px) and (max-width:959px){
+  .fv-body[data-cols="3"] .fv-iv-rail .fv-sc-rail-generate{display:inline-flex;position:relative;order:99;margin-top:auto;border-radius:var(--fv-rad-ctl,12px);background:var(--fv-accent-fill);color:#fff;box-shadow:inset 0 1px 0 rgb(255 255 255 / .25),inset 0 -1px 0 rgb(0 0 0 / .12)}
+  .fv-body[data-cols="3"] .fv-iv-rail .fv-sc-rail-generate:hover{background:var(--fv-accent-fill);color:#fff;filter:brightness(1.1)}
+  .fv-body[data-cols="3"] .fv-iv-rail .fv-sc-rail-generate .fv-sc-rail-ring{display:none;position:absolute;inset:0;width:100%;height:100%;rotate:-90deg;pointer-events:none}
+  .fv-body[data-cols="3"] .fv-iv-rail .fv-sc-rail-generate[data-state=running] .fv-sc-rail-ring{display:block}
+  .fv-body[data-cols="3"] .fv-iv-rail .fv-sc-rail-generate .fv-sc-rail-ring circle{fill:none;stroke-width:2.4}
+  .fv-body[data-cols="3"] .fv-iv-rail .fv-sc-rail-generate .fv-sc-rail-ring .bg{stroke:rgb(255 255 255 / .35)}
+  .fv-body[data-cols="3"] .fv-iv-rail .fv-sc-rail-generate .fv-sc-rail-ring .fg{stroke:#fff;stroke-linecap:round;transition:stroke-dashoffset var(--fv-dur-3,300ms) var(--fv-ease-out,ease-out)}
+}
 /* 960–1279 px: the settings stay docked (they hold the prompt and Generate); only the works rest as a rail */
 @media(min-width:960px) and (max-width:1279px){
   .fv-studio.fv-create .fv-body[data-cols="3"][data-left=open],.fv-studio.fv-create .fv-body[data-cols="3"][data-left=open]:not([data-hx-wcol]){grid-template-columns:var(--ps-l) minmax(0,1fr) var(--ps-rail)}
