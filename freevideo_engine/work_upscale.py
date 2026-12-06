@@ -13,7 +13,7 @@ FACTOR = 1.5
 # What one step runs, whatever the request's own settings say (comfy_bridge applies it). The page reads the frames
 # this computer admits for an upscale from the quality level with these steps (web/upscale_offer.js UPSCALE_PLAN).
 PLAN = dict(two_pass=True, base_steps=8, refine_steps=3, step_cache=None, upscale_factor=FACTOR)
-from .frame_upscale import NotUpscalable, packet_times, rate_of
+from .frame_upscale import NotUpscalable, packet_times, rate_of, size as largest_size
 
 
 def size(width, height):
@@ -53,7 +53,7 @@ def work_request(output_directory, relative):
     fps = geometry.get('fps')
     # A rate the request did not save is read from the file at the start of the step; one it saved must be 24 (to 0.2%).
     if fps is not None and not (type(fps) in (int, float) and abs(fps / 24 - 1) <= .002):
-        raise NotUpscalable('fps', fps if type(fps) in (int, float) else None)
+        raise NotUpscalable('fps', fps if type(fps) in (int, float) else None, largest_size(geometry.get('width'), geometry.get('height')))
     if size(geometry.get('width'), geometry.get('height')) is None:
         raise NotUpscalable('size_step')
     return video, state
@@ -88,7 +88,7 @@ def source(path):
         raise NotUpscalable('missing')
     rate, even = rate_of(times)
     if not even:
-        raise NotUpscalable('fps', rate)
+        raise NotUpscalable('fps', rate if rate and rate_of(times, rate)[1] else None, largest_size(width, height))
     if size(width, height) is None:
         raise NotUpscalable('size_step')
     return dict(output=str(path), sha256=_digest(path), bytes=path.stat().st_size,
