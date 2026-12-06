@@ -5687,7 +5687,7 @@
  "The script \"{script}\" in the browser extension \"{extension}\" interfered with this page, so this action did not finish.": "“{extension}” tarayıcı uzantısındaki “{script}” betiği bu sayfaya müdahale ettiği için bu işlem tamamlanmadı.",
  "The seed is not valid. Clear it or use a smaller whole number, then try again.": "Seed geçerli değil. Alanı temizleyin veya daha küçük bir tam sayı kullanın, ardından yeniden deneyin.",
  "The selected audio is longer than this part. Make the part longer or select less audio.": "Seçilen ses bu bölümden daha uzun. Bölümü uzatın veya daha az ses seçin.",
- "The selected audio is too short. Select at least 2 seconds.": "Seçilen ses çok kısa. En az 2 saniye seçin.",
+ "The selected audio is too short. Select at least 1.7 seconds.": "Seçilen ses çok kısa. En az 1.7 saniye seçin.",
  "The selected range is outside the audio. Select it again.": "Seçilen aralık sesin dışında kalıyor. Aralığı yeniden seçin.",
  "The separation model could not be downloaded. Check the network and try again.": "Ayırma modeli indirilemedi. Ağ bağlantısını denetleyip yeniden deneyin.",
  "The server port cannot be used": "Sunucu bağlantı noktası kullanılamıyor",

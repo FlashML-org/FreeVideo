@@ -5730,7 +5730,7 @@
  "The script \"{script}\" in the browser extension \"{extension}\" interfered with this page, so this action did not finish.": "Le script « {script} » de l’extension de navigateur « {extension} » a perturbé cette page ; cette action n’a donc pas abouti.",
  "The seed is not valid. Clear it or use a smaller whole number, then try again.": "La graine n’est pas valide. Effacez-la ou utilisez un nombre entier plus petit, puis réessayez.",
  "The selected audio is longer than this part. Make the part longer or select less audio.": "L’audio sélectionné est plus long que cette partie. Allongez la partie ou sélectionnez moins d’audio.",
- "The selected audio is too short. Select at least 2 seconds.": "L’audio sélectionné est trop court. Sélectionnez au moins 2 secondes.",
+ "The selected audio is too short. Select at least 1.7 seconds.": "L’audio sélectionné est trop court. Sélectionnez au moins 1.7 seconde.",
  "The selected range is outside the audio. Select it again.": "La plage sélectionnée dépasse l’audio. Sélectionnez-la de nouveau.",
  "The separation model could not be downloaded. Check the network and try again.": "Le modèle de séparation n’a pas pu être téléchargé. Vérifiez le réseau, puis réessayez.",
  "The server port cannot be used": "Le port du serveur ne peut pas être utilisé",

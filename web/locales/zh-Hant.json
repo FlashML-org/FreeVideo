@@ -5641,7 +5641,7 @@
 "The seed is not valid. Clear it or use a smaller whole number, then try again.": "隨機種子無效。請清空種子或改用較小的整數後重試。",
 "The selected LoRA file could not be found": "未能找到所選的 LoRA 檔案",
 "The selected audio is longer than this part. Make the part longer or select less audio.": "所選音訊比這一段長，請把這一段拉長，或少選一些音訊。",
-"The selected audio is too short. Select at least 2 seconds.": "所選音訊太短，請至少選 2 秒。",
+"The selected audio is too short. Select at least 1.7 seconds.": "所選音訊太短，請至少選 1.7 秒。",
 "The selected range is outside the audio. Select it again.": "所選範圍超出了這段音訊，請重新選擇。",
 "The separation model could not be downloaded. Check the network and try again.": "分離模型下載失敗，請檢查網路後重試。",
 "The server port cannot be used": "服務連接埠無法使用",

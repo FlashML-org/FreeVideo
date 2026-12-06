@@ -5646,7 +5646,7 @@
  "The script \"{script}\" in the browser extension \"{extension}\" interfered with this page, so this action did not finish.": "O script \"{script}\" da extensão do navegador \"{extension}\" interferiu nesta página, por isso esta ação não foi concluída.",
  "The seed is not valid. Clear it or use a smaller whole number, then try again.": "A semente não é válida. Limpe-a ou use um número inteiro menor e tente novamente.",
  "The selected audio is longer than this part. Make the part longer or select less audio.": "O áudio selecionado é mais longo que esta parte. Aumente a duração da parte ou selecione menos áudio.",
- "The selected audio is too short. Select at least 2 seconds.": "O áudio selecionado é muito curto. Selecione pelo menos 2 segundos.",
+ "The selected audio is too short. Select at least 1.7 seconds.": "O áudio selecionado é muito curto. Selecione pelo menos 1.7 segundo.",
  "The selected range is outside the audio. Select it again.": "O intervalo selecionado está fora do áudio. Selecione-o novamente.",
  "The separation model could not be downloaded. Check the network and try again.": "Não foi possível baixar o modelo de separação. Verifique a rede e tente novamente.",
  "The server port cannot be used": "A porta do servidor não pode ser usada",

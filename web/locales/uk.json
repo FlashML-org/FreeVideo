@@ -5708,7 +5708,7 @@
  "The script \"{script}\" in the browser extension \"{extension}\" interfered with this page, so this action did not finish.": "Скрипт «{script}» у розширенні браузера «{extension}» завадив роботі сторінки, тому дію не завершено.",
  "The seed is not valid. Clear it or use a smaller whole number, then try again.": "Початкове значення (seed) недійсне. Очистьте поле або введіть менше ціле число, а потім спробуйте ще раз.",
  "The selected audio is longer than this part. Make the part longer or select less audio.": "Вибране аудіо довше за цей фрагмент. Подовжте фрагмент або виберіть коротший відрізок аудіо.",
- "The selected audio is too short. Select at least 2 seconds.": "Вибране аудіо закоротке. Виберіть щонайменше 2 секунди.",
+ "The selected audio is too short. Select at least 1.7 seconds.": "Вибране аудіо закоротке. Виберіть щонайменше 1.7 секунди.",
  "The selected range is outside the audio. Select it again.": "Вибраний діапазон виходить за межі аудіо. Виберіть його ще раз.",
  "The separation model could not be downloaded. Check the network and try again.": "Не вдалося завантажити модель розділення. Перевірте мережу й повторіть спробу.",
  "The server port cannot be used": "Не можна використати порт сервера",

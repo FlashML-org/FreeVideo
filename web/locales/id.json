@@ -5703,7 +5703,7 @@
  "The script \"{script}\" in the browser extension \"{extension}\" interfered with this page, so this action did not finish.": "Skrip “{script}” dalam ekstensi browser “{extension}” mengganggu halaman ini, sehingga tindakan ini tidak selesai.",
  "The seed is not valid. Clear it or use a smaller whole number, then try again.": "Seed tidak valid. Kosongkan atau gunakan bilangan bulat yang lebih kecil, lalu coba lagi.",
  "The selected audio is longer than this part. Make the part longer or select less audio.": "Audio yang dipilih lebih panjang dari bagian ini. Perpanjang bagian tersebut atau pilih lebih sedikit audio.",
- "The selected audio is too short. Select at least 2 seconds.": "Audio yang dipilih terlalu pendek. Pilih setidaknya 2 detik.",
+ "The selected audio is too short. Select at least 1.7 seconds.": "Audio yang dipilih terlalu pendek. Pilih setidaknya 1.7 detik.",
  "The selected range is outside the audio. Select it again.": "Rentang yang dipilih berada di luar audio. Pilih lagi.",
  "The separation model could not be downloaded. Check the network and try again.": "Model pemisahan tidak dapat diunduh. Periksa jaringan, lalu coba lagi.",
  "The server port cannot be used": "Port server tidak dapat digunakan",
