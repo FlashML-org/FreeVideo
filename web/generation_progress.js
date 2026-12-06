@@ -642,8 +642,12 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         frames.dataset.style = sheet ? 'sheet' : 'loop';
         const width = Math.max(1, column - (stage ? 32 : 44));
         const ratio = strip.ratio;
-        const natural = sheet ? (wide ? 64 : Math.min(strip.height, 200, (typeof innerHeight === 'number' ? innerHeight : 1000) * .3))
+        let natural = sheet ? (wide ? 64 : Math.min(strip.height, 200, (typeof innerHeight === 'number' ? innerHeight : 1000) * .3))
             : Math.min(wide ? 128 : 120, strip.height);
+        // With room to spare in the Studio stage (a window wider than the narrow layout) the picture grows into it, up to
+        // three times the frames' own height and never below 120 px. A narrow layout keeps the size it always had.
+        const grows = !!stage && typeof innerWidth === 'number' && innerWidth > 760;
+        const most = Math.max(120, 3 * strip.height);
         const wantHint = hintWanted() && sheet && strip.count > 1 && moving();
         const roomFor = withHint => {
             hint.hidden = !withHint;
@@ -661,6 +665,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
             // The hint is shown only when the picture keeps at least a 24 px band beside it.
             if (wantHint && left < 24) { showHint = false; left = roomFor(false); }
             room = left;
+            if (grows && element.dataset.tight === 'false') natural = Math.max(natural, Math.min(most, left));
         } else element.dataset.tight = 'false';
         hint.hidden = !showHint;
         if (sheet) {
@@ -682,7 +687,8 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
                 }));
             }
         } else {
-            const height = Math.max(24, room === null ? natural : Math.min(natural, room));
+            // A grown loop picture also stays inside the column's width, in its own ratio.
+            const height = Math.max(24, Math.min(room === null ? natural : Math.min(natural, room), grows ? Math.floor(width / ratio) : Infinity));
             frames.style.height = `${height}px`; frames.style.width = ''; frames.style.aspectRatio = '';
             if (frames.children.length) { frames.replaceChildren(); delete frames.dataset.cells; }
         }
