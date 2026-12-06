@@ -13,7 +13,7 @@ FACTOR = 1.5
 # What one step runs, whatever the request's own settings say (comfy_bridge applies it). The page reads the frames
 # this computer admits for an upscale from the quality level with these steps (web/upscale_offer.js UPSCALE_PLAN).
 PLAN = dict(two_pass=True, base_steps=8, refine_steps=3, step_cache=None, upscale_factor=FACTOR)
-from .frame_upscale import NotUpscalable, packet_times, rate_of, size as largest_size
+from .frame_upscale import NotUpscalable, packet_times, rate_of, size as largest_size, work_request as frame_work_request
 
 
 class ShortSound(ValueError):
@@ -121,19 +121,36 @@ FRAME_ROUTE = dict(
 
 
 def frame_route_instead(output_directory, relative):
-    """One of FRAME_ROUTE's codes when the detailed step cannot be made of this video for that reason alone, else None
-    (it can, or it cannot for another reason, which the step itself reports). The quick size takes any such video."""
+    """One of FRAME_ROUTE's codes when the detailed step cannot be made of this video for that reason alone and the quick
+    size can be made of it, else None (the detailed step can, or cannot for another reason, or the quick size cannot
+    either: the detailed step's own refusal stands, as the page shows it)."""
     try:
         video, _ = work_request(output_directory, relative)
         audio_row(source(video))
+        return None
     except NotUpscalable as error:
-        return error.code if error.code in FRAME_ROUTE else None
+        code = error.code if error.code in FRAME_ROUTE else None
     except ShortSound:
-        return 'sound_short'
+        code = 'sound_short'
     except ValueError as error:
         # The sound is under the shortest clip (original_audio's own limit): the same case, found a step earlier.
-        return 'sound_short' if getattr(error, 'code', None) == 'audio_original_short' else None
-    return None
+        code = 'sound_short' if getattr(error, 'code', None) == 'audio_original_short' else None
+    if code is None:
+        return None
+    try:
+        frame_work_request(output_directory, relative, 'fast')
+    except NotUpscalable:
+        return None
+    return code
+
+
+def route(output_directory, upscale_from, upscale_to):
+    """(upscale_to, reason): 'fast' with the reason code when an upscale asked for the detailed step is made the quick size
+    instead, else upscale_to as it is and None. Only a request for the detailed step (neither 4k nor fast) is changed."""
+    if not upscale_from or upscale_to in ('4k', 'fast'):
+        return upscale_to, None
+    reason = frame_route_instead(output_directory, upscale_from)
+    return ('fast', reason) if reason else (upscale_to, None)
 
 
 def media(requested, source_info):
