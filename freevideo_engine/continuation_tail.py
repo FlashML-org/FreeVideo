@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .continuation import (LATENT_FRAMES, MISSING, OVERLAP_FRAMES, SIZE_MISMATCH, audio_origin, validate_frames,
                            validate_path)
+from .video_rate import stream_rate
 
 
 NOMINAL_FRAMES = 39
@@ -54,7 +55,7 @@ def _picture(frame):
 
 
 def _rate(stream):
-    rate = float(stream.average_rate or stream.guessed_rate or 0)
+    rate = float(stream_rate(stream) or 0)
     if 0 < rate < 10:
         raise ValueError(LOW_RATE)
     if not 10 <= rate <= 121:
