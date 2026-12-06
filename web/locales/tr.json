@@ -2203,6 +2203,7 @@
  "Finished and failed generations show up here.": "Tamamlanan ve başarısız olan üretimler burada görünür.",
  "Finished videos and images": "Tamamlanan videolar ve görseller",
  "Finished videos and images appear here.": "Tamamlanan videolar ve görseller burada görünür.",
+ "Finished videos at any frame rate can be upscaled; the detailed size comes out at 24 fps. For a preview, run the second pass first.": "Herhangi bir kare hızındaki tamamlanmış videoların çözünürlüğü artırılabilir; ayrıntılı boyut 24 fps ile çıkar. Önizleme için önce ikinci geçişi çalıştırın.",
  "Finished, failed and installing": "Tamamlananlar, başarısız olanlar ve kurulumlar",
  "Finishing": "Tamamlanıyor",
  "Finishing sound": "Ses tamamlanıyor",

@@ -2219,6 +2219,7 @@
  "Finished and failed generations show up here.": "Pembuatan yang selesai dan gagal muncul di sini.",
  "Finished videos and images": "Video dan gambar yang sudah jadi",
  "Finished videos and images appear here.": "Video dan gambar yang selesai muncul di sini.",
+ "Finished videos at any frame rate can be upscaled; the detailed size comes out at 24 fps. For a preview, run the second pass first.": "Video yang sudah selesai dengan laju bingkai berapa pun dapat ditingkatkan resolusinya; ukuran terperinci menghasilkan 24 fps. Untuk pratinjau, jalankan tahap kedua terlebih dahulu.",
  "Finished, failed and installing": "Selesai, gagal, dan sedang diinstal",
  "Finishing": "Menyelesaikan",
  "Finishing sound": "Menyelesaikan suara",

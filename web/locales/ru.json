@@ -2203,6 +2203,7 @@
  "Finished and failed generations show up here.": "Здесь появляются завершенные и неудачные генерации.",
  "Finished videos and images": "Готовые видео и изображения",
  "Finished videos and images appear here.": "Здесь появятся готовые видео и изображения.",
+ "Finished videos at any frame rate can be upscaled; the detailed size comes out at 24 fps. For a preview, run the second pass first.": "Разрешение готовых видео с любой частотой кадров можно повысить; детальный размер получается с частотой 24 fps. Для просмотра сначала выполните второй проход.",
  "Finished, failed and installing": "Завершенные, неудачные и устанавливаемые",
  "Finishing": "Завершение",
  "Finishing sound": "Финальная обработка звука",

@@ -2246,6 +2246,7 @@
  "Finished and failed generations show up here.": "Les générations terminées et échouées apparaissent ici.",
  "Finished videos and images": "Vidéos et images terminées",
  "Finished videos and images appear here.": "Les vidéos et images terminées apparaissent ici.",
+ "Finished videos at any frame rate can be upscaled; the detailed size comes out at 24 fps. For a preview, run the second pass first.": "La résolution des vidéos terminées peut être augmentée, quelle que soit leur fréquence d’images ; la taille détaillée donne du 24 fps. Pour un aperçu, lancez d’abord la deuxième passe.",
  "Finished, failed and installing": "Terminé, en échec et en cours d’installation",
  "Finishing": "Finalisation",
  "Finishing sound": "Finalisation du son",

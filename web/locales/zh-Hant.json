@@ -2153,7 +2153,7 @@
 "Finished and failed generations show up here.": "生成完成或失敗時會出現在這裡。",
 "Finished videos and images": "成片與圖片",
 "Finished videos and images appear here.": "生成完成的影片和圖片會儲存在這裡。",
-"Finished videos can be upscaled at any frame rate; the detailed size comes out at 24 fps. For a preview, run the second pass first.": "生成完成的影片可以按任意影格速率放大，其中「（精細）」一項的結果是 24 fps；預覽請先繼續第二階段，再放大。",
+"Finished videos at any frame rate can be upscaled; the detailed size comes out at 24 fps. For a preview, run the second pass first.": "任何影格速率的成片都可以放大，其中「精細」一項的結果為 24 影格/秒。預覽影片請先繼續第二階段，再放大。",
 "Finished, failed and installing": "完成、失敗和安裝進度",
 "Finishing": "收尾中",
 "Finishing sound": "聲音收尾",
