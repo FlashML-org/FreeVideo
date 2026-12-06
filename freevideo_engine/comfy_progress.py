@@ -585,15 +585,19 @@ def register():
         return web.json_response({'progress': snapshot, 'preview_style': style['style'], 'preview_chosen': style['chosen']},
                                  headers={'Cache-Control': 'no-store'})
 
+    # Videos cut off before this moment are listed as interrupted by the first read of the job list.
+    started = time.time()
+
     @server.routes.get('/freevideo/jobs')
     async def jobs(request):
-        from . import jobs_view, jobs_journal
+        from . import interrupted_runs, jobs_view, jobs_journal
         import folder_paths
         from pathlib import Path
         def collect():
             front = getattr(server, '_freevideo_front', None)
             running, pending = front.current_queue() if front is not None else server.prompt_queue.get_current_queue()
             try:
+                interrupted_runs.once(Path(folder_paths.get_output_directory()), started)
                 finished = jobs_journal.read(root=Path(folder_paths.get_output_directory()))
             except Exception:
                 finished = []

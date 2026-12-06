@@ -34,6 +34,7 @@ NAMES = {'report.json', 'report.csv', 'inventory.json', 'case.json', 'status.jso
          'plan.json', 'machine.before.json', 'comparison.json', 'profile.json',
          'result.json', 'gpu.csv', 'ram.jsonl', 'network.jsonl', 'optimization.json', 'storage.json', 'kernel-capabilities.json'}
 SENSITIVE_FILES = frozenset(('lan-password.json', 'lan-devices.json'))
+GPU_UUID = re.compile(r'\b(?:GPU|MIG)-[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\b')
 SENSITIVE = re.compile(r'(?:^|[_-])(?:token|password|secret|credential|api[_-]?key)(?:$|[_-])', re.I)
 # Path-bearing fields are retained only as installation-relative names (when a
 # known report root is available) or as a basename under ``<PATH>``.  Reports
@@ -288,11 +289,15 @@ def windows_state(bootstrap):
             'memory': system_memory(), 'cpu': platform.processor(),
             'executables': {name: shutil.which(name) for name in ('git', 'curl', 'cl', 'nvcc')},
             'cuda_paths': {k: v for k, v in os.environ.items() if k == 'CUDA_PATH' or k.startswith('CUDA_PATH_V')},
-            'bootstrap_log': plain(bootstrap / 'bootstrap.log')}
+            'bootstrap_log': plain(bootstrap / 'bootstrap.log') if bootstrap is not None else None}
 
 
 def collect(root, config, run, output, *, complete=False, extra_files=(), notes='', progress=None):
-    root, config = resolved(root.expanduser()), io_path(config.expanduser().absolute())
+    """root None: no installation folder has been chosen. The report then holds only what belongs to the launcher and this
+    computer (its logs, the error shown, the graphics and system summary); nothing is read from any installation folder."""
+    installed = root is not None
+    if installed:
+        root, config = resolved(root.expanduser()), io_path(config.expanduser().absolute())
     run = io_path(run) if run is not None else None
     output = io_path(output)
     if run is not None and (not run.is_dir() or is_link(run)):
@@ -301,10 +306,10 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
         raise ValueError('--out must name a new .zip file')
     # Refuse overwriting evidence before invoking any discovery commands.
     output.parent.mkdir(parents=True, exist_ok=True)
-    setup = latest(root, 'setup-runs')
-    selected = run.resolve() if run else latest(root, 'test-runs')
-    optimized = latest(root, 'optimization-runs')
-    redactor = Redactor([(Path.home(), '<HOME>'), (plain(root), '<INSTALL>'),
+    setup = latest(root, 'setup-runs') if installed else None
+    selected = run.resolve() if run else latest(root, 'test-runs') if installed else None
+    optimized = latest(root, 'optimization-runs') if installed else None
+    redactor = Redactor([(Path.home(), '<HOME>'), *([(plain(root), '<INSTALL>')] if installed else []),
                          *((plain(p), '<' + label.upper() + '>') for label, p in [('setup', setup), ('run', selected), ('optimization', optimized)] if p)])
     manifest = {'schema_version': 1, 'engine_version': __version__, 'created_epoch': time.time(),
                 'files': [], 'omitted': [], 'errors': [], 'payload_bytes': 0,
@@ -312,7 +317,8 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
                          'No media, tensors, model weights, environment dump or automatic upload. '
                          'Archive entries are relative labels. Absolute paths, prompts and credentials are redacted; review before sharing. ' +
                          ('No eligible report files are truncated; originals are unchanged.' if complete else
-                          'Truncated files contain a marker; originals are unchanged.')}
+                          'Truncated files contain a marker; originals are unchanged.') +
+                         ('' if installed else ' No installation folder was chosen: nothing from an installation is included.')}
     with zipfile.ZipFile(output, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
         def add(name, raw, truncated=False):
             data = redactor.data(raw, Path(name).suffix)
@@ -338,41 +344,43 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
                 manifest['errors'].append({'file': name, 'error': redactor.text(str(error))})
 
         machine = {}
-        try:
-            raw, truncated = read_complete(config) if complete else read_bounded(config)
-            if not truncated:
-                machine = json.loads(raw)
-                if not isinstance(machine, dict):
-                    machine = {}
-            add('installation/machine.json', raw, truncated)
-        except (OSError, ValueError) as error:
-            manifest['errors'].append({'file': 'machine.json', 'error': redactor.text(str(error))})
-            if config.is_file() and not is_link(config):
-                add_path('installation/machine.json', config)
-        tuning_state = root / 'tuning/state.json'
-        kernels = root / 'kernel-capabilities.json'
-        if kernels.is_file():
-            add_path('installation/kernel-capabilities.json', kernels)
-        prompt_report = root / 'prompt-vlm-report.json'
-        if prompt_report.is_file():
-            add_path('installation/prompt-vlm-report.json', prompt_report)
-        prompt_runs = root / 'prompt-vlm-runs'
-        if prompt_runs.is_dir() and not is_link(prompt_runs):
-            for path in sorted(prompt_runs.glob('*/prompt-rewrite.json'), key=lambda p: p.stat().st_mtime, reverse=True):
-                if not is_link(path) and not is_link(path.parent):
-                    add_path('prompt-vlm/' + path.parent.name + '.json', path)
-        if tuning_state.is_file():
-            add_path('installation/tuning.json', tuning_state)
-        download_ownership = root / '.freevideo/downloaded-models.json'
-        if download_ownership.is_file():
-            add_path('installation/downloaded-models.json', download_ownership)
-        # Where the desktop and Start menu shortcuts point, or why Windows refused them.
-        shortcut = root / 'launcher/desktop-shortcut.json'
-        if shortcut.is_file() and not is_link(shortcut):
-            add_path('installation/desktop-shortcut.json', shortcut)
-        shortcut_failure = root / 'launcher/desktop-shortcut-failure.json'
-        if shortcut_failure.is_file() and not is_link(shortcut_failure):
-            add_path('installation/desktop-shortcut-failure.json', shortcut_failure)
+        # Without an installation folder, nothing below one is read.
+        if installed:
+            try:
+                raw, truncated = read_complete(config) if complete else read_bounded(config)
+                if not truncated:
+                    machine = json.loads(raw)
+                    if not isinstance(machine, dict):
+                        machine = {}
+                add('installation/machine.json', raw, truncated)
+            except (OSError, ValueError) as error:
+                manifest['errors'].append({'file': 'machine.json', 'error': redactor.text(str(error))})
+                if config.is_file() and not is_link(config):
+                    add_path('installation/machine.json', config)
+            tuning_state = root / 'tuning/state.json'
+            kernels = root / 'kernel-capabilities.json'
+            if kernels.is_file():
+                add_path('installation/kernel-capabilities.json', kernels)
+            prompt_report = root / 'prompt-vlm-report.json'
+            if prompt_report.is_file():
+                add_path('installation/prompt-vlm-report.json', prompt_report)
+            prompt_runs = root / 'prompt-vlm-runs'
+            if prompt_runs.is_dir() and not is_link(prompt_runs):
+                for path in sorted(prompt_runs.glob('*/prompt-rewrite.json'), key=lambda p: p.stat().st_mtime, reverse=True):
+                    if not is_link(path) and not is_link(path.parent):
+                        add_path('prompt-vlm/' + path.parent.name + '.json', path)
+            if tuning_state.is_file():
+                add_path('installation/tuning.json', tuning_state)
+            download_ownership = root / '.freevideo/downloaded-models.json'
+            if download_ownership.is_file():
+                add_path('installation/downloaded-models.json', download_ownership)
+            # Where the desktop and Start menu shortcuts point, or why Windows refused them.
+            shortcut = root / 'launcher/desktop-shortcut.json'
+            if shortcut.is_file() and not is_link(shortcut):
+                add_path('installation/desktop-shortcut.json', shortcut)
+            shortcut_failure = root / 'launcher/desktop-shortcut-failure.json'
+            if shortcut_failure.is_file() and not is_link(shortcut_failure):
+                add_path('installation/desktop-shortcut-failure.json', shortcut_failure)
         for label, directory in [('setup', setup), ('run', selected), ('optimization', optimized)]:
             if directory:
                 for path in report_files(directory):
@@ -391,7 +399,7 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
                     ('git-status', [git, '-C', str(Path(__file__).resolve().parent.parent), 'status', '--porcelain'])]
         pythons = {str(p) for key in ('python', 'comfy_python') if (p := machine.get(key))}
         pythons.update(str(p) for name in ('unified', 'engine', 'encoder')
-                       if (p := venv_python(root / 'envs' / name)).is_file())
+                       if installed and (p := venv_python(root / 'envs' / name)).is_file())
         from .installed_entry import INSTALLED_ONLY
         code = INSTALLED_ONLY + 'import importlib.metadata as m,json; print(json.dumps({"python":sys.version,"packages":{d.metadata["Name"]:d.version for d in m.distributions()}}))'
         for index, python in enumerate(sorted(pythons)):
@@ -399,6 +407,11 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
         for name, command in commands:
             try:
                 result = execution_paths.run(command, capture_output=True, text=True, timeout=15, encoding='utf-8', errors='replace')
+                if name == 'nvidia-smi' and not installed:
+                    # machine.json's gpu_uuid hides the graphics card's identifier everywhere in a report; without an
+                    # installation, the identifiers nvidia-smi names are hidden the same way, here and in the logs after it.
+                    for card in GPU_UUID.findall(result.stdout or ''):
+                        redactor.structured({'gpu_uuid': card})
                 value = {'returncode': result.returncode,
                          'stdout': result.stdout if complete else result.stdout[-FILE_LIMIT:],
                          'stderr': result.stderr if complete else result.stderr[-FILE_LIMIT:]}
@@ -408,17 +421,18 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
                 value = {'error': str(error)}
                 manifest['errors'].append({'command': name, 'error': redactor.text(str(error))})
             add('current/' + name + '.json', json.dumps(value).encode())
-        bootstrap = io_path(bootstrap_root(root))
-        if not is_link(bootstrap) and (bootstrap / 'bootstrap.log').is_file():
+        bootstrap = io_path(bootstrap_root(root)) if installed else None
+        if installed and not is_link(bootstrap) and (bootstrap / 'bootstrap.log').is_file():
             add_path('bootstrap/bootstrap.log', bootstrap / 'bootstrap.log')
         if windows():
-            from .curl_windows import inspect as inspect_curl
-            add_path('bootstrap/curl-diagnostic.json', bootstrap / 'curl-diagnostic.json')
-            try:
-                curl_state = inspect_curl(dict(os.environ, FREEVIDEO_HOME=plain(root)))
-            except (OSError, ValueError, RuntimeError) as error:
-                curl_state = dict(status='CURL_DIAGNOSTIC_FAILED', exception=type(error).__name__)
-            add('current/curl.json', json.dumps(curl_state).encode())
+            if installed:
+                from .curl_windows import inspect as inspect_curl
+                add_path('bootstrap/curl-diagnostic.json', bootstrap / 'curl-diagnostic.json')
+                try:
+                    curl_state = inspect_curl(dict(os.environ, FREEVIDEO_HOME=plain(root)))
+                except (OSError, ValueError, RuntimeError) as error:
+                    curl_state = dict(status='CURL_DIAGNOSTIC_FAILED', exception=type(error).__name__)
+                add('current/curl.json', json.dumps(curl_state).encode())
             from .desktop_runtime import launcher_root
             gui_runs = io_path(launcher_root()) / 'runs'
             if gui_runs.is_dir() and not is_link(gui_runs):
@@ -439,8 +453,8 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
         # the generic "all package sources failed" line in a support report.
         # Include the most recent bounded runs on every platform; package
         # manager output is already redacted and capped by ``report_files``.
-        host_runs = root / 'launcher' / 'host-runs'
-        if host_runs.is_dir() and not is_link(host_runs):
+        host_runs = root / 'launcher' / 'host-runs' if installed else None
+        if installed and host_runs.is_dir() and not is_link(host_runs):
             recent = sorted((p for p in host_runs.iterdir() if p.is_dir() and not is_link(p)),
                             key=lambda p: p.name)[-3:]
             for host_run in recent:
@@ -463,9 +477,10 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
         # source ComfyUI served: a missing or changed file explains a page
         # without FreeVideo's styles or workspace.
         for name in ('page-check.json', 'page-checks.jsonl', 'workflow-repairs.jsonl'):
-            if (root / 'logs' / name).is_file():
+            if installed and (root / 'logs' / name).is_file():
                 add_path('logs/' + name, root / 'logs' / name)
-        add('source/web-files.json', json.dumps(web_files(root, machine)).encode())
+        if installed:
+            add('source/web-files.json', json.dumps(web_files(root, machine)).encode())
         add_path('source/dependencies.json', io_path(__file__).with_name('dependencies.json'))
         source = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(io_path(__file__).parent.glob('*.py'))}
         add('source/hashes.json', json.dumps(source).encode())

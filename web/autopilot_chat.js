@@ -1258,7 +1258,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
                 const full = entry.errorCode === 'session_full';
                 retry.textContent = full ? t('New chat', '新对话') : t('Retry', '重试');
                 retry.disabled = entry.sending || (full ? creating : !sendingAllowed());
-                tip(retry, full ? 'newChatError' : 'retry', t, {why: !retry.disabled ? '' : t(...(entry.sending ? WHY.sending : full ? WHY.creating : state.agent.connected === true ? WHY.notListening : WHY.notConnected))});
+                tip(retry, full ? 'newChatError' : 'retry', t, {why: !retry.disabled ? '' : t(...(entry.sending ? WHY.sending : full || creating ? WHY.creating : state.agent.connected === true ? WHY.loading : WHY.notConnected))});
             } else if (status) { status.remove(); status = null; }
         }};
     }
@@ -1825,11 +1825,9 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
         side_.update(tasks, {current: state.current});
         drawStage(); drawSummary(tasks);
         tasksDot.hidden = !tasks.some(row => WORKING.includes(row.job.status));
-        const sendable = sendingAllowed();
         attachButton.disabled = builtinScene(); tip(attachButton, 'attach', t, {why: attachButton.disabled ? t(...WHY.sceneOnly) : ''});
         input.disabled = !(state.agent.connected === true || builtinScene() && !!state.session) || creating || !!selectedSession && selectedSession !== state.session;
-        input.placeholder = builtinScene() ? t(...SCENE_TEXT.describe)
-            : state.agent.connected === true && !sendable ? t('Ask the assistant to continue in its own window', '请在助手的窗口里让它继续') : t('Tell the assistant…', '对助手说…');
+        input.placeholder = builtinScene() ? t(...SCENE_TEXT.describe) : t('Tell the assistant…', '对助手说…');
         refreshSend();
         if (focusSession === state.session && focusSession && !input.disabled && active()) { focusSession = null; input.focus(); }
         if (stick) { pinned = true; scroller.scrollTop = scroller.scrollHeight; down.hidden = true; }
@@ -1906,9 +1904,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
             if (draftSession === entry.session) renderStrip();
         }
     }
-    const waitingNotice = code => (code ? code === 'not_listening' : state.agent.connected === true)
-        ? t('Will send when the assistant is back', '等助手回来后自动发送')
-        : t('Will send when the assistant connects', '等助手连上后自动发送');
+    const waitingNotice = () => t('Will send when the assistant connects', '等助手连上后自动发送');
     async function send(text, original = null, draft = null, automatic = false, attachments = null) {
         text = String(text).trim();
         original ||= pending.find(entry => entry.session === (state.session ?? null) && entry.text === text && (entry.error || entry.sending || entry.automatic));
@@ -1971,11 +1967,10 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
             entry.automatic = waiting && !exhausted;
             const explanation = refused || error && !waiting ? t('Not sent: ', '没发出去：') + failureReason({error}, t)
                 : exhausted ? t('Not sent. Click "Retry".', '没有发出，请点“重试”。')
-                : waiting ? waitingNotice(error?.code) : t('The connection is unstable. Click "Retry".', '网络不稳，请点“重试”。');
+                : waiting ? waitingNotice() : t('The connection is unstable. Click "Retry".', '网络不稳，请点“重试”。');
             entry.error = waiting || /^(Not sent|没发出|没有发出)/.test(explanation) ? explanation : t('Could not send: ', '没有发送成功：') + explanation;
             if (entry.session === state.session) {
                 if (waiting && error?.code === 'not_connected') state = {...state, agent: {connected: false, name: null}};
-                if (waiting && error?.code === 'not_listening') state = {...state, agent: {...state.agent, listening: false}};
                 say(entry.errorCode === 'session_full' ? '' : explanation);  // the failed bubble carries the report button
             }
             return false;

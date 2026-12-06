@@ -964,10 +964,12 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
             if (before && after && after.top - before.top >= half) cut(index);
         }
     }
+    // A wait with no usual length: for free memory before the second pass, or for another task of this FreeVideo.
+    const waitingNow = ended => !ended && ['memory_wait', 'own_wait'].includes(detail?.key);
     function drawActivity(age, ended) {
         // Waiting for memory has no usual length: its line stands alone, with no "so far (usually about …)". The
         // loading after it is a segment of its own, timed from its start.
-        const paused = !ended && age > 15 && !['memory_wait', 'own_wait'].includes(detail?.key);
+        const paused = !ended && age > 15 && !waitingNow(ended);
         const base = ended ? (overall.status === 'complete' || state.phase === 'complete' ? savedText() : t('Stopped', '已停止'))
             : paused ? detail?.text || stageText() : stageText();
         if (label.textContent !== base) renderLabel(base, base === labelText ? labelParts : null);
@@ -1111,12 +1113,15 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
             }
         }
         remainingAt = now();
+        // While a video waits for memory or for another task of this FreeVideo, how long that wait takes is not known
+        // and no estimate counts it: no time left is shown until the work starts again, and the estimate goes on behind.
+        const waiting = waitingNow(ended);
         // The editor's bar reads this number, so both places always show the same time.
-        eta.hidden = remainingSeconds === null;
+        eta.hidden = remainingSeconds === null || waiting;
         // Past the shown time the line says so once, instead of a number that only shrinks.
-        late.hidden = !(remainingSeconds === null && remainingRetired && !ended);
+        late.hidden = !(remainingSeconds === null && remainingRetired && !ended && !waiting);
         late.textContent = late.hidden ? '' : t('Taking longer than expected', '比预计久，仍在生成');
-        const etaText = remainingSeconds === null ? '' : remainingSeconds >= 60
+        const etaText = remainingSeconds === null || waiting ? '' : remainingSeconds >= 60
             ? t('About {minutes}\u00a0min left', '预计还需约 {minutes}\u00a0分钟', { minutes: Math.ceil(remainingSeconds / 60) })
             : t('Less than a minute left', '预计还需不到 1\u00a0分钟');
         const initial = remainingSeconds !== null && estimateSource === 'similar';
@@ -1126,7 +1131,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         }
         // The bar takes the number behind the words on screen: while the shown minutes wait out their
         // spacing, the seconds wait with them.
-        if (remainingSeconds === null) delete eta.dataset.seconds;
+        if (remainingSeconds === null || waiting) delete eta.dataset.seconds;
         else if (eta.textContent === etaText) eta.dataset.seconds = String(Math.ceil(remainingSeconds));
         elapsed.hidden = false; times.hidden = elapsed.hidden && eta.hidden;
         drawStall(age, ended);
@@ -1312,7 +1317,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         // displayed integer. Browser CSS transition geometry is not simulated.
         return {percent: visible ? countShown : null,
             bar: visible && element.dataset.counted === 'true' ? shownFraction : null,
-            remaining_seconds: visible ? remainingSeconds : null,
+            remaining_seconds: visible && !eta.hidden ? remainingSeconds : null,
             remaining_text: visible && !eta.hidden ? eta.textContent : null,
             label: visible ? label.textContent : '', status: visible ? status.textContent : '',
             long_stall: !stall.hidden,

@@ -170,11 +170,12 @@ def placements(machine, usage, *, kind='video', width=1344, height=768, frames=2
     current = dict(idle, vram_free=max(0, idle['vram_free'] - usage['vram']),
                    ram_available=max(0, idle['ram_available'] - usage['ram']))
     if kind == 'image':
-        from .image_gen.image_policy import FLOOR_MARGIN, plan_image
+        from .image_gen.image_policy import FLOOR_MARGIN, plan_image, windows_decode_margin
         def plan(value):
             return plan_image(gpu_budget_bytes=value['vram_free'], host_available_bytes=value['ram_available'],
                               width=width, height=height, reference_pixels=reference_pixels,
-                              floor_margin_bytes=FLOOR_MARGIN).to_dict()
+                              floor_margin_bytes=FLOOR_MARGIN,
+                              untiled_decode_margin_bytes=windows_decode_margin()).to_dict()
         base, occupied = plan(idle), plan(current)
         worse = base['feasible'] and occupied['feasible'] and (any(
             occupied[key] < base[key] for key in ('dit_resident_layers', 'te_resident_layers',

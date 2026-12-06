@@ -5,9 +5,13 @@ queued in ComfyUI (the FreeVideo node, or the multi-GPU front when the node runs
 and a picture. The Agent's own jobs keep their own durable records and are not written twice; a long video the Agent
 asked for is still recorded once, as its chain.
 
+While a creation-panel video runs, running() names it, and the run's own record keeps that name, so a run cut off
+without an end can still be listed (interrupted_runs.py).
+
 Only ids, short codes, times and a saved video's library id are passed on, and jobs_journal drops anything else.
 Nothing here ever raises: a record that cannot be written never touches the job.
 """
+import contextvars
 import functools
 import logging
 import re
@@ -16,6 +20,13 @@ from pathlib import Path, PurePosixPath
 
 _LOG = logging.getLogger(__name__)
 LIBRARY = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
+_RUNNING = contextvars.ContextVar('freevideo_running_video', default=None)
+
+
+def running():
+    """The creation-panel video the FreeVideo node is making now, as dict(id, origin), or None: a long video's part,
+    a run outside ComfyUI, or no run."""
+    return _RUNNING.get()
 
 
 def output_root():
@@ -82,6 +93,7 @@ def video_node(execute):
     @functools.wraps(execute)
     def run(cls, *args, **kwargs):
         context = _video_start(cls)
+        named = _RUNNING.set(dict(id=context['id'], origin=context['origin']) if context else _worker_video(cls))
         try:
             output = execute(cls, *args, **kwargs)
         except BaseException as error:
@@ -89,6 +101,8 @@ def video_node(execute):
                 ended(context['id'], 'video', 'cancelled' if interrupted(error) else 'failed', origin=context['origin'],
                       started_at=context['started_at'], failure=None if interrupted(error) else failure_code(error))
             raise
+        finally:
+            _RUNNING.reset(named)
         if context is not None:
             ended(context['id'], 'video', 'done', origin=context['origin'], started_at=context['started_at'],
                   result=library_id(_summary_video(output)))
@@ -111,6 +125,27 @@ def _video_start(cls):
             return None
         agent = str(getattr(server, 'client_id', '') or '').startswith('agent:')
         return dict(id=str(prompt_id), origin='agent' if agent else 'page', started_at=time.time())
+    except Exception:
+        return None
+
+
+def _worker_video(cls):
+    """running() in a multi-GPU worker: the id the control process gave the request, and where it came from."""
+    try:
+        from .comfy_environment import executor_device
+        if not executor_device():
+            return None
+        from server import PromptServer
+        server = PromptServer.instance
+        from .comfy_chain import block_context
+        if block_context(server, cls.hidden.unique_id) is not None:
+            return None
+        queued, _ = server.prompt_queue.get_current_queue()
+        pool = next(row for row in queued if row[1] == server.last_prompt_id)[3].get('freevideo_pool') or {}
+        if not pool.get('task_id'):
+            return None
+        agent = str(pool.get('client_id') or '').startswith('agent:')
+        return dict(id=str(pool['task_id']), origin='agent' if agent else 'page')
     except Exception:
         return None
 

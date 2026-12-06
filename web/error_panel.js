@@ -1,5 +1,5 @@
 // Shared by the Studio and graph view. Text only; never render exception HTML.
-import { holdNames, holdShortWordsIn, plainText } from './i18n.js';
+import { holdNames, holdShortWordsIn, pageLanguage, plainText } from './i18n.js';
 import {readOtherUsage, otherUsageText} from './other_usage.js';
 import {pageRepair, repairAction, repairButton} from './repair_hint.js';
 import {detectBrowserExtension, browserExtensionAdvice, extensionSteps, isNetworkTypeError, connectionLostText, engineNotRunning, engineNotRunningText, engineNotResponding, engineNotRespondingText, isRequestTimeout, requestTimeoutText, requestTimeoutAction} from './browser_extension.js';
@@ -7,7 +7,7 @@ import {SAMPLING_EFFORTS, STEP_CACHES, UPSCALE_FACTORS, tableLevel} from './samp
 import {failureIssue, failureStage} from './failure_issue.js';
 import {knownEngineExit, knownLoopStalls} from './engine_exit.js';
 import {BUSY_TASKS, ownBusyTask} from './busy_tasks.js';
-import {focusReportTip, hideReportTip, reportIssue, showReportTip} from './report_issue.js';
+import {focusReportTip, hideReportTip, reportIssue, showReportTip, reportFetchError, saveReport, REPORT_GONE} from './report_issue.js';
 import { skin } from './glass/library.js';
 const reports = new WeakSet();
 const captured = new WeakMap();
@@ -724,7 +724,9 @@ export function failureAdvice(value, t, known = knownError(value)) {
         return row('download', ['Download needs attention', '下载未完成'],
             ['A transfer failed or its received data did not match the expected file.', '传输中断，或收到的数据与预期文件不一致。'],
             ['Choose another download source in Settings and retry; download progress is kept.', '可在设置中切换下载源后重试，下载进度会保留。']);
-    if (/ModuleNotFoundError|No module named|DLL load failed/i.test(text))
+    // torchvision says this when its native library did not load: a missing or changed file, or a torchvision that
+    // does not match the installed PyTorch. Repair compares the versions and puts the pinned files back.
+    if (/ModuleNotFoundError|No module named|DLL load failed|operator torchvision::\w+ does not exist/i.test(text))
         return row('dependencies', ['A runtime component could not load', '运行组件无法加载'],
             ['A component needed to run FreeVideo could not load.', 'FreeVideo 所需的运行组件未能加载。'],
             ['Select "Repair" in the launcher under Settings > Environment. If it still fails, export the report and send it to us.', '可在启动器“设置 → 环境”里点“修复”。仍然失败时，请导出报告并发给我们。']);
@@ -817,6 +819,61 @@ function showFailureDialog(report, t) {
     activeDialog = dialog; dialog.showModal();
 }
 
+// A video cut off by a restart or a power loss (its line in the finished-job record carries the id of its diagnostic
+// report): there is no generation screen to go back to, so this says what happened and gives the report.
+export function showCutOffVideo(t, {report, fetchApi}) {
+    ensureFailureStyle();
+    activeDialog?.close();
+    const name = t("The video didn't finish", '这段视频未完成');
+    const dialog = document.createElement('dialog'); dialog.className = 'fv-failure-dialog'; dialog.setAttribute('aria-label', name);
+    const card = document.createElement('section'); card.className = 'fv-failure fv-failure-cut-off';
+    const head = document.createElement('div'); head.className = 'fv-failure-head';
+    const title = document.createElement('strong'); title.textContent = name; head.append(title);
+    const explanation = document.createElement('p');
+    // One video with no finished part to point to: a long video made in parts never gets here (job_record.running).
+    explanation.textContent = t('FreeVideo restarted while this video was being generated, so it was not finished. Generate it again.', 'FreeVideo 在生成过程中重新启动，这段视频未能完成，请重新生成。');
+    holdShortWordsIn(explanation);
+    // Chinese lines break between phrases, not inside a word (see the CSS).
+    card.lang = pageLanguage();
+    const status = document.createElement('p'); status.setAttribute('role', 'status'); status.hidden = true;
+    card.append(head, explanation, status);
+    const footer = document.createElement('div'); footer.className = 'fv-failure-footer';
+    const actions = document.createElement('div'); actions.className = 'fv-failure-actions fv-failure-buttons';
+    const download = document.createElement('button'); download.type = 'button'; download.textContent = t('Export report', '导出报告');
+    const github = document.createElement('button'); github.type = 'button'; github.className = 'fv-failure-github';
+    github.textContent = t('Report a problem', '提交问题');
+    const fetchReport = async () => {
+        const response = await fetchApi(`/freevideo/report/${encodeURIComponent(report)}`, {cache: 'no-store'});
+        if (!response.ok) throw reportFetchError(response);
+        return response.blob();
+    };
+    const save = async (button, then) => {
+        button.disabled = true; status.hidden = false; status.textContent = t('Preparing report…', '正在整理报告…');
+        try {
+            const blob = await fetchReport();
+            await saveReport(blob);
+            status.hidden = true; button.disabled = false;
+            if (dialog.open) then?.(blob);
+        } catch (error) {
+            status.textContent = error?.gone ? t(...REPORT_GONE) : t('The report is unavailable. Try again.', '报告暂不可用，请重试。');
+            button.disabled = Boolean(error?.gone);
+        }
+    };
+    download.onclick = () => save(download);
+    // As on a failure card: the file is saved first, and the tip opens the form it is dragged into.
+    github.onclick = () => save(github, blob => showReportTip(footer, github, t,
+        {mode: 'downloaded', submit: () => reportIssue(async () => blob, null, {save: false})}));
+    actions.append(download, github);
+    const close = document.createElement('button'); close.type = 'button'; close.className = 'fv-failure-primary';
+    close.textContent = t('Close', '关闭'); close.autofocus = true; close.onclick = () => dialog.close();
+    footer.append(actions, close);
+    dialog.append(card, footer);
+    dialog.onclose = () => { if (activeDialog === dialog) activeDialog = null; dialog.remove(); };
+    document.body.append(dialog);
+    if (typeof dialog.showModal !== 'function') { dialog.remove(); return; }
+    activeDialog = dialog; dialog.showModal();
+}
+
 // PyTorch ends its MPS out-of-memory message by suggesting a watermark setting
 // that may make the system fail; the card advises otherwise. Only the shown
 // cause drops it: the technical details and the report keep the original text.
@@ -878,7 +935,7 @@ function ensureFailureStyle() {
 .fv-failure code{display:inline-block;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:inherit;white-space:nowrap;background:var(--fv-raised);border-radius:var(--fv-r-xs,3px);padding:0 3px}
 .fv-failure-dialog{box-sizing:border-box;font-size:14px;width:min(560px,94vw);max-height:88vh;overflow:auto;padding:22px 24px;border:1px solid var(--fv-border,#45454a);border-radius:var(--fv-r-lg,16px);background:var(--fv-bg,#202126);color:var(--fv-ink,#eee);box-shadow:0 24px 80px #0008}
 .fv-failure-dialog::backdrop{background:#070a0db8;backdrop-filter:blur(6px)}.fv-failure-dialog>.fv-failure{border:0;margin:0 0 16px;padding:0}.fv-failure-dialog>button,.fv-failure-dialog .fv-failure-primary{display:block;margin-left:auto;background:var(--fv-accent,#6db8fa);border-color:var(--fv-accent,#6db8fa);color:var(--fv-bg,#111720);font-weight:var(--fv-semibold,600)}
-.fv-failure .fv-extension-steps{font-size:14px;line-height:1.6}.fv-failure-reload{order:-1}.fv-failure .fv-failure-copy{margin-top:8px}.fv-failure-footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.fv-failure-footer>.fv-failure-actions{margin-right:auto}
+.fv-failure-cut-off:lang(zh)>p{word-break:keep-all;overflow-wrap:anywhere}.fv-failure .fv-extension-steps{font-size:14px;line-height:1.6}.fv-failure-reload{order:-1}.fv-failure .fv-failure-copy{margin-top:8px}.fv-failure-footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.fv-failure-footer>.fv-failure-actions{margin-right:auto}
 .fv-failure-fold{border-top:1px solid var(--fv-border,#45454a);margin-top:12px;padding-top:2px}.fv-failure-fold>summary{display:flex;align-items:center;gap:8px;min-height:var(--fv-h-sm,32px);margin:0;list-style:none;cursor:pointer;color:var(--fv-muted,#bbb);font-size:13px}.fv-failure-fold>summary::-webkit-details-marker{display:none}
 .fv-failure-chevron{flex:none;width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);transition:transform .2s}.fv-failure-fold[open]>summary>.fv-failure-chevron{transform:rotate(45deg)}
 .fv-failure-dialog .fv-failure-head{display:block;margin-bottom:6px}.fv-failure-dialog .fv-failure-head>strong{font-size:16px;line-height:1.5}

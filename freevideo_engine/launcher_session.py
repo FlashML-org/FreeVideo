@@ -370,6 +370,10 @@ class Session:
     def explain_busy(self):
         self.action_notice = 'busy'
 
+    def folder_chosen(self):
+        """An installation folder has been chosen (engine_root() answers instead of asking for one)."""
+        return bool(self.form['engine'].strip() or self.form['new_comfy'] or self.form['comfy'].strip())
+
     def engine_root(self):
         if self.form['engine'].strip():
             return Path(plain(resolved(Path(self.form['engine']).expanduser())))
@@ -1791,7 +1795,9 @@ class Session:
         if self.report['status'] == 'running':
             return
         from .diagnostics import collect, Redactor
-        root = self.engine_root()
+        # Before an installation folder is chosen, the report holds the launcher's own logs, the error and this computer's
+        # summary: the people who cannot install yet are the ones who most need to send one.
+        root = self.engine_root() if self.folder_chosen() else None
         # Capture the failure and selected logs before another action changes
         # the screen. Collection does not need a working Python/GPU runtime.
         notes = self.diagnostic_error()
@@ -1814,7 +1820,7 @@ class Session:
                 # The count is read here, off the window's thread, when no ComfyUI start has read it.
                 from .launcher_issue import cuda_lines
                 text = notes + ''.join('\n' + line for line in cuda_lines(notes, read=True))
-                result = collect(root, root / 'machine.json', None, partial,
+                result = collect(root, root / 'machine.json' if root is not None else None, None, partial,
                                  complete=True, extra_files=logs, notes=text, progress=packed)
                 if partial != target:
                     replacing = True

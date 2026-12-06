@@ -124,7 +124,7 @@ TEXT_SCHEMA = 1
 # this number: it fails on any change to them until the ledger records whether the number was raised and why.
 # Modules these files call into (original_audio and guide_audio from media_request and media_encoding, ComfyUI
 # itself) are not fingerprinted: a change there that alters the conditioning raises the number by hand.
-ENCODING_VERSION = 1
+ENCODING_VERSION = 2
 ENCODING_FILES = ('encode_worker.py', 'encoder_lowmem.py', 'encoder_precision.py', 'encoder_checkpoint.py',
                   'encoder_workspace.py', 'encoder_memory.py', 'conditioning.py', 'media_request.py',
                   'media_encoding.py')

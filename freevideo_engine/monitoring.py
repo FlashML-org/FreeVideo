@@ -1,5 +1,6 @@
 """Whole-device NVML sampling; values include driver reservations."""
 import bisect
+from collections import deque
 import csv
 import ctypes
 import json
@@ -646,6 +647,64 @@ class Monitor:
                 'sampling_interval_seconds': self.interval, 'samples': self.count,
                 'sampling_errors': self.errors, 'sample_csv': str(self.path)}
 
+
+
+# The columns of a monitor's sample file that a report may carry, and the number each cell must be.
+SAMPLE_COLUMNS = ('epoch_seconds', 'monotonic_seconds', 'used_bytes', 'total_bytes', 'gpu_util_percent', 'temperature_c',
+                  'power_mw', 'sm_clock_mhz', 'memory_clock_mhz', 'clock_reason_mask', 'other_programs_percent',
+                  'freevideo_helpers_percent')
+SAMPLE_NUMBER = re.compile(rb'-?[0-9]{1,20}(?:\.[0-9]{1,12})?(?:[eE][-+]?[0-9]{1,3})?')
+# About the last five minutes at the monitor's 20 samples a second.
+SAMPLE_ROWS = 6000
+
+
+def last_samples(csv_path, *, rows=SAMPLE_ROWS, limit_bytes=64 * 2**20):
+    """The last samples of a monitor's file, as numbers only, for the report of a run that was cut off.
+
+    Only the known columns are read, and a line with anything but a number or an empty cell in one of them is left out:
+    so is the tail a power loss leaves half written or zero-filled. The times are rounded to milliseconds.
+    dict(file, columns, rows, total_rows), or None without a readable sample."""
+    path = io_path(csv_path)
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        size = path.stat().st_size
+        with path.open('rb') as handle:
+            header = handle.readline(4096)
+            if size - len(header) > limit_bytes:
+                handle.seek(size - limit_bytes)
+                handle.readline()
+            body = handle.read(limit_bytes)
+    except OSError:
+        return None
+    names = header.strip().decode('ascii', 'replace').split(',')
+    kept = [(index, name) for index, name in enumerate(names) if name in SAMPLE_COLUMNS]
+    if not kept:
+        return None
+    found, total = deque(maxlen=rows), 0
+    # The last piece has no line end: it is empty, or a line cut in the middle.
+    for line in body.split(b'\n')[:-1]:
+        cells = line.rstrip(b'\r').split(b',')
+        if len(cells) != len(names):
+            continue
+        values = []
+        for index, name in kept:
+            cell = cells[index].strip()
+            if not cell:
+                values.append(None)
+            elif not SAMPLE_NUMBER.fullmatch(cell):
+                break
+            elif name.endswith('_seconds'):
+                values.append(round(float(cell), 3))
+            else:
+                number = float(cell)
+                values.append(int(number) if number.is_integer() else number)
+        else:
+            found.append(values)
+            total += 1
+    if not found:
+        return None
+    return dict(file=path.name, columns=[name for _, name in kept], rows=list(found), total_rows=total)
 
 
 def step_activity(csv_path, steps, *, limit_bytes=64 * 2**20):

@@ -10,7 +10,7 @@ import { errorText, failureAdvice } from './error_panel.js';
 import { createImageGenClient, imageGenError, imageReportBar, lostEngineText, setReasonText, WAITING_TEXT } from './image_generation.js';
 import { exitCause, newEngineExit, watchEngineExit } from './engine_exit.js';
 import { saveGeneratedImage } from './image_library.js';
-import { isChinese, translator } from './i18n.js';
+import { isChinese, pageLanguage, translator } from './i18n.js';
 import { shownRewrite } from './prompt_sections.js';
 
 const cn = isChinese();
@@ -196,6 +196,8 @@ function reasonLong(row) {
     // A picture: why FreeVideo went away, as far as the launcher saw it end, and what next.
     if (row.kind === 'image' && (code === 'engine_closed' || code === 'engine_restarted')) return lostEngineText(code, row.failure?.cause, t).join(t(' ', ''));
     if (code === 'engine_closed') return lostEngineText(code, row.failure?.cause, t).join(t(' ', ''));
+    // One video cut off by a restart has no finished part to point to; a long video made in parts may.
+    if (row.kind === 'video' && row.status === 'interrupted') return t('FreeVideo restarted while this video was being generated, so it was not finished. Generate it again.', 'FreeVideo 在生成过程中重新启动，这段视频未能完成，请重新生成。');
     if (code === 'engine_restarted' || row.status === 'interrupted') return t('FreeVideo restarted while this was being made, so it did not finish. Finished parts are in your creations.', 'FreeVideo 在生成过程中重新启动，这次未完成。已经完成的部分在作品里。');
     if (row.kind === 'image') return imageGenError(code, row.failure, t) || t('The image did not finish.', '这张图片未完成。');
     // The engine's own text is raw; it goes through the same advice as the create panel, and an unknown cause says so.
@@ -637,6 +639,7 @@ export function installTaskFloat() {
             const title = el('b'), text = el('p', 'fv-selectable'), acts = el('div', 'sgf-acts');
             title.textContent = row.kind === 'image' ? t("The image didn't finish", '这张图片未完成') : t("The video didn't finish", '这段视频未完成');
             setReasonText(text, reasonLong(row));
+            if (row.kind === 'video' && row.status === 'interrupted') { box.classList.add('sgf-cut'); box.lang = pageLanguage(); }
             const report = row.failure?.report_id || row.meta?.report_id;
             if (report && row.kind === 'image') {
                 const holder = el('span', 'sgf-report');
