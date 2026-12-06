@@ -61,6 +61,13 @@ NO_WORD_BOUNDARY = re.compile('[%s]' % ''.join('%s-%s' % (chr(low), chr(high)) f
 
 LORA_FILE_ERROR = re.compile(r'(\bThe LoRA \\*")[^\n]*?(\\*" is (?:not in your ComfyUI loras folders|not a \.safetensors file))')
 
+LORA_FILE_PLACEHOLDER = re.compile(r'\bThe LoRA "<LoRA file>"( is (?:not in your ComfyUI loras folders|not a \.safetensors file))')
+
+
+def plain_lora_file(text):
+    """A report keeps the placeholder; text a person reads says "the selected LoRA file" instead of a template mark."""
+    return LORA_FILE_PLACEHOLDER.sub(r'The selected LoRA file\1', text)
+
 
 MEDIA_KEYS = frozenset(('image', 'images', 'audio', 'video', 'filename', 'file_name', 'reference', 'references',
                         'reference_image', 'reference_audio', 'reference_video', 'first_frame', 'last_frame', 'input_file', 'media'))

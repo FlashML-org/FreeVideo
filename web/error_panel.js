@@ -85,7 +85,7 @@ const PLAIN_ERRORS = [
             'Unsupported LoRA tensor (no patches are ignored): ', 'Adapter contains no LoRA factors', 'Expected matching 2-D LoRA factors', 'Incomplete LoRA pair'],
         title: ['This LoRA cannot be used', '此 LoRA 无法使用'],
         summary: ['This LoRA is not made for the FreeVideo model. Turn it off or remove it, then generate again.', '此 LoRA 不适用于 FreeVideo 的模型。请关闭或移除后重新生成。']},
-    {key: 'lora-missing', message: 'This LoRA is not in your ComfyUI loras folders.', prefixes: ['The LoRA "'],
+    {key: 'lora-missing', message: 'This LoRA is not in your ComfyUI loras folders.', prefixes: ['The LoRA "', 'The selected LoRA file is not in your ComfyUI loras folders', 'The selected LoRA file is not a .safetensors file'],
         aliases: ['Select an available safetensors LoRA from your ComfyUI model folders'],
         title: ['The selected LoRA file could not be found', '未能找到所选的 LoRA 文件'],
         summary: ['The LoRA file was removed, renamed or is not a .safetensors file. Choose another LoRA or turn this one off, then generate again.',
