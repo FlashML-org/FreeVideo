@@ -248,6 +248,8 @@ class VideoWarmer:
         # The worker is kept as after a video: released when idle, under pressure or for another task.
         owner.finished(warm=True, gpu=machine.get('gpu_uuid'))
         self.wait_for_file_read(halt)
+        if halt.is_set():
+            return dict(placed, state='cancelled')
         return dict(placed, video_files=self.read_ahead(root, machine, encoder=False)['state'])
 
     @staticmethod
