@@ -227,11 +227,11 @@ export function createVoicePanel(host, controller, {t}) {
                     cut.onclick = () => controller.shorten(line.id); extra.push(cut);
                 }
             } else if (voice.isBlank(value) && current.silenced.has(line.id)) {
-                extra.push(el('span', 'fv-ed-voice-silent', t('No words in this line. Its original voice is removed and the stretch is silent. Choose Original to hear it again.', '这句没有台词，原声已去掉，该段现为静音。选择“原声”可重新听到。')));
+                extra.push(el('span', 'fv-ed-voice-silent', t('No words in this line. Its original voice has been removed and this part is silent. Choose Original to hear it again.', '这句没有台词，原声已去掉，该段现为静音。选择“原声”可重新听到。')));
             } else if (voice.isBlank(value) && changedIds.has(line.id)) {
-                extra.push(el('span', 'fv-ed-voice-silent', t('No words in this line. When dubbed, its original voice is removed and the stretch is silent.', '这句没有台词。配音后将去掉这里的原声，该段保持静音。')));
+                extra.push(el('span', 'fv-ed-voice-silent', t('No words in this line. After dubbing, its original voice is removed and this part is silent.', '这句没有台词。配音后将去掉这里的原声，该段保持静音。')));
             } else if (result?.state === 'placed' && result.short) extra.push(el('span', 'fv-ed-voice-short', t('Shorter than the original, with a pause after it', '比原句短，句尾留有空白')));
-            entry.extra.replaceChildren(...extra); entry.extra.hidden = !extra.length;
+            entry.extra.replaceChildren(...extra); entry.extra.hidden = !extra.length; entry.extra.dataset.silent = String(extra.some(item => item.classList?.contains('fv-ed-voice-silent')));
             return entry.wrap;
         }));
         if (held?.isConnected && document.activeElement !== held) held.focus({preventScroll: true});

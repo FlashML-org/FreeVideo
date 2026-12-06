@@ -30,8 +30,12 @@
 .fv-ed-voice-extra[hidden]{display:none}
 .fv-ed-voice-over{color:var(--fv-warn,#e0a84a)}
 .fv-ed-voice-old,.fv-ed-voice-short{color:var(--fv-muted)}
-.fv-ed-voice-silent{color:var(--fv-ink)}
-.fv-ed-voice-line[data-silent=true] .fv-ed-voice-text{border-style:dashed}
+.fv-ed-voice-silent{flex:1;min-width:0;color:var(--fv-ink)}
+/* The note of a silenced line starts at the left edge of its box (time column 44 + gaps 8 + 8) and stands 4 px below it, in the tray too. */
+.fv-ed-voice-line .fv-ed-voice-extra[data-silent=true]{padding-left:60px;margin-top:2px}
+/* A dashed outline of 1 px, 4 px drawn and 4 px open, which the border style cannot give. */
+.fv-editor .fv-ed-voice-line[data-silent=true] textarea.fv-ed-voice-text{border-color:transparent;background-repeat:no-repeat;background-size:100% 1px,100% 1px,1px 100%,1px 100%;background-position:0 0,0 100%,0 0,100% 0;
+ background-image:repeating-linear-gradient(90deg,var(--fv-line2) 0 4px,transparent 4px 8px),repeating-linear-gradient(90deg,var(--fv-line2) 0 4px,transparent 4px 8px),repeating-linear-gradient(0deg,var(--fv-line2) 0 4px,transparent 4px 8px),repeating-linear-gradient(0deg,var(--fv-line2) 0 4px,transparent 4px 8px)}
 .fv-ed-voice-line[data-failed=true] .fv-ed-voice-mark{background:var(--fv-warn,#e0a84a)}
 .fv-editor .fv-ed-voice-link{height:auto;min-height:0;padding:0;border:0;background:transparent;color:var(--fv-accent,#6db8fa);font-size:12px}
 .fv-ed-voice-placeholder{height:36px;border-radius:var(--fv-r-sm);background:var(--fv-border);opacity:.4}
