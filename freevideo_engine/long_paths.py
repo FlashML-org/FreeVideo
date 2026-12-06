@@ -5,6 +5,7 @@ ordinary spelling at configuration, UI and subprocess boundaries.
 """
 import ntpath
 import os
+import functools
 import re
 import unicodedata
 from functools import wraps
@@ -363,8 +364,12 @@ MEDIA_FILE_LIST = re.compile(r"""\[[^\]\n]*?\.""" + MEDIA_EXTENSIONS + r"""(?i:)
 INVALID_MEDIA_FILE = re.compile(r'(?i)(\bInvalid (?:image|audio|video|media|input) file: )[^\n]+')
 QUOTED_MEDIA_NAME = re.compile(r"""(?P<quote>["'`])(?P<stem>[^"'`\n<>]{1,200}?)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?P=quote)""", re.I)
 # The combining marks of a file name (the "e" and the accent a Mac stores apart, Vietnamese, Hindi, Thai): `re` has no \p{M}.
-MARKS = ''.join(chr(code) for code in range(0x300, 0x1F000) if unicodedata.category(chr(code)).startswith('M')) + '\U000e0100-\U000e01ef'
-BARE_MEDIA_NAME = re.compile(r"""(?<![\w""" + MARKS + r"""<>/\\.@-])(?P<stem>[\w""" + MARKS + r"""%+~,-][\w""" + MARKS + r"""%+~,.()-]*)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?![\w""" + MARKS + r"""-])""", re.I)
+
+@functools.cache
+def bare_media_name():
+    """The pattern for a name standing alone, built on the first report (the marks take about 30 ms to list)."""
+    marks = ''.join(chr(code) for code in range(0x300, 0x1F000) if unicodedata.category(chr(code)).startswith('M')) + '\U000e0100-\U000e01ef'
+    return re.compile(r"""(?<![\w""" + marks + r"""<>/\\.@-])(?P<stem>[\w""" + marks + r"""%+~,-][\w""" + marks + r"""%+~,.()-]*)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?![\w""" + marks + r"""-])""", re.I)
 
 
 def media_names_removed(text):
@@ -372,4 +377,4 @@ def media_names_removed(text):
     text = MEDIA_FILE_LIST.sub('[<FILES REMOVED>]', text)
     text = INVALID_MEDIA_FILE.sub(r'\1<FILE>', text)
     text = QUOTED_MEDIA_NAME.sub(lambda m: m.group('quote') + media_name(m.group('stem') + m.group('ext')) + m.group('quote'), text)
-    return BARE_MEDIA_NAME.sub(lambda m: media_name(m.group('stem') + m.group('ext')), text)
+    return bare_media_name().sub(lambda m: media_name(m.group('stem') + m.group('ext')), text)
