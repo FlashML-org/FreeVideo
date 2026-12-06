@@ -19,6 +19,7 @@ import platform
 from . import execution_paths
 from . import long_paths
 from . import host_arch
+from . import engine_text
 from .long_paths import io_path, resolved, plain, plain_text, AUTHORIZATION, EMAIL
 from . import report_addresses
 from . import __version__
@@ -90,11 +91,26 @@ class Redactor:
         self.secrets = set()
         self.files = set()
         self.names = set()
+        self.known = set()   # what a person called things, as written (lower case, spaces joined)
 
-    def structured(self, value):
+    NAME_LABEL = '<NAME REMOVED>'
+
+    def _own_name(self, text):
+        return isinstance(text, str) and ' '.join(text.split()).lower() in self.known
+
+    def structured(self, value, parent=None):
+        """The report's data with prompts, secrets, paths and file names taken out. A name a person gave (learn_names)
+        is replaced where it is written, in its field, a character's key or a cast list; it is searched for in text
+        only where no field says so."""
         if isinstance(value, dict):
             result = {}
             for key, item in value.items():
+                if parent == 'characters' and self._own_name(key):
+                    key = self.NAME_LABEL if self.NAME_LABEL not in value else key
+                lowered = str(key).lower()
+                if self._own_name(item) and (lowered in NAME_KEYS or (lowered == 'name' and parent not in MACHINE_KEYS)):
+                    result[key] = self.NAME_LABEL
+                    continue
                 if key.lower() in ('prompt', 'negative_prompt', 'prompt_text'):
                     if isinstance(item, str) and item:
                         self.prompts.add(item)
@@ -109,10 +125,11 @@ class Redactor:
                 elif self._path_key(key) and isinstance(item, str):
                     result[key] = self.path(item)
                 else:
-                    result[key] = self.structured(item)
+                    result[key] = self.structured(item, str(key).lower())
             return result
         if isinstance(value, list):
-            return [self.structured(item) for item in value]
+            return [self.NAME_LABEL if parent == 'cast' and self._own_name(item) else self.structured(item, parent)
+                    for item in value]
         return value
 
     def learn_names(self, value, key=None):
@@ -154,23 +171,28 @@ class Redactor:
             if re.fullmatch(r'[\d.,\s]*', name):
                 return
             if len(name) >= SHORT_PROMPT or (len(name) >= 2 and NO_WORD_BOUNDARY.search(name)):
+                self.known.add(name.lower())
                 self.names.update(self._spellings(name))
                 self.names.add(name.replace(' ', '%20'))
 
     @staticmethod
     def _hide_name(value, name):
-        """Hide a name: a script without word boundaries anywhere; one word only as a whole word (a letter next to it
-        keeps it, a digit or an underscore does not: `Jonq_wedding`); several words in any case, with any spaces between."""
+        """Hide a name wherever it stands but in the engine's own sentences (engine_text, read from the code): a script
+        without word boundaries anywhere; one word only as a whole word (a letter next to it keeps it, a digit or an
+        underscore does not: `Jonq_wedding`); several words in any case, with any spaces between."""
         label = '<NAME REMOVED>'
         if NO_WORD_BOUNDARY.search(name) or '\\u' in name:
-            return value.replace(name, label)
-        words = re.split(r'(?:\s|%20)+', name)
-        body = r'(?:\s|%20)+'.join(re.escape(word) for word in words)
-        if len(words) == 1:
-            left = r'(?<![^\W\d_])' if name[0].isalnum() else ''
-            right = r'(?![^\W\d_])' if name[-1].isalnum() else ''
-            return re.sub(left + body + right, label, value, flags=re.I)
-        return re.sub(body, label, value, flags=re.I)
+            pattern, flags = re.escape(name), 0
+        else:
+            words = re.split(r'(?:\s|%20)+', name)
+            body = r'(?:\s|%20)+'.join(re.escape(word) for word in words)
+            flags = re.I
+            if len(words) == 1:
+                pattern = ((r'(?<![^\W\d_])' if name[0].isalnum() else '') + body
+                           + (r'(?![^\W\d_])' if name[-1].isalnum() else ''))
+            else:
+                pattern = body
+        return re.sub(pattern, lambda found: found.group(0) if engine_text.owned(value, *found.span()) else label, value, flags=flags)
 
     def _learn_text(self, text):
         if text.strip():
