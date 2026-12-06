@@ -1721,6 +1721,31 @@ class Session:
         except (OSError, ValueError, RuntimeError):
             self.compatibility = dict(available=False, level=0, automatic=False)
 
+    def device_change(self):
+        """The saved graphics card against the one the driver lists now: `{before, after}` or None.
+
+        Read again only when machine.json changes (a finished check rewrites it, which ends the notice), so the
+        driver is asked once per installation state and not on every refresh of the page.
+        """
+        try:
+            path = io_path(self.engine_root()) / 'machine.json'
+            stamp = path.stat().st_mtime_ns
+        except (OSError, ValueError):
+            return None
+        if getattr(self, '_device_stamp', None) != (str(path), stamp):
+            from .device_change import changed_device, refresh_device
+            try:
+                self._device_found = changed_device(path.parent)
+                # The card was replaced: describe the new one in machine.json without asking anything. Only an
+                # installation whose model files suit another kind of card keeps the notice and the check.
+                if self._device_found and refresh_device(path.parent) == 'refreshed':
+                    self._device_found = None
+                    stamp = path.stat().st_mtime_ns
+            except Exception:
+                self._device_found = None
+            self._device_stamp = (str(path), stamp)
+        return self._device_found
+
     def set_compatibility(self, level, automatic):
         from .compatibility import Store, installed_identity
         root = self.engine_root()
@@ -3246,6 +3271,7 @@ class Session:
             adaln_dialog=self.adaln_dialog_view(error, update),
             selected=bool(self.selected), can_repair=self.can_repair(), repair_offered=repair_offered, error=error,
             field_error=dict(self.field_error or {}), retry_kind=self.retry_kind(), notice=self.notice,
+            device_change=self.device_change() if self.page == 'launcher' and self.can_repair() else None,
             focus_model_folder=self.focus_model_folder,
             # Qt reads a list as an array; LEVELS is a tuple.
             compatibility=dict(self.compatibility, levels=list(self.compatibility.get('levels') or ())),

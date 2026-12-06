@@ -117,6 +117,14 @@ ApplicationWindow {
         }
         return fits(title, bodyMetrics) && fits(note, microMetrics)
     }
+    function deviceChangeSentence() {
+        if (!s.device_change) return ""
+        return s.device_change.before
+            ? t("The graphics card has changed (was {old}, now {new}), and some installed model files do not suit it. Check again to get files that suit the new card.",
+                "显卡已更换（原来是 {old}，现在是 {new}），已安装的部分模型文件不适合这张显卡。请重新检查，换成适合的文件。", {old: s.device_change.before, new: s.device_change.after})
+            : t("The graphics card has changed (now {new}), and some installed model files do not suit it. Check again to get files that suit the new card.",
+                "显卡已更换（现在是 {new}），已安装的部分模型文件不适合这张显卡。请重新检查，换成适合的文件。", {new: s.device_change.after})
+    }
     function t(en, zh, values) {
         return holdShortWords(holdNames(translated(en, zh, values)))
     }
@@ -255,6 +263,8 @@ ApplicationWindow {
     readonly property bool crowdedFolderCard: s.failure.kind === "model-folder-crowded" && (!s.failure.offline || !!s.failure.removable)
     readonly property bool crowdedFolderNoButtons: s.failure.kind === "model-folder-crowded" && !!s.failure.offline && !s.failure.removable
     readonly property bool updateStartRefused: s.failure.kind === "update-start-blocked" && ["threat", "policy", "smart-app-control"].indexOf(s.failure.reason) >= 0
+    // The graphics card was replaced and some installed model files suit another kind of card: starting still works, generating would fail.
+    readonly property bool deviceCheck: s.page === "launcher" && !!s.device_change && s.status !== "open" && s.status !== "failed" && s.status !== "restart-required" && !s.error && !s.busy
     readonly property bool updateFirst: s.page === "launcher" && s.update.engine && !s.update.phase && !s.busy && s.status !== "open" && s.status !== "restart-required" && !s.needs_consent && !s.repair_offered
     function percent(row) { return row && row.total ? Math.floor(100 * row.done / row.total) + "%" : "" }
     readonly property var upgrade: s.model_upgrade || ({})
@@ -1205,7 +1215,7 @@ ApplicationWindow {
                     }
                     FCard {
                         // A failed start is told once, by the problem card above; this card is for every other state.
-                        objectName: "statusCard"; visible: !(s.status === "failed" && !!s.error)
+                        objectName: "statusCard"; visible: !(s.status === "failed" && !!s.error); border.color: deviceCheck ? theme.warning : theme.border
                         Layout.fillWidth: true; padding: 26; spacing: 18
                         GridLayout {
                             id: statusHead
@@ -1215,14 +1225,15 @@ ApplicationWindow {
                             readonly property var titleTexts: ["FreeVideo is ready", "FreeVideo 已就绪", "Startup interrupted", "启动未完成", "Starting FreeVideo", "正在启动 FreeVideo", "FreeVideo stopped", "FreeVideo 已停止", "Restart FreeVideo", "请重启 FreeVideo", "Ready to launch", "准备就绪"]
                             readonly property var shownTitles: [t("FreeVideo is ready", "FreeVideo 已就绪"), t("Startup interrupted", "启动未完成"), t("Starting FreeVideo", "正在启动 FreeVideo"),
                                 t("FreeVideo stopped", "FreeVideo 已停止"), t("Restart FreeVideo", "请重启 FreeVideo"), t("Ready to launch", "准备就绪")]
-                            readonly property real titleNeed: { var f = statusTitle.font; return Math.max.apply(null, titleTexts.concat(shownTitles).map(function(x) { return Math.ceil(titleMetrics.advanceWidth(x)) })) }
+                            readonly property real titleNeed: { var f = statusTitle.font; return Math.max.apply(null, titleTexts.concat(shownTitles).concat([t("Check needed", "需要重新检查")]).map(function(x) { return Math.ceil(titleMetrics.advanceWidth(x)) })) }
                             readonly property bool stacked: titleNeed + 64 + columnSpacing > width
                             FontMetrics { id: titleMetrics; font: statusTitle.font }
                             columns: stacked ? 1 : 2; columnSpacing: 20; rowSpacing: 14; Layout.fillWidth: true
                             Item {
                                 objectName: "statusIcon"
                                 Layout.preferredWidth: 64; Layout.preferredHeight: 64
-                                Image { anchors.fill: parent; source: "../assets/icon.png"; sourceSize.width: 128; sourceSize.height: 128 }
+                                Image { anchors.fill: parent; visible: !deviceCheck; source: "../assets/icon.png"; sourceSize.width: 128; sourceSize.height: 128 }
+                                FIcon { x: statusHead.stacked ? 0 : (parent.width - width) / 2; anchors.verticalCenter: parent.verticalCenter; width: 40; height: 40; visible: deviceCheck; kind: "warning"; ink: theme.warning }
                                 // Ready: a check settles onto the icon.
                                 Rectangle {
                                     width: 24; height: 24; radius: 12; color: theme.success
@@ -1237,14 +1248,15 @@ ApplicationWindow {
                                 Layout.fillWidth: true; spacing: 6
                                 // A failed start stays failed while another task (an import, a cleanup) runs: the controller's own tasks clear it first.
                                 FText { id: statusTitle; objectName: "statusTitle"; readonly property int titleIndex: s.status === "open" ? 0 : s.status === "failed" ? 1 : s.busy ? 2 : s.status === "restart-required" && s.engine_exit_text ? 3 : s.status === "restart-required" ? 4 : 5
-                                    text: statusHead.shownTitles[titleIndex]; font.pixelSize: theme.section + 2; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                                FText { objectName: "statusDetail"; text: s.status === "open" ? s.url : s.status === "restart-required" && s.engine_exit_text ? holdNames(s.engine_exit_text) : s.status === "restart-required" ? t("Restart FreeVideo after the update, then choose \"Connect again\".", "更新后需重启 FreeVideo，再点“重新连接”。") : s.status === "failed" ? t("FreeVideo did not start. See the message above.", "FreeVideo 未能启动，原因见上方。") : t("Your models and environment are connected.", "已连接模型与运行环境。"); color: theme.muted; Layout.fillWidth: true
+                                    text: deviceCheck ? t("Check needed", "需要重新检查") : statusHead.shownTitles[titleIndex]; font.pixelSize: theme.section + 2; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                                FText { objectName: "statusDetail"; text: deviceCheck ? deviceChangeSentence() : s.status === "open" ? s.url : s.status === "restart-required" && s.engine_exit_text ? holdNames(s.engine_exit_text) : s.status === "restart-required" ? t("Restart FreeVideo after the update, then choose \"Connect again\".", "更新后需重启 FreeVideo，再点“重新连接”。") : s.status === "failed" ? t("FreeVideo did not start. See the message above.", "FreeVideo 未能启动，原因见上方。") : t("Your models and environment are connected.", "已连接模型与运行环境。"); color: theme.muted; Layout.fillWidth: true
                                     // On a narrow window the address stays one line; the middle gives way so the host and the language tail stay readable.
                                     wrapMode: win.narrow && s.status === "open" ? Text.NoWrap : Text.Wrap; elide: win.narrow && s.status === "open" ? Text.ElideMiddle : Text.ElideNone }
                                 FText { objectName: "portMovedNote"; visible: s.status === "open" && s.port_from > 0; text: t("Port %1 is in use by another program, so FreeVideo now uses port %2 and will keep using this address.", "端口 %1 已被其他程序占用，FreeVideo 改用端口 %2，以后也使用这个地址。").arg(s.port_from).arg(s.port_to); font.pixelSize: 13; color: theme.muted; wrapMode: Text.WordWrap; Layout.fillWidth: true; Layout.topMargin: -2 }
                                 FText { objectName: "pluginScopedNote"; visible: s.status === "open" && s.plugin_scoped; text: t("Some installed plugins are not compatible with FreeVideo, so only FreeVideo was loaded this time.", "部分已装的插件与 FreeVideo 不兼容，这次只载入了 FreeVideo。"); font.pixelSize: 13; color: theme.muted; wrapMode: Text.WordWrap; Layout.fillWidth: true; Layout.topMargin: -2 }
                             }
                         }
+                        FButton { objectName: "deviceChangeCheck"; visible: deviceCheck; primary: true; Layout.leftMargin: statusHead.stacked ? 0 : 64 + statusHead.columnSpacing; text: t("Check again", "重新检查"); enabled: s.can_repair; onClicked: backend.action("repair", false) }
                         FMeter { objectName: "statusMeter"; visible: s.busy && s.status !== "failed"; Layout.fillWidth: true; fraction: win.fraction(s.overall); active: visible }
                         RowLayout {
                             visible: s.status === "open"; Layout.fillWidth: true; spacing: 8
@@ -1387,7 +1399,7 @@ ApplicationWindow {
                 FButton { visible: s.busy && !s.cleanup.busy; text: t("Pause", "暂停"); onClicked: backend.action("stop", false) }
                 FButton { objectName: win.narrow ? "" : "launchInstalledButton"; visible: updateFirst && s.retry_kind !== "launch"; flat: true; text: t("Launch current version", "启动当前版本"); onClicked: backend.action("primary", accepted) }
                 FButton {
-                    objectName: win.narrow ? "" : "primaryButton"; primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard; implicitWidth: Math.max(160, contentItem.implicitWidth+40); implicitHeight: theme.heightLg; waiting: !!s.setup_job_wait
+                    objectName: win.narrow ? "" : "primaryButton"; primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard && !deviceCheck; implicitWidth: Math.max(160, contentItem.implicitWidth+40); implicitHeight: theme.heightLg; waiting: !!s.setup_job_wait
                     text: s.setup_pending ? s.setup_wait_text : s.busy ? t("Working…", "正在处理…") : primaryText()
                     enabled: !s.busy && !s.setup_pending && !(s.page === "launcher" && s.needs_consent && !accepted)
                              && !(s.page === "progress" && s.status === "review" && !s.retry_kind && (!accepted || !!s.error))
@@ -1424,7 +1436,7 @@ ApplicationWindow {
                 FButton {
                     id: primaryButton; objectName: win.narrow ? "primaryButton" : ""
                     anchors.right: parent.right; y: narrowActions.twoRows ? parent.height - height - 10 : (parent.height - height) / 2
-                    primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard
+                    primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard && !deviceCheck
                     leftPadding: 12; rightPadding: 12
                     singleLine: !s.setup_job_wait; waiting: !!s.setup_job_wait
                     implicitWidth: Math.max(120, contentItem.implicitWidth + leftPadding + rightPadding); implicitHeight: s.setup_job_wait ? Math.max(theme.heightLg, contentItem.implicitHeight + 18) : theme.heightLg
