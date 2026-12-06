@@ -273,6 +273,19 @@ const pathRemoved = (path, posix) => {
     const words = name ? last.slice(name.index + name[0].length) : '';
     return '<PATH REMOVED>' + ((posix ? WORDS_AFTER_FILE_POSIX : WORDS_AFTER_FILE).test(words) ? words : '');
 };
+// A picture, clip or sound a person named (long_paths.media_names_removed): in the report its kind and the reason stay,
+// the name does not. The files FreeVideo writes itself keep theirs.
+const MEDIA_EXT = '(?:png|jpe?g|webp|gif|bmp|tiff?|heic|heif|avif|mp4|m4v|mov|mkv|webm|avi|flv|wmv|wav|mp3|flac|m4a|aac|ogg|opus)';
+const OWN_MEDIA_STEM = /^(?:video|first|last|preview|audio|output|frame[_-]?\d+|reference-\d{2}|part-\d+)$/i;
+const mediaName = (stem, ext) => !stem || OWN_MEDIA_STEM.test(stem) ? stem + ext : '<FILE>' + ext;
+const MEDIA_FILE_LIST = new RegExp('\\[[^\\]\\n]*?\\.' + MEDIA_EXT + '[\'"][^\\]\\n]*\\]', 'gi');
+const INVALID_MEDIA_FILE = /(\bInvalid (?:image|audio|video|media|input) file: )[^\n]+/gi;
+const QUOTED_MEDIA_NAME = new RegExp('(["\'`])([^"\'`\\n<>]{1,200}?)(\\.' + MEDIA_EXT + ')\\1', 'gi');
+const BARE_MEDIA_NAME = new RegExp('(?<![\\w<>/\\\\.@-])([\\w%+=~,-][\\w%+=~,.-]*)(\\.' + MEDIA_EXT + ')(?![\\w-])', 'gi');
+const removeMediaNames = text => text.replace(MEDIA_FILE_LIST, '[<FILES REMOVED>]')
+    .replace(INVALID_MEDIA_FILE, '$1<FILE>')
+    .replace(QUOTED_MEDIA_NAME, (_, quote, stem, ext) => quote + mediaName(stem, ext) + quote)
+    .replace(BARE_MEDIA_NAME, (_, stem, ext) => mediaName(stem, ext));
 const windowsPath = path => /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path);
 // A traceback's source file in a path: its name ends a path (keeping "<PATH>/setup.py") when a line number, a quote
 // or the end of the line follows it, and the line goes on after it. A folder such as "node.js projects" is no source.
@@ -400,6 +413,7 @@ function reportRedactor(detail, context) {
         // home directories or private media filenames (removePaths).
         // A path right after a colon ("Error:C:\\Users\\...", "error:/home/...") counts, not a URL's "://".
         text = removePaths(text);
+        if (!keepLoras) text = removeMediaNames(text);
         text = text.replace(/data:[^\s"'<>]+/gi, '<DATA REMOVED>');
         return text;
     };

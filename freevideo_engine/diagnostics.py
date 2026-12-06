@@ -62,12 +62,17 @@ NO_WORD_BOUNDARY = re.compile('[%s]' % ''.join('%s-%s' % (chr(low), chr(high)) f
 LORA_FILE_ERROR = re.compile(r'(\bThe LoRA \\*")[^\n]*?(\\*" is (?:not in your ComfyUI loras folders|not a \.safetensors file))')
 
 
+MEDIA_KEYS = frozenset(('image', 'images', 'audio', 'video', 'filename', 'file_name', 'reference', 'references',
+                        'reference_image', 'reference_audio', 'reference_video', 'first_frame', 'last_frame', 'input_file', 'media'))
+
+
 class Redactor:
     def __init__(self, replacements=()):
         self.replacements = sorted(((str(a), b) for a, b in replacements if len(str(a)) > 1),
                                    key=lambda pair: len(pair[0]), reverse=True)
         self.prompts = set()
         self.secrets = set()
+        self.files = set()
 
     def structured(self, value):
         if isinstance(value, dict):
@@ -82,6 +87,8 @@ class Redactor:
                     if isinstance(item, str) and len(item) >= 8:
                         self.secrets.add(item)
                     result[key] = '<REDACTED>'
+                elif key.lower() in MEDIA_KEYS and self._media(item):
+                    result[key] = self._media(item, learn=True)
                 elif self._path_key(key) and isinstance(item, str):
                     result[key] = self.path(item)
                 else:
@@ -91,8 +98,27 @@ class Redactor:
             return [self.structured(item) for item in value]
         return value
 
+    @staticmethod
+    def _is_media(item):
+        return isinstance(item, str) and 0 < len(item) <= 260 and '\n' not in item and long_paths.MEDIA_NAME.match(item) is not None
+
+    def _media(self, item, learn=False):
+        """The value of a field that names a picture, clip or sound, as `<FILE>.ext`; a list of them the same way."""
+        if isinstance(item, list):
+            found = [self._media(one, learn) or one for one in item]
+            return found if any(self._is_media(one) for one in item) else None
+        if not self._is_media(item):
+            return None
+        if learn:
+            base = re.split(r'[\\/]', item.rstrip('\\/'))[-1]
+            if long_paths.media_name(base) != base and len(base) > 3:
+                self.files.update((base, json.dumps(base, ensure_ascii=False)[1:-1], json.dumps(base)[1:-1], repr(base)[1:-1]))
+        return long_paths.media_name(re.split(r'[\\/]', item.rstrip('\\/'))[-1]) if not item.startswith('<') else item
+
     def text(self, value):
         value = plain_text(value)
+        for name in sorted(self.files, key=len, reverse=True):
+            value = value.replace(name, long_paths.media_name(name) if name in self.files and name[-1:] != '\\' else name)
         for prompt in sorted(self.prompts, key=len, reverse=True):
             value = self._hide_prompt(value, prompt)
         for secret in sorted(self.secrets, key=len, reverse=True):
@@ -117,7 +143,8 @@ class Redactor:
         # component, which is enough to identify a binary/config/log while
         # removing usernames, drive letters, mounts and parent directories.
         value = ABSOLUTE_PATH.sub(self._path_match, value)
-        return value
+        # A picture, clip or sound a person named: its kind and the reason stay, the name does not.
+        return long_paths.media_names_removed(value)
 
     @staticmethod
     def _hide_prompt(value, prompt):
