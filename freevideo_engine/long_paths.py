@@ -361,7 +361,7 @@ AUTHORIZATION = re.compile(
 MEDIA_FILE_LIST = re.compile(r"""\[[^\]\n]*?\.""" + MEDIA_EXTENSIONS + r"""(?i:)['"][^\]\n]*\]""", re.I)
 INVALID_MEDIA_FILE = re.compile(r'(?i)(\bInvalid (?:image|audio|video|media|input) file: )[^\n]+')
 QUOTED_MEDIA_NAME = re.compile(r"""(?P<quote>["'`])(?P<stem>[^"'`\n<>]{1,200}?)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?P=quote)""", re.I)
-BARE_MEDIA_NAME = re.compile(r"""(?<![\w<>/\\.@-])(?P<stem>[\w%+=~,-][\w%+=~,.-]*)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?![\w-])""", re.I)
+BARE_MEDIA_NAME = re.compile(r"""(?<![\w<>/\\.@-])(?P<stem>[\w%+~,-][\w%+~,.()-]*)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?![\w-])""", re.I)
 
 
 def media_names_removed(text):
