@@ -359,6 +359,27 @@ def damaged(python, progress=None):
     return sorted({owner for row in found['changed'] for owner in row['owners']})
 
 
+def record_name(distribution, rows):
+    """The package's name, and where its METADATA is when that file names no package (else None).
+
+    When an install needs a package whose METADATA names none, uv stops before installing anything
+    ("Metadata field Name not found"), and every retry or repair fails the same way. Such a package
+    is named after its .dist-info folder, which RECORD lists, and is put back like one whose files
+    are gone. Without that folder in RECORD the name is None.
+    """
+    try:
+        name = distribution.metadata.get('Name')
+    except (OSError, UnicodeDecodeError, ValueError):
+        name = None
+    if name:
+        return name, None
+    for row in rows:
+        folder = row[0].replace('\\', '/').split('/')[0] if row else ''
+        if folder.endswith('.dist-info') and '-' in folder:
+            return folder[:-len('.dist-info')].rsplit('-', 1)[0], folder + '/METADATA'
+    return None, None
+
+
 def incomplete(python):
     """Distributions with missing or wrong-sized RECORD files, without hashing.
 
@@ -376,10 +397,12 @@ def incomplete(python):
         for distribution in importlib.metadata.distributions(path=[str(site)]):
             try:
                 rows = list(csv.reader(io.StringIO(distribution.read_text('RECORD') or '')))
-                name = distribution.metadata['Name']
-            except (OSError, csv.Error, UnicodeDecodeError, KeyError):
+            except (OSError, csv.Error, UnicodeDecodeError):
                 continue
-            if not name:
+            name, unnamed = record_name(distribution, rows)
+            if unnamed:
+                found.add(name)
+            if not name or unnamed:
                 continue
             for row in rows:
                 if len(row) < 3 or not row[2].isdigit():
@@ -420,10 +443,12 @@ def package_files(site, limit=3):
         for distribution in importlib.metadata.distributions(path=[str(io_path(site))]):
             try:
                 rows = list(csv.reader(io.StringIO(distribution.read_text('RECORD') or '')))
-                name = distribution.metadata['Name']
-            except (OSError, csv.Error, UnicodeDecodeError, KeyError):
+            except (OSError, csv.Error, UnicodeDecodeError):
                 continue
-            if not name:
+            name, unnamed = record_name(distribution, rows)
+            if unnamed:
+                found.setdefault(name, []).append(unnamed)
+            if not name or unnamed:
                 continue
             for row in rows:
                 if len(row) < 3 or not row[2].isdigit():
