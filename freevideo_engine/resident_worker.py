@@ -31,13 +31,22 @@ def preload(request, bank, torch):
                              gpu_allocation_bytes=int(allocation), **stopping,
                              **dict(request['engine_options'], canvas=request.get('geometry')))
     free = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+    stopped = None
     try:
         result = place(request, bank, factory, free_bytes=free, host_fits=bank.ram_fits)
     except engine_preload.LoadCancelled as error:
-        import gc
-        gc.collect()
-        torch.cuda.empty_cache()
+        stopped = error
         result = dict(state='cancelled', reason=str(error))
+    if stopped is not None:
+        import gc
+        from .failure_cleanup import release_exception_frames
+        from .torch_compat import empty_host_cache
+        release_exception_frames(stopped)
+        del stopped
+        gc.collect()
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        empty_host_cache(torch)
     print(json.dumps(dict(event='video_model_preload', **result)), flush=True)
     save(Path(request['metrics']), dict(result, success=True))
 
