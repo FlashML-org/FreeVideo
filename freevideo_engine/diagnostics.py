@@ -99,7 +99,7 @@ class Redactor:
         return isinstance(text, str) and ' '.join(text.split()).lower() in self.known
 
     def structured(self, value, parent=None):
-        """The report's data with prompts, secrets, paths and file names taken out. A name a person gave (learn_names)
+        """The report's data with prompts, paths and file names taken out. A name a person gave (learn_names)
         is replaced where it is written, in its field, a character's key or a cast list; it is searched for in text
         only where no field says so."""
         if isinstance(value, dict):
