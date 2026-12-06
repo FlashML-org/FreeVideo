@@ -53,7 +53,7 @@ def work_request(output_directory, relative):
     fps = geometry.get('fps')
     # A rate the request did not save is read from the file at the start of the step; one it saved must be 24 (to 0.2%).
     if fps is not None and not (type(fps) in (int, float) and abs(fps / 24 - 1) <= .002):
-        raise NotUpscalable('fps')
+        raise NotUpscalable('fps', fps if type(fps) in (int, float) else None)
     if size(geometry.get('width'), geometry.get('height')) is None:
         raise NotUpscalable('size_step')
     return video, state
@@ -86,8 +86,9 @@ def source(path):
         raise NotUpscalable('missing') from error
     if frames <= 0:
         raise NotUpscalable('missing')
-    if not rate_of(times)[1]:
-        raise NotUpscalable('fps')
+    rate, even = rate_of(times)
+    if not even:
+        raise NotUpscalable('fps', rate)
     if size(width, height) is None:
         raise NotUpscalable('size_step')
     return dict(output=str(path), sha256=_digest(path), bytes=path.stat().st_size,
