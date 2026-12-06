@@ -378,8 +378,10 @@ function reportRedactor(detail, context) {
         }
         return text;
     };
-    const redact = value => {
+    // keepLoras: the text the failure card shows names the LoRA file; the report and its issue keep the reason, not the name.
+    const redact = (value, {keepLoras = false} = {}) => {
         let text = removeInputs(value);
+        if (!keepLoras) text = text.replace(/(\bThe LoRA ")[^\n]*?(" is (?:not in your ComfyUI loras folders|not a \.safetensors file))/g, '$1<LoRA file>$2');
         // A local file written as a URL first (file:///C:/Users/..., file:/C:/..., file:C:/..., %-escaped): to the end of
         // its line like any path, spaces included, so no part of a user name is left after it.
         text = text.replace(FILE_URL, (_, prefix, path) => prefix + pathRemoved(path || '', !windowsPath(path || '')))
@@ -477,6 +479,9 @@ export function createErrorReport(detail, context = {}) {
             redacted: ['known input text', 'absolute paths', 'URLs', 'email addresses', 'common credentials'],
             note: 'Review the report before sharing. It contains the reported error, not a full installation diagnostic bundle.'},
     };
+    // What the card shows names a LoRA file; the report, its download and its issue carry the placeholder (not enumerable, so never serialized).
+    Object.defineProperty(report, 'shown', {value: {message: clean(message, {keepLoras: true}),
+        error_details: clean(scalar(response.error?.details) || scalar(detail?.details), {keepLoras: true}), details: clean(errorText(detail), {keepLoras: true})}});
     reports.add(report);
     const failedNode = graphNode || (String(context.node?.id) === nodeId ? context.node : null);
     const reportId = failedNode?.freevideoReportId || context.progress?.report_id;
@@ -1103,7 +1108,7 @@ export function createErrorPanel(t, route = null) {
             + report.nodes.map(node => ` · ${node.type || t('Node', '节点')} #${node.id}`).join('');
         const reasons = report.nodes.flatMap(node => node.errors.map(error =>
             `${node.type || t('Node', '节点')} #${node.id}${error.input ? ' · ' + error.input : ''}: ${error.message}${error.details ? ': ' + error.details : ''}`));
-        const causeText = shownCause(reasons.length ? reasons.join('\n') : [report.message, report.error_details].filter(Boolean).join('\n'));
+        const causeText = shownCause(reasons.length ? reasons.join('\n') : [(report.shown ?? report).message, (report.shown ?? report).error_details].filter(Boolean).join('\n'));
         const internal = advice.kind === 'unknown' && !['submission', 'queue'].includes(report.stage);
         // A missing file is said in the explanation; where it happened and ComfyUI's wording stay in the technical details.
         const causeInDetails = generated || advice.kind === 'media-missing';
@@ -1114,7 +1119,7 @@ export function createErrorPanel(t, route = null) {
         cause.textContent = causeInDetails ? '' : causeText;
         // The same text is already in the box below; showing it twice only repeats the Traceback.
         detailCause.textContent = ''; detailCause.hidden = true;
-        details.value = report.details; disclosure.open = false; element.hidden = false;
+        details.value = (report.shown ?? report).details; disclosure.open = false; element.hidden = false;
         downloadStatus.textContent = '';
         download.hidden = diagnosticReports.has(report);
         if (internal && download.hidden)
