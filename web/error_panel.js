@@ -281,7 +281,8 @@ const mediaName = (stem, ext) => !stem || OWN_MEDIA_STEM.test(stem) ? stem + ext
 const MEDIA_FILE_LIST = new RegExp('\\[[^\\]\\n]*?\\.' + MEDIA_EXT + '[\'"][^\\]\\n]*\\]', 'gi');
 const INVALID_MEDIA_FILE = /(\bInvalid (?:image|audio|video|media|input) file: )[^\n]+/gi;
 const QUOTED_MEDIA_NAME = new RegExp('(["\'`])([^"\'`\\n<>]{1,200}?)(\\.' + MEDIA_EXT + ')\\1', 'gi');
-const BARE_MEDIA_NAME = new RegExp('(?<![\\p{L}\\p{N}\\p{M}_<>/\\\\.@-])([\\p{L}\\p{N}\\p{M}_%+~,-][\\p{L}\\p{N}\\p{M}_%+~,.()-]*)(\\.' + MEDIA_EXT + ')(?![\\p{L}\\p{N}\\p{M}_-])', 'giu');
+const NAME_CHARS = '\\p{L}\\p{N}\\p{M}\\p{Extended_Pictographic}\\u200d\\u2190-\\u2bff_';
+const BARE_MEDIA_NAME = new RegExp('(?<![' + NAME_CHARS + '<>/\\\\.@-])([' + NAME_CHARS + '%+~,-][' + NAME_CHARS + '%+~,.()-]*(?: \\([^()\\n]{1,40}\\))?)(\\.' + MEDIA_EXT + ')(?![' + NAME_CHARS + '-])', 'giu');
 const removeMediaNames = text => text.replace(MEDIA_FILE_LIST, '[<FILES REMOVED>]')
     .replace(INVALID_MEDIA_FILE, '$1<FILE>')
     .replace(QUOTED_MEDIA_NAME, (_, quote, stem, ext) => quote + mediaName(stem, ext) + quote)
