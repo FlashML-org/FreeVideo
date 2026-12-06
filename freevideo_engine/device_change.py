@@ -9,8 +9,8 @@ from .long_paths import io_path
 def selected_device(devices):
     """The card this computer's generation runs on among `devices`: the one CUDA_VISIBLE_DEVICES names, else the first.
 
-    The same choice a check makes (bootstrap.inventory), so the card named in the notice is the card machine.json
-    takes over.
+    The same choice bootstrap.inventory makes when it can pick a card. Where the check cannot (nothing matches, or
+    the name is not unique) it reports an error; here the first card is taken, only to be shown in the notice.
     """
     from .bootstrap import select_gpu, visible_device_selector
     rows = [dict(index=str(device.index), uuid=device.uuid, device=device) for device in devices]
