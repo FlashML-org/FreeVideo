@@ -363,6 +363,9 @@ AUTHORIZATION = re.compile(
 MEDIA_FILE_LIST = re.compile(r"""\[[^\]\n]*?\.""" + MEDIA_EXTENSIONS + r"""(?i:)['"][^\]\n]*\]""", re.I)
 INVALID_MEDIA_FILE = re.compile(r'(?i)(\bInvalid (?:image|audio|video|media|input) file: )[^\n]+')
 QUOTED_MEDIA_NAME = re.compile(r"""(?P<quote>["'`])(?P<stem>[^"'`\n<>]{1,200}?)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?P=quote)""", re.I)
+# Symbols and emoji a name may be made of, as code points (flags, skin tones, joiners, (c) (R) TM, !! and the like). web/error_panel.js
+# lists the same ones: tests/report_media_cases.json holds the cases both must give the same answer for.
+SYMBOL_CHARS = '\u00a9\u00ae\u200d\u203c\u2049\u2122\u2139\u2190-\u2bff\u3030\u303d\u3297\u3299\ufe0f\U0001f000-\U0001faff'
 # The combining marks of a file name (the "e" and the accent a Mac stores apart, Vietnamese, Hindi, Thai): `re` has no \p{M}.
 
 @functools.cache
@@ -370,7 +373,7 @@ def bare_media_name():
     """The pattern for a name standing alone, built on the first report (the marks take about 30 ms to list)."""
     marks = ''.join(chr(code) for code in range(0x300, 0x1F000) if unicodedata.category(chr(code)).startswith('M')) + '\U000e0100-\U000e01ef'
     # Pictures a name may be made of (emoji, symbols, joiners): the same ranges as web/error_panel.js's \p{Extended_Pictographic}.
-    marks += '\u200d\u2190-\u2bff\U0001f000-\U0001faff'
+    marks += SYMBOL_CHARS
     # A copy's number after a space ("photo (1).jpg", "a (b).png") is part of the name.
     return re.compile(r"""(?<![\w""" + marks + r"""<>/\\.@-])(?P<stem>[\w""" + marks + r"""%+~,-][\w""" + marks + r"""%+~,.()-]*(?: \([^()\n]{1,40}\))?)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?![\w""" + marks + r"""-])""", re.I)
 
