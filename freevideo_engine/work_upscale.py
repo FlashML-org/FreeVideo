@@ -7,14 +7,13 @@ pass: the learned latent upscale and three light refinement steps follow
 """
 import hashlib
 import json
-from fractions import Fraction
 from pathlib import Path
 
 FACTOR = 1.5
 # What one step runs, whatever the request's own settings say (comfy_bridge applies it). The page reads the frames
 # this computer admits for an upscale from the quality level with these steps (web/upscale_offer.js UPSCALE_PLAN).
 PLAN = dict(two_pass=True, base_steps=8, refine_steps=3, step_cache=None, upscale_factor=FACTOR)
-from .frame_upscale import NotUpscalable
+from .frame_upscale import NotUpscalable, packet_times, rate_of
 
 
 def size(width, height):
@@ -51,7 +50,9 @@ def work_request(output_directory, relative):
         raise NotUpscalable('unfinished')
     if state.get('preview'):
         raise NotUpscalable('preview')
-    if geometry.get('fps') != 24:
+    fps = geometry.get('fps')
+    # A rate the request did not save is read from the file at the start of the step; one it saved must be 24 (to 0.2%).
+    if fps is not None and not (type(fps) in (int, float) and abs(fps / 24 - 1) <= .002):
         raise NotUpscalable('fps')
     if size(geometry.get('width'), geometry.get('height')) is None:
         raise NotUpscalable('size_step')
@@ -78,14 +79,14 @@ def source(path):
             if len(container.streams.video) != 1 or not container.streams.audio:
                 raise NotUpscalable('streams')
             stream = container.streams.video[0]
-            rate = stream.average_rate or stream.guessed_rate
             width, height = stream.codec_context.width, stream.codec_context.height
-            frames = sum(1 for _ in container.demux(stream) if _.size)
+            times = packet_times(container, stream)
+            frames = len(times)
     except (av.error.FFmpegError, OSError) as error:
         raise NotUpscalable('missing') from error
     if frames <= 0:
         raise NotUpscalable('missing')
-    if rate is None or Fraction(rate) != 24:
+    if not rate_of(times)[1]:
         raise NotUpscalable('fps')
     if size(width, height) is None:
         raise NotUpscalable('size_step')

@@ -86,7 +86,8 @@ export async function upscaleTimes(fetchApi, width, height, frames) {
 export function upscale4kOffer(row) {
     const g = row?.geometry || {};
     if (!row || row.kind === 'image' || row.preview) return null;
-    if ((g.fps ?? 24) !== 24 || !Number.isSafeInteger(g.frames) || g.frames < 1) return null;
+    // Any frame rate: 4K keeps each picture's own time.
+    if (!Number.isSafeInteger(g.frames) || g.frames < 1) return null;
     return upscale4kSize(g.width, g.height);
 }
 

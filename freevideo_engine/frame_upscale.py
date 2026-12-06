@@ -1,4 +1,4 @@
-"""Upscaling a finished 24 fps video to the 4K size with a small frame-wise model.
+"""Upscaling a finished video to the 4K size with a small frame-wise model.
 
 realesr-general-x4v3 (Real-ESRGAN's SRVGGNetCompact network, BSD-3-Clause, (c) 2021 Xintao Wang) makes each frame four
 times larger; the result is scaled to the 4K size and written with the video's own sound copied packet for packet. The
@@ -124,7 +124,7 @@ def _saved_request(video):
 
 
 def work_request(output_directory, relative, kind='4k'):
-    """A finished, non-preview 24 fps video in this output folder that the 4K size makes larger: (video, saved
+    """A finished, non-preview video in this output folder that the 4K size makes larger: (video, saved
     state). A video the library lists without a saved request, such as a merged one, qualifies by its summary."""
     if not isinstance(relative, str) or not relative.strip():
         raise NotUpscalable('outside')
@@ -144,34 +144,64 @@ def work_request(output_directory, relative, kind='4k'):
         raise NotUpscalable('unfinished')
     if state.get('preview'):
         raise NotUpscalable('preview')
-    if geometry.get('fps') != 24:
-        raise NotUpscalable('fps')
     if target_size(kind, geometry.get('width'), geometry.get('height')) is None:
         raise NotUpscalable('size_4k')
     return video, state
 
 
+def packet_times(container, stream):
+    """The presentation time, in seconds, of each picture packet of the stream: an exact Fraction, or None for a
+    packet that carries none."""
+    base = Fraction(stream.time_base)
+    times = []
+    for packet in container.demux(stream):
+        if packet.size:
+            stamp = packet.pts if packet.pts is not None else packet.dts
+            times.append(None if stamp is None else stamp * base)
+    return times
+
+
+def rate_of(times, rate=24):
+    """(frames per second the pictures keep, whether they keep `rate` evenly). The measure is the spacing of the
+    pictures' own times, not the container's average rate, which is worked out from the stream's duration and
+    can be far off for a file whose duration was written in another unit. `rate` is kept when the average
+    spacing is within 0.2% of it and no picture is more than a quarter of a frame from its place on that
+    spacing, which leaves room for the rounding of a time base."""
+    if not times or any(value is None for value in times):
+        return None, False
+    ordered = sorted(times)
+    if len(ordered) == 1:
+        return None, True
+    spacing = (ordered[-1] - ordered[0]) / (len(ordered) - 1)
+    if spacing <= 0:
+        return None, False
+    fps = float(1 / spacing)
+    even = abs(fps / rate - 1) <= .002 and all(
+        abs(float(value - ordered[0] - index * spacing)) <= .25 / rate for index, value in enumerate(ordered))
+    return fps, even
+
+
 def inspect(path, kind='4k'):
-    """One 24 fps picture stream (and any sound, copied as is): its size and frame count."""
+    """One picture stream (and any sound, copied as is): its size, frame count and the rate its pictures keep.
+    Any rate is upscaled: every picture keeps its own time (write)."""
     import av
     try:
         with av.open(str(path)) as container:
             if len(container.streams.video) != 1:
                 raise NotUpscalable('streams')
             stream = container.streams.video[0]
-            rate = stream.average_rate or stream.guessed_rate
             width, height = stream.codec_context.width, stream.codec_context.height
-            frames = sum(1 for packet in container.demux(stream) if packet.size)
+            times = packet_times(container, stream)
             sound = bool(container.streams.audio)
     except (av.error.FFmpegError, OSError) as error:
         raise NotUpscalable('missing') from error
-    if frames <= 0:
+    if not times:
         raise NotUpscalable('missing')
-    if rate is None or Fraction(rate) != 24:
-        raise NotUpscalable('fps')
     if target_size(kind, width, height) is None:
         raise NotUpscalable('size_4k')
-    return dict(width=width, height=height, frames=frames, sound=sound)
+    fps, even = rate_of(times)
+    return dict(width=width, height=height, frames=len(times), sound=sound, fps=fps, even24=even,
+                exact24=even and abs(fps / 24 - 1) < 1e-4 if fps else even)
 
 
 def needed_bytes(frames):
@@ -314,9 +344,26 @@ def enlarge(model, picture, scale=SCALE, tile=TILE, pad=PAD):
     return out
 
 
+TIME_BASE = Fraction(1, 90000)
+
+
+def _average(video):
+    """The average rate the output file states: the measured one, as a plain fraction."""
+    return Fraction(video['fps'] or 24).limit_denominator(1001)
+
+
+def _time(decoded, count, video):
+    """The picture's own time in seconds; a frame with none keeps its place on the average spacing."""
+    if decoded.pts is None or decoded.time_base is None:
+        return Fraction(count) / _average(video)
+    return Fraction(decoded.pts) * Fraction(decoded.time_base)
+
+
 def write(source, target, video, frame, emit, check, kind='4k'):
-    """Read the 24 fps source frame by frame, write frame(rgb) at the 4K size with libx264, copy its sound packets
-    unchanged and interleaved. Memory: one source and one output frame."""
+    """Read the source frame by frame, write frame(rgb) at the 4K size with libx264, copy its sound packets
+    unchanged and interleaved. Memory: one source and one output frame. A source that keeps 24 fps evenly is
+    written on the 1/24 s grid, as it always was; any other keeps each picture's own time (and the sound its own
+    place), so the picture and the sound stay together whatever the rate."""
     import av
     import numpy as np
     width, height = target_size(kind, video['width'], video['height'])
@@ -325,7 +372,12 @@ def write(source, target, video, frame, emit, check, kind='4k'):
         sound = sound_reader.streams.audio[0] if sound_reader.streams.audio else None
         with av.open(str(target), 'w', format='mp4',
                      options={'movflags': 'use_metadata_tags+faststart', 'movie_timescale': '48000'}) as output:
-            picture_stream = video_threads.pin(output.add_stream('libx264', rate=24))
+            exact = video.get('exact24', True)
+            if exact:
+                picture_stream = video_threads.pin(output.add_stream('libx264', rate=24))
+            else:
+                picture_stream = video_threads.pin(output.add_stream('libx264', rate=_average(video)))
+                picture_stream.codec_context.time_base = TIME_BASE
             picture_stream.width, picture_stream.height, picture_stream.pix_fmt = width, height, 'yuv420p'
             picture_stream.options = {'crf': '18', 'preset': 'fast'}
             audio = output.add_stream_from_template(sound) if sound is not None else None
@@ -357,8 +409,13 @@ def write(source, target, video, frame, emit, check, kind='4k'):
                 if pixels.shape != (height, width, 3):
                     raise ValueError('The upscale model returned a picture of the wrong size')
                 picture = av.VideoFrame.from_ndarray(np.ascontiguousarray(pixels), format='rgb24')
-                picture.pts, picture.time_base = count, Fraction(1, 24)
-                sound_until(count / 24)
+                if exact:
+                    picture.pts, picture.time_base = count, Fraction(1, 24)
+                    sound_until(count / 24)
+                else:
+                    when = _time(decoded, count, video)
+                    picture.pts, picture.time_base = round(when * TIME_BASE.denominator), TIME_BASE
+                    sound_until(float(when))
                 for packet in picture_stream.encode(picture):
                     output.mux(packet)
                 count += 1
