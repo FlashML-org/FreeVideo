@@ -39,9 +39,12 @@ export const changedLines = (lines, texts) => lines.filter(line => clean(texts.g
 // A line with no words (emptied, or spaces only): dubbing takes the original voice out of it and leaves the stretch silent.
 export const isBlank = text => !clean(text);
 
-// The service names the field it refused first in its message. Only a recognition it no longer keeps, or lines that do not
-// belong to it, are cured by recognising the stretch again; a refused text of the user's is not.
-export const recognitionLost = error => error?.code === 'invalid_request' && /^\/(recognition|lines(\/\d+\/(id|start|end|original_text))?):/.test(String(error.detail || ''));
+// Only a recognition the service no longer keeps, or lines that do not belong to it, are cured by recognising the stretch
+// again; a refused text of the user's is not. The refusal names its fields (`paths`, from the service's details rows); the
+// message starts with the field too, but is only read when the rows were not given.
+const LOST = /^\/(recognition|lines(\/\d+\/(id|start|end|original_text))?)$/;
+export const recognitionLost = error => error?.code === 'invalid_request'
+    && (error.paths?.length ? error.paths.some(path => LOST.test(path)) : /^\/(recognition|lines(\/\d+\/(id|start|end|original_text))?)(:| must )/.test(String(error.detail || '')));
 
 // Seconds as the bar shows them: m:ss.
 export const clockText = seconds => { const whole = Math.max(0, Math.floor(seconds)); return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`; };

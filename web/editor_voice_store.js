@@ -8,7 +8,9 @@ const ROOT = '/freevideo/agent/v1';
 const ACTIVE = ['waiting', 'queued', 'running', 'cancelling'];
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const detail = progress => { try { return JSON.parse(progress?.detail || 'null') || {}; } catch { return {}; } };
-const failure = (value, fallback) => Object.assign(new Error(value?.code || value?.error?.code || fallback), {code: value?.code || value?.error?.code || fallback, detail: String(value?.message || value?.error?.message || '')});
+// `paths` are the fields the service refused (its details rows), for what a page decides from the field rather than from the wording.
+export const failure = (value, fallback) => Object.assign(new Error(value?.code || value?.error?.code || fallback), {code: value?.code || value?.error?.code || fallback, detail: String(value?.message || value?.error?.message || ''),
+    paths: (value?.details || value?.error?.details || []).map(row => String(row?.path || '')).filter(Boolean)});
 
 // What the engine offers for changing a voice: `ready` once the dubbing model is there, `install` where this machine could
 // change a voice but the model is still to be downloaded.
