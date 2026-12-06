@@ -611,9 +611,9 @@ def _run(args):
     original_audio, original_canvas = prepare_request(media, getattr(args, 'width', 1344),
         getattr(args, 'height', 768), continuation=continue_from is not None)
     if continue_from is not None and frames is not None:
-        frames = part_frames(frames)
+        part_frames(frames)
     canvas = original_canvas or geometry(getattr(args, 'width', 1344), getattr(args, 'height', 768),
-                      frames=frames, seconds=getattr(args, 'seconds', None))
+                      frames=frames, seconds=getattr(args, 'seconds', None), shortest=continue_from is not None)
     from .media_request import validate_middle
     validate_middle(media, canvas['frames'])
     visible_canvas = canvas

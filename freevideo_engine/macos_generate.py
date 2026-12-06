@@ -187,8 +187,9 @@ def run(args):
         from . import macos_continuation
         from .generate import hide_tail_geometry
         if getattr(args, 'continue_from', None) is not None and args.frames is not None:
-            args.frames = part_frames(args.frames)
-        canvas = geometry(args.width, args.height, frames=args.frames, seconds=args.seconds)
+            part_frames(args.frames)
+        canvas = geometry(args.width, args.height, frames=args.frames, seconds=args.seconds,
+                          shortest=getattr(args, 'continue_from', None) is not None)
         canvas, hide_tail = hide_tail_geometry(canvas,
             Path(args.prompt_file).read_text(encoding='utf-8') if getattr(args, 'hide_tail', False) and args.prompt_file else None,
             getattr(args, 'hide_tail', False), preview=bool(preview or refine_source))

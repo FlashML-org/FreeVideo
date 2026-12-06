@@ -187,7 +187,7 @@ def main():
             raise ValueError('--continue-anchor requires --continue-from')
         if args.continue_from is not None:
             if args.frames is not None:
-                args.frames = part_frames(args.frames)
+                part_frames(args.frames)
             validate_route(task=args.task or ('ref2va' if args.continue_anchor else 't2va'),
                            anchor=args.continue_anchor is not None, two_pass=args.two_pass, preview=args.preview,
                            refine_from=args.refine_from)

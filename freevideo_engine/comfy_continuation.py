@@ -2,7 +2,7 @@
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from .continuation import (INVALID_FILE, LEAD_IN_SAMPLES,
-                           LEAD_IN_FADE, LEAD_IN_RATE, used_frames)
+                           LEAD_IN_FADE, LEAD_IN_RATE, part_frames)
 
 
 _EMPTY_TEXT = frozenset(('none', 'null', 'undefined', 'nan'))
@@ -60,8 +60,8 @@ def request_frames(value):
     """Translate the node's duration sentinel into the bridge's optional count, on the model's grid."""
     if value == 0 and type(value) is int:
         return None
-    # A count off the grid is not refused: the part has the next count the model makes.
-    return used_frames(value)
+    # A count off the grid is not refused: the part has the next count the model makes (geometry).
+    return part_frames(value)
 
 
 def resolve_continue_from(value, output_directory, input_directory):
