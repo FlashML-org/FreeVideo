@@ -776,8 +776,8 @@ export const TUTORIAL_CHAPTERS = [
             en: ['In Creations, right-click a finished video. The "⋯" menu in the large view and below a result in the creation panel has the same choices.', 'Choose an "Upscale to W × H" row. The time on the right is the estimate for this computer.', 'The first row is 1.5 times larger, quick, and closest to the original. The row marked "(detailed)" is also 1.5 times larger and redraws more detail from the original prompt and seed; it takes longer, and small details may differ from the original. The last row is about 4K, made the same way as the first.', 'The upscale is queued and appears in Creations as a new creation when it is done.'],
         },
         limits: {
-            zh: ['生成完成的视频可以按任意帧率放大，其中“（精细）”一项的结果是 24 fps；预览请先继续二采，再放大。', '“（精细）”一项只在本机能生成该尺寸和时长、并且作品保存了提示词和种子时出现；合并或导入的视频只有第一项和 4K 两项。', '放大后保留视频原有的声音。'],
-            en: ['Finished videos can be upscaled at any frame rate; the detailed size comes out at 24 fps. For a preview, run the second pass first.', 'The "(detailed)" row appears only when this computer can generate that size and length and the video has its prompt and seed saved. A merged or imported video has only the first row and 4K.', 'The upscaled video keeps the original sound.'],
+            zh: ['任何帧率的成片都可以放大，其中“精细”一项的结果为 24 帧/秒。预览视频请先继续二采，再放大。', '“（精细）”一项只在本机能生成该尺寸和时长、并且作品保存了提示词和种子时出现；合并或导入的视频只有第一项和 4K 两项。', '放大后保留视频原有的声音。'],
+            en: ['Finished videos at any frame rate can be upscaled; the detailed size comes out at 24 fps. For a preview, run the second pass first.', 'The "(detailed)" row appears only when this computer can generate that size and length and the video has its prompt and seed saved. A merged or imported video has only the first row and 4K.', 'The upscaled video keeps the original sound.'],
         },
     },
     {
