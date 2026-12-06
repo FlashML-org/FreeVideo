@@ -1,41 +1,72 @@
 {
   "schema": 1,
-  "product_version": "0.6.22",
+  "product_version": "0.6.23",
   "en": {
-    "summary": "0.6.22 fixes setup stopping on Windows computers where the OS environment variable has been changed, fixes installing SageAttention from Settings, lets a video wait for another FreeVideo task that is using the graphics card instead of failing, and improves model downloads, Mac memory use, Autopilot, the edit view, Settings, Creations and diagnostic reports.",
+    "summary": "0.6.23 lists, when FreeVideo is opened again, a video that was cut off by a computer restart or a power loss, leaves more graphics memory free when decoding whole pictures on Windows, makes <Audio N> in a prompt name the intended sound after a reference video with its own sound, and improves the launcher, Settings, the Create panel, generation progress and the edit view.",
     "changes": [
-      "Installation: Setup on Windows no longer stops when other software has changed the OS environment variable, and a computer that is not Windows or not 64-bit is told which of the two it is. ComfyUI and FreeVideo's service also start when the SSLKEYLOGFILE environment variable points to a file that cannot be written.",
-      "Model downloads: A second attempt waits longer for a slow server that a download source redirects to. When a file cannot be downloaded from any source, the other files are still downloaded, and the files that failed are listed together at the end.",
-      "Settings: Installing SageAttention from Settings no longer fails because one of its files is in use, and a SageAttention already installed from the same package is kept instead of being installed again. After ComfyUI restarts, a Settings page that stayed open no longer asks to be reloaded; the next save or check works.",
-      "Busy graphics card: When another FreeVideo task, such as making a picture, rewriting a prompt or separating tracks, is using the graphics card, a video waits a limited time for it to finish and says which task it is waiting for. If the video still cannot start, its card names that task.",
-      "Create panel: A video made while the models from the previous video are still in memory gets an accurate time estimate, so the progress bar no longer stops partway and then jumps to the end. In a result's details, a single figure, or the last of an odd number, uses the full row.",
-      "Mac: When the second pass cannot fit in memory, FreeVideo waits briefly for memory to be freed, and otherwise stops before loading the model instead of running out of memory partway through; while it waits, the progress line says so. Each sampling stage reads its saved inputs only once.",
-      "Windows: When system memory is nearly used up, the next video with the same settings plans for the memory the previous one could actually lock instead of asking for more again, and the diagnostic report says so.",
-      "Autopilot: A sentence typed while the assistant is connected but not listening is now sent, and the line below says the assistant will read it the next time it connects.",
-      "Edit view: While a part generates, its progress words are no longer covered by the timeline toolbar, and in narrow windows Cancel lines up exactly with the Generate key. The note that changes are kept in this page shows in full. When separating vocals from music or exporting stems cannot reach FreeVideo, the message says why and what to do next; a page opened from another address or device keeps these buttons and says where to open FreeVideo.",
-      "Creations: A work whose video also has a second name in its folder can now be deleted, and the folder size counts that file once. A deleted creation no longer comes back as progress when the page is reopened. Open folder opens a window only for requests made on this computer, not for requests from another device through LAN access.",
-      "Diagnostic reports: File paths are removed completely, also when folder names contain brackets, spaces or dots, while the Windows error code, a compiler's line number and reason, and the names of FreeVideo's own model files are kept. When setup crashes, the note gives the exit code of the Python check itself.",
-      "Languages: Chinese interface wording is more formal in more places, and French quotation marks keep a non-breaking space inside."
+      "Interrupted videos: A video cut off by a computer restart, a power loss or a forced stop is now listed in Notifications when FreeVideo is opened again, and its diagnostic report, with the graphics card's last readings, can be exported.",
+      "Pictures on Windows: Decoding a whole picture leaves more graphics memory free, and on cards with less memory the picture is decoded in tiles.",
+      "Reference sounds: When a reference video with its own sound comes before them, <Audio N> tags in a prompt now name the sound intended. Saved prompt encodings are made again once after updating.",
+      "Launcher: Export report works before an installation folder is chosen; the report then contains the launcher's logs and a summary of this computer.",
+      "Repair: When torchvision cannot load, the card offers Repair, as for other components that cannot load, and the diagnostic report lists the missing package files and the installed PyTorch versions.",
+      "Settings: When the installation check finds problems, Settings lists them under \"Fix these before installing\" instead of showing the whole log as a failure. The card keeps listing them after the list is closed, and its button's tip says installation cannot start until they are fixed.",
+      "Create panel: The menu beside Generate that chooses a video or a preview is now available in Batch and Loop as well. With a preview chosen, the key says how many previews will be added, and Loop says \"Start preview loop\"; the words fit the key in every language.",
+      "Generation progress: While a video waits for memory or for another FreeVideo task, the time left is not shown; it returns when generation continues.",
+      "Edit view: In narrow windows, Cancel stays on the Generate key when a long note above the bar takes a row of its own while a part generates, and the Generate key lent to the edit view is sized by its own words again."
     ]
   },
   "zh": {
-    "summary": "0.6.22 修复了 OS 环境变量被改动的 Windows 电脑上安装中止的问题，修复了在设置中安装 SageAttention 失败的问题，让视频在显卡被 FreeVideo 的其他任务占用时等它完成而不是直接失败，并改进了模型下载、Mac 内存使用、AI 全自动、剪辑视图、设置、作品库和诊断报告。",
+    "summary": "0.6.23 让因电脑重启或断电而中断的视频在重新打开 FreeVideo 后列出，在 Windows 上整张解码图片时留出更多显存，修复参考视频自带声音时提示词中 <Audio N> 指错声音的问题，并改进了启动器、设置、创作面板、生成进度和剪辑视图。",
     "changes": [
-      "安装：其他软件改动了 OS 环境变量的 Windows 电脑，安装不再中止；不是 Windows 或不是 64 位的电脑，会写明是哪一项不符合。环境变量 SSLKEYLOGFILE 指向不可写的文件时，ComfyUI 和 FreeVideo 的服务也能正常启动。",
-      "模型下载：下载源跳转到的服务器较慢时，第二次尝试会多等一些时间。某个文件所有下载源都未能下载时，其他文件照常下载，未能下载的文件在最后一并列出。",
-      "设置：在设置中安装 SageAttention 不再因文件被占用而失败；已从同一个安装包装好的 SageAttention 会保留，不再重装。ComfyUI 重启后，开着的设置页不再要求重新载入，下一次保存或检查可以直接进行。",
-      "显卡被占用：FreeVideo 的其他任务（例如生成图片、改写提示词、分离音轨）正在使用显卡时，视频会在限定时间内等它完成，并写明在等哪个任务；仍未能开始时，卡片上会写出是哪个任务。",
-      "创作面板：上一个视频的模型还在内存中时，下一个视频的预计用时更准确，进度条不再停在中途后直接跳到结束。结果详情里只有一张图，或图数为单数时的最后一张，占满整行。",
-      "Mac：第二遍放不进内存时，FreeVideo 会稍等内存释放，仍然不够就在载入模型前停止，不再生成到一半才内存不足；等待期间进度行会写明。每个采样阶段只读取一次保存的输入。",
-      "Windows：系统内存快用完时，同样设置的下一个视频按上一个实际能锁定的内存来规划，不再重复要求更多，诊断报告会写明这一点。",
-      "AI 全自动：助手已连接但没在接收时输入的话，现在会发出，下方会写明助手下次连接时读取。",
-      "剪辑视图：片段生成中的进度文字不再被时间线工具栏盖住；窄窗口下“取消”和“生成”键完全对齐。“改动保存在本页”的提示完整显示。分离人声和伴奏、导出分轨未能连上 FreeVideo 时，提示会写明原因和下一步；从其他地址或设备打开的页面保留这些按钮，并写明应在哪里打开 FreeVideo。",
-      "作品库：视频在文件夹里另有一个名字的作品现在可以删除，文件夹大小只算一次。删掉的作品在重新打开页面后不再以进度的形式出现。“打开文件夹”只对在这台电脑上发出的请求打开窗口，经局域网访问从其他设备发出的请求不会打开。",
-      "诊断报告：文件夹名里带括号、空格或点时，路径也会整段去掉；Windows 错误码、编译器的行号和原因，以及 FreeVideo 自己模型文件的名字会保留。安装崩溃时，附注写的是 Python 检查本身的退出码。",
-      "语言：更多中文界面用语改为书面语；法语引号内保留不断行空格。"
+      "中断的视频：视频生成因电脑重启、断电或程序被强行结束而中断时，重新打开 FreeVideo 后会在通知中列出，并可导出这次的诊断报告（带中断前的显卡采样）。",
+      "Windows 上的图片：整张解码图片时留出更多显存；显存较小的显卡改为分块解码。",
+      "参考声音：前面有自带声音的参考视频时，提示词中的 <Audio N> 现在指向想要的那段声音。更新后，已保存的提示词编码会重新生成一次。",
+      "启动器：还没选择安装文件夹时也能导出报告，报告中包含启动器的日志和这台电脑的概况。",
+      "修复：torchvision 无法载入时，卡片会像其他无法载入的组件一样提供“修复”，诊断报告会列出缺少的包文件和已安装的 PyTorch 各版本。",
+      "设置：安装检查发现问题时，设置页会在“安装前需要先处理”下列出，不再把整段日志当作失败显示。关闭清单后卡片上仍列出这些问题，按钮的提示写明问题解决前无法开始安装。",
+      "创作面板：“生成”旁选择视频或预览的菜单，现在在“批量”和“循环”中也可用。选了预览时，按键会写明将添加几个预览，“循环”显示“开始循环预览”；各语言的文字都能放进按键。",
+      "生成进度：视频在等待内存或等待 FreeVideo 的其他任务时，不显示剩余时间，继续生成后恢复显示。",
+      "剪辑视图：窄窗口下片段生成时，上方较长的提示单独占一行，“取消”仍留在“生成”键上；借给剪辑视图的“生成”键重新按自己的文字确定大小。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.6.22",
+      "en": {
+        "summary": "0.6.22 fixes setup stopping on Windows computers where the OS environment variable has been changed, fixes installing SageAttention from Settings, lets a video wait for another FreeVideo task that is using the graphics card instead of failing, and improves model downloads, Mac memory use, Autopilot, the edit view, Settings, Creations and diagnostic reports.",
+        "changes": [
+          "Installation: Setup on Windows no longer stops when other software has changed the OS environment variable, and a computer that is not Windows or not 64-bit is told which of the two it is. ComfyUI and FreeVideo's service also start when the SSLKEYLOGFILE environment variable points to a file that cannot be written.",
+          "Model downloads: A second attempt waits longer for a slow server that a download source redirects to. When a file cannot be downloaded from any source, the other files are still downloaded, and the files that failed are listed together at the end.",
+          "Settings: Installing SageAttention from Settings no longer fails because one of its files is in use, and a SageAttention already installed from the same package is kept instead of being installed again. After ComfyUI restarts, a Settings page that stayed open no longer asks to be reloaded; the next save or check works.",
+          "Busy graphics card: When another FreeVideo task, such as making a picture, rewriting a prompt or separating tracks, is using the graphics card, a video waits a limited time for it to finish and says which task it is waiting for. If the video still cannot start, its card names that task.",
+          "Create panel: A video made while the models from the previous video are still in memory gets an accurate time estimate, so the progress bar no longer stops partway and then jumps to the end. In a result's details, a single figure, or the last of an odd number, uses the full row.",
+          "Mac: When the second pass cannot fit in memory, FreeVideo waits briefly for memory to be freed, and otherwise stops before loading the model instead of running out of memory partway through; while it waits, the progress line says so. Each sampling stage reads its saved inputs only once.",
+          "Windows: When system memory is nearly used up, the next video with the same settings plans for the memory the previous one could actually lock instead of asking for more again, and the diagnostic report says so.",
+          "Autopilot: A sentence typed while the assistant is connected but not listening is now sent, and the line below says the assistant will read it the next time it connects.",
+          "Edit view: While a part generates, its progress words are no longer covered by the timeline toolbar, and in narrow windows Cancel lines up exactly with the Generate key. The note that changes are kept in this page shows in full. When separating vocals from music or exporting stems cannot reach FreeVideo, the message says why and what to do next; a page opened from another address or device keeps these buttons and says where to open FreeVideo.",
+          "Creations: A work whose video also has a second name in its folder can now be deleted, and the folder size counts that file once. A deleted creation no longer comes back as progress when the page is reopened. Open folder opens a window only for requests made on this computer, not for requests from another device through LAN access.",
+          "Diagnostic reports: File paths are removed completely, also when folder names contain brackets, spaces or dots, while the Windows error code, a compiler's line number and reason, and the names of FreeVideo's own model files are kept. When setup crashes, the note gives the exit code of the Python check itself.",
+          "Languages: Chinese interface wording is more formal in more places, and French quotation marks keep a non-breaking space inside."
+        ]
+      },
+      "zh": {
+        "summary": "0.6.22 修复了 OS 环境变量被改动的 Windows 电脑上安装中止的问题，修复了在设置中安装 SageAttention 失败的问题，让视频在显卡被 FreeVideo 的其他任务占用时等它完成而不是直接失败，并改进了模型下载、Mac 内存使用、AI 全自动、剪辑视图、设置、作品库和诊断报告。",
+        "changes": [
+          "安装：其他软件改动了 OS 环境变量的 Windows 电脑，安装不再中止；不是 Windows 或不是 64 位的电脑，会写明是哪一项不符合。环境变量 SSLKEYLOGFILE 指向不可写的文件时，ComfyUI 和 FreeVideo 的服务也能正常启动。",
+          "模型下载：下载源跳转到的服务器较慢时，第二次尝试会多等一些时间。某个文件所有下载源都未能下载时，其他文件照常下载，未能下载的文件在最后一并列出。",
+          "设置：在设置中安装 SageAttention 不再因文件被占用而失败；已从同一个安装包装好的 SageAttention 会保留，不再重装。ComfyUI 重启后，开着的设置页不再要求重新载入，下一次保存或检查可以直接进行。",
+          "显卡被占用：FreeVideo 的其他任务（例如生成图片、改写提示词、分离音轨）正在使用显卡时，视频会在限定时间内等它完成，并写明在等哪个任务；仍未能开始时，卡片上会写出是哪个任务。",
+          "创作面板：上一个视频的模型还在内存中时，下一个视频的预计用时更准确，进度条不再停在中途后直接跳到结束。结果详情里只有一张图，或图数为单数时的最后一张，占满整行。",
+          "Mac：第二遍放不进内存时，FreeVideo 会稍等内存释放，仍然不够就在载入模型前停止，不再生成到一半才内存不足；等待期间进度行会写明。每个采样阶段只读取一次保存的输入。",
+          "Windows：系统内存快用完时，同样设置的下一个视频按上一个实际能锁定的内存来规划，不再重复要求更多，诊断报告会写明这一点。",
+          "AI 全自动：助手已连接但没在接收时输入的话，现在会发出，下方会写明助手下次连接时读取。",
+          "剪辑视图：片段生成中的进度文字不再被时间线工具栏盖住；窄窗口下“取消”和“生成”键完全对齐。“改动保存在本页”的提示完整显示。分离人声和伴奏、导出分轨未能连上 FreeVideo 时，提示会写明原因和下一步；从其他地址或设备打开的页面保留这些按钮，并写明应在哪里打开 FreeVideo。",
+          "作品库：视频在文件夹里另有一个名字的作品现在可以删除，文件夹大小只算一次。删掉的作品在重新打开页面后不再以进度的形式出现。“打开文件夹”只对在这台电脑上发出的请求打开窗口，经局域网访问从其他设备发出的请求不会打开。",
+          "诊断报告：文件夹名里带括号、空格或点时，路径也会整段去掉；Windows 错误码、编译器的行号和原因，以及 FreeVideo 自己模型文件的名字会保留。安装崩溃时，附注写的是 Python 检查本身的退出码。",
+          "语言：更多中文界面用语改为书面语；法语引号内保留不断行空格。"
+        ]
+      }
+    },
     {
       "product_version": "0.6.21",
       "en": {
@@ -422,25 +453,6 @@
           "更新后可直接使用已保存的提示词：更新 FreeVideo 后，已保存的提示词不需要重新处理。",
           "长视频重新生成更可靠：在网络回复丢失或延迟后再次点击“从这段重新生成”，会继续显示已经开始的那一段，不会多生成一段。",
           "更新后第一次生成更稳定：清理旧版本时不再改动正在使用的模型文件，更新后的第一次生成不会因此中断。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.10",
-      "en": {
-        "summary": "Fixes generating after opening Presets, makes Preview first follow the step count, and makes update failure reports more complete.",
-        "changes": [
-          "Generate works after opening Presets: when a setting needs changing, the reason appears next to it and you can fill it in there.",
-          "Preview first follows the step count: when a workflow's first-pass steps are not 8, Preview first is unavailable with the reason shown, and the key generates the video.",
-          "More complete update failure reports: \"Report a problem\" on an update failure now adds the last lines of the update log, with file paths, IP addresses and access tokens removed."
-        ]
-      },
-      "zh": {
-        "summary": "修复了打开“预设”后无法生成的问题，“先出预览”会跟随步数说明是否可用，更新失败的报告也更完整。",
-        "changes": [
-          "打开“预设”后可正常生成：有设置需要修改时，会在对应位置说明原因，并可直接填写。",
-          "“先出预览”跟随步数：工作流的一采步数不是 8 时，“先出预览”不可选并写明原因，按键直接生成视频。",
-          "更新失败的报告更完整：在更新失败提示中点“提交问题”，报告会附上最近几行更新记录，其中的文件路径、IP 地址和访问令牌已移除。"
         ]
       }
     }
