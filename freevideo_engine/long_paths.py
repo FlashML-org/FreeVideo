@@ -6,6 +6,7 @@ ordinary spelling at configuration, UI and subprocess boundaries.
 import ntpath
 import os
 import re
+import unicodedata
 from functools import wraps
 from pathlib import Path
 
@@ -361,7 +362,9 @@ AUTHORIZATION = re.compile(
 MEDIA_FILE_LIST = re.compile(r"""\[[^\]\n]*?\.""" + MEDIA_EXTENSIONS + r"""(?i:)['"][^\]\n]*\]""", re.I)
 INVALID_MEDIA_FILE = re.compile(r'(?i)(\bInvalid (?:image|audio|video|media|input) file: )[^\n]+')
 QUOTED_MEDIA_NAME = re.compile(r"""(?P<quote>["'`])(?P<stem>[^"'`\n<>]{1,200}?)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?P=quote)""", re.I)
-BARE_MEDIA_NAME = re.compile(r"""(?<![\w<>/\\.@-])(?P<stem>[\w%+~,-][\w%+~,.()-]*)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?![\w-])""", re.I)
+# The combining marks of a file name (the "e" and the accent a Mac stores apart, Vietnamese, Hindi, Thai): `re` has no \p{M}.
+MARKS = ''.join(chr(code) for code in range(0x300, 0x1F000) if unicodedata.category(chr(code)).startswith('M')) + '\U000e0100-\U000e01ef'
+BARE_MEDIA_NAME = re.compile(r"""(?<![\w""" + MARKS + r"""<>/\\.@-])(?P<stem>[\w""" + MARKS + r"""%+~,-][\w""" + MARKS + r"""%+~,.()-]*)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?![\w""" + MARKS + r"""-])""", re.I)
 
 
 def media_names_removed(text):
