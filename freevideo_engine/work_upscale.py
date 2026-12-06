@@ -16,6 +16,10 @@ PLAN = dict(two_pass=True, base_steps=8, refine_steps=3, step_cache=None, upscal
 from .frame_upscale import NotUpscalable, packet_times, rate_of, size as largest_size
 
 
+class ShortSound(ValueError):
+    """The video's sound ends more than a picture before its pictures do."""
+
+
 def size(width, height):
     """The upscaled size, or None: both sides must be multiples of 64 so the larger
     size stays on the 32-pixel grid with the same shape."""
@@ -104,8 +108,35 @@ def audio_row(source_info):
     info = inspect(row)
     end = min(info['end_sample'], source_info['frames'] * info['sample_rate'] // 24)
     if end * 24 < (source_info['frames'] - 1) * info['sample_rate']:
-        raise ValueError("The video's sound is shorter than its pictures; it cannot be upscaled")
+        raise ShortSound("The video's sound is shorter than its pictures; it cannot be upscaled")
     return dict(row, range=dict(start_sample=0, end_sample=end))
+
+
+# Why the detailed step cannot be made of a video that the quick 1.5x frame-wise size (frame_upscale) can still make.
+# Each is the whole line shown for that reason, in English and Chinese (whole sentences, so each language is translated as one).
+FRAME_ROUTE = dict(
+    no_request=('This video was made the quick 1.5× size, not the detailed one: it has no saved prompt and seed, which the detailed step samples with.',
+                '这段视频按快速 1.5× 尺寸生成，没有用精细档：它没有保存的提示词和种子，而精细档需要用它们采样。'),
+    size_step=('This video was made the quick 1.5× size, not the detailed one: its sides are not multiples of 64, which the detailed step needs.',
+               '这段视频按快速 1.5× 尺寸生成，没有用精细档：它的边长不是 64 的倍数，而精细档需要这样的边长。'),
+    sound_short=('This video was made the quick 1.5× size, not the detailed one: its sound ends before its pictures do, and the detailed step needs sound to the last picture.',
+                 '这段视频按快速 1.5× 尺寸生成，没有用精细档：它的声音比画面先结束，而精细档需要声音持续到最后一幅画面。'))
+
+
+def frame_route_instead(output_directory, relative):
+    """One of FRAME_ROUTE's codes when the detailed step cannot be made of this video for that reason alone, else None
+    (it can, or it cannot for another reason, which the step itself reports). The quick size takes any such video."""
+    try:
+        video, _ = work_request(output_directory, relative)
+        audio_row(source(video))
+    except NotUpscalable as error:
+        return error.code if error.code in FRAME_ROUTE else None
+    except ShortSound:
+        return 'sound_short'
+    except ValueError as error:
+        # The sound is under the shortest clip (original_audio's own limit): the same case, found a step earlier.
+        return 'sound_short' if getattr(error, 'code', None) == 'audio_original_short' else None
+    return None
 
 
 def media(requested, source_info):
