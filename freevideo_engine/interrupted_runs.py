@@ -4,6 +4,10 @@ Each video's run folder holds its record (comfy-request.json). A run that ended 
 says 'starting' or 'running'. After ComfyUI starts, such a video of the creation panel gets its line in the finished-job
 record as interrupted, with the id of its diagnostic report, so the task list shows it and the report can be exported.
 Only ids, times and a fixed code go into that line.
+
+A picture (H3, Qwen) has no run folder of its own: while one is made, a folder under FreeVideo/.image-runs holds the
+same kind of record, the picture's report as it stood at the last stage, and the card's samples. It is removed when the
+picture ends; one still there after a restart is listed as an interrupted picture the same way.
 """
 import json
 import logging
@@ -18,6 +22,8 @@ from .long_paths import io_path
 
 _LOG = logging.getLogger(__name__)
 RECORD = 'comfy-request.json'
+IMAGE_RUNS = '.image-runs'
+IMAGE_SAMPLES = 'gpu.csv'
 UNFINISHED = ('starting', 'running')
 READ_BYTES = 1024 * 1024
 DAY = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
@@ -75,8 +81,10 @@ def _cut_off(folder, since, now):
     try:
         started = os.stat(os.path.join(folder, 'prompt.txt')).st_mtime   # written once, as the run begins
     except OSError:
-        started = None
-    return identity, report, started
+        started = state.get('started_at') if state.get('kind') == 'image' else None
+        if type(started) not in (int, float) or not started > 0:
+            started = None
+    return identity, report, started, 'image' if state.get('kind') == 'image' else 'video'
 
 
 def sweep(output_root, since):
@@ -86,6 +94,11 @@ def sweep(output_root, since):
     now = time.time()
     first = time.strftime('%Y-%m-%d', time.gmtime(now - jobs_journal.KEEP_SECONDS - 24 * 3600))
     found = []
+    try:
+        images = os.path.join(io_path(root / 'FreeVideo'), IMAGE_RUNS)
+        found += filter(None, (_cut_off(run.path, since, now) for run in os.scandir(images) if run.is_dir(follow_symlinks=False)))
+    except OSError:
+        pass
     try:
         days = [day.path for day in os.scandir(io_path(root / 'FreeVideo'))
                 if DAY.fullmatch(day.name) and day.name >= first and day.is_dir(follow_symlinks=False)]
@@ -101,12 +114,12 @@ def sweep(output_root, since):
         return 0
     known = {row['id'] for row in jobs_journal.read(root=root)}
     added = 0
-    for identity, report, started in found:
+    for identity, report, started, kind in found:
         if identity in known:
             continue
         known.add(identity)
         # finished_at is when it was found: the task list shows lines from the last hours, and this one is news now.
-        jobs_journal.append(dict(id=identity, kind='video', origin='page', status='interrupted', started_at=started,
+        jobs_journal.append(dict(id=identity, kind=kind, origin='page', status='interrupted', started_at=started,
                                  finished_at=now, failure='engine_restarted', report=report), root=root)
         added += 1
     return added
@@ -122,6 +135,86 @@ def once(output_root, since):
         try:
             added = sweep(output_root, since)
             if added:
-                _LOG.info('[FreeVideo] Listed %d video(s) that did not finish before FreeVideo restarted.', added)
+                _LOG.info('[FreeVideo] Listed %d video(s) or picture(s) that did not finish before FreeVideo restarted.', added)
         except Exception:
             _LOG.warning('Videos that did not finish could not be listed.', exc_info=True)
+
+
+def _image_folder(output_root, report_id):
+    if not isinstance(report_id, str) or not jobs_journal.REPORT.fullmatch(report_id):
+        return None
+    return Path(output_root) / 'FreeVideo' / IMAGE_RUNS / report_id
+
+
+def _write_image_record(folder, key, report_id, snapshot, started):
+    state = dict(kind='image', status='running', pid=os.getpid(), started_at=started,
+                 job=dict(id=str(key), origin='page', report=report_id), report=snapshot)
+    temporary = folder / (RECORD + '.partial')
+    temporary.write_text(json.dumps(state, allow_nan=False), encoding='utf-8')
+    os.replace(temporary, folder / RECORD)
+
+
+def image_start(output_root, key, report_id, snapshot):
+    """Record that a picture is being made, with the id of its report and the report as it stands. The run's folder, or
+    None when it could not be made (the picture then runs as before). Never raises."""
+    try:
+        folder = _image_folder(output_root, report_id)
+        if folder is None or not key:
+            return None
+        base = folder.parent
+        if base.is_symlink() or folder.is_symlink():
+            return None
+        folder.mkdir(parents=True, exist_ok=True)
+        _write_image_record(folder, key, report_id, snapshot, time.time())
+        return folder
+    except Exception:
+        _LOG.debug('The picture\'s record could not be written.', exc_info=True)
+        return None
+
+
+def image_update(folder, key, report_id, snapshot):
+    """The picture's report after a new stage. Never raises."""
+    try:
+        state = json.loads((folder / RECORD).read_bytes())
+        _write_image_record(folder, key, report_id, snapshot, state.get('started_at'))
+    except Exception:
+        _LOG.debug('The picture\'s record could not be updated.', exc_info=True)
+
+
+def image_end(folder):
+    """The picture ended: its record and samples are not needed. Never raises."""
+    if folder is None:
+        return
+    try:
+        import shutil
+        shutil.rmtree(io_path(folder), ignore_errors=True)
+    except Exception:
+        pass
+
+
+def image_report(output_root, report_id):
+    """The report of a picture that an earlier process was making when it was cut off, with the card's samples as
+    numbers; None when there is no such run or its process still runs."""
+    try:
+        folder = _image_folder(output_root, report_id)
+        if folder is None or folder.is_symlink():
+            return None
+        record = folder / RECORD
+        info = os.stat(record)
+        if info.st_size > READ_BYTES * 4:
+            return None
+        state = json.loads(record.read_bytes())
+        report = state.get('report') if isinstance(state, dict) else None
+        job = state.get('job') if isinstance(state, dict) else None
+        if (not isinstance(report, dict) or state.get('kind') != 'image' or state.get('status') not in UNFINISHED
+                or not isinstance(job, dict) or job.get('report') != report_id or _owner_alive(state, info.st_mtime)):
+            return None
+        report = dict(report, outcome='interrupted', current_stage=report.get('current_stage'))
+        report['snapshot'] = dict(restarted_since_run=True)
+        from .monitoring import last_samples
+        samples = last_samples(folder / IMAGE_SAMPLES)
+        if samples:
+            report['gpu_samples'] = samples
+        return report
+    except (OSError, ValueError):
+        return None
