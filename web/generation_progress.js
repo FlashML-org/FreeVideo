@@ -645,7 +645,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         let natural = sheet ? (wide ? 64 : Math.min(strip.height, 200, (typeof innerHeight === 'number' ? innerHeight : 1000) * .3))
             : Math.min(wide ? 128 : 120, strip.height);
         // With room to spare in the Studio stage (a window wider than the narrow layout) the picture grows into it, up to
-        // three times the frames' own height and never below 120 px. A narrow layout keeps the size it always had.
+        // three times the frames' own height (120 px at least, for very short frames). A narrow layout keeps the size it always had.
         const grows = !!stage && typeof innerWidth === 'number' && innerWidth > 760;
         const most = Math.max(120, 3 * strip.height);
         const wantHint = hintWanted() && sheet && strip.count > 1 && moving();
