@@ -454,8 +454,8 @@ export function admittedFrames(width, height) {
     return admittedUpscaleFrames(path => api.fetchApi(path), width, height);
 }
 // About how long each upscale row takes here for a source of this size and length (upscale_offer.upscaleTimes).
-export function upscaleTimes(width, height, frames) {
-    return readUpscaleTimes(path => api.fetchApi(path), width, height, frames);
+export function upscaleTimes(width, height, frames, detailedFrames) {
+    return readUpscaleTimes(path => api.fetchApi(path), width, height, frames, detailedFrames);
 }
 // ``reuse`` is the creation panel's {now, apply}: given, Reuse settings fills that panel from a creation.
 export function openLibrary(t, options = {}) {

@@ -391,9 +391,10 @@ def _upscale_context(output_directory, clock=None):
     return value
 
 
-def upscale_estimates(output_directory, width, height, frames):
+def upscale_estimates(output_directory, width, height, frames, detailed_frames=None):
     """The upscale menu's times for a finished width x height video of `frames` frames (upscale_estimate): seconds or
-    None for each row (fast, detailed, 4k), and the sizes they make. Nothing here starts a GPU process."""
+    None for each row (fast, detailed, 4k), and the sizes they make. `detailed_frames`: the detailed step's length on its
+    24 fps clock, for a source at another rate. Nothing here starts a GPU process."""
     from . import frame_upscale, upscale_estimate, work_upscale
     from .comfy_bridge import installation_root
     sizes = {'fast': frame_upscale.fast_size(width, height), 'detailed': work_upscale.size(width, height),
@@ -403,7 +404,7 @@ def upscale_estimates(output_directory, width, height, frames):
         return dict(seconds={kind: None for kind in sizes}, sizes=sizes)
     hardware, ratio = found
     seconds = upscale_estimate.estimates(hardware, installation_root(), (width, height), frames, sizes=sizes,
-                                         generation_ratio=ratio)
+                                         generation_ratio=ratio, detailed_frames=detailed_frames)
     return dict(seconds=seconds, sizes=sizes)
 
 
@@ -458,10 +459,12 @@ def register():
     async def upscale_estimate(request):
         try:
             width, height, frames = _upscale_query(request.query)
+            detailed = request.query.get('detailed_frames')
+            detailed = None if detailed is None else _upscale_query(dict(request.query, frames=detailed))[2]
         except (ValueError, TypeError, OverflowError) as error:
             raise web.HTTPBadRequest(text=str(error)) from error
         try:
-            result = await asyncio.to_thread(upscale_estimates, folder_paths.get_output_directory(), width, height, frames)
+            result = await asyncio.to_thread(upscale_estimates, folder_paths.get_output_directory(), width, height, frames, detailed)
         except Exception:
             logging.debug('[FreeVideo] Upscale times could not be estimated.', exc_info=True)
             result = dict(seconds=dict(fast=None, detailed=None, **{'4k': None}), sizes=None)

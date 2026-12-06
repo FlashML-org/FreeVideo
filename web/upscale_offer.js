@@ -37,10 +37,14 @@ export function upscaleSource(row) {
     // One step resamples with the prompt and seed saved with the work: a merged video has neither (4K does not need them).
     if (row.saved_request === false) return null;
     const size = upscaleSize(g.width, g.height);
-    // The step puts the pictures on its 24 fps clock (work_upscale.resample), so its length is the source's seconds
-    // times 24, not the source's picture count.
+    return size && {...size, frames: framesOn24(g)};
+}
+
+// The step puts the pictures on its 24 fps clock (work_upscale.resample), so its length is the source's seconds times 24,
+// not the source's picture count.
+function framesOn24(g) {
     const rate = Number.isFinite(g.fps) && g.fps > 0 && g.fps !== 24 ? g.fps : 24;
-    return size && {...size, frames: Math.max(1, Math.round(g.frames * 24 / rate))};
+    return Math.max(1, Math.round(g.frames * 24 / rate));
 }
 
 // The 4K size (frame_upscale.size): the long side 3840 and the other side in proportion on an 8-pixel grid, scaled down
@@ -69,17 +73,21 @@ export function fastSize(width, height) {
     return Math.min(w, h) >= 8 && Math.max(w, h) > Math.max(width, height) ? {width: w, height: h} : null;
 }
 
-// A finished 24 fps video the quick size makes larger. Like 4K, nothing is asked first and no saved request is needed.
+// A finished video, at any frame rate, the quick size makes larger. Like 4K, nothing is asked first and no saved request is
+// needed; every picture keeps its own time (frame_upscale.write).
 export function upscaleFastOffer(row) {
     const g = row?.geometry || {};
     if (!row || row.kind === 'image' || row.preview) return null;
-    if ((g.fps ?? 24) !== 24 || !Number.isSafeInteger(g.frames) || g.frames < 1) return null;
+    if (!Number.isSafeInteger(g.frames) || g.frames < 1) return null;
     return fastSize(g.width, g.height);
 }
 
 // The menu's times for a finished video (seconds or null for fast, detailed and 4k), from /freevideo/upscale-estimate.
-export async function upscaleTimes(fetchApi, width, height, frames) {
-    const response = await fetchApi('/freevideo/upscale-estimate?' + new URLSearchParams({width, height, frames}));
+// The small model takes every picture (`frames`); the detailed step takes `detailedFrames` on its 24 fps clock.
+export async function upscaleTimes(fetchApi, width, height, frames, detailedFrames = frames) {
+    const query = new URLSearchParams({width, height, frames});
+    if (detailedFrames !== frames) query.set('detailed_frames', detailedFrames);
+    const response = await fetchApi('/freevideo/upscale-estimate?' + query);
     if (!response.ok) return null;
     const reply = await response.json();
     return reply?.seconds && typeof reply.seconds === 'object' ? reply.seconds : null;
@@ -95,11 +103,11 @@ export function upscale4kOffer(row) {
 }
 
 // `read(width, height)` resolves to the longest single request in frames at that size, or null when not known;
-// `readTimes(width, height, frames)` to the rows' seconds for a source of that size and length ({fast, detailed, 4k}).
+// `readTimes(width, height, frames, detailedFrames)` to the rows' seconds for a source of that size and length ({fast, detailed, 4k}).
 export function createUpscaleOffer(read, readTimes = null) {
     const answers = new Map(), pending = new Map(), times = new Map(), timing = new Map();
     const key = size => `${size.width}x${size.height}`;
-    const timeKey = g => `${g.width}x${g.height}x${g.frames}`;
+    const timeKey = g => `${g.width}x${g.height}x${g.frames}x${framesOn24(g)}`;
     function ask(store, waiting, name, question, keep) {
         if (store.has(name)) return store.get(name);
         if (!waiting.has(name)) waiting.set(name, Promise.resolve().then(question).catch(() => null)
@@ -116,7 +124,7 @@ export function createUpscaleOffer(read, readTimes = null) {
         return Promise.all([
             ...[...sizes].map(([name, size]) => ask(answers, pending, name, () => read(size.width, size.height),
                 frames => Number.isSafeInteger(frames) ? frames : null)),
-            ...[...sources].map(([name, g]) => ask(times, timing, name, () => readTimes(g.width, g.height, g.frames),
+            ...[...sources].map(([name, g]) => ask(times, timing, name, () => readTimes(g.width, g.height, g.frames, framesOn24(g)),
                 value => value && typeof value === 'object' ? value : null))]);
     }
     // Seconds this row's kind ('fast', 'detailed', '4k') takes for this work here, or null when not known yet.
