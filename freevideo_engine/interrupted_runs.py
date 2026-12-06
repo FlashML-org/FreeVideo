@@ -20,6 +20,7 @@ import time
 
 from . import jobs_journal
 from .long_paths import io_path
+from .runtime_alias import is_junction
 
 _LOG = logging.getLogger(__name__)
 RECORD = 'comfy-request.json'
@@ -127,7 +128,7 @@ def sweep(output_root, since):
     try:
         images = os.path.join(io_path(root / 'FreeVideo'), IMAGE_RUNS)
         for run in list(os.scandir(images)):
-            if not run.is_dir(follow_symlinks=False):
+            if not run.is_dir(follow_symlinks=False) or is_junction(run.path):   # a link is never followed or removed
                 continue
             if jobs_journal.REPORT.fullmatch(run.name) and _discarded(run.path, now):   # only the folders made here
                 _remove(run.path)
