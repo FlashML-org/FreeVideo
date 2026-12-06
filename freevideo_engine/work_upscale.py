@@ -221,9 +221,10 @@ def _frames(path, width, height, count, picks=None):
         if tick < count:
             wanted.setdefault(at, []).append(tick)
     index = shown = 0
+    last = max(wanted, default=-1)
     with av.open(str(path)) as container:
         for frame in container.decode(video=0):
-            if index >= max(wanted, default=-1) + 1:
+            if index > last:
                 break
             if index in wanted:
                 image = frame.to_ndarray(format='rgb24')
@@ -237,6 +238,11 @@ def _frames(path, width, height, count, picks=None):
         raise NotUpscalable('missing')
     pixels[shown:] = pixels[shown - 1]
     return pixels, shown
+
+
+def _first_frames(path, width, height, count):
+    """The first pass's frames: each tick of the 24 fps clock shows the picture resample picks for it."""
+    return _frames(path, width, height, count, _picks(path))
 
 
 def first_pass(request, torch, *, base, progress=None):
@@ -256,7 +262,7 @@ def first_pass(request, torch, *, base, progress=None):
     if (width, height) != (info['width'], info['height']):
         raise ValueError('The upscale request does not match the video it upscales')
     started = time.perf_counter()
-    pixels, used = _frames(path, width, height, frames, _picks(path))
+    pixels, used = _first_frames(path, width, height, frames)
     from .vae_weights import load_video_encoder
     from .media_encoding import encode_visual
     vae, _ = load_video_encoder(base)

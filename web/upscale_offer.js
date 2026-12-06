@@ -37,7 +37,10 @@ export function upscaleSource(row) {
     // One step resamples with the prompt and seed saved with the work: a merged video has neither (4K does not need them).
     if (row.saved_request === false) return null;
     const size = upscaleSize(g.width, g.height);
-    return size && {...size, frames: g.frames};
+    // The step puts the pictures on its 24 fps clock (work_upscale.resample), so its length is the source's seconds
+    // times 24, not the source's picture count.
+    const rate = Number.isFinite(g.fps) && g.fps > 0 && g.fps !== 24 ? g.fps : 24;
+    return size && {...size, frames: Math.max(1, Math.round(g.frames * 24 / rate))};
 }
 
 // The 4K size (frame_upscale.size): the long side 3840 and the other side in proportion on an 8-pixel grid, scaled down
@@ -145,13 +148,15 @@ const ROW_USE = {
     '4k-alone': ['Upscales to 4K; sharper and closest to the original; a larger file. Make a larger copy as a new creation.', '放大到 4K，画面更清晰，和原片最接近；文件较大。生成一个更大的新作品，原作品不变。'],
 };
 
-// How long, in one number (menu rows are narrow): under a minute, whole minutes, then half hours.
-export function upscaleTime(seconds) {
-    if (!(Number.isFinite(seconds) && seconds > 0)) return null;
-    if (seconds < 60) return ['Under 1 min', '不到 1 分钟'];
+// How long, in one number (menu rows are narrow): under a minute, whole minutes, then half hours. `rate` appends the
+// 24 fps the detailed step always writes (or says it alone when the time is not known), for a source at another rate.
+export function upscaleTime(seconds, rate = false) {
+    const tail = rate ? [' · 24 fps', ' · 24 帧/秒'] : ['', ''];
+    if (!(Number.isFinite(seconds) && seconds > 0)) return rate ? ['24 fps', '24 帧/秒'] : null;
+    if (seconds < 60) return [`Under 1 min${tail[0]}`, `不到 1 分钟${tail[1]}`];
     const minutes = Math.round(seconds / 60);
-    if (minutes < 60) return ['About {minutes} min', '约 {minutes} 分钟', { minutes }];
-    return ['About {hours} h', '约 {hours} 小时', { hours: Math.round(seconds / 1800) / 2 }];
+    if (minutes < 60) return [`About {minutes} min${tail[0]}`, `约 {minutes} 分钟${tail[1]}`, { minutes }];
+    return [`About {hours} h${tail[0]}`, `约 {hours} 小时${tail[1]}`, { hours: Math.round(seconds / 1800) / 2 }];
 }
 export const UPSCALE_QUEUED = ['Queued. It appears in "Creations" when done.', '已加入队列，完成后在“作品”里。'];
 export const UPSCALE_FAILED = ['Could not start upscaling: ', '无法开始放大：'];
@@ -163,6 +168,6 @@ export function upscaleChoices(row, offer) {
         const size = `${larger.width} × ${larger.height}`;
         const label = kind === 'detailed' ? ['Upscale to {size} (detailed)', '放大到 {size}（精细）', { size }] : ['Upscale to {size}', '放大到 {size}', { size }];
         const use = ROW_USE[kind === '4k' && !detailed ? '4k-alone' : kind];
-        return {id, kind, width: larger.width, height: larger.height, options, label, use, note: upscaleTime(offer?.seconds?.(row, kind))};
+        return {id, kind, width: larger.width, height: larger.height, options, label, use, note: upscaleTime(offer?.seconds?.(row, kind), kind === 'detailed' && (row.geometry?.fps ?? 24) !== 24)};
     });
 }
