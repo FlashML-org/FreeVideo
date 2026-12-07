@@ -77,7 +77,7 @@ class ProgressState:
                 'estimated_step_seconds', 'remaining_seconds', 'display_fraction',
                 'estimated', 'uniform_remaining_steps', 'overall', 'retry', 'warning', 'kernel_cache_note',
                 'new_request', 'reset', 'result', 'report_id', 'compatibility', 'memory_tight', 'references', 'chain',
-                'frame_preview', 'waiting_task')
+                'frame_preview', 'waiting_task', 'route_note')
         value = deepcopy({key: message[key] for key in keys if key in message})
         if message.get('task_id'):
             value.update({key: message[key] for key in ('task_id', 'prompt_id', 'executor_id', 'worker_prompt_id')
@@ -133,6 +133,8 @@ class ProgressState:
                     value.setdefault('low_memory', old['message']['low_memory'])
                 if old and not fresh and old['message'].get('compatibility'):
                     value.setdefault('compatibility', old['message']['compatibility'])
+                if old and not fresh and old['message'].get('route_note'):
+                    value.setdefault('route_note', old['message']['route_note'])
                 if old and not fresh and 'references' in old['message']:
                     value.setdefault('references', old['message']['references'])
                 # What a reopened page needs to tell the preview and the second

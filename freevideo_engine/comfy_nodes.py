@@ -501,7 +501,8 @@ class FreeVideoGenerate(io.ComfyNode):
             logging.info('[FreeVideo] %s', line)
         if notes and PromptServer.instance is not None:
             PromptServer.instance.send_progress_text(said().rstrip('\n'), node_id)
-        publish(PromptServer.instance, node_id, dict(label='Preparing video', **({} if loading else {'new_request': True})))
+        publish(PromptServer.instance, node_id, dict(label='Preparing video', **({} if loading else {'new_request': True}),
+            **({'route_note': detailed_instead} if detailed_instead else {})))
         def inputs(run, canvas):
             return kept(export(run, canvas, first=first, last=last, references=references,
                 loras=loras, conditioning=conditioning, assets=media, continuing=bool(options.get('continue_from'))))
@@ -542,6 +543,8 @@ class FreeVideoGenerate(io.ComfyNode):
             preview['freevideo_summary'][0]['result_cache_hit'] = result_reused[0]
             if not_rewritten:
                 preview['freevideo_summary'][0]['enhance_fallback'] = 'not_rewritten'
+            if detailed_instead:
+                preview['freevideo_summary'][0]['upscale_route'] = detailed_instead
             from .comfy_progress import REPORTS
             known = REPORTS.tokens(output_root).get(relative.as_posix().removeprefix('FreeVideo/'))
             if known:
@@ -554,7 +557,7 @@ class FreeVideoGenerate(io.ComfyNode):
             publish(PromptServer.instance, node_id, {'label': 'Generation cancelled' if cancelled else 'Generation stopped',
                     'phase': phase, 'overall': {'status': phase}})
             raise
-        publish(PromptServer.instance, node_id, {'label': 'Reused previous result' if result_reused[0] else 'Video saved', 'phase': 'complete',
+        publish(PromptServer.instance, node_id, {'label': 'Reused previous result' if result_reused[0] else 'Video saved', 'phase': 'complete', **({'route_note': detailed_instead} if detailed_instead else {}),
                 'overall': {'status': 'complete', 'fraction': 1.}, 'result': preview['freevideo_summary'][0]})
         block_finished(chain, node_id, relative.as_posix(), result_report[0], measured.get('continuation'))
         from .encoder_prewarm import warm_target
