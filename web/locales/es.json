@@ -5565,7 +5565,7 @@
  "The preset also fills in the prompt": "El preajuste también rellena el prompt",
  "The preview can be set to loop in FreeVideo Settings on the computer.": "La vista previa se puede configurar en bucle en los Ajustes de FreeVideo en el equipo.",
  "The preview can be set to loop in Settings.": "La vista previa se puede configurar en bucle en Ajustes.",
- "The previous FreeVideo background process did not close, so this picture was not started. Wait a moment and try again; if it happens again, restart FreeVideo.": "El proceso en segundo plano anterior de FreeVideo no se cerró, por lo que esta imagen no se inició. Espere un momento y vuelva a intentarlo; si vuelve a ocurrir, reinicie FreeVideo.",
+ "The previous FreeVideo background process has not closed, so this image was not started. Wait a moment and try again. If it happens again, restart FreeVideo.": "El proceso en segundo plano anterior de FreeVideo aún no se ha cerrado, por lo que esta imagen no se inició. Espere un momento y vuelva a intentarlo. Si vuelve a ocurrir, reinicie FreeVideo.",
  "The previous FreeVideo did not close within 10 minutes. Quit FreeVideo completely, then update again.": "La versión anterior de FreeVideo no se cerró en 10 minutos. Cierre FreeVideo por completo y vuelva a actualizar.",
  "The previous model's files are all kept. Choose \"Retry\" on the setup page to restore it.": "Se conservan todos los archivos del modelo anterior. Seleccione \"Reintentar\" en la página de instalación para restaurarlo.",
  "The previous version could not be restored. Try again; if it still fails, choose \"Report a problem\".": "No se pudo restaurar la versión anterior. Vuelva a intentarlo; si sigue fallando, elija \"Informar de un problema\".",

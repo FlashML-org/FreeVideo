@@ -5553,7 +5553,7 @@
 "The preset also fills in the prompt": "應用預設時也填入提示詞",
 "The preview can be set to loop in FreeVideo Settings on the computer.": "預覽可在電腦上的 FreeVideo 設定中改為循環播放。",
 "The preview can be set to loop in Settings.": "預覽可在設定中改為循環播放。",
-"The previous FreeVideo background process did not close, so this picture was not started. Wait a moment and try again; if it happens again, restart FreeVideo.": "上一個 FreeVideo 背景程序還沒有結束，這張圖沒有開始生成。請稍後重試；仍然出現時，請重新啟動 FreeVideo。",
+"The previous FreeVideo background process has not closed, so this image was not started. Wait a moment and try again. If it happens again, restart FreeVideo.": "上一個 FreeVideo 背景程序還沒有結束，這張圖片未能開始生成。請稍後重試；如再次出現，請重新啟動 FreeVideo。",
 "The previous FreeVideo did not close within 10 minutes. Quit FreeVideo completely, then update again.": "舊版 FreeVideo 在 10 分鐘內未結束。請完全結束 FreeVideo 後再更新。",
 "The previous model's files are all kept. Choose \"Retry\" on the setup page to restore it.": "原來的模型檔案均已保留，可在安裝頁點一下「重試」恢復。",
 "The previous version could not be restored. Try again; if it still fails, choose \"Report a problem\".": "未能切回上一版。請重試；仍然失敗時，請點選「提交問題」。",
