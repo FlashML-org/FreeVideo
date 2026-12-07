@@ -249,6 +249,7 @@ class Session:
         self.pending_check = None
         self.report = dict(status='idle', path='', error='')
         self.report_record = b''   # the generation records last shown before an export
+        self.report_draft = None    # the packed report being read before it is saved
         self.compatibility = dict(available=False, level=0, automatic=False)
         self.probe = Probe()
         self.tail = Tail()
@@ -1849,7 +1850,51 @@ class Session:
         self.report_record = generations_record(root, Path(comfy).expanduser() if comfy and root is not None else None)
         return self.report_record.decode('utf-8')
 
-    def export_report(self, output, overwrite=False):
+    def draft_report(self):
+        """Pack the whole report into a temporary file, so that every file in it can be read before it is saved."""
+        if self.report['status'] == 'running':
+            return
+        from .report_draft import ReportDraft
+        self.discard_report()
+        try:
+            self.preview_report()
+        except Exception:
+            # The report must still be exportable; it then goes without the records.
+            self.report_record = b''
+        self.report_draft = draft = ReportDraft()
+        self.export_report(draft.path, draft=draft)
+
+    def save_report(self, output, overwrite=False):
+        """Save the report that was read, byte for byte. It stays readable if the save fails."""
+        draft = self.report_draft
+        if draft is None or self.report['status'] == 'running':
+            return
+        from .diagnostics import Redactor
+        try:
+            draft.save(output, overwrite)
+        except OSError as error:
+            reason = ('in-use' if overwrite and isinstance(error, PermissionError) and Path(output).exists()
+                      else export_reason(error))
+            replacements = [(self.token, '<REDACTED>')] if self.token else []
+            self.report = dict(status='error', path=str(output), reason=reason,
+                               error=Redactor(replacements).text(str(error)))
+            return
+        self.report = dict(status='complete', path=str(output), error='',
+                           collection_errors=self.report.get('collection_errors', 0))
+        self.report_draft = None
+        draft.discard()
+
+    def discard_report(self):
+        """Close the report being read without saving it; one still being packed is removed when it is done."""
+        draft, self.report_draft = self.report_draft, None
+        if draft is None:
+            return
+        if self.report['status'] != 'running':
+            draft.discard()
+        if self.report['status'] != 'error':
+            self.report = dict(status='idle', path='', error='')
+
+    def export_report(self, output, overwrite=False, draft=None):
         """Write the report ZIP; overwrite replaces a file the save dialog already asked about."""
         if self.report['status'] == 'running':
             return
@@ -1867,10 +1912,13 @@ class Session:
         started = time.monotonic()
         self.report = dict(status='running', path=str(output), error='', files=0)
 
+        def current():
+            return draft is None or self.report_draft is draft
+
         def packed(count):
             # The count is shown only when packing takes longer than a few seconds.
-            if self.report.get('status') == 'running':
-                self.report = dict(self.report, files=count if time.monotonic() - started > 5 else 0)
+            if current() and self.report.get('status') == 'running':
+                self.report = dict(self.report, files=count if draft or time.monotonic() - started > 5 else 0)
 
         def work():
             target = Path(output)
@@ -1886,15 +1934,19 @@ class Session:
                 if partial != target:
                     replacing = True
                     os.replace(io_path(partial), io_path(target))
-                self.report = dict(status='complete', path=str(output), error='',
-                                   collection_errors=len(result['errors']))
+                if current():
+                    self.report = dict(status='ready' if draft else 'complete', path='' if draft else str(output),
+                                       error='', collection_errors=len(result['errors']))
             except Exception as error:
                 # The new file was already written beside the old one, so the folder is writable:
                 # Windows refuses the swap when the old file is open elsewhere or read-only.
                 reason = 'in-use' if replacing and isinstance(error, PermissionError) else export_reason(error)
-                self.report = dict(status='error', path=str(output), reason=reason,
-                                   error=Redactor(replacements).text(str(error)))
+                if current():
+                    self.report = dict(status='error', path=str(output), reason=reason,
+                                       error=Redactor(replacements).text(str(error)))
             finally:
+                if not current():
+                    draft.discard()
                 if partial != target:
                     try:
                         io_path(partial).unlink()
@@ -2391,6 +2443,8 @@ class Session:
     def close(self):
         self.repair_request = None
         self.importer.cancelled.set()
+        if getattr(self, 'report_draft', None) is not None:
+            self.report_draft.discard()
         if getattr(self, '_closed', False):
             return
         try:
