@@ -60,6 +60,8 @@
    }
   }
  },
+ "There is no image in Media to match, so this video uses {shape}.": "В «Медиа» нет изображения, чьи пропорции можно взять, поэтому для этого видео используется {shape}.",
+ "This aspect ratio and resolution are out of range, so the size is {width} × {height}.": "Это соотношение сторон и разрешение вне допустимого диапазона, поэтому размер — {width} × {height}.",
  "\nReport saved with some diagnostic information missing.": "\nОтчет сохранен, но часть диагностических сведений отсутствует.",
  " (about {usual} on similar hardware)": " (около {usual} на похожем оборудовании)",
  " (copy)": " (копия)",
@@ -5114,7 +5116,6 @@
  "Stop this rewrite": "Остановить это переписывание",
  "Stop this step now; what it made so far is not kept": "Остановить этот шаг сейчас; созданное им до сих пор не сохранится",
  "Stop this step?": "Остановить этот шаг?",
- "Stop this video; the queue goes on": "Остановить это видео; очередь продолжится",
  "Stop using the token entered": "Больше не использовать введенный токен",
  "Stop using this person image": "Больше не использовать это изображение человека",
  "Stop waiting": "Прекратить ожидание",
@@ -5837,7 +5838,6 @@
  "This action needs the FreeVideo page open in a browser": "Для этого действия страница FreeVideo должна быть открыта в браузере",
  "This action was declined": "Это действие отклонено",
  "This action would overlap clips that cannot move": "Это действие привело бы к наложению на клипы, которые нельзя переместить",
- "This aspect ratio and resolution are out of range. Use a custom width and height.": "Это соотношение сторон и разрешение вне допустимого диапазона. Задайте свою ширину и высоту.",
  "This audio could not be used as is.": "Это аудио не удалось использовать как есть.",
  "This audio is longer than 2 hours. Use an audio file of 2 hours or less.": "Это аудио длиннее 2 часов. Используйте аудиофайл длительностью не более 2 часов.",
  "This audio is longer than 30 seconds. Generate it in the Create view, or use an audio file of 30 seconds or less.": "Это аудио длиннее 30 секунд. Создайте его в разделе «Создание» или используйте аудиофайл длительностью не более 30 секунд.",

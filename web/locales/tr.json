@@ -60,6 +60,8 @@
    }
   }
  },
+ "There is no image in Media to match, so this video uses {shape}.": "“Medya” bölümünde izlenecek bir görsel yok, bu nedenle bu video {shape} kullanıyor.",
+ "This aspect ratio and resolution are out of range, so the size is {width} × {height}.": "Bu en boy oranı ve çözünürlük aralık dışında, bu nedenle boyut {width} × {height}.",
  "\nReport saved with some diagnostic information missing.": "\nRapor kaydedildi, ancak bazı tanılama bilgileri eksik.",
  " (about {usual} on similar hardware)": " (benzer donanımda yaklaşık {usual})",
  " (copy)": " (kopya)",
@@ -5114,7 +5116,6 @@
  "Stop this rewrite": "Bu yeniden yazmayı durdurun",
  "Stop this step now; what it made so far is not kept": "Bu adımı şimdi durdurun; şimdiye kadar ürettikleri korunmaz",
  "Stop this step?": "Bu adım durdurulsun mu?",
- "Stop this video; the queue goes on": "Bu videoyu durdurun; kuyruk devam eder",
  "Stop using the token entered": "Girilen belirteci kullanmayı bırak",
  "Stop using this person image": "Bu kişi görselini kullanmayı bırakın",
  "Stop waiting": "Beklemeyi durdur",
@@ -5837,7 +5838,6 @@
  "This action needs the FreeVideo page open in a browser": "Bu işlem için FreeVideo sayfasının bir tarayıcıda açık olması gerekir",
  "This action was declined": "Bu işlem reddedildi",
  "This action would overlap clips that cannot move": "Bu işlem, taşınamayan kliplerle çakışmaya neden olur",
- "This aspect ratio and resolution are out of range. Use a custom width and height.": "Bu en boy oranı ve çözünürlük aralık dışında. Özel bir genişlik ve yükseklik kullanın.",
  "This audio could not be used as is.": "Bu ses olduğu gibi kullanılamadı.",
  "This audio is longer than 2 hours. Use an audio file of 2 hours or less.": "Bu ses 2 saatten uzun. 2 saat veya daha kısa bir ses dosyası kullanın.",
  "This audio is longer than 30 seconds. Generate it in the Create view, or use an audio file of 30 seconds or less.": "Bu ses 30 saniyeden uzun. Sesi “Oluştur” görünümünde üretin veya 30 saniye ya da daha kısa bir ses dosyası kullanın.",

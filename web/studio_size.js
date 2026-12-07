@@ -15,3 +15,14 @@ export function imageSizeSelection(pixels, ratio, width, height) {
     if (nearest === undefined) options.push(pixels);
     return {options, value: nearest ?? pixels};
 }
+
+// A shape and resolution the node cannot take is brought to the nearest size it can, never refused.
+export function fittedDimensions(pixels, ratio) {
+    const [w, h] = canvasDimensions(pixels, ratio), fit = n => Math.min(4096, Math.max(256, n));
+    return {width: fit(w), height: fit(h), clamped: fit(w) !== w || fit(h) !== h};
+}
+
+// "Match image" with no image: the shape last chosen by name, else 16:9.
+export function shapeWithoutImage(last, shapes) {
+    return shapes.find(([id]) => id === last) || shapes.find(([id]) => id === '16:9') || shapes[0];
+}

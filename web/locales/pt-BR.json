@@ -19,6 +19,8 @@
    }
   }
  },
+ "There is no image in Media to match, so this video uses {shape}.": "Não há imagem em Mídia para seguir, então este vídeo usa {shape}.",
+ "This aspect ratio and resolution are out of range, so the size is {width} × {height}.": "Esta proporção e resolução estão fora do intervalo, então o tamanho é {width} × {height}.",
  "\nReport saved with some diagnostic information missing.": "\nRelatório salvo com algumas informações de diagnóstico ausentes.",
  " (about {usual} on similar hardware)": " (cerca de {usual} em hardware semelhante)",
  " (copy)": " (cópia)",
@@ -5073,7 +5075,6 @@
  "Stop this rewrite": "Parar esta reescrita",
  "Stop this step now; what it made so far is not kept": "Parar esta etapa agora; o que já foi feito não é mantido",
  "Stop this step?": "Parar esta etapa?",
- "Stop this video; the queue goes on": "Parar este vídeo; a fila continua",
  "Stop using the token entered": "Deixar de usar o token informado",
  "Stop using this person image": "Deixar de usar esta imagem de pessoa",
  "Stop waiting": "Parar de aguardar",
@@ -5796,7 +5797,6 @@
  "This action needs the FreeVideo page open in a browser": "Esta ação exige a página do FreeVideo aberta em um navegador",
  "This action was declined": "Esta ação foi recusada",
  "This action would overlap clips that cannot move": "Esta ação sobreporia clipes que não podem ser movidos",
- "This aspect ratio and resolution are out of range. Use a custom width and height.": "Esta proporção e resolução estão fora do intervalo. Use largura e altura personalizadas.",
  "This audio could not be used as is.": "Não foi possível usar este áudio como está.",
  "This audio is longer than 2 hours. Use an audio file of 2 hours or less.": "Este áudio tem mais de 2 horas. Use um arquivo de áudio de 2 horas ou menos.",
  "This audio is longer than 30 seconds. Generate it in the Create view, or use an audio file of 30 seconds or less.": "Este áudio tem mais de 30 segundos. Gere-o na tela Criar ou use um arquivo de áudio de 30 segundos ou menos.",

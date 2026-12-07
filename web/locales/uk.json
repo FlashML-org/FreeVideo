@@ -76,6 +76,8 @@
    }
   }
  },
+ "There is no image in Media to match, so this video uses {shape}.": "У «Медіа» немає зображення, пропорції якого можна взяти, тому для цього відео використано {shape}.",
+ "This aspect ratio and resolution are out of range, so the size is {width} × {height}.": "Ці співвідношення сторін і роздільна здатність виходять за межі допустимого, тому розмір — {width} × {height}.",
  "\nReport saved with some diagnostic information missing.": "\nЗвіт збережено, але частини діагностичної інформації бракує.",
  " (about {usual} on similar hardware)": " (близько {usual} на подібному обладнанні)",
  " (copy)": " (копія)",
@@ -5135,7 +5137,6 @@
  "Stop this rewrite": "Зупинити це переписування",
  "Stop this step now; what it made so far is not kept": "Зупинити цей крок зараз; створене досі не буде збережено",
  "Stop this step?": "Зупинити цей крок?",
- "Stop this video; the queue goes on": "Зупинити це відео; черга продовжиться",
  "Stop using the token entered": "Припинити використання введеного токена",
  "Stop using this person image": "Більше не використовувати це зображення людини",
  "Stop waiting": "Припинити очікування",
@@ -5858,7 +5859,6 @@
  "This action needs the FreeVideo page open in a browser": "Для цієї дії сторінка FreeVideo має бути відкрита в браузері",
  "This action was declined": "Цю дію відхилено",
  "This action would overlap clips that cannot move": "Ця дія призвела б до накладання на кліпи, які не можна перемістити",
- "This aspect ratio and resolution are out of range. Use a custom width and height.": "Ці співвідношення сторін і роздільна здатність виходять за межі допустимого. Укажіть власні ширину й висоту.",
  "This audio could not be used as is.": "Це аудіо не вдалося використати як є.",
  "This audio is longer than 2 hours. Use an audio file of 2 hours or less.": "Це аудіо довше за 2 години. Використайте аудіофайл тривалістю не більше 2 годин.",
  "This audio is longer than 30 seconds. Generate it in the Create view, or use an audio file of 30 seconds or less.": "Це аудіо довше за 30 секунд. Згенеруйте його в розділі «Створення» або використайте аудіофайл тривалістю не більше 30 секунд.",

@@ -39,6 +39,8 @@
    }
   }
  },
+ "There is no image in Media to match, so this video uses {shape}.": "Unter Medien ist kein Bild zum Übernehmen vorhanden, daher verwendet dieses Video {shape}.",
+ "This aspect ratio and resolution are out of range, so the size is {width} × {height}.": "Dieses Seitenverhältnis und diese Auflösung liegen außerhalb des zulässigen Bereichs, daher ist die Größe {width} × {height}.",
  "\nReport saved with some diagnostic information missing.": "\nBericht gespeichert, einige Diagnoseinformationen fehlen.",
  " (about {usual} on similar hardware)": " (etwa {usual} auf ähnlicher Hardware)",
  " (copy)": " (Kopie)",
@@ -5093,7 +5095,6 @@
  "Stop this rewrite": "Dieses Umschreiben beenden",
  "Stop this step now; what it made so far is not kept": "Diesen Schritt jetzt stoppen; bisher Erstelltes wird nicht behalten",
  "Stop this step?": "Diesen Schritt stoppen?",
- "Stop this video; the queue goes on": "Dieses Video stoppen; die Warteschlange läuft weiter",
  "Stop using the token entered": "Das eingegebene Token nicht mehr verwenden",
  "Stop using this person image": "Dieses Personenbild nicht mehr verwenden",
  "Stop waiting": "Warten beenden",
@@ -5816,7 +5817,6 @@
  "This action needs the FreeVideo page open in a browser": "Für diese Aktion muss die FreeVideo-Seite in einem Browser geöffnet sein",
  "This action was declined": "Diese Aktion wurde abgelehnt",
  "This action would overlap clips that cannot move": "Diese Aktion würde Clips überlappen, die sich nicht verschieben lassen",
- "This aspect ratio and resolution are out of range. Use a custom width and height.": "Dieses Seitenverhältnis und diese Auflösung liegen außerhalb des zulässigen Bereichs. Verwenden Sie eine individuelle Breite und Höhe.",
  "This audio could not be used as is.": "Dieses Audio konnte nicht unverändert verwendet werden.",
  "This audio is longer than 2 hours. Use an audio file of 2 hours or less.": "Dieses Audio ist länger als 2 Stunden. Verwenden Sie eine Audiodatei von höchstens 2 Stunden.",
  "This audio is longer than 30 seconds. Generate it in the Create view, or use an audio file of 30 seconds or less.": "Dieses Audio ist länger als 30 Sekunden. Generieren Sie es in der Ansicht Erstellen oder verwenden Sie eine Audiodatei von höchstens 30 Sekunden.",
