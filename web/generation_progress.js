@@ -29,7 +29,7 @@ const SUBACTIVITY = {
     // A Mac second pass waiting up to a minute for memory other processes give back (macos_stages.fitting_compute).
     memory_wait: ['Waiting for free memory before the second pass', '正在等待可用内存，随后开始二采'],
     // A stopped video made again from the first pass its folder kept (stopped_run).
-    first_kept: ['Using the first pass already done, continuing with the second pass', '沿用上次已完成的第一遍，接着做第二遍'],
+    first_kept: ['Using the first pass already done, continuing with the second pass', '沿用上次已完成的一采，接着做二采'],
     first: ['Running the first step (it takes longer the first time a size is used or after an update)',
         '正在进行第一步（首次使用这个尺寸或更新后，第一步要多花一些时间）'],
     upscale: ['Upscaling the video', '正在放大画面'],
