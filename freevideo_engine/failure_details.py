@@ -1120,6 +1120,14 @@ VALUE_LINES = (DETECTED_DRIVER, DETECTED, DETECTED_TWO, INSTALLED_DRIVER, NO_CUD
 DETECTED_NVIDIA = ('Detected: NVIDIA graphics card', '检测到：NVIDIA 显卡')
 
 
+PERMISSION_ACTION = (
+    'Make sure this account can write to the folder where FreeVideo is installed. On a Mac, also open '
+    'System Settings \u203a Privacy & Security \u203a Files and Folders and allow FreeVideo to access that folder. '
+    'Then try again.',
+    '请确认当前账户可以写入 FreeVideo 所在的文件夹。在 Mac 上，还请打开“系统设置 \u203a 隐私与安全性 \u203a 文件和文件夹”，'
+    '允许 FreeVideo 访问该文件夹，然后重试。')
+
+
 def launcher_failure(value, *, zh=False, **options):
     """Short guidance; a download that failed on every source also lists what each source returned."""
     text, lines = _sources_block(str(value)) if value else ('', [])
@@ -1602,9 +1610,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         # this computer. Reinstalling changes nothing, and it has no exception for one program.
         (APPLICATION_CONTROL, 'app-control',
          ('Windows blocked some runtime files', 'Windows 拦截了运行组件'), APPLICATION_CONTROL_ACTION),
-        (r'PermissionError|Access is denied|Permission denied|Operation not permitted|\[Errno (?:1|13)\]|WinError 5\b|os error 5\b', 'permission',
-         ('Access denied', '访问被拒绝'),
-         ('Choose an installation folder you can write to, then retry.', '选择有写入权限的安装目录后重试。')),
+        (r'PermissionError|Access is denied|Permission denied|WinError 5\b|os error 5\b', 'permission',
+         ('Access denied', '访问被拒绝'), PERMISSION_ACTION),
         # A worker's own check of the cuDNN files it loaded (runtime_libraries).
         (r"FreeVideo's PyTorch library files do not match", 'runtime-libraries',
          ('Runtime files have been changed', '运行组件已被更改'),
@@ -1616,6 +1623,10 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         (r'CUDA (?:error: )?out of memory|torch\.OutOfMemoryError|Insufficient currently available memory|crossed its RAM budget|paging file is too small|WinError 1455|os error 1455', 'memory',
          ('Memory is unavailable for this step', '这一步可用内存不足'),
          ('Close other memory-heavy applications and retry. Copy the details if it continues.', '关闭占用内存较多的程序后重试；仍失败时可复制详情反馈。')),
+        # POSIX "Operation not permitted" / [Errno 1|13]: after the specific causes above, so a missing module or an
+        # out-of-memory line that also carries such a line keeps its own card.
+        (r'Operation not permitted|\[Errno (?:1|13)\]', 'permission',
+         ('Access denied', '访问被拒绝'), PERMISSION_ACTION),
     )
     if re.search(r'Installation crossed its RAM budget', text):
         # Only the installer's memory monitor says this. The sentence carries the amount; an
@@ -1879,11 +1890,8 @@ PLAIN_CAUSES = {
                ('Close programs that may be using FreeVideo\'s files, such as another FreeVideo window or a virus scan, '
                 'then try again. ' + REPORT_STEP[0],
                 '请关闭可能正在使用 FreeVideo 文件的程序，例如另一个 FreeVideo 窗口或病毒扫描，然后重试。' + REPORT_STEP[1])),
-    'denied': (('FreeVideo is not allowed to change a file or folder.', 'FreeVideo 无权修改某个文件或文件夹。'),
-               ('Check that this account can write to the folder where FreeVideo is installed. On a Mac, also check that '
-                'FreeVideo has access to that folder under Privacy & Security, then try again. ' + REPORT_STEP[0],
-                '请确认当前账户对 FreeVideo 所在文件夹有写入权限；在 Mac 上，还请在“隐私与安全性”中确认 FreeVideo '
-                '可以访问该文件夹，然后重试。' + REPORT_STEP[1])),
+    'denied': (('FreeVideo does not have permission to change a file or folder it needs.', 'FreeVideo 没有权限修改所需的文件或文件夹。'),
+               (PERMISSION_ACTION[0] + ' ' + REPORT_STEP[0], PERMISSION_ACTION[1] + REPORT_STEP[1])),
     'missing': (('A file or folder FreeVideo needs is missing.', '缺少 FreeVideo 需要的文件或文件夹。'), UNKNOWN_NEXT_STEP),
     'other': (('FreeVideo ran into an unexpected problem.', 'FreeVideo 遇到了意外问题。'), UNKNOWN_NEXT_STEP),
 }
