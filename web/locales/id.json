@@ -6013,7 +6013,7 @@
  "This video cannot be opened. If you moved the file, refresh the page.": "Video ini tidak dapat dibuka. Jika Anda memindahkan file, muat ulang halaman.",
  "This video cannot be upscaled": "Video ini tidak dapat ditingkatkan resolusinya",
  "This video cannot use the detailed upscale, so it uses the quick one: it has no saved prompt and seed.": "Video ini tidak dapat menggunakan peningkatan resolusi terperinci, sehingga resolusinya ditingkatkan dengan cepat: video ini tidak memiliki prompt dan seed tersimpan.",
- "This video cannot use the detailed upscale, so it uses the quick one: it is too short.": "Video ini tidak bisa memakai peningkatan resolusi detail, jadi memakai yang cepat: videonya terlalu pendek.",
+ "This video cannot use the detailed upscale, so it uses the quick one: it is too short.": "Video ini tidak dapat menggunakan peningkatan resolusi terperinci, sehingga resolusinya ditingkatkan dengan cepat: videonya terlalu pendek.",
  "This video cannot use the detailed upscale, so it uses the quick one: its sound ends before its pictures.": "Video ini tidak dapat menggunakan peningkatan resolusi terperinci, sehingga resolusinya ditingkatkan dengan cepat: suaranya berakhir sebelum gambarnya.",
  "This video cannot use the detailed upscale, so it uses the quick one: its width or height is not a multiple of 64.": "Video ini tidak dapat menggunakan peningkatan resolusi terperinci, sehingga resolusinya ditingkatkan dengan cepat: lebar atau tingginya bukan kelipatan 64.",
  "This video could not be read": "Video ini tidak dapat dibaca",

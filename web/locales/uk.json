@@ -6018,7 +6018,7 @@
  "This video cannot be opened. If you moved the file, refresh the page.": "Не вдається відкрити це відео. Якщо ви перемістили файл, оновіть сторінку.",
  "This video cannot be upscaled": "Для цього відео не можна підвищити роздільність",
  "This video cannot use the detailed upscale, so it uses the quick one: it has no saved prompt and seed.": "Для цього відео недоступне детальне підвищення роздільності, тому роздільність підвищується в швидкому режимі: у нього немає збережених запиту та початкового значення (seed).",
- "This video cannot use the detailed upscale, so it uses the quick one: it is too short.": "Це відео не підтримує режим «Підвищити роздільність» із деталізацією, тому використовується швидкий: відео надто коротке.",
+ "This video cannot use the detailed upscale, so it uses the quick one: it is too short.": "Для цього відео недоступне детальне підвищення роздільності, тому роздільність підвищується в швидкому режимі: відео надто коротке.",
  "This video cannot use the detailed upscale, so it uses the quick one: its sound ends before its pictures.": "Для цього відео недоступне детальне підвищення роздільності, тому роздільність підвищується в швидкому режимі: звук у ньому закінчується раніше за зображення.",
  "This video cannot use the detailed upscale, so it uses the quick one: its width or height is not a multiple of 64.": "Для цього відео недоступне детальне підвищення роздільності, тому роздільність підвищується в швидкому режимі: його ширина або висота не кратна 64.",
  "This video could not be read": "Не вдалося прочитати це відео",

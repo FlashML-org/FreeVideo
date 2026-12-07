@@ -5976,7 +5976,7 @@
  "This video cannot be opened. If you moved the file, refresh the page.": "Dieses Video kann nicht geöffnet werden. Falls Sie die Datei verschoben haben, aktualisieren Sie die Seite.",
  "This video cannot be upscaled": "Dieses Video kann nicht hochskaliert werden",
  "This video cannot use the detailed upscale, so it uses the quick one: it has no saved prompt and seed.": "Dieses Video kann das detaillierte Hochskalieren nicht nutzen und wird daher schnell hochskaliert: es hat keinen gespeicherten Prompt und Seed.",
- "This video cannot use the detailed upscale, so it uses the quick one: it is too short.": "Für dieses Video ist die detaillierte Hochskalierung nicht möglich, deshalb wird die schnelle verwendet: Es ist zu kurz.",
+ "This video cannot use the detailed upscale, so it uses the quick one: it is too short.": "Dieses Video kann das detaillierte Hochskalieren nicht nutzen und wird daher schnell hochskaliert: es ist zu kurz.",
  "This video cannot use the detailed upscale, so it uses the quick one: its sound ends before its pictures.": "Dieses Video kann das detaillierte Hochskalieren nicht nutzen und wird daher schnell hochskaliert: sein Ton endet vor den Bildern.",
  "This video cannot use the detailed upscale, so it uses the quick one: its width or height is not a multiple of 64.": "Dieses Video kann das detaillierte Hochskalieren nicht nutzen und wird daher schnell hochskaliert: seine Breite oder Höhe ist kein Vielfaches von 64.",
  "This video could not be read": "Dieses Video konnte nicht gelesen werden",

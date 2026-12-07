@@ -5964,7 +5964,7 @@
  "This video cannot be opened. If you moved the file, refresh the page.": "Este video no se puede abrir. Si movió el archivo, actualice la página.",
  "This video cannot be upscaled": "No se puede aumentar la resolución de este video",
  "This video cannot use the detailed upscale, so it uses the quick one: it has no saved prompt and seed.": "Este video no admite el aumento de resolución detallado, por lo que se amplía con el modo rápido: no tiene guardados el prompt ni la semilla.",
- "This video cannot use the detailed upscale, so it uses the quick one: it is too short.": "Este video no puede usar el modo detallado de aumentar resolución, así que usa el rápido: es demasiado corto.",
+ "This video cannot use the detailed upscale, so it uses the quick one: it is too short.": "Este video no admite el aumento de resolución detallado, por lo que se amplía con el modo rápido: es demasiado corto.",
  "This video cannot use the detailed upscale, so it uses the quick one: its sound ends before its pictures.": "Este video no admite el aumento de resolución detallado, por lo que se amplía con el modo rápido: su sonido termina antes que las imágenes.",
  "This video cannot use the detailed upscale, so it uses the quick one: its width or height is not a multiple of 64.": "Este video no admite el aumento de resolución detallado, por lo que se amplía con el modo rápido: su ancho o su alto no es múltiplo de 64.",
  "This video could not be read": "No se pudo leer este video",

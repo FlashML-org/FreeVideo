@@ -5997,7 +5997,7 @@
  "This video cannot be opened. If you moved the file, refresh the page.": "Bu video açılamıyor. Dosyayı taşıdıysanız sayfayı yenileyin.",
  "This video cannot be upscaled": "Bu videonun çözünürlüğü artırılamıyor",
  "This video cannot use the detailed upscale, so it uses the quick one: it has no saved prompt and seed.": "Bu video ayrıntılı çözünürlük artırmayı kullanamaz, bu yüzden çözünürlüğü hızlı biçimde artırılıyor: kayıtlı istemi ve seed değeri yok.",
- "This video cannot use the detailed upscale, so it uses the quick one: it is too short.": "Bu video çözünürlüğü artırmanın ayrıntılı modunu kullanamıyor, bu yüzden hızlı olanı kullanıyor: video çok kısa.",
+ "This video cannot use the detailed upscale, so it uses the quick one: it is too short.": "Bu video ayrıntılı çözünürlük artırmayı kullanamaz, bu yüzden çözünürlüğü hızlı biçimde artırılıyor: video çok kısa.",
  "This video cannot use the detailed upscale, so it uses the quick one: its sound ends before its pictures.": "Bu video ayrıntılı çözünürlük artırmayı kullanamaz, bu yüzden çözünürlüğü hızlı biçimde artırılıyor: sesi görüntüden önce bitiyor.",
  "This video cannot use the detailed upscale, so it uses the quick one: its width or height is not a multiple of 64.": "Bu video ayrıntılı çözünürlük artırmayı kullanamaz, bu yüzden çözünürlüğü hızlı biçimde artırılıyor: genişliği veya yüksekliği 64’ün katı değil.",
  "This video could not be read": "Bu video okunamadı",
