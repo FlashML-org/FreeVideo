@@ -102,10 +102,15 @@ def prepare_diffusers(root, dependencies):
             # would fail the same way. Keep it beside the new one and build again.
             # Rename only: both names are in the same folder, so where Windows refuses the rename a copy cannot
             # work either, and its error would be about reading the folder, not about moving it.
-            try:
-                io_path(target).rename(io_path(root / ('engine-diffusers-unreadable-' + str(time.time_ns()))))
-            except OSError as refused:
-                raise RuntimeError('%s\n%s: %s\n%s' % (FOLDER_DENIED, FOLDER_DENIED_PATH, target, refused)) from refused
+            # A virus scanner or the search indexer holds files for a moment: try three times within two seconds.
+            for wait in (0.5, 1.5, None):
+                try:
+                    io_path(target).rename(io_path(root / ('engine-diffusers-unreadable-' + str(time.time_ns()))))
+                    break
+                except OSError as refused:
+                    if wait is None:
+                        raise RuntimeError('%s\n%s: %s\n%s' % (FOLDER_DENIED, FOLDER_DENIED_PATH, target, refused)) from refused
+                    time.sleep(wait)
     if state is None:
         # Where the folder is too deep for Git to work in, build in a short real one.
         scratch = network.git_scratch_folder() if network.git_folder_too_deep(root / 'engine-diffusers-0') else None
