@@ -3194,6 +3194,13 @@ class Session:
                 if line.startswith(MISMATCH_PATH + ': ') and line[len(MISMATCH_PATH) + 2:]:
                     failure['path'] = line[len(MISMATCH_PATH) + 2:]
                     break
+        if failure.get('kind') == 'folder-denied':
+            # The folder the person is asked to delete or rename, as the installer named it; copied details stay redacted.
+            from .install import FOLDER_DENIED_PATH
+            for line in reversed(raw_error.splitlines()):
+                if line.startswith(FOLDER_DENIED_PATH + ': '):
+                    failure['path'] = line[len(FOLDER_DENIED_PATH) + 2:]
+                    break
         if failure.get('kind') == 'update-start-blocked' and self.update_blocked_path:
             # The card names the folder the user can start the new launcher from; copied details stay redacted.
             failure['path'] = str(Path(self.update_blocked_path).parent)

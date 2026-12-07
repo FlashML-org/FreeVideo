@@ -706,6 +706,8 @@ ApplicationWindow {
                                       text: t("Download the latest ↗", "下载最新版 ↗"); onClicked: backend.link("https://github.com/FlashML-org/FreeVideo/releases/latest") }
                             FButton { objectName: "openUpdateFolder"; visible: s.failure.kind === "update-start-blocked" && !!s.failure.path; primary: !updateStartRefused
                                       text: t("Open download location", "打开下载位置"); onClicked: backend.openUpdateFolder() }
+                            FButton { objectName: "openDeniedFolder"; visible: s.failure.kind === "folder-denied" && !!s.failure.path; primary: true
+                                      text: t("Open folder location", "打开所在位置"); onClicked: backend.openDeniedFolder() }
                             FButton { objectName: "latestLauncherLink"; visible: s.failure.kind === "older-launcher" || (s.failure.kind === "update-start-blocked" && !updateStartRefused); flat: true
                                       text: t("Download the latest ↗", "下载最新版 ↗"); onClicked: backend.link("https://github.com/FlashML-org/FreeVideo/releases/latest") }
                             // A missing Visual C++ runtime: Microsoft's page, not the installer file itself; the person can fix it, so no report.

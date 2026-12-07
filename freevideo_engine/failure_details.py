@@ -621,6 +621,12 @@ PLACE_RULES = (
      ('This location cannot be used', '无法使用这个位置'),
      ('Windows does not let this account create folders in this location. Choose a folder in the user folder or on another drive.',
       'Windows 不允许当前账户在这个位置创建文件夹。请改选用户文件夹或其他硬盘上的文件夹。')),
+    # install.prepare_diffusers: an old source folder that can be neither read nor renamed.
+    (r'FreeVideo could not move a folder in the installation', 'folder-denied',
+     ('A folder in the installation could not be moved', '安装目录中有一个文件夹未能移动'),
+     ('Close all FreeVideo and ComfyUI windows, then delete or rename this folder (Windows may ask for '
+      'administrator permission) and click "Retry installation". Models and videos are not affected.',
+      '请关闭所有 FreeVideo 和 ComfyUI 窗口，删除这个文件夹或为它改名（Windows 可能要求管理员确认），然后点击“重试安装”。模型和视频不受影响。')),
     (r'Windows does not accept a folder name in the installation folder path', 'folder-name-invalid',
      ('A folder name in the install location is not valid', '安装位置中有无效的文件夹名'),
      ('A folder name in the install location contains a character Windows does not allow, is a name Windows '
