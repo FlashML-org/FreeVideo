@@ -27,7 +27,7 @@ import { openLibrary, setDefaultUpscale, setDefaultUpscaleWork, videoThumbnailUR
 import { createUpscaleOffer, upscaleChoices, UPSCALE_USE, UPSCALE_QUEUED, UPSCALE_FAILED } from './upscale_offer.js';
 import { createStudioQueue, randomSeed, turnNodeOn } from './studio_queue.js';
 import { isNetworkTypeError, connectionLostText, wrappedFetchOnly } from './browser_extension.js';
-import { newEngineExit, engineExitText, watchEngineExit, refreshLoopStalls } from './engine_exit.js';
+import { newEngineExit, engineExitText, watchEngineExit, refreshLoopStalls, stoppedFromLauncher, stoppedFromLauncherText } from './engine_exit.js';
 import { attachReferencePicker, referenceItems, enhancementMedia, syncReferencePrompt, referenceInputs, mentionAt, handleNames, mediaRows, withoutReferenceGaps, requestRow } from './prompt_references.js';
 import { attachTermSuggest } from './prompt_terms.js';
 import { problem as timedProblem, timedText, parse as timedParse } from './timed_prompt.js';
@@ -2919,6 +2919,10 @@ export function openStudio(node, {extendFrom = null} = {}) {
     refreshLoopStalls(api);
     function showQueueError(error) {
         if (disposed) return;
+        // The user stopped FreeVideo in the launcher: one neutral line, no failure card.
+        if (stoppedFromLauncher() && (isNetworkTypeError(error) || ['loop_stopped', 'queue_unavailable'].includes(error?.message))) {
+            status.dataset.error = 'false'; status.textContent = stoppedFromLauncherText(t); engineLost = true; return;
+        }
         status.dataset.error = 'true';
         // Polling and loop shutdown must not replace the original exception
         // with a generic "loop stopped" notice or reopen a dismissed dialog.
@@ -2941,6 +2945,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     }
     // The queue read works again: take the lost-connection notice down. A failure card for anything else stays.
     function clearConnectionNotice() {
+        if (engineLost && status.textContent === stoppedFromLauncherText(t)) status.textContent = '';
         // The engine answers again after being lost: read why it stopped now, so the next report carries it.
         if (engineLost) { engineLost = false; newEngineExit(api).then(record => {
             if (record && !disposed && !connectionNotice && !status.textContent) status.textContent = engineExitText(record, t);

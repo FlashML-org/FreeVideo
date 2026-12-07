@@ -2,7 +2,7 @@
 // found when it loaded, so only an exit that happened afterwards is announced; a feedback message carries
 // the newest record it knows. Only numbers and fixed words arrive from the engine, never log text.
 import { translatorFor } from './i18n.js';
-let baselineAt, latest = null, watching = null, latestAfterLoad = false;
+let baselineAt, latest = null, watching = null, latestAfterLoad = false, stopAnnounced = false;
 // An end the page needs no notice for: a normal exit, or the launcher stopping the engine itself (a restart it was asked for).
 const quiet = record => ['clean', 'stopped_by_us', 'interrupted'].includes(record?.exit_class);
 
@@ -20,8 +20,22 @@ async function load(api) {
     } catch { return undefined; }
 }
 
+/** Whether the launcher said it was stopping FreeVideo because the user asked, and FreeVideo has not been back since. */
+export const stoppedFromLauncher = () => stopAnnounced;
+export function stoppedFromLauncherText(t = translatorFor(null, false)) {
+    return t('FreeVideo was stopped from the launcher. Start it again from the launcher to continue.',
+        'FreeVideo 已在启动器中停止。在启动器中重新启动后即可继续。');
+}
+const listening = new WeakSet();
+
 /** Remember the record that exists now, once per page. */
 export function watchEngineExit(api) {
+    if (api.addEventListener && !listening.has(api)) {
+        listening.add(api);
+        api.addEventListener('freevideo_launcher_stopping', () => { stopAnnounced = true; });
+        // Back again: a later end is not this stop.
+        api.addEventListener('reconnected', () => { stopAnnounced = false; });
+    }
     watching ??= load(api).then(value => { if (value !== undefined) { baselineAt = value?.at ?? 0; if (value) latest = value; } });
     return watching;
 }

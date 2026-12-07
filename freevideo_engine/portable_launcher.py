@@ -66,6 +66,12 @@ class PortableController(Controller):
         controller = self.comfy_controller
         return controller is not None and controller.owns_server()
 
+    def _stop_engine(self):
+        # The server belongs to the connection's controller; that controller is kept for the next start.
+        if self.comfy_controller is not None:
+            self.comfy_controller._stop_engine()
+        super()._stop_engine()
+
     def _inspect(self, values):
         """The session's engine update asks first; nothing is downloaded or installed."""
         self.restore(values)

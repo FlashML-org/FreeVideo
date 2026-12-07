@@ -20,7 +20,7 @@ ApplicationWindow {
     property bool settingsOpen: false
     // Any dialog open: a hover tip of the page behind it is closed (the pointer stays on its control under the shade).
     readonly property bool dialogShown: adalnDialog.visible || settings.visible || modelDialog.visible || archivesDialog.visible || updateDialog.visible
-        || releaseNotesPopup.visible || diskDialogOpen || licensesOpen || cleanupConfirm || releaseConfirm || closePending || closeChoice !== "" || !!s.notice
+        || releaseNotesPopup.visible || diskDialogOpen || licensesOpen || cleanupConfirm || releaseConfirm || closePending || closeChoice !== "" || !!stopAsk || !!s.notice
     property bool terminalOpen: false
     property bool lanPasswordEditing: false
     function firstLanLink() { return s.access_links && s.access_links.length ? s.access_links[0] : "" }
@@ -35,6 +35,7 @@ ApplicationWindow {
     // could not be read); "" is no question.
     property string closeChoice: ""
     property string closePlace: "tray"
+    property var stopAsk: null
     property bool cleanupConfirm: false
     property bool releaseConfirm: false
     property bool accepted: false
@@ -439,6 +440,24 @@ ApplicationWindow {
         id: pageEnter
         NumberAnimation { target: page; property: "opacity"; from: 0; to: 1; duration: 220; easing.type: Easing.OutCubic }
         NumberAnimation { target: pageShift; property: "y"; from: 8; to: 0; duration: 260; easing.type: Easing.OutCubic }
+    }
+    function askStop() {
+        var choice = backend.stopChoice()
+        if (choice.kind === "idle") backend.action("stop-engine", false)
+        else if (choice.kind) stopAsk = choice
+    }
+    function stopQuestion(ask) {
+        if (!ask) return ""
+        var values = {count: ask.count}
+        if (ask.kind === "queued")
+            return ask.count === 1 ? t("1 video is waiting in the queue. Stopping FreeVideo removes it from the queue.", "队列中有 {count} 个视频在等待。停止 FreeVideo 后，它们会从队列中移除。", values)
+                                   : t("{count} videos are waiting in the queue. Stopping FreeVideo removes them from the queue.", "队列中有 {count} 个视频在等待。停止 FreeVideo 后，它们会从队列中移除。", values)
+        if (ask.kind === "both")
+            return ask.count === 1 ? t("A video is being generated and 1 more is waiting. Stopping FreeVideo interrupts the generation and removes the waiting one from the queue.", "正在生成视频，另有 {count} 个在排队。停止 FreeVideo 会中断这次生成，排队的视频也会移除。", values)
+                                   : t("A video is being generated and {count} more are waiting. Stopping FreeVideo interrupts the generation and removes the waiting ones from the queue.", "正在生成视频，另有 {count} 个在排队。停止 FreeVideo 会中断这次生成，排队的视频也会移除。", values)
+        if (ask.kind === "unknown")
+            return t("FreeVideo could not check whether a video is being generated. Stopping interrupts any generation in progress.", "未能确认是否有视频正在生成。停止会中断可能正在进行的生成。")
+        return t("A video is being generated. Stopping FreeVideo interrupts it.", "正在生成视频。停止 FreeVideo 会中断这次生成。")
     }
     function askClose() {
         var choice = backend.closeChoice()
@@ -1224,9 +1243,9 @@ ApplicationWindow {
                             objectName: "statusHead"
                             // Every title in English and Chinese and as this language shows it, measured in the title's own font: when the longest one no longer fits
                             // beside the icon, the icon moves above it so the title keeps one line, whatever the state.
-                            readonly property var titleTexts: ["FreeVideo is ready", "FreeVideo 已就绪", "Startup interrupted", "启动未完成", "Starting FreeVideo", "正在启动 FreeVideo", "FreeVideo stopped", "FreeVideo 已停止", "Restart FreeVideo", "请重启 FreeVideo", "Ready to launch", "准备就绪"]
+                            readonly property var titleTexts: ["FreeVideo is ready", "FreeVideo 已就绪", "Startup interrupted", "启动未完成", "Starting FreeVideo", "正在启动 FreeVideo", "FreeVideo stopped", "FreeVideo 已停止", "Restart FreeVideo", "请重启 FreeVideo", "Ready to launch", "准备就绪", "Stopping FreeVideo", "正在停止 FreeVideo"]
                             readonly property var shownTitles: [t("FreeVideo is ready", "FreeVideo 已就绪"), t("Startup interrupted", "启动未完成"), t("Starting FreeVideo", "正在启动 FreeVideo"),
-                                t("FreeVideo stopped", "FreeVideo 已停止"), t("Restart FreeVideo", "请重启 FreeVideo"), t("Ready to launch", "准备就绪")]
+                                t("FreeVideo stopped", "FreeVideo 已停止"), t("Restart FreeVideo", "请重启 FreeVideo"), t("Ready to launch", "准备就绪"), t("Stopping FreeVideo", "正在停止 FreeVideo")]
                             readonly property real titleNeed: { var f = statusTitle.font; return Math.max.apply(null, titleTexts.concat(shownTitles).concat([t("Check needed", "需要重新检查")]).map(function(x) { return Math.ceil(titleMetrics.advanceWidth(x)) })) }
                             readonly property bool stacked: titleNeed + 64 + columnSpacing > width
                             FontMetrics { id: titleMetrics; font: statusTitle.font }
@@ -1249,7 +1268,7 @@ ApplicationWindow {
                             ColumnLayout {
                                 Layout.fillWidth: true; spacing: 6
                                 // A failed start stays failed while another task (an import, a cleanup) runs: the controller's own tasks clear it first.
-                                FText { id: statusTitle; objectName: "statusTitle"; readonly property int titleIndex: s.status === "open" ? 0 : s.status === "failed" ? 1 : s.busy ? 2 : s.status === "restart-required" && s.engine_exit_text ? 3 : s.status === "restart-required" ? 4 : 5
+                                FText { id: statusTitle; objectName: "statusTitle"; readonly property int titleIndex: s.stopping ? 6 : s.status === "open" ? 0 : s.status === "failed" ? 1 : s.busy ? 2 : s.status === "restart-required" && s.engine_exit_text ? 3 : s.status === "restart-required" ? 4 : 5
                                     text: deviceCheck ? t("Check needed", "需要重新检查") : statusHead.shownTitles[titleIndex]; font.pixelSize: theme.section + 2; font.weight: Font.DemiBold; Layout.fillWidth: true }
                                 FText { objectName: "statusDetail"; text: deviceCheck ? deviceChangeSentence() : s.status === "open" ? s.url : s.status === "restart-required" && s.engine_exit_text ? holdNames(s.engine_exit_text) : s.status === "restart-required" ? t("Restart FreeVideo after the update, then choose \"Connect again\".", "更新后需重启 FreeVideo，再点“重新连接”。") : s.status === "failed" ? t("FreeVideo did not start. See the message above.", "FreeVideo 未能启动，原因见上方。") : t("Your models and environment are connected.", "已连接模型与运行环境。"); color: theme.muted; Layout.fillWidth: true
                                     // On a narrow window the address stays one line; the middle gives way so the host and the language tail stay readable.
@@ -1261,9 +1280,10 @@ ApplicationWindow {
                         FButton { objectName: "deviceChangeCheck"; visible: deviceCheck; primary: true; Layout.leftMargin: statusHead.stacked ? 0 : 64 + statusHead.columnSpacing; text: t("Check again", "重新检查"); enabled: s.can_repair; onClicked: backend.action("repair", false) }
                         FMeter { objectName: "statusMeter"; visible: s.busy && s.status !== "failed"; Layout.fillWidth: true; fraction: win.fraction(s.overall); active: visible }
                         RowLayout {
-                            visible: s.status === "open"; Layout.fillWidth: true; spacing: 8
+                            visible: s.status === "open" || !!s.stopping; enabled: !s.stopping; Layout.fillWidth: true; spacing: 8
                             FButton { text: t("Copy address", "复制地址"); onClicked: backend.copy(s.url) }
                             FButton { text: t("Show terminal", "查看终端"); flat: true; onClicked: terminalOpen = true }
+                            FButton { objectName: "stopEngine"; visible: !!s.can_stop_engine || !!s.stopping; text: t("Stop FreeVideo", "停止 FreeVideo"); flat: true; onClicked: askStop() }
                         }
                         Repeater {
                             model: (s.access_links || []).slice(0, 1)
@@ -1398,7 +1418,7 @@ ApplicationWindow {
                 anchors.fill: parent; anchors.leftMargin: 24; anchors.rightMargin: 24; spacing: 10
                 FButton { objectName: win.narrow ? "" : "backButton"; text: t("Back", "上一步"); flat: true; visible: s.page === "models" || s.page === "progress"; enabled: !s.busy; onClicked: backend.action("back", false) }
                 Item { Layout.fillWidth: true }
-                FButton { visible: s.busy && !s.cleanup.busy; text: t("Pause", "暂停"); onClicked: backend.action("stop", false) }
+                FButton { visible: s.busy && !s.cleanup.busy && !s.stopping; text: t("Pause", "暂停"); onClicked: backend.action("stop", false) }
                 FButton { objectName: win.narrow ? "" : "launchInstalledButton"; visible: updateFirst && s.retry_kind !== "launch"; flat: true; text: t("Launch current version", "启动当前版本"); onClicked: backend.action("primary", accepted) }
                 FButton {
                     objectName: win.narrow ? "" : "primaryButton"; primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard && !deviceCheck; implicitWidth: Math.max(160, contentItem.implicitWidth+40); implicitHeight: theme.heightLg; waiting: !!s.setup_job_wait
@@ -1425,7 +1445,7 @@ ApplicationWindow {
                 FButton {
                     id: pauseButton; anchors.left: backButton.visible ? backButton.right : parent.left; anchors.leftMargin: backButton.visible ? 8 : 0
                     y: (parent.height - height) / 2
-                    visible: s.busy && !s.cleanup.busy; text: t("Pause", "暂停"); onClicked: backend.action("stop", false)
+                    visible: s.busy && !s.cleanup.busy && !s.stopping; text: t("Pause", "暂停"); onClicked: backend.action("stop", false)
                 }
                 // After a failed start, "Retry launch" already starts the installed version: one button, and the update banner leads.
                 // Other retries (an import) start something else, so this one stays.
@@ -2328,6 +2348,14 @@ ApplicationWindow {
         acceptText: t("Pause and close", "暂停并退出"); rejectText: t("Keep working", "继续处理"); destructive: true
         onAccepted: { closePending = false; exitAfterQuestions() }
         onRejected: closePending = false
+    }
+    FDialog {
+        objectName: "stopEngineDialog"; visible: !!stopAsk
+        title: t("Stop FreeVideo?", "停止 FreeVideo？")
+        text: stopQuestion(stopAsk)
+        acceptText: t("Stop", "停止"); rejectText: t("Cancel", "取消"); destructive: true
+        onAccepted: { stopAsk = null; backend.action("stop-engine", false) }
+        onRejected: stopAsk = null
     }
     FDialog {
         objectName: "closeChoiceDialog"; visible: closeChoice !== ""

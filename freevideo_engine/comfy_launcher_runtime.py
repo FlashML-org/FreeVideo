@@ -49,6 +49,20 @@ START_WAIT_LIMIT_SECONDS = 600
 SHUTDOWN_POLL_SECONDS = .1
 
 
+def announce_stop(url):
+    """Tell the open pages that this end is the user's, so they do not report a crash. A server that does not answer
+    is stopped all the same."""
+    try:
+        request = Request(loopback_url(url) + '/freevideo/launcher/stopping', data=b'{}',
+                          headers={'Content-Type': 'application/json'}, method='POST')
+        with build_opener(ProxyHandler({})).open(request, timeout=2):
+            pass
+        # The message is sent from the server's own loop: give it a moment before the process ends.
+        time.sleep(.3)
+    except (OSError, ValueError):
+        pass
+
+
 def cancel_running_generation(url):
     """Use the page's request-local cancel route, then wait until those requests end.
 
@@ -1191,7 +1205,7 @@ class Controller:
             raise RuntimeError('The launcher is closing')
         if self.busy:
             raise ValueError('A launcher task is already running')
-        if operation not in ('inspect', 'install', 'connect', 'launch', 'shortcut', 'configure_access'):
+        if operation not in ('inspect', 'install', 'connect', 'launch', 'shortcut', 'configure_access', 'stop_engine'):
             raise ValueError('Unknown launcher action')
         if operation == 'install' and (self.state.get('status') != 'review' or self.state.get('errors')):
             raise ValueError('Inspect and review a valid installation plan first')
@@ -1226,6 +1240,15 @@ class Controller:
                                   exception=exception_details(error), denied=describe(error, roots))
         self.thread = threading.Thread(target=work, daemon=True)
         self.thread.start()
+
+    def _stop_engine(self):
+        """The ready page's Stop: end the ComfyUI this launcher started, as exiting does, and stay open.
+
+        Its worker processes end with it, which frees the GPU memory; starting again is an ordinary launch."""
+        if self.owns_server() and self.server_url:
+            announce_stop(self.server_url)
+        self.stop_owned_server()
+        self.state = dict(self.state, status='ready', url=None, moved_from=None, engine_exit=None, error=None)
 
     def cancel(self, reason='stop'):
         if not self.cancelled.is_set():

@@ -607,6 +607,13 @@ def create_ui(session, *, show=True, instance=None):
             except Exception:
                 return ''
 
+        @Slot(result='QVariant')
+        def stopChoice(self):
+            try:
+                return session.stop_choice()
+            except Exception:
+                return dict(kind='unknown', count=0)
+
         @Slot(result=str)
         def returnPlace(self):
             """Where the window can be reopened from while it is in the background."""

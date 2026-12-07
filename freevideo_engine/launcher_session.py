@@ -834,6 +834,14 @@ class Session:
                 self.controller.cancel()
             return
         self.error = ''
+        if name == 'stop-engine':
+            owns = getattr(self.controller, 'owns_server', None)
+            if callable(owns) and owns() is True:
+                # An update waiting for the video to finish would start the engine again: the user asked for a stop.
+                self.setup_job_wait = False
+                self.queue_state = None
+                self.controller.run('stop_engine')
+            return
         if name == 'primary' and self.importer.state.get('status') == 'review':
             if not accepted:
                 return  # The button stays disabled until the plan is accepted.
@@ -1201,6 +1209,23 @@ class Session:
         url = (self.controller.selection or self.selected or {}).get('url') or self.form['url']
         state = queue_state(url, timeout=1)
         return 'running' if state == 'idle' else 'unknown' if state == 'unknown' else 'generating'
+
+    def stop_choice(self):
+        """What the ready page's Stop would end: kind '' (no ComfyUI of ours), 'idle', 'generating', 'queued' (count
+        waiting), 'both' (one being made and count waiting) or 'unknown' (the queue cannot be read)."""
+        state = self.close_choice()
+        if state in ('', 'unknown'):
+            return dict(kind=state, count=0)
+        if state == 'running':
+            return dict(kind='idle', count=0)
+        from .comfy_launcher_runtime import get_json
+        try:
+            queue = get_json(((self.controller.selection or self.selected or {}).get('url') or self.form['url']).split('/?')[0].rstrip('/') + '/queue', timeout=1)
+            waiting, running = len(queue['queue_pending']), len(queue['queue_running'])
+        except (OSError, ValueError, KeyError, TypeError):
+            waiting, running = 0, 1
+        kind = 'generating' if not waiting else 'both' if running else 'queued'
+        return dict(kind=kind, count=waiting)
 
     def image_disk_fits(self, total):
         """Whether the disk the image model downloads to has room for it, by the margin that
@@ -3298,6 +3323,8 @@ class Session:
             access_links=(list(self.controller.access_links) if row.get('status') == 'open'
                           and isinstance(self.controller.access_links, list) else []),
             lan_qr=self.lan_qr_rows(), lan_password_set=self.lan_password_state()[1],
+            can_stop_engine=row.get('status') == 'open' and getattr(self.controller, 'owns_server', lambda: False)() is True,
+            stopping=bool(busy and row.get('action') == 'stop_engine'),
             lan_password_available=self.lan_password_state()[0], lan_password_min=self.lan_password_min(),
             lan_message=(self.t('LAN access has stopped. Turn it on again.', '局域网访问已停止，请重新开启。')
                          if row.get('lan_status') == 'stopped' else

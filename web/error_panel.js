@@ -5,7 +5,7 @@ import {pageRepair, repairAction, repairButton} from './repair_hint.js';
 import {detectBrowserExtension, browserExtensionAdvice, extensionSteps, isNetworkTypeError, connectionLostText, engineNotRunning, engineNotRunningText, engineNotResponding, engineNotRespondingText, isRequestTimeout, requestTimeoutText, requestTimeoutAction} from './browser_extension.js';
 import {SAMPLING_EFFORTS, STEP_CACHES, UPSCALE_FACTORS, tableLevel} from './sampling_effort.js';
 import {failureIssue, failureStage} from './failure_issue.js';
-import {engineExitForReport, knownLoopStalls} from './engine_exit.js';
+import {engineExitForReport, knownLoopStalls, stoppedFromLauncher, stoppedFromLauncherText} from './engine_exit.js';
 import {BUSY_TASKS, ownBusyTask} from './busy_tasks.js';
 import {focusReportTip, hideReportTip, reportIssue, showReportTip, reportFetchError, saveReport, REPORT_GONE} from './report_issue.js';
 import { skin } from './glass/library.js';
@@ -939,7 +939,7 @@ export function adviceFor(report, t, value) {
                 : silent ? t('FreeVideo is not responding', 'FreeVideo 没有响应') : t('Lost the connection to FreeVideo', '与 FreeVideo 的连接已断开'),
             // Not answered: the engine may already hold the task, so the next step is the timeout card's own (look in the
             // queue first) and not the plain "try again", which could queue it twice.
-            summary: stopped ? engineNotRunningText(t) : silent ? engineNotRespondingText(t) : connectionLostText(t), action: silent ? requestTimeoutAction(t, report.stage) : ''});
+            summary: stopped ? (stoppedFromLauncher() ? stoppedFromLauncherText(t) : engineNotRunningText(t)) : silent ? engineNotRespondingText(t) : connectionLostText(t), action: silent ? requestTimeoutAction(t, report.stage) : ''});
     }
     // A request that was not answered in time: the card says so and what to check, instead of a bare title.
     if (advice.kind === 'unknown' && ['submission', 'queue'].includes(report.stage)

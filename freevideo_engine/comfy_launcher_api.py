@@ -191,6 +191,12 @@ def register():
     # user. The latest page wins, which is the page the user is looking at.
     page = {}
 
+    @server.routes.post('/freevideo/launcher/stopping')
+    async def stopping(request):
+        """The launcher is about to stop this server because the user asked: every open page is told."""
+        server.send_sync('freevideo_launcher_stopping', {})
+        return web.json_response(dict(ok=True))
+
     @server.routes.post('/freevideo/launcher/ui')
     async def page_check(request):
         try:
