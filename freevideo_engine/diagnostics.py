@@ -795,7 +795,9 @@ def main(argv=None):
     if args.out is None:
         args.out = args.root / '.freevideo' / 'diagnostics' / ('freevideo-diagnostics-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '.zip')
     try:
-        result = collect(args.root, args.config or args.root / 'machine.json', args.run, args.out, complete=args.full)
+        # No generation records here: they are added only where they can be shown before the file is saved.
+        result = collect(args.root, args.config or args.root / 'machine.json', args.run, args.out, complete=args.full,
+                         generations=b'')
     except (OSError, ValueError) as error:
         print('Diagnostics could not be written: ' + str(error), file=sys.stderr)
         return 1
