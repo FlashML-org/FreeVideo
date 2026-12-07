@@ -1644,10 +1644,10 @@ class Service:
                 raise ValueError('invalid_media')
             mask_path = self.media_path(mask)
             from PIL import Image
+            # A mask of another size is not refused: the worker scales it to the picture (nearest, so it stays a mask).
             try:
-                with Image.open(paths[0]) as picture, Image.open(mask_path) as drawn:
-                    if drawn.size != picture.size:
-                        raise ValueError('invalid_media')
+                with Image.open(paths[0]), Image.open(mask_path):
+                    pass
             except OSError:
                 raise ValueError('invalid_media') from None
         cast_view = value.get('cast_view')
@@ -2266,6 +2266,12 @@ class Service:
             context = self.context
             if report is None and context is not None and getattr(context, 'report_id', None) == report_id and self._busy:
                 report = self.progress_report(context)
+            if report is None:
+                # A picture that an earlier FreeVideo process was making when it was cut off (a restart, a power loss).
+                root = self.output_root()
+                if root is not None:
+                    from .. import interrupted_runs
+                    report = interrupted_runs.image_report(root, report_id)
             # Callers cannot mutate a retained report through an in-process reference.
             return json.loads(json.dumps(report, allow_nan=False)) if report is not None else None
 
@@ -2608,11 +2614,12 @@ class Service:
             self.close_segment_worker()
             from ..background_compile import COMPILE
             from ..encoder_prewarm import IDLE
-            COMPILE.stop()
+            from .. import video_warm
+            # A lease the video warm-up holds is not waited for: the warm-up is stopped just below.
+            COMPILE.stop(lease_held=video_warm.lease_held)
             if self.video_busy() or resident_process.OWNER.active:
                 raise BlockingIOError('busy_video')
             resident_process.OWNER.stop_prewarm()
-            from .. import video_warm
             video_warm.stop()
             IDLE.stop()
             from ..comfy_residency import release_native
@@ -2951,6 +2958,54 @@ class Service:
         finally:
             if sampler is not None:
                 sampler.stop()
+            self.close_run_record()
+
+    def output_root(self):
+        try:
+            return Path(self.folders.get_output_directory())
+        except Exception:
+            return None
+
+    def open_run_record(self, context, session):
+        """Write what a restart or a power loss would leave: the picture's record, its report so far, and the card's
+        samples. Neither can stop the picture."""
+        self.run_record = None
+        self.run_monitor = None
+        try:
+            root = self.output_root()
+            if root is None or self.key is None:
+                return
+            from .. import interrupted_runs
+            folder = interrupted_runs.image_start(root, self.key, context.report_id, self.progress_report(context))
+            self.run_record = folder
+            self.run_stage = None
+            machine = getattr(context, 'machine', None) or {}
+            if folder is not None and machine.get('device_backend', 'cuda') == 'cuda':
+                from ..monitoring import Monitor
+                process = getattr(session, 'process', None)
+                self.run_monitor = Monitor(folder / interrupted_runs.IMAGE_SAMPLES, interval=.5,
+                                           device=machine.get('gpu_uuid'), pid=getattr(process, 'pid', None)).start()
+        except Exception:
+            logging.getLogger(__name__).debug('The picture\'s record could not be started.', exc_info=True)
+
+    def update_run_record(self, context, stage):
+        folder = getattr(self, 'run_record', None)
+        if folder is None or stage == getattr(self, 'run_stage', None):
+            return
+        self.run_stage = stage
+        from .. import interrupted_runs
+        interrupted_runs.image_update(folder, self.key, context.report_id, self.progress_report(context))
+
+    def close_run_record(self):
+        monitor, folder = getattr(self, 'run_monitor', None), getattr(self, 'run_record', None)
+        self.run_monitor = self.run_record = None
+        try:
+            if monitor is not None:
+                monitor.stop()
+        except Exception:
+            pass
+        from .. import interrupted_runs
+        interrupted_runs.image_end(folder)
 
     def run_inference(self, session, value):
         context = self.context or Context('generate', value)
@@ -2962,6 +3017,7 @@ class Service:
         value['keep_seconds'] = keep.keep_seconds(habit)
         context.report_id = uuid.uuid4().hex
         self.start_forecast(context, value, habit)
+        self.open_run_record(context, session)
         if isinstance(value.get('h3'), dict):
             # The picture session may have started the resident worker after this request was prepared.
             value['h3']['resident_endpoint'] = self.resident_endpoint()
@@ -3009,6 +3065,7 @@ class Service:
                             context.forecast.update(stage, float(fraction))
                         self.state.update(phase='cancelling' if self.stop.is_set() else 'progress',
                                           stage=stage, fraction=fraction)
+                        self.update_run_record(context, stage)
             elif phase == 'warmed':
                 # The end of a warm-up the queue sent before this picture; the picture's own rows follow.
                 pass

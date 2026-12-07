@@ -15,6 +15,7 @@ Canvas {
         else if (kind === "search") { c.moveTo(17,10.5); c.arc(10.5,10.5,6.5,0,Math.PI*2); c.moveTo(15.2,15.2); c.lineTo(20.5,20.5) }
         else if (kind === "check") { c.moveTo(5,12.5); c.lineTo(10,17.5); c.lineTo(19.5,7) }
         else if (kind === "chevron-down") { c.moveTo(5,9); c.lineTo(12,16); c.lineTo(19,9) }
+        else if (kind === "warning") { c.moveTo(12,3.5); c.lineTo(21.5,20); c.lineTo(2.5,20); c.closePath(); c.moveTo(12,9.5); c.lineTo(12,14.5); c.moveTo(12,17.2); c.lineTo(12,17.3) }
         else if (kind === "play") { c.moveTo(8,4); c.lineTo(20,12); c.lineTo(8,20); c.closePath() }
         else if (kind === "terminal") { c.rect(2,4,20,16); c.moveTo(6,9); c.lineTo(9,12); c.lineTo(6,15); c.moveTo(12,15); c.lineTo(17,15) }
         else if (kind === "download") { c.moveTo(12,3); c.lineTo(12,15); c.moveTo(7,10); c.lineTo(12,15); c.lineTo(17,10); c.moveTo(4,16); c.lineTo(4,21); c.lineTo(20,21); c.lineTo(20,16) }

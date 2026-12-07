@@ -32,6 +32,10 @@ def cancel_check(cancel):
     return check
 
 
+# How often the encoder's placement takes the live RAM reading between module transfers (see preload).
+RAM_CHECK_SECONDS = .5
+
+
 def preload(clip, request, resident):
     """Only weight placement; independent of the next prompt or input media."""
     import torch
@@ -45,12 +49,20 @@ def preload(clip, request, resident):
                   scope='GPU weights only; no prompt encoding or inference',
                   gpu_budget_bytes=resident.gpu_budget,
                   resource_decision=request.get('idle_resource_decision'))
-    updated = [started]
+    updated, fitted = [started], [None]
     def check():
         if cancel.exists():
             raise PreloadCancelled('New foreground work takes priority')
-        if resident.available() < 256*1024**2 or not resident.ram_fits(256*1024**2):
+        if resident.available() < 256*1024**2:
             raise MemoryError('Live memory pressure; stop speculative placement')
+        # The live RAM reading walks this process's whole mapping (ram_fits): it runs before each module moves to the
+        # card, thousands of times per model, so it is taken at most every RAM_CHECK_SECONDS. Meanwhile the watching
+        # process reads available memory ten times a second and cancels this placement under pressure (cancel above).
+        now = time.perf_counter()
+        if fitted[0] is None or now - fitted[0] >= RAM_CHECK_SECONDS:
+            fitted[0] = now
+            if not resident.ram_fits(256*1024**2):
+                raise MemoryError('Live memory pressure; stop speculative placement')
         now = time.perf_counter()
         if now - updated[0] >= .5:
             result.update(gpu_bytes_after=gpu_bytes(clip), elapsed_seconds=now-started)

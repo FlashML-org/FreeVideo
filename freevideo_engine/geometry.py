@@ -5,10 +5,16 @@ import types
 
 SHORTEST_LATENT_FRAMES = 12
 # The shortest video in seconds: the fewest frames that give SHORTEST_LATENT_FRAMES on the 17*n+5 grid, at 24 fps.
-SHORTEST_SECONDS = ((SHORTEST_LATENT_FRAMES - 2) // 5 * 17 + 5) / 24
+SHORTEST_FRAMES = (SHORTEST_LATENT_FRAMES - 2) // 5 * 17 + 5
+SHORTEST_SECONDS = SHORTEST_FRAMES / 24
 
 
-def geometry(width=1344, height=768, frames=None, seconds=None):
+def aligned_frames(requested):
+    """The first count at or above `requested` on the 17*n+5 grid of the video model."""
+    return requested + (5 - requested) % 17
+
+
+def geometry(width=1344, height=768, frames=None, seconds=None, *, shortest=False):
     if any(not isinstance(n, int) or n < 256 or n % 32 for n in (width, height)):
         raise ValueError('Width and height must be multiples of 32, at least 256 pixels.')
     if frames is not None and seconds is not None:
@@ -18,7 +24,9 @@ def geometry(width=1344, height=768, frames=None, seconds=None):
     requested = math.ceil(seconds * 24) if seconds is not None else (243 if frames is None else frames)
     if not isinstance(requested, int) or requested < 1:
         raise ValueError('Frame count must be a positive integer.')
-    aligned = requested + (5 - requested) % 17
+    # shortest: a count below the shortest video is raised to it (a part of a long video), and the count
+    # asked for stays in requested_frames.
+    aligned = aligned_frames(max(requested, SHORTEST_FRAMES) if shortest and frames is not None else requested)
     latent_frames = (aligned - 5) // 17 * 5 + 2
     if latent_frames < SHORTEST_LATENT_FRAMES:
         raise ValueError('The video must be at least %g s long.' % SHORTEST_SECONDS)

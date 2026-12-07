@@ -7,14 +7,17 @@ pass: the learned latent upscale and three light refinement steps follow
 """
 import hashlib
 import json
-from fractions import Fraction
 from pathlib import Path
 
 FACTOR = 1.5
 # What one step runs, whatever the request's own settings say (comfy_bridge applies it). The page reads the frames
 # this computer admits for an upscale from the quality level with these steps (web/upscale_offer.js UPSCALE_PLAN).
 PLAN = dict(two_pass=True, base_steps=8, refine_steps=3, step_cache=None, upscale_factor=FACTOR)
-from .frame_upscale import NotUpscalable
+from .frame_upscale import NotUpscalable, packet_times, rate_of, size as largest_size, work_request as frame_work_request
+
+
+class ShortSound(ValueError):
+    """The video's sound ends more than a picture before its pictures do."""
 
 
 def size(width, height):
@@ -51,8 +54,10 @@ def work_request(output_directory, relative):
         raise NotUpscalable('unfinished')
     if state.get('preview'):
         raise NotUpscalable('preview')
-    if geometry.get('fps') != 24:
-        raise NotUpscalable('fps')
+    fps = geometry.get('fps')
+    # A rate the request did not save is read from the file at the start of the step; one it saved must be 24 (to 0.2%).
+    if fps is not None and not (type(fps) in (int, float) and abs(fps / 24 - 1) <= .002):
+        raise NotUpscalable('fps', fps if type(fps) in (int, float) else None, largest_size(geometry.get('width'), geometry.get('height')))
     if size(geometry.get('width'), geometry.get('height')) is None:
         raise NotUpscalable('size_step')
     return video, state
@@ -78,15 +83,16 @@ def source(path):
             if len(container.streams.video) != 1 or not container.streams.audio:
                 raise NotUpscalable('streams')
             stream = container.streams.video[0]
-            rate = stream.average_rate or stream.guessed_rate
             width, height = stream.codec_context.width, stream.codec_context.height
-            frames = sum(1 for _ in container.demux(stream) if _.size)
+            times = packet_times(container, stream)
+            frames = len(times)
     except (av.error.FFmpegError, OSError) as error:
         raise NotUpscalable('missing') from error
     if frames <= 0:
         raise NotUpscalable('missing')
-    if rate is None or Fraction(rate) != 24:
-        raise NotUpscalable('fps')
+    rate, even = rate_of(times)
+    if not even:
+        raise NotUpscalable('fps', rate if rate and rate_of(times, rate)[1] else None, largest_size(width, height))
     if size(width, height) is None:
         raise NotUpscalable('size_step')
     return dict(output=str(path), sha256=_digest(path), bytes=path.stat().st_size,
@@ -102,8 +108,49 @@ def audio_row(source_info):
     info = inspect(row)
     end = min(info['end_sample'], source_info['frames'] * info['sample_rate'] // 24)
     if end * 24 < (source_info['frames'] - 1) * info['sample_rate']:
-        raise ValueError("The video's sound is shorter than its pictures; it cannot be upscaled")
+        raise ShortSound("The video's sound is shorter than its pictures; it cannot be upscaled")
     return dict(row, range=dict(start_sample=0, end_sample=end))
+
+
+# Why the detailed step cannot be made of a video that the quick 1.5x frame-wise size (frame_upscale) can still make.
+# Each is the whole line shown for that reason, in English and Chinese (whole sentences, so each language is translated as one).
+FRAME_ROUTE = dict(
+    no_request=('This video cannot use the detailed upscale, so it uses the quick one: it has no saved prompt and seed.', '这段视频不能用精细放大，已改用快速放大：它没有保存提示词和种子。'),
+    size_step=('This video cannot use the detailed upscale, so it uses the quick one: its width or height is not a multiple of 64.', '这段视频不能用精细放大，已改用快速放大：它的宽或高不是 64 的倍数。'),
+    sound_short=('This video cannot use the detailed upscale, so it uses the quick one: its sound ends before its pictures.', '这段视频不能用精细放大，已改用快速放大：它的声音比画面先结束。'))
+
+
+def frame_route_instead(output_directory, relative):
+    """One of FRAME_ROUTE's codes when the detailed step cannot be made of this video for that reason alone and the quick
+    size can be made of it, else None (the detailed step can, or cannot for another reason, or the quick size cannot
+    either: the detailed step's own refusal stands, as the page shows it)."""
+    try:
+        video, _ = work_request(output_directory, relative)
+        audio_row(source(video))
+        return None
+    except NotUpscalable as error:
+        code = error.code if error.code in FRAME_ROUTE else None
+    except ShortSound:
+        code = 'sound_short'
+    except ValueError as error:
+        # The sound is under the shortest clip (original_audio's own limit): the same case, found a step earlier.
+        code = 'sound_short' if getattr(error, 'code', None) == 'audio_original_short' else None
+    if code is None:
+        return None
+    try:
+        frame_work_request(output_directory, relative, 'fast')
+    except NotUpscalable:
+        return None
+    return code
+
+
+def route(output_directory, upscale_from, upscale_to):
+    """(upscale_to, reason): 'fast' with the reason code when an upscale asked for the detailed step is made the quick size
+    instead, else upscale_to as it is and None. Only a request for the detailed step (neither 4k nor fast) is changed."""
+    if not upscale_from or upscale_to in ('4k', 'fast'):
+        return upscale_to, None
+    reason = frame_route_instead(output_directory, upscale_from)
+    return ('fast', reason) if reason else (upscale_to, None)
 
 
 def media(requested, source_info):

@@ -527,11 +527,14 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
                 notes.append('Log text omitted: prompt could not be read safely for redaction')
         redactor.structured(request)  # Learn prompts before redacting repeated error text.
         redactor.structured(bridge)
+        redactor.learn_names(request)
+        redactor.learn_names(bridge)
         preview = None
         try:
             preview = preview_receipts(preview_source, read_json) if preview_source else None
             if preview:
                 redactor.structured(preview[0])
+                redactor.learn_names(preview[0])
         except Exception:
             # A broken earlier request must not discard this request's report.
             preview = preview_source = None
@@ -693,12 +696,12 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
             path = (engine_output if suffix == '.engine.log' else output).with_suffix(suffix)
             if include_logs and path.is_file() and not is_link(path):
                 raw, truncated = read_bounded(path, 8192)
-                payload['log_tails'][suffix] = redactor.text(raw.decode('utf-8', errors='replace'))
+                payload['log_tails'][suffix] = redactor.text(raw.decode('utf-8', errors='replace'), engine=True)
         if bridge and include_logs:
             path = output.parent / 'generate.log'
             if path.is_file() and not is_link(path):
                 raw, _ = read_bounded(path, 8192)
-                payload['log_tails']['generate.log'] = redactor.text(raw.decode('utf-8', errors='replace'))
+                payload['log_tails']['generate.log'] = redactor.text(raw.decode('utf-8', errors='replace'), engine=True)
         def clean(value, key=''):
             if isinstance(value, dict):
                 return {k:clean(v, k) for k,v in value.items()}
@@ -710,7 +713,7 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
                 # letters, usernames, mounts and unrelated parent folders.
                 if redactor._path_key(key):
                     return redactor.path(value)
-                return redactor.text(value)
+                return redactor.text(value, engine=redactor.engine_field(key))
             return value
         suffix = '.live.debug.json' if live else '.debug.json'
         if _retry:

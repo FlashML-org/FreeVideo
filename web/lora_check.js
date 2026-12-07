@@ -11,6 +11,8 @@ export function describeVerdict(verdict, t) {
     const family = FAMILIES[verdict.family];
     let reason;
     if (verdict.reason === 'unreadable') reason = t('the file could not be read. It may be incomplete; download it again.', '文件无法读取，可能未下载完整，请重新下载');
+    else if (verdict.reason === 'missing') return {reason: t('the file is not in the loras folder. It may have been removed or renamed. Choose another LoRA or remove this one.',
+        '文件不在 loras 文件夹里，可能已被移除或改名。请选择其他 LoRA，或移除这一项。'), lines: [], missing: true};
     else if (verdict.reason === 'int8-unmergeable') reason = t('This LoRA cannot be used', '此 LoRA 无法使用');
     else if (verdict.reason === 'format') reason = t('not a LoRA file FreeVideo can read', '不是 FreeVideo 能读取的 LoRA 文件');
     else if (verdict.reason === 'shape') reason = t('does not match the current model', '和当前模型的结构不匹配');

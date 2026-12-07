@@ -51,6 +51,11 @@ def edited(lines):
     return [line for line in lines if line['text'].strip() != line['original_text'].strip()]
 
 
+def silent(line):
+    """An edited line with no words left: nothing is said there, so the original voice goes and the stretch is quiet."""
+    return not line['text'].strip()
+
+
 def _room(lines, limit):
     """{id: seconds a new voice may take from the line's start}, for lines that came with their times.
 
@@ -83,6 +88,11 @@ def estimate(lines, limit=None):
     result = []
     for line in edited(lines):
         text = line['text'].strip()
+        if not text:
+            # nothing to say: no time to make, and the quiet always fits
+            result.append(dict(id=line['id'], seconds=0., available=None if room.get(line['id']) is None else round(room[line['id']], 2),
+                               overrun=None if room.get(line['id']) is None else 0.))
+            continue
         rate = line.get('rate')
         if not rate or rate <= 0:
             rate = SPEED['zh'] if re.search(r'[぀-ヿ㐀-鿿가-힯]', text) else SPEED['en']
@@ -738,10 +748,12 @@ def run_voice_replace(jobs, row, *, poll=.25):
                 high = max(last, (last + base + every[position + 1]['start']) / 2)
             spans[line['id']] = _measure(mono, low, high) or (first, last)
         windows, failures = _windows(every, todo, spans, base, min(base + ctx['end'], total))
-        work = [line for line in todo if line['id'] in windows]
-        if not work:
+        work = [line for line in todo if line['id'] in windows and not silent(line)]
+        quiet = [line for line in todo if line['id'] in windows and silent(line)]
+        if not work and not quiet:
             raise JobError('voice_failed', 'None of the changed lines can be dubbed')
-        reference, own = _reference(jobs, spec, voice, every, original_wav, base)
+        # a line left without words needs no voice: the stretch is made quiet below, and a job of such lines needs no model
+        reference, own = _reference(jobs, spec, voice, every, original_wav, base) if work else (None, None)
         seed = _seed(spec, todo)
         pace = Pace(work)
         # a text that cannot be said in the room its line has, even at the fastest tempo, is known before anything is made
@@ -763,7 +775,7 @@ def run_voice_replace(jobs, row, *, poll=.25):
 
         first_round, cancelled = _round(jobs, row, [item(line, windows[line['id']]['last'] - windows[line['id']]['first'],
                                                          windows[line['id']]['offset']) for line in work],
-                                        reference, seed, pace, 0, len(work), [], poll)
+                                        reference, seed, pace, 0, len(work), [], poll) if work else ({}, False)
         # a line that is too long for its own window may reach into the quiet before the next original line
         second_round, retry = {}, []
         if not cancelled:
@@ -796,6 +808,16 @@ def run_voice_replace(jobs, row, *, poll=.25):
                 result['code'] = failures[line['id']]
                 continue
             window = windows[line['id']]
+            if silent(line):
+                # the original voice of this line goes: its stretch (the line and the quiet each side) is silence, faded in the quiet
+                position = int(round(window['first'] * RATE))
+                data = np.zeros(max(1, int(round((window['last'] - window['first']) * RATE))), dtype=np.float32)
+                fades = (min(assemble.CROSSFADE, max(0., window['onset'] - window['first'])),
+                         min(assemble.CROSSFADE, max(0., window['last'] - window['offset'])))
+                edits.append((position, data, fades))
+                result.update(replaced=True, silent=True, onset=round(window['onset'] - base, 3), offset=round(window['offset'] - base, 3),
+                              onset_error=0., offset_error=0., fitted=True)
+                continue
             made = second_round.get(line['id']) or first_round.get(line['id'])
             if made is None:
                 result['code'] = 'cancelled'

@@ -152,8 +152,9 @@ def inspect_video(path, check=lambda: None, *, depth=False):
         if depth and container.streams.audio:
             raise ValueError('Depth reference cache unexpectedly contains audio')
         stream = container.streams.video[0]
-        rate = stream.average_rate
-        if rate is None or rate <= 0:
+        from .video_rate import stream_rate
+        rate = stream_rate(stream)
+        if rate is None:
             raise ValueError('Depth reference video has no valid frame rate')
         time_base = stream.time_base
         for frame in container.decode(stream):

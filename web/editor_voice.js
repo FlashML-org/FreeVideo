@@ -38,7 +38,7 @@ export function createEditorVoice({state, store, t, onChange = () => {}, place =
         const key = keyOf(found);
         let current = sessions.get(key);
         if (current && current.phase !== 'error') return current;
-        current = {key, found, phase: 'finding', lines: [], texts: new Map(), results: new Map(), shortened: new Map(), compare: 'new',
+        current = {key, found, phase: 'finding', lines: [], texts: new Map(), results: new Map(), shortened: new Map(), silenced: new Set(), compare: 'new',
             active: null, index: 0, count: 0, remaining: null, failed: 0, revision: state.record.revision};
         sessions.set(key, current); emit();
         try {
@@ -61,7 +61,9 @@ export function createEditorVoice({state, store, t, onChange = () => {}, place =
         emit(); return current;
     }
     const failedCount = current => [...current.results.values()].filter(value => value.state === 'failed').length;
-    const changed = current => voice.changedLines(current.lines, current.texts);
+    // A line already silenced by the last run stays as it is until words are written into it again.
+    const textOf = (current, line) => current.texts.get(line.id) ?? line.text;
+    const changed = current => voice.changedLines(current.lines, current.texts).filter(line => !(current.silenced.has(line.id) && voice.isBlank(textOf(current, line))));
     function edit(id, text, current = session()) {
         if (!current || current.phase === 'dubbing') return;
         // What the last run said about this line no longer fits its new words.
@@ -73,12 +75,14 @@ export function createEditorVoice({state, store, t, onChange = () => {}, place =
         current.phase = 'dubbing'; current.index = 0; current.count = lines.length; current.remaining = null; current.failed = 0; current.results = new Map(); current.notice = null; current.failure = null; emit();
         try {
             const send = () => store.replace({found: current.found, revision: current.revision, recognition: current.recognition,
-                lines: current.lines.map(line => ({id: line.id, start: line.start, end: line.end, text: current.texts.get(line.id) ?? line.text, original_text: line.text})),
+                lines: current.lines.map(line => ({id: line.id, start: line.start, end: line.end, original_text: line.text,
+                    text: current.silenced.has(line.id) && voice.isBlank(textOf(current, line)) ? line.text : textOf(current, line)})),
                 progress: info => { current.index = info.index; current.count = info.count || current.count; current.active = info.line || null; current.remaining = info.remaining_seconds ?? current.remaining; emit(); }});
             let result;
             try { result = await send(); } catch (value) {
                 // The service no longer keeps the recognition (restart, age): recognise the same stretch again and put the typed words back by line id.
-                if (value?.code !== 'invalid_request') throw value;
+                // Any other refusal (the words themselves) is told as it is: asking again would be refused the same way.
+                if (!voice.recognitionLost(value)) throw value;
                 const again = await store.lines({found: current.found, revision: current.revision});
                 const ids = new Set(again.lines.map(line => line.id));
                 if (again.lines.length !== current.lines.length || current.lines.some(line => !ids.has(line.id))) throw value;
@@ -96,7 +100,12 @@ export function createEditorVoice({state, store, t, onChange = () => {}, place =
             placing = true;
             try { current.voiceClip = (await place(result))?.voiceClip || current.found.clipId; } finally { placing = false; }
             current.results = voice.lineResults(result); current.failed = result.failed || 0; current.sources = result.sources;
-            for (const line of current.lines) if (current.results.get(line.id)?.state === 'placed') line.text = current.texts.get(line.id) ?? line.text;
+            // A silenced line keeps the words it was recognised with (the service needs them to tell the line apart); the page remembers it is silent.
+            for (const line of current.lines) {
+                const done = current.results.get(line.id);
+                if (done?.state !== 'placed') continue;
+                if (done.silent) current.silenced.add(line.id); else { current.silenced.delete(line.id); line.text = textOf(current, line); }
+            }
             current.compare = 'new'; current.active = null; current.phase = 'done'; current.revision = state.record.revision;
             emit(); return result;
         } catch (value) {
@@ -197,12 +206,14 @@ export function createVoicePanel(host, controller, {t}) {
         }
         if (!ready) { list.replaceChildren(); rows.clear(); return; }
         const changedIds = new Set(controller.changed(current).map(line => line.id));
+        // Taking the rows out and putting them back would drop the cursor from the line it stands in.
+        const held = list.contains(document.activeElement) ? document.activeElement : null;
         list.replaceChildren(...current.lines.map(line => {
             const entry = row(line), result = current.results.get(line.id), short = current.shortened.get(line.id);
             const value = current.texts.get(line.id) ?? line.text;
             if (entry.text.value !== value) { entry.text.value = value; }
             entry.text.disabled = dubbing; entry.text.readOnly = dubbing;
-            entry.wrap.dataset.changed = String(changedIds.has(line.id)); entry.wrap.dataset.active = String(current.active === line.id); entry.wrap.dataset.failed = String(result?.state === 'failed');
+            entry.wrap.dataset.changed = String(changedIds.has(line.id)); entry.wrap.dataset.active = String(current.active === line.id); entry.wrap.dataset.failed = String(result?.state === 'failed'); entry.wrap.dataset.silent = String(voice.isBlank(value) && (changedIds.has(line.id) || current.silenced.has(line.id)));
             const extra = [];
             if (short?.busy) extra.push(el('span', 'fv-ed-voice-shortening', t('Shortening', '正在改短')));
             else if (short) {
@@ -215,10 +226,15 @@ export function createVoicePanel(host, controller, {t}) {
                     const cut = el('button', 'fv-ed-voice-link', t('Shorten this line', '改短这句')); cut.type = 'button';
                     cut.onclick = () => controller.shorten(line.id); extra.push(cut);
                 }
+            } else if (voice.isBlank(value) && current.silenced.has(line.id)) {
+                extra.push(el('span', 'fv-ed-voice-silent', t('No words in this line. Its original voice has been removed and this part is silent. Choose Original to hear it again.', '这句没有台词，原声已去掉，该段现为静音。选择“原声”可重新听到。')));
+            } else if (voice.isBlank(value) && changedIds.has(line.id)) {
+                extra.push(el('span', 'fv-ed-voice-silent', t('No words in this line. After dubbing, its original voice is removed and this part is silent.', '这句没有台词。配音后将去掉这里的原声，该段保持静音。')));
             } else if (result?.state === 'placed' && result.short) extra.push(el('span', 'fv-ed-voice-short', t('Shorter than the original, with a pause after it', '比原句短，句尾留有空白')));
-            entry.extra.replaceChildren(...extra); entry.extra.hidden = !extra.length;
+            entry.extra.replaceChildren(...extra); entry.extra.hidden = !extra.length; entry.extra.dataset.silent = String(extra.some(item => item.classList?.contains('fv-ed-voice-silent')));
             return entry.wrap;
         }));
+        if (held?.isConnected && document.activeElement !== held) held.focus({preventScroll: true});
         regrow();
         // A result that kept the original voice scrolls to its first line that did not fit; the list may hide it.
         const over = current.lines.find(line => current.results.get(line.id)?.state === 'kept' && current.results.get(line.id).overrun > 0);

@@ -14,7 +14,7 @@ MESSAGES = {
     'audio_original_multiple': ('Only one audio file can be set to "Use as is".', '只能有一段音频选“原样使用”。'),
     'audio_original_format': ('This format cannot be used as is. Try a WAV, FLAC or M4A file.', '这个格式不能原样使用，请换成 WAV、FLAC 或 M4A 文件。'),
     'audio_original_range': ('The selected range is outside the audio. Select it again.', '所选范围超出了这段音频，请重新选择。'),
-    'audio_original_short': ('The selected audio is too short. Select at least 2 seconds.', '所选音频太短，请至少选 2 秒。'),
+    'audio_original_short': ('The selected audio is too short. Select at least 1.7 seconds.', '所选音频太短，请至少选 1.7 秒。'),
     'audio_original_long': ('This audio is longer than 30 seconds. Generate it in the Create view, or use an audio file of 30 seconds or less.', '这段音频超过 30 秒，请到创作面板里生成，或换一段 30 秒以内的音频。'),
     'audio_original_limit': ('This audio is longer than 2 hours. Use an audio file of 2 hours or less.', '这段音频超过 2 小时，请换一段 2 小时以内的音频。'),
     'audio_original_part': ('With "Use as is", each part can be up to 30 seconds.', '用“原样使用”时，每一段最长 30 秒。'),

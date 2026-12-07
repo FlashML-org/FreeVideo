@@ -580,6 +580,7 @@ export function loraPanel(node, panel, {promptNode = null} = {}) {
                         const draft = feedbackDraft(row.name, verdict, described, t);
                         window.open(feedbackIssueURL(draft.text, productVersion(), draft.diagnostics, draft.title), '_blank', 'noopener');
                     });
+                    if (described.missing) { problem.replaceChildren(el('p', t('Cannot be used: ', '不能使用：') + described.reason)); if (row.enabled !== false) queueMicrotask(() => disableUnusable(row.name)); return; }
                     fold.append(el('summary', t('Details', '详情')), why, report);
                     problem.replaceChildren(el('p', (verdict.reason === 'int8-unmergeable' ? '' : t('Cannot be used: ', '不能使用：')) + described.reason), fold);
                     if (row.enabled !== false) queueMicrotask(() => disableUnusable(row.name));
@@ -828,7 +829,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const foldLeft = fold('left'); body.foldLeft = foldLeft; body.settingsRail = settingsRail; works.append(worksRail);
         body.dataset.cols = '3';
         controls.classList.add('fv-glass', 'fv-g2'); works.classList.add('fv-glass', 'fv-g2');
-        panelShell.api = createPanelShell({body, left: controls, right: works, stage: output, panels, save: () => writeLocal('freevideo.studio.panels', panels)});
+        panelShell.api = createPanelShell({body, left: controls, right: works, stage: output, panels, save: () => writeLocal('freevideo.studio.panels', panels),
+            dockLeftFrom: 960});
         panelShell.api.paint();
         body.studioPanels = panelShell.api;
     }
@@ -2582,7 +2584,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         }
     }
     const runbar = el('div', null, 'fv-runbar');
-    let busy = false, queued = false, cancelling = false, activePrompt = null, capturing = false;
+    let busy = false, queued = false, cancelling = false, activePrompt = null, capturing = false, railFraction = 0, submitStarted = false;
     // What the bar under the picture says while a video is being made: its size and length.
     let runningSummary = '';
     // The queue lists only this page's own requests. A video started elsewhere (another tab, a
@@ -2772,7 +2774,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     // Generate reads as one key: what it does, and under it about how long the video takes (the quality's estimate).
     const keyLabel = el('span', null, 'fvs-key-label'), keyEta = el('span', null, 'fvs-key-eta');
     // keyRewrite: the estimate's own tip when it counts a prompt rewrite ("Includes about … to rewrite the prompt").
-    let keyShowsEta = false, keySetup = false, keyRewrite = '';
+    let keyShowsEta = false, keySetup = false, keyRewrite = '', paintRail = () => {};
     // A one-time note (the first build) is not a standing line: it goes to the key's hover card instead.
     const plainWords = text => text.replace(/\u2060/g, '').replace(/\u00a0/g, ' ').replace(/^ · /, '').trim(), setupWords = plainWords(setupNote(t));
     const setupPart = part => plainWords(part) === setupWords;
@@ -2788,6 +2790,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (partCount) { if (keyEta.dataset.parts !== partCount) keyEta.dataset.parts = partCount; } else delete keyEta.dataset.parts;
         // Kept in place when empty (not hidden), so the label above it never moves.
         keyEta.dataset.empty = String(!estimate);
+        paintRail();
     };
     const paintKey = (label, eta) => {
         if (generate.firstChild !== keyLabel || generate.lastChild !== keyEta) generate.replaceChildren(keyLabel, keyEta);
@@ -2819,6 +2822,36 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (keyMore.hidden) keyMore.open = false;
     };
     runrow.append(generate, runOptions, keyMore);
+    // In windows 720 to 959 px wide both columns rest as rails: the settings rail ends in a Generate key (panel_shell.css shows it
+    // only there). It starts the same generation as the main button; when that cannot start, or a run is going, it opens the settings.
+    {
+        const key = railButton('fv-iv-icon-btn fv-sc-rail-generate', {iconName: 'play'}), ns = 'http://www.w3.org/2000/svg';
+        const ring = document.createElementNS(ns, 'svg'); ring.setAttribute('class', 'fv-sc-rail-ring'); ring.setAttribute('viewBox', '0 0 36 36'); ring.setAttribute('aria-hidden', 'true');
+        for (const cls of ['bg', 'fg']) { const c = document.createElementNS(ns, 'circle'); c.setAttribute('class', cls); c.setAttribute('cx', '18'); c.setAttribute('cy', '18'); c.setAttribute('r', '15.5'); ring.append(c); }
+        const circumference = 2 * Math.PI * 15.5; ring.lastChild.setAttribute('stroke-dasharray', circumference.toFixed(2));
+        key.append(ring);
+        const running = () => busy || queued || capturing || Boolean(queueState?.submitting) || Boolean(chainController?.active);
+        paintRail = () => {
+            const on = running(), name = on ? t('Generating', '正在生成') : keyLabel.textContent, use = on ? '' : keyEta.textContent;
+            if (!on) railFraction = 0;
+            const label = [name, use].filter(Boolean).join(' · ');
+            if (key.dataset.fvTipName !== name) key.dataset.fvTipName = name;
+            if (key.dataset.fvTipUse !== use) key.dataset.fvTipUse = use;
+            if (key.getAttribute('aria-label') !== label) key.setAttribute('aria-label', label);
+            const state = on ? 'running' : 'idle';
+            if (key.dataset.state !== state) key.dataset.state = state;
+            ring.lastChild.setAttribute('stroke-dashoffset', (circumference * (1 - Math.min(1, Math.max(0, railFraction)))).toFixed(2));
+        };
+        key.addEventListener('click', async () => {
+            const openSettings = target => { body.studioPanels.setPanel('left', true); requestAnimationFrame(() => target.scrollIntoView({block: 'center'})); };
+            if (running() || generate.disabled) { openSettings(generate); return; }
+            await submitDraft();
+            if (disposed || submitStarted) return;
+            // Not started: the reason is on the settings column (the empty-prompt notice, a field's note or the status line).
+            openSettings(controls.querySelector('.fv-empty-prompt') ? prompt : [...dialog.querySelectorAll('input:not(:disabled)')].find(e => !e.form && !e.checkValidity()) || generate);
+        });
+        body.settingsRail.append(key); paintRail();
+    }
     runButtonReady = true;
     // An installation with MiniMax H3 Image alone: the main button adds the video model instead of generating.
     let videoMissing = false;
@@ -2881,6 +2914,11 @@ export function openStudio(node, {extendFrom = null} = {}) {
         chain_resume_failed: t('Could not continue. Refresh the page and try again.', '未能继续生成，请刷新页面后再试。'),
     }[error?.message] || (error?.said ? t(...error.said) : null) || userMessage(error, t));
     let lastQueueError = null, connectionNotice = false;
+    // What the page knows of a run in progress when the queue read fails: the phase and step it last showed and the settings of the
+    // request it sent. Nothing when no run is shown, so an empty report still means nothing was running.
+    const runFacts = () => node.freevideoProgress && !node.freevideoProgress.chain && node.freevideoRunSnapshot
+        ? {snapshot: node.freevideoRunSnapshot, progress: node.freevideoProgress} : node.freevideoProgress ? {progress: node.freevideoProgress} : {};
+    let engineLost = false;
     watchEngineExit(api).catch(() => {});
     refreshLoopStalls(api);
     function showQueueError(error) {
@@ -2900,12 +2938,17 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const identity = error?.schema === 'freevideo.error-report' ? error : error?.loopStopped ? `${error.message} (loop stopped)` : error?.message || error;
         if (lastQueueError === identity) return;
         lastQueueError = identity;
-        const report = failure.show(error, error?.schema === 'freevideo.error-report', {stage: 'queue', node, graph: app.graph});
+        const report = failure.show(error, error?.schema === 'freevideo.error-report', {stage: 'queue', node, graph: app.graph, ...runFacts()});
         node.freevideoFailureReport = report; node.freevideoFailure = errorText(report);
         connectionNotice = isNetworkTypeError(error) && (!report.browser_extension || wrappedFetchOnly(report.browser_extension));
+        if (isNetworkTypeError(error)) engineLost = true;
     }
     // The queue read works again: take the lost-connection notice down. A failure card for anything else stays.
     function clearConnectionNotice() {
+        // The engine answers again after being lost: read why it stopped now, so the next report carries it.
+        if (engineLost) { engineLost = false; newEngineExit(api).then(record => {
+            if (record && !disposed && !connectionNotice && !status.textContent) status.textContent = engineExitText(record, t);
+        }).catch(() => {}); }
         if (!connectionNotice) return;
         connectionNotice = false;
         if (node.freevideoFailureReport?.stage !== 'queue') return;
@@ -2921,7 +2964,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     function showChainActionError(error) {
         if (disposed) return;
         lastQueueError = null;
-        const report = failure.show(error?.cause || error, false, {stage: 'queue', node, graph: app.graph});
+        const report = failure.show(error?.cause || error, false, {stage: 'queue', node, graph: app.graph, ...runFacts()});
         node.freevideoFailureReport = report; node.freevideoFailure = errorText(report);
     }
     // A part that stopped is one sentence on the status line; what ComfyUI said goes in the card, as a generation failure.
@@ -3049,6 +3092,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         put(stopLoop, 'hidden', !queueState?.looping);
         put(queueActions, 'hidden', stopLoop.hidden && resumeChain.hidden);
         updateExtendButton();
+        paintRail();
     }
     function updateExtendButton() {
         const button = links.querySelector('.fv-action-extend');
@@ -3202,6 +3246,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     async function submitDraft(options) {
         // Generating again shows the generation again, as going back to the run does.
         returnToRun();
+        submitStarted = false;
         // Borrowed by the editor: its Generate runs the editor's own submission (editor_bar.js), with this bar's values.
         if (borrowed) {
             // The enhancement and the replace-person check are this bar's; what is then made is the editor's.
@@ -3353,6 +3398,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
             if (queuedEnhance) Object.assign(snapshot.output[node.id].inputs, {text: queuedEnhance.original,
                 freevideo_enhance: {...queuedEnhance, subjects: rewriteSubjects.map(subject => ({handle: subject.handle ?? subject.name}))}});
             const seedIndex = node.widgets.findIndex(w => w.name === 'seed');
+            // The request this node last sent, for a queue-stage report: its settings are read from it (the report keeps only numbers and fixed words).
+            node.freevideoRunSnapshot = snapshot;
             capturing = false;
             for (const section of controls.querySelectorAll('.fv-section')) section.inert = false;
             if (lengthPlan?.count > 1) {
@@ -3389,6 +3436,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         } catch (error) { showQueueError(createErrorReport(error, {stage: 'submission', snapshot, node, graph: app.graph})); }
         finally {
             if (accepted) held?.done(); else held?.restore();
+            submitStarted = accepted;
             // A prompt that was generated goes to the top of the history, with the size, length and level it used.
             if (accepted && prompt.value.trim()) rememberPrompt({text: prompt.value, w: Number(value(node, 'width')), h: Number(value(node, 'height')),
                 seconds: Number(seconds.value), level: fastOn() ? FAST_EFFORT.name : effortFor(Number(baseSteps.value), twoPass.checked, Number(refineSteps.value), stepCacheNow(), effort.levels(), upscaleNow())?.name || null});
@@ -3579,6 +3627,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const progressChanged = e => {
         if (String(e.detail.node) !== String(node.id)) return;
         if (e.detail.task_id && activePrompt && e.detail.task_id !== activePrompt) return;
+        if (Number.isFinite(e.detail.overall?.fraction)) { railFraction = e.detail.overall.fraction; paintRail(); }
         if (chainController.progress(e.detail)) return;
         progress.updateReport(e.detail);
         if (['failed', 'cancelled'].includes(e.detail.phase) || e.detail.result) {

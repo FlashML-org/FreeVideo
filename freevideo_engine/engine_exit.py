@@ -132,11 +132,11 @@ def oom_since(before, *, vmstat='/proc/vmstat', system_now=None):
     return None, None
 
 
-def build(code, log=None, *, now=None, system=None, oom_before=None, oom_now=None, session=None):
+def build(code, log=None, *, now=None, system=None, oom_before=None, oom_now=None, session=None, requested_stop=False):
     record = dict(at=time.time() if now is None else now, code_text=code_text(code, system))
     if session:
         record['session'] = session
-    record.update(exit_reading(code, system=system))
+    record.update(exit_reading(code, system=system, requested_stop=requested_stop))
     # The computer's memory when the exit was seen; the readings of this process are not the engine's.
     record['memory'] = {key: value for key, value in memory_sample().items() if not key.startswith('process_')}
     record['log_tail'] = log_tail(log) if log else []
@@ -155,11 +155,13 @@ def build(code, log=None, *, now=None, system=None, oom_before=None, oom_now=Non
     return record
 
 
-def record(engine, code, log=None, *, now=None, system=None, oom_before=None, session=None):
+def record(engine, code, log=None, *, now=None, system=None, oom_before=None, session=None, requested_stop=False):
     """Write the record of an exit and return it. A failed write loses the file, never the notice.
 
-    session: the launcher run that saw the exit (SESSION_ENV of the ComfyUI it starts next)."""
-    value = build(code, log, now=now, system=system, oom_before=oom_before, session=session)
+    session: the launcher run that saw the exit (SESSION_ENV of the ComfyUI it starts next).
+    requested_stop: the launcher itself stopped the engine (class stopped_by_us), so a report read later can tell that
+    apart from an end by the system or a crash."""
+    value = build(code, log, now=now, system=system, oom_before=oom_before, session=session, requested_stop=requested_stop)
     try:
         save(location(engine), value, plain_paths=False)
     except Exception:

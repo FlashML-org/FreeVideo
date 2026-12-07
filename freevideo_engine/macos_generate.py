@@ -183,12 +183,13 @@ def run(args):
         report.update(runtime_hardware=hardware, runtime_code=code_identity(), runtime_software=runtime_software())
         print(json.dumps(dict(event='compute_device', backend='MPS', name=hardware['gpu_name'],
                               memory_model='unified', ram_total_bytes=hardware['ram_total'])), flush=True)
-        from .continuation import validate_frames, summary as continuation_summary
+        from .continuation import part_frames, summary as continuation_summary
         from . import macos_continuation
         from .generate import hide_tail_geometry
         if getattr(args, 'continue_from', None) is not None and args.frames is not None:
-            validate_frames(args.frames)
-        canvas = geometry(args.width, args.height, frames=args.frames, seconds=args.seconds)
+            part_frames(args.frames)
+        canvas = geometry(args.width, args.height, frames=args.frames, seconds=args.seconds,
+                          shortest=getattr(args, 'continue_from', None) is not None)
         canvas, hide_tail = hide_tail_geometry(canvas,
             Path(args.prompt_file).read_text(encoding='utf-8') if getattr(args, 'hide_tail', False) and args.prompt_file else None,
             getattr(args, 'hide_tail', False), preview=bool(preview or refine_source))

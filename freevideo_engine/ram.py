@@ -1,6 +1,8 @@
 """Observed process memory and dedicated cgroup limits; no GPU dependencies."""
+import os
 from pathlib import Path
 import sys
+import time
 from .system import windows
 
 
@@ -39,6 +41,51 @@ def inference_working_pss(rollup, protected_file_bytes=None):
     return max(total - max(0, file_pages - protected_file_bytes), dirty)
 
 
+# A process's smaps_rollup is read again within pss_reuse_seconds once its RSS grew this much since the last read.
+PSS_REREAD_GROWTH_BYTES = 256 * 2**20
+
+
+def _children_readable():
+    """Whether this kernel lists each task's children (/proc/<pid>/task/<tid>/children, CONFIG_PROC_CHILDREN)."""
+    return Path('/proc/self/task/%d/children' % os.getpid()).exists()
+
+
+def _tree(root_pid):
+    """The process and its descendants, the process first and then level by level, each level sorted: the order the
+    I/O counters need (parents before their children). Read from each process's children lists, not by reading every
+    process's stat on the system; a kernel without those lists is scanned as before."""
+    pids, frontier, ordered = {root_pid}, {root_pid}, [root_pid]
+    if _children_readable():
+        while frontier:
+            found = set()
+            for pid in frontier:
+                try:
+                    for task in (Path('/proc') / str(pid) / 'task').iterdir():
+                        try:
+                            found.update(int(child) for child in (task / 'children').read_text(encoding='utf-8').split())
+                        except (OSError, ValueError):
+                            continue
+                except OSError:
+                    continue
+            frontier = found - pids
+            pids.update(frontier)
+            ordered.extend(sorted(frontier))
+        return ordered
+    parents = {}
+    for path in Path('/proc').iterdir():
+        if path.name.isdigit():
+            try:
+                fields = (path / 'stat').read_text(encoding='utf-8').rsplit(')', 1)[1].split()
+                parents[int(path.name)] = int(fields[1])
+            except (OSError, ValueError, IndexError):
+                continue
+    while frontier:
+        frontier = {pid for pid, parent in parents.items() if parent in frontier} - pids
+        pids.update(frontier)
+        ordered.extend(sorted(frontier))
+    return ordered
+
+
 class ProcessMemory:
     """Sample worker/descendant RSS and PSS without pretending to enforce RAM.
 
@@ -64,6 +111,11 @@ class ProcessMemory:
         self.pss_complete = True
         self.process_io = {}
         self.peak_tree_read = self.peak_tree_write = 0
+        # smaps_rollup kept per (pid, start tick) for pss_reuse_seconds: (monotonic time, VmRSS then, the rollup).
+        self.rollups = {}
+        self.last_tree = None
+        self.estimated = False
+        self.full_available = None  # available memory (cgroup's when lower) at the last full reading
 
     @staticmethod
     def kilobytes(path):
@@ -71,28 +123,39 @@ class ProcessMemory:
                 (line.split(':', 1) for line in path.read_text(encoding='utf-8').splitlines() if ':' in line)
                 if value.strip().endswith('kB')}
 
-    def sample(self, root_pid):
+    def sample(self, root_pid, *, pss_reuse_seconds=0.):
+        """The tree's memory now. `pss_reuse_seconds` lets a watcher that samples many times a second reread a
+        process's smaps_rollup (a walk over all its mappings, the costly part for a worker that maps a whole model) at
+        most that often: between reads its PSS is the last read plus whatever its RSS grew since. For pages the tree
+        faults in that is an upper bound. Pages a process outside the tree shares with it and lets go of (unmapping a
+        shared /dev/shm file, say) count wholly here once it does, with RSS unchanged: the estimate can then be low, by
+        at most the reuse time, while available memory on the system has not changed. Every rollup is read again at
+        once when a process's RSS grew by PSS_REREAD_GROWTH_BYTES, a process of the tree ended, or available memory
+        fell by that much since the last full reading. Available memory itself is always read afresh, so a decision on
+        it never waits."""
         if self.macos is not None:
             return self.macos.sample(root_pid)
         if self.windows is not None:
             return self.windows.sample(root_pid)
-        parents = {}
-        for path in Path('/proc').iterdir():
-            if path.name.isdigit():
-                try:
-                    fields = (path / 'stat').read_text(encoding='utf-8').rsplit(')', 1)[1].split()
-                    parents[int(path.name)] = int(fields[1])
-                except (OSError, ValueError, IndexError):
-                    continue
-        pids, frontier, ordered = {root_pid}, {root_pid}, [root_pid]
-        while frontier:
-            frontier = {pid for pid, parent in parents.items() if parent in frontier} - pids
-            pids.update(frontier)
-            ordered.extend(sorted(frontier))
+        ordered = _tree(root_pid)
         rss = pss = file_pss = dirty_pss = count = 0
         file_counters_complete = True
+        from .hardware import cgroup_memory
+        system = self.kilobytes(Path('/proc/meminfo'))
+        available = system['MemAvailable']
+        self.last_cgroup = cgroup_memory()
+        group_available = self.last_cgroup['available_bytes']
+        live_available = min(available, group_available) if group_available is not None else available
+        # Every rollup is read again when a process of the tree ended (it changes how shared pages are split) or when
+        # available memory fell by PSS_REREAD_GROWTH_BYTES since the last full reading (memory really used up, which
+        # the tree's RSS may not show), as RSS growth of that size does (in _rollup).
+        reread = ((self.last_tree is not None and not set(self.last_tree) <= set(ordered))
+                  or (self.full_available is not None
+                      and live_available < self.full_available - PSS_REREAD_GROWTH_BYTES))
+        self.last_tree = ordered
         tree_read = tree_write = 0
         incomplete = []
+        self.estimated = False
         # /proc/PID/io includes waited-for children. Read parents before live
         # descendants, and never add saved counters from exited PIDs again.
         for pid in ordered:
@@ -119,7 +182,7 @@ class ProcessMemory:
             except OSError:
                 continue
             try:
-                rollup = self.kilobytes(directory / 'smaps_rollup')
+                rollup = self._rollup(directory, pid, current_rss, pss_reuse_seconds, reread)
                 current_rss = rollup['Rss']
                 pss += rollup['Pss']
                 file_counters_complete &= all(type(rollup.get(key)) is int and 0 <= rollup[key] <= rollup['Pss']
@@ -132,10 +195,8 @@ class ProcessMemory:
                 if directory.exists() and not isinstance(error, ProcessLookupError):
                     incomplete.append(pid)
             rss += current_rss
-        from .hardware import cgroup_memory
-        system = self.kilobytes(Path('/proc/meminfo'))
-        available = system['MemAvailable']
-        self.last_cgroup = cgroup_memory()
+        if not self.estimated:
+            self.full_available = live_available
         # Each visible ancestor contains this process tree's protected file
         # pages. The smallest complete bound avoids attributing unrelated
         # host dirty pages to a dedicated container. Native Linux can use
@@ -151,14 +212,14 @@ class ProcessMemory:
         protected_file = min(protected_bounds) if protected_bounds else None
         inference_pss = inference_working_pss(
             {'Pss': pss, 'Pss_File': file_pss, 'Pss_Dirty': dirty_pss}, protected_file) if file_counters_complete else pss
-        group_available = self.last_cgroup['available_bytes']
         effective = min(available, group_available) if group_available is not None else available
         reclaimable = self.last_cgroup.get('reclaimable_available_bytes', group_available)
         inference_available = min(available, reclaimable) if reclaimable is not None else available
         self.peak_rss = max(self.peak_rss, rss)
         self.peak_tree_read = max(self.peak_tree_read, tree_read)
         self.peak_tree_write = max(self.peak_tree_write, tree_write)
-        if not incomplete:
+        # Peaks record read figures only, never an estimate between reads.
+        if not incomplete and not self.estimated:
             self.peak_pss = max(self.peak_pss, pss)
             self.peak_inference_pss = max(self.peak_inference_pss, inference_pss)
         self.pss_complete &= not incomplete
@@ -178,7 +239,27 @@ class ProcessMemory:
                 'system_available_bytes': available, 'effective_available_bytes': effective,
                 'inference_available_bytes': inference_available,
                 'system_file_cache_bytes': system.get('Cached'), 'system_dirty_bytes': system.get('Dirty'),
-                'system_writeback_bytes': system.get('Writeback'), 'cgroup_memory': self.last_cgroup}
+                'system_writeback_bytes': system.get('Writeback'), 'cgroup_memory': self.last_cgroup,
+                **({'pss_estimated': True} if self.estimated else {})}
+
+    def _rollup(self, directory, pid, rss, reuse_seconds, reread):
+        """smaps_rollup of one process, reused within `reuse_seconds` (see sample)."""
+        if not reuse_seconds:
+            return self.kilobytes(directory / 'smaps_rollup')
+        try:
+            key = (pid, (directory / 'stat').read_text(encoding='utf-8').rsplit(')', 1)[1].split()[19])
+        except (OSError, IndexError):
+            return self.kilobytes(directory / 'smaps_rollup')
+        now, kept = time.monotonic(), self.rollups.get(key)
+        if (kept is not None and not reread and now - kept[0] < reuse_seconds
+                and rss - kept[1] < PSS_REREAD_GROWTH_BYTES):
+            grown = max(0, rss - kept[1])
+            self.estimated = True
+            return dict(kept[2], Rss=rss, Pss=kept[2]['Pss'] + grown)
+        rollup = self.kilobytes(directory / 'smaps_rollup')
+        self.rollups = {name: row for name, row in self.rollups.items() if name[0] != pid}
+        self.rollups[key] = (now, rss, rollup)
+        return rollup
 
     def result(self):
         if self.macos is not None:

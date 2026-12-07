@@ -50,6 +50,13 @@ def selection_is_empty(mask):
     return not np.asarray(mask.convert("L")).max() >= 128
 
 
+def fit_mask(mask, size):
+    """The drawn mask at the picture's size. Nearest-neighbour, so every pixel keeps one of the values that were drawn
+    (a mask made at another size or aspect ratio is stretched onto the picture, never blurred into grey)."""
+    size = tuple(size)
+    return mask if mask.size == size else mask.resize(size, Image.Resampling.NEAREST)
+
+
 def latent_mask(mask, size, *, grow=DEFAULT_GROW, feather=DEFAULT_FEATHER):
     """1.0 on the latent cells the model may change, else 0.0, shaped (rows, cols).
 

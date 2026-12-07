@@ -50,8 +50,13 @@ def resolve_loras(serialized, names, resolve, previous=None):
         if (isinstance(strength, bool) or not isinstance(strength, (int, float))
                 or not math.isfinite(strength) or not -100 <= strength <= 100):
             raise ValueError('LoRA strength must be a finite number between -100 and 100')
-        if not isinstance(name, str) or name not in available or not name.lower().endswith('.safetensors'):
+        if not isinstance(name, str) or not name:
             raise ValueError('Select an available safetensors LoRA from your ComfyUI model folders')
+        shown = ''.join(c for c in name if c.isprintable())[:200]
+        if not name.lower().endswith('.safetensors'):
+            raise ValueError(f'The LoRA "{shown}" is not a .safetensors file')
+        if name not in available:
+            raise ValueError(f'The LoRA "{shown}" is not in your ComfyUI loras folders')
         if strength != 0:
             result.append({'path': str(Path(resolve(name)).resolve()), 'strength': strength})
     return result

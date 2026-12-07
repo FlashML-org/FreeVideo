@@ -19,6 +19,7 @@ import platform
 from . import execution_paths
 from . import long_paths
 from . import host_arch
+from . import engine_text
 from .long_paths import io_path, resolved, plain, plain_text, AUTHORIZATION, EMAIL
 from . import report_addresses
 from . import __version__
@@ -59,17 +60,66 @@ NO_WORD_BOUNDARY_RANGES = (
 NO_WORD_BOUNDARY = re.compile('[%s]' % ''.join('%s-%s' % (chr(low), chr(high)) for low, high in NO_WORD_BOUNDARY_RANGES))
 
 
+LORA_FILE_ERROR = re.compile(r'(\bThe LoRA \\*")[^\n]*?(\\*" is (?:not in your ComfyUI loras folders|not a \.safetensors file))')
+
+LORA_FILE_PLACEHOLDER = re.compile(r'\bThe LoRA "<LoRA file>"( is (?:not in your ComfyUI loras folders|not a \.safetensors file))')
+
+
+def plain_lora_file(text):
+    """A report keeps the placeholder; text a person reads says "the selected LoRA file" instead of a template mark."""
+    return LORA_FILE_PLACEHOLDER.sub(r'The selected LoRA file\1', text)
+
+
+# Fields a person fills in (a folder, a scene, a work, a character); the same fields of a request the report is made from.
+NAME_KEYS = frozenset(('title', 'scene', 'scene_name', 'character', 'character_name', 'library', 'library_name', 'folder',
+                       'folder_name', 'work', 'work_title', 'project', 'project_name'))
+# Their descriptions and lines: text the person wrote, hidden like a prompt (inside a screenplay only: the engine's own
+# records have an `action` too).
+TEXT_KEYS = frozenset(('look', 'voice', 'style', 'action', 'framing', 'camera', 'sound', 'line', 'how'))
+# Records the engine writes about itself: a `name` there is a model, a node, a preset or a graphics card, which a report keeps.
+MACHINE_KEYS = frozenset(('gpu', 'gpus', 'machine', 'system', 'models', 'nodes', 'preset', 'presets', 'resources', 'devices'))
+
+MEDIA_KEYS = frozenset(('image', 'images', 'audio', 'video', 'filename', 'file_name', 'reference', 'references',
+                        'reference_image', 'reference_audio', 'reference_video', 'first_frame', 'last_frame', 'input_file', 'media'))
+
+
 class Redactor:
     def __init__(self, replacements=()):
         self.replacements = sorted(((str(a), b) for a, b in replacements if len(str(a)) > 1),
                                    key=lambda pair: len(pair[0]), reverse=True)
         self.prompts = set()
         self.secrets = set()
+        self.files = set()
+        self.names = set()
+        self.known = set()   # what a person called things, as written (lower case, spaces joined)
 
-    def structured(self, value):
+    NAME_LABEL = '<NAME REMOVED>'
+    # The fields the engine fills with its own fixed sentences and labels (read from the reports it writes). Any other
+    # field may hold what a person wrote or an error that quotes it: it counts as theirs, and hides more.
+    ENGINE_FIELDS = re.compile(r'(?:.*_(?:scope|metric|note|notes|policy|mode|config|observation)|notes|reasons|evidence|alignment|'
+                               r'accounting|precision|summary|free_line|gpu_report|gpu|gpu_name|[\w.-]+\.log)', re.I)
+
+    @classmethod
+    def engine_field(cls, key):
+        """Whether the field called `key` holds only what the engine wrote."""
+        return bool(cls.ENGINE_FIELDS.fullmatch(str(key)))
+
+    def _own_name(self, text):
+        return isinstance(text, str) and ' '.join(text.split()).lower() in self.known
+
+    def structured(self, value, parent=None):
+        """The report's data with prompts, paths and file names taken out. A name a person gave (learn_names)
+        is replaced where it is written, in its field, a character's key or a cast list; it is searched for in text
+        only where no field says so."""
         if isinstance(value, dict):
             result = {}
             for key, item in value.items():
+                if parent == 'characters' and self._own_name(key):
+                    key = self.NAME_LABEL if self.NAME_LABEL not in value else key
+                lowered = str(key).lower()
+                if self._own_name(item) and (lowered in NAME_KEYS or (lowered == 'name' and parent not in MACHINE_KEYS)):
+                    result[key] = self.NAME_LABEL
+                    continue
                 if key.lower() in ('prompt', 'negative_prompt', 'prompt_text'):
                     if isinstance(item, str) and item:
                         self.prompts.add(item)
@@ -79,23 +129,136 @@ class Redactor:
                     if isinstance(item, str) and len(item) >= 8:
                         self.secrets.add(item)
                     result[key] = '<REDACTED>'
+                elif key.lower() in MEDIA_KEYS and self._media(item):
+                    result[key] = self._media(item, learn=True)
                 elif self._path_key(key) and isinstance(item, str):
                     result[key] = self.path(item)
                 else:
-                    result[key] = self.structured(item)
+                    result[key] = self.structured(item, str(key).lower())
             return result
         if isinstance(value, list):
-            return [self.structured(item) for item in value]
+            return [self.NAME_LABEL if parent == 'cast' and self._own_name(item) else self.structured(item, parent)
+                    for item in value]
         return value
 
-    def text(self, value):
+    def learn_names(self, value, key=None):
+        """Learn what a person called things in a request (a work, a folder, a scene, a character) and wrote about them.
+
+        A name is hidden where it appears in the report's text; a Latin one needs 4 characters (as a prompt does, and
+        only as a whole word), one in a script without word boundaries 2. A `name` is learned only inside a screenplay,
+        a character or a cast, never in the engine's own records (MACHINE_KEYS)."""
+        if isinstance(value, dict):
+            screenplay = 'characters' in value or 'shots' in value
+            for field, item in value.items():
+                lowered = str(field).lower()
+                if lowered in MACHINE_KEYS:
+                    continue
+                if lowered == 'characters' and isinstance(item, dict):
+                    for ident, person in item.items():
+                        self._learn_name(ident)
+                        if isinstance(person, dict):
+                            self._learn_name(person.get('name'))
+                        self.learn_names(person, 'characters')
+                elif isinstance(item, str):
+                    if lowered in NAME_KEYS or (lowered == 'name' and screenplay) or (lowered == 'name' and key == 'characters'):
+                        self._learn_name(item)
+                    elif lowered in TEXT_KEYS and (key in ('characters', 'shots', 'lines') or (lowered == 'style' and screenplay)):
+                        self._learn_text(item)
+                elif lowered == 'cast' and isinstance(item, list):
+                    for one in item:
+                        self._learn_name(one)
+                else:
+                    self.learn_names(item, lowered)
+        elif isinstance(value, list):
+            for item in value:
+                self.learn_names(item, key)
+
+    def _learn_name(self, name):
+        if isinstance(name, str):
+            name = ' '.join(name.split())
+            # A name that is only digits and dots reads like a version or a size ("1.5.2", "12.0"): not learned.
+            if re.fullmatch(r'[\d.,\s]*', name):
+                return
+            if len(name) >= SHORT_PROMPT or (len(name) >= 2 and NO_WORD_BOUNDARY.search(name)):
+                self.known.add(name.lower())
+                self.names.update(self._spellings(name))
+                self.names.add(name.replace(' ', '%20'))
+
+    @staticmethod
+    def _hide_name(value, name, engine=False):
+        """Hide a name wherever it stands but in the engine's own sentences (engine_text, read from the code): a script
+        without word boundaries anywhere; one word only as a whole word (a letter next to it keeps it, a digit or an
+        underscore does not: `Jonq_wedding`); several words in any case, with any spaces between. Only in a section the
+        engine wrote itself (`engine`: a log, a diagnostic field) its sentences and labels keep their words; a field that
+        may quote what a person wrote is not one, and hides the name everywhere."""
+        label = '<NAME REMOVED>'
+        if NO_WORD_BOUNDARY.search(name) or '\\u' in name:
+            pattern, flags = re.escape(name), 0
+        else:
+            words = re.split(r'(?:\s|%20)+', name)
+            body = r'(?:\s|%20)+'.join(re.escape(word) for word in words)
+            flags = re.I
+            if len(words) == 1:
+                pattern = ((r'(?<![^\W\d_])' if name[0].isalnum() else '') + body
+                           + (r'(?![^\W\d_])' if name[-1].isalnum() else ''))
+            else:
+                pattern = body
+        if not re.search(pattern, value, flags):
+            return value
+        if not engine:
+            return re.sub(pattern, label, value, flags=flags)
+        covered = {}
+        def keep(found):
+            # What is covered is worked out once for the text and the spelling that stands there.
+            spelling = found.group(0).lower()
+            if spelling not in covered:
+                covered[spelling] = engine_text.covered(value, spelling)
+            return found.group(0) if found.start() in covered[spelling] else label
+        return re.sub(pattern, keep, value, flags=flags)
+
+    def _learn_text(self, text):
+        if text.strip():
+            self.prompts.update(self._spellings(text))
+            self.prompts.update(line for line in text.splitlines() if line.strip())
+
+    @staticmethod
+    def _spellings(text):
+        return {text, repr(text)[1:-1], json.dumps(text, ensure_ascii=True)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
+
+    @staticmethod
+    def _is_media(item):
+        return isinstance(item, str) and 0 < len(item) <= 260 and '\n' not in item and long_paths.MEDIA_NAME.match(item) is not None
+
+    def _media(self, item, learn=False):
+        """The value of a field that names a picture, clip or sound, as `<FILE>.ext`; a list of them the same way."""
+        if isinstance(item, list):
+            found = [self._media(one, learn) or one for one in item]
+            return found if any(self._is_media(one) for one in item) else None
+        if not self._is_media(item):
+            return None
+        if learn:
+            base = re.split(r'[\\/]', item.rstrip('\\/'))[-1]
+            if long_paths.media_name(base) != base and len(base) > 3:
+                self.files.update((base, json.dumps(base, ensure_ascii=False)[1:-1], json.dumps(base)[1:-1], repr(base)[1:-1]))
+        return long_paths.media_name(re.split(r'[\\/]', item.rstrip('\\/'))[-1]) if not item.startswith('<') else item
+
+    def text(self, value, engine=False):
+        """The text with what must not leave removed. `engine`: the text is a section the engine wrote (a log, a diagnostic
+        field), where its own sentences keep a name's word (engine_text); any other text hides a name wherever it stands."""
         value = plain_text(value)
+        for name in sorted(self.files, key=len, reverse=True):
+            value = value.replace(name, long_paths.media_name(name) if name in self.files and name[-1:] != '\\' else name)
         for prompt in sorted(self.prompts, key=len, reverse=True):
             value = self._hide_prompt(value, prompt)
+        for name in sorted(self.names, key=len, reverse=True):
+            value = self._hide_name(value, name, engine)
         for secret in sorted(self.secrets, key=len, reverse=True):
             value = value.replace(secret, '<REDACTED>')
         for source, target in self.replacements:
             value = value.replace(source, target)
+        # The error for a LoRA that cannot be found names the file in the app; a report keeps the reason only
+        # (the same rule as the page's report in web/error_panel.js).
+        value = LORA_FILE_ERROR.sub(r'\1<LoRA file>\2', value)
         # An address keeps the path report_addresses keeps (on a repository host only FreeVideo's own
         # repositories), with no query or fragment; then no user or password, authorization or email.
         value = report_addresses.URL.sub(report_addresses.record, value)
@@ -111,10 +274,11 @@ class Redactor:
         # component, which is enough to identify a binary/config/log while
         # removing usernames, drive letters, mounts and parent directories.
         value = ABSOLUTE_PATH.sub(self._path_match, value)
-        return value
+        # A picture, clip or sound a person named: its kind and the reason stay, the name does not.
+        return long_paths.media_names_removed(value)
 
     @staticmethod
-    def _hide_prompt(value, prompt):
+    def _hide_prompt(value, prompt, label='<PROMPT REMOVED>'):
         """Remove a prompt; one under 4 characters only as a whole word.
 
         "2" must not turn "2.00 GiB" into "<PROMPT REMOVED>.00 GiB". A short prompt is
@@ -124,7 +288,7 @@ class Redactor:
         "C++") has no such limit; a prompt in a script without word boundaries goes
         everywhere, and so does any prompt of 4 characters or more."""
         if len(prompt) >= SHORT_PROMPT or NO_WORD_BOUNDARY.search(prompt):
-            return value.replace(prompt, '<PROMPT REMOVED>')
+            return value.replace(prompt, label)
         if not any(ch.isalnum() for ch in prompt):
             return value  # spaces, ".", "-": nothing to hide, and removing them would ruin the text
         digits = prompt.isascii() and prompt.strip('0123456789.,') == '' and any(ch.isdigit() for ch in prompt)
@@ -134,7 +298,7 @@ class Redactor:
         if digits:
             left += r'(?<!\d[.,])'
             right += r'(?![.,]\d)'
-        return re.sub(left + re.escape(prompt) + right, '<PROMPT REMOVED>', value)
+        return re.sub(left + re.escape(prompt) + right, label, value)
 
     @staticmethod
     def _path_match(match):
@@ -158,13 +322,13 @@ class Redactor:
         # Windows PowerShell 5.1 redirects native output as UTF-16 by default.
         encoding = 'utf-16' if raw.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
         value = raw.decode(encoding, errors='replace')
-        def clean(item):
+        def clean(item, key=''):
             if isinstance(item, dict):
-                return {self.text(key): (self.path(v) if self._path_key(key) and isinstance(v, str)
-                                         else clean(v)) for key, v in item.items()}
+                return {self.text(k): (self.path(v) if self._path_key(k) and isinstance(v, str)
+                                       else clean(v, k)) for k, v in item.items()}
             if isinstance(item, list):
-                return [clean(v) for v in item]
-            return self.text(item) if isinstance(item, str) else item
+                return [clean(v, key) for v in item]
+            return self.text(item, engine=self.engine_field(key)) if isinstance(item, str) else item
         if suffix in ('.json', '.jsonl'):
             try:
                 if suffix == '.json':
@@ -177,7 +341,7 @@ class Redactor:
                 # Keep corrupt failure reports readable; do not discard the evidence.
                 value = re.sub(r'(?i)("(?:negative_)?prompt"\s*:\s*)"(?:[^"\\]|\\.)*"',
                                r'\1"<PROMPT REMOVED>"', value)
-        return self.text(value).encode('utf-8')
+        return self.text(value, engine=True).encode('utf-8')
 
 
 def read_bounded(path, limit=FILE_LIMIT):

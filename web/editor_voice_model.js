@@ -36,6 +36,16 @@ export function voiceTarget(record, selection) {
 // The lines whose text differs from the recognised one; spaces at the ends do not count.
 export const changedLines = (lines, texts) => lines.filter(line => clean(texts.get(line.id) ?? line.text) !== clean(line.text));
 
+// A line with no words (emptied, or spaces only): dubbing takes the original voice out of it and leaves the stretch silent.
+export const isBlank = text => !clean(text);
+
+// Only a recognition the service no longer keeps, or lines that do not belong to it, are cured by recognising the stretch
+// again; a refused text of the user's is not. The refusal names its fields (`paths`, from the service's details rows); the
+// message starts with the field too, but is only read when the rows were not given.
+const LOST = /^\/(recognition|lines(\/\d+\/(id|start|end|original_text))?)$/;
+export const recognitionLost = error => error?.code === 'invalid_request'
+    && (error.paths?.length ? error.paths.some(path => LOST.test(path)) : /^\/(recognition|lines(\/\d+\/(id|start|end|original_text))?)(:| must )/.test(String(error.detail || '')));
+
 // Seconds as the bar shows them: m:ss.
 export const clockText = seconds => { const whole = Math.max(0, Math.floor(seconds)); return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`; };
 
@@ -69,6 +79,6 @@ export function lineResults(result) {
     // A line the run was stopped before is simply not dubbed: no mark.
     for (const line of (result?.lines || []).filter(value => value.code !== 'cancelled')) out.set(line.id, line.code ? {state: 'failed', code: line.code}
         : line.replaced === false ? {state: 'kept', overrun: line.overrun || 0}
-        : {state: 'placed', overrun: 0, short: line.warning === 'too_short'});
+        : {state: 'placed', overrun: 0, short: line.warning === 'too_short', silent: !!line.silent});
     return out;
 }

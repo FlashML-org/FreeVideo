@@ -5,7 +5,9 @@ ordinary spelling at configuration, UI and subprocess boundaries.
 """
 import ntpath
 import os
+import functools
 import re
+import unicodedata
 from functools import wraps
 from pathlib import Path
 
@@ -286,7 +288,30 @@ def path_placeholder(value):
     if ends_at_user_folder(normalized):
         return '<PATH>'
     name = re.split(r'[\\/]', normalized)[-1]
-    return '<PATH>/' + name if name else '<PATH>'
+    return '<PATH>/' + media_in_component(name) if name else '<PATH>'
+
+
+# A picture, clip or sound a person names (a reference, an input, a work's title): the report keeps the kind of file and
+# the reason, not the name. The files FreeVideo writes itself keep theirs.
+MEDIA_EXTENSIONS = (r'(?:png|jpe?g|webp|gif|bmp|tiff?|heic|heif|avif|mp4|m4v|mov|mkv|webm|avi|flv|wmv|wav|mp3|flac|m4a|aac|ogg|opus)')
+MEDIA_NAME = re.compile(r'(?is)^(.*?)(\.' + MEDIA_EXTENSIONS + r')$')
+OWN_MEDIA_STEM = re.compile(r'(?i)(?:video|first|last|preview|audio|output|frame[_-]?\d+|reference-\d{2}|part-\d+)')
+
+
+def media_name(name):
+    """`<FILE>.png` for a picture, clip or sound file name that is not one of FreeVideo's own; any other name as it is."""
+    found = MEDIA_NAME.match(name)
+    if not found or not found.group(1) or OWN_MEDIA_STEM.fullmatch(found.group(1)):
+        return name
+    return '<FILE>' + found.group(2)
+
+
+def media_in_component(name):
+    """A path's last part: spaces count in a path, so the rest of the line may follow the file name (`a b.png failed`)."""
+    found = re.match(r'(?is)^(.*?)(\.' + MEDIA_EXTENSIONS + r')(?![\w-])(.*)$', name)
+    if not found or not found.group(1):
+        return name
+    return media_name(found.group(1) + found.group(2)) + found.group(3)
 
 
 def file_url_path(url):
@@ -331,3 +356,31 @@ AUTHORIZATION = re.compile(
     r'''|((?:bearer|basic|digest|token|negotiate|ntlm|oauth|hawk|aws4-hmac-sha256|apikey|kerberos|mutual|scram-sha-\d+)[ \t]+)'''
     r'''(?:''' + _AUTH_PARAM + r'''(?:[ \t]*,[ \t]*''' + _AUTH_PARAM + r''')*|[^\s,;'"]+)'''
     r'''|[^\r\n'"][^\r\n]*)''')
+
+
+# The same kinds of name in report text: a file name in quotes, one standing alone, ComfyUI's list of the files it knows
+# when a value is not among them, and its "Invalid image file: <name>".
+MEDIA_FILE_LIST = re.compile(r"""\[[^\]\n]*?\.""" + MEDIA_EXTENSIONS + r"""(?i:)['"][^\]\n]*\]""", re.I)
+INVALID_MEDIA_FILE = re.compile(r'(?i)(\bInvalid (?:image|audio|video|media|input) file: )[^\n]+')
+QUOTED_MEDIA_NAME = re.compile(r"""(?P<quote>["'`])(?P<stem>[^"'`\n<>]{1,200}?)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?P=quote)""", re.I)
+# Symbols and emoji a name may be made of, as code points (flags, skin tones, joiners, (c) (R) TM, !! and the like). web/error_panel.js
+# lists the same ones: tests/report_media_cases.json holds the cases both must give the same answer for.
+SYMBOL_CHARS = '\u00a9\u00ae\u200d\u203c\u2049\u2122\u2139\u2190-\u2bff\u3030\u303d\u3297\u3299\ufe0f\U0001f000-\U0001faff'
+# The combining marks of a file name (the "e" and the accent a Mac stores apart, Vietnamese, Hindi, Thai): `re` has no \p{M}.
+
+@functools.cache
+def bare_media_name():
+    """The pattern for a name standing alone, built on the first report (the marks take about 30 ms to list)."""
+    marks = ''.join(chr(code) for code in range(0x300, 0x1F000) if unicodedata.category(chr(code)).startswith('M')) + '\U000e0100-\U000e01ef'
+    # Pictures a name may be made of (emoji, symbols, joiners): the same ranges as web/error_panel.js's \p{Extended_Pictographic}.
+    marks += SYMBOL_CHARS
+    # A copy's number after a space ("photo (1).jpg", "a (b).png") is part of the name.
+    return re.compile(r"""(?<![\w""" + marks + r"""<>/\\.@-])(?P<stem>[\w""" + marks + r"""%+~,-][\w""" + marks + r"""%+~,.()-]*(?: \([^()\n]{1,40}\))?)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?![\w""" + marks + r"""-])""", re.I)
+
+
+def media_names_removed(text):
+    """Report text with the names of the pictures, clips and sounds in it replaced by `<FILE>` and their kind."""
+    text = MEDIA_FILE_LIST.sub('[<FILES REMOVED>]', text)
+    text = INVALID_MEDIA_FILE.sub(r'\1<FILE>', text)
+    text = QUOTED_MEDIA_NAME.sub(lambda m: m.group('quote') + media_name(m.group('stem') + m.group('ext')) + m.group('quote'), text)
+    return bare_media_name().sub(lambda m: media_name(m.group('stem') + m.group('ext')), text)

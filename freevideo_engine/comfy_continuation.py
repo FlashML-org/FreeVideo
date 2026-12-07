@@ -1,8 +1,8 @@
 """ComfyUI continuation paths, capabilities and standalone audio export helpers."""
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from .continuation import (INVALID_FILE, INVALID_FRAMES, LEAD_IN_SAMPLES,
-                           LEAD_IN_FADE, LEAD_IN_RATE)
+from .continuation import (INVALID_FILE, LEAD_IN_SAMPLES,
+                           LEAD_IN_FADE, LEAD_IN_RATE, part_frames)
 
 
 _EMPTY_TEXT = frozenset(('none', 'null', 'undefined', 'nan'))
@@ -57,10 +57,11 @@ def part_steps(base_steps, refine_steps, step_cache):
 
 
 def request_frames(value):
-    """Translate the node's duration sentinel into the bridge's optional count."""
-    if type(value) is not int or value != 0 and (value < 39 or (value - 5) % 17):
-        raise ValueError(INVALID_FRAMES)
-    return value or None
+    """Translate the node's duration sentinel into the bridge's optional count, on the model's grid."""
+    if value == 0 and type(value) is int:
+        return None
+    # A count off the grid is not refused: the part has the next count the model makes (geometry).
+    return part_frames(value)
 
 
 def resolve_continue_from(value, output_directory, input_directory):

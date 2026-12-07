@@ -5,7 +5,7 @@ import {pageRepair, repairAction, repairButton} from './repair_hint.js';
 import {detectBrowserExtension, browserExtensionAdvice, extensionSteps, isNetworkTypeError, connectionLostText, engineNotRunning, engineNotRunningText, engineNotResponding, engineNotRespondingText, isRequestTimeout, requestTimeoutText, requestTimeoutAction} from './browser_extension.js';
 import {SAMPLING_EFFORTS, STEP_CACHES, UPSCALE_FACTORS, tableLevel} from './sampling_effort.js';
 import {failureIssue, failureStage} from './failure_issue.js';
-import {knownEngineExit, knownLoopStalls} from './engine_exit.js';
+import {engineExitForReport, knownLoopStalls} from './engine_exit.js';
 import {BUSY_TASKS, ownBusyTask} from './busy_tasks.js';
 import {focusReportTip, hideReportTip, reportIssue, showReportTip, reportFetchError, saveReport, REPORT_GONE} from './report_issue.js';
 import { skin } from './glass/library.js';
@@ -85,6 +85,11 @@ const PLAIN_ERRORS = [
             'Unsupported LoRA tensor (no patches are ignored): ', 'Adapter contains no LoRA factors', 'Expected matching 2-D LoRA factors', 'Incomplete LoRA pair'],
         title: ['This LoRA cannot be used', '此 LoRA 无法使用'],
         summary: ['This LoRA is not made for the FreeVideo model. Turn it off or remove it, then generate again.', '此 LoRA 不适用于 FreeVideo 的模型。请关闭或移除后重新生成。']},
+    {key: 'lora-missing', message: 'This LoRA is not in your ComfyUI loras folders.', prefixes: ['The LoRA "', 'The selected LoRA file is not in your ComfyUI loras folders', 'The selected LoRA file is not a .safetensors file'],
+        aliases: ['Select an available safetensors LoRA from your ComfyUI model folders'],
+        title: ['The selected LoRA file could not be found', '未能找到所选的 LoRA 文件'],
+        summary: ['The LoRA file was removed, renamed or is not a .safetensors file. Choose another LoRA or turn this one off, then generate again.',
+            '该 LoRA 文件已被移除、改名，或不是 .safetensors 格式。请选择其他 LoRA，或关闭这一项后重新生成。']},
     {key: 'lora-acceleration', message: 'This acceleration LoRA was made for the original model and cannot be used. The FreeVideo model is already accelerated and does not need one.',
         title: ['This LoRA cannot be used', '此 LoRA 无法使用'],
         summary: ['The FreeVideo model is already accelerated and does not need an acceleration LoRA. Turn this LoRA off or remove it, then generate again.',
@@ -268,6 +273,21 @@ const pathRemoved = (path, posix) => {
     const words = name ? last.slice(name.index + name[0].length) : '';
     return '<PATH REMOVED>' + ((posix ? WORDS_AFTER_FILE_POSIX : WORDS_AFTER_FILE).test(words) ? words : '');
 };
+// A picture, clip or sound a person named (long_paths.media_names_removed): in the report its kind and the reason stay,
+// the name does not. The files FreeVideo writes itself keep theirs.
+const MEDIA_EXT = '(?:png|jpe?g|webp|gif|bmp|tiff?|heic|heif|avif|mp4|m4v|mov|mkv|webm|avi|flv|wmv|wav|mp3|flac|m4a|aac|ogg|opus)';
+const OWN_MEDIA_STEM = /^(?:video|first|last|preview|audio|output|frame[_-]?\d+|reference-\d{2}|part-\d+)$/i;
+const mediaName = (stem, ext) => !stem || OWN_MEDIA_STEM.test(stem) ? stem + ext : '<FILE>' + ext;
+const MEDIA_FILE_LIST = new RegExp('\\[[^\\]\\n]*?\\.' + MEDIA_EXT + '[\'"][^\\]\\n]*\\]', 'gi');
+const INVALID_MEDIA_FILE = /(\bInvalid (?:image|audio|video|media|input) file: )[^\n]+/gi;
+const QUOTED_MEDIA_NAME = new RegExp('(["\'`])([^"\'`\\n<>]{1,200}?)(\\.' + MEDIA_EXT + ')\\1', 'gi');
+// The same symbols and emoji as SYMBOL_CHARS in freevideo_engine/long_paths.py.
+const NAME_CHARS = '\\p{L}\\p{N}\\p{M}\\u00a9\\u00ae\\u200d\\u203c\\u2049\\u2122\\u2139\\u2190-\\u2bff\\u3030\\u303d\\u3297\\u3299\\ufe0f\\u{1f000}-\\u{1faff}_';
+const BARE_MEDIA_NAME = new RegExp('(?<![' + NAME_CHARS + '<>/\\\\.@-])([' + NAME_CHARS + '%+~,-][' + NAME_CHARS + '%+~,.()-]*(?: \\([^()\\n]{1,40}\\))?)(\\.' + MEDIA_EXT + ')(?![' + NAME_CHARS + '-])', 'giu');
+const removeMediaNames = text => text.replace(MEDIA_FILE_LIST, '[<FILES REMOVED>]')
+    .replace(INVALID_MEDIA_FILE, '$1<FILE>')
+    .replace(QUOTED_MEDIA_NAME, (_, quote, stem, ext) => quote + mediaName(stem, ext) + quote)
+    .replace(BARE_MEDIA_NAME, (_, stem, ext) => mediaName(stem, ext));
 const windowsPath = path => /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path);
 // A traceback's source file in a path: its name ends a path (keeping "<PATH>/setup.py") when a line number, a quote
 // or the end of the line follows it, and the line goes on after it. A folder such as "node.js projects" is no source.
@@ -373,8 +393,10 @@ function reportRedactor(detail, context) {
         }
         return text;
     };
-    const redact = value => {
+    // keepLoras: the text the failure card shows names the LoRA file; the report and its issue keep the reason, not the name.
+    const redact = (value, {keepLoras = false} = {}) => {
         let text = removeInputs(value);
+        if (!keepLoras) text = text.replace(/(\bThe LoRA \\*")[^\n]*?(\\*" is (?:not in your ComfyUI loras folders|not a \.safetensors file))/g, '$1<LoRA file>$2');
         // A local file written as a URL first (file:///C:/Users/..., file:/C:/..., file:C:/..., %-escaped): to the end of
         // its line like any path, spaces included, so no part of a user name is left after it.
         text = text.replace(FILE_URL, (_, prefix, path) => prefix + pathRemoved(path || '', !windowsPath(path || '')))
@@ -393,6 +415,7 @@ function reportRedactor(detail, context) {
         // home directories or private media filenames (removePaths).
         // A path right after a colon ("Error:C:\\Users\\...", "error:/home/...") counts, not a URL's "://".
         text = removePaths(text);
+        if (!keepLoras) text = removeMediaNames(text);
         text = text.replace(/data:[^\s"'<>]+/gi, '<DATA REMOVED>');
         return text;
     };
@@ -472,6 +495,9 @@ export function createErrorReport(detail, context = {}) {
             redacted: ['known input text', 'absolute paths', 'URLs', 'email addresses', 'common credentials'],
             note: 'Review the report before sharing. It contains the reported error, not a full installation diagnostic bundle.'},
     };
+    // What the card shows names a LoRA file; the report, its download and its issue carry the placeholder (not enumerable, so never serialized).
+    Object.defineProperty(report, 'shown', {value: {message: clean(message, {keepLoras: true}),
+        error_details: clean(scalar(response.error?.details) || scalar(detail?.details), {keepLoras: true}), details: clean(errorText(detail), {keepLoras: true})}});
     reports.add(report);
     const failedNode = graphNode || (String(context.node?.id) === nodeId ? context.node : null);
     const reportId = failedNode?.freevideoReportId || context.progress?.report_id;
@@ -675,13 +701,16 @@ export function failureAdvice(value, t, known = knownError(value)) {
     // A video the upscale refuses (frame_upscale.REASONS): the engine's own code picks the cause and the next step.
     const refused = /Cannot upscale this video \((outside|missing|no_request|unfinished|preview|fps|streams|size_step|size_4k)\)/.exec(text)?.[1];
     if (refused) {
+        const fpsShown = /\(fps\): it is ([\d.]+) fps/.exec(text)?.[1];
+        const largest = /\(fps\): .*?"Upscale to (\d+ × \d+)"/.exec(text)?.[1];
         const why = {
             outside: ['It is not in the FreeVideo output folder.', '它不在 FreeVideo 的输出文件夹里。'],
             missing: ['The video file is missing or cannot be read.', '找不到这个视频文件，或文件无法读取。'],
             no_request: ['A merged or imported video can only be upscaled to the largest size.', '合并或导入的视频只能放大到最大尺寸。'],
             unfinished: ['Its generation did not finish.', '它未能生成完成。'],
             preview: ['It is a preview.', '它是预览视频。'],
-            fps: ['It is not 24 fps.', '它不是 24 fps。'],
+            fps: fpsShown ? ['This video is {fps} fps.', '这段视频是 {fps} fps。', { fps: fpsShown }]
+                : ['This video has a variable frame rate.', '这段视频的帧率不固定。'],
             streams: ["This video's format cannot be upscaled.", '这个视频的格式不能放大。'],
             size_step: ['Its size can only be upscaled to the largest size.', '它的尺寸只能放大到最大尺寸。'],
             size_4k: ['It is already the largest size.', '它已经是最大的尺寸。']}[refused];
@@ -691,7 +720,8 @@ export function failureAdvice(value, t, known = knownError(value)) {
             no_request: ['Choose the largest “Upscale to” option in the menu, or upscale each clip before merging.', '请在菜单里选“放大到”最大的那一项，或先放大各个片段再合并。'],
             unfinished: ['Choose a finished video from Creations.', '请从作品库里选择已完成的视频。'],
             preview: ['Generate the full video first, then upscale it.', '请先生成完整视频，再放大。'],
-            fps: ['Only 24 fps videos can be upscaled. Choose another video.', '只有 24 fps 的视频可以放大，请另选一个视频。'],
+            fps: largest ? ['Choose “Upscale to {max}”: it takes any frame rate. The other two options need 24 fps.', '请选“放大到 {max}”，它支持任意帧率；另外两项只支持 24 fps。', { max: largest }]
+                : ['Choose the largest “Upscale to” option in the menu.', '请在菜单里选“放大到”最大的那一项。'],
             streams: ['Choose a video generated by FreeVideo.', '请选择 FreeVideo 生成的视频。'],
             size_step: ['Choose the largest “Upscale to” option in the menu.', '请在菜单里选“放大到”最大的那一项。'],
             size_4k: ['', '']}[refused];
@@ -1020,7 +1050,7 @@ export function createErrorPanel(t, route = null) {
     const openFeedback = async () => {
         if (!issueModules) await loadIssueModules();
         if (!issueModules) return;
-        const draft = failureIssue(currentReport, element.freevideoKind, {lora: githubLora, t, engineExit: knownEngineExit(), loopStalls: knownLoopStalls()});
+        const draft = failureIssue(currentReport, element.freevideoKind, {lora: githubLora, t, engineExit: engineExitForReport(), loopStalls: knownLoopStalls()});
         const url = issueModules.feedback.feedbackIssueURL(draft.text, issueModules.updates.productVersion(), draft.summary, draft.title);
         globalThis.open?.(url, '_blank', 'noopener');
     };
@@ -1098,7 +1128,7 @@ export function createErrorPanel(t, route = null) {
             + report.nodes.map(node => ` · ${node.type || t('Node', '节点')} #${node.id}`).join('');
         const reasons = report.nodes.flatMap(node => node.errors.map(error =>
             `${node.type || t('Node', '节点')} #${node.id}${error.input ? ' · ' + error.input : ''}: ${error.message}${error.details ? ': ' + error.details : ''}`));
-        const causeText = shownCause(reasons.length ? reasons.join('\n') : [report.message, report.error_details].filter(Boolean).join('\n'));
+        const causeText = shownCause(reasons.length ? reasons.join('\n') : [(report.shown ?? report).message, (report.shown ?? report).error_details].filter(Boolean).join('\n'));
         const internal = advice.kind === 'unknown' && !['submission', 'queue'].includes(report.stage);
         // A missing file is said in the explanation; where it happened and ComfyUI's wording stay in the technical details.
         const causeInDetails = generated || advice.kind === 'media-missing';
@@ -1109,7 +1139,7 @@ export function createErrorPanel(t, route = null) {
         cause.textContent = causeInDetails ? '' : causeText;
         // The same text is already in the box below; showing it twice only repeats the Traceback.
         detailCause.textContent = ''; detailCause.hidden = true;
-        details.value = report.details; disclosure.open = false; element.hidden = false;
+        details.value = (report.shown ?? report).details; disclosure.open = false; element.hidden = false;
         downloadStatus.textContent = '';
         download.hidden = diagnosticReports.has(report);
         if (internal && download.hidden)

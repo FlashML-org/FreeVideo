@@ -160,7 +160,7 @@ def main():
     generate.add_argument('--width', type=int, default=1344)
     generate.add_argument('--height', type=int, default=768)
     duration = generate.add_mutually_exclusive_group()
-    duration.add_argument('--frames', type=int, help='Frame count (rounded up); continuation requires 39, 56, 73, ... total frames')
+    duration.add_argument('--frames', type=int, help='Frame count, rounded up to 5 + 17n (39, 56, 73, ...); a continued part has at least 39')
     duration.add_argument('--seconds', type=float)
     generate.add_argument('--continuation-snapshot', type=Path, help=argparse.SUPPRESS)
     generate.add_argument('--continuation-snapshot-sha256', help=argparse.SUPPRESS)
@@ -177,7 +177,7 @@ def main():
     calibrate.add_argument('arguments', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.command == 'generate':
-        from .continuation import validate_frames, validate_route
+        from .continuation import part_frames, validate_route
         if args.redo_sound is not None:
             if (args.continue_from is not None or args.refine_from or args.preview or args.audio is not None
                     or args.media or args.hide_tail):
@@ -187,7 +187,7 @@ def main():
             raise ValueError('--continue-anchor requires --continue-from')
         if args.continue_from is not None:
             if args.frames is not None:
-                validate_frames(args.frames)
+                part_frames(args.frames)
             validate_route(task=args.task or ('ref2va' if args.continue_anchor else 't2va'),
                            anchor=args.continue_anchor is not None, two_pass=args.two_pass, preview=args.preview,
                            refine_from=args.refine_from)

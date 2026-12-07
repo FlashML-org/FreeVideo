@@ -144,8 +144,12 @@ def validate(payload):
         text, frames = row.get('text'), row.get('frames')
         if not isinstance(text, str) or len(text) > 20000:
             raise ValueError('Block text must be a string of at most 20000 characters')
-        if type(frames) is not int or frames < 39 or (frames - 5) % 17:
-            raise ValueError('Block frames must be an integer of 5 + 17n, at least 39')
+        if type(frames) is not int or frames < 1:
+            raise ValueError('Block frames must be a positive integer')
+        # A count off the model's grid is not refused: the block has the next count the model makes,
+        # and keeps the number it was given.
+        from .continuation import used_frames
+        requested_frames, frames = frames, used_frames(frames)
         if 'seconds' in row:
             raise ValueError('Use frames for block length')
         seed = row.get('seed') if 'seed' in row else prompt[node]['inputs'].get('seed')
@@ -158,6 +162,7 @@ def validate(payload):
                 raise ValueError('This version does not support %s other than %s' % (key, supported))
         blocks.append(dict(id=identity, part=part, index=index, after=after, before=before,
                            fill='both', context='saved', inputs=dict(text=text, frames=frames, seed=seed),
+                           **(dict(requested_frames=requested_frames) if requested_frames != frames else {}),
                            new_frames=frames - chain_plan.OVERLAP if after or before else frames,
                            state='pending', prompt_id=None, attempts=0, started=None,
                            finished=None, seconds=None, output=None, report_id=None, error=None,

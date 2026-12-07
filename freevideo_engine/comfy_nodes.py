@@ -290,6 +290,14 @@ class FreeVideoGenerate(io.ComfyNode):
         upscale_to = optional_text(upscale_to) if upscale_from else None
         # The 4K size and the quick 1.5x size are made by a small frame-wise model beside whatever else is loaded (frame_upscale).
         frames_upscale = upscale_to in ('4k', 'fast')
+        # The detailed step needs the work's saved request, 64-pixel sides and sound to its last picture; a video without one of
+        # them that the quick size can still take is made the quick 1.5x size instead of being refused.
+        detailed_instead = None
+        if upscale_from and not frames_upscale:
+            import folder_paths
+            from .work_upscale import route
+            upscale_to, detailed_instead = route(folder_paths.get_output_directory(), upscale_from, upscale_to)
+            frames_upscale = upscale_to in ('4k', 'fast')
         if upscale_from:
             # Upscaling a finished video is its own request: three refinement steps, no preview or continuation.
             two_pass, preview, base_steps, refine_steps, step_cache = True, False, 8, 3, 'none'
@@ -304,6 +312,9 @@ class FreeVideoGenerate(io.ComfyNode):
         chain = block_context(PromptServer.instance, node_id)
         options = request_options(continue_from, node_frames(frames))
         notes = []
+        if detailed_instead:
+            from .work_upscale import FRAME_ROUTE
+            notes.append(FRAME_ROUTE[detailed_instead][0])
         if fast_mode_option(fast_mode):
             # Refused here, before any model is stopped or loaded.
             from .fast_tier import bridge_steps

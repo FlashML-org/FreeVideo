@@ -2356,11 +2356,12 @@ class Jobs:
                     **errors.reasons(dict(code=code, message=message)))
         # The program's own text (paths and prompts already taken out, then the shared redaction) stays with the job:
         # the page shows it under the reason and a problem report carries it, never only "Generation failed".
-        from ..diagnostics import Redactor
+        from ..diagnostics import Redactor, plain_lora_file
         redactor = Redactor()
         redactor.prompts.update(value for value in (prompt, ((block or {}).get('inputs') or {}).get('text'))
                                 if isinstance(value, str) and value)
-        cause = redactor.text(message).strip()[:2000]
+        # The page and the report both read this text, so it says "the selected LoRA file", never the file name or a template mark.
+        cause = plain_lora_file(redactor.text(message)).strip()[:2000]
         if cause and cause != errors.ERRORS[code][2]:
             failure['message'] = cause
         if isinstance(report_id, str) and re.fullmatch(r'[a-f0-9]{32}', report_id):

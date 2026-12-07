@@ -10,6 +10,7 @@ import types
 
 import torch
 
+from . import engine_preload
 from .adaln import CachedModulation, TableCache, ScheduleCursor, schedule_embeddings, schedule_timesteps
 from .attention import WindowAttention
 from .backends import get_backend
@@ -63,7 +64,7 @@ class Engine:
                  fp8_gemm='auto', window_varlen=False, varlen_smooth_k=True,
                  task='t2va', stream_weights=False, canvas=None, head_parallelism=1,
                  residual_offload=False, device_backend=None, gpu_allocation_bytes=None,
-                 fetch_tables=True, adaln_task=None, step_cache=None, fast_tier=None):
+                 fetch_tables=True, adaln_task=None, step_cache=None, fast_tier=None, should_stop=None):
         from .step_cache import requested
         requested(step_cache)  # Validate the effective selection before loading weights.
         self.device_backend = device_backend if device_backend is not None else get_backend()
@@ -326,6 +327,8 @@ class Engine:
             block_order[resident_blocks:] = [resident_blocks + index for index in
                                              spread_layer_order(len(block_order) - resident_blocks)]
         for prepared, index in enumerate(block_order, 1):
+            if should_stop is not None and should_stop():
+                raise engine_preload.LoadCancelled('The video model load was stopped for a request that needs the card')
             block = model.transformer_blocks[index]
             prefix = f'transformer_blocks.{index}.'
             adaln_started = time.perf_counter()
@@ -463,7 +466,9 @@ class Engine:
                 from .work_progress import WorkProgress
                 pin_state = {}
                 def pin_report(pinned, required):
-                    # Bytes already copied into locked host memory.
+                    # Bytes already copied into locked host memory; a stopped load gives the card back here too.
+                    if should_stop is not None and should_stop():
+                        raise engine_preload.LoadCancelled('The video model load was stopped for a request that needs the card')
                     if 'report' not in pin_state:
                         pin_state['report'] = WorkProgress('load', 'weight_pin', max(1, required), 'bytes')
                     pin_state['report'].update(pinned)
