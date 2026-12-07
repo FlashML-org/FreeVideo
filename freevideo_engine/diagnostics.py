@@ -65,6 +65,16 @@ LORA_FILE_ERROR = re.compile(r'(\bThe LoRA \\*")[^\n]*?(\\*" is (?:not in your C
 LORA_FILE_PLACEHOLDER = re.compile(r'\bThe LoRA "<LoRA file>"( is (?:not in your ComfyUI loras folders|not a \.safetensors file))')
 
 
+# A LoRA file is named by the person (often after a face or a client). Its field says what it is, and so does the
+# folder it is read from: `loras`, whatever stands under it. Other weight files (the models) keep their names.
+LORA_LABEL = '<LoRA>'
+LORA_KEYS = frozenset(('lora', 'loras', 'lora_name', 'lora_names', 'lora_file', 'lora_files', 'lora_path', 'lora_paths'))
+LORA_ROW_KEYS = frozenset(('name', 'file', 'path', 'lora'))
+LORA_SUFFIX = r'\.(?:safetensors|ckpt|pt)\b'
+_PART = r'[^\\/\n"\'<>|:*?]+'   # one component of a path, spaces included
+LORA_IN_FOLDER = re.compile(r'(?i)(?<![A-Za-z0-9])(loras[\\/]+)(?:' + _PART + r'[\\/]+)*?' + _PART + '?(' + LORA_SUFFIX + ')')
+
+
 def plain_lora_file(text):
     """A report keeps the placeholder; text a person reads says "the selected LoRA file" instead of a template mark."""
     return LORA_FILE_PLACEHOLDER.sub(r'The selected LoRA file\1', text)
@@ -90,6 +100,7 @@ class Redactor:
         self.prompts = set()
         self.secrets = set()
         self.files = set()
+        self.loras = set()
         self.names = set()
         self.known = set()   # what a person called things, as written (lower case, spaces joined)
 
@@ -120,6 +131,14 @@ class Redactor:
                 if self._own_name(item) and (lowered in NAME_KEYS or (lowered == 'name' and parent not in MACHINE_KEYS)):
                     result[key] = self.NAME_LABEL
                     continue
+                if lowered in LORA_KEYS or (parent in ('loras', 'adapters') and lowered in LORA_ROW_KEYS):
+                    if isinstance(item, str):
+                        result[key] = self._lora(item)
+                        continue
+                    if isinstance(item, list):
+                        result[key] = [self._lora(one) if isinstance(one, str) else self.structured(one, 'loras')
+                                       for one in item]
+                        continue
                 if key.lower() in ('prompt', 'negative_prompt', 'prompt_text'):
                     if isinstance(item, str) and item:
                         self.prompts.add(item)
@@ -221,6 +240,20 @@ class Redactor:
             self.prompts.update(self._spellings(text))
             self.prompts.update(line for line in text.splitlines() if line.strip())
 
+    def _lora(self, item):
+        """The value of a field that names a LoRA, as `<LoRA>` with its extension; the name is learned, so that logs
+        and errors that repeat it lose it too."""
+        base = re.split(r'[\\/]', item.rstrip('\\/'))[-1]
+        if not base or base.startswith('<') or base == 'None':
+            return item
+        found = re.search('(?i)' + LORA_SUFFIX + '$', base)
+        suffix = found.group(0) if found else ''
+        stem = base[:len(base) - len(suffix)]
+        if suffix and len(base) > len(suffix):
+            self.loras.update((spelling, LORA_LABEL + suffix) for spelling in self._spellings(base))
+        self._learn_name(stem)
+        return LORA_LABEL + suffix
+
     @staticmethod
     def _spellings(text):
         return {text, repr(text)[1:-1], json.dumps(text, ensure_ascii=True)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
@@ -246,6 +279,9 @@ class Redactor:
         """The text with what must not leave removed. `engine`: the text is a section the engine wrote (a log, a diagnostic
         field), where its own sentences keep a name's word (engine_text); any other text hides a name wherever it stands."""
         value = plain_text(value)
+        for name, label in sorted(self.loras, key=lambda pair: len(pair[0]), reverse=True):
+            value = value.replace(name, label)
+        value = LORA_IN_FOLDER.sub(r'\1<LoRA>\2', value)
         for name in sorted(self.files, key=len, reverse=True):
             value = value.replace(name, long_paths.media_name(name) if name in self.files and name[-1:] != '\\' else name)
         for prompt in sorted(self.prompts, key=len, reverse=True):

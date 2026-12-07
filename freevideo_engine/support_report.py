@@ -525,6 +525,14 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
             except (OSError, ValueError):
                 include_logs = False
                 notes.append('Log text omitted: prompt could not be read safely for redaction')
+        # The run's own request files name its LoRAs; logs and errors repeat those names.
+        for name in ('media.json', 'lora-request.json'):
+            for folder in (output.parent, output.with_suffix('.artifacts')):
+                if (folder / name).is_file() and not is_link(folder / name):
+                    try:
+                        redactor.structured(json.loads(read_bounded(folder / name, 256*1024)[0].decode('utf-8-sig')))
+                    except (OSError, ValueError):
+                        pass
         redactor.structured(request)  # Learn prompts before redacting repeated error text.
         redactor.structured(bridge)
         redactor.learn_names(request)
