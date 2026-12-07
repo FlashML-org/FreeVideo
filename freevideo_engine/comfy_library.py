@@ -701,7 +701,8 @@ def zip_stream(output_directory, input_directory, plan, left, *, workflow=False,
 # prompt-enhancement record and the staging copy monitoring.save keeps when
 # Windows would not let it replace a JSON record. A creation whose folder
 # holds anything else, or any link, is not deleted at all.
-_OWNED_FILE = re.compile(r'(?:video\.[A-Za-z0-9._-]+|prompt\.txt|workflow\.json|comfy-request\.json|generate\.log'
+_OWNED_FILE = re.compile(r'(?:video\.[A-Za-z0-9._-]+|video-10bit\.mp4|agent-generation-poll\.json'
+                         r'|prompt\.txt|workflow\.json|comfy-request\.json|generate\.log'
                          r'|continuation-source\.safetensors'
                          r'|frame-preview\.jpg|media\.json|prompt-rewrite\.json|input-conditioning\.pt|(?:first|last)\.png'
                          r'|reference-\d{2}\.(?:png|mp4|wav)'
