@@ -207,6 +207,7 @@ def render(features, grid, adapter, device):
     (unified memory has no separate reserved peak); the CPU reports none.
     """
     import time
+    from .decoded_pixels import count_invalid
     from .fast_tier_runtime import adapter_tensors
     device = torch.device(device)
     started = time.perf_counter()
@@ -218,12 +219,17 @@ def render(features, grid, adapter, device):
     mean = torch.tensor(PIXEL_MEAN, device=device).view(3, 1, 1)
     std = torch.tensor(PIXEL_STD, device=device).view(3, 1, 1)
     frames = []
+    invalid = done = 0
     for pixels in head(features.to(device), grid):
-        frames.append((((pixels * std + mean).clamp(-1, 1) * .5 + .5) * 255).round().byte().permute(0, 2, 3, 1).cpu())
+        pixels = pixels * std + mean
+        invalid += count_invalid(pixels, 0, done)
+        done += len(pixels)
+        pixels = pixels.nan_to_num(nan=-1., posinf=1., neginf=-1.).clamp(-1, 1)
+        frames.append(((pixels * .5 + .5) * 255).round().byte().permute(0, 2, 3, 1).cpu())
     synchronize(device)
     result = torch.cat(frames)
     report = dict(head_load_seconds=round(loaded - started, 3), head_seconds=round(time.perf_counter() - loaded, 3),
-                  frames=len(result))
+                  frames=len(result), decoded_nonfinite_values=invalid)
     if device.type == 'cuda':
         report.update(head_peak_reserved_bytes=torch.cuda.max_memory_reserved(device),
                       head_peak_allocated_bytes=torch.cuda.max_memory_allocated(device))

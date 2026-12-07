@@ -738,6 +738,11 @@ export function failureAdvice(value, t, known = knownError(value)) {
         return row('upscale-memory', ['Not enough GPU memory to upscale', '显存不足，放大未能完成'],
             ['Upscaling needs about 1.5 GB of free GPU memory, and other programs were using it.', '放大需要约 1.5 GB 空闲显存，当时被其他程序占用。'],
             ['Close other programs that use the GPU, then try again.', '请关闭其他占用显卡的程序，然后重试。']);
+    // freevideo_engine/decoded_pixels.py and macos_decode.py: the decoder returned values that are not numbers.
+    if (/video decoder produced (?:invalid|nonfinite) pixels/i.test(text))
+        return row('decode-pixels', ['The video could not be decoded', '视频未能解码'],
+            ['Decoding produced invalid frames, so no video was saved.', '解码出的画面无效，本次没有保存视频。'],
+            ['Try again. If it still fails, export the report and send it to us.', '请重试。仍然失败时，请导出报告并发给我们。']);
     if (/No space left on device|WinError 112|disk (?:is )?full/i.test(text))
         return row('disk', ['Disk space is insufficient', '磁盘空间不足'],
             ['FreeVideo could not write a required file.', 'FreeVideo 无法写入所需文件。'],
