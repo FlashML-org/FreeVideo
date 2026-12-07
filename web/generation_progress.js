@@ -1037,7 +1037,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
             automatic: compatibilityText,
             notice: trimStatus([...trims.values()], t),
             // The reason and the long decode's time left are both said; the reason never pushes the time out.
-            route: routeNote ? [t(...ROUTE_NOTES[routeNote]), decodeEta].filter(Boolean).join(t(' ', '')) : '',
+            route: routeNote ? [t(...ROUTE_NOTES[routeNote]), decodeEta && decodeEta + t('.', '。')].filter(Boolean).join(t(' ', '')) : '',
             // A long video whose part descriptions could not be written: the server's own words stay in the report.
             split: splitFailed === 'model_missing' ? t('Prompt model not installed. The prompt is split across the parts by sentence.', '未安装提示词模型，提示词按句子顺序分到各段')
                 : t('The prompt is split across the parts by sentence.', '提示词按句子顺序分到各段')}[level] || (!ended ? progressText : '');
