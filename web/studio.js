@@ -3481,7 +3481,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const {width: w, height: h, clamped} = fittedDimensions(pixels, ratio);
         set(node, 'width', w); set(node, 'height', h); node.properties.freevideo_aspect = selected; node.properties.freevideo_pixels = pixels; syncCanvasSize();
         if (studioShapes(t).some(([id]) => id === selected)) node.properties.freevideo_last_shape = selected;
-        return clamped ? t('This aspect ratio and resolution are out of range, so the size is {width} × {height}.', '这个比例和清晰度超出范围，已调整为 {width} × {height}。', {width: w, height: h}) : '';
+        return clamped ? t('This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.', '这个比例和清晰度超出范围，已调整为 {width} × {height}。', {width: w, height: h}) : '';
     }
     // Whether Media has a picture for "Match image" to follow (the same choice inputRatio makes).
     function mediaPicture() {

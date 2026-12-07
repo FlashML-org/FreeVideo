@@ -77,7 +77,7 @@
   }
  },
  "There is no image in Media to match, so this video uses {shape}.": "Tidak ada gambar di Media untuk diikuti, jadi video ini memakai {shape}.",
- "This aspect ratio and resolution are out of range, so the size is {width} × {height}.": "Rasio aspek dan resolusi ini di luar rentang, jadi ukurannya {width} × {height}.",
+ "This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.": "Rasio aspek dan resolusi ini di luar rentang, jadi ukurannya disesuaikan menjadi {width} × {height}.",
  "\nReport saved with some diagnostic information missing.": "\nLaporan disimpan dengan sebagian informasi diagnostik tidak tersedia.",
  " (about {usual} on similar hardware)": " (sekitar {usual} pada perangkat keras serupa)",
  " (copy)": " (salinan)",

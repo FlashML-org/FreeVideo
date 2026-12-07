@@ -40,7 +40,7 @@
   }
  },
  "There is no image in Media to match, so this video uses {shape}.": "Unter Medien ist kein Bild zum Übernehmen vorhanden, daher verwendet dieses Video {shape}.",
- "This aspect ratio and resolution are out of range, so the size is {width} × {height}.": "Dieses Seitenverhältnis und diese Auflösung liegen außerhalb des zulässigen Bereichs, daher ist die Größe {width} × {height}.",
+ "This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.": "Dieses Seitenverhältnis und diese Auflösung liegen außerhalb des zulässigen Bereichs, daher wurde die Größe auf {width} × {height} angepasst.",
  "\nReport saved with some diagnostic information missing.": "\nBericht gespeichert, einige Diagnoseinformationen fehlen.",
  " (about {usual} on similar hardware)": " (etwa {usual} auf ähnlicher Hardware)",
  " (copy)": " (Kopie)",

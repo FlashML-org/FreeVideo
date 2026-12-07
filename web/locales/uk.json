@@ -77,7 +77,7 @@
   }
  },
  "There is no image in Media to match, so this video uses {shape}.": "У «Медіа» немає зображення, пропорції якого можна взяти, тому для цього відео використано {shape}.",
- "This aspect ratio and resolution are out of range, so the size is {width} × {height}.": "Ці співвідношення сторін і роздільна здатність виходять за межі допустимого, тому розмір — {width} × {height}.",
+ "This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.": "Ці співвідношення сторін і роздільна здатність виходять за межі допустимого, тому розмір змінено на {width} × {height}.",
  "\nReport saved with some diagnostic information missing.": "\nЗвіт збережено, але частини діагностичної інформації бракує.",
  " (about {usual} on similar hardware)": " (близько {usual} на подібному обладнанні)",
  " (copy)": " (копія)",

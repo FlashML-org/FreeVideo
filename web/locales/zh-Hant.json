@@ -5793,7 +5793,7 @@
 "This action needs the FreeVideo page open in a browser": "這項操作需要在瀏覽器中開啟 FreeVideo 頁面",
 "This action was declined": "這項操作已被拒絕",
 "This action would overlap clips that cannot move": "這次操作會與不能移動的片段重疊",
-"This aspect ratio and resolution are out of range, so the size is {width} × {height}.": "這個比例和清晰度超出範圍，已調整為 {width} × {height}。",
+"This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.": "這個比例和清晰度超出範圍，已調整為 {width} × {height}。",
 "This audio could not be used as is.": "無法原樣使用這段音訊。",
 "This audio is longer than 2 hours. Use an audio file of 2 hours or less.": "這段音訊超過 2 小時，請換一段 2 小時以內的音訊。",
 "This audio is longer than 30 seconds. Generate it in the Create view, or use an audio file of 30 seconds or less.": "這段音訊超過 30 秒，請到創作面板裡生成，或換一段 30 秒以內的音訊。",

@@ -61,7 +61,7 @@
   }
  },
  "There is no image in Media to match, so this video uses {shape}.": "В «Медиа» нет изображения, чьи пропорции можно взять, поэтому для этого видео используется {shape}.",
- "This aspect ratio and resolution are out of range, so the size is {width} × {height}.": "Это соотношение сторон и разрешение вне допустимого диапазона, поэтому размер — {width} × {height}.",
+ "This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.": "Это соотношение сторон и разрешение вне допустимого диапазона, поэтому размер изменён на {width} × {height}.",
  "\nReport saved with some diagnostic information missing.": "\nОтчет сохранен, но часть диагностических сведений отсутствует.",
  " (about {usual} on similar hardware)": " (около {usual} на похожем оборудовании)",
  " (copy)": " (копия)",

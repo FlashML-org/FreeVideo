@@ -61,7 +61,7 @@
   }
  },
  "There is no image in Media to match, so this video uses {shape}.": "“Medya” bölümünde izlenecek bir görsel yok, bu nedenle bu video {shape} kullanıyor.",
- "This aspect ratio and resolution are out of range, so the size is {width} × {height}.": "Bu en boy oranı ve çözünürlük aralık dışında, bu nedenle boyut {width} × {height}.",
+ "This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.": "Bu en boy oranı ve çözünürlük aralık dışında, bu nedenle boyut {width} × {height} olarak ayarlandı.",
  "\nReport saved with some diagnostic information missing.": "\nRapor kaydedildi, ancak bazı tanılama bilgileri eksik.",
  " (about {usual} on similar hardware)": " (benzer donanımda yaklaşık {usual})",
  " (copy)": " (kopya)",
