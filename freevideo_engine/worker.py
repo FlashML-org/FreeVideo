@@ -872,6 +872,8 @@ def generate(request, resident=None):
             metrics['resident_models'] = resident.snapshot()
     except BaseException as error:
         original_error = error
+        from .app_control import annotate
+        annotate(error)
         metrics['error'] = repr(error)
         from .adaptive import classify_failure
         metrics['failure'] = classify_failure(error)

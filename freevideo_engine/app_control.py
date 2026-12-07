@@ -49,6 +49,15 @@ def describe(error):
     return text
 
 
+def annotate(error):
+    """Put the Windows code into a refused file's ImportError itself, for the traceback a worker logs."""
+    if 'WinError %d' % BLOCKED_BY_POLICY in str(error):
+        return
+    text = describe(error)
+    if text != str(error):
+        error.msg, error.args = text, (text,)
+
+
 def scipy_module(name):
     """Import a SciPy module when a feature needs it; a refused file is reported with its Windows code."""
     try:

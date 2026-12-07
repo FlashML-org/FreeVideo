@@ -158,6 +158,8 @@ def main():
             except BaseException as error:
                 if diagnostics is not None:
                     diagnostics.finish(False)
+                from .app_control import annotate
+                annotate(error)
                 traceback.print_exc()
                 from .adaptive import classify_failure, commit_exhausted, commit_limited_allocation, cuda_runtime_error
                 failure = classify_failure(error)

@@ -124,6 +124,8 @@ def main():
         with worker_signals():
             encode(args, request)
     except BaseException as error:
+        from .app_control import annotate
+        annotate(error)
         if request.get('metrics'):
             record = json.loads(Path(request['metrics']).read_text(encoding='utf-8'))
             record.update(success=False, error=repr(error), work_seconds=time.perf_counter() - started)

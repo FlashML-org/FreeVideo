@@ -754,6 +754,18 @@ export function failureAdvice(value, t, known = knownError(value)) {
         return row('download', ['Download needs attention', '下载未完成'],
             ['A transfer failed or its received data did not match the expected file.', '传输中断，或收到的数据与预期文件不一致。'],
             ['Choose another download source in Settings and retry; download progress is kept.', '可在设置中切换下载源后重试，下载进度会保留。']);
+    // Windows application control refused a file (the code is added by app_control.py in any system language).
+    // Reinstalling changes nothing, so this stands before the Repair card; the words are the launcher's.
+    if (/WinError 4551|Application Control policy has blocked/.test(text)) {
+        const advice = row('app-control', ['Windows blocked some runtime files', 'Windows 拦截了运行组件'],
+            ['Smart App Control in Windows blocked files that FreeVideo needs, so FreeVideo cannot run on this computer.',
+             'Windows 的“智能应用控制”拦截了 FreeVideo 需要的文件，FreeVideo 无法在这台电脑上运行。'],
+            ['Smart App Control cannot make an exception for one program. FreeVideo can run only if it is turned off: search Windows for "Smart App Control" and open its settings.',
+             '智能应用控制不能为单个程序设置例外。只有关闭它，FreeVideo 才能运行：在 Windows 搜索中输入“智能应用控制”，打开它的设置。']);
+        advice.action += '\n' + t("Turning it off lowers Windows' protection against unknown programs. On some versions of Windows, it can be turned on again only by resetting Windows.",
+            '关闭后，Windows 对未知程序的防护会降低；在部分 Windows 版本上，关闭后只有重置 Windows 才能重新打开。');
+        return advice;
+    }
     // torchvision says this when its native library did not load: a missing or changed file, or a torchvision that
     // does not match the installed PyTorch. Repair compares the versions and puts the pinned files back.
     if (/ModuleNotFoundError|No module named|DLL load failed|operator torchvision::\w+ does not exist/i.test(text))
