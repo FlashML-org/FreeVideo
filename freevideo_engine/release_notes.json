@@ -5,11 +5,11 @@
     "summary": "0.6.24 starts a picture without waiting for the video warm-up, upscales with the quick 1.5× step when the detailed one cannot run, accepts any frame rate for the 4K upscale, lists pictures cut off by a restart or a power loss, keeps more names out of diagnostic reports, and improves the Create panel, dubbing, LoRA, image editing, the launcher and Mac generation.",
     "changes": [
       "Pictures: A picture submitted while the video model is warming up no longer waits for the warm-up to finish. The video warm-up no longer cuts short the start-up read of the text encoder file, and idle memory readings use less CPU.",
-      "Upscale: The 4K size accepts a video of any frame rate and keeps the timing of each picture. When the detailed 1.5× step cannot run for a video, the video is upscaled with the quick 1.5× step and a line says why, instead of being refused. For a video that is not 24 fps, the quick and detailed sizes name the 4K size as the way on.",
+      "Upscale: The 4K size accepts a video of any frame rate and keeps the timing of each frame. When the detailed 1.5× step cannot run for a video, the video is upscaled with the quick 1.5× step and a line says why, instead of being refused. For a video that is not 24 fps, the quick and detailed sizes point to the 4K size instead.",
       "Interrupted pictures: A picture cut off by a computer restart or a power loss is listed as interrupted when FreeVideo is opened again, and its diagnostic report can be exported.",
-      "Diagnostic reports: Reports no longer contain the names of LoRA files or media files, or the names given to works, folders, scenes and characters; they say only what kind of item it was. A report made after the engine stopped says what ended it.",
+      "Diagnostic reports: Reports no longer contain the names of LoRA files or media files, or the names given to works, folders, scenes and characters; they say only what kind of item it was. A report made after the engine stopped says why it stopped.",
       "LoRA: When a LoRA file can no longer be found, the error and the failure card say so and give the next step, and the LoRA is switched off in its row.",
-      "Create panel: Typing in a long description stays quick. In windows 960 to 1279 px wide the settings column stays open, and in windows 720 to 959 px wide a Generate key is at the bottom of the settings rail. While Studio is generating, the preview frames under the progress bar grow into the room that is left.",
+      "Create panel: Typing in a long description stays quick. In windows 960 to 1279 px wide the settings column stays open, and in windows 720 to 959 px wide a Generate key is at the bottom of the settings rail. While a video is generating, the preview frames under the progress bar grow into the room that is left.",
       "Dubbing: Emptying a line in the voice panel makes that stretch silent instead of making dubbing fail, and the other changed lines are dubbed as before. The message for original audio that is too short now asks for at least 1.7 seconds.",
       "Image editing: A mask of another size or aspect ratio is scaled to the picture instead of being refused.",
       "Mac: Generating with the fastest level no longer stops with an error at the first step.",
@@ -18,14 +18,14 @@
     ]
   },
   "zh": {
-    "summary": "0.6.24 让图片不必等视频预热结束就开始，精细 1.5× 放大无法运行时改用快速 1.5× 放大，4K 放大支持任意帧率，列出因电脑重启或断电而中断的图片，让诊断报告不再包含更多名称，并改进了创作面板、配音、LoRA、图像编辑、启动器和 Mac 上的生成。",
+    "summary": "0.6.24 让图片不必等视频预热结束就开始，精细 1.5× 放大无法运行时改用快速 1.5× 放大，4K 放大支持任意帧率，列出因电脑重启或断电而中断的图片，从诊断报告中去掉更多名称，并改进了创作面板、配音、LoRA、图像编辑、启动器和 Mac 上的生成。",
     "changes": [
-      "图片：视频模型预热时提交的图片，不再等预热结束才开始。视频预热不再打断启动时对文本编码器文件的预读，空闲时读取内存占用的 CPU 更少。",
+      "图片：视频模型预热时提交的图片，不再等预热结束才开始。视频预热不再打断启动时对文本编码器文件的预读，空闲时读取内存占用所用的 CPU 更少。",
       "放大：4K 尺寸支持任意帧率的视频，并保留每一帧原来的时间。视频无法做精细 1.5× 放大时，改用快速 1.5× 放大并写明原因，不再拒绝。遇到不是 24 fps 的视频，快速和精细尺寸会指出可以改用 4K 尺寸。",
       "中断的图片：图片生成因电脑重启或断电而中断时，重新打开 FreeVideo 后会列为已中断，并可导出这次的诊断报告。",
-      "诊断报告：报告中不再包含 LoRA 文件名、素材文件名，以及给作品、文件夹、场景和角色起的名称，只写明它是哪一类。引擎停止后导出的报告会写明是什么结束了引擎。",
+      "诊断报告：报告中不再包含 LoRA 文件名、素材文件名，以及给作品、文件夹、场景和角色起的名称，只写明它是哪一类。引擎停止后导出的报告会写明引擎停止的原因。",
       "LoRA：LoRA 文件找不到时，错误信息和失败卡片会说明并给出下一步，并在所在的行里关闭这个 LoRA。",
-      "创作面板：描述很长时输入仍然流畅。窗口宽 960 到 1279 像素时设置栏保持展开；宽 720 到 959 像素时，设置栏底部有“生成”键。Studio 生成时，进度条下的预览小图会随剩余空间放大。",
+      "创作面板：描述很长时输入仍然流畅。窗口宽 960 到 1279 像素时设置栏保持展开；宽 720 到 959 像素时，设置栏底部有“生成”键。生成时，进度条下的预览小图会随剩余空间放大。",
       "配音：在声音面板里清空一行，这一段会变成静音，不再导致配音失败；其他改过的行照常配音。原音太短的提示改为至少选 1.7 秒。",
       "图像编辑：尺寸或宽高比不同的遮罩会缩放到图片大小，不再被拒绝。",
       "Mac：用最快档生成时，不再在第一步报错停止。",
