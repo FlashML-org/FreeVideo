@@ -483,6 +483,16 @@ def generate(request, resident=None):
                         latents, audio = latents.to('cuda'), audio.to('cuda')
                         metrics.update(reused, sampling_passes=[first], latent_upscale=lifted,
                                        first_pass_load_seconds=time.perf_counter() - tick)
+                        if artifacts and request['resume_refine'].get('optional'):
+                            # The stopped run's files were set aside: keep its first pass with this
+                            # attempt too, so a second stop can continue again.
+                            from .decode_resume import keep_refine_input
+                            try:
+                                keep_refine_input(request['resume_refine']['input'], artifacts)
+                                metrics.update(refine_checkpoint_complete=True,
+                                               refine_source_attempt=reused['first_pass_source_attempt'])
+                            except OSError as error:
+                                metrics['refine_checkpoint_error'] = str(error)
                         if request['resume_refine'].get('progress') and sampling_plan.get('refine_schedule'):
                             # The failed attempt had finished some refinement steps: continue after them.
                             from .decode_resume import load_refine_progress

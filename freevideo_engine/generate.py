@@ -491,6 +491,14 @@ def encoder_size_mismatch(encoding):
     return checkpoint.get('tested_size') is False
 
 
+def finished_receipt(destination):
+    """Whether the engine recorded this video as finished: a resumed run must not remove it."""
+    try:
+        return json.loads(Path(destination).with_suffix('.engine.json').read_text(encoding='utf-8')).get('success') is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def run(args):
     """Also retain admission/import failures before the main request starts."""
     output = Path(args.out).expanduser().resolve()
@@ -830,7 +838,7 @@ def _run(args):
     # earlier attempt and used only after the worker checks it against this request.
     resuming = getattr(args, 'resume_run', False) is True and artifacts.is_dir() and not artifacts.is_symlink()
     if destination.exists():
-        if not resuming:
+        if not resuming or finished_receipt(destination):
             raise FileExistsError(destination)
         # Its video was not the result: the caller found no completed receipt for it.
         destination.unlink()
