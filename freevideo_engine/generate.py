@@ -825,11 +825,17 @@ def _run(args):
     if manifest.get('precision') not in ('fp8', 'int8', 'bf16'):  # BF16: the unquantized reference
         raise ValueError('Select the prepared official FP8 or int8 cache')
     destination = args.out.resolve()
-    if destination.exists():
-        raise FileExistsError(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
     artifacts = destination.with_suffix('.artifacts')
-    artifacts.mkdir(exist_ok=False)
+    # A run of this request that stopped: its folder is this run's. Anything it kept is filed below as an
+    # earlier attempt and used only after the worker checks it against this request.
+    resuming = getattr(args, 'resume_run', False) is True and artifacts.is_dir() and not artifacts.is_symlink()
+    if destination.exists():
+        if not resuming:
+            raise FileExistsError(destination)
+        # Its video was not the result: the caller found no completed receipt for it.
+        destination.unlink()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    artifacts.mkdir(exist_ok=resuming)
     continuation_directory = artifacts
     if continuation is not None and 'tail' in continuation:
         continuation = freeze_continuation(continuation)
@@ -1471,6 +1477,14 @@ def _run(args):
                 from .support_report import write_retry
                 write_retry(destination, report, index=index + 1, retained=row['retained'],
                             next_profile=selected, decision=row['recovery'])
+            if resuming:
+                # The stopped run as attempt zero: its finished latents, its whole first pass with any refinement
+                # steps, are found as after any failed attempt. Saved first-pass steps stay where the worker looks.
+                report['resumed_run'] = dict(retained=archive(-1, dict(id='stopped-' + os.urandom(4).hex(), phase='stopped')),
+                                             reuse_sampling=resume_decode is not None,
+                                             reuse_first_pass=resume_decode is None and resume_refine is not None)
+                persist()
+                print(json.dumps(dict(event='run_resumed', **report['resumed_run'])), flush=True)
             report['video'], report['resources'], profile = execute_attempts(
                 history, resource_identity, profile, canvas, launch,
                 validate=validate, prepare=forecast,
