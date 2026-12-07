@@ -492,7 +492,81 @@ def windows_state(bootstrap):
             'bootstrap_log': plain(bootstrap / 'bootstrap.log') if bootstrap is not None else None}
 
 
-def collect(root, config, run, output, *, complete=False, extra_files=(), notes='', progress=None):
+GENERATIONS_ENTRY = 'generations/recent.json'
+GENERATIONS_KEPT = 5
+GENERATION_FILE_LIMIT = 32 * 1024 * 1024
+
+
+def _generation_outputs(root, comfy):
+    """The ComfyUI output folders this installation can have written into."""
+    folders = []
+    if comfy is not None:
+        folders += [Path(comfy) / 'output', Path(comfy) / 'ComfyUI' / 'output']
+    if root is not None:
+        try:
+            raw, truncated = read_bounded(io_path(Path(root) / 'machine.json'))
+            recorded = None if truncated else json.loads(raw).get('comfy_root')
+        except (OSError, ValueError, AttributeError):
+            recorded = None
+        if isinstance(recorded, str) and recorded:
+            folders.append(Path(recorded) / 'output')
+        if Path(root).name == 'FreeVideo-engine':
+            folders.append(Path(root).parent / 'output')
+    return folders
+
+
+def recent_generations(root, comfy=None):
+    """The newest generations' technical record, newest first. Each row is built field by field from numbers and
+    fixed labels (diagnostic_summary.summary_report); no text of a request, error or file name is carried over."""
+    from .diagnostic_summary import summary_report, _failure_kind, _label
+    found = {}
+    for folder in _generation_outputs(root, comfy):
+        try:
+            for run in io_path(Path(folder) / 'FreeVideo').glob('*/*'):
+                if is_link(run) or is_link(run.parent):
+                    continue
+                for name in ('video.debug.json', 'video.live.debug.json'):
+                    path = run / name
+                    if path.is_file() and not is_link(path):
+                        found[os.path.normcase(str(path.resolve()))] = (path.stat().st_mtime, path)
+                        break
+        except OSError:
+            continue
+    rows = []
+    for written, path in sorted(found.values(), key=lambda item: item[0], reverse=True):
+        try:
+            if path.stat().st_size > GENERATION_FILE_LIMIT:
+                continue
+            report = json.loads(path.read_bytes())
+            row = summary_report(report)
+            version = (report.get('runtime_code') or {}).get('version')
+            row.pop('version', None)
+            if _label(version):
+                row['version'] = version
+            message = ((report.get('engine') or {}).get('error') or (report.get('bridge') or {}).get('error'))
+            if message:
+                row['error_kind'] = ('invalid_pixels' if 'video decoder produced invalid pixels' in str(message)
+                                     else _failure_kind(message))
+        except Exception:
+            # A damaged or unfamiliar report is left out; the export itself must not fail over one.
+            continue
+        row['written_epoch'] = int(written)
+        rows.append(row)
+        if len(rows) == GENERATIONS_KEPT:
+            break
+    return rows
+
+
+def generations_record(root, comfy=None):
+    """The exact bytes of the report's generations entry; empty when there is none. A caller that shows them
+    before saving passes the same bytes to collect, so what was read is what is written."""
+    rows = recent_generations(root, comfy)
+    if not rows:
+        return b''
+    return (json.dumps(dict(generations=rows), ensure_ascii=False, indent=1, sort_keys=True) + '\n').encode('utf-8')
+
+
+def collect(root, config, run, output, *, complete=False, extra_files=(), notes='', progress=None, generations=None):
     """root None: no installation folder has been chosen. The report then holds only what belongs to the launcher and this
     computer (its logs, the error shown, the graphics and system summary); nothing is read from any installation folder."""
     installed = root is not None
@@ -532,6 +606,16 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
             manifest['payload_bytes'] += len(data)
             if progress is not None:
                 progress(len(manifest['files']))
+
+        # Written as given, not rewritten: these are the bytes the person was shown. First, so that a bounded
+        # collection never leaves them out.
+        if generations is None:
+            generations = generations_record(root) if installed else b''
+        if generations:
+            archive.writestr(GENERATIONS_ENTRY, generations)
+            manifest['files'].append({'file': GENERATIONS_ENTRY, 'bytes': len(generations), 'truncated': False,
+                                      'sha256': hashlib.sha256(generations).hexdigest()})
+            manifest['payload_bytes'] += len(generations)
 
         def add_path(name, path):
             if Path(path).name.lower() in SENSITIVE_FILES:

@@ -118,6 +118,13 @@ ApplicationWindow {
         }
         return fits(title, bodyMetrics) && fits(note, microMetrics)
     }
+    // The records the report adds are shown before the save dialog; with none to add, the dialog opens at once.
+    function startReportExport() {
+        var record = backend.reportPreview()
+        if (!record) { backend.exportReport(); return }
+        reportPreviewText.text = record
+        reportPreview.open()
+    }
     function deviceChangeSentence() {
         if (!s.device_change) return ""
         return s.device_change.before
@@ -736,7 +743,7 @@ ApplicationWindow {
                             // A missing Visual C++ runtime: Microsoft's page, not the installer file itself; the person can fix it, so no report.
                             FButton { objectName: "vcRuntimeLink"; visible: s.failure.kind === "vc-runtime"
                                       text: t("Download runtime ↗", "下载运行库 ↗"); onClicked: backend.link("https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist") }
-                            FButton { objectName: "exportError"; visible: !diskFailure && !notAFault && s.failure.kind !== "model-folder-crowded"; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: backend.exportReport() }
+                            FButton { objectName: "exportError"; visible: !diskFailure && !notAFault && s.failure.kind !== "model-folder-crowded"; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: startReportExport() }
                             FButton { objectName: "reportProblem"; visible: s.failure.kind !== "model-folder-crowded" && !diskFailure && !notAFault && !setupStopped && !unsupportedGpu && s.failure.kind !== "port-taken" && s.failure.kind !== "comfy-restart" && s.failure.kind !== "comfy-folder" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
                         }
                         FButton {
@@ -1374,7 +1381,7 @@ ApplicationWindow {
                         Flow {
                             visible: s.image_pack.install.state === "failed" && !!s.image_pack.report_id
                             Layout.fillWidth: true; spacing: 8
-                            FButton { objectName: "imagePackExport"; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: backend.exportReport() }
+                            FButton { objectName: "imagePackExport"; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: startReportExport() }
                         }
                         FButton { objectName: "imagePackReport"; visible: s.image_pack.install.state === "failed" && s.image_pack.report_offered !== false; text: reportOpened((s.image_pack.detail || "") + (s.image_pack.report_line ? "\n" + s.image_pack.report_line : ""), t("Image pack", "图像模型包")) ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened((s.image_pack.detail || "") + (s.image_pack.report_line ? "\n" + s.image_pack.report_line : ""), t("Image pack", "图像模型包")); onClicked: backend.reportProblem(plainText((s.image_pack.detail || "") + (s.image_pack.report_line ? "\n" + s.image_pack.report_line : "")), plainText(t("Image pack", "图像模型包"))) }
                         FMeter {
@@ -1500,7 +1507,7 @@ ApplicationWindow {
             Flow {
                 Layout.fillWidth: true; spacing: 6
                 FButton { text: t("Copy log", "复制日志"); flat: true; implicitHeight: 28; leftPadding: 8; rightPadding: 8; font.pixelSize: theme.micro; onClicked: backend.copyLog() }
-                FButton { text: t("Export report", "导出报告"); flat: true; implicitHeight: 28; leftPadding: 8; rightPadding: 8; font.pixelSize: theme.micro; enabled: s.report.status !== "running"; onClicked: backend.exportReport() }
+                FButton { text: t("Export report", "导出报告"); flat: true; implicitHeight: 28; leftPadding: 8; rightPadding: 8; font.pixelSize: theme.micro; enabled: s.report.status !== "running"; onClicked: startReportExport() }
                 FButton { text: t("Clear", "清空"); flat: true; implicitHeight: 28; implicitWidth: 64; leftPadding: 8; rightPadding: 8; font.pixelSize: theme.micro; onClicked: backend.clearTerminal() }
             }
             FText { Layout.fillWidth: true; font.pixelSize: theme.micro; color: theme.muted; text: t("Copy or export the full log with private information hidden.", "可复制或导出完整日志，隐私信息已隐藏。") }
@@ -1895,7 +1902,7 @@ ApplicationWindow {
                             Flow {
                                 Layout.fillWidth: true; spacing: 8
                                 FButton { text: t("Copy details", "复制详情"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; onClicked: backend.copy(s.error) }
-                                FButton { text: t("Export report", "导出报告"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; enabled: s.report.status !== "running"; onClicked: backend.exportReport() }
+                                FButton { text: t("Export report", "导出报告"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; enabled: s.report.status !== "running"; onClicked: startReportExport() }
                                 FButton { objectName: "settingsReportProblem"; visible: !unsupportedGpu && s.failure.kind !== "comfy-folder" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
                             }
                             FText {
@@ -2325,6 +2332,46 @@ ApplicationWindow {
         }
     }
 
+    FPopup {
+        id: reportPreview; objectName: "reportPreview"
+        width: Math.min(640, win.width - 32); height: Math.min(560, win.height - 32); closePolicy: Popup.CloseOnEscape
+        onOpened: reportPreviewSave.forceActiveFocus()
+        contentItem: ColumnLayout {
+            spacing: 12
+            FText { text: t("Report contents", "报告内容"); font.pixelSize: theme.section; font.weight: Font.DemiBold; Layout.fillWidth: true }
+            FText {
+                objectName: "reportPreviewNote"; Layout.fillWidth: true; color: theme.muted
+                text: t("The report includes the record below of the most recent generations, exactly as it will be saved. The other files in the report are the usual diagnostic files.",
+                        "报告会附带下面这份最近几次生成的记录，内容与保存的完全一致。报告里的其他文件是常规的诊断文件。")
+            }
+            // The record in a box of its own that scrolls by itself, apart from the sentence above it.
+            Rectangle {
+                objectName: "reportPreviewBox"; Layout.fillWidth: true; Layout.fillHeight: true
+                radius: theme.radiusSm; color: theme.bg; border.color: theme.border
+                ScrollView {
+                    ScrollBar.vertical: FScrollBar {}
+                    ScrollBar.horizontal: FScrollBar {}
+                    anchors.fill: parent; anchors.margins: 6; clip: true
+                    TextArea {
+                        id: reportPreviewText; objectName: "reportPreviewText"; textFormat: TextEdit.PlainText
+                        readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap; color: theme.muted; selectionColor: theme.accentDim
+                        font.family: theme.mono; font.pixelSize: theme.micro; background: null
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Item { Layout.fillWidth: true }
+                FButton { objectName: "reportPreviewCancel"; text: t("Cancel", "取消"); flat: true; onClicked: reportPreview.close() }
+                FButton {
+                    id: reportPreviewSave; objectName: "reportPreviewSave"; text: t("Save report", "保存报告"); primary: true
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                    onClicked: { reportPreview.close(); backend.exportReport() }
+                }
+            }
+        }
+    }
     FDialog {
         objectName: "cleanupConfirmation"; visible: cleanupConfirm
         title: t("Clean download cache?", "清理下载缓存？")

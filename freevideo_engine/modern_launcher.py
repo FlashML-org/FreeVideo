@@ -440,6 +440,19 @@ def create_ui(session, *, show=True, instance=None):
         def copyLog(self):
             self.invoke(lambda: app.clipboard().setText(session.full_log()))
 
+        @Slot(result=str)
+        def reportPreview(self):
+            """The generation records the report will add; empty when there is nothing to show first."""
+            session.report_record = b''
+            if session.report['status'] == 'running':
+                return ''
+            try:
+                return session.preview_report()
+            except Exception:
+                # The report must still be exportable; it then goes without the records.
+                log_error(traceback.format_exc())
+                return ''
+
         @Slot()
         def exportReport(self):
             if session.report['status'] == 'running':

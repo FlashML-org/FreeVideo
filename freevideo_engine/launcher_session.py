@@ -248,6 +248,7 @@ class Session:
         self.pending_imports = []
         self.pending_check = None
         self.report = dict(status='idle', path='', error='')
+        self.report_record = b''   # the generation records last shown before an export
         self.compatibility = dict(available=False, level=0, automatic=False)
         self.probe = Probe()
         self.tail = Tail()
@@ -1840,6 +1841,14 @@ class Session:
             raw += ('\n\n' if raw else '') + 'Image model diagnostic report:\n' + json.dumps(pack_report, ensure_ascii=False, indent=2)
         return redacted_launcher_error(raw, [(self.token, '<REDACTED>')] if self.token else [])
 
+    def preview_report(self):
+        """The generation records the next export adds, as the text to show first; empty when there are none."""
+        from .diagnostics import generations_record
+        root = self.engine_root() if self.folder_chosen() else None
+        comfy = None if self.form['new_comfy'] else self.form['comfy'].strip() or None
+        self.report_record = generations_record(root, Path(comfy).expanduser() if comfy and root is not None else None)
+        return self.report_record.decode('utf-8')
+
     def export_report(self, output, overwrite=False):
         """Write the report ZIP; overwrite replaces a file the save dialog already asked about."""
         if self.report['status'] == 'running':
@@ -1853,6 +1862,8 @@ class Session:
         notes = self.diagnostic_error()
         logs = tuple(path for _, path in self.controller.terminal_sources())
         replacements = [(self.token, '<REDACTED>')] if self.token else []
+        # Only records that were shown are saved; none were when no preview was made.
+        record, self.report_record = self.report_record, b''
         started = time.monotonic()
         self.report = dict(status='running', path=str(output), error='', files=0)
 
@@ -1871,7 +1882,7 @@ class Session:
                 from .launcher_issue import cuda_lines
                 text = notes + ''.join('\n' + line for line in cuda_lines(notes, read=True))
                 result = collect(root, root / 'machine.json' if root is not None else None, None, partial,
-                                 complete=True, extra_files=logs, notes=text, progress=packed)
+                                 complete=True, extra_files=logs, notes=text, progress=packed, generations=record)
                 if partial != target:
                     replacing = True
                     os.replace(io_path(partial), io_path(target))
