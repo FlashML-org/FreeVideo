@@ -3255,7 +3255,8 @@ def register():
     @server.routes.get('/freevideo/image-gen')
     async def info(request):
         try:
-            return web.json_response(dict(service.info(), token=token))
+            # The model folder is read here; on a slow disk that must not hold the server's other requests.
+            return web.json_response(dict(await asyncio.to_thread(service.info), token=token))
         except (OSError, ValueError):
             return web.json_response(dict(error='setup_required'), status=400)
         except image_pack.PackError as error:

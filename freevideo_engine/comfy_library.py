@@ -213,6 +213,50 @@ def set_favorite(output_directory, identity, favorite):
     return dict(id=identity, favorite=favorite)
 
 
+def _linked(info):
+    """Whether an lstat result is a link: a symbolic link, or on Windows a junction or other reparse point."""
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & _REPARSE_POINT)
+
+
+def _entry_linked(entry):
+    """_linked for a folder listing's entry, without another call to the file system where the listing tells it."""
+    return entry.is_symlink() or (os.name == 'nt' and _linked(entry.stat(follow_symlinks=False)))
+
+
+def _saved_videos(root):
+    """[(identity, video path, its stat)] of every FreeVideo/<day>/<run>/video.mp4, as a glob of that pattern with
+    _video() on each finds them. A path that goes through no link needs no resolving (it is inside the output folder);
+    one that does, or a linked FreeVideo folder, is resolved by _video() and kept only when it stays inside."""
+    base = root / 'FreeVideo'
+    found = []
+    try:
+        linked = _linked(os.lstat(base))
+        days = list(os.scandir(base))
+    except OSError:
+        return found
+    for day in days:
+        try:
+            runs = list(os.scandir(day.path)) if day.is_dir() else ()
+        except OSError:
+            continue
+        day_linked = linked or _entry_linked(day)
+        for run in runs:
+            identity = day.name + '/' + run.name
+            if not _ID.fullmatch(identity):
+                continue
+            try:
+                info = os.lstat(os.path.join(run.path, 'video.mp4'))
+                if day_linked or _entry_linked(run) or _linked(info):
+                    path = _video(root, identity)
+                    info = path.stat()
+                else:
+                    path = base / day.name / run.name / 'video.mp4'
+            except (OSError, ValueError):
+                continue
+            found.append((identity, path, info))
+    return found
+
+
 def list_videos(output_directory, *, before=None, limit=24, favorite=None):
     """Return a stable newest-first page, with only relative output paths."""
     if not 1 <= limit <= 48:
@@ -229,16 +273,10 @@ def list_videos(output_directory, *, before=None, limit=24, favorite=None):
     from .comfy_chain import hidden_outputs
     hidden = hidden_outputs(root)
     candidates = []
-    for path in (root / 'FreeVideo').glob('*/*/video.mp4'):
-        identity = path.parent.relative_to(root / 'FreeVideo').as_posix()
-        try:
-            path = _video(root, identity)
-            info = path.stat()
-            key = (info.st_mtime_ns, identity)
-            if info.st_size and (cursor is None or key < cursor):
-                candidates.append((key, path, info))
-        except (OSError, ValueError):
-            continue
+    for identity, path, info in _saved_videos(root):
+        key = (info.st_mtime_ns, identity)
+        if info.st_size and (cursor is None or key < cursor):
+            candidates.append((key, path, info))
     rows, unreadable, folders, reports = [], [], {}, {}
     from .comfy_progress import REPORTS
     tokens = REPORTS.tokens(root)
