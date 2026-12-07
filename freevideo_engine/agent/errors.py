@@ -163,6 +163,8 @@ IMAGE_REASONS = {
     'gpu_kernels_failed': ("The graphics card's computation check did not pass. Update the graphics card driver, then restart FreeVideo. If the check still does not pass, download the report and report the problem.",
                            '显卡的计算检查未通过。请更新显卡驱动后重新启动 FreeVideo；如仍未通过，请下载报告并提交问题。'),
     'worker_exit': ('Image generation stopped unexpectedly. Try again.', '图像生成意外停止，请重试。'),
+    'worker_stuck': ('The previous FreeVideo background process did not close, so this picture was not started. Wait a moment and try again; if it happens again, restart FreeVideo.',
+                     '上一个 FreeVideo 后台进程还没有结束，这张图没有开始生成。请稍后重试；仍然出现时，请重启 FreeVideo。'),
     'timeout': ('This image took too long and was stopped. Try again.', '这张图片用时过长，已停止。请重试。'),
     'disk_full': ('Saving the image failed: the disk is full. Free some space, then generate again.',
                   '保存图片时出错：磁盘空间不够，空出空间后再生成。'),
@@ -221,6 +223,7 @@ IMAGE_ERRORS = {
     'timeout': IMAGE_REASONS['timeout'][0],
     'generation_failed': IMAGE_REASONS['generation_failed'][0],
     'worker_exit': 'The image worker stopped before finishing this picture.',
+    'worker_stuck': IMAGE_REASONS['worker_stuck'][0],
     'disk_full': IMAGE_REASONS['disk_full'][0],
     'output_unwritable': 'The folder that keeps the images cannot be written; tell the user to check that the freevideo-image folder in the input directory exists, is writable and has no file of the same name, then submit again with a new ref.',
     'cancelled': 'The picture job was cancelled.',
@@ -229,7 +232,7 @@ IMAGE_REASONS.update({code: (LORA_MESSAGE_EN[code], LORA_MESSAGE_ZH[code]) for c
 for _code, _message in IMAGE_ERRORS.items():
     if _code not in ERRORS:
         ERRORS[_code] = (503 if _code in ('pack_missing', 'closed', 'image_unavailable') else 422,
-                        _code in ('busy_video', 'unknown_job', 'closed', 'image_unavailable', 'worker_exit'),
+                        _code in ('busy_video', 'unknown_job', 'closed', 'image_unavailable', 'worker_exit', 'worker_stuck'),
                         _message, 'Read the picture job before submitting a corrected request with a new ref.')
 ERRORS['model_unavailable'] = (422, False, IMAGE_ERRORS['model_unavailable'],
                         'Submit the picture again with model qwen-image-2.1-turbo or without a model, using a new ref.')
@@ -314,7 +317,7 @@ def safe_details(value):
 
 
 # Picture-only codes: the people-facing sentence is the picture card's own (IMAGE_REASONS), word for word.
-IMAGE_ONLY = ('small_memory', 'busy_video', 'model_unreadable', 'device_unavailable', 'gpu_kernels_failed')
+IMAGE_ONLY = ('small_memory', 'busy_video', 'model_unreadable', 'device_unavailable', 'gpu_kernels_failed', 'worker_stuck')
 # Program-facing codes: only an Agent or a command-line client meets them, never a person as a task's failure.
 PROTOCOL_ONLY = ('forbidden', 'redirect_forbidden', 'method_not_allowed', 'unauthorized', 'no_token', 'invalid_json',
                  'unsupported_media_type', 'idempotency_conflict', 'invalid_range', 'invalid_wait', 'invalid_resume',
