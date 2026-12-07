@@ -39,8 +39,6 @@
    }
   }
  },
- "There is no image in Media to match, so this video uses {shape}.": "Unter Medien ist kein Bild zum Übernehmen vorhanden, daher verwendet dieses Video {shape}.",
- "This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.": "Dieses Seitenverhältnis und diese Auflösung liegen außerhalb des zulässigen Bereichs, daher wurde die Größe auf {width} × {height} angepasst.",
  "\nReport saved with some diagnostic information missing.": "\nBericht gespeichert, einige Diagnoseinformationen fehlen.",
  " (about {usual} on similar hardware)": " (etwa {usual} auf ähnlicher Hardware)",
  " (copy)": " (Kopie)",
@@ -5777,6 +5775,7 @@
  "There are more than 32 references; remove some before generating.": "Es gibt mehr als 32 Referenzen; entfernen Sie einige, bevor Sie generieren.",
  "There is no free sound track here": "Hier gibt es keine freie Tonspur",
  "There is no gap that can close": "Es gibt keine Lücke, die geschlossen werden kann",
+ "There is no image in Media to match, so this video uses {shape}.": "Unter Medien ist kein Bild zum Übernehmen vorhanden, daher verwendet dieses Video {shape}.",
  "There is no installation information yet. Complete installation first.": "Es liegen noch keine Installationsinformationen vor. Schließen Sie zuerst die Installation ab.",
  "There is no picture at this position. Move the playhead onto a clip.": "An dieser Position gibt es kein Bild. Verschieben Sie die Abspielposition auf einen Clip.",
  "There is no picture to save yet": "Es gibt noch kein Bild zum Speichern",
@@ -5817,6 +5816,7 @@
  "This action needs the FreeVideo page open in a browser": "Für diese Aktion muss die FreeVideo-Seite in einem Browser geöffnet sein",
  "This action was declined": "Diese Aktion wurde abgelehnt",
  "This action would overlap clips that cannot move": "Diese Aktion würde Clips überlappen, die sich nicht verschieben lassen",
+ "This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.": "Dieses Seitenverhältnis und diese Auflösung liegen außerhalb des zulässigen Bereichs, daher wurde die Größe auf {width} × {height} angepasst.",
  "This audio could not be used as is.": "Dieses Audio konnte nicht unverändert verwendet werden.",
  "This audio is longer than 2 hours. Use an audio file of 2 hours or less.": "Dieses Audio ist länger als 2 Stunden. Verwenden Sie eine Audiodatei von höchstens 2 Stunden.",
  "This audio is longer than 30 seconds. Generate it in the Create view, or use an audio file of 30 seconds or less.": "Dieses Audio ist länger als 30 Sekunden. Generieren Sie es in der Ansicht Erstellen oder verwenden Sie eine Audiodatei von höchstens 30 Sekunden.",

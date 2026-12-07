@@ -76,8 +76,6 @@
    }
   }
  },
- "There is no image in Media to match, so this video uses {shape}.": "Tidak ada gambar di Media untuk diikuti, jadi video ini memakai {shape}.",
- "This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.": "Rasio aspek dan resolusi ini di luar rentang, jadi ukurannya disesuaikan menjadi {width} × {height}.",
  "\nReport saved with some diagnostic information missing.": "\nLaporan disimpan dengan sebagian informasi diagnostik tidak tersedia.",
  " (about {usual} on similar hardware)": " (sekitar {usual} pada perangkat keras serupa)",
  " (copy)": " (salinan)",
@@ -5814,6 +5812,7 @@
  "There are more than 32 references; remove some before generating.": "Ada lebih dari 32 referensi; hapus beberapa sebelum menghasilkan.",
  "There is no free sound track here": "Tidak ada trek suara yang kosong di sini",
  "There is no gap that can close": "Tidak ada celah yang dapat dirapatkan",
+ "There is no image in Media to match, so this video uses {shape}.": "Tidak ada gambar di Media untuk diikuti, jadi video ini memakai {shape}.",
  "There is no installation information yet. Complete installation first.": "Belum ada informasi instalasi. Selesaikan instalasi terlebih dahulu.",
  "There is no picture at this position. Move the playhead onto a clip.": "Tidak ada gambar di posisi ini. Pindahkan playhead ke klip.",
  "There is no picture to save yet": "Belum ada gambar yang dapat disimpan",
@@ -5854,6 +5853,7 @@
  "This action needs the FreeVideo page open in a browser": "Tindakan ini memerlukan halaman FreeVideo yang terbuka di browser",
  "This action was declined": "Tindakan ini ditolak",
  "This action would overlap clips that cannot move": "Tindakan ini akan bertumpang tindih dengan klip yang tidak dapat dipindahkan",
+ "This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.": "Rasio aspek dan resolusi ini di luar rentang, jadi ukurannya disesuaikan menjadi {width} × {height}.",
  "This audio could not be used as is.": "Audio ini tidak dapat digunakan apa adanya.",
  "This audio is longer than 2 hours. Use an audio file of 2 hours or less.": "Audio ini lebih panjang dari 2 jam. Gunakan file audio berdurasi 2 jam atau kurang.",
  "This audio is longer than 30 seconds. Generate it in the Create view, or use an audio file of 30 seconds or less.": "Audio ini lebih panjang dari 30 detik. Buat di tampilan “Buat”, atau gunakan file audio berdurasi 30 detik atau kurang.",

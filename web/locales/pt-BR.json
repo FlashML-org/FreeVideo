@@ -19,8 +19,6 @@
    }
   }
  },
- "There is no image in Media to match, so this video uses {shape}.": "Não há imagem em Mídia para seguir, então este vídeo usa {shape}.",
- "This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.": "Esta proporção e resolução estão fora do intervalo, então o tamanho foi ajustado para {width} × {height}.",
  "\nReport saved with some diagnostic information missing.": "\nRelatório salvo com algumas informações de diagnóstico ausentes.",
  " (about {usual} on similar hardware)": " (cerca de {usual} em hardware semelhante)",
  " (copy)": " (cópia)",
@@ -5757,6 +5755,7 @@
  "There are more than 32 references; remove some before generating.": "Há mais de 32 referências; remova algumas antes de gerar.",
  "There is no free sound track here": "Não há faixa de áudio livre aqui",
  "There is no gap that can close": "Não há espaço vazio que possa ser fechado",
+ "There is no image in Media to match, so this video uses {shape}.": "Não há imagem em Mídia para seguir, então este vídeo usa {shape}.",
  "There is no installation information yet. Complete installation first.": "Ainda não há informações de instalação. Conclua primeiro a instalação.",
  "There is no picture at this position. Move the playhead onto a clip.": "Não há imagem nesta posição. Mova o cursor de reprodução para um clipe.",
  "There is no picture to save yet": "Ainda não há imagem para salvar",
@@ -5797,6 +5796,7 @@
  "This action needs the FreeVideo page open in a browser": "Esta ação exige a página do FreeVideo aberta em um navegador",
  "This action was declined": "Esta ação foi recusada",
  "This action would overlap clips that cannot move": "Esta ação sobreporia clipes que não podem ser movidos",
+ "This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.": "Esta proporção e resolução estão fora do intervalo, então o tamanho foi ajustado para {width} × {height}.",
  "This audio could not be used as is.": "Não foi possível usar este áudio como está.",
  "This audio is longer than 2 hours. Use an audio file of 2 hours or less.": "Este áudio tem mais de 2 horas. Use um arquivo de áudio de 2 horas ou menos.",
  "This audio is longer than 30 seconds. Generate it in the Create view, or use an audio file of 30 seconds or less.": "Este áudio tem mais de 30 segundos. Gere-o na tela Criar ou use um arquivo de áudio de 30 segundos ou menos.",

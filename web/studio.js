@@ -1127,7 +1127,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         pixels = next;
         if (![...mp.options].some(option => Number(option.value) === pixels)) { const option = el('option', `${pixels.toFixed(2)} MP`); option.value = pixels; mp.append(option); }
         mp.value = String(pixels);
-        try { const note = applySize(); if (note) status.textContent = note; if (pixels !== 1) legacyOption?.remove(); status.dataset.error = 'false'; }
+        try { status.textContent = applySize(); if (pixels !== 1) legacyOption?.remove(); status.dataset.error = 'false'; }
         catch (error) { pixels = previous; mp.value = String(previous); syncResolutionLabel(); status.dataset.error = 'true'; status.textContent = userMessage(error, t, t('Could not change the resolution. Try again.', '未能更改清晰度，请重试。')); }
     }
     for (const preset of PRESET_PIXELS) {
@@ -2614,6 +2614,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
         },
     }));
     const queueController = studioQueues.get(node);
+    // What Generate changed about the size: the progress events keep it on the status line until the size changes.
+    let sentSizeNote = '';
     let chainWasActive = false, stopNote = '';
     chainController = createStudioChain({api, node, onProgress: (message, chain) => {
             const position = chainPosition(chain, message);
@@ -3330,7 +3332,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const onAccepted = () => { accepted = true; neverGenerated = false; paintExamples(); };
         try {
             stopNote = ''; lastQueueError = null; failure.clear(); node.freevideoFailure = ''; node.freevideoFailureReport = null;
-            capturing = true; updateRunButton(); status.dataset.error = 'false'; runOptions.open = false;
+            capturing = true; updateRunButton(); status.dataset.error = 'false'; runOptions.open = false; sentSizeNote = '';
             lengthControl.freeze();
             // Lines are sent as written: an enhanced rewrite would merge them into one description.
             // While a task runs, the rewrite goes with the request and is made when its turn comes (queuedRewrite).
@@ -3420,6 +3422,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
                 set(node, 'seed', next); seed.value = next;
             }
             if (!queueController.state().error) {
+                sentSizeNote = sizeNote;
                 status.textContent = [held
                     ? t('The FreeVideo node was off in Nodes view. It has been turned back on.', 'FreeVideo 节点在节点视图里是关闭的，已自动打开。') : '', sizeNote, lineNote].filter(Boolean).join(' ');
                 if (lineNote || sizeNote) holdAt(status);
@@ -3478,6 +3481,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     }
     function applySize() {
         if (dimensionsLinked || extension.source) return '';
+        sentSizeNote = '';
         const {width: w, height: h, clamped} = fittedDimensions(pixels, ratio);
         set(node, 'width', w); set(node, 'height', h); node.properties.freevideo_aspect = selected; node.properties.freevideo_pixels = pixels; syncCanvasSize();
         if (studioShapes(t).some(([id]) => id === selected)) node.properties.freevideo_last_shape = selected;
@@ -3566,7 +3570,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         onPreview: frame => { if (framePicker?.pop.dataset.open === 'true') showNext(frame); }});
     shapes.hidden = true; sizeTicks.hidden = true;
     resolutionField.hidden = true;
-    mp.onchange = () => { try { pixels = Number(mp.value); const note = applySize(); if (note) status.textContent = note; if (pixels !== 1) legacyOption?.remove(); } catch (error) { status.dataset.error = 'true'; status.textContent = error.message; } };
+    mp.onchange = () => { try { pixels = Number(mp.value); status.textContent = applySize(); if (pixels !== 1) legacyOption?.remove(); } catch (error) { status.dataset.error = 'true'; status.textContent = error.message; } };
     // The note describes the request just sent; once the draft changes it could read as the new one.
     const addedNote = t('Added to the queue. It starts when the current video finishes.', '已加入队列，当前视频完成后自动开始。');
     const clearAddedNote = () => { if (status.textContent === addedNote) status.textContent = ''; };
@@ -3623,7 +3627,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     cleanup.push(() => { window.removeEventListener('freevideo-media', mediaChanged); window.removeEventListener('freevideo-result', resultChanged); window.removeEventListener('freevideo-audio-blocked', originalBlockChanged); });
     const listen = (type, handler) => { api.addEventListener(type, handler); cleanup.push(() => api.removeEventListener(type, handler)); };
     listen('status', () => { syncQueue().catch(() => {}); });
-    listen('executing', e => { const id = typeof e.detail === 'object' ? e.detail?.node : e.detail; if (String(id) === String(node.id)) { if (chainController.active) { chainController.refresh(); return; } failure.clear(); node.freevideoFailure = ''; node.freevideoFailureReport = null; liveProgressAt = Date.now(); busy = true; queued = false; updateRunButton(); showProgress(node.freevideoProgress || {label: t('Preparing your video', '正在准备视频'), reset: true, new_request: true}); status.textContent = ''; } syncQueue().catch(() => {}); });
+    listen('executing', e => { const id = typeof e.detail === 'object' ? e.detail?.node : e.detail; if (String(id) === String(node.id)) { if (chainController.active) { chainController.refresh(); return; } failure.clear(); node.freevideoFailure = ''; node.freevideoFailureReport = null; liveProgressAt = Date.now(); busy = true; queued = false; updateRunButton(); showProgress(node.freevideoProgress || {label: t('Preparing your video', '正在准备视频'), reset: true, new_request: true}); status.textContent = sentSizeNote; } syncQueue().catch(() => {}); });
     const progressChanged = e => {
         if (String(e.detail.node) !== String(node.id)) return;
         if (e.detail.task_id && activePrompt && e.detail.task_id !== activePrompt) return;
@@ -3643,7 +3647,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         liveRemaining = Number.isFinite(left) ? {seconds: left, at: Date.now(), task} : liveRemaining?.task === task ? liveRemaining : null;
         enhancer.refresh();
         if (cancelling) return;
-        status.textContent = '';
+        status.textContent = sentSizeNote;
         showProgress(e.detail);
     };
     window.addEventListener('freevideo-progress', progressChanged);

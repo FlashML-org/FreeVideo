@@ -60,8 +60,6 @@
    }
   }
  },
- "There is no image in Media to match, so this video uses {shape}.": "“Medya” bölümünde izlenecek bir görsel yok, bu nedenle bu video {shape} kullanıyor.",
- "This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.": "Bu en boy oranı ve çözünürlük aralık dışında, bu nedenle boyut {width} × {height} olarak ayarlandı.",
  "\nReport saved with some diagnostic information missing.": "\nRapor kaydedildi, ancak bazı tanılama bilgileri eksik.",
  " (about {usual} on similar hardware)": " (benzer donanımda yaklaşık {usual})",
  " (copy)": " (kopya)",
@@ -5798,6 +5796,7 @@
  "There are more than 32 references; remove some before generating.": "32’den fazla referans var; üretmeden önce bazılarını kaldırın.",
  "There is no free sound track here": "Burada boş ses izi yok",
  "There is no gap that can close": "Kapatılabilecek boşluk yok",
+ "There is no image in Media to match, so this video uses {shape}.": "“Medya” bölümünde izlenecek bir görsel yok, bu nedenle bu video {shape} kullanıyor.",
  "There is no installation information yet. Complete installation first.": "Henüz kurulum bilgisi yok. Önce kurulumu tamamlayın.",
  "There is no picture at this position. Move the playhead onto a clip.": "Bu konumda görüntü yok. Oynatma kafasını bir klibin üzerine getirin.",
  "There is no picture to save yet": "Henüz kaydedilecek bir görüntü yok",
@@ -5838,6 +5837,7 @@
  "This action needs the FreeVideo page open in a browser": "Bu işlem için FreeVideo sayfasının bir tarayıcıda açık olması gerekir",
  "This action was declined": "Bu işlem reddedildi",
  "This action would overlap clips that cannot move": "Bu işlem, taşınamayan kliplerle çakışmaya neden olur",
+ "This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.": "Bu en boy oranı ve çözünürlük aralık dışında, bu nedenle boyut {width} × {height} olarak ayarlandı.",
  "This audio could not be used as is.": "Bu ses olduğu gibi kullanılamadı.",
  "This audio is longer than 2 hours. Use an audio file of 2 hours or less.": "Bu ses 2 saatten uzun. 2 saat veya daha kısa bir ses dosyası kullanın.",
  "This audio is longer than 30 seconds. Generate it in the Create view, or use an audio file of 30 seconds or less.": "Bu ses 30 saniyeden uzun. Sesi “Oluştur” görünümünde üretin veya 30 saniye ya da daha kısa bir ses dosyası kullanın.",

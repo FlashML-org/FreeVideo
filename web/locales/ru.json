@@ -60,8 +60,6 @@
    }
   }
  },
- "There is no image in Media to match, so this video uses {shape}.": "В «Медиа» нет изображения, чьи пропорции можно взять, поэтому для этого видео используется {shape}.",
- "This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.": "Это соотношение сторон и разрешение вне допустимого диапазона, поэтому размер изменён на {width} × {height}.",
  "\nReport saved with some diagnostic information missing.": "\nОтчет сохранен, но часть диагностических сведений отсутствует.",
  " (about {usual} on similar hardware)": " (около {usual} на похожем оборудовании)",
  " (copy)": " (копия)",
@@ -5798,6 +5796,7 @@
  "There are more than 32 references; remove some before generating.": "Опорных материалов больше 32; удалите часть перед генерацией.",
  "There is no free sound track here": "Здесь нет свободной звуковой дорожки",
  "There is no gap that can close": "Нет промежутков, которые можно убрать",
+ "There is no image in Media to match, so this video uses {shape}.": "В «Медиа» нет изображения, чьи пропорции можно взять, поэтому для этого видео используется {shape}.",
  "There is no installation information yet. Complete installation first.": "Сведений об установке пока нет. Сначала завершите установку.",
  "There is no picture at this position. Move the playhead onto a clip.": "В этой позиции нет изображения. Переместите позицию воспроизведения на клип.",
  "There is no picture to save yet": "Пока нечего сохранять",
@@ -5838,6 +5837,7 @@
  "This action needs the FreeVideo page open in a browser": "Для этого действия страница FreeVideo должна быть открыта в браузере",
  "This action was declined": "Это действие отклонено",
  "This action would overlap clips that cannot move": "Это действие привело бы к наложению на клипы, которые нельзя переместить",
+ "This aspect ratio and resolution are out of range, so the size was adjusted to {width} × {height}.": "Это соотношение сторон и разрешение вне допустимого диапазона, поэтому размер изменён на {width} × {height}.",
  "This audio could not be used as is.": "Это аудио не удалось использовать как есть.",
  "This audio is longer than 2 hours. Use an audio file of 2 hours or less.": "Это аудио длиннее 2 часов. Используйте аудиофайл длительностью не более 2 часов.",
  "This audio is longer than 30 seconds. Generate it in the Create view, or use an audio file of 30 seconds or less.": "Это аудио длиннее 30 секунд. Создайте его в разделе «Создание» или используйте аудиофайл длительностью не более 30 секунд.",
