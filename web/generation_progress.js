@@ -20,6 +20,7 @@ const progressFields = ['phase', 'stage', 'timing_phase', 'label', 'done', 'tota
 const ROUTE_NOTES = {
     no_request: ['This video cannot use the detailed upscale, so it uses the quick one: it has no saved prompt and seed.', '这段视频不能用精细放大，已改用快速放大：它没有保存提示词和种子。'],
     size_step: ['This video cannot use the detailed upscale, so it uses the quick one: its width or height is not a multiple of 64.', '这段视频不能用精细放大，已改用快速放大：它的宽或高不是 64 的倍数。'],
+    clip_short: ['This video cannot use the detailed upscale, so it uses the quick one: it is too short.', '这段视频不能用精细放大，已改用快速放大：它的时长太短。'],
     sound_short: ['This video cannot use the detailed upscale, so it uses the quick one: its sound ends before its pictures.', '这段视频不能用精细放大，已改用快速放大：它的声音比画面先结束。'],
 };
 // The approved substage sentences. Unknown engine labels never reach the UI.
