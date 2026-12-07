@@ -1,35 +1,70 @@
 {
   "schema": 1,
-  "product_version": "0.6.23",
+  "product_version": "0.6.24",
   "en": {
-    "summary": "0.6.23 lists, when FreeVideo is opened again, a video that was cut off by a computer restart or a power loss, leaves more graphics memory free when decoding whole pictures on Windows, makes <Audio N> in a prompt name the intended sound after a reference video with its own sound, and improves the launcher, Settings, the Create panel, generation progress and the edit view.",
+    "summary": "0.6.24 starts a picture without waiting for the video warm-up, upscales with the quick 1.5× step when the detailed one cannot run, accepts any frame rate for the 4K upscale, lists pictures cut off by a restart or a power loss, keeps more names out of diagnostic reports, and improves the Create panel, dubbing, LoRA, image editing, the launcher and Mac generation.",
     "changes": [
-      "Interrupted videos: A video cut off by a computer restart, a power loss or a forced stop is now listed in Notifications when FreeVideo is opened again, and its diagnostic report, with the graphics card's last readings, can be exported.",
-      "Pictures on Windows: Decoding a whole picture leaves more graphics memory free, and on cards with less memory the picture is decoded in tiles.",
-      "Reference sounds: When a reference video with its own sound comes before them, <Audio N> tags in a prompt now name the sound intended. Saved prompt encodings are made again once after updating.",
-      "Launcher: Export report works before an installation folder is chosen; the report then contains the launcher's logs and a summary of this computer.",
-      "Repair: When torchvision cannot load, the card offers Repair, as for other components that cannot load, and the diagnostic report lists the missing package files and the installed PyTorch versions.",
-      "Settings: When the installation check finds problems, Settings lists them under \"Fix these before installing\" instead of showing the whole log as a failure. The card keeps listing them after the list is closed, and its button's tip says installation cannot start until they are fixed.",
-      "Create panel: The menu beside Generate that chooses a video or a preview is now available in Batch and Loop as well. With a preview chosen, the key says how many previews will be added, and Loop says \"Start preview loop\"; the words fit the key in every language.",
-      "Generation progress: While a video waits for memory or for another FreeVideo task, the time left is not shown; it returns when generation continues.",
-      "Edit view: In narrow windows, Cancel stays on the Generate key when a long note above the bar takes a row of its own while a part generates, and the Generate key lent to the edit view is sized by its own words again."
+      "Pictures: A picture submitted while the video model is warming up no longer waits for the warm-up to finish. The video warm-up no longer cuts short the start-up read of the text encoder file, and idle memory readings use less CPU.",
+      "Upscale: The 4K size accepts a video of any frame rate and keeps the timing of each picture. When the detailed 1.5× step cannot run for a video, the video is upscaled with the quick 1.5× step and a line says why, instead of being refused. For a video that is not 24 fps, the quick and detailed sizes name the 4K size as the way on.",
+      "Interrupted pictures: A picture cut off by a computer restart or a power loss is listed as interrupted when FreeVideo is opened again, and its diagnostic report can be exported.",
+      "Diagnostic reports: Reports no longer contain the names of LoRA files or media files, or the names given to works, folders, scenes and characters; they say only what kind of item it was. A report made after the engine stopped says what ended it.",
+      "LoRA: When a LoRA file can no longer be found, the error and the failure card say so and give the next step, and the LoRA is switched off in its row.",
+      "Create panel: Typing in a long description stays quick. In windows 960 to 1279 px wide the settings column stays open, and in windows 720 to 959 px wide a Generate key is at the bottom of the settings rail. While Studio is generating, the preview frames under the progress bar grow into the room that is left.",
+      "Dubbing: Emptying a line in the voice panel makes that stretch silent instead of making dubbing fail, and the other changed lines are dubbed as before. The message for original audio that is too short now asks for at least 1.7 seconds.",
+      "Image editing: A mask of another size or aspect ratio is scaled to the picture instead of being refused.",
+      "Mac: Generating with the fastest level no longer stops with an error at the first step.",
+      "Launcher: After the graphics card is replaced, the resolution limits and time estimates follow the new card, and with several cards the notice names the card used for generation. A package with damaged metadata is installed again on retry. An access error now says what to check.",
+      "Video requests: A frame count that does not fit the model is rounded up and both counts are reported, also through the API and the command line. A depth reference video whose file gives no average frame rate uses the detected rate."
     ]
   },
   "zh": {
-    "summary": "0.6.23 让因电脑重启或断电而中断的视频在重新打开 FreeVideo 后列出，在 Windows 上整张解码图片时留出更多显存，修复参考视频自带声音时提示词中 <Audio N> 指错声音的问题，并改进了启动器、设置、创作面板、生成进度和剪辑视图。",
+    "summary": "0.6.24 让图片不必等视频预热结束就开始，精细 1.5× 放大无法运行时改用快速 1.5× 放大，4K 放大支持任意帧率，列出因电脑重启或断电而中断的图片，让诊断报告不再包含更多名称，并改进了创作面板、配音、LoRA、图像编辑、启动器和 Mac 上的生成。",
     "changes": [
-      "中断的视频：视频生成因电脑重启、断电或程序被强行结束而中断时，重新打开 FreeVideo 后会在通知中列出，并可导出这次的诊断报告（带中断前的显卡采样）。",
-      "Windows 上的图片：整张解码图片时留出更多显存；显存较小的显卡改为分块解码。",
-      "参考声音：前面有自带声音的参考视频时，提示词中的 <Audio N> 现在指向想要的那段声音。更新后，已保存的提示词编码会重新生成一次。",
-      "启动器：还没选择安装文件夹时也能导出报告，报告中包含启动器的日志和这台电脑的概况。",
-      "修复：torchvision 无法载入时，卡片会像其他无法载入的组件一样提供“修复”，诊断报告会列出缺少的包文件和已安装的 PyTorch 各版本。",
-      "设置：安装检查发现问题时，设置页会在“安装前需要先处理”下列出，不再把整段日志当作失败显示。关闭清单后卡片上仍列出这些问题，按钮的提示写明问题解决前无法开始安装。",
-      "创作面板：“生成”旁选择视频或预览的菜单，现在在“批量”和“循环”中也可用。选了预览时，按键会写明将添加几个预览，“循环”显示“开始循环预览”；各语言的文字都能放进按键。",
-      "生成进度：视频在等待内存或等待 FreeVideo 的其他任务时，不显示剩余时间，继续生成后恢复显示。",
-      "剪辑视图：窄窗口下片段生成时，上方较长的提示单独占一行，“取消”仍留在“生成”键上；借给剪辑视图的“生成”键重新按自己的文字确定大小。"
+      "图片：视频模型预热时提交的图片，不再等预热结束才开始。视频预热不再打断启动时对文本编码器文件的预读，空闲时读取内存占用的 CPU 更少。",
+      "放大：4K 尺寸支持任意帧率的视频，并保留每一帧原来的时间。视频无法做精细 1.5× 放大时，改用快速 1.5× 放大并写明原因，不再拒绝。遇到不是 24 fps 的视频，快速和精细尺寸会指出可以改用 4K 尺寸。",
+      "中断的图片：图片生成因电脑重启或断电而中断时，重新打开 FreeVideo 后会列为已中断，并可导出这次的诊断报告。",
+      "诊断报告：报告中不再包含 LoRA 文件名、素材文件名，以及给作品、文件夹、场景和角色起的名称，只写明它是哪一类。引擎停止后导出的报告会写明是什么结束了引擎。",
+      "LoRA：LoRA 文件找不到时，错误信息和失败卡片会说明并给出下一步，并在所在的行里关闭这个 LoRA。",
+      "创作面板：描述很长时输入仍然流畅。窗口宽 960 到 1279 像素时设置栏保持展开；宽 720 到 959 像素时，设置栏底部有“生成”键。Studio 生成时，进度条下的预览小图会随剩余空间放大。",
+      "配音：在声音面板里清空一行，这一段会变成静音，不再导致配音失败；其他改过的行照常配音。原音太短的提示改为至少选 1.7 秒。",
+      "图像编辑：尺寸或宽高比不同的遮罩会缩放到图片大小，不再被拒绝。",
+      "Mac：用最快档生成时，不再在第一步报错停止。",
+      "启动器：更换显卡后，分辨率上限和时间估算会跟随新显卡；有多块显卡时，提示会写明生成用的是哪一块。元数据损坏的包在重试时会重新安装。权限错误现在会说明要检查什么。",
+      "视频请求：不符合模型要求的帧数会向上取整，并同时报告两个数，通过 API 和命令行也一样。深度参考视频的文件没有给出平均帧率时，使用检测到的帧率。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.6.23",
+      "en": {
+        "summary": "0.6.23 lists, when FreeVideo is opened again, a video that was cut off by a computer restart or a power loss, leaves more graphics memory free when decoding whole pictures on Windows, makes <Audio N> in a prompt name the intended sound after a reference video with its own sound, and improves the launcher, Settings, the Create panel, generation progress and the edit view.",
+        "changes": [
+          "Interrupted videos: A video cut off by a computer restart, a power loss or a forced stop is now listed in Notifications when FreeVideo is opened again, and its diagnostic report, with the graphics card's last readings, can be exported.",
+          "Pictures on Windows: Decoding a whole picture leaves more graphics memory free, and on cards with less memory the picture is decoded in tiles.",
+          "Reference sounds: When a reference video with its own sound comes before them, <Audio N> tags in a prompt now name the sound intended. Saved prompt encodings are made again once after updating.",
+          "Launcher: Export report works before an installation folder is chosen; the report then contains the launcher's logs and a summary of this computer.",
+          "Repair: When torchvision cannot load, the card offers Repair, as for other components that cannot load, and the diagnostic report lists the missing package files and the installed PyTorch versions.",
+          "Settings: When the installation check finds problems, Settings lists them under \"Fix these before installing\" instead of showing the whole log as a failure. The card keeps listing them after the list is closed, and its button's tip says installation cannot start until they are fixed.",
+          "Create panel: The menu beside Generate that chooses a video or a preview is now available in Batch and Loop as well. With a preview chosen, the key says how many previews will be added, and Loop says \"Start preview loop\"; the words fit the key in every language.",
+          "Generation progress: While a video waits for memory or for another FreeVideo task, the time left is not shown; it returns when generation continues.",
+          "Edit view: In narrow windows, Cancel stays on the Generate key when a long note above the bar takes a row of its own while a part generates, and the Generate key lent to the edit view is sized by its own words again."
+        ]
+      },
+      "zh": {
+        "summary": "0.6.23 让因电脑重启或断电而中断的视频在重新打开 FreeVideo 后列出，在 Windows 上整张解码图片时留出更多显存，修复参考视频自带声音时提示词中 <Audio N> 指错声音的问题，并改进了启动器、设置、创作面板、生成进度和剪辑视图。",
+        "changes": [
+          "中断的视频：视频生成因电脑重启、断电或程序被强行结束而中断时，重新打开 FreeVideo 后会在通知中列出，并可导出这次的诊断报告（带中断前的显卡采样）。",
+          "Windows 上的图片：整张解码图片时留出更多显存；显存较小的显卡改为分块解码。",
+          "参考声音：前面有自带声音的参考视频时，提示词中的 <Audio N> 现在指向想要的那段声音。更新后，已保存的提示词编码会重新生成一次。",
+          "启动器：还没选择安装文件夹时也能导出报告，报告中包含启动器的日志和这台电脑的概况。",
+          "修复：torchvision 无法载入时，卡片会像其他无法载入的组件一样提供“修复”，诊断报告会列出缺少的包文件和已安装的 PyTorch 各版本。",
+          "设置：安装检查发现问题时，设置页会在“安装前需要先处理”下列出，不再把整段日志当作失败显示。关闭清单后卡片上仍列出这些问题，按钮的提示写明问题解决前无法开始安装。",
+          "创作面板：“生成”旁选择视频或预览的菜单，现在在“批量”和“循环”中也可用。选了预览时，按键会写明将添加几个预览，“循环”显示“开始循环预览”；各语言的文字都能放进按键。",
+          "生成进度：视频在等待内存或等待 FreeVideo 的其他任务时，不显示剩余时间，继续生成后恢复显示。",
+          "剪辑视图：窄窗口下片段生成时，上方较长的提示单独占一行，“取消”仍留在“生成”键上；借给剪辑视图的“生成”键重新按自己的文字确定大小。"
+        ]
+      }
+    },
     {
       "product_version": "0.6.22",
       "en": {
@@ -416,43 +451,6 @@
           "Windows 上编辑图片：当 Windows 可提交的内存所剩不多时，FreeVideo 在文本编码时少放一部分到显卡上，仍不足时再试一次，带多张参考图编辑时，文本这一步不容易再因内存不足停下。",
           "诊断报告更完整：引擎停止应答超过五秒时，FreeVideo 会记下各部分当时在做什么，并随反馈和诊断报告一起带出，便于找出原因。",
           "反馈和诊断报告里，输入框中的短内容不再改坏“2.00 GiB”这类数字。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.11",
-      "en": {
-        "summary": "0.6.11 can write a prompt from a picture or a video, makes local network access and first, middle and last frames on the Mac work as expected, and no longer stops a second generation on two graphics cards with an error on Windows. Failure messages now also say what went wrong and what to do next.",
-        "changes": [
-          "Reverse prompt: in the image view and the create panel, choose a picture or a video and FreeVideo writes the description.",
-          "Fuller local network access: when FreeVideo is opened through its local network address, you can generate with reference pictures, edit generated pictures and copy prompts.",
-          "First, middle and last frames on the Mac: generating with a first, middle and last frame works on the Mac.",
-          "Two graphics cards at once: on Windows, a generation started on the second graphics card no longer stops with an error while the first one is working.",
-          "Clearer failure messages: every kind of failure says what to do next. When a prompt enhancement result is incomplete, the message says what was wrong.",
-          "More accurate driver messages: when no working driver is found, the launcher shows the graphics card it detected and tells \"driver not installed\" apart from \"driver not working\".",
-          "LoRAs and reference pictures are kept: the LoRAs and reference pictures set in the create panel are still there after FreeVideo restarts, and scene and prop cards remember the LoRAs used to make their picture.",
-          "Steadier running: FreeVideo commands use the installed program from any folder. When graphics memory runs short while the prompt is processed, FreeVideo retries once instead of failing.",
-          "Easier image models: Repair asks you first and keeps the original shared file under a new name. A download that starts while FreeVideo is installing, updating or cleaning up continues by itself when that finishes.",
-          "Saved prompts work right after an update: prompts saved before updating FreeVideo do not need to be processed again.",
-          "More reliable long video redo: after a lost or late reply, choosing \"Redo from here\" again shows the part already started instead of making another one.",
-          "A steadier first generation after an update: cleaning up old versions no longer changes the model files in use, so the first generation after an update is not interrupted by it."
-        ]
-      },
-      "zh": {
-        "summary": "0.6.11 新增从图片或视频反推提示词，局域网访问和 Mac 首中尾帧生成可以正常使用，Windows 上两张显卡同时生成也不再报错停下。失败提示会说明原因和下一步。",
-        "changes": [
-          "反推提示词：在图像视图和创作面板中，可以选一张图片或一段视频，自动写出描述。",
-          "局域网访问更完整：通过局域网地址打开 FreeVideo 时，可以带参考图生成、编辑已生成的图片，也可以复制提示词。",
-          "Mac 首中尾帧生成：在 Mac 上同时使用首帧、中间帧和尾帧，可以正常生成。",
-          "多显卡同时生成：在 Windows 上使用两张显卡时，第二张显卡开始的生成不再因等待第一张而报错停下。",
-          "失败提示更清楚：各类失败都会说明下一步怎么做。提示词增强的结果不完整时，会写明是哪里不对。",
-          "显卡驱动提示更准确：缺少可用驱动时，启动器会显示检测到的显卡型号，并区分“未安装驱动”和“驱动未正常工作”。",
-          "LoRA 和参考图会保留：创作面板设置的 LoRA 和参考图在重启 FreeVideo 后仍在；场景卡和道具卡也会记住生成图片时用的 LoRA。",
-          "运行更稳定：从任何文件夹运行 FreeVideo 命令，都会使用已安装的程序。处理提示词时显存不足，会自动重试一次，不再直接失败。",
-          "图像模型更省心：修复时会先请您确认，原有的共用文件改名保留。FreeVideo 正在安装、更新或清理时开始的下载，会在结束后自动继续。",
-          "更新后可直接使用已保存的提示词：更新 FreeVideo 后，已保存的提示词不需要重新处理。",
-          "长视频重新生成更可靠：在网络回复丢失或延迟后再次点击“从这段重新生成”，会继续显示已经开始的那一段，不会多生成一段。",
-          "更新后第一次生成更稳定：清理旧版本时不再改动正在使用的模型文件，更新后的第一次生成不会因此中断。"
         ]
       }
     }
