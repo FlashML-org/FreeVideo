@@ -502,6 +502,12 @@ class FreeVideoGenerate(io.ComfyNode):
         if notes and PromptServer.instance is not None:
             PromptServer.instance.send_progress_text(said().rstrip('\n'), node_id)
         publish(PromptServer.instance, node_id, dict(label='Preparing video', **({} if loading else {'new_request': True})))
+        def inputs(run, canvas):
+            return kept(export(run, canvas, first=first, last=last, references=references,
+                loras=loras, conditioning=conditioning, assets=media, continuing=bool(options.get('continue_from'))))
+        # A text-only request may continue a stopped run of itself (stopped_run).
+        from .stopped_run import text_only
+        inputs.text_only = text_only(first, last, references, loras, conditioning, media)
         try:
             output = comfy_bridge.generate(text, width, height, seconds, seed, output_root,
                 metadata=metadata.get('workflow', metadata), progress=progress, two_pass=two_pass,
@@ -510,8 +516,7 @@ class FreeVideoGenerate(io.ComfyNode):
                 base_steps=base_steps, refine_steps=refine_steps, comfy_metadata=graph,
                 preview=bool(preview), refine_from=refine_from or None,
                 interrupted=memory.throw_exception_if_processing_interrupted, release_models=release,
-                export_inputs=lambda run, canvas: kept(export(run, canvas, first=first, last=last, references=references,
-                    loras=loras, conditioning=conditioning, assets=media, continuing=bool(options.get('continue_from')))),
+                export_inputs=inputs,
                 **options,
                 # Only a part that continues another can use it; other requests keep the existing bridge call.
                 **({'first_frame_reference': True} if first_frame_reference is True and options.get('continue_from') else {}),

@@ -6415,6 +6415,7 @@
  "Waiting for a reply · {s} s": "Menunggu balasan · {s} dtk",
  "Waiting for earlier tasks": "Menunggu tugas sebelumnya",
  "Waiting for free memory before the second pass": "Menunggu memori tersedia sebelum tahap kedua",
+ "Using the first pass already done, continuing with the second pass": "Memakai tahap pertama yang sudah selesai, lanjut ke tahap kedua",
  "Waiting for generation to be ready": "Menunggu pembuatan siap",
  "Waiting for scan": "Menunggu pemindaian",
  "Waiting for the GPU": "Menunggu GPU",

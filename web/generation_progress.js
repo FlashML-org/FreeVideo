@@ -28,6 +28,8 @@ const SUBACTIVITY = {
     load: ['Loading the video model', '正在载入视频模型'],
     // A Mac second pass waiting up to a minute for memory other processes give back (macos_stages.fitting_compute).
     memory_wait: ['Waiting for free memory before the second pass', '正在等待可用内存，随后开始二采'],
+    // A stopped video made again from the first pass its folder kept (stopped_run).
+    first_kept: ['Using the first pass already done, continuing with the second pass', '沿用上次已完成的第一遍，接着做第二遍'],
     first: ['Running the first step (it takes longer the first time a size is used or after an update)',
         '正在进行第一步（首次使用这个尺寸或更新后，第一步要多花一些时间）'],
     upscale: ['Upscaling the video', '正在放大画面'],
@@ -145,7 +147,7 @@ const LABEL_ACTIVITY = {
     load: ['Loading the video model', 'Loading video model', 'Loading native MPS model', 'Loading cached video model',
         'Preparing offloaded weight storage', 'Video model ready', 'Loading LoRAs', 'Preparing two-pass upscaler',
         'Low-memory mode for this GPU', 'Waiting for free memory before the second pass'],
-    refine: ['Upscaling before the second pass', 'Continuing from the preview', 'Reusing the completed first pass'],
+    refine: ['Upscaling before the second pass', 'Continuing from the preview', 'Reusing the completed first pass', 'Using the first pass already done, continuing with the second pass'],
     decode: ['Loading video VAE', 'Decoding video and audio', 'Decoding the video', 'Decoding video tiles',
         'Loading and decoding audio', 'Processing video colors', 'Decoding audio',
         'Reusing completed sampling · retrying video and audio decoding',
@@ -261,6 +263,7 @@ function baseActivityLabel(message, t, plan = {}, secondPass = false, references
         load: 'load', decode: 'decode', save: 'save',
     }[phase] || labelActivities.get(message.stage);
     if (!key) return null;
+    if (message.label === SUBACTIVITY.first_kept[0]) return {key: 'upscale', text: t(...SUBACTIVITY.first_kept)};
     if (key === 'refine') return {key: 'upscale', text: t('Second pass · upscaling', '二采 · 放大')};
     // Named encoder and post-sampling events stay distinct, even before a pause.
     const substage = SUBACTIVITY_LABELS[message.label] || (key === 'reference' ? 'reference' : null);

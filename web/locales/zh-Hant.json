@@ -6360,6 +6360,7 @@
 "Waiting for a reply · {s} s": "正在等待回覆 · {s} 秒",
 "Waiting for earlier tasks": "等待前面的任務",
 "Waiting for free memory before the second pass": "正在等待可用記憶體，隨後開始第二階段",
+"Using the first pass already done, continuing with the second pass": "沿用上次已完成的第一階段，接著做第二階段",
 "Waiting for generation to be ready": "正在等生成服務就緒",
 "Waiting for scan": "等待檢查",
 "Waiting for the GPU": "等待顯示卡",

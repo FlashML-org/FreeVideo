@@ -6399,6 +6399,7 @@
  "Waiting for a reply · {s} s": "Ожидание ответа · {s} с",
  "Waiting for earlier tasks": "Ожидание предыдущих задач",
  "Waiting for free memory before the second pass": "Ожидание свободной памяти перед вторым проходом",
+ "Using the first pass already done, continuing with the second pass": "Используется готовый первый проход, продолжаем вторым",
  "Waiting for generation to be ready": "Ожидание готовности генерации",
  "Waiting for scan": "Ожидание проверки",
  "Waiting for the GPU": "Ожидание видеокарты",

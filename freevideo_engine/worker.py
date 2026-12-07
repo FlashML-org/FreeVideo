@@ -461,6 +461,7 @@ def generate(request, resident=None):
                     preview = request.get('preview') is True
                     if preview and (request.get('resume_refine') or request.get('resume_first_pass')):
                         raise ValueError('A preview samples its own first pass')
+                    retained_first = None
                     if request.get('resume_refine'):
                         # A retry after a second-pass failure: this request's
                         # retained first pass, latent upscale and crop are
@@ -469,8 +470,16 @@ def generate(request, resident=None):
                         metrics.update(sample_stage='first_pass_load')
                         save(request['metrics'], metrics)
                         tick = time.perf_counter()
-                        latents, audio, first, lifted, reused = load_refine_input(request, torch,
-                            **({'continuation_tail_callback': restore_first} if continuable else {}))
+                        try:
+                            retained_first = load_refine_input(request, torch,
+                                **({'continuation_tail_callback': restore_first} if continuable else {}))
+                        except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
+                            if not request['resume_refine'].get('optional'):
+                                raise
+                            metrics['first_pass_not_reused'] = str(error)[:300]
+                            print(json.dumps(dict(event='stopped_first_pass_mismatch')), flush=True)
+                    if retained_first is not None:
+                        latents, audio, first, lifted, reused = retained_first
                         latents, audio = latents.to('cuda'), audio.to('cuda')
                         metrics.update(reused, sampling_passes=[first], latent_upscale=lifted,
                                        first_pass_load_seconds=time.perf_counter() - tick)
@@ -483,6 +492,7 @@ def generate(request, resident=None):
                             if resumed_progress is None:
                                 metrics['refine_resume'] = dict(steps_reused=0, reason='progress_not_usable')
                         print(json.dumps(dict(event='first_pass_reused', source_attempt=reused['first_pass_source_attempt'],
+                                              **({'source': 'stopped_run'} if request['resume_refine'].get('optional') else {}),
                                               completed_steps=sampling_plan['base_steps'],
                                               total=sampling_plan['total_steps'])), flush=True)
                     else:

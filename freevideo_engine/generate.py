@@ -1024,8 +1024,12 @@ def _run(args):
                                                    budget_is_estimate=ram_budget_is_estimate(args)))
                 conditioning_key = cache_key(encoding['prompt'], media, canvas)
                 encode_request = temporary / 'encode.json'
+                stopped = None
+                if resuming and not media:
+                    from .stopped_run import conditioning as stopped_conditioning
+                    stopped = stopped_conditioning(destination, condition, encoding)
                 encode_request.write_text(json.dumps(encoding) + '\n', encoding='utf-8')
-                cached = input_cache.get(conditioning_key, condition) if input_cache else None
+                cached = stopped or (input_cache.get(conditioning_key, condition) if input_cache else None)
                 if cached and encoder_size_mismatch(cached):
                     cached = None
                 elif cached and (cached.get('success') is not True or cached.get('conditioning_shape', [])[1:] != [5120]):
@@ -1442,7 +1446,7 @@ def _run(args):
                 # A second-pass failure keeps its completed first pass. Later
                 # retries reuse the first retained one; the worker validates
                 # its provenance and tensors again before loading it.
-                if resume_decode is None and resume_refine is None:
+                if resume_decode is None and (resume_refine is None or resume_refine.get('optional')):
                     try:
                         sample_metrics = retained / destination.with_suffix('.engine.json').name
                         sampled = json.loads(sample_metrics.read_text(encoding='utf-8'))
@@ -1480,7 +1484,11 @@ def _run(args):
             if resuming:
                 # The stopped run as attempt zero: its finished latents, its whole first pass with any refinement
                 # steps, are found as after any failed attempt. Saved first-pass steps stay where the worker looks.
-                report['resumed_run'] = dict(retained=archive(-1, dict(id='stopped-' + os.urandom(4).hex(), phase='stopped')),
+                retained = archive(-1, dict(id='stopped-' + os.urandom(4).hex(), phase='stopped'))
+                if resume_refine is not None:
+                    # Left by an earlier click: a mismatch samples the first pass again instead of failing.
+                    resume_refine['optional'] = True
+                report['resumed_run'] = dict(retained=retained,
                                              reuse_sampling=resume_decode is not None,
                                              reuse_first_pass=resume_decode is None and resume_refine is not None)
                 persist()

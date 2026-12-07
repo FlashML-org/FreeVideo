@@ -6366,6 +6366,7 @@
  "Waiting for a reply · {s} s": "Esperando respuesta · {s} s",
  "Waiting for earlier tasks": "Esperando tareas anteriores",
  "Waiting for free memory before the second pass": "Esperando memoria disponible antes de la segunda pasada",
+ "Using the first pass already done, continuing with the second pass": "Se usa la primera pasada ya hecha; se continúa con la segunda",
  "Waiting for generation to be ready": "Esperando a que la generación esté lista",
  "Waiting for scan": "Esperando la comprobación",
  "Waiting for the GPU": "Esperando a la GPU",

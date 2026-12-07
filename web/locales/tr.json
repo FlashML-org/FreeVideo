@@ -6399,6 +6399,7 @@
  "Waiting for a reply · {s} s": "Yanıt bekleniyor · {s} sn",
  "Waiting for earlier tasks": "Önceki görevler bekleniyor",
  "Waiting for free memory before the second pass": "İkinci geçişten önce boş bellek bekleniyor",
+ "Using the first pass already done, continuing with the second pass": "Daha önce tamamlanan ilk geçiş kullanılıyor, ikinci geçişle devam ediliyor",
  "Waiting for generation to be ready": "Üretimin hazır olması bekleniyor",
  "Waiting for scan": "Tarama bekleniyor",
  "Waiting for the GPU": "GPU bekleniyor",

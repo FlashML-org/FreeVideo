@@ -6420,6 +6420,7 @@
  "Waiting for a reply · {s} s": "Очікування відповіді · {s} с",
  "Waiting for earlier tasks": "Очікування попередніх завдань",
  "Waiting for free memory before the second pass": "Очікування вільної пам’яті перед другим проходом",
+ "Using the first pass already done, continuing with the second pass": "Використовується готовий перший прохід, продовжуємо другим",
  "Waiting for generation to be ready": "Очікування готовності генерації",
  "Waiting for scan": "Очікування перевірки",
  "Waiting for the GPU": "Очікування відеокарти",
