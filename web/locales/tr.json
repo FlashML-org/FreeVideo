@@ -5996,6 +5996,7 @@
  "This video cannot be extended␟这条视频不能接着生成": "Bu video uzatılamaz",
  "This video cannot be opened. If you moved the file, refresh the page.": "Bu video açılamıyor. Dosyayı taşıdıysanız sayfayı yenileyin.",
  "This video cannot be upscaled": "Bu videonun çözünürlüğü artırılamıyor",
+ "This video cannot use the detailed upscale, so it uses the quick one: it is too short.": "Bu video çözünürlüğü artırmanın ayrıntılı modunu kullanamıyor, bu yüzden hızlı olanı kullanıyor: video çok kısa.",
  "This video could not be read": "Bu video okunamadı",
  "This video kept no prompt": "Bu videoda istem saklanmamış",
  "This video kept no prompt to reuse.": "Bu videoda yeniden kullanılacak bir istem saklanmamış.",

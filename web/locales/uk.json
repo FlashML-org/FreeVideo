@@ -6017,6 +6017,7 @@
  "This video cannot be extended␟这条视频不能接着生成": "Це відео не можна подовжити",
  "This video cannot be opened. If you moved the file, refresh the page.": "Не вдається відкрити це відео. Якщо ви перемістили файл, оновіть сторінку.",
  "This video cannot be upscaled": "Для цього відео не можна підвищити роздільність",
+ "This video cannot use the detailed upscale, so it uses the quick one: it is too short.": "Це відео не підтримує режим «Підвищити роздільність» із деталізацією, тому використовується швидкий: відео надто коротке.",
  "This video could not be read": "Не вдалося прочитати це відео",
  "This video kept no prompt": "Для цього відео запит не збережено",
  "This video kept no prompt to reuse.": "Для цього відео не збережено запиту для повторного використання.",

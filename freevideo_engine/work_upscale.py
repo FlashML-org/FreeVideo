@@ -17,6 +17,9 @@ PLAN = dict(two_pass=True, base_steps=8, refine_steps=3, step_cache=None, upscal
 from .frame_upscale import NotUpscalable, packet_times, rate_of, work_request as frame_work_request
 
 
+SHORTEST_FRAMES = 39  # the detailed step's shortest clip on its 24 fps clock (original_audio.canvas_for)
+
+
 class ShortSound(ValueError):
     """The video's sound ends more than a picture before its pictures do."""
 
@@ -138,6 +141,7 @@ def audio_row(source_info):
 FRAME_ROUTE = dict(
     no_request=('This video cannot use the detailed upscale, so it uses the quick one: it has no saved prompt and seed.', '这段视频不能用精细放大，已改用快速放大：它没有保存提示词和种子。'),
     size_step=('This video cannot use the detailed upscale, so it uses the quick one: its width or height is not a multiple of 64.', '这段视频不能用精细放大，已改用快速放大：它的宽或高不是 64 的倍数。'),
+    clip_short=('This video cannot use the detailed upscale, so it uses the quick one: it is too short.', '这段视频不能用精细放大，已改用快速放大：它的时长太短。'),
     sound_short=('This video cannot use the detailed upscale, so it uses the quick one: its sound ends before its pictures.', '这段视频不能用精细放大，已改用快速放大：它的声音比画面先结束。'))
 
 
@@ -147,8 +151,13 @@ def frame_route_instead(output_directory, relative):
     either: the detailed step's own refusal stands, as the page shows it)."""
     try:
         video, _ = work_request(output_directory, relative)
-        audio_row(source(video))
-        return None
+        info = source(video)
+        if info['frames'] < SHORTEST_FRAMES:
+            # Asked of the pictures: their sound is short for the same reason, or padded past the limit by its encoder.
+            code = 'clip_short'
+        else:
+            audio_row(info)
+            return None
     except NotUpscalable as error:
         code = error.code if error.code in FRAME_ROUTE else None
     except ShortSound:

@@ -6012,6 +6012,7 @@
  "This video cannot be extended␟这条视频不能接着生成": "Video ini tidak dapat diperpanjang",
  "This video cannot be opened. If you moved the file, refresh the page.": "Video ini tidak dapat dibuka. Jika Anda memindahkan file, muat ulang halaman.",
  "This video cannot be upscaled": "Video ini tidak dapat ditingkatkan resolusinya",
+ "This video cannot use the detailed upscale, so it uses the quick one: it is too short.": "Video ini tidak bisa memakai peningkatan resolusi detail, jadi memakai yang cepat: videonya terlalu pendek.",
  "This video could not be read": "Video ini tidak dapat dibaca",
  "This video kept no prompt": "Video ini tidak menyimpan prompt",
  "This video kept no prompt to reuse.": "Video ini tidak menyimpan prompt untuk digunakan ulang.",

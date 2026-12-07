@@ -6039,6 +6039,7 @@
  "This video cannot be extended␟这条视频不能接着生成": "Cette vidéo ne peut pas être prolongée",
  "This video cannot be opened. If you moved the file, refresh the page.": "Cette vidéo ne peut pas être ouverte. Si vous avez déplacé le fichier, actualisez la page.",
  "This video cannot be upscaled": "La résolution de cette vidéo ne peut pas être augmentée",
+ "This video cannot use the detailed upscale, so it uses the quick one: it is too short.": "Cette vidéo ne peut pas utiliser le mode détaillé pour augmenter la résolution, elle utilise donc le rapide : elle est trop courte.",
  "This video could not be read": "Cette vidéo n’a pas pu être lue",
  "This video kept no prompt": "Cette vidéo n’a conservé aucun prompt",
  "This video kept no prompt to reuse.": "Cette vidéo n’a conservé aucun prompt réutilisable.",

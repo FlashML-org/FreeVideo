@@ -5996,6 +5996,7 @@
  "This video cannot be extended␟这条视频不能接着生成": "Это видео нельзя продлить",
  "This video cannot be opened. If you moved the file, refresh the page.": "Не удается открыть это видео. Если вы переместили файл, обновите страницу.",
  "This video cannot be upscaled": "Для этого видео нельзя повысить разрешение",
+ "This video cannot use the detailed upscale, so it uses the quick one: it is too short.": "Это видео не поддерживает режим «Повысить разрешение» с детализацией, поэтому используется быстрый: видео слишком короткое.",
  "This video could not be read": "Не удалось прочитать это видео",
  "This video kept no prompt": "Запрос этого видео не сохранен",
  "This video kept no prompt to reuse.": "Для этого видео не сохранен запрос для повторного использования.",
