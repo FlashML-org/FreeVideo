@@ -5619,6 +5619,7 @@
  "The preset also fills in the prompt": "Пресет також заповнює запит",
  "The preview can be set to loop in FreeVideo Settings on the computer.": "Циклічне відтворення попереднього перегляду можна ввімкнути в налаштуваннях FreeVideo на комп’ютері.",
  "The preview can be set to loop in Settings.": "У налаштуваннях можна ввімкнути циклічне відтворення попереднього перегляду.",
+ "The previous FreeVideo background process did not close, so this picture was not started. Wait a moment and try again; if it happens again, restart FreeVideo.": "Попередній фоновий процес FreeVideo не завершився, тому створення цього зображення не почалося. Зачекайте трохи й повторіть спробу; якщо це повториться, перезапустіть FreeVideo.",
  "The previous FreeVideo did not close within 10 minutes. Quit FreeVideo completely, then update again.": "Попередня версія FreeVideo не закрилася протягом 10 хвилин. Повністю закрийте FreeVideo й оновіть ще раз.",
  "The previous model's files are all kept. Choose \"Retry\" on the setup page to restore it.": "Усі файли попередньої моделі збережено. Виберіть «Повторити» на сторінці встановлення, щоб відновити її.",
  "The previous version could not be restored. Try again; if it still fails, choose \"Report a problem\".": "Не вдалося повернути попередню версію. Повторіть спробу; якщо помилка не зникає, виберіть «Повідомити про проблему».",

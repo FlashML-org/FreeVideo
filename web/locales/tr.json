@@ -5598,6 +5598,7 @@
  "The preset also fills in the prompt": "Ön ayar istemi de doldurur",
  "The preview can be set to loop in FreeVideo Settings on the computer.": "Önizleme, bilgisayardaki FreeVideo ayarlarından döngüde oynatılacak şekilde ayarlanabilir.",
  "The preview can be set to loop in Settings.": "Önizleme, Ayarlar’dan döngüde oynatılacak şekilde ayarlanabilir.",
+ "The previous FreeVideo background process did not close, so this picture was not started. Wait a moment and try again; if it happens again, restart FreeVideo.": "Önceki FreeVideo arka plan işlemi kapanmadı, bu nedenle bu görsel başlatılmadı. Biraz bekleyip yeniden deneyin; yine olursa FreeVideo’yu yeniden başlatın.",
  "The previous FreeVideo did not close within 10 minutes. Quit FreeVideo completely, then update again.": "Önceki FreeVideo 10 dakika içinde kapanmadı. FreeVideo’dan tamamen çıkın, ardından yeniden güncelleyin.",
  "The previous model's files are all kept. Choose \"Retry\" on the setup page to restore it.": "Önceki modelin tüm dosyaları korundu. Modeli geri yüklemek için kurulum sayfasında “Yeniden dene” seçeneğini seçin.",
  "The previous version could not be restored. Try again; if it still fails, choose \"Report a problem\".": "Önceki sürüme geri dönülemedi. Yeniden deneyin; sorun sürerse “Sorun bildir” seçeneğini seçin.",
