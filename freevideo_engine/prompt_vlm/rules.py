@@ -1199,11 +1199,38 @@ def without_verb(clause):
     return CJK_MANNER.sub('', clause)
 
 
+# An opening whose subject is a pronoun names nobody: said again, it only acts the same moment out after every join.
+SUBJECT_PRONOUN = re.compile(
+    r"(?:(?:and|but|so|then|now|next|later|suddenly|slowly|finally|meanwhile)\b[\s,]*|然后|接着|随后|突然|忽然|只见|这时)*"
+    r"(?:(?:he|she|they|it(?!['’]s\b|\s+(?:is|was)\b)|elle|elles|ils|er|sie|él|ellos|ellas|он|она|они|він|вона|вони)\b"
+    r"|[他她它]们?(?!的)|彼女?ら?(?!の)|(?:그|그녀|그들)(?:는|은|가|이)(?!\w))", re.I)
+ENGLISH_SELF = re.compile(r'(?:I(?!\s+\w+i\b)|You)\b')  # Not the Italian article: "I cani".
+# A clause that only says when, where or how, so the subject comes after it: "In a snowy forest, he", “清晨，她”.
+LEAD_IN = re.compile(
+    r"(?:(?:in|on|at|under|beneath|inside|outside|by|near|after|before|during|with|without|as|when|while|from|beside|"
+    r"behind|across|along|through|over|amid|then|now|later|suddenly|slowly|finally|meanwhile|next)\b"
+    r"|(?:one|that|every|the next) (?:day|night|morning|evening|afternoon)\b|\w+(?:ing|ly)\b"
+    r"|[^，,]{1,4}[，,]$|(?:在|当|随着)|[^，,在着了站坐走跑躺蹲]*(?:里|中|时|时分|时候|之后|下|边)[，,]$)", re.I)
+
+
+def pronoun_subject(opening):
+    for clause in clauses(opening):
+        if SUBJECT_PRONOUN.match(clause) or ENGLISH_SELF.match(clause) and not other_language(opening):
+            return True
+        if not LEAD_IN.match(clause):
+            break
+    return False
+
+
 def opening_words(body):
     """Who and where a description opens with, to be said again in every part: its opening sentence up to its first
-    spoken or quoted line, without the verb that brings the line in. '' when the opening is only a line."""
+    spoken or quoted line, without the verb that brings the line in. '' when the opening is only a line, or names its
+    subject by a pronoun alone."""
     body = ' '.join(body.split())
     sentence = sentences(body)[0]
+    trailed = re.split(r'(?<=…)\s*(?=[A-Z\u4e00-\u9fff])', sentence)  # "up the stairs… He lights the lamp."
+    if len(trailed) > 1:
+        sentence = trailed[0].rstrip('… ')
     at = speech_start(body, len(sentence))  # The whole description: a quoted line may run past its first sentence.
     if at < len(sentence):
         head = sentence[:at].rstrip(' :：,，')
@@ -1221,6 +1248,8 @@ def opening_words(body):
             return ''  # "Smiling, she says …": a pronoun left alone names nobody.
     sentence = sentence.strip()
     if len(plain(QUOTED.sub('', sentence))) < (2 if wide(sentence) else 3):  # Only speech.
+        return ''
+    if pronoun_subject(sentence):
         return ''
     if sentence.rstrip('”"’』」)')[-1:] in SENTENCE_END:
         return sentence
