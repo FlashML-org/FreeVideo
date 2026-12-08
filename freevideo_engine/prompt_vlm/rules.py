@@ -1152,12 +1152,19 @@ CJK_NO_NAME = re.compile('他|她|它|我|你|彼|然后|接着|随后|并|同�
                          '抬头|低头|挥|大声|小声|轻声|高声|低声|开心|高兴|兴奋|微笑')
 CJK_MANNER = re.compile('(?:(?:大声|小声|轻声|高声|低声|开心|高兴|兴奋|微笑着|笑着|激动|认真|温柔|轻轻|慢慢)[地的]?'
                         '|(?:对着?|朝着?|向着?)[^，,]{0,4})$')
+# A quote that opens its clause is a line when its speaker and their verb follow it: "Run" the old man says, 「…」と言う.
+SAID_AFTER = re.compile(
+    r"[\s,，\u2014\u2013-]*(?:(?!(?:and|while|as|but)\b)[\w'’]+\s+){0,8}?(?:says|said|asks|asked|replies|replied|shouts|"
+    r"shouted|whispers|whispered|calls|called|cries|cried|yells|yelled|mutters|muttered|murmurs|murmured|exclaims|"
+    r"exclaimed|screams|screamed|sings|sang|announces|announced|adds|added)\b|"
+    r"[\s,，]*(?:と|って)?(?!的)[^\s,，。.!?！？]{0,8}?(?:%s)" % '|'.join(CJK_SPEECH + CJK_STRONG), re.I)
 
 
 def speech_start(text):
     """Where speech starts in a description: its first [L] marker, or a quoted line no speech verb brings in (after a
-    colon, ending like a sentence, or after a comma at the end of its sentence), which is not writing named right before
-    it (a sign reads "OPEN"). A quoted name the sentence goes on after (a dog, "Biscuit", sleeps) is not one."""
+    colon, ending like a sentence or with a comma, after a comma at the end of its sentence, or followed by who says
+    it), which is not writing named right before it (a sign reads "OPEN"). A quoted name the sentence goes on after
+    (a dog, "Biscuit", sleeps) is not one."""
     found = re.search(r'\[L\d+\]', text)
     end = found.start() if found else len(text)
     for match in re.finditer('|'.join(re.escape(a) for a in dict.fromkeys(a for a, _ in QUOTES)), text[:end]):
@@ -1166,11 +1173,13 @@ def speech_start(text):
             continue
         words = next(group for group in whole.groups() if group is not None).strip()
         lead = text[:match.start()].rstrip()
-        ends_sentence = text[whole.end():].lstrip()[:1] in ('', *SENTENCE_END)
+        rest = text[whole.end():].lstrip()[:1]
+        ends_sentence = rest in ('', *SENTENCE_END) or rest.isupper()  # A new sentence without a full stop before it.
         introduced = lead.endswith((':', '：')) or lead.endswith((',', '，')) and ends_sentence
+        followed = (not lead or lead[-1] in ',，;；' + SENTENCE_END) and SAID_AFTER.match(text, whole.end())
         lead = lead.rstrip(' :：,，')
         writing = max((m.end() for m in WRITING.finditer(lead)), default=-9)
-        if writing < len(lead) - 8 and (introduced or words and words[-1] in SENTENCE_END + '…'):
+        if writing < len(lead) - 8 and (introduced or followed or words and words[-1] in SENTENCE_END + '…,，、—'):
             return match.start()
     return end
 
