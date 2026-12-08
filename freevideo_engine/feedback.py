@@ -11,7 +11,7 @@ import re
 from .exit_diagnostics import OWN_MEMORY_KEYS
 from .long_paths import AUTHORIZATION, EMAIL, ends_at_user_folder
 # What of a web address stays is one rule for every report (report_addresses); these names stay here too.
-from .report_addresses import DOWNLOAD_CONFIGS, URL, own_repositories, public_hosts, site
+from .report_addresses import DOWNLOAD_CONFIGS, URL, own_repositories, public_hosts, site, sub_addresses
 
 # The summary travels in a GitHub page address, which has to stay short.
 MAX_DIAGNOSTICS = 3000
@@ -49,8 +49,6 @@ WORDS_AFTER_FILE = re.compile(r'[:,;)\]]')
 # words before it go with the path. web/error_panel.js reads paths the same way.
 WINDOWS_CODE_AT_END = re.compile(r'(\((?:os error|WinError) \d+\)|\[WinError \d+\])\s*$', re.IGNORECASE)
 TOKEN = re.compile(r'\b[A-Za-z0-9_\-]{32,}\b')
-# One pass, so a path inside a kept address ("/-/binary/...") is not taken for a local one.
-PLACE = re.compile(PATH.pattern + '|' + URL.pattern)
 HARDWARE_KEYS = ('gpu_name', 'vram_total', 'ram_total', 'system', 'architecture', 'driver_version',
                  'torch_version', 'cuda_version')
 
@@ -80,10 +78,6 @@ def _place(match):
     name = None if ends_at_user_folder(value) else AFTER_FILE_NAME.search(last)
     words = last[name.end():] if name else ''
     return '<path>' + (words if WORDS_AFTER_FILE.match(words) else '')
-
-
-def _found(match):
-    return site(match) if match.group('scheme') else _place(match)
 
 
 # The pinned model lists FreeVideo ships. Their file names are public, and a report must say which one failed;
@@ -131,7 +125,8 @@ def _tokens_removed(value):
 
 def scrub(value):
     value = AUTHORIZATION.sub(r'\1\2\3<redacted>', str(value))
-    value = PLACE.sub(_found, value)
+    # One pass, so a path inside a kept address ("/-/binary/...") is not taken for a local one.
+    value = sub_addresses(URL, site, value, other=PATH, other_replacement=_place)
     return _tokens_removed(EMAIL.sub('<email>', value))
 
 

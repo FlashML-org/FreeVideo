@@ -36,6 +36,9 @@ NAMES = {'report.json', 'report.csv', 'inventory.json', 'case.json', 'status.jso
          'result.json', 'gpu.csv', 'ram.jsonl', 'network.jsonl', 'optimization.json', 'storage.json', 'kernel-capabilities.json'}
 SENSITIVE_FILES = frozenset(('lan-password.json', 'lan-devices.json'))
 GPU_UUID = re.compile(r'\b(?:GPU|MIG)-[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\b')
+# user:password@ in a web address. Looked for only where an @ follows: with none, a long run of colons took
+# the square of its length.
+SIGN_IN = re.compile(r'(?i)(https?://)(?=[^\s/@]*@)[^\s/@]+:[^\s/@]+@')
 SENSITIVE = re.compile(r'(?:^|[_-])(?:token|password|secret|credential|api[_-]?key)(?:$|[_-])', re.I)
 # Path-bearing fields are retained only as installation-relative names (when a
 # known report root is available) or as a basename under ``<PATH>``.  Reports
@@ -297,8 +300,8 @@ class Redactor:
         value = LORA_FILE_ERROR.sub(r'\1<LoRA file>\2', value)
         # An address keeps the path report_addresses keeps (on a repository host only FreeVideo's own
         # repositories), with no query or fragment; then no user or password, authorization or email.
-        value = report_addresses.URL.sub(report_addresses.record, value)
-        value = re.sub(r'(?i)(https?://)[^\s/@]+:[^\s/@]+@', r'\1<REDACTED>@', value)
+        value = report_addresses.sub_addresses(report_addresses.URL, report_addresses.record, value)
+        value = SIGN_IN.sub(r'\1<REDACTED>@', value)
         value = AUTHORIZATION.sub(r'\1\2\3<REDACTED>', value)
         value = EMAIL.sub('<REDACTED>', value)
         value = re.sub(r'\bhf_[A-Za-z0-9_-]{8,}\b', '<REDACTED>', value)

@@ -14,6 +14,56 @@ from urllib.parse import urlsplit
 
 # A web address: scheme, authority (user, host, port) and the rest (path, query, fragment).
 URL = re.compile(r'''\b(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)(?P<authority>[^\s/?#'"<>]*)(?P<rest>[^\s'"<>]*)''')
+
+
+def _address_from(pattern, text, pos):
+    """pattern.search(text, pos) for a pattern that starts with a word's start, a scheme and "://".
+
+    It is looked for from each "://" backwards: tried from every place, a long run of letters, dots and
+    dashes with no "://" after it takes the square of its length.
+    """
+    # The pattern's flags: ignoring case, a few letters outside ASCII are letters of a scheme too.
+    inside = re.compile(r'[A-Za-z0-9+.-]', pattern.flags).match
+    first = re.compile(r'\b[A-Za-z]', pattern.flags).search
+    colon = text.find('://', pos)
+    while colon >= 0:
+        begin = colon
+        while begin > pos and inside(text, begin - 1):
+            begin -= 1
+        start = first(text, begin, colon)
+        found = pattern.match(text, start.start()) if start else None
+        if found:
+            return found
+        colon = text.find('://', colon + 1)
+    return None
+
+
+def sub_addresses(pattern, replacement, text, other=None, other_replacement=None):
+    """pattern.sub(replacement, text) for such a pattern, in time that grows with the text's length.
+
+    With other, as (other|pattern).sub: whichever starts first is replaced, other where both do.
+    """
+    put = replacement if callable(replacement) else lambda match: match.expand(replacement)
+    address = _address_from(pattern, text, 0)
+    beside = other.search(text) if other else None
+    pieces, pos = [], 0
+    while True:
+        if address and address.start() < pos:
+            address = _address_from(pattern, text, pos)
+        if beside and beside.start() < pos:
+            beside = other.search(text, pos)
+        if beside and (not address or beside.start() <= address.start()):
+            match, write = beside, other_replacement
+        elif address:
+            match, write = address, put
+        else:
+            break
+        pieces += (text[pos:match.start()], write(match))
+        pos = match.end()
+    pieces.append(text[pos:])
+    return ''.join(pieces)
+
+
 IP_HOST = re.compile(r'^(?:\[[^\]]*\]|\d{1,3}(?:\.\d{1,3}){3})(?=:\d+$|$)')
 # The shipped files that name download addresses and repositories; their hosts are public_hosts.
 DOWNLOAD_CONFIGS = ('bootstrap_versions.json', 'curl_windows.json', 'dependencies.json', 'depth_reference_model.json',

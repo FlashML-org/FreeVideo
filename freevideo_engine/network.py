@@ -679,6 +679,24 @@ def resolution_packages(reason):
 _ANSI_ESCAPE = re.compile(r'\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
 
 
+_URL_SIGN_IN = re.compile(r'(?i)\b([a-z][a-z0-9+.-]*://)[^\s/\x27\x22]+@')
+# The second branch takes the rest of a run that holds no sign-in, so no later place in it is tried again:
+# no sign-in could be found from one. Without it, a long run of "(" took the square of its length.
+_PROXY_SIGN_IN = re.compile(r'(?<![^\s\x27\x22(=,;])(?:[^\s/:@\x27\x22]+:[^\s/\x27\x22]*@(?=[A-Za-z0-9[])()'
+                            r'|[^\s/:@\x27\x22]+(?::[^\s/\x27\x22]*)?)')
+# An address's query. It may be missing, so an address without one is read once and left as it is.
+_QUERY = re.compile(r'(?i)(https?://[^\s?\x27\x22]+)(?:\?[^\s\x27\x22]+)?')
+
+
+def _proxy_sign_in_removed(value):
+    return _PROXY_SIGN_IN.sub(lambda match: match.group(0) if match.group(1) is None else '<REDACTED>@', value)
+
+
+def _redacted_words(line):
+    """A word that holds "<REDACTED>" as that alone (one pattern for it took the square of a long word)."""
+    return re.sub(r'\S+', lambda word: '<REDACTED>' if '<REDACTED>' in word.group(0) else word.group(0), line)
+
+
 def _redact(value):
     """Report-safe text: no credentials, email addresses, URL parameters, tokens or local paths."""
     if isinstance(value, bytes):
@@ -686,14 +704,14 @@ def _redact(value):
     value = _ANSI_ESCAPE.sub('', str(value)).replace('\x00', '')
     # An address keeps the path report_addresses keeps (on a repository host only FreeVideo's own
     # repositories), with no query or fragment; its user and password go below.
-    value = report_addresses.URL.sub(report_addresses.record, value)
+    value = report_addresses.sub_addresses(report_addresses.URL, report_addresses.record, value)
     # User information in any URL (https, socks5, a token alone before @), up to
     # the last @ before the host, so a password holding an @ goes as a whole.
-    value = re.sub(r'(?i)\b([a-z][a-z0-9+.-]*://)[^\s/\x27\x22]+@', r'\1<REDACTED>@', value)
+    value = report_addresses.sub_addresses(_URL_SIGN_IN, r'\1<REDACTED>@', value)
     # A proxy written without a scheme: user:password@host[:port].
-    value = re.sub(r'(?<![^\s\x27\x22(=,;])[^\s/:@\x27\x22]+:[^\s/\x27\x22]*@(?=[A-Za-z0-9[])', '<REDACTED>@', value)
+    value = _proxy_sign_in_removed(value)
     # Query strings routinely carry signed URLs and access tokens.
-    value = re.sub(r'(?i)(https?://[^\s?\x27\x22]+)\?[^\s\x27\x22]+', r'\1', value)
+    value = _QUERY.sub(r'\1', value)
     # Any authorization value, not only a token-shaped one; then an email address on its own.
     value = AUTHORIZATION.sub(r'\1\2\3<REDACTED>', value)
     value = EMAIL.sub('<REDACTED>', value)
@@ -795,7 +813,7 @@ def failure_reason(error):
     lines = [line.strip() for line in _redact(output or head).splitlines() if line.strip()]
     returncode = exit_code(error)
     # A word that held a credential or a variable's value goes as a whole.
-    lines = [re.sub(r'\S*<REDACTED>\S*', '<REDACTED>', line) for line in lines]
+    lines = [_redacted_words(line) for line in lines]
     for line in reversed(lines):
         for name, pattern in FAILURE_CLASSES:
             if re.search(pattern, line, re.I):
