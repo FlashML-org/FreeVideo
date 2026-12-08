@@ -621,8 +621,8 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     ``resident`` overrides the planned
     layer count. ``stats`` (a dict) receives timings, the plan and the peak memory.
     ``preview`` is the sampler's ``preview_callback`` (see ``step_preview``); it never changes the picture.
-    ``enter(stage)`` names the stage a failure belongs to without moving the progress: the DiT loads after the
-    text, so a load error would otherwise be filed under the text stage.
+    ``enter(stage)`` names the stage a failure belongs to without moving the progress, for a refusal that comes
+    before the stage's first progress row.
     ``resident_endpoint`` is the video worker whose resident encoder does the text encoding. ``kept`` (a
     ``KeptModels``) holds the DiT stack and the decoder between requests. ``note(facts)`` receives the planned
     placement once, before the first step (see ``plan_facts``); it never changes the picture.
@@ -689,12 +689,14 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
                                 vision_images=[vision for _, vision in copies], resident_endpoint=resident_endpoint,
                                 release_gpu=not keep_encoder))
     stats['encode_s'] = round(time.perf_counter() - tick, 2)
+    report('encode', 1, 1)
     check()
     moments = []
     if copies:
         # Encoded before the DiT loads, so the card holds only the encoder and one batch of tiles.
         if enter is not None:
             enter('encode')
+        report('references', 0, 1)
         tick = time.perf_counter()
         if vram_gib:
             total = torch.cuda.get_device_properties(0).total_memory
@@ -709,7 +711,7 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
                      reference_encode_peak_gib=round(torch.cuda.max_memory_allocated() / 2**30, 2),
                      reference_sizes=[list(vae.size) for vae, _ in copies],
                      text_tokens=int(cond['prompt_embeds'].shape[-2]))
-    report('encode', 1, 1)
+        report('references', 1, 1)
     check()
 
     from .h3_vae import H3ImageDecoder, to_unit
@@ -741,8 +743,9 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
         # limit that also left out the kept decoder would count it twice.
         torch.cuda.set_per_process_memory_fraction(min(1.0, card_budget(vram_gib) / total))
     canvas_h, canvas_w = h3_dit.canvas_size(height, width)
-    if enter is not None:
-        enter('load')
+    # A stage of its own: the picture model often loads longer than the text takes, and the page, the time estimate
+    # and the diagnostic report all read these rows.
+    report('load', 0, 1)
     tick = time.perf_counter()
     # Read before the weights are loaded. A kept model is given back when the host no longer covers its working
     # room, and the load below then locks only what the host has now.

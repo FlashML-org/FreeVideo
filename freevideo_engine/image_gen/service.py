@@ -2293,8 +2293,10 @@ class Service:
             key = progress_model.key_for(value.get('model') or '', value['width'], value['height'], len(images))
             history = progress_model.History(Path(habit).with_name('image-stage-times.json'))
             predicted, kind = history.predict(key, bool(images))
-            context.forecast = progress_model.Forecast(predicted, kind)
-            context.forecast.update('load', 0.)
+            context.forecast = progress_model.Forecast(predicted, kind,
+                                                       order=progress_model.order_for(value.get('model')))
+            if context.forecast.stages[0] == 'load':
+                context.forecast.update('load', 0.)
             context.forecast_key, context.forecast_history = key, history
         except (KeyError, TypeError, ValueError, OSError):
             context.forecast = None
