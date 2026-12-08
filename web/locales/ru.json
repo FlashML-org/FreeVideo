@@ -6258,7 +6258,7 @@
  "Use existing ComfyUI": "Использовать существующий ComfyUI",
  "Use existing Python": "Использовать имеющуюся среду",
  "Use image generation on a Mac with 16 GB of memory or more": "Используйте генерацию изображений на компьютере Mac с оперативной памятью не менее 16 GB",
- "Use images as references, and remove video, audio and pre-encoded inputs.": "Используйте в качестве опорных изображения и удалите входы видео, звука и предварительно закодированных данных.",
+ "Use images as references, and remove video, audio and pre-encoded inputs.": "Используйте изображения в качестве опорных и удалите входы видео, звука и предварительно закодированных данных.",
  "Use images from this computer": "Использовать изображения с этого компьютера",
  "Use it as a reference image": "Использовать как опорное изображение",
  "Use it as a reference or make more like it there": "Использовать как опорное изображение или создать похожие",
