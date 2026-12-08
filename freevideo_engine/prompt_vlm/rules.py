@@ -1144,27 +1144,75 @@ def validate_split(text, value, *, strict=False):
     return parts
 
 
-def opening_words(sentence):
-    """Who and where a description opens with, to be said again in every part: the opening sentence without its
-    spoken line or the verb that brings the line in. '' when the opening is only speech."""
-    at = sentence.find('[L')
-    if at >= 0:
-        sentence = sentence[:at]
-        pieces = clauses(sentence)
-        before = sentence[:sentence.rfind(pieces[-1])] if len(pieces) > 1 else ''
-        if action(plain(before)):
-            sentence = before  # The clause that leads into the line goes with it.
-        else:
-            found = EN_SPEECH.search(sentence.rstrip(' ,，:：'))
-            cut = [found.start()] if found else []
-            tail = max(0, len(sentence) - 8)  # A Chinese or Japanese speech verb stands right before its line.
-            cut += [i for i in (sentence.find(verb, tail) for verb in CJK_SPEECH + CJK_STRONG) if i >= 0]
-            sentence = sentence[:min(cut)] if cut else sentence
-        sentence = re.sub(r'(?:\s+(?:and|then|who|as|while))*[\s,，;；:：]*$', '', sentence, flags=re.I)
+# What stands before a speech verb and names who speaks: "a little girl in yellow", "Tom", 一位老人. A pronoun, a
+# connective or a manner ("then she turns", 边跑边, 笑着) names nobody new.
+EN_NAMES = re.compile(r"(?:(?i:and|then|where|while|as|but|so)\s+)*(?:(?i:a|an|the|two|three|four|some|one|another)\s|"
+                      r"(?!(?:Then|And|Suddenly|Finally|He|She|They|It|We|You|I)\b)[A-Z]\w)")
+CJK_NO_NAME = re.compile('他|她|它|我|你|彼|然后|接着|随后|并|同时|边|一边|又|再|最后|忽然|突然|于是|还|也|对|朝|向|笑|看着|转|回头|'
+                         '抬头|低头|挥|大声|小声|轻声|高声|低声|开心|高兴|兴奋|微笑')
+CJK_MANNER = re.compile('(?:(?:大声|小声|轻声|高声|低声|开心|高兴|兴奋|微笑着|笑着|激动|认真|温柔|轻轻|慢慢)[地的]?'
+                        '|(?:对着?|朝着?|向着?)[^，,]{0,4})$')
+
+
+def speech_start(text):
+    """Where speech starts in a description: its first [L] marker, or a quoted line no speech verb brings in (after a
+    colon, ending like a sentence, or after a comma at the end of its sentence), which is not writing named right before
+    it (a sign reads "OPEN"). A quoted name the sentence goes on after (a dog, "Biscuit", sleeps) is not one."""
+    found = re.search(r'\[L\d+\]', text)
+    end = found.start() if found else len(text)
+    for match in re.finditer('|'.join(re.escape(a) for a in dict.fromkeys(a for a, _ in QUOTES)), text[:end]):
+        whole = QUOTED.match(text, match.start())
+        if not whole:
+            continue
+        words = next(group for group in whole.groups() if group is not None).strip()
+        lead = text[:match.start()].rstrip()
+        ends_sentence = text[whole.end():].lstrip()[:1] in ('', *SENTENCE_END)
+        introduced = lead.endswith((':', '：')) or lead.endswith((',', '，')) and ends_sentence
+        lead = lead.rstrip(' :：,，')
+        writing = max((m.end() for m in WRITING.finditer(lead)), default=-9)
+        if writing < len(lead) - 8 and (introduced or words and words[-1] in SENTENCE_END + '…'):
+            return match.start()
+    return end
+
+
+def without_verb(clause):
+    """The clause that leads into a line, up to its speech verb."""
+    found = EN_SPEECH.search(clause)
+    cut = found.start() if found else len(clause)
+    # A Chinese or Japanese speech verb stands right before its line; the nearest one counts (讲台上说).
+    tail = max(0, len(clause) - 6)
+    verbs = [(m.end(), m.start()) for verb in CJK_SPEECH + CJK_STRONG
+             for m in re.finditer(re.escape(verb) + ('(?![台桌座堂])' if verb == '讲' else ''), clause) if m.start() >= tail]
+    if verbs:
+        cut = min(cut, min(start for end, start in verbs if end == max(verbs)[0]))
+    cut = min([cut] + [m.start() for m in SPEECH_VERB.finditer(clause) if len(clause) - m.end() <= 24
+                       and (m.group().lower() not in AFTER_SPEECH_ENGLISH or other_language(clause))])
+    clause = re.sub(r'(?:\s+(?:and|then|who|as|while|et|und|y|e|и|і|ve))*[\s,，;；:：]*$', '', clause[:cut], flags=re.I)
+    return CJK_MANNER.sub('', clause)
+
+
+def opening_words(body):
+    """Who and where a description opens with, to be said again in every part: its opening sentence without speech or
+    the verb that brings speech in. '' when the opening is only speech."""
+    body = ' '.join(body.split())
+    sentence = sentences(body)[0]
+    at = speech_start(body)  # A quoted line may run past its first sentence, so the whole description is read.
+    if at < len(sentence):
+        head = sentence[:at].rstrip(' :：,，')
+        if not head:
+            return ''
+        last = clauses(head)[-1]
+        before = head[:head.rfind(last)]
+        said = without_verb(last)
+        names = (said and not CJK_NO_NAME.match(said)) if re.search('[\u3040-\u30ff\u4e00-\u9fff]', said) \
+            else said and other_language(body) or EN_NAMES.match(said)  # Keeping too much costs less than losing who.
+        # A clause that names nobody goes with the line, when the clauses before it say enough by themselves.
+        sentence = before + said if names or not action(plain(before)) else before
+        sentence = re.sub(r'[\s,，;；:：]*$', '', sentence)
         if re.search(r'(?<![\w])(?:he|she|they|it|we|you|i)$', sentence, re.I):
             return ''  # "Smiling, she says …": a pronoun left alone names nobody.
     sentence = sentence.strip()
-    if len(plain(QUOTED.sub('', sentence))) < 4:  # Only speech, or a quoted line nothing else is said about.
+    if len(plain(QUOTED.sub('', sentence))) < (2 if wide(sentence) else 3):  # Only speech.
         return ''
     if sentence.rstrip('”"’』」)')[-1:] in SENTENCE_END:
         return sentence
@@ -1210,7 +1258,7 @@ def order_split(value):
     events = [[] for _ in range(count)]
     for piece, part in zip(pieces, owner):
         events[part].append(piece)
-    opening = opening_words(pieces[0])
+    opening = opening_words(body)
     parts = []
     for index, event in enumerate(events):
         # A part with no sentence of its own goes on quietly instead of inventing speech.
