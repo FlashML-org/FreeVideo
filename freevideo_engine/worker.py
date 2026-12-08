@@ -149,7 +149,7 @@ def generate(request, resident=None):
             metrics['audio_context'] = continuation['audio_context']
         redo_sound = request.get('redo_audio')
         if redo_sound is not None:
-            # New sound for a finished picture: one pass, nothing continued, no sound of its own to keep.
+            # New sound for a finished picture: no second pass, nothing continued, no sound of its own to keep.
             if (continuation is not None or original_audio is not None or request.get('resume')
                     or request.get('sampling_plan', {}).get('enabled')):
                 raise ValueError('Making new sound for a video takes a single pass of its own')
@@ -769,8 +769,7 @@ def generate(request, resident=None):
                                 options.update(progress_offset=index * engine.steps, progress_total=passes * engine.steps,
                                     final_step_callback=single['final_step_callback'] if last else None,
                                     # The saved latents are those of the whole sound, once it is complete.
-                                    sampling_complete_callback=(lambda video, sound, sampled:
-                                        sampling_complete(video, join(sound), sampled)) if last else None)
+                                    sampling_complete_callback=join.checkpoint(sampling_complete) if last else None)
                             return engine.sample(request['conditioning'], seed, **options)
 
                         latents, audio, sampled = redo_audio.draw(redo_pass, redo_latents, redo_frames, request['seed'])

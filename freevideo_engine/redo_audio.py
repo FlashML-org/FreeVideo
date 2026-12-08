@@ -150,7 +150,8 @@ def draw(sample, latents, total, seed):
     """Draw the sound of every pass and join it.
 
     `sample(index, mask_data, seed, join)` runs one pass and returns (video, audio, sampled); `join(audio)`
-    is the whole sound up to the end of that pass. Returns the last video, the whole sound and the receipts
+    is the whole sound up to the end of that pass, and `join.checkpoint(save)` is `save` for the checkpoint made
+    inside the last pass: it is given the whole sound and the record of every pass. Returns the last video, the whole sound and the receipts
     of all passes as one.
     """
     import torch
@@ -167,9 +168,16 @@ def draw(sample, latents, total, seed):
                 return audio
             return torch.cat([before.to(audio.device), audio[:, :, held.shape[2]:]], dim=2)
 
+        join.checkpoint = lambda save, join=join: lambda video, audio, sampled: save(
+            video, join(audio), _together([*receipts, sampled]))
+
         video, audio, sampled = sample(index, mask_data(latent, held, ticks), (seed + index) % 2**63, join)
         sound = join(audio).cpu()
         receipts.append(sampled)
+    return video, sound, _together(receipts)
+
+
+def _together(receipts):
     result = dict(receipts[-1])
     if len(receipts) > 1:
         result['sample_seconds'] = sum(item['sample_seconds'] for item in receipts)
@@ -177,7 +185,7 @@ def draw(sample, latents, total, seed):
         for key in ('torch_peak_allocated_bytes', 'torch_peak_reserved_bytes'):
             if key in result:
                 result[key] = max(item[key] for item in receipts)
-    return video, sound, result
+    return result
 
 
 def decode_windows(decode, latents):

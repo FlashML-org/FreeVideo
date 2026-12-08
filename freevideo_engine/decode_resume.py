@@ -27,6 +27,18 @@ SAMPLE_FIELDS = ('config', 'sample_seconds', 'step_seconds', 'finite_latents', '
     'sampling_plan', 'sampling_passes', 'latent_upscale', 'refinement', 'fp8_kernel_calls', 'continuation', 'audio_context')
 
 
+def _sound_starts(metrics):
+    """The first frame of each sampling pass: one, except where a long video's sound was redone in several."""
+    redo = metrics.get('redo_audio')
+    if not isinstance(redo, dict) or 'passes' not in redo:
+        return [0]
+    from .redo_audio import pass_starts
+    starts = pass_starts(redo['frames'])
+    if len(starts) != redo['passes']:
+        raise ValueError('The recorded sound passes do not fit the video length')
+    return starts
+
+
 def completed_sampling(metrics):
     """A retained completion receipt, including interrupted sampler cleanup."""
     if not isinstance(metrics, dict) or metrics.get('success') is not False:
@@ -39,8 +51,8 @@ def completed_sampling(metrics):
     config, steps = metrics.get('config'), metrics.get('step_seconds')
     from .two_pass import steps as expected_steps
     try:
-        total = expected_steps(metrics.get('sampling_plan'))
-    except (ValueError, AttributeError, TypeError):
+        total = expected_steps(metrics.get('sampling_plan')) * len(_sound_starts(metrics))
+    except (ValueError, AttributeError, TypeError, KeyError):
         return False
     return (metrics.get('finite_latents') is True and isinstance(config, dict)
             and type(config.get('steps')) is int
@@ -206,10 +218,16 @@ def load_saved_sampling(request, torch, *, continuation_tail_callback=None):
     if (any(type(n) is not int or n <= 0 for n in (width, height, frames, fps))
             or width % 32 or height % 32 or frames % 17 != 5 or fps != 24):
         raise ValueError('Invalid retained H3 sampling geometry')
+    starts = _sound_starts(previous)
+    if len(starts) > 1:
+        from .redo_audio import pass_frames
+        if pass_frames(previous['redo_audio']['frames']) != frames:
+            raise ValueError('Retained sampling geometry differs from the request')
     # Pinned H3 contract: video C=24, spatial stride=16; stereo audio C=32
     # with 40 latent frames/s. These are also the official sampler's layouts.
     shapes = {'video': (1, 24, (frames - 5) // 17 * 5 + 2, height // 16, width // 16),
-              'audio': (2, 32, round(frames / fps * 40))}
+              # Sound redone in passes is retained whole: up to the end of the last one.
+              'audio': (2, 32, round(starts[-1] / fps * 40) + round(frames / fps * 40))}
     for key, shape in shapes.items():
         tensor = value.get(key)
         if (not isinstance(tensor, torch.Tensor) or tensor.device.type != 'cpu'
