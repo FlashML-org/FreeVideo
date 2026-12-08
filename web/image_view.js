@@ -21,7 +21,7 @@ import { openAutopilot, viewChanged, viewSwitch } from './view_navigation.js';
 import { wordmark } from './wordmark.js';
 import { keepViewSwitchPlace } from './view_switch_place.js';
 import { openReferenceMenu, removeSavedImages } from './image_library.js';
-import { BLANK_CANVAS_AREAS, createImageGenClient, fittedNote, imageGenError, imageRemainingText, imageReportBar, originStep, errorType, renderImageFailure, WAITING_TEXT } from './image_generation.js';
+import { BLANK_CANVAS_AREAS, createImageGenClient, fittedNote, promptCutNote, imageGenError, imageRemainingText, imageReportBar, originStep, errorType, renderImageFailure, WAITING_TEXT } from './image_generation.js';
 import { duration } from './generation_progress.js';
 import { randomSeed } from './studio_queue.js';
 import { createLayout } from './image_view_layout.js';
@@ -84,7 +84,7 @@ export function imageSize(ratio, tier = 'standard', same = null, model = '') {
 // references: how many pictures each model row reports it takes, as the engine does. history: rows to start with.
 // install: per model, 'missing' | 'failed' | 'downloading' to start in that state. sizes: the engine's tier list.
 export function createFakeImageClient({delay = 600, ready = {'minimax-h3-image': true, 'qwen-image-2.1-turbo': true, 'moss-image-sft': true}, fail = null, steps = 0,
-    references = {'minimax-h3-image': 0, 'qwen-image-2.1-turbo': 4, 'moss-image-sft': 0}, history = [], install = {}, sizes = ['standard', 'high'], fitted = null, bytes = 12.5e9, rate = 5e6} = {}) {
+    references = {'minimax-h3-image': 0, 'qwen-image-2.1-turbo': 4, 'moss-image-sft': 0}, history = [], install = {}, sizes = ['standard', 'high'], fitted = null, promptCut = null, bytes = 12.5e9, rate = 5e6} = {}) {
     const items = history.map(row => typeof row === 'string' ? {file: row, name: row.slice(row.lastIndexOf('/') + 1)} : row); let count = 0;
     const jobs = new Map(), state = {...ready}; const loading = new Map(), failed = new Set(Object.keys(install).filter(id => install[id] === 'failed'));
     // 'paused:<reason>' (busy_video, busy_picture, busy_engine): a download waiting for the card, until Continue.
@@ -113,7 +113,7 @@ export function createFakeImageClient({delay = 600, ready = {'minimax-h3-image':
             const preview = step ? {step, total: steps, serial: step, width: 256, height: 256} : undefined;
             if (fraction < 1) return {state: 'running', stage: fraction < .3 ? 'load' : 'sample', fraction, overall: fraction * .97, remaining_seconds: Math.max(0, (1 - fraction) * delay / 1000), report_id: 'a'.repeat(32), preview};
             const file = `freevideo-image/fake-${job}.png`; if (!items.some(i => i.file === file)) items.unshift({file, name: file.slice(15), model: row.model});
-            return {state: 'done', file, fraction: 1, report_id: 'a'.repeat(32), ...(fitted ? {fitted} : {})};
+            return {state: 'done', file, fraction: 1, report_id: 'a'.repeat(32), ...(fitted ? {fitted} : {}), ...(promptCut ? {prompt_cut: promptCut} : {})};
         },
         async previewImage(job) {
             const row = jobs.get(job); if (!steps || !row) return null;
@@ -156,7 +156,7 @@ if (typeof window !== 'undefined') window.addEventListener('freevideo-job-done',
     const source = row.meta?.source ? {source: row.meta.source, edit: row.meta.edit || 'edit'} : {};
     // The words stay in this page's memory only; the browser keeps the picture's model, size and time.
     if (text) sessionPrompts.set(row.result.file, text);
-    meta.set(row.result.file, {model: row.model || '', width: made.width, height: made.height, seconds, at: row.finished_at || Date.now(), references: row.meta?.withImages ? 1 : 0, ...source});
+    meta.set(row.result.file, {model: row.model || '', width: made.width, height: made.height, seconds, at: row.finished_at || Date.now(), references: row.meta?.withImages ? 1 : 0, ...source, ...(row.meta?.prompt_cut ? {prompt_cut: row.meta.prompt_cut} : {})});
     // An edit's words describe a change, not a picture: they stay out of the prompt history.
     if (!row.meta?.source) writeStore(HISTORY_KEY, rememberPrompt(readStore(HISTORY_KEY, []), text, {model: row.model || ''}));
     if (row.meta?.fitted?.width && row.meta?.width && row.meta.fitted.width * row.meta.fitted.height < row.meta.width * row.meta.height) {
@@ -1076,7 +1076,8 @@ export function openImageView(node, {studio = null, client: given = null, poll =
                 : pendingGenerate ? t('Installing {short}; it generates when done', '正在安装 {short}，完成后自动生成', { short: model.short }) : t('Installing {short}', '正在安装 {short}', { short: model.short }))];
         } else if (s.state === 'missing') {
             kind = 'info'; parts = [icon('cloud'), el('span', 'fv-iv-slot-tx', t('{short} is not installed; Generate installs it first', '{short} 未安装，点生成会先安装', { short: model.short }))];
-        } else if (sizeWarning()) { kind = 'warn'; parts = [icon('warn'), el('span', 'fv-iv-slot-tx', sizeWarning())]; }
+        } else if (!running && meta.get(shownFile)?.prompt_cut) { kind = 'info'; parts = [icon('info'), el('span', 'fv-iv-slot-tx', promptCutNote(meta.get(shownFile).prompt_cut, t))]; whole = true; }
+        else if (sizeWarning()) { kind = 'warn'; parts = [icon('warn'), el('span', 'fv-iv-slot-tx', sizeWarning())]; }
         else if (fitted && fitted.file === shownFile) { kind = 'info'; parts = [icon('info'), el('span', 'fv-iv-slot-tx', fittedNote(fitted, t, !!info?.unified_memory))]; }
         else parts = running ? [el('span', 'fv-iv-slot-tx', t('Generating; you can leave this view', '正在生成，可以离开这个视图'))] : [];
         slot.dataset.kind = kind; slot.replaceChildren(...parts); holdNamesIn(slot);

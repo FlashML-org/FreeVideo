@@ -3117,6 +3117,10 @@ class Service:
                                   seconds=seconds, plan=row.get('plan'), report_id=report_id)
                     if isinstance(row.get('attention'), dict):
                         result['attention'] = row['attention']
+                    # The model read only part of the description: the page says so on the picture.
+                    cut = row['plan'].get('prompt_cut') if isinstance(row.get('plan'), dict) else None
+                    if isinstance(cut, dict):
+                        result['prompt_cut'] = cut
                 with self.mutex:
                     if 'fitted' in self.state:
                         result['fitted'] = self.state['fitted']

@@ -390,6 +390,16 @@ export const QUEUE_LABELS = Object.freeze({
     image: ['Added to the queue. It starts when the previous one finishes.', '已加入队列，前面的完成后自动开始。'],
     video: ['Queued. It starts when the video finishes.', '已排队，视频生成完后自动开始。'],
 });
+// What the model could not read of a description or a layout (the engine's prompt_cut).
+export const promptCutNote = (cut, t) => cut.boxes
+    ? t('Too long for the model: it read {used} of {total} characters. Boxes left out from the end: {count}.',
+        '超出模型能读的长度：读了 {used} / {total} 字，末尾有 {count} 个框没有用上。', {used: cut.used, total: cut.total, count: cut.boxes})
+    : cut.layout
+        ? t('Too long for the model: the layout was shortened to {used} of {total} characters.',
+            '超出模型能读的长度：布局文字已缩短，读了 {used} / {total} 字。', {used: cut.used, total: cut.total})
+        : t('Too long for the model: it read only the first {used} of {total} characters.',
+            '超出模型能读的长度：只读了前 {used} / {total} 字。', {used: cut.used, total: cut.total});
+
 export const fittedNote = (size, t, unified = false) => t(...memoryWords(['Not enough GPU memory. Made at {width}\u00a0×\u00a0{height} instead.',
     '显存不足，已改为 {width}\u00a0×\u00a0{height} 生成。', { width: size.width, height: size.height }], unified));
 export const REPORT_LABELS = Object.freeze({
@@ -715,7 +725,7 @@ export function createImageGenSession({client, prepare, apply, onChange = () => 
     visible = () => globalThis.document?.visibilityState !== 'hidden', tasks = null}) {
     let epoch = 0, timer = null, infoTimer = null, disposed = false, checking = null, unwatch = null, wake = null;
     let state = {info: null, checking: false, running: false, job: null, fraction: 0, remaining: null, stage: '', error: '', report_id: null,
-        waiting: '', fitted: null};
+        waiting: '', fitted: null, cut: null};
     const emit = patch => { state = {...state, ...patch}; if (!disposed) onChange(state); };
     const failed = error => error.code === 'cancelled' ? {error: '', report_id: null, stage: '', memory: '', step: ''}
         : {error: error.code || 'generation_failed', report_id: error.report_id || null, stage: error.stage || '', step: error.step || '',
@@ -763,6 +773,7 @@ export function createImageGenSession({client, prepare, apply, onChange = () => 
             stop();
             if (row.status === 'done' && row.result?.file) {
                 void Promise.resolve(apply({file: row.result.file, fitted: row.meta?.fitted || null}, context, alive)).then(() => {
+                    if (alive() && row.meta?.prompt_cut) emit({cut: row.meta.prompt_cut});
                     if (!alive()) return;
                     forget(); tasks.placed?.(row);
                     emit({running: false, job: null, fraction: 1, stage: '', waiting: '', stopping: false, ...(row.meta?.fitted ? {fitted: row.meta.fitted} : {})});
@@ -794,6 +805,7 @@ export function createImageGenSession({client, prepare, apply, onChange = () => 
                 if (row.state === 'done') {
                     if (!row.file) throw failure(undefined, {step: 'result_missing'});
                     await apply(row, context, alive);
+                    if (alive() && row.prompt_cut) emit({cut: row.prompt_cut});
                     if (alive()) { forget(); emit({running: false, job: null, fraction: 1, stage: '', waiting: ''}); }
                 } else if (row.state === 'error') throw failure(row.error, row);
                 else timer = schedule(() => { timer = null; void poll(); }, IMAGE_GEN_POLL_MS);
@@ -832,7 +844,7 @@ export function createImageGenSession({client, prepare, apply, onChange = () => 
         if (state.running || disposed || !request.prompt.trim() || !state.info?.installed) return;
         const current = ++epoch;
         // A picture that is edited sends its reference images first; there is no job to report on yet.
-        emit({running: true, job: null, fraction: 0, stage: request.mode === 'edit' ? 'upload' : '', error: '', report_id: null, memory: '', waiting: '', fitted: null});
+        emit({running: true, job: null, fraction: 0, stage: request.mode === 'edit' ? 'upload' : '', error: '', report_id: null, memory: '', waiting: '', fitted: null, cut: null});
         const alive = () => current === epoch && !disposed;
         let sent = [], submitted = false;
         const gone = new Set();
@@ -933,12 +945,12 @@ export function createImageGenSession({client, prepare, apply, onChange = () => 
             tasks.startJobSources?.();
             if (!task || !tasks.jobs.get(job)) { forget(); return false; }
             const current = ++epoch;
-            emit({running: true, job, fraction: 0, stage: '', error: '', report_id: null, memory: '', waiting: '', fitted: null});
+            emit({running: true, job, fraction: 0, stage: '', error: '', report_id: null, memory: '', waiting: '', fitted: null, cut: null});
             follow(current, job, context);
             return true;
         }
         const current = ++epoch;
-        emit({running: true, job, fraction: 0, stage: '', error: '', report_id: null, memory: '', waiting: '', fitted: null});
+        emit({running: true, job, fraction: 0, stage: '', error: '', report_id: null, memory: '', waiting: '', fitted: null, cut: null});
         track(current, job, context, withImages, true);
         return true;
     }
@@ -953,7 +965,7 @@ export function createImageGenSession({client, prepare, apply, onChange = () => 
         ++epoch; unschedule(timer); timer = null; release();
         const job = state.job;
         forget();
-        emit({running: false, job: null, stage: '', fraction: 0, error: '', report_id: null, memory: '', waiting: '', fitted: null});
+        emit({running: false, job: null, stage: '', fraction: 0, error: '', report_id: null, memory: '', waiting: '', fitted: null, cut: null});
         return job ? cancelJob(job) : Promise.resolve();
     }
     // Start or pause the download of the image models; the reply is the new state, then polling follows it.
@@ -1203,6 +1215,7 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
                 : state.running && state.stage === 'upload' ? t('Uploading reference images', '正在上传参考图')
                 : state.running ? (state.stage === 'load' ? t('Loading the model', '加载模型') + ' '
                     : state.stage === 'encode' ? t('Reading reference images', '读取参考图') + ' ' : '') + percent
+                : state.cut ? promptCutNote(state.cut, t)
                 : state.fitted ? fittedNote(state.fitted, t, state.info?.unified_memory) : '';
         }
         note.hidden = !note.textContent;

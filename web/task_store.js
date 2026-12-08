@@ -259,6 +259,7 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
                 if (state === 'done') patch.result = {file: status.file};
                 // The size the engine fell back to (too little memory), and what a queued picture waits for (image | video).
                 if (status.fitted) patch.meta.fitted = status.fitted;
+                if (status.prompt_cut) patch.meta.prompt_cut = status.prompt_cut;
                 if (state === 'queued' && status.waiting) patch.meta.waiting = status.waiting;
                 if (state === 'failed') patch.failure = {code: status.error || 'generation_failed', report_id: status.report_id || null, stage: status.stage,
                     ...(status.error ? {} : {step: 'status'}),

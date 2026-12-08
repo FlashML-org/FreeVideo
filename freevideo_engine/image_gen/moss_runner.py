@@ -59,7 +59,7 @@ class MossRunner:
         except moss_pipeline.Cancelled:
             raise InterruptedError('cancelled') from None
         finally:
-            self.last_plan = dict(seed=seed, **{key: stats[key] for key in ('canvas', 'placement') if key in stats})
+            self.last_plan = dict(seed=seed, **{key: stats[key] for key in ('canvas', 'placement', 'prompt_cut') if key in stats})
 
     def idle(self, should_stop):
         """Nothing to prepare: the kept weights stay on the card."""

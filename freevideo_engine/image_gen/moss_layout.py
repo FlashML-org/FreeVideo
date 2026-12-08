@@ -147,4 +147,7 @@ def fit_prompt(prompt, count, limit=MAX_TOKENS):
     if drawn < longest or keep < len(items):
         total += sum(map(len, texts))
         used += sum(min(len(text), drawn) for text in texts[:keep])
-    return write(summary, boxes, drawn, keep), dict(used=used, total=total)
+    cut = dict(used=used, total=total, layout=True)
+    if keep < len(items):
+        cut['boxes'] = len(items) - keep
+    return write(summary, boxes, drawn, keep), cut
