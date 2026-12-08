@@ -493,7 +493,7 @@ class FreeVideoGenerate(io.ComfyNode):
             if not options.get('continue_from'):
                 return exported
             before = len(notes)
-            result = continued(exported, notes)
+            result = continued(exported, notes, voice=voice_reference is True)
             if len(notes) > before and PromptServer.instance is not None:
                 PromptServer.instance.send_progress_text(said().rstrip('\n'), node_id)
             return result

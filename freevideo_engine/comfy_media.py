@@ -2,7 +2,7 @@
 import logging
 from pathlib import Path
 from .comfy_assets import REFERENCE_INPUTS
-from .media_request import validate_early_steps
+from .media_request import MAX_REFERENCES, validate_early_steps
 
 
 def _image(value, path):
@@ -45,23 +45,31 @@ def _audio(value, path):
             container.mux(packet)
 
 
-def continued(exported, notes=None):
+def continued(exported, notes=None, voice=False):
     """What a continued part keeps of exported inputs: its pictures, and the LoRAs.
 
     It starts from the footage, so a first or last frame image becomes one more picture after the
     reference pictures; pre-encoded conditioning, clips and sound are left out, except a sound used
-    as is, which every part plays its own range of. When keyframes are used, notes gets one line
-    saying so."""
+    as is, which every part plays its own range of. Frame images only take the room the reference
+    limit leaves: one that does not fit is left out. notes gets a line for each thing used or left
+    out; voice says the opening voice was asked for, which also needs room."""
     media = (exported or {}).get('media') or {}
     kept = {key: value for key, value in media.items()
             if key not in ('first', 'last', 'middle', 'references', 'conditioning_info')}
     pictures = [row for row in media.get('references', []) if row.get('kind') == 'image']
     original = [row for row in media.get('references', []) if row.get('kind') == 'audio' and row.get('use') == 'original']
     keyframes = [name for name in ('first', 'last') if media.get(name)]
+    room = max(0, MAX_REFERENCES - len(pictures) - len(original))
+    keyframes, left = keyframes[:room], keyframes[room:]
     candidates = [_plain(row) for row in pictures] + [{'kind': 'image', 'path': media[name]} for name in keyframes]
     if candidates or original:
         kept['references'] = candidates + original
     lines = [continued_note(keyframes)]
+    if left:
+        lines.append('The limit is %d references, so the %s frame%s not used.' % (
+            MAX_REFERENCES, ' and '.join(left), 's are' if len(left) > 1 else ' is'))
+    if voice and not original and len(candidates) >= MAX_REFERENCES:
+        lines.append('The limit is %d references, so the opening voice is not added.' % MAX_REFERENCES)
     if media.get('middle'):
         lines.append('A continued part does not use middle frames.')
     if any(row.get('kind') != 'image' and row not in original for row in media.get('references', [])) \
