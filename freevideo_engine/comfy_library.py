@@ -389,8 +389,8 @@ _REWRITTEN = re.compile(
 _DEFINED = re.compile(r'(?:its appearance|its voice|shows the place|shows the object)\.[ \t]*\n\s*')
 _AFTER = re.compile(r'\n\s*\n|\n(?=[a-z_]+:)')
 # A structured prompt is read by its picture description, without the field name or the [Shot n] marks.
-_VISUAL_FIELD = re.compile(r'(?m)(?:^|, |body_swap:)[ \t]*(?:integrated_multimodal_description|detailed_description)[ \t]*:\s*')
-_NEXT_FIELD = re.compile(r'(?m)^[ \t]*[a-z][a-z_]*[ \t]*:')
+_VISUAL_FIELD = re.compile(r'(?m)(?:^|, |body_swap:)[^\S\n]*(?:integrated_multimodal_description|detailed_description)[^\S\n]*:\s*')
+_NEXT_FIELD = re.compile(r'(?m)^[^\S\n]*[a-z][a-z_]*[^\S\n]*:')
 _SHOT_MARK = re.compile(r'^\s*(\[[^\]\n]{1,40}\]\s*)+')
 # The first words a rewrite says of a subject: "<Subject 1> is a young woman, from <Picture 1>."
 _LOOK = re.compile(r'<Subject (\d+)>(?:\s+is\b|\s*[:=–—-])\s*([^\n,.;:(<]+)')
@@ -407,17 +407,17 @@ def typed_prompt(output_directory, identity, prompt):
         folder = _video(output_directory, identity).parent
     except (OSError, ValueError):
         return None
-    words = _kept_words(output_directory, folder, named)
+    words = _kept_words(output_directory, folder, sent, named)
     if words is None:
         words = _names_back(sent) if named else _pictured(sent)
     return _one_line(words) or None
 
 
-def _kept_words(output_directory, folder, named):
+def _kept_words(output_directory, folder, sent, named):
     """The words kept with a run: the sentence a rewrite was made from, else the box of the generate node in its saved
     workflow. A larger copy asks the video it was made from, as the box may have moved on since. None when there are
-    none, they were written for the model themselves, the prompt has names written out and they hold no "@", or the run
-    is a part of a long video."""
+    none, they were written for the model themselves, the prompt has names written out and they hold no "@", the run
+    is a part of a long video, or a background chain made it from words that are not the box's."""
     root = Path(output_directory).resolve() / 'FreeVideo'
     seen = set()
     while folder not in seen and len(seen) < 8:
@@ -446,10 +446,27 @@ def _kept_words(output_directory, folder, named):
         linked = any(isinstance(row, dict) and row.get('name') == 'text' and row.get('link') is not None
                      for row in node.get('inputs') or ())
         if not linked and isinstance(values, list) and values and isinstance(values[0], str):
-            found.add(_typed_in(node, values[0]))
+            # A part that waited its turn is started later, when the box may hold other words.
+            if not isinstance(chain, dict) or _was_sent(values[0], sent, named):
+                found.add(_typed_in(node, values[0]))
     found = [words for words in found if words.strip() and (not named or '@' in words)
              and not _DEFINITIONS.match(words) and not _REWRITTEN.match(words)]
     return found[0] if len(found) == 1 else None
+
+
+# A word, or one character of a script written without spaces; numbers, times and marks are not counted.
+_UNSPACED = r'\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff'
+_WORD = re.compile(rf'[{_UNSPACED}]|[^\W\d_{_UNSPACED}]+')
+
+
+def _was_sent(box, sent, named):
+    """Whether every word of the box is in what was sent, in the box's order. Of a rewrite, the box's first paragraph is
+    asked for: the box shows the sound under a heading of its own."""
+    if _REWRITTEN.match(sent):
+        box = box.strip().split('\n\n')[0]
+    rest = iter(_WORD.findall((_names_back(sent) if named else sent).lower()))
+    words = _WORD.findall(box.lower())
+    return bool(words) and all(word in rest for word in words)
 
 
 def _typed_in(node, box):

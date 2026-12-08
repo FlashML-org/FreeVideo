@@ -8,7 +8,7 @@
 // Moving to an engine search (GET /freevideo/library?q=) replaces the fetchers and nothing else.
 import { t, words, CN } from './context_menu.js';
 import { copyText } from './clipboard_text.js';
-import { REWRITTEN, WRITTEN_OUT } from './shown_prompt.js';
+import { REWRITTEN_ON_A_LINE, WRITTEN_OUT } from './shown_prompt.js';
 
 const browser = typeof document !== 'undefined';
 export const SEARCH_MIN = 2;
@@ -73,7 +73,7 @@ export function createSearch({fetchVideos, fetchPrompt, fetchPictures, pictureMe
     let videos = [], pictures = [], cast = [], loadedAt = 0, loading = null;
     const prompts = (() => { try { const value = JSON.parse(storage?.getItem(PROMPTS_KEY) || '{}'); return value && typeof value === 'object' ? value : {}; } catch { return {}; } })();
     // One kept as written for the model is asked for again, to be shown as it was typed.
-    for (const id of Object.keys(prompts)) if (WRITTEN_OUT.test(prompts[id]) || REWRITTEN.test(prompts[id])) delete prompts[id];
+    for (const id of Object.keys(prompts)) if (WRITTEN_OUT.test(prompts[id]) || REWRITTEN_ON_A_LINE.test(prompts[id])) delete prompts[id];
     const savePrompts = () => {
         const ids = Object.keys(prompts);
         if (ids.length > PROMPT_LIMIT) for (const id of ids.slice(0, ids.length - PROMPT_LIMIT)) delete prompts[id];

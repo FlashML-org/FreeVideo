@@ -7,15 +7,17 @@ export const WRITTEN_OUT = new RegExp(FRONT + '(?:subject_definitions: <Subject 
     + '(?:(?!\\s(?:summary|retention_analysis|detailed_description|integrated_multimodal_description):)[\\s\\S])*?'
     + '(?:<Picture \\d+> shows? its appearance[.;]|<Audio \\d+> is its voice\\.)'
     + '|(?:setting|prop): [\\s\\S]*?<Picture \\d+> shows the (?:place|object)\\.)');
-// A rewrite in its sections, to the last one.
-export const REWRITTEN = new RegExp(FRONT + '(?:subject_definitions:[\\s\\S]*?\\n\\s*)?'
-    + '(?:integrated_multimodal_description:|(?:summary:[\\s\\S]*?\\n\\s*)?retention_analysis:[\\s\\S]*?\\n\\s*detailed_description:)'
-    + '[\\s\\S]*?\\n\\s*overall_soundscape:[\\s\\S]*?\\n\\s*non_diegetic_music:');
+// A rewrite in its sections, to the last one. The search keeps a prompt on one line, where a space is what is left
+// between two sections.
+const sections = gap => new RegExp(FRONT + '(?:subject_definitions:[\\s\\S]*?' + gap + ')?'
+    + '(?:integrated_multimodal_description:|(?:summary:[\\s\\S]*?' + gap + ')?retention_analysis:[\\s\\S]*?' + gap + 'detailed_description:)'
+    + '[\\s\\S]*?' + gap + 'overall_soundscape:[\\s\\S]*?' + gap + 'non_diegetic_music:');
+export const REWRITTEN = sections('\\n\\s*'), REWRITTEN_ON_A_LINE = sections('\\s');
 // Where the definitions end, the picture description and the first words said of a subject, as in comfy_library.py.
 const DEFINED = /(?:its appearance|its voice|shows the place|shows the object)\.[ \t]*\n\s*/;
 const AFTER = /\n\s*\n|\n(?=[a-z_]+:)/;
-const VISUAL_FIELD = /(?:^|, |body_swap:)[ \t]*(?:integrated_multimodal_description|detailed_description)[ \t]*:\s*/m;
-const NEXT_FIELD = /^[ \t]*[a-z][a-z_]*[ \t]*:/m;
+const VISUAL_FIELD = /(?:^|, |body_swap:)[^\S\n]*(?:integrated_multimodal_description|detailed_description)[^\S\n]*:\s*/m;
+const NEXT_FIELD = /^[^\S\n]*[a-z][a-z_]*[^\S\n]*:/m;
 const SHOT_MARK = /^\s*(\[[^\]\n]{1,40}\]\s*)+/;
 const LOOK = /<Subject (\d+)>(?:\s+is\b|\s*[:=–—-])\s*([^\n,.;:(<]+)/g;
 
