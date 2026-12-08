@@ -1011,10 +1011,11 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const castNote = el('p', '', 'fv-prompt-cast-note'); castNote.hidden = true; castNote.setAttribute('role', 'status');
     promptTools.before(castNote);
     const showCastNote = () => {
-        const {pictures, voices} = castLeftOut(prompt.value, mediaRows(node), {continued: Boolean(extension.source)});
+        const {pictures, scenes, voices} = castLeftOut(prompt.value, mediaRows(node), {continued: Boolean(extension.source)});
         const list = names => ({names: names.join(t(', ', '、'))});
-        const said = [pictures.length ? t('{names} will appear as a name only: an extended part takes 3 reference images.', '{names} 只按名字写进提示词：接续段只带 3 张参考图。', list(pictures)) : '',
-            voices.length ? t('{names}: the voice is off. A request takes up to 3 character voices.', '{names} 的声音未启用：一次请求最多带 3 个角色声音。', list(voices)) : ''].filter(Boolean).join(' ');
+        const said = [pictures.length ? t('An extended part takes up to 3 reference images, so {names} is used by name only.', '接续段最多带 3 张参考图，{names} 只按名字写进提示词。', list(pictures)) : '',
+            scenes.length ? t('An extended part keeps one scene, so {names} is used by name only.', '接续段只保留一个场景，{names} 只按名字写进提示词。', list(scenes)) : '',
+            voices.length ? t('A request takes up to 3 character voices, so the voice of {names} is not used this time.', '一次请求最多带 3 个角色的声音，{names} 的声音这次不使用。', list(voices)) : ''].filter(Boolean).join(' ');
         if (castNote.textContent !== said) castNote.textContent = said;
         castNote.hidden = !said;
     };

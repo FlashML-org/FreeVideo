@@ -151,7 +151,7 @@ export function expandCast(text, rows, {active = true, continued = false} = {}) 
         result += `<Subject ${number}>`;
     }
     result += text.slice(at);
-    const places = placed.slice(0, 1).map(place => {
+    const places = placed.map(place => {
         const number = place.rows.map(index => numbers.get(index)).filter(Boolean)[0];
         const description = String(place.description || '').trim().replace(/\.+$/, '');
         return `setting: ${place.name}${description ? ': ' + description : ''}. <Picture ${number}> shows the place.`;
@@ -208,19 +208,19 @@ export function cardPictures(card) {
 
 const cardVoices = list => list.filter(row => enabled(row) && row.role === 'reference' && row.cast?.id && AUDIO.test(row.file || '')).length;
 
-// What a mention in the text does not bring along: names of cards whose pictures a continued part does not keep, and of
-// characters whose voice is switched off. A continued part takes no voices at all.
+// What a mention in the text does not bring along: names of cards whose pictures a continued part does not keep (a second
+// scene apart, since that part keeps one scene), and of characters whose voice is switched off. A continued part takes no voices at all.
 export function castLeftOut(text, rows, {continued = false} = {}) {
     const list = Array.isArray(rows) ? rows : [];
     const present = new Set(mentionedIds(text, list)), numbers = pictureNumbers(list, continued);
-    const pictures = [], voices = [];
+    const pictures = [], scenes = [], voices = [];
     for (const person of castInRows(list)) {
         if (!present.has(person.id)) continue;
-        if (!person.rows.some(index => numbers.has(index))) pictures.push(person.handle);
+        if (!person.rows.some(index => numbers.has(index))) (person.setting ? scenes : pictures).push(person.handle);
         else if (!continued && !person.setting && !person.prop && person.voice === undefined
             && list.some(row => row?.cast?.id === person.id && AUDIO.test(row.file || ''))) voices.push(person.handle);
     }
-    return {pictures, voices};
+    return {pictures, scenes, voices};
 }
 
 // Whether a character can be mentioned now; `reason` is the one thing in the way.
@@ -231,7 +231,6 @@ export function mentionState(rows, card, count = cardPictures(card).length, {con
     count += count > 0 && card?.kind !== 'setting' && card?.kind !== 'prop' && (card?.voice === true || voiceClip(card)) && cardVoices(list) < MAX_VOICES ? 1 : 0;
     const people = castInRows(list);
     if (people.some(person => person.id === card.id)) return {ok: true, present: true};
-    if (card.kind === 'setting' && people.some(person => person.setting)) return {ok: false, reason: 'place'};
     // Faces and the place come before props in a continued part, so props alone do not take their positions.
     if (continued) {
         const taken = card.kind === 'prop' ? pictureNumbers(list).size
