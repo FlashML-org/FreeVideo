@@ -1203,14 +1203,18 @@ def without_verb(clause):
 SUBJECT_PRONOUN = re.compile(
     r"(?:(?:and|but|so|then|now|next|later|suddenly|slowly|finally|meanwhile)\b[\s,]*|然后|接着|随后|突然|忽然|只见|这时)*"
     r"(?:(?:he|she|they|it(?!['’]s\b|\s+(?:is|was)\b)|elle|elles|ils|er|sie|él|ellos|ellas|он|она|они|він|вона|вони)\b"
-    r"|[他她它]们?(?!的)|彼女?ら?(?!の)|(?:그|그녀|그들)(?:는|은|가|이)(?!\w))", re.I)
+    r"|[他她它]们?(?!的)|彼女?ら?(?![の方岸])|(?:그|그녀|그들)(?:는|은|가|이)(?!\w))", re.I)
 ENGLISH_SELF = re.compile(r'(?:I(?!\s+\w+i\b)|You)\b')  # Not the Italian article: "I cani".
 # A clause that only says when, where or how, so the subject comes after it: "In a snowy forest, he", “清晨，她”.
+# A name may end like an adverb (Emily, King Arthur) or be as short as one (小丽跳舞), so neither says so by itself.
 LEAD_IN = re.compile(
     r"(?:(?:in|on|at|under|beneath|inside|outside|by|near|after|before|during|with|without|as|when|while|from|beside|"
-    r"behind|across|along|through|over|amid|then|now|later|suddenly|slowly|finally|meanwhile|next)\b"
-    r"|(?:one|that|every|the next) (?:day|night|morning|evening|afternoon)\b|\w+(?:ing|ly)\b"
-    r"|[^，,]{1,4}[，,]$|(?:在|当|随着)|[^，,在着了站坐走跑躺蹲]*(?:里|中|时|时分|时候|之后|下|边)[，,]$)", re.I)
+    r"behind|across|along|through|over|amid|early|then|now|later|suddenly|slowly|finally|meanwhile|next)\b"
+    r"|(?:one|that|every|the next) (?:day|night|morning|evening|afternoon)\b|\w+(?:ing|ly)[，,]$"
+    r"|\w+ly \w+ing\b|\w+ing (?:out|in|on|at|into|onto|up|down|over|under|through|across|along|by|with|from|to|toward|"
+    r"towards|around|behind|beside|near|off|back|away|a|an|the|his|her|their|its)\b"
+    r"|(?:清晨|早晨|早上|上午|中午|下午|傍晚|黄昏|黎明|夜晚|深夜|晚上|第二天|次日|不久|片刻后|这天|那天|一天|某天|然后|接着|随后|突然|忽然|这时|此时)[，,]$"
+    r"|(?:在|当|随着)|[^，,在着了站坐走跑躺蹲]*(?:里|中|时|时分|时候|之后|下|边)[，,]$)", re.I)
 
 
 def pronoun_subject(opening):
