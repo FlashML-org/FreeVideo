@@ -1,6 +1,7 @@
 // Image generation's wire adapter, cancellable session and options UI. The editor
 // owns its document/history; this module inserts a result through its commands.
 import { fileLanguage, isChinese } from './i18n.js';
+import {IMAGE_MODELS} from './image_view_models.js';
 import * as commands from './image_commands.js';
 import {blankDocument, orientMatrix, rasterKinds, scaleSelection} from './image_editor_engine.js';
 import {saveReport, reportIssue, showReportTip, focusReportTip, REPORT_GONE, reportFetchError} from './report_issue.js';
@@ -394,16 +395,19 @@ export const QUEUE_LABELS = Object.freeze({
 // What the model could not read of a description or a layout (the engine's prompt_cut).
 export const promptCutNote = (cut, t) => {
     const tag = isChinese() ? '' : fileLanguage() || 'en-US', number = n => tag ? n.toLocaleString(tag) : String(n);
-    const said = {used: number(cut.used), total: number(cut.total)};
-    if (cut.boxes === 1) return t('The layout text is longer than the model can read, so {used} of {total} characters were used and the last box was left out.',
-        '布局文字超出模型能读的长度，只用了 {used} 字（共 {total} 字），最后 1 个框没有用上。', said);
-    if (cut.boxes) return t('The layout text is longer than the model can read, so {used} of {total} characters were used and the last {count} boxes were left out.',
-        '布局文字超出模型能读的长度，只用了 {used} 字（共 {total} 字），最后 {count} 个框没有用上。', {...said, count: cut.boxes});
+    // Only MOSS-Image has a window; the way forward is one of the other models.
+    const moss = IMAGE_MODELS.find(m => m.id === 'moss-image-sft'), [first, second] = IMAGE_MODELS.filter(m => m !== moss).map(m => m.short);
+    const said = {used: number(cut.used), total: number(cut.total), model: moss.short,
+        others: t('{first} or {second}', '{first} 或 {second}', {first, second})};
+    if (cut.boxes === 1) return t('{model} can read only part of layout text this long: {used} of {total} characters were used and the last box was left out. To use all of it, switch to {others}; layout boxes are not kept there.',
+        '{model} 能读的布局文字长度有限，只用了 {used} 字（共 {total} 字），最后 1 个框没有用上。如需完整读取，可改用 {others}，但改用后不保留布局框。', said);
+    if (cut.boxes) return t('{model} can read only part of layout text this long: {used} of {total} characters were used and the last {count} boxes were left out. To use all of it, switch to {others}; layout boxes are not kept there.',
+        '{model} 能读的布局文字长度有限，只用了 {used} 字（共 {total} 字），最后 {count} 个框没有用上。如需完整读取，可改用 {others}，但改用后不保留布局框。', {...said, count: cut.boxes});
     return cut.layout
-        ? t('The layout text is longer than the model can read, so it was shortened to {used} of {total} characters.',
-            '布局文字超出模型能读的长度，已缩短到 {used} 字（共 {total} 字）。', said)
-        : t('The prompt is longer than the model can read, so only the first {used} of {total} characters were used.',
-            '提示词超出模型能读的长度，只用了前 {used} 字（共 {total} 字）。', said);
+        ? t('{model} can read only part of layout text this long, so it was shortened to {used} of {total} characters. To use all of it, switch to {others}; layout boxes are not kept there.',
+            '{model} 能读的布局文字长度有限，已缩短到 {used} 字（共 {total} 字）。如需完整读取，可改用 {others}，但改用后不保留布局框。', said)
+        : t('{model} can read only part of a prompt this long: the first {used} of {total} characters were used. To use the whole prompt, switch to {others}.',
+            '{model} 能读的提示词长度有限，只用了前 {used} 字（共 {total} 字）。如需完整读取，可改用 {others}。', said);
 };
 
 export const fittedNote = (size, t, unified = false) => t(...memoryWords(['Not enough GPU memory. Made at {width}\u00a0×\u00a0{height} instead.',
