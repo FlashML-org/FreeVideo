@@ -1073,6 +1073,12 @@ class Jobs:
         """Keeps what a diagnostic report needs to tell that these rows were split without the machine's limit."""
         if self.limit_record_root is None or not source.missed:
             return
+        try:
+            self._note_assumed_limits(source, rows)
+        except Exception:
+            pass  # The jobs are already accepted; a record never changes that.
+
+    def _note_assumed_limits(self, source, rows):
         unknown = [r['spec'] for r in rows if r['kind'] == 'generate' and r['spec'].get('single_max_frames', 0) is None
                   and limit_decides_parts(r['spec'])]
         if unknown:

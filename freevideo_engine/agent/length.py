@@ -35,9 +35,24 @@ def capability_table(port, spec, *, wait=0., references=None, task=None):
         return dict(status='unavailable')
 
 
+# Whole seconds the planner admits in one run on the smallest supported machines (8 GB graphics with 16 GB RAM,
+# 8 GB Apple silicon), over every level, for a request without references or middle frames: (pixels up to, seconds).
+# No more than the 15 s assumed for an unknown limit. tests/test_agent_length.py holds the rows to the planner.
+SMALLEST_SINGLE_SECONDS = ((541696, 15), (802816, 10), (1060864, 8), (1597440, 5), (2088960, 3))
+
+
+def smallest_single_seconds(spec):
+    """The length every supported machine makes in one run; 0 where that is not known for this kind of request."""
+    media = spec.get('media') or {}
+    if spec.get('continue_from') or media.get('references') or media.get('middle'):
+        return 0  # Their size on the card follows the material, so the machine's own limit is the only answer.
+    pixels = spec['width'] * spec['height']
+    return next((seconds for most, seconds in SMALLEST_SINGLE_SECONDS if pixels <= most), 0)
+
+
 def limit_decides_parts(spec):
-    """Whether the longest single run changes how many parts this request is made in."""
-    return spec['seconds'] > 15
+    """Whether some supported machine could need this request in more than one part."""
+    return spec['seconds'] > smallest_single_seconds(spec)
 
 
 def assumed_records(root):
