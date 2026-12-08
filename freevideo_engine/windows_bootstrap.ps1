@@ -363,10 +363,17 @@ function Remove-FreeVideoPrivateText {
         $pattern = (@($parts | ForEach-Object { Get-FreeVideoNamePattern $_ }) -join '(?:[\\/]|%5C|%2F)+') + '(?![A-Za-z0-9_\-~]|\.[A-Za-z0-9_])'
         $Text = [regex]::Replace($Text, $pattern, $entry.Label, 'IgnoreCase')
     }
+    # An account or organisation folder name may hold spaces. Where a slash or a quote closes it, all of it is the name.
+    # Otherwise it ends where a message goes on, so the reason of a failure is not thrown away with the name.
+    $inside = '(?:[^\\/\r\n"''`<>|:*?\u2018\u2019\u201C\u201D]|[''\u2019](?=\w))'
+    # Bounded by what a folder name can hold, so a long line cannot make this slow.
+    $closed = $inside + '{1,255}(?<![ .])(?=[\\/"`\u201D]|[''\u2019](?!\w))'
+    $goesOn = '\s{0,8}(?:[\r\n\\/"`<>|:*?,;()\u201C\u201D\u3001\u3002\uFF08\uFF09\uFF0C\uFF1A\uFF1B]|$)|[''\u2019](?!\w)|\s{1,8}-\s|\s{1,8}[\u4E00-\u9FFF]{3}|\.?\s{0,8}$|\s{1,8}(?-i:is|was|are|has|have|does|did|do|not|could|cannot|can|will|failed|denied|and|or|for|to|from|in|on|at|already|because|exists|with|by)(?!\w)'
+    $segment = '(?:' + $closed + '|' + $inside + '{1,255}?(?=' + $goesOn + ')|' + $inside + '{1,255})'
     # A work account's OneDrive folder carries the organisation's name: "OneDrive - Name".
-    $Text = [regex]::Replace($Text, '(?i)(OneDrive(?: |%20)-(?: |%20))(?!<)(?:[^\\/\r\n"''`<>|:*?\u2018\u2019\u201C\u201D]|[''\u2019](?=\w))+', '${1}<ORG>')
+    $Text = [regex]::Replace($Text, '(?i)(OneDrive(?: |%20)-(?: |%20))(?!<)' + $segment, '${1}<ORG>')
     # Any other account folder, including the short form Windows gives it (NAME~1).
-    $Text = [regex]::Replace($Text, '(?i)([\\/]Users[\\/]+)(?!Public[\\/]|<)[^\\/\r\n"''`<>|:*?]+', '${1}<USER>')
+    $Text = [regex]::Replace($Text, '(?i)([\\/]Users[\\/]+)(?!Public[\\/]|<)' + $segment, '${1}<USER>')
     $names = @(
         @{Name = $env:USERDNSDOMAIN; Label = '<DOMAIN>'},
         @{Name = $env:USERNAME; Label = '<USER>'},
