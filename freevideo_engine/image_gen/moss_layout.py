@@ -20,10 +20,8 @@ MAX_ITEMS = 16
 MAX_CAPTION = 400
 MAX_TEXT = 200
 MAX_PALETTE = 5
-# The text encoder reads at most 4096 tokens and cuts the rest silently, which would cut the JSON. MOSS's tokenizer
-# gives about 3.5 characters a token in English and 1.7 at worst in Chinese layouts, so this stays near 2100 tokens
-# at most; ten boxes with a sentence each are 1100-1800 characters.
-MAX_CHARS = 3600
+# What MOSS's text encoder reads, chat template included; its own code cuts the rest of the whole templated string.
+MAX_TOKENS = 4096
 
 
 class LayoutError(ValueError):
@@ -38,7 +36,7 @@ class LayoutError(ValueError):
 def _words(value, limit, code, index, required=True):
     if value is None and not required:
         return None
-    if not isinstance(value, str) or (required and not value.strip()) or len(value) > limit:
+    if not isinstance(value, str) or (required and not value.strip()) or (limit is not None and len(value) > limit):
         raise LayoutError(code, index)
     return value.strip()
 
@@ -65,7 +63,7 @@ def compile_layout(caption, items, width, height):
 
     Each item: ``label`` (object, character or text), ``caption`` (what it looks like), ``text`` (the exact words, for
     a text box), optional ``palette`` (up to five colours) and ``box`` [left, top, right, bottom] as fractions."""
-    caption = _words(caption, 2000, 'invalid_prompt', None)
+    caption = _words(caption, None, 'invalid_prompt', None)
     if type(width) is not int or type(height) is not int or width <= 0 or height <= 0:
         raise LayoutError('invalid_dimensions')
     if not isinstance(items, list) or not items:
@@ -96,6 +94,45 @@ def compile_layout(caption, items, width, height):
         out.append(row)
     prompt = json.dumps({'summary': {'caption': caption}, 'items': out, 'bbox_coord_space': 'abs_centralized',
                          'bbox_format': 'yxyx'}, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
-    if len(prompt) > MAX_CHARS:
-        raise LayoutError('layout_too_long')
     return prompt
+
+
+def _longest(most, fits):
+    """The largest ``n`` in 0..``most`` with ``fits(n)``; ``fits`` holds up to some size and not past it."""
+    low, high = 0, most
+    while low < high:
+        middle = (low + high + 1) // 2
+        low, high = (middle, high) if fits(middle) else (low, middle - 1)
+    return low
+
+
+def fit_prompt(prompt, count, limit=MAX_TOKENS):
+    """``(prompt, None)`` when the encoder reads all of it, else the longest start that fits and what was used of it.
+
+    ``count`` gives the tokens of a prompt with its chat template, so the template's end is never cut. In a layout
+    only the descriptions are shortened (the whole picture's first, then the boxes'), so the JSON, every box and
+    the words to draw stay as written."""
+    if count(prompt) <= limit:
+        return prompt, None
+    try:
+        layout = json.loads(prompt)
+        caption = layout['summary']['caption']
+        captions = [item['caption'] for item in layout['items']]
+    except (ValueError, KeyError, TypeError):
+        used = _longest(len(prompt), lambda n: count(prompt[:n]) <= limit)
+        return prompt[:used], dict(used=used, total=len(prompt))
+
+    def write(summary, boxes):
+        layout['summary']['caption'] = caption[:summary]
+        for item, words in zip(layout['items'], captions):
+            item['caption'] = words[:boxes]
+        return json.dumps(layout, ensure_ascii=False, separators=(',', ':'))
+
+    most = max(map(len, captions), default=0)
+    summary = _longest(len(caption), lambda n: count(write(n, most)) <= limit)
+    boxes = most
+    if not summary:
+        boxes = _longest(most, lambda n: count(write(min(1, len(caption)), n)) <= limit)
+        summary = _longest(len(caption), lambda n: count(write(n, boxes)) <= limit)
+    total = len(caption) + sum(map(len, captions))
+    return write(summary, boxes), dict(used=summary + sum(min(len(words), boxes) for words in captions), total=total)

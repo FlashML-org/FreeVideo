@@ -135,7 +135,5 @@ def build(value, input_directory):
                    % len(people))
     for name in names:
         load(name)
-    if len(prompt) > 2000:
-        raise ValueError('invalid_prompt')
     return dict(prompt=prompt, width=width, height=height, seed=value.get('seed'), images=names,
                 **({'loras': value['loras']} if 'loras' in value else {}))

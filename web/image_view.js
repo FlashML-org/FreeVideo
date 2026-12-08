@@ -271,7 +271,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     // Prompt: the enhancer wraps the box, as on the video page.
     // Every group is open as it is (nobody folds these); when the panel has no room it scrolls.
     const promptGroup = section('prompt', {title: t('Prompt', '提示词'), iconName: 'prompt', fixed: true});
-    const prompt = el('textarea', 'fv-image-prompt fv-iv-prompt'); prompt.rows = 3; prompt.maxLength = 2000;
+    const prompt = el('textarea', 'fv-image-prompt fv-iv-prompt'); prompt.rows = 3;
     // Prompt help (the creation panel's own: switch, original and rewritten, rewrite again, back to the original,
     // download and enable, errors) for a picture: the engine rewrites in the chosen model's own style, with the
     // reference pictures the model takes in view; they are uploaded only when a rewrite runs.

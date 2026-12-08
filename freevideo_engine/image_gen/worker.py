@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from . import keep
+from . import LINE_LIMIT, keep
 from .failure import Context, classify_exception, exception_details, host_memory_shortage, safe_plan
 from .step_preview import LIMIT as PREVIEW_LIMIT
 
@@ -31,11 +31,11 @@ class Inbox:
     def read(self):
         try:
             while not self.closed.is_set():
-                line = self.stream.readline(64 * 1024 + 1)
+                line = self.stream.readline(LINE_LIMIT + 1)
                 if not line:
                     break
                 try:
-                    if len(line.encode('utf-8')) > 64 * 1024:
+                    if len(line.encode('utf-8')) > LINE_LIMIT:
                         raise ValueError('invalid_request')
                     value = json.loads(line)
                     if not isinstance(value, dict):

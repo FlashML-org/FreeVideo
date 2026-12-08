@@ -286,8 +286,7 @@ export function imageGenError(code, info, t) {
         disk_full: ['Saving the image failed: the disk is full. Free some space, then generate again.', '保存图片时出错：磁盘空间不够，空出空间后再生成。'],
         cancelled: ['Image generation was cancelled.', '已取消图像生成。'],
         invalid_request: ['The image settings are invalid. Adjust them and try again.', '图片设置有误，请调整后重试。'],
-        invalid_prompt: ['The prompt is empty, or longer than 2,000 characters once the image references are counted. Shorten it and try again.',
-            '提示词为空，或加上图片引用后超过 2000 字。请缩短提示词后重试。'],
+        invalid_prompt: ['Enter a prompt first.', '请先填写提示词。'],
         invalid_dimensions: ['The image size is outside what the chosen model supports. Change the size and try again.', '图片尺寸超出所选模型支持的范围。请调整尺寸后重试。'],
         invalid_seed: ['The seed is not valid. Clear it or use a smaller whole number, then try again.', '随机种子无效。请清空种子或改用较小的整数后重试。'],
         too_many_images: ['There are more reference images than the chosen model supports. Remove some and try again.', '参考图超过所选模型支持的数量。请减少参考图后重试。'],
@@ -295,7 +294,6 @@ export function imageGenError(code, info, t) {
             '无法写入保存图片的文件夹（ComfyUI 的 input 目录下的 freevideo-image）。请确认该目录存在、可写，且没有同名文件，然后重试。'],
         invalid_layout: ['A layout box cannot be used. Draw it larger or change its words, then generate again.', '有一个布局框无法使用。请把它画大一些或修改文字，再生成。'],
         too_many_boxes: ['A layout takes at most 8 boxes. Delete one, then generate again.', '布局最多 8 个框。请删掉一个，再生成。'],
-        layout_too_long: ['The words in the layout are too long. Shorten the lines in the boxes, then generate again.', '布局里的文字太长。请缩短框里的文字，再生成。'],
         invalid_media: ['This image cannot be read or is larger than 4096×4096 pixels. Choose another image.', '这张图片无法读取，或超过 4096×4096 像素。请换一张图片。'],
         invalid_points: ['Choose 1 to 16 points inside the image, with at least one to select (1 selects, 0 excludes).',
             '请在图片内选 1 到 16 个点，其中至少一个是选中点（1 表示选中，0 表示排除）。'],
@@ -466,7 +464,7 @@ export function pageImageReport({error, stage, step, memory, error_type} = {}, v
 export const NO_REPORT = new Set([
     'busy', 'cancelled', 'disk_full', 'duplicate_lora', 'invalid_dimensions', 'invalid_layout', 'invalid_lora_model',
     'invalid_lora_strength', 'invalid_loras', 'invalid_media', 'invalid_points', 'invalid_prompt', 'invalid_request',
-    'invalid_seed', 'layout_too_long', 'lora_not_found', 'output_unwritable', 'segment_not_installed', 'small_memory',
+    'invalid_seed', 'lora_not_found', 'output_unwritable', 'segment_not_installed', 'small_memory',
     'too_many_boxes', 'too_many_images', 'too_many_loras'
 ]);
 
@@ -1059,7 +1057,7 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
         // The button is only marked unavailable, so a click while the service is being checked is turned away here.
         const now = session.state();
         if (now.checking || !now.info?.installed) return;
-        if (!prompt.trim() || prompt.length > 2000) {
+        if (!prompt.trim()) {
             promptRequired = true; update();
             if (mounted) {
                 const {input} = mounted;
@@ -1199,10 +1197,7 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
             mounted.failureKey = null;
             note.textContent = pack ? pack.note
                 : missing ? imagePackUnavailableMessage(state.info, t)
-                // A trigger word a LoRA adds in front can take the prompt past what the engine accepts.
-                : promptRequired ? (prompt.length > 2000
-                    ? t('The prompt is over 2,000 characters. Shorten it by {count} and try again.', '提示词超过 2000 字。请缩短 {count} 字后重试。', { count: prompt.length - 2000 })
-                    : t('Enter a prompt first.', '请先填写提示词。'))
+                : promptRequired ? t('Enter a prompt first.', '请先填写提示词。')
                 : state.running && state.waiting ? t(...(QUEUE_LABELS[state.waiting] || QUEUE_LABELS.image))
                 : state.running && state.fitted ? t(...memoryWords(['Not enough GPU memory. Retrying at {width}\u00a0×\u00a0{height}',
                     '显存不足，改用 {width}\u00a0×\u00a0{height} 重试', { width: state.fitted.width, height: state.fitted.height }], state.info?.unified_memory)) + ' · ' + percent
@@ -1251,7 +1246,7 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
         const refs = el('div', null, 'fv-ie-gen-refs'); refs.setAttribute('role', 'list');
         refs.setAttribute('aria-label', t('Reference images', '参考图'));
         const box = el('div', null, 'fv-ie-gen-box');
-        const input = el('textarea', null, 'fv-ie-gen-prompt'); input.rows = 1; input.maxLength = 2000; input.value = prompt;
+        const input = el('textarea', null, 'fv-ie-gen-prompt'); input.rows = 1; input.value = prompt;
         const fold = el('div', null, 'fv-ie-gen-fold'); fold.setAttribute('aria-hidden', 'true');
         box.append(input, fold);
         loras ||= createImageLoras({t, fetchApi, el, onChange: () => mounted && update(), getPrompt: () => prompt,
@@ -1304,7 +1299,7 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
         input.addEventListener('blur', () => grow());
         input.oninput = () => {
             prompt = input.value;
-            if (prompt.trim() && prompt.length <= 2000) promptRequired = false;
+            if (prompt.trim()) promptRequired = false;
             clearAttention(); session.clearError(); grow();
         };
         input.onkeydown = event => {

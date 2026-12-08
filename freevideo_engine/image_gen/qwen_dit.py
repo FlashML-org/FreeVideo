@@ -497,11 +497,15 @@ class QwenImage21Rope(nn.Module):
         self.theta = theta
         self.axes_dim = axes_dim
 
-        pos_index = torch.arange(8192, device="cpu")
+        self.positions = 8192
+        self.freqs = self._table(self.positions)
+
+    def _table(self, positions: int) -> list[torch.Tensor]:
+        pos_index = torch.arange(positions, device="cpu")
         neg_index = torch.arange(1024, device="cpu").flip(0) * -1 - 1
-        self.freqs = [
-            torch.cat([self.rope_params(pos_index, dim, theta), self.rope_params(neg_index, dim, theta)], dim=0)
-            for dim in axes_dim
+        return [
+            torch.cat([self.rope_params(pos_index, dim, self.theta), self.rope_params(neg_index, dim, self.theta)], dim=0)
+            for dim in self.axes_dim
         ]
 
     def rope_params(self, index: torch.Tensor, dim: int, theta: int = 10000) -> torch.Tensor:
@@ -540,6 +544,13 @@ class QwenImage21Rope(nn.Module):
         width_index = frame_index.clone()
         height_index[image_pad_mask] = torch.tensor(image_height_index, dtype=torch.long, device=device)
         width_index[image_pad_mask] = torch.tensor(image_width_index, dtype=torch.long, device=device)
+
+        # A long prompt runs past the prebuilt positions (the negative ones follow them in the same table): the same
+        # formula covers any position, so the table grows to the prompt.
+        needed = int(frame_index.max()) + 1
+        if needed > self.positions:
+            self.positions = needed
+            self.freqs = [freq.to(device) for freq in self._table(needed)]
 
         return torch.cat([self.freqs[0][frame_index], self.freqs[1][height_index], self.freqs[2][width_index]], dim=-1)
 

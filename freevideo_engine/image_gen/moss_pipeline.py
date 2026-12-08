@@ -164,6 +164,7 @@ def _encode(module, folder, prompts, device, placement, stats):
     import torch
     from transformers import AutoConfig, AutoModel, AutoTokenizer
     from .layer_stream import DiskLayerStream
+    from .moss_layout import fit_prompt
     from .staged_weights import layer_key, open_index
     folder = Path(folder)
     encoder_dir = folder / 'text_encoder'
@@ -189,6 +190,11 @@ def _encode(module, folder, prompts, device, placement, stats):
     started = time.time()
     with torch.no_grad():
         for prompt in prompts:
+            prompt, cut = fit_prompt(prompt, lambda text: len(tokenizer(tokenizer.apply_chat_template(
+                [{'role': 'user', 'content': text}], tokenize=False, add_generation_prompt=True,
+                enable_thinking=True))['input_ids']))
+            if cut:
+                stats['prompt_cut'] = cut
             embeds, mask = pipe.encode_prompt(prompt)
             out.append((embeds.cpu(), mask.cpu()))
     stats['encode_s'] = round(time.time() - started, 2)

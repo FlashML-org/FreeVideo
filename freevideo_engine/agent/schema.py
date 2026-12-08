@@ -285,7 +285,7 @@ def image_loras():
 
 def image(*, local=False):
     return obj(dict(kind={'const': 'image', 'type': 'string'},
-        prompt=dict(type='string', minLength=1, maxLength=2000),
+        prompt=dict(type='string', minLength=1),
         width=number(256, 4096, integer=True), height=number(256, 4096, integer=True),
         aspect=enum(IMAGE_ASPECTS, description='Instead of width and height; 1:1 when all three are omitted.'),
         model=enum(('minimax-h3-image', 'qwen-image-2.1-turbo'), description='The picture model; leave it out to use the installed one, '
@@ -876,7 +876,7 @@ def image_pixel_op(*, mask=False):
 
 
 def image_text():
-    return obj(dict(content=dict(type='string', maxLength=2000), size=number(6, 2000), color=COLOR,
+    return obj(dict(content=dict(type='string'), size=number(6, 2000), color=COLOR,
                     font=enum(TEXT_FONTS, default='sans'), weight={'enum': [400, 700], 'type': 'integer', 'default': 700},
                     align=enum(('left', 'center', 'right'), default='left'), shadow={'type': 'boolean', 'default': True},
                     outline={'anyOf': [{'type': 'boolean'}, COLOR], 'default': False}, lineHeight=number(.5, 4, default=1.25)),

@@ -25,7 +25,7 @@ ERRORS = frozenset(('no_memory', 'small_memory', 'busy_video', 'busy', 'pack_mis
                     'invalid_media', 'invalid_points', 'segment_not_installed', 'generation_failed')) | LORA_ERRORS
 NO_REPORT = frozenset(('small_memory', 'busy', 'invalid_request', 'invalid_prompt', 'invalid_dimensions', 'invalid_seed',
                        'too_many_images', 'output_unwritable', 'invalid_media', 'invalid_points', 'segment_not_installed', 'cancelled',
-                       'disk_full', 'invalid_layout', 'too_many_boxes', 'layout_too_long')) | LORA_ERRORS
+                       'disk_full', 'invalid_layout', 'too_many_boxes')) | LORA_ERRORS
 STAGES = ('start', 'load', 'text', 'encode', 'denoise', 'decode')
 KINDS = ('generate', 'edit', 'cast', 'compose', 'download', 'install')
 # Each failure in English and Chinese. The image page writes the same sentences in imageGenError (a test keeps the
@@ -63,8 +63,7 @@ MESSAGES = {
                          '图像生成时出错，请重试。'),
     'invalid_request': ('The image settings are invalid. Adjust them and try again.',
                        '图片设置有误，请调整后重试。'),
-    'invalid_prompt': ('The prompt is empty, or longer than 2,000 characters once the image references are counted. Shorten it and try again.',
-                      '提示词为空，或加上图片引用后超过 2000 字。请缩短提示词后重试。'),
+    'invalid_prompt': ('Enter a prompt first.', '请先填写提示词。'),
     'invalid_dimensions': ('The image size is outside what the chosen model supports. Change the size and try again.',
                           '图片尺寸超出所选模型支持的范围。请调整尺寸后重试。'),
     'invalid_seed': ('The seed is not valid. Clear it or use a smaller whole number, then try again.',

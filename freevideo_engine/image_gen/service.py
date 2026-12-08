@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 
-from . import image_model, image_pack, keep, progress_model
+from . import LINE_LIMIT, image_model, image_pack, keep, progress_model
 from .. import model_repair, server_mode
 from .loras import ERRORS as LORA_ERRORS, resolve_selection
 from ..disk_space import ran_out
@@ -43,7 +43,7 @@ def write_refused(error):
     return isinstance(error, PermissionError) or getattr(error, 'errno', None) in (errno.EACCES, errno.EPERM, errno.EROFS)
 
 
-BODY_LIMIT = 64 * 1024
+BODY_LIMIT = 1024 * 1024
 CANCEL_GRACE = 5.
 MAX_IMAGES = 4
 # Reference pictures H3 Image takes, each one labelled "Picture N" in upload order.
@@ -110,7 +110,7 @@ QUEUE_POLL = .1
 QUEUE_LIMIT = 8
 INVALID_ERRORS = frozenset(('invalid_request', 'invalid_prompt', 'invalid_dimensions', 'invalid_seed',
                             'invalid_media', 'invalid_points', 'too_many_images',
-                            'invalid_layout', 'too_many_boxes', 'layout_too_long')) | LORA_ERRORS
+                            'invalid_layout', 'too_many_boxes')) | LORA_ERRORS
 
 
 def comfy_server():
@@ -170,7 +170,7 @@ class Worker:
     def read(self):
         try:
             for line in self.process.stdout:
-                if len(line) > 128 * 1024:
+                if len(line) > LINE_LIMIT:
                     continue
                 try:
                     row = json.loads(line)
@@ -1599,7 +1599,7 @@ class Service:
         if not isinstance(value, dict):
             raise ValueError('invalid_request')
         prompt = value.get('prompt')
-        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 2000:
+        if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError('invalid_prompt')
         # A picture is asked for: a generation started (the creation panel's first-run examples stop, first_generation.py).
         from .. import first_generation
@@ -1677,7 +1677,7 @@ class Service:
                       path=self.output_path(named=True),
                       **(dict(loras=loras) if loras else {}), **(dict(model=model) if model else {}))
         # Leave room for action, kind and the small size-fit record added at dispatch.
-        if loras and len(json.dumps(result, ensure_ascii=True).encode('utf-8')) > BODY_LIMIT - 1024:
+        if loras and len(json.dumps(result, ensure_ascii=True).encode('utf-8')) > LINE_LIMIT - 1024:
             raise ValueError('invalid_loras')
         return result
 
