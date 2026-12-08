@@ -363,7 +363,19 @@ function Remove-FreeVideoPrivateText {
         $pattern = (@($parts | ForEach-Object { Get-FreeVideoNamePattern $_ }) -join '(?:[\\/]|%5C|%2F)+') + '(?![A-Za-z0-9_\-~]|\.[A-Za-z0-9_])'
         $Text = [regex]::Replace($Text, $pattern, $entry.Label, 'IgnoreCase')
     }
-    # An account or organisation folder name may hold spaces. Where a slash or a quote closes it, all of it is the name.
+    # What this computer knows is taken out whole first, whatever it holds (a comma, brackets, ordinary words).
+    $accounts = @()
+    if ($env:USERPROFILE) { $accounts += @($env:USERPROFILE -split '[\\/]+' | Where-Object { $_ })[-1] }
+    if ($env:USERNAME) { $accounts += $env:USERNAME }
+    $organisations = @($env:OneDrive, $env:OneDriveCommercial, $env:OneDriveConsumer | Where-Object { $_ -match 'OneDrive - ([^\\/]+)[\\/]*$' } |
+        ForEach-Object { $null = $_ -match 'OneDrive - ([^\\/]+)[\\/]*$'; $Matches[1] } | Select-Object -Unique)
+    foreach ($organisation in $organisations) {
+        $Text = [regex]::Replace($Text, '(OneDrive(?: |%20)-(?: |%20))' + (Get-FreeVideoNamePattern $organisation) + '(?![A-Za-z0-9_])', '${1}<ORG>', 'IgnoreCase')
+    }
+    foreach ($account in $accounts) {
+        $Text = [regex]::Replace($Text, '([\\/]Users(?:[\\/]|%5C|%2F)+)' + (Get-FreeVideoNamePattern $account) + '(?![A-Za-z0-9_])', '${1}<USER>', 'IgnoreCase')
+    }
+    # Anything else is read from the text. An account or organisation folder name may hold spaces. Where a slash or a quote closes it, all of it is the name.
     # Otherwise it ends where a message goes on, so the reason of a failure is not thrown away with the name.
     $inside = '(?:[^\\/\r\n"''`<>|:*?\u2018\u2019\u201C\u201D]|[''\u2019](?=\w))'
     # Bounded by what a folder name can hold, so a long line cannot make this slow.
@@ -374,9 +386,8 @@ function Remove-FreeVideoPrivateText {
     $Text = [regex]::Replace($Text, '(?i)(OneDrive(?: |%20)-(?: |%20))(?!<)' + $segment, '${1}<ORG>')
     # Any other account folder, including the short form Windows gives it (NAME~1).
     $Text = [regex]::Replace($Text, '(?i)([\\/]Users[\\/]+)(?!Public[\\/]|<)' + $segment, '${1}<USER>')
-    $names = @(
+    $names = @($organisations | ForEach-Object { @{Name = $_; Label = '<ORG>'} }) + @($accounts | ForEach-Object { @{Name = $_; Label = '<USER>'} }) + @(
         @{Name = $env:USERDNSDOMAIN; Label = '<DOMAIN>'},
-        @{Name = $env:USERNAME; Label = '<USER>'},
         @{Name = $env:COMPUTERNAME; Label = '<PC>'},
         @{Name = $env:USERDOMAIN; Label = '<DOMAIN>'}
     )
