@@ -146,7 +146,9 @@ export function layoutColumns({t, controls, consoleUI, parts, fold, rail}) {
                 : scroll.clientHeight - ((rect(quality.getClientRects().length ? quality : section).bottom - rect(scroll).top) / scale + scroll.scrollTop) + tall;
             const most = Math.max(170, Math.floor(room));
             section.style.setProperty('--fv-prompt-max', `${most}px`);
-            section.style.setProperty('--fv-prompt-min', `${Math.min(Math.max(170, dragged), most)}px`);
+            // A tall window starts the box taller, as it always has (prompt_references.css).
+            const least = window.matchMedia('(min-height:960px) and (min-width:681px)').matches ? Math.min(340, Math.round(Math.max(170, window.innerHeight * .24))) : 170;
+            section.style.setProperty('--fv-prompt-min', `${Math.min(Math.max(least, dragged), most)}px`);
             around = editor.offsetHeight - area.offsetHeight;
             follow();
         };
