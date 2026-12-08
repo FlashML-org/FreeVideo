@@ -787,6 +787,51 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
     return manifest
 
 
+def interactive():
+    """Whether a question can be put to someone and answered."""
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty()
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def _english(text, _, values=None):
+    for name, value in (values or {}).items():
+        text = text.replace('{%s}' % name, str(value))
+    return text
+
+
+def _confirmed_report(args, config, record):
+    """Pack to a private temporary file, show what the records hold, and save that file only on a yes.
+    None when the answer is anything else; the temporary files are removed either way."""
+    from .report_draft import ReportDraft, summary
+    if io_path(args.out).exists():
+        raise FileExistsError(str(args.out))
+    draft = ReportDraft()
+    try:
+        result = collect(args.root, config, args.run, draft.path, complete=args.full, generations=record)
+        copy = draft.folder / 'recent.json'
+        copy.write_bytes(record)
+        print('Generation records (summary):')
+        for block in summary(record.decode('utf-8'), _english):
+            print('\n'.join('  ' + line for line in block) + '\n')
+        print('Files in the report:')
+        for name, size in draft.entries():
+            print('  %s (%d bytes)' % (name, size))
+        print('\nThe full records can be read at: %s' % copy, flush=True)
+        try:
+            answer = input('Save report with these records? [y/N] ')
+        except (EOFError, KeyboardInterrupt):
+            print()
+            answer = ''
+        if answer.strip().lower() not in ('y', 'yes'):
+            return None
+        draft.save(args.out)
+        return result
+    finally:
+        draft.discard()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='./freevideo diagnose', description=__doc__)
     parser.add_argument('--root', type=Path, default=Path(os.environ.get('FREEVIDEO_HOME', DEFAULT_ROOT)))
@@ -795,13 +840,29 @@ def main(argv=None):
     parser.add_argument('--out', type=Path, help='New ZIP; default <installation>/.freevideo/diagnostics/')
     parser.add_argument('--full', action='store_true',
                         help='Include every eligible report/log sidecar in full; media, tensors, weights, prompts and credentials remain excluded')
+    parser.add_argument('--generations', action='store_true',
+                        help='Add a technical record of recent generations; it is shown first and the report is saved only after you confirm')
     args = parser.parse_args(argv)
     if args.out is None:
         args.out = args.root / '.freevideo' / 'diagnostics' / ('freevideo-diagnostics-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '.zip')
+    config = args.config or args.root / 'machine.json'
     try:
-        # No generation records here: they are added only where they can be shown before the file is saved.
-        result = collect(args.root, args.config or args.root / 'machine.json', args.run, args.out, complete=args.full,
-                         generations=b'')
+        # Generation records go in only where they can be shown before the file is saved.
+        record = b''
+        if args.generations:
+            if not interactive():
+                print('Generation records left out: there is no terminal to show them and ask before saving.')
+            else:
+                record = generations_record(resolved(args.root.expanduser()))
+                if not record:
+                    print('There are no generation records to add.')
+        if record:
+            result = _confirmed_report(args, config, record)
+            if result is None:
+                print('Not saved.')
+                return 0
+        else:
+            result = collect(args.root, config, args.run, args.out, complete=args.full, generations=b'')
     except (OSError, ValueError) as error:
         print('Diagnostics could not be written: ' + str(error), file=sys.stderr)
         return 1

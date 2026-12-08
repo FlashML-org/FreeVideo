@@ -56,11 +56,12 @@ def _block(row, t, kinds, other):
     stages = {item.get('stage'): item.get('seconds') for item in row.get('stages') or []}
     passes = [(item.get('timing') or {}).get('sample_seconds') for item in row.get('sampling_passes') or []]
     timed = [(t('encoding {seconds} s', '编码 {seconds} 秒', dict(seconds='{}')), stages.get('text_encoding'))]
-    if passes and passes[0] is not None:
+    if len(passes) > 1 and passes[0] is not None:
         timed.append((t('first pass {seconds} s', '一采 {seconds} 秒', dict(seconds='{}')), passes[0]))
-        timed.append((t('second pass {seconds} s', '二采 {seconds} 秒', dict(seconds='{}')), passes[1] if len(passes) > 1 else None))
+        timed.append((t('second pass {seconds} s', '二采 {seconds} 秒', dict(seconds='{}')), passes[1]))
     else:
-        timed.append((t('sampling {seconds} s', '采样 {seconds} 秒', dict(seconds='{}')), stages.get('sampling')))
+        alone = passes[0] if len(passes) == 1 and passes[0] is not None else stages.get('sampling')
+        timed.append((t('sampling {seconds} s', '采样 {seconds} 秒', dict(seconds='{}')), alone))
     timed.append((t('decoding {seconds} s', '解码 {seconds} 秒', dict(seconds='{}')), stages.get('decode_save')))
     for part in (request, card, [words.format(round(seconds)) for words, seconds in timed if seconds is not None]):
         if part:
