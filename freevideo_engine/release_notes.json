@@ -2,22 +2,22 @@
   "schema": 1,
   "product_version": "0.6.25",
   "en": {
-    "summary": "0.6.25 upscales videos at any frame rate with both 1.5× sizes, continues a stopped text-only video from its first pass, adds a Stop FreeVideo button to the launcher, keeps long videos on Windows cards above 18 GB within graphics memory, no longer saves a black video when decoding fails, and improves pictures, the Create panel, the library, Windows messages and diagnostic reports.",
+    "summary": "0.6.25 offers both 1.5× upscales at any frame rate, continues a stopped text-only video from its first pass, adds a Stop FreeVideo button to the launcher, no longer runs out of graphics memory for long videos on Windows cards with more than 18 GB, no longer saves a black video when decoding fails, and improves pictures, the Create panel, the library, Windows messages and diagnostic reports.",
     "changes": [
-      "Upscale: The detailed 1.5× size accepts videos at any frame rate; the result is 24 fps and its time estimate follows that length. The quick 1.5× size is offered at any frame rate and keeps each frame at its own time. When the quick step is used instead of the detailed one, the page says why in its own language, including when a clip is too short for the detailed step.",
+      "Upscale: The detailed 1.5× size accepts videos at any frame rate; the result is 24 fps, and the time estimate is based on the 24 fps result. The quick 1.5× size is offered at any frame rate and keeps each frame at its own time. When the quick step is used instead of the detailed one, the page says why in the display language, including when a clip is too short for the detailed step.",
       "Stopped videos: A text-only video that stopped after its first pass continues from that pass when the same request is made again, instead of starting over.",
       "Long videos on Windows: On graphics cards with more than 18 GB, a long video made in 15-second parts no longer runs out of graphics memory while sampling.",
-      "Video decoding: When decoding produces pixel values that are not numbers, the video is decoded once more at higher precision, and otherwise stops with an error instead of saving a black video with sound only.",
-      "Launcher: A Stop FreeVideo button stops the engine and keeps the window open, and an open page says that FreeVideo was stopped rather than that it crashed. When the bundled Git cannot start, the launcher says so and links to the offline packages, which need no Git. A source folder that cannot be renamed during setup is tried again, then named in its own failure card.",
-      "Pictures: When a picture needs other memory settings than the running background process, FreeVideo waits up to 60 seconds for that process to close, and says so if it does not, instead of failing.",
+      "Video decoding: When decoding produces invalid pixel values, the video is decoded once more at higher precision, and if they are still invalid, generation stops with an error instead of saving a black video with sound only.",
+      "Launcher: A Stop FreeVideo button stops the engine and keeps the window open, and an open page says that FreeVideo was stopped rather than that it crashed. When the bundled Git cannot start, the launcher says so and links to the offline packages, which need no Git. A source folder that cannot be renamed during setup is tried again, and if it still fails, a failure card names that folder.",
+      "Pictures: When a picture needs different memory settings from the running background process, FreeVideo waits up to 60 seconds for that process to close, and says so if it does not, instead of failing.",
       "Create panel: With “Match image” chosen and no image in Media, the video is made in the last chosen shape (16:9 if none) and the status line says which. A shape and resolution outside the supported sizes is brought to the nearest size with a line saying so, and the line stays while the video runs.",
-      "Library: Videos made through the assistant or with a 10-bit copy can be deleted, also after an interrupted copy. The list of creations loads faster when there are many saved videos, which avoids the “library could not be loaded” timeout in the editor.",
+      "Library: Videos made through the assistant or with a 10-bit copy can be deleted, also after an interrupted copy. The list of creations loads faster when there are many saved videos, so the editor no longer times out with “Creations could not be loaded”.",
       "Windows: When Windows application control (Smart App Control) blocks a file while a video is being made, the page explains it as the launcher does, in any Windows display language, instead of offering a Repair that cannot help.",
       "Diagnostic reports: The launcher report includes recent generation records, shown before saving. Reports hide more media names, including names inside translated messages and subfolder paths, and the startup error file no longer contains local folders. “Report a mistake” for a LoRA check names no file or folder; the file’s size and SHA-256 prefix identify it."
     ]
   },
   "zh": {
-    "summary": "0.6.25 让两种 1.5× 放大都支持任意帧率，让中途停止的纯文字视频从第一遍接着做，在启动器里加入“停止 FreeVideo”按钮，解决 Windows 上 18 GB 以上显卡生成长视频时显存不足的问题，解码失败时不再保存全黑视频，并改进了图片、创作面板、作品库、Windows 提示和诊断报告。",
+    "summary": "0.6.25 让两种 1.5× 放大都支持任意帧率，让中途停止的纯文字视频从第一遍接着做，在启动器里加入“停止 FreeVideo”按钮，解决 Windows 上显存超过 18 GB 的显卡生成长视频时显存不足的问题，解码失败时不再保存全黑视频，并改进了图片、创作面板、作品库、Windows 提示和诊断报告。",
     "changes": [
       "放大：精细 1.5× 放大支持任意帧率的视频，成片为 24 fps，时间估算按这个长度计算。快速 1.5× 放大在任意帧率下都可以选，并保留每一帧原来的时间。改用快速放大时，页面会用当前语言说明原因，包括视频太短、无法做精细放大的情况。",
       "中途停止的视频：只用文字描述的视频在第一遍完成后停止时，再次提交同样的请求会从第一遍接着做，不再从头开始。",
@@ -28,7 +28,7 @@
       "创作面板：选了“跟随图片”但素材里没有图片时，视频按上次选的比例生成（没有就用 16:9），状态栏会写明用的是哪个。超出支持范围的比例和分辨率会调到最接近的尺寸并写明，这行说明在生成期间一直显示。",
       "作品库：通过助手生成的视频、带 10-bit 副本的视频都可以删除，复制中断后也一样。保存的视频很多时，作品列表加载更快，编辑器不再因此超时显示“作品库未能加载”。",
       "Windows：生成视频时，如果 Windows 的应用控制（智能应用控制）拦下了某个文件，页面会像启动器一样说明原因，任何系统显示语言下都能识别，不再提示无法解决问题的“修复”。",
-      "诊断报告：启动器导出的报告会附上最近的生成记录，保存前可以先查看。报告会隐去更多素材名称，包括翻译后的消息和子文件夹路径里的名称，启动错误文件里也不再包含本地文件夹。LoRA 检查的“报告错误”不再写出文件名或文件夹，改用文件大小和 SHA-256 前缀识别文件。"
+      "诊断报告：启动器导出的报告会附上最近的生成记录，保存前可以先查看。报告会隐去更多素材名称，包括翻译后的消息和子文件夹路径里的名称，启动错误文件里也不再包含本地文件夹。LoRA 检查的“报告误判”不再写出文件名或文件夹，改用文件大小和 SHA-256 前缀识别文件。"
     ]
   },
   "history": [
