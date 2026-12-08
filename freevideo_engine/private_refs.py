@@ -10,6 +10,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import time
 
@@ -41,6 +42,29 @@ def tokens(text):
     for kind, pattern in TOKENS:
         found.update((kind, key) for key in pattern.findall(text))
     return found
+
+
+def uses(text):
+    """What writing ``text`` as a record claims: its files, and the conversation folders it names."""
+    from .agent.sessions import FOLDER_NAMED
+    return tokens(text) | {('folder', name) for name in FOLDER_NAMED.findall(text)}
+
+
+def release_folders(input_root, folders, elsewhere):
+    """Remove a deleted conversation's folders that nothing else names. ``elsewhere()`` reads what everything else
+    says; a folder a record written after that reading names stays. Returns the folders removed."""
+    from . import private_store
+    since = private_store.mark()
+    text, removed = elsewhere(), []
+    for folder in sorted(folders):
+        if folder in text:
+            continue
+        with private_store.LOCK:
+            if private_store.claimed(('folder', folder), since):
+                continue
+            shutil.rmtree(Path(input_root) / folder, ignore_errors=True)
+        removed.append(folder)
+    return removed
 
 
 def _plain_dir(path):

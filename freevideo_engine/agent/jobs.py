@@ -802,9 +802,12 @@ class Jobs:
                     self.log_poll_failure(row, error)
 
     def save(self, row):
+        from .. import private_store
+        from ..private_refs import uses
         if self._receipts is not None:
-            with self.lock:
+            with self.lock, private_store.LOCK:
                 self._receipts.save(row)
+                private_store.claim(uses(json.dumps({k: v for k, v in row.items() if not k.startswith('_')})))
             return
         self.directory.mkdir(parents=True, exist_ok=True)
         path = self.directory / (row['id'] + '.json')
@@ -814,11 +817,9 @@ class Jobs:
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
-        from .. import private_store
-        from ..private_refs import tokens
         with private_store.LOCK:
             os.replace(temporary, path)
-            private_store.claim(tokens(text))
+            private_store.claim(uses(text))
 
     def retry_pending(self):
         if self._receipts is not None:

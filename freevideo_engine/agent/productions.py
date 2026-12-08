@@ -257,7 +257,11 @@ class Productions:
                 json.dump(record, stream, ensure_ascii=False, allow_nan=False)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, path)
+            from .. import private_store
+            from ..private_refs import uses
+            with private_store.LOCK:
+                os.replace(temporary, path)
+                private_store.claim(uses(json.dumps(record, ensure_ascii=False)))
         finally:
             temporary.unlink(missing_ok=True)
         self.records[record['state']['id']] = record

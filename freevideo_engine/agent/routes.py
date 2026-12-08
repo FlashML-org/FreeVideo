@@ -1535,15 +1535,14 @@ def register():
                 logging.getLogger(__name__).warning('[FreeVideo] Could not remove the pictures of a deleted conversation.')
             try:
                 named_folders = set(getattr(store, 'folders_of_deleted', ())) | owned
-                elsewhere = store.other_text(sid) + jobs.text_outside_session(sid)
-                for folder in sorted(named_folders):
-                    if folder not in elsewhere:
-                        shutil.rmtree(port.input_root / folder, ignore_errors=True)
-                        if folder.rsplit('/', 1)[-1].startswith('i-'):  # an image-editing session goes with its folder
-                            try:
-                                jobs.images._path(folder.rsplit('/', 1)[-1]).unlink(missing_ok=True)
-                            except Exception:
-                                pass
+                from ..private_refs import release_folders
+                for folder in release_folders(port.input_root, named_folders,
+                                              lambda: store.other_text(sid) + jobs.text_outside_session(sid)):
+                    if folder.rsplit('/', 1)[-1].startswith('i-'):  # an image-editing session goes with its folder
+                        try:
+                            jobs.images._path(folder.rsplit('/', 1)[-1]).unlink(missing_ok=True)
+                        except Exception:
+                            pass
             except Exception:
                 logging.getLogger(__name__).warning('[FreeVideo] Could not remove the files of a deleted conversation.')
             try:

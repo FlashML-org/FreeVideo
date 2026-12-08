@@ -398,8 +398,9 @@ class Cast:
 
     def _save(self, record):
         from .. import private_store
-        from ..private_refs import tokens
-        named = tokens(json.dumps(record['card'], ensure_ascii=False))
+        from ..private_refs import tokens, uses
+        text = json.dumps(record['card'], ensure_ascii=False)
+        named = tokens(text)
         previous = self.records.get(record['card']['id'])
         added = named - (tokens(json.dumps(previous['card'], ensure_ascii=False)) if previous else set())
         # The write and the claim are one step to a cleanup: it removes before this (refused here) or keeps the file.
@@ -408,7 +409,7 @@ class Cast:
                 if kind == 'upload' and private_store.upload_folder(self.jobs.port.input_root, key)[1] == 'gone':
                     raise CastError('invalid_media', 'A picture of this card is no longer there.', 'Upload it again.')
             self._write(self.directory, record)
-            private_store.claim(named)
+            private_store.claim(uses(text))
         self.records[record['card']['id']] = record
         self._unreadable.discard(self.directory / (record['card']['id'] + '.json'))
         self.changed.notify_all()
