@@ -69,7 +69,7 @@ def continued(exported, notes=None, voice=False):
         lines.append('The limit is %d references, so the %s frame%s not used.' % (
             MAX_REFERENCES, ' and '.join(left), 's are' if len(left) > 1 else ' is'))
     if voice and not original and len(candidates) >= MAX_REFERENCES:
-        lines.append('The limit is %d references, so the opening voice is not added.' % MAX_REFERENCES)
+        lines.append('The limit is %d references, so Voice reference is not used.' % MAX_REFERENCES)
     if media.get('middle'):
         lines.append('A continued part does not use middle frames.')
     if any(row.get('kind') != 'image' and row not in original for row in media.get('references', [])) \
