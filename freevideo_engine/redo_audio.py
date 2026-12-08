@@ -3,7 +3,8 @@
 The clip is read at the model's canvas and encoded with the video encoder. Every picture token is kept
 (the video mask selects nothing) and the sampler draws only the sound, listening to the held picture.
 A video longer than one pass is covered by overlapping passes: each one holds the sound already drawn
-for the pictures it shares with the pass before, and the joined sound is decoded as one track. The saved
+for the pictures it shares with the pass before, except the last second, which it draws again and fades into.
+The joined sound is decoded as one track. The saved
 clip is the original's own video packets, all of them, with the new track beside them; the picture is
 never decoded or encoded again.
 """
@@ -19,7 +20,9 @@ from .geometry import aligned_frames
 MIN_FRAMES = 39          # the shortest video the model draws
 FRAME_STEP = 17          # the model draws 5 + 17k frames
 PASS_FRAMES = 243        # frames drawn in one pass; a longer video takes several
-OVERLAP = 39             # frames of sound a pass takes over from the one before, at least
+RETAKE = 24              # frames at the end of the sound so far that the next pass draws again: a pass ends by fading out
+OVERLAP = 39 + RETAKE    # frames a pass shares with the one before, at least: 39 held as they are, then the retake
+FADE_TICKS = 20          # sound frames over which the old sound gives way to the retake
 DECODE_TICKS = 600       # sound frames (40 per second) decoded at a time
 DECODE_MARGIN = 40       # and the neighbours each window also hears
 TOO_SHORT = 'The video is too short to make new sound for; it needs to be at least 1.7 s long.'
@@ -161,12 +164,16 @@ def draw(sample, latents, total, seed):
     receipts = []
     for index, (start, latent) in enumerate(zip(starts, latents)):
         # A short video's one pass is the request as it is; later passes take over the sound drawn so far.
-        held = None if sound is None else sound[:, :, sound_ticks(start):]
+        held = None if sound is None else sound[:, :, sound_ticks(start):-sound_ticks(RETAKE)]
 
         def join(audio, before=sound, held=held):
             if before is None:
                 return audio
-            return torch.cat([before.to(audio.device), audio[:, :, held.shape[2]:]], dim=2)
+            before, fresh = before.to(audio.device, audio.dtype), audio[:, :, held.shape[2]:]
+            cut = before.shape[2] - sound_ticks(RETAKE)
+            weight = torch.arange(1, FADE_TICKS + 1, device=audio.device, dtype=audio.dtype) / (FADE_TICKS + 1)
+            faded = torch.lerp(before[:, :, cut:cut + FADE_TICKS], fresh[:, :, :FADE_TICKS], weight)
+            return torch.cat([before[:, :, :cut], faded, fresh[:, :, FADE_TICKS:]], dim=2)
 
         join.checkpoint = lambda save, join=join: lambda video, audio, sampled: save(
             video, join(audio), _together([*receipts, sampled]))
