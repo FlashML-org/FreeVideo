@@ -3579,7 +3579,11 @@ export function openStudio(node, {extendFrom = null} = {}) {
             else if (change.source === 'size') choosePixels(change.pixels);
             // Typed width × height and the lock go through the panel's own fields, so their rules stay in one place.
             else if (change.source === 'lock') { if (shapeKept !== change.locked) keepShape.click(); }
-            else if (change.source === 'empty') { emptySide = change.side; (change.side === 'height' ? height : width).value = ''; }
+            else if (change.source === 'empty') {
+                // A side typed while the other stands empty is kept: it goes into the workflow now.
+                if (change.typed) { const input = change.typed === 'height' ? height : width; input.value = String(change[change.typed]); input.onchange(); }
+                emptySide = change.side; (change.side === 'height' ? height : width).value = '';
+            }
             else if (change.source === 'dimensions') { const input = change.side === 'height' ? height : width; input.value = String(change[change.side === 'height' ? 'height' : 'width']); input.onchange(); }
             updateCanvas(); showNext();
         },

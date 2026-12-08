@@ -16,6 +16,7 @@
 // sizeFor  (ratio, pixels) => {width, height}: the caller's rounding (default: 32-pixel steps, 256–4096 a side).
 // custom   optional {minSide, maxSide, snap = 32, lock = true, keepEmpty = false}: the width × height fields and the ratio lock.
 //          keepEmpty: a cleared side stays empty (onChange source 'empty'); without it the side is filled again.
+//          With the shape free, a side typed while the other is empty also comes as 'empty', named in change.typed.
 //          set({limit: {pixels, note?}}): what this computer can make. A typed size above it becomes the largest size
 //          at that shape, and a line under the fields says so.
 // onChange ({source, side?, shape, ratio, pixels, width, height, locked}) after the user picks ('shape', 'size',
@@ -77,7 +78,7 @@ export function createFramePicker({t = translatorFor(null, false), shapes = [], 
     shapes = shapes.filter(shape => shape.id !== 'custom'); sizes = sizes.filter(size => !size.more);
     const state = {shape: shapes[0]?.id ?? null, ratio: shapes[0]?.ratio || 16 / 9, pixels: sizes[0]?.pixels ?? 1, width: 0, height: 0, locked: true, disabled: false, limit: null, custom: false, unavailable: {}, capped: '', empty: '', ask: false};
     const element = el('div', 'fvp');
-    const emit = (source, side) => onChange({source, side, shape: state.shape, ratio: state.ratio, pixels: state.pixels, width: state.width, height: state.height, locked: state.locked});
+    const emit = (source, side, typed) => onChange({source, side, typed, shape: state.shape, ratio: state.ratio, pixels: state.pixels, width: state.width, height: state.height, locked: state.locked});
     const ratioOf = shape => shape.ratio || (shape.id === state.shape ? state.ratio : null) || 1;
     const leave = () => onPreview(null);
     const hover = (node, frame) => {
@@ -148,7 +149,7 @@ export function createFramePicker({t = translatorFor(null, false), shapes = [], 
             // With the ratio locked, a side typed after the other was cleared fills both again.
             const other = which === 'width' ? 'height' : 'width', blank = input => !String(input.value).trim();
             if (keepEmpty && blank(more[which])) { state.empty = which; paint(); emit('empty', which); return; }
-            if (keepEmpty && !state.locked && blank(more[other])) { state[which] = fit(more[which].value); state.empty = other; paint(); emit('empty', other); return; }
+            if (keepEmpty && !state.locked && blank(more[other])) { state[which] = fit(more[which].value); state.empty = other; paint(true); emit('empty', other, which); return; }
             const w = fit(keepEmpty ? width.value || state.width : width.value), h = fit(keepEmpty ? height.value || state.height : height.value);
             if (!(w > 0 && h > 0)) { paint(); return; }
             state.empty = '';
