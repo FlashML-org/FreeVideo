@@ -372,8 +372,10 @@ function Remove-FreeVideoPrivateText {
     foreach ($organisation in $organisations) {
         $Text = [regex]::Replace($Text, '(OneDrive(?: |%20)-(?: |%20))' + (Get-FreeVideoNamePattern $organisation) + '(?![A-Za-z0-9_])', '${1}<ORG>', 'IgnoreCase')
     }
+    # The whole folder level goes with it: "name.OLDPC", "name-LAPTOP.000", or a longer name a slash closes.
+    $rest = '(?:(?=[ .\-_~(])[^\\/\r\n"''`<>|:*?]{0,255}(?<![ .])(?=[\\/])|(?:[.\-_~][^\\/\s"''`<>|:*?,;().\-_~]+){0,32})'
     foreach ($account in $accounts) {
-        $Text = [regex]::Replace($Text, '([\\/]Users(?:[\\/]|%5C|%2F)+)' + (Get-FreeVideoNamePattern $account) + '(?![A-Za-z0-9_])', '${1}<USER>', 'IgnoreCase')
+        $Text = [regex]::Replace($Text, '([\\/]Users(?:[\\/]|%5C|%2F)+)' + (Get-FreeVideoNamePattern $account) + $rest + '(?![A-Za-z0-9_])', '${1}<USER>', 'IgnoreCase')
     }
     # Anything else is read from the text. An account or organisation folder name may hold spaces. Where a slash or a quote closes it, all of it is the name.
     # Otherwise it ends where a message goes on, so the reason of a failure is not thrown away with the name.
@@ -386,8 +388,8 @@ function Remove-FreeVideoPrivateText {
     $Text = [regex]::Replace($Text, '(?i)(OneDrive(?: |%20)-(?: |%20))(?!<)' + $segment, '${1}<ORG>')
     # Any other account folder, including the short form Windows gives it (NAME~1).
     $Text = [regex]::Replace($Text, '(?i)([\\/]Users[\\/]+)(?!Public[\\/]|<)' + $segment, '${1}<USER>')
-    $names = @($organisations | ForEach-Object { @{Name = $_; Label = '<ORG>'} }) + @($accounts | ForEach-Object { @{Name = $_; Label = '<USER>'} }) + @(
-        @{Name = $env:USERDNSDOMAIN; Label = '<DOMAIN>'},
+    # The full domain name first: an account name may be its first part.
+    $names = @(@{Name = $env:USERDNSDOMAIN; Label = '<DOMAIN>'}) + @($organisations | ForEach-Object { @{Name = $_; Label = '<ORG>'} }) + @($accounts | ForEach-Object { @{Name = $_; Label = '<USER>'} }) + @(
         @{Name = $env:COMPUTERNAME; Label = '<PC>'},
         @{Name = $env:USERDOMAIN; Label = '<DOMAIN>'}
     )
