@@ -1,6 +1,6 @@
 // Image generation's wire adapter, cancellable session and options UI. The editor
 // owns its document/history; this module inserts a result through its commands.
-import { fileLanguage, isChinese } from './i18n.js';
+import { pageLanguage } from './i18n.js';
 import {IMAGE_MODELS} from './image_view_models.js';
 import * as commands from './image_commands.js';
 import {blankDocument, orientMatrix, rasterKinds, scaleSelection} from './image_editor_engine.js';
@@ -394,10 +394,11 @@ export const QUEUE_LABELS = Object.freeze({
 });
 // What the model could not read of a description or a layout (the engine's prompt_cut).
 export const promptCutNote = (cut, t) => {
-    const tag = isChinese() ? '' : fileLanguage() || 'en-US', number = n => tag ? n.toLocaleString(tag) : String(n);
+    // Counts as the page writes any number, models by the names the model list shows.
+    const number = n => new Intl.NumberFormat(pageLanguage(), {useGrouping: true}).format(n);
     // Only MOSS-Image has a window; the way forward is one of the other models.
-    const moss = IMAGE_MODELS.find(m => m.id === 'moss-image-sft'), [first, second] = IMAGE_MODELS.filter(m => m !== moss).map(m => m.short);
-    const said = {used: number(cut.used), total: number(cut.total), model: moss.short,
+    const moss = IMAGE_MODELS.find(m => m.id === 'moss-image-sft'), [first, second] = IMAGE_MODELS.filter(m => m !== moss).map(m => m.name);
+    const said = {used: number(cut.used), total: number(cut.total), model: moss.name,
         others: t('{first} or {second}', '{first} 或 {second}', {first, second})};
     if (cut.boxes === 1) return t('{model} can read only part of layout text this long: {used} of {total} characters were used and the last box was left out. To use all of it, switch to {others}; layout boxes are not kept there.',
         '{model} 能读的布局文字长度有限，只用了 {used} 字（共 {total} 字），最后 1 个框没有用上。如需完整读取，可改用 {others}，但改用后不保留布局框。', said);
