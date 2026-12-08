@@ -34,8 +34,8 @@ export async function savedSettings(api, record) {
     } catch { return null; }
 }
 
-// What a saved creation is called by ('' when it kept no prompt, or is not a saved creation): the words typed for it when
-// its prompt has the names written out, else its prompt. Asked once per video.
+// What a saved creation is called by ('' when there is nothing to call it, or it is not a saved creation): the name the
+// engine gives it (typed words, or a joined video's first part), else its prompt. Asked once per video.
 const prompts = new Map();
 export function savedPrompt(api, record) {
     const id = IDENTITY.exec(record?.video || '')?.[1];

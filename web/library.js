@@ -775,7 +775,7 @@ export function openLibrary(t, options = {}) {
     // has deleted them, back when undone (freevideo-works-removed / -restored from image_works.js).
     const heldElsewhere = new Set();
     const dayHeadings = new Map();
-    // Each video's prompt as sent, and, where its names were written out, the words typed for it.
+    // Each video's prompt as sent, and, where that does not name it, what the engine says to call it.
     const prompts = new Map(), typedWords = new Map();
     const keepPrompt = (id, body) => { prompts.set(id, body?.prompt || ''); if (body?.typed) typedWords.set(id, body.typed); };
     const namedBy = id => typedWords.get(id) || prompts.get(id);

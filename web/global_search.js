@@ -72,8 +72,9 @@ export function createSearch({fetchVideos, fetchPrompt, fetchPictures, pictureMe
     now = () => Date.now(), urls = {}, open = {}, cn = CN} = {}) {
     let videos = [], pictures = [], cast = [], loadedAt = 0, loading = null;
     const prompts = (() => { try { const value = JSON.parse(storage?.getItem(PROMPTS_KEY) || '{}'); return value && typeof value === 'object' ? value : {}; } catch { return {}; } })();
-    // One kept as written for the model is asked for again, to be shown as it was typed.
-    for (const id of Object.keys(prompts)) if (WRITTEN_OUT.test(prompts[id]) || REWRITTEN_ON_A_LINE.test(prompts[id])) delete prompts[id];
+    // One kept as written for the model is asked for again, to be shown as it was typed; so is a video kept without
+    // words, which may have a name by now (a joined long video takes its first part's).
+    for (const id of Object.keys(prompts)) if (!prompts[id] || WRITTEN_OUT.test(prompts[id]) || REWRITTEN_ON_A_LINE.test(prompts[id])) delete prompts[id];
     const savePrompts = () => {
         const ids = Object.keys(prompts);
         if (ids.length > PROMPT_LIMIT) for (const id of ids.slice(0, ids.length - PROMPT_LIMIT)) delete prompts[id];

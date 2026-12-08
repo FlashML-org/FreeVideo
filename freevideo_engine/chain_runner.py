@@ -667,6 +667,19 @@ class ChainRunner:
                     found.update(name for name in row['segments'] if name != row['output'])
             return found
 
+    def first_part_of(self, output):
+        """The video the given joined video begins with, or None for any other video."""
+        with self.lock:
+            for record in self.records.values():
+                if record['join'] and record['output'] == output and record['output_state'] == 'done':
+                    first = record['blocks'][0]['output']
+                    if first and first != output:
+                        return first
+            for row in self.forgotten.values():
+                if row['output'] == output and row['segments'] and row['segments'][0] != output:
+                    return row['segments'][0]
+        return None
+
     def discard_for(self, runs):
         """After works are gone for good: the records and seam sound of the chains that made them."""
         runs = {run for run in runs if isinstance(run, str) and run}

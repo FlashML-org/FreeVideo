@@ -397,9 +397,12 @@ _LOOK = re.compile(r'<Subject (\d+)>(?:\s+is\b|\s*[:=–—-])\s*([^\n,.;:(<]+)'
 
 
 def typed_prompt(output_directory, identity, prompt):
-    """What to call a video whose prompt was written for the model, on one line and all of it: the words typed for it,
-    else its picture description; None for any other video, which is named by its prompt."""
+    """What to call a video whose prompt does not name it, on one line and all of it: for a prompt written for the
+    model, the words typed for it, else its picture description; for a joined video, which kept no prompt, its first
+    part's name. None for any other video, which is named by its prompt."""
     sent = str(prompt or '')
+    if not sent.strip():
+        return _first_part_name(output_directory, identity)
     named = bool(_DEFINITIONS.match(sent))
     if not named and not _REWRITTEN.match(sent):
         return None
@@ -411,6 +414,30 @@ def typed_prompt(output_directory, identity, prompt):
     if words is None:
         words = _names_back(sent) if named else _pictured(sent)
     return _one_line(words) or None
+
+
+def _first_part_name(output_directory, identity):
+    """What the first part of a joined video is called, or None. A larger copy of one asks the video it was made from."""
+    from .comfy_chain import first_part
+    root = Path(output_directory).resolve() / 'FreeVideo'
+    seen = set()
+    while identity not in seen and len(seen) < 8:
+        seen.add(identity)
+        earlier = first_part(identity)
+        if earlier is None:
+            state = _saved_json(root / identity / 'comfy-request.json', root)
+            source = state.get('upscaled_work') if isinstance(state, dict) else None
+            earlier = _identity_of(output_directory, source) if isinstance(source, str) else None
+        if earlier is None:
+            return None
+        identity = earlier
+        try:
+            text = prompt_text(output_directory, identity)
+        except (OSError, ValueError):
+            return None
+        if text:
+            return typed_prompt(output_directory, identity, text) or _one_line(text) or None
+    return None
 
 
 def _kept_words(output_directory, folder, sent, named):
