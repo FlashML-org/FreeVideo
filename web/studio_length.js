@@ -83,6 +83,8 @@ export function createStudioLength({api, node, seconds, advanced, fields, t, fie
 
     let limits = null, planLimits = null, contextKey = '', revision = 0, timer = null, request = null, capabilityRequest = null, capabilityRevision = 0;
     let capabilityState = 'idle', waiting = false, waitingTimer = null, timeoutTimer = null, submitted = false;
+    let heard = [];   // Generate pressed before the longest single run was known, waiting for it
+    const hear = () => { for (const go of heard.splice(0)) go(); };
     let plan = null, error = null, shortest = null, absent = false, disposed = false, pending = null, edited = false, blockEdited = false, plannedSeconds = null;
     const remember = (key, value) => { node.properties ||= {}; node.properties[key] = value; node.graph?.change(); node.setDirtyCanvas?.(true, true); };
     const total = () => Number(seconds.value);
@@ -253,6 +255,9 @@ export function createStudioLength({api, node, seconds, advanced, fields, t, fie
         async ready() {
             if (error === 'other') { error = null; plan = null; pending = null; paint(); onChange(); }
             while (!disposed) {
+                // Parts planned before the machine's limit is known are shorter than the machine makes, so there is
+                // one more of them. The limit's own time limit ends this wait; the plan then assumes 15 s.
+                if (capabilityState === 'pending' && this.needsPlan) { await new Promise(go => heard.push(go)); continue; }
                 const version = revision; clearTimeout(timer); timer = null;
                 if (pending) await pending;
                 if (version !== revision) continue;
@@ -274,9 +279,10 @@ export function createStudioLength({api, node, seconds, advanced, fields, t, fie
                 clearTimeout(waitingTimer); clearTimeout(timeoutTimer); waiting = false;
                 limits = value; capabilityState = value ? 'ready' : 'unavailable';
                 // Draft edits choose segmentation, not a permanent device limit.
-                // A submitted job keeps the exact bounds used for its snapshot.
-                if (value && !submitted) { planLimits = value; invalidate(); schedule(); }
+                // A submitted job keeps the exact bounds used for its snapshot; one still without any takes these.
+                if (value && (!submitted || !planLimits)) { planLimits = value; invalidate(); schedule(); }
                 else { paint(); onChange(); }
+                hear();
             };
             timeoutTimer = setTimeout(() => { settle(null); controller.abort(); }, capabilityTimeout);
             let replied = false;
@@ -293,6 +299,6 @@ export function createStudioLength({api, node, seconds, advanced, fields, t, fie
                 catch { settle(null); }
             })();
         },
-        dispose() { disposed = true; unsubscribeModel?.(); clearTimeout(timer); clearTimeout(waitingTimer); clearTimeout(timeoutTimer); request?.abort(); capabilityRequest?.abort(); seconds.removeEventListener('input', input); },
+        dispose() { disposed = true; hear(); unsubscribeModel?.(); clearTimeout(timer); clearTimeout(waitingTimer); clearTimeout(timeoutTimer); request?.abort(); capabilityRequest?.abort(); seconds.removeEventListener('input', input); },
     };
 }
