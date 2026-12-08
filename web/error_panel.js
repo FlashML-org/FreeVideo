@@ -289,7 +289,7 @@ const QUOTED_MEDIA_NAMES = [['"', '"', '[^"\\n<>]'], ["'", "'", "(?:[^'\\n<>]|(?
 const MEDIA_AFTER_SENTENCE = new RegExp('(\\b(?:No such media file|Upload the media file first|Local file not found|Not a relative path|Path leaves the folder|File not found): )'
     + '(?![/\\\\<]|[A-Za-z]:|\\.{1,2}[/\\\\])([^"\\n<>:]{1,300}?)(\\.' + MEDIA_EXT + ')(?=[ \\t]*(?:$|["\'}\\]),;]))', 'gim');
 const MEDIA_CANNOT_READ = new RegExp('(\\bCannot read (?:image )?)([^"\\n<>/\\\\]{1,200}?)(\\.' + MEDIA_EXT + ')(?=:)', 'gi');
-const MEDIA_BEFORE_SENTENCE = new RegExp('((?:^[ \\t]*|(?<=["\']))(?:(?:[A-Za-z_][\\w.]*(?:Error|Exception)|Error|ERROR|invalid_media): )*)'
+const MEDIA_BEFORE_SENTENCE = new RegExp('((?:^[ \\t]*|(?<=["\']))(?:(?:[A-Za-z_][\\w.]*(?:Error|Exception)|Error|invalid_media): )*)'
     + '([^"\\n<>/\\\\]{1,200}?)(\\.' + MEDIA_EXT + ')(?= (?:has no (?:video|audio) stream|contains no frames|is not an? (?:image|video|audio) file)\\b)', 'gim');
 // A file under folders (a/b.mp4): the folders are the person's too. One run of path characters at a time, so a long
 // unbroken blob costs no more than its length (long_paths.PATH_TOKEN).
