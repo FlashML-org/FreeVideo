@@ -760,6 +760,60 @@ def _plain(path):
     return stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)
 
 
+def _is_link(path):
+    """A symbolic link, or on Windows a junction or other reparse point, without following it; False when absent."""
+    try:
+        return _linked(os.lstat(path))
+    except OSError:
+        return False
+
+
+def _drop_link(path):
+    """Remove a link itself, never what it points to: a file or folder symbolic link, or a Windows junction."""
+    try:
+        os.unlink(path)
+    except (IsADirectoryError, PermissionError):
+        if not windows():
+            raise
+        os.rmdir(path)  # a directory symbolic link or junction on Windows; never a real folder (it is not empty)
+
+
+def _real_day(root, day):
+    """The day folder of this library a linked day folder leads to, by name; None when it leads anywhere else."""
+    try:
+        real = (root / day).resolve(strict=True)
+        if real.parent != root.resolve() or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', real.name) or not _plain(real):
+            return None
+        return real.name if real.is_dir() else None
+    except (OSError, RuntimeError):
+        return None
+
+
+def _work_entry(root, identity):
+    """The run folder of a creation as the library names it, FreeVideo/<day>/<run>, never resolved through a link,
+    with whether that run folder is itself a link. Deleting works on this name: when the run folder is a link (or
+    junction) the link is the creation, so it alone moves and goes; when its video.mp4 is a link the folder holding
+    that link does. Resolving first would move or delete the creation the link points to instead (a link to another
+    creation in the library). A creation reached through a linked FreeVideo or day folder is refused, 'linked-folder':
+    moving the folder link would hide every creation behind it at once, and going through it would delete the
+    original; it can be deleted where that folder really is."""
+    if not isinstance(identity, str) or not _ID.fullmatch(identity):
+        raise ValueError('Invalid saved video')
+    day, run = identity.split('/')
+    folder = root / day / run
+    if _is_link(root):
+        raise DeleteRefused('linked-folder')
+    if _is_link(root / day):
+        # Where it really is, when that is another day of this library: the page says where to delete it.
+        raise DeleteRefused('linked-folder', [name for name in [_real_day(root, day)] if name])
+    info = os.lstat(folder)  # FileNotFoundError when it is gone, as reading its summary says
+    if _linked(info):
+        return folder, True
+    if not _plain(folder) or not stat.S_ISDIR(info.st_mode):
+        raise DeleteRefused('not-freevideo')
+    return folder, False
+
+
 def _same_file(one, other):
     """The same file under two names (a hard link): the same device and file number, as os.path.samefile compares,
     without following links, and more than one name on both. Windows gives every NTFS file its number too. A file
@@ -805,7 +859,8 @@ def _remove(folder):
     except AliasUnavailable:
         return 0, [plain(folder)]
     freed, left = 0, []
-    if is_junction(folder):
+    if is_junction(folder) or _is_link(folder):
+        # Walking a folder link would remove what it points to; a link is taken away with _drop_link.
         return 0, [plain(folder)]
     if windows():
         # Bottom-up os.walk cannot prune before entering a Windows junction.
@@ -1195,12 +1250,17 @@ def _trash_creation(output_directory, identity, queue, cache, announce=None):
     ``announce(target, identifier)`` runs under the same locks just before the move, so a
     caller can write down where the folder is going first; if it raises, nothing moves.
     """
-    path = _video(output_directory, identity)
-    _report(path)
     root = Path(output_directory).resolve() / 'FreeVideo'
-    folder = path.parent
-    if folder.parent.parent != root or not _plain(folder.parent) or not _plain(folder):
-        raise DeleteRefused('not-freevideo')
+    folder, linked = _work_entry(root, identity)
+    path = folder / 'video.mp4'
+    # Only the link goes when the creation is one (its run folder, or its video.mp4): what it points to, and the
+    # records kept for that content, stay.
+    video_linked = not linked and _is_link(path)
+    _report(path)
+    try:
+        real = path.resolve()  # what a running request names, to tell whether it still reads this video
+    except OSError:
+        raise DeleteRefused('not-freevideo') from None
     # Not while the startup release is deleting files in this folder. _PENDING comes first,
     # as in undo_deleted, so the move and its in-flight mark cannot interleave with a purge.
     with _PENDING, _RELEASING, (queue.mutex if queue is not None else nullcontext()):
@@ -1212,29 +1272,31 @@ def _trash_creation(output_directory, identity, queue, cache, announce=None):
         if edits:
             # kept: the names, as before; edits: which edit, which clip and whether the timeline shows it.
             raise DeleteRefused('editor-in-use', [edit['name'] for edit in edits], edits)
-        kept = _foreign(folder)
+        # A linked run folder's contents are not ours to judge: none of them moves or goes, only the link.
+        kept = [] if linked else [name for name in _foreign(folder) if not (video_linked and name == 'video.mp4')]
         if kept:
             raise DeleteRefused('foreign-files', kept)
-        if _queued_continuation_uses(path, output_directory, queue):
+        if _queued_continuation_uses(real, output_directory, queue):
             raise DeleteRefused('continuation-in-use')
         # A second pass of this preview may be reading its first pass right now.
         for state in _request_states(root, cache):
             if not isinstance(state, dict) or state.get('status') not in ('queued', 'starting', 'running'):
                 continue
             source = state.get('upscaled_preview')
-            if isinstance(source, str) and Path(source).resolve() == path:
+            if isinstance(source, str) and Path(source).resolve() == real:
                 raise DeleteRefused('in-use')
             command = state.get('command', [])
             if isinstance(command, list) and '--continue-from' in command:
                 index = command.index('--continue-from') + 1
-                if index < len(command) and isinstance(command[index], str) and Path(command[index]).resolve() == path:
+                if index < len(command) and isinstance(command[index], str) and Path(command[index]).resolve() == real:
                     raise DeleteRefused('continuation-in-use')
         # Content addressing needs the MP4 while it still exists. Optional
         # cleanup may fail, including in lightweight CI without PyAV.
         identifier = None
         try:
             from .continuation_store import video_id
-            identifier = video_id(path)
+            # Content addressing names the video a link points to: its data belongs to that creation, which stays.
+            identifier = None if linked or video_linked else video_id(path)
         except ModuleNotFoundError as error:
             if error.name not in ('av', __package__ + '.continuation_store'):
                 raise
@@ -1248,11 +1310,32 @@ def _trash_creation(output_directory, identity, queue, cache, announce=None):
         if announce is not None:
             announce(target, identifier)
         try:
-            folder.rename(target)
+            folder.rename(target)  # a link moves as itself, never what it points to
         except OSError as error:
             raise DeleteRefused('in-use') from error
         _INFLIGHT.add(target.name)
     return target, identifier
+
+
+def _discard(folder):
+    """Remove a creation taken into the trash for good: a link only as itself, a run folder with what it holds.
+    Returns (bytes freed, paths left, the facts _forget_works needs or None for a link)."""
+    if _is_link(folder):
+        try:
+            _drop_link(folder)
+        except OSError:
+            return 0, [plain(folder)], None
+        return 0, [], None
+    facts = _work_facts(folder)
+    video = Path(folder) / 'video.mp4'
+    if _is_link(video):
+        # The one link a deletable run folder may hold (_trash_creation let it through): it goes as a link.
+        try:
+            _drop_link(video)
+        except OSError:
+            pass  # left, and _remove reports it
+    freed, left = _remove(folder)
+    return freed, left, facts
 
 
 def _forget(identifiers, root):
@@ -1410,10 +1493,9 @@ def delete_video(output_directory, identity, *, queue=None):
     target, identifier = _trash_creation(output_directory, identity, queue, {})
     try:
         _forget([identifier], root)
-        facts = _work_facts(target)
-        freed, left = _remove(target)
+        freed, left, facts = _discard(target)
         _forget_results({identity}, root)
-        _forget_works(root, [facts])
+        _forget_works(root, [facts] if facts else [])
     finally:
         with _PENDING:
             _INFLIGHT.discard(target.name)
@@ -1538,7 +1620,10 @@ def _purge_trash(trash, keep=()):
         facts = []
         for earlier in leftovers:
             try:
-                if _plain(earlier) and earlier.is_dir():
+                if _is_link(earlier):
+                    if _TRASH_NAME.fullmatch(earlier.name):
+                        _drop_link(earlier)  # a linked creation left behind: only the link
+                elif _plain(earlier) and earlier.is_dir():
                     facts.append(_work_facts(earlier))
                     freed += _remove(earlier)[0]
             except OSError:
@@ -1558,10 +1643,10 @@ def _restore_moved(root, rows):
             # Named before it moved: a folder that never left, or is already back, needs nothing.
             if not os.path.lexists(source):
                 continue
-            if folder.exists():
+            if os.path.lexists(folder):
                 raise OSError
             folder.parent.mkdir(parents=True, exist_ok=True)
-            source.rename(folder)
+            source.rename(folder)  # a link comes back as the link it was
         except OSError:
             failed.append(row['id'])
     return failed
@@ -1722,9 +1807,11 @@ def finish_deleted(output_directory, *, everything=False):
         facts = []
         for item in rows:
             folder = trash / item['name']
-            if folder.name == item['name'] and _plain(folder) and folder.is_dir():
-                facts.append(_work_facts(folder))
-                freed += _remove(folder)[0]
+            if folder.name == item['name'] and (_is_link(folder) or (_plain(folder) and folder.is_dir())):
+                gained, _, fact = _discard(folder)
+                freed += gained
+                if fact:
+                    facts.append(fact)
         _forget_results({item.get('id') for item in rows}, root)
         _forget_works(root, facts)
     return freed + _purge_trash(trash)
@@ -1768,7 +1855,8 @@ def undo_deleted(output_directory, token):
                 continue
             try:
                 source, folder = trash / item['name'], root / item['id']
-                if folder.exists() or not _plain(source):
+                # A linked creation comes back as its link, pointing where it did.
+                if os.path.lexists(folder) or not (_plain(source) or _is_link(source)):
                     raise OSError
                 folder.parent.mkdir(parents=True, exist_ok=True)
                 source.rename(folder)
