@@ -1157,6 +1157,9 @@ def _run(args):
                     if type(count) is not int or count < 0:
                         raise ValueError('Invalid reference token count')
                     canvas[name] = count
+                # The prompt's own length with its pictures' vision tokens: what the planner sizes attention for.
+                if str(info.get('task', '')).startswith('ref2va') and info.get('text_tokens'):
+                    canvas['reference_text_tokens'] = info['text_tokens']
                 if 'early_reference' in info:
                     canvas['early_reference'] = info['early_reference']
                 profile['engine']['task'] = info['task']

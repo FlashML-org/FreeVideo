@@ -338,6 +338,66 @@ def activation_bytes(head, tokens):
     # crossed, which is the extrapolation talking, not the requirement.
     return max(interpolate(group) for group in ACTIVATION_BY_TOKENS if group <= head)
 
+# Reference requests. Every temporal window attends to the whole reference set
+# beside its own frames, and a window batch holds one copy of those keys per
+# window, so the memory grows with references times window_batch. The pictures
+# are in the sequence twice, as vision tokens of the text and as latents, and
+# the activation anchors above know only the latents: with 16 or more pictures
+# the first plan ran out of memory and was retried smaller.
+#
+# Fitted to 28 distinct sampling-pass peaks of complete requests (RTX PRO 6000,
+# int8, 124 frames, 672x384 and 1344x768), 5 to 40 pictures,
+# head groups 8 to 56, window batch 1 and 4, 0 and 8 resident blocks: rms error
+# 0.11 GiB, largest under-estimate 0.35 GiB.
+REFERENCE_BASE_BYTES = 992_000_000
+REFERENCE_ROW_BYTES = 52_290          # per sequence row, any head group
+REFERENCE_KEY_BYTES = 57_140          # per key row of one window batch, at all heads
+REFERENCE_QUERY_BYTES = 92_820        # per sequence row, at all heads
+# Under this many reference rows (about two pictures) the plan is left alone, as it is for first and last frames.
+REFERENCE_FIT_ROWS = 2048
+# Kept free beside the estimate. Windows backs an overrun with system memory in
+# silence instead of failing, so it keeps more.
+REFERENCE_MARGIN = {'Windows': 3 * GiB // 2}
+REFERENCE_MARGIN_DEFAULT = 3 * GiB // 4
+# Generated audio rows per video frame (414 at 124 frames).
+AUDIO_ROWS_PER_FRAME = 3.4
+
+
+def reference_activation_bytes(canvas, rows, head, window_batch):
+    """GPU bytes sampling holds beside resident weights and transfer slots for a reference request."""
+    frame = (canvas['width'] // 32) * (canvas['height'] // 32)
+    latent_frames = max(1, canvas['video_tokens'] // frame)
+    everywhere = rows - canvas['video_tokens']  # text, references and audio: keys of every window
+    keys = min(window_batch, -(-latent_frames // 5)) * (everywhere + min(17, latent_frames) * frame)
+    return int(REFERENCE_BASE_BYTES + REFERENCE_ROW_BYTES * rows
+               + head / ALL_HEADS * (REFERENCE_KEY_BYTES * keys + REFERENCE_QUERY_BYTES * rows))
+
+
+def reference_fit(canvas, rows, budget, *, head, window_batch, resident, prefetch, block_bytes, needed=0):
+    """(head, window_batch, resident, prefetch) for a reference request, never above what was planned.
+
+    Cheapest first, as measured: a smaller window batch costs nothing (15.45
+    against 15.70 s/step at 16 pictures), fewer resident blocks next to nothing,
+    a narrower head group about 5% per halving. The `needed` blocks are the ones
+    host memory cannot take: giving those up would reread them from disk every
+    step, so the head group narrows first. Where nothing fits the estimate the
+    smallest plan is returned and the request is still attempted.
+    """
+    batches = [n for n in (window_batch, 2, 1) if n <= window_batch]
+    heads = [head] + [n for n in (28, 16, 8, 4) if n < head]
+    for floor in (min(needed, resident), 0):
+        for group in heads:
+            for batch in batches:
+                held = (resident + bool(prefetch)) * block_bytes
+                if reference_activation_bytes(canvas, rows, group, batch) + held <= budget:
+                    return group, batch, resident, prefetch
+            room = budget - reference_activation_bytes(canvas, rows, group, 1)
+            if room >= floor * block_bytes:
+                slot = bool(prefetch) and room >= (floor + 1) * block_bytes
+                return group, 1, min(resident, int((room - slot * block_bytes) // block_bytes)), slot
+    return heads[-1], 1, 0, False
+
+
 # Host memory the text encoder holds while it runs, which happens before the
 # transformer is placed at all and was not modelled here. Measured on an H200
 # at three GPU budgets, after its weights reach the device and its consumed
@@ -726,8 +786,8 @@ def feasible_alternatives(hardware, canvas, **options):
     separately.
     """
     from .geometry import geometry
-    keep = {key: canvas[key] for key in ('task', 'steps', 'reference_video_tokens', 'reference_audio_tokens', 'early_reference')
-            if key in canvas}
+    keep = {key: canvas[key] for key in ('task', 'steps', 'reference_video_tokens', 'reference_audio_tokens',
+                                          'reference_text_tokens', 'early_reference') if key in canvas}
 
     def fits(width, height, frames):
         try:
@@ -1924,7 +1984,26 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
     if capacity_trial:
         head, resident, prefetch = 4, 0, False
         cpu_outputs = residual_offload = True
+    window_batch = 1 if ampere else 4
     fast_host = fast_host_bytes(canvas, stage)  # the fast mode's pinned matrices and its pixel head's features
+    residual_host = residual_host_headroom(canvas) if residual_offload else 0
+    host_activation = (2. if small or cpu_outputs else .5) * GiB + residual_host + fast_host
+    # Blocks the card has to hold because host memory cannot (see ram_wants below).
+    ram_wants = max(0, 50 - max(0, int((retention_budget - host_activation - 2 * GiB) // block_bytes)))
+    reference_fitted = None
+    text_rows = canvas.get('reference_text_tokens') if canvas is not None else None
+    if (text_rows and reference_rows >= REFERENCE_FIT_ROWS and stage == 'generation'
+            and hardware.architecture not in UNIFIED_MEMORY_ARCHITECTURES):
+        rows = effective_tokens + text_rows + int(AUDIO_ROWS_PER_FRAME * canvas['frames'])
+        room = gpu_budget - REFERENCE_MARGIN.get(hardware.system, REFERENCE_MARGIN_DEFAULT)
+        planned = (head, window_batch, 50 if whole_stack else resident, prefetch)
+        fitted = reference_fit(canvas, rows, room, head=head, window_batch=window_batch,
+                               resident=planned[2], prefetch=prefetch, block_bytes=block_bytes, needed=ram_wants)
+        if fitted != planned:
+            head, window_batch, held, prefetch = fitted
+            whole_stack = whole_stack and held == 50
+            resident = min(resident, held)
+            reference_fitted = (rows, planned, (head, window_batch, held, prefetch))
     pin = max(0, min(22_000_000_000, retention_budget - HOST_WEIGHT_HEADROOM - fast_host)) / 1e9
     pin = min(pin, (50 - (resident if pinned_like is None else pinned_like)) * block_bytes / 1e9)
     if small:
@@ -1953,8 +2032,6 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
     # Reopening a layer releases its mapping after the transfer slot is filled.
     # Use this only when keeping all offloaded mappings would exceed live RAM.
     # Larger machines keep the faster persistent mappings and optional pins.
-    residual_host = residual_host_headroom(canvas) if residual_offload else 0
-    host_activation = (2. if small or cpu_outputs else .5) * GiB + residual_host + fast_host
     # Where the fast mode's host bytes were measured (Linux, outputs and residuals on the GPU: check_8g_24g_zh, floor_zh),
     # they are not a reason to stream, and the RAM floor is the measured working set beside them. Elsewhere the plan
     # stays as it was: the host bytes count toward streaming and the floor is the video stage's beside them.
@@ -1972,8 +2049,6 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
     #
     # A card too small for what RAM asks still streams from disk; the retained
     # subset below is what bounds that case.
-    host_room = retention_budget - host_activation - 2 * GiB
-    ram_wants = max(0, 50 - max(0, int(host_room // block_bytes)))
     if not small:
         resident = min(resident, max(RESIDENT_TARGET, ram_wants))
         if whole_stack:
@@ -2086,7 +2161,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
                   # 9.24 -> 9.11 at 20 GiB, with the whole-device peak
                   # unchanged at 15.83 and 18.09 GiB. Dropping to two at a
                   # 12 GiB cap cost 0.2%, so one rule covers every band.
-                  window_batch=1 if ampere else 4,
+                  window_batch=window_batch,
                   linear_compute='int8' if int8 else 'bf16-weight-only' if ampere else 'native-fp8')
     notes = ['Request resolution, frame count, steps and attention backend are preserved.',
              'Budgets use current free VRAM and available physical/commit RAM, with growth headroom; OS usage is already excluded.',
@@ -2156,6 +2231,10 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
     decoder_offload = gpu_budget < 20 * GiB
     if reference_rows:
         notes.append('Reference conditioning adds %d packed rows; activation placement scales with total rows. This is a starting estimate, not a verified reference-capacity result.' % reference_rows)
+    if reference_fitted:
+        notes.append('The references make %d sequence rows: start with head group %d, window batch %d, %d resident '
+                     'blocks (from %d, %d, %d) so the first attempt fits. Resolution, duration, steps and references are '
+                     'unchanged.' % ((reference_fitted[0],) + reference_fitted[2][:3] + reference_fitted[1][:3]))
     if canvas is not None and canvas.get('early_reference') is not None:
         from .two_pass import stage_tokens
         rows = stage_tokens(canvas)

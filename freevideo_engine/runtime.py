@@ -650,7 +650,7 @@ class Engine:
             if not smaller:
                 raise ValueError('This engine was loaded for a different request geometry; reload its memory placement')
         if self.canvas is not None:
-            for name in ('reference_video_tokens', 'reference_audio_tokens'):
+            for name in ('reference_video_tokens', 'reference_audio_tokens', 'reference_text_tokens'):
                 if name in self.canvas:
                     canvas[name] = self.canvas[name]
         frames = canvas['frames']

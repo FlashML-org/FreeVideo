@@ -484,7 +484,7 @@ def first_pass_policy(profile, canvas, sampling_plan):
     first = geometry(**sampling_plan['first'])
     # Reference audio does not shrink with the image. Retain the full reference
     # video allowance too; keyframes may be resized but ref2va inputs need not be.
-    for name in ('reference_video_tokens', 'reference_audio_tokens'):
+    for name in ('reference_video_tokens', 'reference_audio_tokens', 'reference_text_tokens'):
         if name in canvas:
             first[name] = canvas[name]
     first['steps'] = sampling_plan['base_steps']
