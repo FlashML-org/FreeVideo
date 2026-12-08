@@ -338,10 +338,13 @@ class Cast:
     def _released(self, files, *, immediate=False):
         """Note the input files a card the user deleted named, for the cleanup to remove without waiting once nothing
         else uses them. Only FreeVideo's own names are noted; never anything else in the input folder."""
-        from ..private_store import classify
-        tokens = sorted({'%s:%s' % found for found in map(classify, files) if found})
+        from ..private_store import classify, let_go, mark
+        named = {found for found in map(classify, files) if found}
+        tokens = sorted('%s:%s' % found for found in named)
         if not tokens:
             return
+        let_go(named)
+        since = mark()
         path = self.directory / '.deleted' / RELEASED
         try:
             value = json.loads(path.read_text(encoding='utf-8'))
@@ -364,9 +367,9 @@ class Cast:
         if immediate:
             # The user deleted the card: its own files go now, once nothing else (another card, a job, a work, an open
             # page) names them. The scan reads every record, so it runs beside the request.
-            threading.Thread(target=self._release_now, args=(tokens,), name='freevideo-card-files', daemon=True).start()
+            threading.Thread(target=self._release_now, args=(tokens, since), name='freevideo-card-files', daemon=True).start()
 
-    def _release_now(self, tokens):
+    def _release_now(self, tokens, since):
         try:
             from ..private_refs import release_tokens, user_directory
             try:
@@ -376,7 +379,7 @@ class Cast:
                 queue = None
             port = self.jobs.port
             release_tokens(dict(input_root=port.input_root, output_root=port.output_root, user_root=user_directory(),
-                                queue=queue, roots=[self.jobs.directory]), tokens)
+                                queue=queue, roots=[self.jobs.directory]), tokens, since=since)
         except Exception:
             logging.getLogger(__name__).warning('Could not remove the files of a deleted card', exc_info=True)
 
@@ -394,7 +397,18 @@ class Cast:
             temporary.unlink(missing_ok=True)
 
     def _save(self, record):
-        self._write(self.directory, record)
+        from .. import private_store
+        from ..private_refs import tokens
+        named = tokens(json.dumps(record['card'], ensure_ascii=False))
+        previous = self.records.get(record['card']['id'])
+        added = named - (tokens(json.dumps(previous['card'], ensure_ascii=False)) if previous else set())
+        # The write and the claim are one step to a cleanup: it removes before this (refused here) or keeps the file.
+        with private_store.LOCK:
+            for kind, key in added:
+                if kind == 'upload' and private_store.upload_folder(self.jobs.port.input_root, key)[1] == 'gone':
+                    raise CastError('invalid_media', 'A picture of this card is no longer there.', 'Upload it again.')
+            self._write(self.directory, record)
+            private_store.claim(named)
         self.records[record['card']['id']] = record
         self._unreadable.discard(self.directory / (record['card']['id'] + '.json'))
         self.changed.notify_all()

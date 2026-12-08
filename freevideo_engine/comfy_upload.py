@@ -80,6 +80,7 @@ async def receive(reader, input_directory, *, store_root=None):
                     except OSError:
                         pass
                     raise
+            private_store.uploaded(private_store.classify(destination.relative_to(base).as_posix()))
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     result = {'file': destination.relative_to(base).as_posix(), 'bytes': size, 'name': name}

@@ -809,11 +809,16 @@ class Jobs:
         self.directory.mkdir(parents=True, exist_ok=True)
         path = self.directory / (row['id'] + '.json')
         temporary = path.with_name(path.name + '.' + uuid.uuid4().hex[:8] + '.tmp')
+        text = json.dumps({k: v for k, v in row.items() if not k.startswith('_')}, indent=1)
         with temporary.open('w', encoding='utf-8') as stream:
-            json.dump({k: v for k, v in row.items() if not k.startswith('_')}, stream, indent=1)
+            stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        from .. import private_store
+        from ..private_refs import tokens
+        with private_store.LOCK:
+            os.replace(temporary, path)
+            private_store.claim(tokens(text))
 
     def retry_pending(self):
         if self._receipts is not None:

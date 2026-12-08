@@ -64,6 +64,47 @@ PIN_FILES = 512
 # out again in the moment it is being removed.
 LOCK = threading.RLock()
 _SALTS = {}
+# A cleanup reads which files are in use, then removes the rest. Whoever starts using a file (an upload, a record, a
+# page, an owner) claims it under LOCK; the cleanup takes ``mark()`` before it reads and, under LOCK, keeps what was
+# claimed since, which its reading may have passed. One process: uploads, cards and cleanups are all in the server.
+_CLAIMS = {}
+_CLAIM = 0
+_UPLOADED = set()  # uploaded in this run and not deleted by the user since: no early removal
+
+
+def claim(tokens):
+    """Note that these (kind, key) files have a new use. Call it under LOCK together with the write that uses them."""
+    global _CLAIM
+    with LOCK:
+        for token in tokens:
+            if token:
+                _CLAIM += 1
+                _CLAIMS[token] = _CLAIM
+
+
+def mark():
+    with LOCK:
+        return _CLAIM
+
+
+def claimed(token, since):
+    return _CLAIMS.get(token, 0) > since
+
+
+def uploaded(token):
+    with LOCK:
+        claim([token])
+        _UPLOADED.add(token)
+
+
+def let_go(tokens):
+    """The user deleted what named these: an upload from before no longer holds back their removal."""
+    with LOCK:
+        _UPLOADED.difference_update(tokens)
+
+
+def in_use_again(token):
+    return token in _UPLOADED
 
 
 def store_root(root=None):
@@ -338,6 +379,7 @@ def hold(owner_id, *, refs=(), derived=(), names=None, root=None):
             if classify(key) and isinstance(label, str) and label:
                 value['names'][key] = label[:255]
         _write(_owner_path(owner_id, root), dict(owner=owner_id, **value))
+        claim(map(classify, refs))
 
 
 def move(source, target, *, root=None):
@@ -451,6 +493,7 @@ def pin(page, files, *, root=None, now=None):
         value = {key: row for key, row in value.items() if isinstance(row, dict)
                  and isinstance(row.get('t'), (int, float)) and now - row['t'] < PIN_LIFETIME}
         value[page] = dict(t=now, files=tokens)
+        claim(tuple(token.split(':', 1)) for token in tokens)
         while len(value) > PIN_LIMIT:
             del value[min(value, key=lambda key: value[key]['t'])]
         _write(path, value)
@@ -588,7 +631,7 @@ def grace(kind):
     return PAGE_GRACE if kind in ('page', 'draft') else UPLOAD_GRACE
 
 
-def sweep(input_root, referenced, *, root=None, now=None, dry_run=None, released=frozenset()):
+def sweep(input_root, referenced, *, root=None, now=None, dry_run=None, released=frozenset(), since=None):
     """Remove (or with ``dry_run`` only list) FreeVideo's own input files nothing references, past their grace.
 
     ``referenced`` is the set of (kind, key) tokens that records, jobs and pages still use; ``released``
@@ -597,6 +640,7 @@ def sweep(input_root, referenced, *, root=None, now=None, dry_run=None, released
     now = time.time() if now is None else now
     if dry_run is None:
         dry_run = not deletion_enabled(root)
+    since = mark() if since is None else since  # a caller that read the records passes the mark from before that
     held = set(referenced) | pinned(root=root, now=now)
     for record in owners(root).values():
         held.update(classify(r) for r in record['refs'])
@@ -605,12 +649,15 @@ def sweep(input_root, referenced, *, root=None, now=None, dry_run=None, released
         token = (row['kind'], row['key'])
         if token in held:
             continue
-        if token not in released and row['age'] < grace(row['kind']):
+        if (token not in released or in_use_again(token)) and row['age'] < grace(row['kind']):
             continue
-        if row['kind'] == 'upload':
-            status, size, _ = remove_upload(input_root, row['key'], dry_run=dry_run)
-        else:
-            status, size = safe_remove(input_root, row['path'], dry_run=dry_run, folders=4 if row['kind'] == 'agent' else 1)
+        with LOCK:
+            if claimed(token, since):
+                continue
+            if row['kind'] == 'upload':
+                status, size, _ = remove_upload(input_root, row['key'], dry_run=dry_run)
+            else:
+                status, size = safe_remove(input_root, row['path'], dry_run=dry_run, folders=4 if row['kind'] == 'agent' else 1)
         if status in ('removed', 'would-remove'):
             files += 1
             total += size
