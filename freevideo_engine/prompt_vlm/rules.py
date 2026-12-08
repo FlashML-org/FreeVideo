@@ -476,7 +476,10 @@ def spoken_quotes(scene):
         writing = max((m.end() for m in (*WRITING.finditer(lead), *(OTHER_WRITING.finditer(lead) if other else ()),
                                          *(TURKISH_WRITING.finditer(lead) if turkish else ()))), default=-1)
         cues = [len(lead) for verb in CJK_SPEECH if lead.endswith(verb)]
-        cues += [lead.rfind(verb) + len(verb) for verb in CJK_STRONG if verb in lead[-6:]]
+        # A verb a sentence end parts from the quote speaks it only when the quote has its own stop (他大喊。“快跑！”),
+        # not a name that follows: “你好，”她说。“海鸥号”停在岸边。
+        cues += [lead.rfind(verb) + len(verb) for verb in CJK_STRONG if verb in lead[-6:] and (
+            words[-1] in '。！？!?，,…～~' or not re.search('[。！？!?]', lead[lead.rfind(verb) + len(verb):]))]
         cues += [m.start() + 1 for m in EN_SPEECH.finditer(lead)]
         if cues:
             # Whichever cue is nearer the quote decides: 招牌亮着，老板说：“…” is speech.
