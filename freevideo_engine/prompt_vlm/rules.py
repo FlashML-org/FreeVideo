@@ -1144,12 +1144,40 @@ def validate_split(text, value, *, strict=False):
     return parts
 
 
+def opening_words(sentence):
+    """Who and where a description opens with, to be said again in every part: the opening sentence without its
+    spoken line or the verb that brings the line in. '' when the opening is only speech."""
+    at = sentence.find('[L')
+    if at >= 0:
+        sentence = sentence[:at]
+        pieces = clauses(sentence)
+        before = sentence[:sentence.rfind(pieces[-1])] if len(pieces) > 1 else ''
+        if action(plain(before)):
+            sentence = before  # The clause that leads into the line goes with it.
+        else:
+            found = EN_SPEECH.search(sentence.rstrip(' ,，:：'))
+            cut = [found.start()] if found else []
+            tail = max(0, len(sentence) - 8)  # A Chinese or Japanese speech verb stands right before its line.
+            cut += [i for i in (sentence.find(verb, tail) for verb in CJK_SPEECH + CJK_STRONG) if i >= 0]
+            sentence = sentence[:min(cut)] if cut else sentence
+        sentence = re.sub(r'(?:\s+(?:and|then|who|as|while))*[\s,，;；:：]*$', '', sentence, flags=re.I)
+        if re.search(r'(?<![\w])(?:he|she|they|it|we|you|i)$', sentence, re.I):
+            return ''  # "Smiling, she says …": a pronoun left alone names nobody.
+    sentence = sentence.strip()
+    if len(plain(QUOTED.sub('', sentence))) < 4:  # Only speech, or a quoted line nothing else is said about.
+        return ''
+    if sentence.rstrip('”"’』」)')[-1:] in SENTENCE_END:
+        return sentence
+    return sentence.rstrip(',，;；:：') + ('。' if wide(sentence) else '.')
+
+
 def order_split(value):
     """Part texts when the prompt model cannot sort the description: its sentences in order, each in one part.
 
-    Nothing is repeated, so no part plays the story again; a spoken line ends its sentence. A part between
-    sentences carries on from the previous one without speech. Shot labels and their times describe the whole video and
-    are left out.
+    The opening sentence (who and where, without speech) is said again in every part: a part that names no subject
+    draws whatever the last frames suggest. Everything else is said once, so no part plays the story again; a spoken
+    line ends its sentence. A part between sentences carries on from the previous one without speech. Shot labels and
+    their times describe the whole video and are left out.
     """
     body, sound, lines = part_source(value['text'])
     body = re.sub(r'\[Shot \d+\]\s*|\bAt \d{2}:\d{2}(?:\.\d+)?\s*[:,]?\s*', '', body)
@@ -1182,11 +1210,13 @@ def order_split(value):
     events = [[] for _ in range(count)]
     for piece, part in zip(pieces, owner):
         events[part].append(piece)
+    opening = opening_words(pieces[0])
     parts = []
     for index, event in enumerate(events):
         # A part with no sentence of its own goes on quietly instead of inventing speech.
         words = re.sub(r'\[L(\d+)\]', lambda m: lines[int(m.group(1)) - 1], ' '.join(event)) or quiet(body)
-        words = ' '.join(([CONTINUE] if index or value.get('continued') else []) + [words])
+        words = ' '.join(([CONTINUE] if index or value.get('continued') else []) +
+                         ([opening] if index and opening else []) + [words])
         if sound:
             words = 'integrated_multimodal_description: [Shot 1] ' + words + '\n\n' + sound
         parts.append(words)
