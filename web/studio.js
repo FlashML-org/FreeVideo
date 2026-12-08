@@ -37,7 +37,7 @@ import { openCastLibrary } from './cast_source.js';
 import { uploadMedia } from './media_upload.js';
 import { reconcileLoraTriggers, promptLines } from './lora_triggers.js';
 import { batchMedia, AT_WORD } from './batch_line_media.js';
-import { createVerdicts, describeVerdict, feedbackDraft } from './lora_check.js';
+import { createVerdicts, describeVerdict, feedbackDraft, identify } from './lora_check.js';
 import { FAST_EFFORT, FAST_OPTION_TEXT, continuationUpscale, createSamplingEffort, effortFor, effortsFrom, fastAnswered, fastOfferOf, fastUnavailableText, passSwitch, stepCacheOf, upscaleOf, withFastLevel } from './sampling_effort.js';
 import { fastPackControl } from './fast_pack.js';
 import { createPanelShell } from './panel_shell.js';
@@ -582,6 +582,7 @@ export function loraPanel(node, panel, {promptNode = null} = {}) {
                     });
                     if (described.missing) { problem.replaceChildren(el('p', t('Cannot be used: ', '不能使用：') + described.reason)); if (row.enabled !== false) queueMicrotask(() => disableUnusable(row.name)); return; }
                     fold.append(el('summary', t('Details', '详情')), why, report);
+                    fold.ontoggle = () => { if (fold.open) identify((path, options) => api.fetchApi(path, options), row.name, verdict, report); };
                     problem.replaceChildren(el('p', (verdict.reason === 'int8-unmergeable' ? '' : t('Cannot be used: ', '不能使用：')) + described.reason), fold);
                     if (row.enabled !== false) queueMicrotask(() => disableUnusable(row.name));
                 };

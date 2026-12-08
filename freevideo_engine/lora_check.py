@@ -271,7 +271,21 @@ def summarize(shapes, metadata):
     """Counts and a few names from the header; no path, no weights."""
     first = [[key, list(shapes[key])] for key in list(shapes)[:5]]
     base = {name: str(metadata[name])[:80] for name in BASE_FIELDS if name in metadata}
-    return dict(keys=len(shapes), first=first, base=base)
+    ranks = sorted({shape[0] for key, shape in shapes.items()
+                    if len(shape) >= 2 and ('lora_A' in key or 'lora_down' in key)})
+    return dict(keys=len(shapes), first=first, base=base, ranks=ranks[:8])
+
+
+def file_identity(path):
+    """What a report says about a file in place of its name: its size and the start of its SHA-256."""
+    from .lora_triggers import fingerprint
+    identity = {}
+    try:
+        identity['bytes'] = os.stat(path).st_size
+        identity['sha256'] = fingerprint(path)[:12]     # remembered until the file changes
+    except (OSError, ValueError):
+        pass
+    return identity
 
 
 def check_file(path, *, int8_targets=None):
