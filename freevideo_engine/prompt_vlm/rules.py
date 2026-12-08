@@ -429,9 +429,9 @@ def other_language(scene):
     return other >= 2 and other > english
 
 
-# A quote the sentence calls the name or title of something: The book "Moby Dick.", a ship named "Gull."
+# A quote right after the word that calls it a name or title: The book "Moby Dick.", a ship named "Gull."
 NAMED = re.compile(r'\b(?:book|novel|story|poem|ship|boat|yacht|film|movie|song|album|show|play|title|titled|named|called|'
-                   r'shop|store|caf[eé]|restaurant|bar|hotel|brand|band|magazine|newspaper)\b[^.!?]*$', re.I)
+                   r'shop|store|caf[eé]|restaurant|bar|hotel|brand|band|magazine|newspaper)[ \t]*:?[ \t]*$', re.I)
 
 
 def spoken_lines(scene):
@@ -475,7 +475,7 @@ def spoken_quotes(scene):
             # English keeps the full stop inside the quote for speech too ("Hello." Anna says: "Hi there."), so only a
             # quote the same sentence calls a name or title gives way: The book "Moby Dick." Mia says: "Read it."
             if said and words[-1] in '.!?' and not said.group().lstrip().startswith(',') and re.match(
-                    r'[ \t]*:?[ \t]*' + opens, scene[match.end() + said.end():]) and NAMED.search(lead):
+                    r'[ \t]*:?[ \t]*' + opens, scene[match.end() + said.end():]) and NAMED.search(before):
                 said = None
             speech = (writing < 0 or writing < len(lead) - 8) and bool(verb or said)
             # A sign word in the same clause as the quote, with no speech verb after it, makes the quote writing
