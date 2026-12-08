@@ -16,7 +16,7 @@ import time
 
 ORDER = ('load', 'text', 'encode', 'denoise', 'decode')
 # These models read the prompt (and any reference pictures) first and load the picture model after it.
-LOAD_AFTER_TEXT = ('minimax-h3-image',)
+LOAD_AFTER_TEXT = ('minimax-h3-image', 'moss-image-sft')
 # Per request, seconds for 1 megapixel (the part that grows with the size) and fixed seconds.
 PRIOR = dict(load=(0., 12.), text=(0., 40.), encode=(2., 1.), denoise=(10., 3.), decode=(4., 1.))
 KEEP_RUNS, KEEP_KEYS = 6, 48

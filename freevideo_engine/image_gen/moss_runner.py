@@ -28,8 +28,6 @@ class MossRunner:
         self.last_plan = None
         self.last_stats = None
         self.kept = None
-        if progress is not None:
-            progress('load', 1.)
 
     def generate(self, prompt, *, width, height, seed=None, reference_images=None, progress=None, cancel=None,
                  setup=None, stage=None, **_):

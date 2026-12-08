@@ -236,7 +236,7 @@ def _build_dit(module, folder, device, placement, keep=0):
 
 def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder, vram_gib=None, kept=None,
              stats=None, steps=STEPS, guidance=GUIDANCE, enter=None):
-    """Return a PIL image. ``progress(stage, done, total)`` stages are encode, denoise, decode."""
+    """Return a PIL image. ``progress(stage, done, total)`` stages are encode, load, denoise, decode."""
     import torch
     progress = progress or (lambda *a: None)
     stats = stats if stats is not None else {}
@@ -271,13 +271,14 @@ def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder,
     torch.cuda.empty_cache()
     progress('encode', 1, 1)
     check()
-    if enter is not None:
-        enter('denoise')
     started = time.time()
     resident = placement['dit'] == 'resident'
     if resident and kept.dit is not None:
+        if enter is not None:
+            enter('denoise')
         transformer, stream = kept.dit, None
     else:
+        progress('load', 0, 1)  # a stage of its own, not part of the text
         transformer, stream = _build_dit(module, folder, device, placement['dit'], placement.get('keep', 0))
         if resident:
             kept.dit = transformer
