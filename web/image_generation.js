@@ -396,19 +396,19 @@ export const QUEUE_LABELS = Object.freeze({
 export const promptCutNote = (cut, t) => {
     // Counts as the page writes any number, models by the names the model list shows.
     const number = n => new Intl.NumberFormat(pageLanguage(), {useGrouping: true}).format(n);
-    // Only MOSS-Image has a window; the way forward is one of the other models.
-    const moss = IMAGE_MODELS.find(m => m.id === 'moss-image-sft'), [first, second] = IMAGE_MODELS.filter(m => m !== moss).map(m => m.name);
-    const said = {used: number(cut.used), total: number(cut.total), model: moss.name,
-        others: t('{first} or {second}', '{first} 或 {second}', {first, second})};
-    if (cut.boxes === 1) return t('{model} can read only part of layout text this long: {used} of {total} characters were used and the last box was left out. To use all of it, switch to {others}; layout boxes are not kept there.',
-        '{model} 能读的布局文字长度有限，只用了 {used} 字（共 {total} 字），最后 1 个框没有用上。如需完整读取，可改用 {others}，但改用后不保留布局框。', said);
-    if (cut.boxes) return t('{model} can read only part of layout text this long: {used} of {total} characters were used and the last {count} boxes were left out. To use all of it, switch to {others}; layout boxes are not kept there.',
-        '{model} 能读的布局文字长度有限，只用了 {used} 字（共 {total} 字），最后 {count} 个框没有用上。如需完整读取，可改用 {others}，但改用后不保留布局框。', {...said, count: cut.boxes});
+    // MOSS-Image and Qwen-Image have a window (a result without a model is MOSS's); the way forward is H3 Image.
+    const name = id => IMAGE_MODELS.find(m => m.id === id).name;
+    const said = {used: number(cut.used), total: number(cut.total), model: name(cut.model || 'moss-image-sft'),
+        other: name('minimax-h3-image')};
+    if (cut.boxes === 1) return t('{model} can read only part of layout text this long: {used} of {total} characters were used and the last box was left out. To use all of it, switch to {other}; layout boxes are not kept there.',
+        '{model} 能读的布局文字长度有限，只用了 {used} 字（共 {total} 字），最后 1 个框没有用上。如需完整读取，可改用 {other}，但改用后不保留布局框。', said);
+    if (cut.boxes) return t('{model} can read only part of layout text this long: {used} of {total} characters were used and the last {count} boxes were left out. To use all of it, switch to {other}; layout boxes are not kept there.',
+        '{model} 能读的布局文字长度有限，只用了 {used} 字（共 {total} 字），最后 {count} 个框没有用上。如需完整读取，可改用 {other}，但改用后不保留布局框。', {...said, count: cut.boxes});
     return cut.layout
-        ? t('{model} can read only part of layout text this long, so it was shortened to {used} of {total} characters. To use all of it, switch to {others}; layout boxes are not kept there.',
-            '{model} 能读的布局文字长度有限，已缩短到 {used} 字（共 {total} 字）。如需完整读取，可改用 {others}，但改用后不保留布局框。', said)
-        : t('{model} can read only part of a prompt this long: the first {used} of {total} characters were used. To use the whole prompt, switch to {others}.',
-            '{model} 能读的提示词长度有限，只用了前 {used} 字（共 {total} 字）。如需完整读取，可改用 {others}。', said);
+        ? t('{model} can read only part of layout text this long, so it was shortened to {used} of {total} characters. To use all of it, switch to {other}; layout boxes are not kept there.',
+            '{model} 能读的布局文字长度有限，已缩短到 {used} 字（共 {total} 字）。如需完整读取，可改用 {other}，但改用后不保留布局框。', said)
+        : t('{model} can read only part of a prompt this long: the first {used} of {total} characters were used. To use the whole prompt, switch to {other}.',
+            '{model} 能读的提示词长度有限，只用了前 {used} 字（共 {total} 字）。如需完整读取，可改用 {other}。', said);
 };
 
 export const fittedNote = (size, t, unified = false) => t(...memoryWords(['Not enough GPU memory. Made at {width}\u00a0×\u00a0{height} instead.',

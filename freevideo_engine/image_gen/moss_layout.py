@@ -17,8 +17,11 @@ import math
 
 LABELS = ('object', 'character', 'text')
 MAX_PALETTE = 5
-# What MOSS's text encoder reads, chat template included; its own code cuts the rest of the whole templated string.
-MAX_TOKENS = 4096
+# How much of a prompt MOSS-Image is given, chat template included. Its encoder reads far more than the 4096 its own
+# pipeline file defaults to, so the limit is passed in. Measured at 1024x1024, a request in the last sentence of the
+# prompt: drawn up to 15836 tokens; pictures clean to 14330 tokens in Chinese and 11902 in English (two seeds each),
+# faded from 13734 in English and 15836 in Chinese, broken at 22614. The value is 11902 less 2 %.
+MAX_TOKENS = 11664
 
 
 class LayoutError(ValueError):

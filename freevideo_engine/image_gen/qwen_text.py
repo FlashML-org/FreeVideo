@@ -23,6 +23,14 @@ RMSNorm hook, like the reference implementation, is not thread safe.
 import torch
 from PIL import Image
 
+from .moss_layout import fit_prompt
+
+# How much of a prompt Qwen-Image 2.1 acts on, chat template included and reference pictures not counted: a longer one
+# is encoded without an error, but what comes late is not drawn. Measured at 1024x1024, a request in the last sentence:
+# drawn up to 2955 tokens in Chinese and 3498 in English (three seeds each), not from 3112 in Chinese (two seeds) or
+# 4004 in English (three seeds). The value is 2955 less 2 %.
+PROMPT_TOKENS = 2896
+
 
 class QwenTextEncoder:
     def __init__(self, model, processor):
@@ -43,6 +51,15 @@ class QwenTextEncoder:
         sys_tokens = processor.apply_chat_template(sys_message, tokenize=True, return_dict=False)
         self._drop_idx = len(sys_tokens[0])
         self._img_token_id = processor.tokenizer.encode("<|image_pad|>")[0]
+
+    def fit(self, prompt):
+        """``(prompt, None)`` when the model acts on all of it, else the longest start that fits and what was used."""
+        def count(text):
+            return len(self.processor(text=[self.prompt_template_t2i.format(text)], padding=True,
+                                      padding_side="left", return_tensors="pt").input_ids[0])
+
+        kept, cut = fit_prompt(prompt, count, PROMPT_TOKENS)
+        return kept, dict(cut, model="qwen-image-2.1-turbo") if cut else None
 
     def prepare_images(self, images):
         """Materialize the lazy BF16 vision tower on CPU before placement.enter."""

@@ -164,7 +164,7 @@ def _encode(module, folder, prompts, device, placement, stats):
     import torch
     from transformers import AutoConfig, AutoModel, AutoTokenizer
     from .layer_stream import DiskLayerStream
-    from .moss_layout import fit_prompt
+    from .moss_layout import MAX_TOKENS, fit_prompt
     from .staged_weights import layer_key, open_index
     folder = Path(folder)
     encoder_dir = folder / 'text_encoder'
@@ -195,7 +195,7 @@ def _encode(module, folder, prompts, device, placement, stats):
                 enable_thinking=True))['input_ids']))
             if cut:
                 stats['prompt_cut'] = cut
-            embeds, mask = pipe.encode_prompt(prompt)
+            embeds, mask = pipe.encode_prompt(prompt, MAX_TOKENS)
             out.append((embeds.cpu(), mask.cpu()))
     stats['encode_s'] = round(time.time() - started, 2)
     if stream is not None:

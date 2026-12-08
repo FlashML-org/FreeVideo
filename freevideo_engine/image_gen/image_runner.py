@@ -348,8 +348,13 @@ class ImageRunner:
         return self.dit_stack.offloader.at_boundary and self.te_stack.offloader.at_boundary
 
     def stats(self):
+        plan = self.last_plan.to_dict() if self.last_plan else None
+        # The model was given only the start of the description: the page says so on the picture.
+        cut = getattr(self.generator, 'prompt_cut', None)
+        if plan is not None and cut:
+            plan['prompt_cut'] = cut
         return dict(dit=self.dit_stack.stats(), text_encoder=self.te_stack.stats(),
-                    plan=self.last_plan.to_dict() if self.last_plan else None, load_seconds=self.load_seconds,
+                    plan=plan, load_seconds=self.load_seconds,
                     low_commit_load=self.low_commit)
 
     def close(self):
