@@ -736,7 +736,8 @@ def run_voice_replace(jobs, row, *, poll=.25):
         _phase(row, 'preparing')
         audio, total = read_audio(dialogue_wav)
         mono = audio.mean(axis=0)
-        base = ctx['base']
+        # voice_lines times the lines from the start of the selection, not of the clip
+        base = ctx['base'] + ctx['start']
         spans = {}
         for position, line in enumerate(every):
             first, last = base + line['start'], base + line['end']
@@ -747,7 +748,7 @@ def run_voice_replace(jobs, row, *, poll=.25):
             if position + 1 < len(every) and base + every[position + 1]['start'] < high:
                 high = max(last, (last + base + every[position + 1]['start']) / 2)
             spans[line['id']] = _measure(mono, low, high) or (first, last)
-        windows, failures = _windows(every, todo, spans, base, min(base + ctx['end'], total))
+        windows, failures = _windows(every, todo, spans, base, min(ctx['base'] + ctx['end'], total))
         work = [line for line in todo if line['id'] in windows and not silent(line)]
         quiet = [line for line in todo if line['id'] in windows and silent(line)]
         if not work and not quiet:
@@ -757,7 +758,7 @@ def run_voice_replace(jobs, row, *, poll=.25):
         seed = _seed(spec, todo)
         pace = Pace(work)
         # a text that cannot be said in the room its line has, even at the fastest tempo, is known before anything is made
-        expected = {found['id']: found['overrun'] for found in estimate(every, ctx['end'])['lines'] if found['overrun']}
+        expected = {found['id']: found['overrun'] for found in estimate(every, ctx['end'] - ctx['start'])['lines'] if found['overrun']}
         if expected:
             _phase(row, 'preparing', too_long=sorted(expected))
 
