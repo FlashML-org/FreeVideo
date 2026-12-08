@@ -354,6 +354,7 @@ REFERENCE_ROW_BYTES = 52_290          # per sequence row, any head group
 REFERENCE_KEY_BYTES = 57_140          # per key row of one window batch, at all heads
 REFERENCE_QUERY_BYTES = 92_820        # per sequence row, at all heads
 # Under this many reference rows (about two pictures) the plan is left alone, as it is for first and last frames.
+# The floor does change plans: a long or large one-picture request on an 8 GB card keeps its measured window.
 REFERENCE_FIT_ROWS = 2048
 # Kept free beside the estimate. Windows backs an overrun with system memory in
 # silence instead of failing, so it keeps more.
@@ -1992,6 +1993,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
     ram_wants = max(0, 50 - max(0, int((retention_budget - host_activation - 2 * GiB) // block_bytes)))
     reference_fitted = None
     text_rows = canvas.get('reference_text_tokens') if canvas is not None else None
+    # Sampling only: the other stage, 'encoding', runs before the references have a length and holds no attention.
     if (text_rows and reference_rows >= REFERENCE_FIT_ROWS and stage == 'generation'
             and hardware.architecture not in UNIFIED_MEMORY_ARCHITECTURES):
         rows = effective_tokens + text_rows + int(AUDIO_ROWS_PER_FRAME * canvas['frames'])

@@ -491,6 +491,20 @@ def encoder_size_mismatch(encoding):
     return checkpoint.get('tested_size') is False
 
 
+def note_reference_rows(canvas, info):
+    """The encoded references' rows, which the planner places the request by."""
+    names = {'reference_video_tokens': 'reference_video_tokens', 'reference_audio_tokens': 'reference_audio_tokens'}
+    # The prompt's own length with its pictures' vision tokens: what the planner sizes attention for.
+    if str(info.get('task', '')).startswith('ref2va'):
+        names['text_tokens'] = 'reference_text_tokens'
+    for source, name in names.items():
+        count = info.get(source, 0)
+        if type(count) is not int or count < 0:
+            raise ValueError('Invalid reference token count')
+        if count or source != 'text_tokens':
+            canvas[name] = count
+
+
 def finished_receipt(destination):
     """Whether the engine recorded this video as finished: a resumed run must not remove it."""
     try:
@@ -1152,14 +1166,7 @@ def _run(args):
             if info:
                 if any(info.get(k) != canvas[k] for k in ('width', 'height', 'frames')):
                     raise ValueError('Encoded media does not match the requested geometry')
-                for name in ('reference_video_tokens', 'reference_audio_tokens'):
-                    count = info.get(name, 0)
-                    if type(count) is not int or count < 0:
-                        raise ValueError('Invalid reference token count')
-                    canvas[name] = count
-                # The prompt's own length with its pictures' vision tokens: what the planner sizes attention for.
-                if str(info.get('task', '')).startswith('ref2va') and info.get('text_tokens'):
-                    canvas['reference_text_tokens'] = info['text_tokens']
+                note_reference_rows(canvas, info)
                 if 'early_reference' in info:
                     canvas['early_reference'] = info['early_reference']
                 profile['engine']['task'] = info['task']
