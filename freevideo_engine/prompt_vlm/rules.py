@@ -1121,10 +1121,16 @@ def clauses(text):
     return [piece.strip() for piece in pieces if piece.strip()]
 
 
-def sentences(body):
-    """Sentences in order; a spoken line [L1] ends one. A period before a digit or a letter does not."""
+def sentences(body, lines=()):
+    """Sentences in order; a spoken line [L1] ends one. A period before a digit or a letter does not.
+
+    A line the sentence goes on after does not end it: lowercase words follow (A nurse says, "Wake up," and opens the
+    blinds.), or, given the lines, it ends with a comma (护士说：“醒醒，”然后拉开窗帘。).
+    """
+    going_on = [str(n) for n, line in enumerate(lines, 1) if re.search(r'[,，、]$', line.strip(' "”“」『』「\'’'))]
+    marker = r'\[L%s\d+\](?![,，]?\s*[a-z])[。！？!?.，,]*' % ('(?!(?:%s)\\])' % '|'.join(going_on) if going_on else '')
     return [piece.strip() for piece in re.findall(
-        r'.+?(?:\[L\d+\][。！？!?.，,]*|[。！？!?]+[”"’』」)]*|\.(?![\w])[”"’』」)]*|$)', ' '.join(body.split()), re.S)
+        r'.+?(?:%s|[。！？!?]+[”"’』」)]*|\.(?![\w])[”"’』」)]*|$)' % marker, ' '.join(body.split()), re.S)
         if piece.strip()]
 
 
@@ -1172,7 +1178,7 @@ def validate_split(text, value, *, strict=False):
         raise InvalidOutput('split_event_repeats_shared')
     # Clauses after the opening sentence, each with whether it stands in the first half of the description.
     told_at, story = 0, []
-    for index, sentence in enumerate(sentences(body)):
+    for index, sentence in enumerate(sentences(body, lines)):
         for piece in clauses(sentence):
             words = plain(re.sub(r'\[L\d+\]', '', piece))
             if index and action(words):
@@ -1359,13 +1365,13 @@ def order_split(value):
 
     The opening sentence (who and where, without speech) is said again in every part: a part that names no subject
     draws whatever the last frames suggest. Everything else is said once, so no part plays the story again; a spoken
-    line ends its sentence. A part between sentences carries on from the previous one without speech. Shot labels and
-    their times describe the whole video and are left out.
+    line ends its sentence unless the sentence goes on after it. A part between sentences carries on from the previous
+    one without speech. Shot labels and their times describe the whole video and are left out.
     """
     said = []
     body, sound, lines = part_source(value['text'], said)
     body = re.sub(r'\[Shot \d+\]\s*|\bAt \d{2}:\d{2}(?:\.\d+)?\s*[:,]?\s*', '', body)
-    pieces = sentences(body)
+    pieces = sentences(body, lines)
     count = len(value['seconds'])
     if not pieces:
         raise ValueError('invalid_prompt')
