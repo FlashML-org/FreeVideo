@@ -367,36 +367,57 @@ def _one_line(text):
 
 
 _CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f]')
-# A prompt with "@name" written out (web/cast_mention.js, agent/drama.py) opens with these definitions, after the mark
-# of a person replacement when there is one. A video is never named by them: it is named by what was typed.
-_DEFINITIONS = re.compile(r'\s*(?:body_swap:\s*)?(?:subject_definitions:|(?:setting|prop): [\s\S]*?<Picture \d+> shows the (?:place|object)\.)')
+# A video is never named by what was written for the model, of which there are two kinds.
+# A prompt with "@name" written out (web/cast_mention.js, agent/drama.py) opens with these definitions, after a LoRA's
+# trigger words and the mark of a person replacement when there are any. Subjects count only in the wording those two
+# write: a definition names the picture or the sound that shows its subject.
+_FRONT = r'\s*(?:[^\n]{1,400}?, )??(?:body_swap:\s*)?'
+_DEFINITIONS = re.compile(
+    _FRONT + r'(?:subject_definitions: <Subject 1> is '
+    r'(?:(?!\s(?:summary|retention_analysis|detailed_description|integrated_multimodal_description):)[\s\S])*?'
+    r'(?:<Picture \d+> shows? its appearance[.;]|<Audio \d+> is its voice\.)'
+    r'|(?:setting|prop): [\s\S]*?<Picture \d+> shows the (?:place|object)\.)')
+# The sections a rewrite is written in (prompt_vlm/rules.py), every heading on a line of its own and in this order, to
+# the last one: words that only mention a section are not these. An edited rewrite has no summary (prompt_sections.js).
+_REWRITTEN = re.compile(
+    _FRONT + r'(?:subject_definitions:[\s\S]*?\n\s*)?'
+    r'(?:integrated_multimodal_description:|(?:summary:[\s\S]*?\n\s*)?retention_analysis:[\s\S]*?\n\s*detailed_description:)'
+    r'[\s\S]*?\n\s*overall_soundscape:[\s\S]*?\n\s*non_diegetic_music:')
+# Both patterns are in web/shown_prompt.js too.
 # Where the definitions end: after the last sentence a written-out one closes with (a description may hold line breaks
 # and blank lines of its own), else at the first blank line or the first field of a structured prompt.
 _DEFINED = re.compile(r'(?:its appearance|its voice|shows the place|shows the object)\.[ \t]*\n\s*')
 _AFTER = re.compile(r'\n\s*\n|\n(?=[a-z_]+:)')
 # A structured prompt is read by its picture description, without the field name or the [Shot n] marks.
-_VISUAL_FIELD = re.compile(r'(?m)^[ \t]*integrated_multimodal_description[ \t]*:[ \t]*')
+_VISUAL_FIELD = re.compile(r'(?m)(?:^|, |body_swap:)[ \t]*(?:integrated_multimodal_description|detailed_description)[ \t]*:\s*')
 _NEXT_FIELD = re.compile(r'(?m)^[ \t]*[a-z][a-z_]*[ \t]*:')
 _SHOT_MARK = re.compile(r'^\s*(\[[^\]\n]{1,40}\]\s*)+')
+# The first words a rewrite says of a subject: "<Subject 1> is a young woman, from <Picture 1>."
+_LOOK = re.compile(r'<Subject (\d+)>(?:\s+is\b|\s*[:=–—-])\s*([^\n,.;:(<]+)')
 
 
 def typed_prompt(output_directory, identity, prompt):
-    """What was typed for a video whose prompt has its names written out, on one line and all of it, as the page can put
-    it back into the prompt box; None for any other video, which is named by its prompt."""
-    if not _DEFINITIONS.match(str(prompt or '')):
+    """What to call a video whose prompt was written for the model, on one line and all of it: the words typed for it,
+    else its picture description; None for any other video, which is named by its prompt."""
+    sent = str(prompt or '')
+    named = bool(_DEFINITIONS.match(sent))
+    if not named and not _REWRITTEN.match(sent):
         return None
     try:
         folder = _video(output_directory, identity).parent
     except (OSError, ValueError):
         return None
-    words = _kept_words(output_directory, folder)
-    return _one_line(words if words is not None else _names_back(prompt)) or None
+    words = _kept_words(output_directory, folder, named)
+    if words is None:
+        words = _names_back(sent) if named else _pictured(sent)
+    return _one_line(words) or None
 
 
-def _kept_words(output_directory, folder):
-    """The words kept with a run: the box of the generate node in its saved workflow. A larger copy asks the video it
-    was made from, as the box may have moved on since. None when there are none, or they are not what definitions could
-    have been written from (no "@", or written out themselves)."""
+def _kept_words(output_directory, folder, named):
+    """The words kept with a run: the sentence a rewrite was made from, else the box of the generate node in its saved
+    workflow. A larger copy asks the video it was made from, as the box may have moved on since. None when there are
+    none, they were written for the model themselves, the prompt has names written out and they hold no "@", or the run
+    is a part of a long video."""
     root = Path(output_directory).resolve() / 'FreeVideo'
     seen = set()
     while folder not in seen and len(seen) < 8:
@@ -410,9 +431,14 @@ def _kept_words(output_directory, folder):
     saved = _saved_json(folder / 'workflow.json', root)
     if not isinstance(saved, dict):
         return None
-    graph = saved.get('workflow') if isinstance(saved.get('workflow'), dict) else saved
+    # Every part of a long video is sent with the page's one workflow, whose box does not hold this part's words. Its
+    # receipt says how many parts there were (comfy_nodes.py); a video extended on its own is a chain of one.
+    receipt = _saved_json(folder / 'video.request.json', root)
+    chain = receipt.get('chain') if isinstance(receipt, dict) else None
+    if isinstance(chain, dict) and type(chain.get('count')) is int and chain['count'] > 1:
+        return None
     found = set()
-    for node in graph.get('nodes') if isinstance(graph.get('nodes'), list) else ():
+    for node in saved.get('nodes') if isinstance(saved.get('nodes'), list) else ():
         if not isinstance(node, dict) or node.get('type') != 'FreeVideoGenerate':
             continue
         values = node.get('widgets_values')
@@ -420,9 +446,23 @@ def _kept_words(output_directory, folder):
         linked = any(isinstance(row, dict) and row.get('name') == 'text' and row.get('link') is not None
                      for row in node.get('inputs') or ())
         if not linked and isinstance(values, list) and values and isinstance(values[0], str):
-            found.add(values[0])
-    found = [words for words in found if '@' in words and not _DEFINITIONS.match(words)]
+            found.add(_typed_in(node, values[0]))
+    found = [words for words in found if words.strip() and (not named or '@' in words)
+             and not _DEFINITIONS.match(words) and not _REWRITTEN.match(words)]
     return found[0] if len(found) == 1 else None
+
+
+def _typed_in(node, box):
+    """The sentence the box's rewrite was made from, while the box still holds that rewrite (or, for one made while the
+    request waited, the sentence itself); else the box."""
+    properties = node.get('properties')
+    versions = properties.get('freevideo_prompt_versions') if isinstance(properties, dict) else None
+    if not isinstance(versions, dict) or versions.get('selected') != 'rewritten':
+        return box
+    original = versions.get('original')
+    if isinstance(original, str) and original.strip() and box in (versions.get('rewritten'), original):
+        return original
+    return box
 
 
 def _names_back(prompt):
@@ -436,10 +476,25 @@ def _names_back(prompt):
         return ' '.join('@' + name for name in names.values())
     field = _VISUAL_FIELD.search(body)
     if field:
-        rest = body[field.end():]
-        end = _NEXT_FIELD.search(rest)
-        body = _SHOT_MARK.sub('', rest[:end.start()] if end else rest)
+        body = _description(body, field)
     return re.sub(r'<Subject (\d+)>', lambda found: '@' + names[found[1]] if found[1] in names else found[0], body)
+
+
+def _pictured(prompt):
+    """A rewrite's picture description, each <Subject N> back to the first words said of it, for a video that kept no
+    typed words."""
+    field = _VISUAL_FIELD.search(prompt)
+    looks = {}
+    for number, words in _LOOK.findall(prompt[:field.start()]):
+        looks.setdefault(number, words.strip())
+    body = re.sub(r'<Subject (\d+)>', lambda found: looks.get(found[1]) or found[0], _description(prompt, field)).lstrip()
+    return body[:1].upper() + body[1:]
+
+
+def _description(text, field):
+    rest = text[field.end():]
+    end = _NEXT_FIELD.search(rest)
+    return _SHOT_MARK.sub('', rest[:end.start()] if end else rest)
 
 
 def prompt_seed(output_directory, identity):
@@ -2217,7 +2272,7 @@ def register():
                                             request.query.get('id'))
         except (OSError, ValueError):
             media = None
-        # A prompt with its "@names" written out is not a name: the page is also told what was typed.
+        # A prompt written for the model is not a name: the page is also told what to call the video.
         typed = await asyncio.to_thread(typed_prompt, folder_paths.get_output_directory(), request.query.get('id'), text)
         return web.json_response(dict(prompt=text, **({} if typed is None else {'typed': typed}), **({} if seed is None else {'seed': seed}),
                                       **({} if media is None else {'media': media})),
