@@ -26,6 +26,7 @@ EXTENSIONS = {
     'video': {'.mp4', '.mov', '.webm', '.mkv', '.m4v'},
     'audio': {'.wav', '.mp3', '.flac', '.ogg', '.m4a', '.aac', '.opus'},
 }
+ROLES = ('first', 'last', 'middle', 'reference')  # what a media row may be used as (resolve_assets)
 REFERENCE_INPUTS = ('reference', *(f'reference_{i}' for i in range(2, 9)))
 
 

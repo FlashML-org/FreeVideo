@@ -9,6 +9,8 @@ import math
 
 VERSION = 'original-clean-v1'
 MAX_SECONDS = 30
+# The two uses of an audio file, as the Media and Reference widgets offer them.
+AUDIO_USES = ('reference', 'original')
 MESSAGES = {
     'audio_use_invalid': ('Set the audio to "Reference" or "Use as is".', '音频只能选“参考”或“原样使用”。'),
     'audio_original_multiple': ('Only one audio file can be set to "Use as is".', '只能有一段音频选“原样使用”。'),
@@ -53,7 +55,7 @@ def fields(row):
     if not isinstance(row, dict):
         raise AudioUseError('audio_use_invalid')
     use = row.get('use', 'reference')
-    if use not in ('reference', 'original') or ('use' in row and row.get('kind', 'audio') != 'audio'):
+    if use not in AUDIO_USES or ('use' in row and row.get('kind', 'audio') != 'audio'):
         raise AudioUseError('audio_use_invalid')
     selected = row.get('range')
     if selected is not None:

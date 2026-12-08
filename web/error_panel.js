@@ -9,6 +9,7 @@ import {engineExitForReport, knownLoopStalls, stoppedFromLauncher, stoppedFromLa
 import {BUSY_TASKS, ownBusyTask} from './busy_tasks.js';
 import {focusReportTip, hideReportTip, reportIssue, showReportTip, reportFetchError, saveReport, REPORT_GONE} from './report_issue.js';
 import { skin } from './glass/library.js';
+import {MEDIA_ROW_OPTIONS, NODE_OPTIONS} from './node_options.js';
 const reports = new WeakSet();
 const captured = new WeakMap();
 const diagnosticReports = new WeakSet();
@@ -435,11 +436,18 @@ export const longTextSteps = {
     pathBefore,
 };
 
+// A fixed option standing in its own field is the program's word, not the user's: removed as an input, it would also
+// go from the engine's sentences ("reference", "none"). The same word in any other field is removed like any other.
+const isOption = (options, field, value) => Object.hasOwn(options, field) && options[field].includes(value);
+const isNodeOption = (type, input, value) => Object.hasOwn(NODE_OPTIONS, type)
+    && isOption(NODE_OPTIONS[type], input, Array.isArray(value) && value.length === 1 ? value[0] : value);
+
 function reportRedactor(detail, context) {
     // Input values are used only to remove echoed private content. They are
     // never included in the report, nor are workflow/inputs/extra_info objects.
     const hidden = new Set(), seen = new WeakSet();
-    function remember(value) {
+    // rows: the value is a Media node's list of files, so each row's own fields may hold one of its options.
+    function remember(value, rows = false) {
         if (typeof value === 'string' && value) {
             hidden.add(value);
             hidden.add(JSON.stringify(value).slice(1, -1));
@@ -447,32 +455,46 @@ function reportRedactor(detail, context) {
                 .replace(/\r/g, '\\r').replace(/\n/g, '\\n').replace(/\t/g, '\\t'));
             for (const line of value.split(/\r?\n/)) if (line.trim()) hidden.add(line.trim());
             if (/^\s*[\[{]/.test(value)) {
-                try { remember(JSON.parse(value)); } catch { /* ordinary prompt text */ }
+                try { remember(JSON.parse(value), rows); } catch { /* ordinary prompt text */ }
             }
         } else if (value && typeof value === 'object' && !seen.has(value)) {
             seen.add(value);
-            for (const item of Object.values(value)) remember(item);
+            if (Array.isArray(value)) for (const item of value) remember(item, rows);
+            else for (const [field, item] of Object.entries(value))
+                if (!(rows && isOption(MEDIA_ROW_OPTIONS, field, item))) remember(item);
         }
     }
-    remember(detail?.current_inputs);
+    const rememberInput = (type, input, value) => {
+        if (!isNodeOption(type, input, value)) remember(value, type === 'FreeVideoMedia' && input === 'assets');
+    };
+    const rememberWidgets = node => {
+        for (const widget of list(node?.widgets)) {
+            // ComfyUI adds this control beside a seed, so its options are in the widget itself, not in our definitions.
+            if (widget.name === 'control_after_generate' && list(widget.options?.values).includes(widget.value)) continue;
+            rememberInput(scalar(node.comfyClass || node.type), widget.name, widget.value);
+        }
+    };
+    for (const [input, value] of Object.entries(record(detail?.current_inputs)))
+        rememberInput(scalar(detail.node_type), input, value);
     for (const row of Object.values(record(context.snapshot?.output)))
-        for (const input of Object.values(record(row?.inputs))) {
+        for (const [name, input] of Object.entries(record(row?.inputs))) {
             // API links contain node IDs, not private input text.
             if (Array.isArray(input) && input.length === 2 && Number.isInteger(input[1])) continue;
-            remember(input);
+            rememberInput(scalar(row.class_type), name, input);
         }
     for (const node of list(context.graph?._nodes)) {
         remember(node.properties?.freevideo_prompt_versions?.original);
         remember(node.properties?.freevideo_prompt_versions?.rewritten);
         remember(node.properties?.freevideo_prompt_versions?.model);
-        for (const widget of list(node.widgets)) remember(widget.value);
+        rememberWidgets(node);
     }
     remember(context.node?.properties?.freevideo_prompt_versions?.original);
     remember(context.node?.properties?.freevideo_prompt_versions?.rewritten);
     remember(context.node?.properties?.freevideo_prompt_versions?.model);
-    for (const widget of list(context.node?.widgets)) remember(widget.value);
+    rememberWidgets(context.node);
     for (const node of Object.values(record(detail?.response?.node_errors ?? detail?.node_errors)))
-        for (const reason of list(node?.errors)) remember(reason?.extra_info?.received_value);
+        for (const reason of list(node?.errors))
+            rememberInput(scalar(node?.class_type), reason?.extra_info?.input_name, reason?.extra_info?.received_value);
     const values = [...hidden].sort((a, b) => b.length - a.length);
     const removeInputs = value => {
         let text = scalar(value);

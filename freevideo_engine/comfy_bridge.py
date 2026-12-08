@@ -1533,6 +1533,10 @@ def request_choice(fast_mode, base_steps, two_pass, refine_steps, step_cache, up
     return choice(dict(shown if isinstance(shown, dict) else {}, level=level or 'custom'))
 
 
+# What the node's Upscale size, a text input, may name; empty means an ordinary generation.
+UPSCALE_SIZES = ('4k', 'fast')
+
+
 def generate(prompt, width, height, seconds, seed, output_directory, *,
              source=None, environ=None, metadata=None, progress=None, interrupted=None,
              release_models=None, export_inputs=None, two_pass=True, encoder_prewarm=None,
@@ -1547,7 +1551,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     from .continuation import validate_route
     if control_process(environ):
         raise RuntimeError(NOT_DISPATCHED)
-    if upscale_to not in (None, '', '4k', 'fast'):
+    if upscale_to not in (None, '', *UPSCALE_SIZES):
         raise ValueError('Upscale size must be 4k or fast')
     if upscale_to:
         # The 4K size and the quick 1.5x size: a small frame-wise model, not a generation (frame_upscale).

@@ -7,7 +7,7 @@ from comfy_api.latest import ComfyExtension, InputImpl, io, ui
 from . import comfy_bridge, job_record, usage_habit, workflow_repairs
 from .comfy_continuation import node_frames, optional_text, part_steps, request_options
 from .default_prompt import DEFAULT_PROMPT
-from .original_audio import audio_use_option
+from .original_audio import AUDIO_USES, audio_use_option
 
 References = io.Custom('FREEVIDEO_REFERENCES')
 LoRAs = io.Custom('FREEVIDEO_LORAS')
@@ -640,7 +640,7 @@ class FreeVideoMedia(io.ComfyNode):
                         tooltip='Voice, music or rhythm reference, up to 15 seconds. Connect a Load Audio '
                                 'or other AUDIO output. Describe its role using <Audio 1> in the prompt. '
                                 'Experimental; does not guarantee lip sync.'),
-                    io.Combo.Input('audio_use', display_name='Audio use', options=['reference', 'original'], default='reference', optional=True)],
+                    io.Combo.Input('audio_use', display_name='Audio use', options=list(AUDIO_USES), default='reference', optional=True)],
             outputs=[Media.Output('media')])
 
     @classmethod
@@ -677,7 +677,7 @@ class FreeVideoReference(io.ComfyNode):
                         'Connect the stack to Generate. VDN reference quality is experimental.',
             inputs=[io.Image.Input('image', optional=True), io.Video.Input('video', optional=True),
                     io.Audio.Input('audio', optional=True), References.Input('previous', optional=True),
-                    io.Combo.Input('use', options=['reference', 'original'], default='reference', optional=True)],
+                    io.Combo.Input('use', options=list(AUDIO_USES), default='reference', optional=True)],
             outputs=[References.Output('references')])
 
     @classmethod
