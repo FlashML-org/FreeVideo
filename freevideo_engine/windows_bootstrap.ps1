@@ -333,26 +333,54 @@ function Get-FreeVideoUnpackBlocked {
 
 # Setup logs name this computer's folders and account. What a person is asked to attach to a public issue is a copy
 # with placeholders; the log itself stays as it was written, for looking into the failure on this computer.
+
+# A pattern for a name as it is, or with any of its characters percent-encoded as an address writes them.
+function Get-FreeVideoNamePattern {
+    param([Parameter(Mandatory=$true)][string]$Name)
+    $pattern = ''
+    for ($i = 0; $i -lt $Name.Length; $i++) {
+        $character = [string]$Name[$i]
+        if ([char]::IsHighSurrogate($Name[$i]) -and $i + 1 -lt $Name.Length) { $i++; $character += $Name[$i] }
+        $plain = [regex]::Escape($character)
+        if ($character -match '^[A-Za-z0-9_.~-]$') { $pattern += $plain; continue }
+        $encoded = -join @([Text.Encoding]::UTF8.GetBytes($character) | ForEach-Object { '%' + $_.ToString('X2') })
+        $pattern += "(?:$plain|$encoded)"
+    }
+    return $pattern
+}
+
 function Remove-FreeVideoPrivateText {
     param([AllowEmptyString()][string]$Text, [string[]]$Folders = @())
-    # A password written into a proxy or index address.
-    $Text = [regex]::Replace($Text, '(?i)(://)[^/\\\s"''<>@]+@', '${1}<CREDENTIAL>@')
+    # A password written into a proxy or index address, which may itself hold an @.
+    $Text = [regex]::Replace($Text, '(?i)(://)[^/\\\s"''<>]+@', '${1}<CREDENTIAL>@')
     $known = @($Folders | Where-Object { $_ } | ForEach-Object { @{Path = $_; Label = '<FREEVIDEO>'} })
     if ($env:USERPROFILE) { $known += @{Path = $env:USERPROFILE; Label = '<HOME>'} }
     # The longest first, so a folder inside another one is not left half replaced.
     foreach ($entry in @($known | Sort-Object -Property { $_.Path.Length } -Descending)) {
         $parts = @($entry.Path -split '[\\/]+' | Where-Object { $_ })
         if ($parts.Count -lt 2) { continue }
-        # Either kind of slash, also doubled as JSON writes it.
-        $pattern = (@($parts | ForEach-Object { [regex]::Escape($_) }) -join '[\\/]+') + '(?![^\\/\s"''`:;,)\]])'
+        # Either kind of slash, also doubled as JSON writes it. It ends here unless the name goes on (FreeVideo2, FreeVideo.bak).
+        $pattern = (@($parts | ForEach-Object { Get-FreeVideoNamePattern $_ }) -join '(?:[\\/]|%5C|%2F)+') + '(?![A-Za-z0-9_\-~]|\.[A-Za-z0-9_])'
         $Text = [regex]::Replace($Text, $pattern, $entry.Label, 'IgnoreCase')
     }
+    # A work account's OneDrive folder carries the organisation's name: "OneDrive - Name".
+    $Text = [regex]::Replace($Text, '(?i)(OneDrive(?: |%20)-(?: |%20))(?!<)(?:[^\\/\r\n"''`<>|:*?\u2018\u2019\u201C\u201D]|[''\u2019](?=\w))+', '${1}<ORG>')
     # Any other account folder, including the short form Windows gives it (NAME~1).
     $Text = [regex]::Replace($Text, '(?i)([\\/]Users[\\/]+)(?!Public[\\/]|<)[^\\/\r\n"''`<>|:*?]+', '${1}<USER>')
-    foreach ($entry in @(@{Name = $env:USERNAME; Label = '<USER>'}, @{Name = $env:COMPUTERNAME; Label = '<PC>'})) {
-        if ($entry.Name -and $entry.Name.Length -ge 3) {
-            $Text = [regex]::Replace($Text, '(?<![\w<])' + [regex]::Escape($entry.Name) + '(?![\w>])', $entry.Label, 'IgnoreCase')
-        }
+    $names = @(
+        @{Name = $env:USERDNSDOMAIN; Label = '<DOMAIN>'},
+        @{Name = $env:USERNAME; Label = '<USER>'},
+        @{Name = $env:COMPUTERNAME; Label = '<PC>'},
+        @{Name = $env:USERDOMAIN; Label = '<DOMAIN>'}
+    )
+    foreach ($entry in $names) {
+        if (-not $entry.Name -or $entry.Name -eq 'WORKGROUP') { continue }
+        # Two Latin letters are ordinary text; two characters of another script are a whole name, and its text has no spaces.
+        $latin = $entry.Name -notmatch '[^\x00-\x7F]'
+        if ($entry.Name.Length -lt 2 -or ($latin -and $entry.Name.Length -lt 3)) { continue }
+        $word = if ($latin) { '\w' } else { 'A-Za-z0-9_' }
+        $pattern = "(?<![$word<])" + (Get-FreeVideoNamePattern $entry.Name) + "(?![$word>])"
+        $Text = [regex]::Replace($Text, $pattern, $entry.Label, 'IgnoreCase')
     }
     return $Text
 }

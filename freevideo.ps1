@@ -299,13 +299,14 @@ try {
     # Report failure: begin (scripts/test_windows_report_log.ps1 runs this block)
     $freevideoReportCopy = $null
     if ($bootstrapRoot -and (Get-Command Write-FreeVideoReportLog -ErrorAction SilentlyContinue)) {
-        $freevideoLogFile = Join-Path $bootstrapRoot 'bootstrap.log'
+        # Join-Path throws for a drive that is not there, and the line below would then be lost.
+        $freevideoLogFile = [IO.Path]::Combine($bootstrapRoot, 'bootstrap.log')
         if (Test-Path -LiteralPath $freevideoLogFile) {
             $freevideoReportCopy = Write-FreeVideoReportLog -LogPath $freevideoLogFile -Message $_.Exception.Message -Folders @($freevideoRoot, $bootstrapRoot, $PSScriptRoot)
         }
     }
     $freevideoReportAsk = ' with this message'
-    if ($freevideoReportCopy) { $freevideoReportAsk = " and attach $freevideoReportCopy (a copy of the setup log without this computer's folders and account name)" }
+    if ($freevideoReportCopy) { $freevideoReportAsk = " and attach $freevideoReportCopy (a copy of the setup log with the FreeVideo folder, your user folder and the account and computer names replaced)" }
     Write-Host ("To report it: open a new issue at https://github.com/FlashML-org/FreeVideo/issues/new" + $freevideoReportAsk + '.')
     # Report failure: end
 } finally {
