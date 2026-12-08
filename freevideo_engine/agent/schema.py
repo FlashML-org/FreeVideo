@@ -426,7 +426,7 @@ VOICE_FIELDS = dict(
     lines=array(VOICE_LINE, 1, 200, description='The lines voice_lines gave, with the edited ones changed; only those are made again.'),
     voice=obj(dict(preset=string(64), reference=VOICE_REFERENCE),
               description='Omit for each line to keep its own speaker\'s voice.'),
-    recognition=string(64, description='The recognition voice_lines gave (required); the lines are checked against it. When it is no longer kept, run voice_lines again.'),
+    recognition=string(64, description='The recognition voice_lines gave, or the one in the result of the change that made the sound now on the clip (required); the lines are checked against it. When it is no longer kept, run voice_lines again.'),
     seed=number(0, 2**31 - 1, integer=True, description='Same seed and lines, same voice.'),
     lay={'type': 'boolean', 'default': True,
          'description': 'False leaves the new voice unplaced: result.apply says how the page puts it on the timeline.'})
