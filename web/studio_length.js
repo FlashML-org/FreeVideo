@@ -12,7 +12,7 @@ export const savedSeconds = (node, fallback) => positive(node.properties?.[LENGT
 
 // Use the editor's capability adapter, including its new 30s display ceiling.
 // Only the explicit single-run override reads the raw frame limit.
-export async function readLengthCapability(api, context, signal, onReply = () => {}) {
+export async function readLengthCapability(api, context, signal, onReply = () => {}, onComputing = () => {}) {
     try {
         const {width, height, settings, task, adapters} = context;
         const response = await api.fetchApi('/freevideo/capabilities?' + new URLSearchParams({width, height,
@@ -21,6 +21,7 @@ export async function readLengthCapability(api, context, signal, onReply = () =>
         onReply();
         if (!response.ok) return null;
         const reply = await response.json();
+        if (reply.status === 'computing') onComputing();   // the server is still working it out: asked again
         if (reply.status && reply.status !== 'ready') return null;
         const value = capabilityPoints(reply, {width, height, settings});
         if (value.maxRequestFrames === null) return null;
@@ -85,6 +86,15 @@ export function createStudioLength({api, node, seconds, advanced, fields, t, fie
     let capabilityState = 'idle', waiting = false, waitingTimer = null, timeoutTimer = null, submitted = false;
     let heard = [];   // Generate pressed before the longest single run was known, waiting for it
     const hear = () => { for (const go of heard.splice(0)) go(); };
+    // preparing: such a wait has lasted long enough to say so on the key. timedOut: the read ran out of time.
+    let preparing = false, timedOut = false, context = null;
+    // The diagnostic report is told, as it is for the Agent's submissions: numbers only.
+    function keepAssumed(waited, jobs) {
+        const body = {width: Number(context.width), height: Number(context.height), requested_seconds: total(),
+            waited_seconds: Math.round(waited) / 1000, jobs};
+        Promise.resolve().then(() => api.fetchApi('/freevideo/capabilities/assumed', {method: 'POST',
+            headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})).catch(() => {});
+    }
     let plan = null, error = null, shortest = null, absent = false, disposed = false, pending = null, edited = false, blockEdited = false, plannedSeconds = null;
     const remember = (key, value) => { node.properties ||= {}; node.properties[key] = value; node.graph?.change(); node.setDirtyCanvas?.(true, true); };
     const total = () => Number(seconds.value);
@@ -237,7 +247,7 @@ export function createStudioLength({api, node, seconds, advanced, fields, t, fie
         },
         get needsPlan() { return !absent && !effectiveSingle() && (total() > singleLimitSeconds(planLimits?.maximum)
             || Object.hasOwn(node.properties || {}, LENGTH_PROPERTIES.block)); },
-        get estimate() { return limits?.estimate || null; },
+        get estimate() { return limits?.estimate || null; }, get preparing() { return preparing; },
         get capabilityState() { return capabilityState; }, get estimating() { return waiting; },
         get blocked() { return !absent && Boolean(error); },
         // A plan that could not be made says "Try again": Generate stays pressable and asks for it again.
@@ -252,24 +262,36 @@ export function createStudioLength({api, node, seconds, advanced, fields, t, fie
         // Follows the Autopilot tab when its state settles after the panel opened.
         set autopilot(shown) { if (disposed || Boolean(shown) === autopilotShown) return; autopilotShown = Boolean(shown); writeHint(); paint(); onChange(); },
         freeze() { submitted = true; },
-        async ready() {
+        // Generate: waits for the longest single run while it is still being read (capabilityTimeout at most), then plans.
+        async ready(jobs = 1) {
             if (error === 'other') { error = null; plan = null; pending = null; paint(); onChange(); }
-            while (!disposed) {
-                // Parts planned before the machine's limit is known are shorter than the machine makes, so there is
-                // one more of them. The limit's own time limit ends this wait; the plan then assumes 15 s.
-                if (capabilityState === 'pending' && this.needsPlan) { await new Promise(go => heard.push(go)); continue; }
-                const version = revision; clearTimeout(timer); timer = null;
-                if (pending) await pending;
-                if (version !== revision) continue;
-                if (!plan && !absent) pending = calculate();
-                if (pending) await pending;
-                if (version === revision) return plan;
+            const pressed = Date.now(); let late = false, patience = null, deadline = null;
+            if (capabilityState === 'pending') {
+                patience = setTimeout(() => { if (capabilityState === 'pending') { preparing = true; onChange(); } }, 500);
+                deadline = setTimeout(() => { late = true; hear(); }, capabilityTimeout);
             }
-            return null;
+            try {
+                while (!disposed) {
+                    // Parts planned before the machine's limit is known are shorter than the machine makes, so there
+                    // is one more of them; without an answer in time the plan assumes 15 s.
+                    if (capabilityState === 'pending' && !late) { await new Promise(go => heard.push(go)); continue; }
+                    const waited = Date.now() - pressed;
+                    if (preparing) { preparing = false; onChange(); }
+                    const version = revision; clearTimeout(timer); timer = null;
+                    if (pending) await pending;
+                    if (version !== revision) continue;
+                    if (!plan && !absent) pending = calculate();
+                    if (pending) await pending;
+                    if (version !== revision) continue;
+                    if (!disposed && !absent && !planLimits && (late || timedOut)) keepAssumed(waited, jobs);
+                    return plan;
+                }
+                return null;
+            } finally { clearTimeout(patience); clearTimeout(deadline); preparing = false; }
         },
         refresh(next, force = false) {
             const key = JSON.stringify(next); if ((!force && key === contextKey) || disposed) return;
-            contextKey = key; limits = planLimits = null; edited = blockEdited = false; submitted = false;
+            contextKey = key; context = next; limits = planLimits = null; edited = blockEdited = false; submitted = false; timedOut = false;
             capabilityState = 'pending'; waiting = false;
             clearTimeout(waitingTimer); clearTimeout(timeoutTimer); invalidate(); schedule();
             capabilityRequest?.abort(); capabilityRequest = new AbortController();
@@ -284,19 +306,29 @@ export function createStudioLength({api, node, seconds, advanced, fields, t, fie
                 else { paint(); onChange(); }
                 hear();
             };
-            timeoutTimer = setTimeout(() => { settle(null); controller.abort(); }, capabilityTimeout);
+            timeoutTimer = setTimeout(() => { timedOut = true; settle(null); controller.abort(); }, capabilityTimeout);
             let replied = false;
             const onReply = () => {
                 if (disposed || controller.signal.aborted || version !== capabilityRevision) return;
                 replied = true; clearTimeout(waitingTimer);
             };
+            let computing = false;
+            const read = () => { computing = false; return capability(api, next, controller.signal, onReply, () => { computing = true; }); };
             let reading;
-            try { reading = capability(api, next, controller.signal, onReply); }
+            try { reading = read(); }
             catch { settle(null); return; }
             if (!replied) waitingTimer = setTimeout(() => { waiting = true; onChange(); }, 350);
             (async () => {
-                try { settle(await reading); }
-                catch { settle(null); }
+                try {
+                    let value = await reading;
+                    // The server answers at once while it still computes: asked again until it knows or time runs out.
+                    for (let pause = 100; computing; pause = Math.min(pause * 2, 1000)) {
+                        await new Promise(go => setTimeout(go, pause));
+                        if (disposed || controller.signal.aborted || version !== capabilityRevision) return;
+                        value = await read();
+                    }
+                    settle(value);
+                } catch { settle(null); }
             })();
         },
         dispose() { disposed = true; hear(); unsubscribeModel?.(); clearTimeout(timer); clearTimeout(waitingTimer); clearTimeout(timeoutTimer); request?.abort(); capabilityRequest?.abort(); seconds.removeEventListener('input', input); },

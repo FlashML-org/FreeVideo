@@ -67,7 +67,7 @@ const studioShapes = t => [...frameShapes(t), ...[[4, 3], [3, 4], [3, 2], [2, 3]
 import { createFirstRunGuide, createFirstStart } from './first_run_guide.js';
 import { SHOWCASE_SCENE } from './entry_showcase.js';
 import { registerTourWorkspace, triggerFeatureTour, offerVersionTour } from './feature_tour.js';
-import { createStudioLength, savedSeconds } from './studio_length.js?v=20261208-limit';
+import { createStudioLength, savedSeconds } from './studio_length.js?v=20261208-limit2';
 import { firstFrameRow } from './first_frame_row.js';
 import { createReplacePerson, swapMissingText } from './replace_person.js';
 import { swapState, swapMissing, effectiveRows, prepareSwapLora, releaseSwapLora, peopleOf } from './replace_state.js';
@@ -3021,7 +3021,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         // Planning the parts and adding a batch are different waits; a count is only shown when the queue really has one.
         const adding = queueState?.batch ? t('Adding {current}/{total}…',
             '正在添加 {current}/{total}…', { current: Math.min(queueState.batch.done + 1, queueState.batch.total), total: queueState.batch.total })
-            : capturing ? t('Planning segments…', '正在规划分段…') : t('Adding…', '正在添加…');
+            : capturing ? (lengthControl.preparing ? t('Preparing…', '正在准备…') : t('Planning segments…', '正在规划分段…')) : t('Adding…', '正在添加…');
         // With a preview chosen in the key's menu every mode's label names previews: a batch or loop sends the choice with each video it adds.
         const previews = !borrowed && previewFirst.checked && !previewFirst.disabled;
         const label = submitting ? adding
@@ -3360,7 +3360,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
             }
             if (disposed) return;
             const sizeNote = selected !== 'input' || dimensionsLinked ? '' : mediaPicture() ? await inputRatio(true) || '' : matchWithoutImage();
-            const lengthPlan = await lengthControl.ready();
+            const lengthPlan = await lengthControl.ready(batchCount);
             if (disposed || lengthControl.blocked) return;
             // A video made in parts has its own descriptions per part: it is rewritten (or not) now, as before.
             if (queuedEnhance && lengthPlan?.count > 1) { queuedEnhance = null; if (await enhancer.beforeGenerate() === false) return; }
