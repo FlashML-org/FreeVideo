@@ -560,7 +560,8 @@ export function loraPanel(node, panel, {promptNode = null} = {}) {
                 };
                 let marked = null;
                 const mark = verdict => {
-                    const stamp = JSON.stringify(verdict);
+                    // The size and hash arrive when the details are opened; they change nothing shown, so they redraw nothing.
+                    const stamp = JSON.stringify({...verdict, file: undefined});
                     if (stamp === marked) return;
                     marked = stamp;
                     const described = describeVerdict(verdict, t);

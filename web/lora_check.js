@@ -39,6 +39,7 @@ export function describeVerdict(verdict, t) {
 
 // A prefilled issue is public. Names a person chose (the file, its folders, a trainer's adapter name, a model path
 // in the metadata) stay on this computer; the SHA-256 prefix, size, architecture and rank say which file it is.
+const IDENTIFY_MS = 20000;
 const PLACEHOLDER = '<LoRA file>';
 // Metadata fields that name an architecture, and the only form of value taken from each. Free text such as
 // base_model is left out.
@@ -80,14 +81,22 @@ export function feedbackDraft(name, verdict, described, t = translatorFor(null, 
 
 /** For the report button, once its details are open: asks for the file's size and hash. Hashing reads the whole
  * file, so the list check does not ask. The button waits for the answer; without one the report goes without them. */
-export async function identify(fetchApi, name, verdict, button) {
+export async function identify(fetchApi, name, verdict, button, limit = IDENTIFY_MS) {
     if (verdict.file) return;
     button.disabled = true;
+    // A server that is busy or a slow disk must not leave the button grey: after the limit the report goes without them.
+    const stop = new AbortController();
+    let timer;
+    const late = new Promise(resolve => { timer = setTimeout(() => { stop.abort(); resolve(null); }, limit); });
+    const asked = (async () => {
+        const response = await fetchApi('/freevideo/lora/check?' + new URLSearchParams({name, identity: '1'}), {cache: 'no-store', signal: stop.signal});
+        return response.ok ? await response.json() : null;
+    })();
     try {
-        const response = await fetchApi('/freevideo/lora/check?' + new URLSearchParams({name, identity: '1'}), {cache: 'no-store'});
-        const answer = response.ok ? await response.json() : null;
+        const answer = await Promise.race([asked, late]);
         if (answer?.file) verdict.file = answer.file;
     } catch { /* the report still opens */ }
+    clearTimeout(timer);
     button.disabled = false;
 }
 
