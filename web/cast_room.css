@@ -37,7 +37,7 @@
 .fv-cast-detail .fv-action.fv-action-primary{border-color:transparent;background:var(--fv-accent-fill);color:#fff;font-weight:600}
 .fv-cast-detail .fv-action.fv-library-arming{color:var(--fv-warn);border-color:color-mix(in srgb,var(--fv-warn) 50%,transparent)}
 .fv-cast-actions .fv-action{max-width:100%}.fv-cast-actions .fv-action>:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fv-cast-hint{margin:0;max-height:8em;overflow-y:auto;overflow-wrap:anywhere;font-size:var(--fv-fs-2,13px);line-height:1.6;color:var(--fv-fg3);-webkit-user-select:text;user-select:text}
+.fv-cast-hint{flex:none;margin:0;max-height:8em;overflow-y:auto;overflow-wrap:anywhere;font-size:var(--fv-fs-2,13px);line-height:1.6;color:var(--fv-fg3);-webkit-user-select:text;user-select:text}
 .fv-cast-voice{display:flex;flex-direction:column;gap:var(--fv-sp-8,8px);padding-top:var(--fv-sp-8,8px);border-top:1px solid var(--fv-line)}
 .fv-cast-voice:empty{display:none}
 .fv-cast-voice-label{font-size:var(--fv-fs-2,13px);color:var(--fv-fg2)}
