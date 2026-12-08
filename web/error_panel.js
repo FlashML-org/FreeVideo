@@ -301,11 +301,16 @@ const PATH_TOKEN = /[^\s"`<>:|*?\[\]{},;=]+/g;
 const LAST_MEDIA = new RegExp('^.*\\.' + MEDIA_EXT + '(?![\\p{L}\\p{N}_-])', 'iu');
 // Where an absolute or ./ path begins: what follows it on its line may be the rest of it (long_paths.PATH_START).
 const PATH_START = /(?<![^\s"'`(=:\[])(?:[\\/](?![\s/])|\.{1,2}[\\/])|(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|<PATH/;
+// Whether the last part of a path is a name with an extension. Read from the end: as one pattern it took the square of a long folder name.
+const namedFileInFolder = path => {
+    const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')), dot = path.lastIndexOf('.');
+    return slash >= 0 && dot > slash && /^\w+$/.test(path.slice(dot + 1)) && /[^.]/.test(path.slice(slash + 1, dot));
+};
 const relativeMedia = (all, offset, text) => {
     const token = all.replace(/^[(']+/, ''), lead = all.slice(0, all.length - token.length);
     if (!/[\\/]/.test(token) || /^(?:[\\/]|\.{1,2}[\\/])/.test(token) || text[offset - 1] === '>') return all;
     const found = LAST_MEDIA.exec(token)?.[0];
-    if (!found || !/[\\/][^\\/]*[^\\/.][^\\/]*\.\w+$/.test(found)) return all;
+    if (!found || !namedFileInFolder(found)) return all;
     const start = Math.max(text.lastIndexOf('\n', offset - 1), text.lastIndexOf('"', offset - 1)) + 1;
     if (offset && PATH_START.test(text.slice(start, offset))) return all;
     return lead + wholeName(found) + token.slice(found.length);
@@ -400,6 +405,7 @@ export const longTextSteps = {
     namedSecret: text => text.replace(NAMED_SECRET, '$1<REDACTED>'),
     fileLists: removeFileLists,
     bareNames: removeBareNames,
+    namedFileInFolder,
 };
 
 function reportRedactor(detail, context) {

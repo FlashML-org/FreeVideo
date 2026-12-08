@@ -395,6 +395,13 @@ LAST_MEDIA = re.compile(r'(?is).*\.' + MEDIA_EXTENSIONS + r'(?![\w-])')
 PATH_START = re.compile(r"""(?<![^\s"'`(=:\[])(?:[\\/](?![\s/])|\.{1,2}[\\/])|(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|<PATH""")
 
 
+def named_file_in_folder(path):
+    # Whether the last part of a path is a name with an extension. Read from the end: as one pattern it took the
+    # square of a long folder name.
+    slash, dot = max(path.rfind('/'), path.rfind('\\')), path.rfind('.')
+    return 0 <= slash < dot and re.fullmatch(r'\w+', path[dot + 1:]) is not None and path[slash + 1:dot].strip('.') != ''
+
+
 def _relative_media(match):
     token = match.group(0).lstrip("('")
     lead = match.group(0)[:len(match.group(0)) - len(token)]
@@ -403,7 +410,7 @@ def _relative_media(match):
             or match.string.endswith('>', 0, match.start()):
         return match.group(0)
     found = LAST_MEDIA.match(token)
-    if not found or not re.search(r'[\\/][^\\/]*[^\\/.][^\\/]*\.\w+$', found.group(0)):
+    if not found or not named_file_in_folder(found.group(0)):
         return match.group(0)
     text = match.string
     if PATH_START.search(text, max(text.rfind('\n', 0, match.start()), text.rfind('"', 0, match.start())) + 1, match.start()):
