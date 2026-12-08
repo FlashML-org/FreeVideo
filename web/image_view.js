@@ -1042,12 +1042,12 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     const labelOf = file => { const m = meta.get(file); return [IMAGE_MODELS.find(x => x.id === m?.model)?.short, m?.width ? `${m.width} × ${m.height}` : '', m?.seconds ? t('{seconds} s', '{seconds} 秒', { seconds: m.seconds }) : ''].filter(Boolean).join(' · ') || t('Image', '图片'); };
     const runRow = () => running?.id ? jobs.get(running.id) : null;
 
-    // The note about a shortened prompt belongs to that result: once the words or the boxes are changed, it is gone.
+    // The note about a shortened prompt belongs to that result: once the words, the boxes or the model are changed, it is gone.
     let cutShown = null;
     function cutNote() {
         const made = !running && meta.get(shownFile);
         if (!made?.prompt_cut) return '';
-        const words = JSON.stringify([prompt.value, layout.snapshot()]);
+        const words = JSON.stringify([model.id, prompt.value, layout.snapshot()]);
         if (cutShown?.file !== shownFile) cutShown = {file: shownFile, words};
         else if (cutShown.words !== words) { meta.set(shownFile, {...made, prompt_cut: null}); return ''; }
         return promptCutNote(made.prompt_cut, t);
