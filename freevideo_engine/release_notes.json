@@ -1,39 +1,72 @@
 {
   "schema": 1,
-  "product_version": "0.6.24",
+  "product_version": "0.6.25",
   "en": {
-    "summary": "0.6.24 starts a picture without waiting for the video warm-up, upscales with the quick 1.5× step when the detailed one cannot run, accepts any frame rate for the 4K upscale, lists pictures cut off by a restart or a power loss, keeps more names out of diagnostic reports, and improves the Create panel, dubbing, LoRA, image editing, the launcher and Mac generation.",
+    "summary": "0.6.25 upscales videos at any frame rate with both 1.5× sizes, continues a stopped text-only video from its first pass, adds a Stop FreeVideo button to the launcher, keeps long videos on Windows cards above 18 GB within graphics memory, no longer saves a black video when decoding fails, and improves pictures, the Create panel, the library, Windows messages and diagnostic reports.",
     "changes": [
-      "Pictures: A picture submitted while the video model is warming up no longer waits for the warm-up to finish. The video warm-up no longer cuts short the start-up read of the text encoder file, and idle memory readings use less CPU.",
-      "Upscale: The 4K size accepts a video of any frame rate and keeps the timing of each frame. When the detailed 1.5× step cannot run for a video, the video is upscaled with the quick 1.5× step and a line says why, instead of being refused. For a video that is not 24 fps, the quick and detailed sizes point to the 4K size instead.",
-      "Interrupted pictures: A picture cut off by a computer restart or a power loss is listed as interrupted when FreeVideo is opened again, and its diagnostic report can be exported.",
-      "Diagnostic reports: Reports no longer contain the names of LoRA files or media files, or the names given to works, folders, scenes and characters; they say only what kind of item it was. A report made after the engine stopped says why it stopped.",
-      "LoRA: When a LoRA file can no longer be found, the error and the failure card say so and give the next step, and the LoRA is switched off in its row.",
-      "Create panel: Typing in a long description stays quick. In windows 960 to 1279 px wide the settings column stays open, and in windows 720 to 959 px wide a Generate key is at the bottom of the settings rail. While a video is generating, the preview frames under the progress bar grow into the room that is left.",
-      "Dubbing: Emptying a line in the voice panel makes that stretch silent instead of making dubbing fail, and the other changed lines are dubbed as before. The message for original audio that is too short now asks for at least 1.7 seconds.",
-      "Image editing: A mask of another size or aspect ratio is scaled to the picture instead of being refused.",
-      "Mac: Generating with the fastest level no longer stops with an error at the first step.",
-      "Launcher: After the graphics card is replaced, the resolution limits and time estimates follow the new card, and with several cards the notice names the card used for generation. A package with damaged metadata is installed again on retry. An access error now says what to check.",
-      "Video requests: A frame count that does not fit the model is rounded up and both counts are reported, also through the API and the command line. A depth reference video whose file gives no average frame rate uses the detected rate."
+      "Upscale: The detailed 1.5× size accepts videos at any frame rate; the result is 24 fps and its time estimate follows that length. The quick 1.5× size is offered at any frame rate and keeps each frame at its own time. When the quick step is used instead of the detailed one, the page says why in its own language, including when a clip is too short for the detailed step.",
+      "Stopped videos: A text-only video that stopped after its first pass continues from that pass when the same request is made again, instead of starting over.",
+      "Long videos on Windows: On graphics cards with more than 18 GB, a long video made in 15-second parts no longer runs out of graphics memory while sampling.",
+      "Video decoding: When decoding produces pixel values that are not numbers, the video is decoded once more at higher precision, and otherwise stops with an error instead of saving a black video with sound only.",
+      "Launcher: A Stop FreeVideo button stops the engine and keeps the window open, and an open page says that FreeVideo was stopped rather than that it crashed. When the bundled Git cannot start, the launcher says so and links to the offline packages, which need no Git. A source folder that cannot be renamed during setup is tried again, then named in its own failure card.",
+      "Pictures: When a picture needs other memory settings than the running background process, FreeVideo waits up to 60 seconds for that process to close, and says so if it does not, instead of failing.",
+      "Create panel: With “Match image” chosen and no image in Media, the video is made in the last chosen shape (16:9 if none) and the status line says which. A shape and resolution outside the supported sizes is brought to the nearest size with a line saying so, and the line stays while the video runs.",
+      "Library: Videos made through the assistant or with a 10-bit copy can be deleted, also after an interrupted copy. The list of creations loads faster when there are many saved videos, which avoids the “library could not be loaded” timeout in the editor.",
+      "Windows: When Windows application control (Smart App Control) blocks a file while a video is being made, the page explains it as the launcher does, in any Windows display language, instead of offering a Repair that cannot help.",
+      "Diagnostic reports: The launcher report includes recent generation records, shown before saving. Reports hide more media names, including names inside translated messages and subfolder paths, and the startup error file no longer contains local folders. “Report a mistake” for a LoRA check names no file or folder; the file’s size and SHA-256 prefix identify it."
     ]
   },
   "zh": {
-    "summary": "0.6.24 让图片不必等视频预热结束就开始，精细 1.5× 放大无法运行时改用快速 1.5× 放大，4K 放大支持任意帧率，列出因电脑重启或断电而中断的图片，从诊断报告中去掉更多名称，并改进了创作面板、配音、LoRA、图像编辑、启动器和 Mac 上的生成。",
+    "summary": "0.6.25 让两种 1.5× 放大都支持任意帧率，让中途停止的纯文字视频从第一遍接着做，在启动器里加入“停止 FreeVideo”按钮，解决 Windows 上 18 GB 以上显卡生成长视频时显存不足的问题，解码失败时不再保存全黑视频，并改进了图片、创作面板、作品库、Windows 提示和诊断报告。",
     "changes": [
-      "图片：视频模型预热时提交的图片，不再等预热结束才开始。视频预热不再打断启动时对文本编码器文件的预读，空闲时读取内存占用所用的 CPU 更少。",
-      "放大：4K 尺寸支持任意帧率的视频，并保留每一帧原来的时间。视频无法做精细 1.5× 放大时，改用快速 1.5× 放大并写明原因，不再拒绝。遇到不是 24 fps 的视频，快速和精细尺寸会指出可以改用 4K 尺寸。",
-      "中断的图片：图片生成因电脑重启或断电而中断时，重新打开 FreeVideo 后会列为已中断，并可导出这次的诊断报告。",
-      "诊断报告：报告中不再包含 LoRA 文件名、素材文件名，以及给作品、文件夹、场景和角色起的名称，只写明它是哪一类。引擎停止后导出的报告会写明引擎停止的原因。",
-      "LoRA：LoRA 文件找不到时，错误信息和失败卡片会说明并给出下一步，并在所在的行里关闭这个 LoRA。",
-      "创作面板：描述很长时输入仍然流畅。窗口宽 960 到 1279 像素时设置栏保持展开；宽 720 到 959 像素时，设置栏底部有“生成”键。生成时，进度条下的预览小图会随剩余空间放大。",
-      "配音：在声音面板里清空一行，这一段会变成静音，不再导致配音失败；其他改过的行照常配音。原音太短的提示改为至少选 1.7 秒。",
-      "图像编辑：尺寸或宽高比不同的遮罩会缩放到图片大小，不再被拒绝。",
-      "Mac：用最快档生成时，不再在第一步报错停止。",
-      "启动器：更换显卡后，分辨率上限和时间估算会跟随新显卡；有多块显卡时，提示会写明生成用的是哪一块。元数据损坏的包在重试时会重新安装。权限错误现在会说明要检查什么。",
-      "视频请求：不符合模型要求的帧数会向上取整，并同时报告两个数，通过 API 和命令行也一样。深度参考视频的文件没有给出平均帧率时，使用检测到的帧率。"
+      "放大：精细 1.5× 放大支持任意帧率的视频，成片为 24 fps，时间估算按这个长度计算。快速 1.5× 放大在任意帧率下都可以选，并保留每一帧原来的时间。改用快速放大时，页面会用当前语言说明原因，包括视频太短、无法做精细放大的情况。",
+      "中途停止的视频：只用文字描述的视频在第一遍完成后停止时，再次提交同样的请求会从第一遍接着做，不再从头开始。",
+      "Windows 上的长视频：显存超过 18 GB 的显卡，按 15 秒分段生成长视频时，采样不再出现显存不足。",
+      "视频解码：解码出现无效的像素值时，会以更高精度再解码一次；仍然无效就报错停止，不再保存只有声音的全黑视频。",
+      "启动器：新增“停止 FreeVideo”按钮，停止引擎但保留窗口，已打开的页面会说明 FreeVideo 是被停止的，而不是崩溃。自带的 Git 无法启动时，启动器会说明，并给出不需要 Git 的离线包链接。安装时无法重命名的源码文件夹会先重试，仍然失败时在单独的失败卡片里写明这个文件夹。",
+      "图片：图片需要的内存设置与正在运行的后台进程不同时，会等待最多 60 秒让这个进程关闭；仍未关闭时会说明原因，不再直接失败。",
+      "创作面板：选了“跟随图片”但素材里没有图片时，视频按上次选的比例生成（没有就用 16:9），状态栏会写明用的是哪个。超出支持范围的比例和分辨率会调到最接近的尺寸并写明，这行说明在生成期间一直显示。",
+      "作品库：通过助手生成的视频、带 10-bit 副本的视频都可以删除，复制中断后也一样。保存的视频很多时，作品列表加载更快，编辑器不再因此超时显示“作品库未能加载”。",
+      "Windows：生成视频时，如果 Windows 的应用控制（智能应用控制）拦下了某个文件，页面会像启动器一样说明原因，任何系统显示语言下都能识别，不再提示无法解决问题的“修复”。",
+      "诊断报告：启动器导出的报告会附上最近的生成记录，保存前可以先查看。报告会隐去更多素材名称，包括翻译后的消息和子文件夹路径里的名称，启动错误文件里也不再包含本地文件夹。LoRA 检查的“报告错误”不再写出文件名或文件夹，改用文件大小和 SHA-256 前缀识别文件。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.6.24",
+      "en": {
+        "summary": "0.6.24 starts a picture without waiting for the video warm-up, upscales with the quick 1.5× step when the detailed one cannot run, accepts any frame rate for the 4K upscale, lists pictures cut off by a restart or a power loss, keeps more names out of diagnostic reports, and improves the Create panel, dubbing, LoRA, image editing, the launcher and Mac generation.",
+        "changes": [
+          "Pictures: A picture submitted while the video model is warming up no longer waits for the warm-up to finish. The video warm-up no longer cuts short the start-up read of the text encoder file, and idle memory readings use less CPU.",
+          "Upscale: The 4K size accepts a video of any frame rate and keeps the timing of each frame. When the detailed 1.5× step cannot run for a video, the video is upscaled with the quick 1.5× step and a line says why, instead of being refused. For a video that is not 24 fps, the quick and detailed sizes point to the 4K size instead.",
+          "Interrupted pictures: A picture cut off by a computer restart or a power loss is listed as interrupted when FreeVideo is opened again, and its diagnostic report can be exported.",
+          "Diagnostic reports: Reports no longer contain the names of LoRA files or media files, or the names given to works, folders, scenes and characters; they say only what kind of item it was. A report made after the engine stopped says why it stopped.",
+          "LoRA: When a LoRA file can no longer be found, the error and the failure card say so and give the next step, and the LoRA is switched off in its row.",
+          "Create panel: Typing in a long description stays quick. In windows 960 to 1279 px wide the settings column stays open, and in windows 720 to 959 px wide a Generate key is at the bottom of the settings rail. While a video is generating, the preview frames under the progress bar grow into the room that is left.",
+          "Dubbing: Emptying a line in the voice panel makes that stretch silent instead of making dubbing fail, and the other changed lines are dubbed as before. The message for original audio that is too short now asks for at least 1.7 seconds.",
+          "Image editing: A mask of another size or aspect ratio is scaled to the picture instead of being refused.",
+          "Mac: Generating with the fastest level no longer stops with an error at the first step.",
+          "Launcher: After the graphics card is replaced, the resolution limits and time estimates follow the new card, and with several cards the notice names the card used for generation. A package with damaged metadata is installed again on retry. An access error now says what to check.",
+          "Video requests: A frame count that does not fit the model is rounded up and both counts are reported, also through the API and the command line. A depth reference video whose file gives no average frame rate uses the detected rate."
+        ]
+      },
+      "zh": {
+        "summary": "0.6.24 让图片不必等视频预热结束就开始，精细 1.5× 放大无法运行时改用快速 1.5× 放大，4K 放大支持任意帧率，列出因电脑重启或断电而中断的图片，从诊断报告中去掉更多名称，并改进了创作面板、配音、LoRA、图像编辑、启动器和 Mac 上的生成。",
+        "changes": [
+          "图片：视频模型预热时提交的图片，不再等预热结束才开始。视频预热不再打断启动时对文本编码器文件的预读，空闲时读取内存占用所用的 CPU 更少。",
+          "放大：4K 尺寸支持任意帧率的视频，并保留每一帧原来的时间。视频无法做精细 1.5× 放大时，改用快速 1.5× 放大并写明原因，不再拒绝。遇到不是 24 fps 的视频，快速和精细尺寸会指出可以改用 4K 尺寸。",
+          "中断的图片：图片生成因电脑重启或断电而中断时，重新打开 FreeVideo 后会列为已中断，并可导出这次的诊断报告。",
+          "诊断报告：报告中不再包含 LoRA 文件名、素材文件名，以及给作品、文件夹、场景和角色起的名称，只写明它是哪一类。引擎停止后导出的报告会写明引擎停止的原因。",
+          "LoRA：LoRA 文件找不到时，错误信息和失败卡片会说明并给出下一步，并在所在的行里关闭这个 LoRA。",
+          "创作面板：描述很长时输入仍然流畅。窗口宽 960 到 1279 像素时设置栏保持展开；宽 720 到 959 像素时，设置栏底部有“生成”键。生成时，进度条下的预览小图会随剩余空间放大。",
+          "配音：在声音面板里清空一行，这一段会变成静音，不再导致配音失败；其他改过的行照常配音。原音太短的提示改为至少选 1.7 秒。",
+          "图像编辑：尺寸或宽高比不同的遮罩会缩放到图片大小，不再被拒绝。",
+          "Mac：用最快档生成时，不再在第一步报错停止。",
+          "启动器：更换显卡后，分辨率上限和时间估算会跟随新显卡；有多块显卡时，提示会写明生成用的是哪一块。元数据损坏的包在重试时会重新安装。权限错误现在会说明要检查什么。",
+          "视频请求：不符合模型要求的帧数会向上取整，并同时报告两个数，通过 API 和命令行也一样。深度参考视频的文件没有给出平均帧率时，使用检测到的帧率。"
+        ]
+      }
+    },
     {
       "product_version": "0.6.23",
       "en": {
@@ -426,31 +459,6 @@
           "Windows on Arm 安装：在 Windows on Arm 电脑上，安装不再在准备软件包时失败，可以继续进行。所需软件包没有适用于这台电脑的版本时，启动器会写明是哪个软件包，不再显示为下载中断。生成视频和图片照常可用；用 Agent 编辑项目和图片暂不可用，因为所需组件尚无 Arm 版本。",
           "报告中的隐私：诊断报告和提交的问题会从更多形式的本机文件路径中去掉用户文件夹名；提交的问题和下载失败的记录还会去掉邮箱地址和发给下载服务器的登录信息，同时保留文件或连接失败的原因。",
           "窄窗口里的选项行：剪辑页的选项行放不下时，先把素材和 LoRA 收成图标加数量，再把增强收成图标，最后时长、尺寸和质量键改用简短写法，不再换行或截断按键。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.12",
-      "en": {
-        "summary": "0.6.12 fixes the Linux and Mac launchers failing to open ComfyUI in 0.6.11, keeps dialogue in more languages when prompts are enhanced, and voices Ukrainian dialogue in Ukrainian.",
-        "changes": [
-          "Linux and Mac: the 0.6.11 launcher failed to open ComfyUI; it now opens normally.",
-          "Prompt enhancement keeps dialogue in more languages: when a scene is written in Russian, Ukrainian, Spanish, French, German, Turkish, Vietnamese or a similar language, the quoted lines are passed to the voice word for word instead of being left out, and text on signs and posters stays on screen.",
-          "Ukrainian dialogue is voiced more accurately: lines are passed to the model as Ukrainian instead of Russian, so they no longer take on a Russian accent, while Russian lines that mention a Ukrainian place are still spoken as Russian.",
-          "Picture editing on Windows: when Windows has little memory left to commit, FreeVideo now places less of the text encoder on the graphics card and tries once more if that is still not enough, so editing with several reference pictures is less likely to stop at the text step for lack of memory.",
-          "More complete diagnostic reports: when the engine stops answering for more than five seconds, FreeVideo records what each part was doing at the time and includes it in feedback and diagnostic reports, to help find the cause.",
-          "Feedback and diagnostic reports keep numbers such as \"2.00 GiB\" intact when a field holds a short value."
-        ]
-      },
-      "zh": {
-        "summary": "0.6.12 修复了 0.6.11 在 Linux 和 Mac 上无法打开 ComfyUI 的问题；提示词改写会保留更多语言的台词，乌克兰语台词按乌克兰语配音。",
-        "changes": [
-          "Linux 和 Mac：0.6.11 的启动器打开 ComfyUI 时会失败，现在可以正常打开。",
-          "提示词改写能保留更多语言的台词：用俄语、乌克兰语、西班牙语、法语、德语、土耳其语、越南语等写场景时，引号里的台词会原样交给模型配音，不再被漏掉；招牌、海报上的文字仍作为画面中的文字。",
-          "乌克兰语台词的配音更准：台词按乌克兰语交给模型，不再标成俄语，发音不再带俄语腔；俄语台词里提到乌克兰地名时仍按俄语念。",
-          "Windows 上编辑图片：当 Windows 可提交的内存所剩不多时，FreeVideo 在文本编码时少放一部分到显卡上，仍不足时再试一次，带多张参考图编辑时，文本这一步不容易再因内存不足停下。",
-          "诊断报告更完整：引擎停止应答超过五秒时，FreeVideo 会记下各部分当时在做什么，并随反馈和诊断报告一起带出，便于找出原因。",
-          "反馈和诊断报告里，输入框中的短内容不再改坏“2.00 GiB”这类数字。"
         ]
       }
     }
