@@ -453,7 +453,14 @@ def _whole_name(output_directory, joined, first):
     if sent is None:
         return None
     root = Path(output_directory).resolve() / 'FreeVideo'
-    found = {_typed_in(node, box) for node, box in _boxes(_saved_json(root / first / 'workflow.json', root))}
+    saved = _saved_json(root / first / 'workflow.json', root)
+    boxes = list(_boxes(saved))
+    if sent:
+        named = bool(_DEFINITIONS.match(sent))
+        boxes = [(node, box) for node, box in boxes if _was_sent(box, sent, named)]
+    elif len(boxes) != len(_generators(saved)):
+        boxes = []  # a node took its words over a link, and a forgotten chain cannot tell whether that node ran
+    found = {_typed_in(node, box) for node, box in boxes}
     found = [words for words in found if words.strip() and not _DEFINITIONS.match(words) and not _REWRITTEN.match(words)]
     words = found[0] if len(found) == 1 else sent
     if _DEFINITIONS.match(words):
@@ -463,13 +470,17 @@ def _whole_name(output_directory, joined, first):
     return _one_line(words) or None
 
 
+def _generators(saved):
+    """The generate nodes of a saved workflow."""
+    nodes = saved.get('nodes') if isinstance(saved, dict) else None
+    return [node for node in nodes if isinstance(node, dict) and node.get('type') == 'FreeVideoGenerate'] \
+        if isinstance(nodes, list) else []
+
+
 def _boxes(saved):
     """The generate nodes of a saved workflow, each with the words in its box. A text linked in from another node
     leaves the box with words that were not sent, so such a node is left out."""
-    nodes = saved.get('nodes') if isinstance(saved, dict) else None
-    for node in nodes if isinstance(nodes, list) else ():
-        if not isinstance(node, dict) or node.get('type') != 'FreeVideoGenerate':
-            continue
+    for node in _generators(saved):
         values = node.get('widgets_values')
         linked = any(isinstance(row, dict) and row.get('name') == 'text' and row.get('link') is not None
                      for row in node.get('inputs') or ())
