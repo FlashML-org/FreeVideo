@@ -6870,7 +6870,7 @@
  "{more} more after this": "Mais {more} depois desta",
  "{more} more queued": "mais {more} na fila",
  "{m} min {seconds} s": "{m} min {seconds} s",
- "{names} will appear as a name only: an extended part takes 3 reference pictures.": "{names} vai aparecer apenas pelo nome: uma parte estendida aceita 3 imagens de referência.",
+ "{names} will appear as a name only: an extended part takes 3 reference images.": "{names} vai aparecer apenas pelo nome: uma parte estendida aceita 3 imagens de referência.",
  "{names}: the voice is off. A request takes up to 3 character voices.": "{names}: a voz está desativada. Uma solicitação usa até 3 vozes de personagens.",
  "{name} copy": "Cópia de {name}",
  "{name} did not install": "{name} não foi instalado",

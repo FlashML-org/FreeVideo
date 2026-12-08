@@ -6932,7 +6932,7 @@
  "{more} more after this": "Далі ще {more}",
  "{more} more queued": "Ще в черзі: {more}",
  "{m} min {seconds} s": "{m} хв {seconds} с",
- "{names} will appear as a name only: an extended part takes 3 reference pictures.": "{names}: у запит потрапить лише ім’я, бо в подовжену частину беруться 3 опорні зображення.",
+ "{names} will appear as a name only: an extended part takes 3 reference images.": "{names}: у запит потрапить лише ім’я, бо в подовжену частину беруться 3 опорні зображення.",
  "{names}: the voice is off. A request takes up to 3 character voices.": "{names}: голос вимкнено. В одному запиті можна використати до 3 голосів персонажів.",
  "{name} copy": "{name} (копія)",
  "{name} did not install": "Не вдалося встановити {name}",

@@ -1013,7 +1013,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const showCastNote = () => {
         const {pictures, voices} = castLeftOut(prompt.value, mediaRows(node), {continued: Boolean(extension.source)});
         const list = names => ({names: names.join(t(', ', '、'))});
-        const said = [pictures.length ? t('{names} will appear as a name only: an extended part takes 3 reference pictures.', '{names} 只按名字写进提示词：接续段只带 3 张参考图。', list(pictures)) : '',
+        const said = [pictures.length ? t('{names} will appear as a name only: an extended part takes 3 reference images.', '{names} 只按名字写进提示词：接续段只带 3 张参考图。', list(pictures)) : '',
             voices.length ? t('{names}: the voice is off. A request takes up to 3 character voices.', '{names} 的声音未启用：一次请求最多带 3 个角色声音。', list(voices)) : ''].filter(Boolean).join(' ');
         if (castNote.textContent !== said) castNote.textContent = said;
         castNote.hidden = !said;

@@ -6954,7 +6954,7 @@
  "{more} more after this": "{more} de plus ensuite",
  "{more} more queued": "{more} de plus en file d’attente",
  "{m} min {seconds} s": "{m} min {seconds} s",
- "{names} will appear as a name only: an extended part takes 3 reference pictures.": "{names} n’apparaîtra que par son nom : une partie prolongée prend 3 images de référence.",
+ "{names} will appear as a name only: an extended part takes 3 reference images.": "{names} n’apparaîtra que par son nom : une partie prolongée prend 3 images de référence.",
  "{names}: the voice is off. A request takes up to 3 character voices.": "{names} : la voix est désactivée. Une demande utilise au maximum 3 voix de personnages.",
  "{name} copy": "Copie de {name}",
  "{name} did not install": "{name} n’a pas pu être installé",

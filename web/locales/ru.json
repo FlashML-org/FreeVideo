@@ -6911,7 +6911,7 @@
  "{more} more after this": "Далее еще {more}",
  "{more} more queued": "Еще в очереди: {more}",
  "{m} min {seconds} s": "{m} мин {seconds} с",
- "{names} will appear as a name only: an extended part takes 3 reference pictures.": "{names}: в запрос попадет только имя, так как в продленную часть берется 3 опорных изображения.",
+ "{names} will appear as a name only: an extended part takes 3 reference images.": "{names}: в запрос попадет только имя, так как в продленную часть берется 3 опорных изображения.",
  "{names}: the voice is off. A request takes up to 3 character voices.": "{names}: голос выключен. За одну генерацию можно использовать не более 3 голосов персонажей.",
  "{name} copy": "{name} (копия)",
  "{name} did not install": "{name}: установка не выполнена",

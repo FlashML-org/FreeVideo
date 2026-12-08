@@ -6911,7 +6911,7 @@
  "{more} more after this": "Bundan sonra {more} tane daha",
  "{more} more queued": "Sırada {more} tane daha",
  "{m} min {seconds} s": "{m} dk {seconds} sn",
- "{names} will appear as a name only: an extended part takes 3 reference pictures.": "{names} yalnızca adıyla yer alacak: uzatılan bölüm 3 referans görsel alır.",
+ "{names} will appear as a name only: an extended part takes 3 reference images.": "{names} yalnızca adıyla yer alacak: uzatılan bölüm 3 referans görsel alır.",
  "{names}: the voice is off. A request takes up to 3 character voices.": "{names}: ses kapalı. Bir istekte en fazla 3 karakter sesi kullanılır.",
  "{name} copy": "{name} kopyası",
  "{name} did not install": "{name} kurulamadı",

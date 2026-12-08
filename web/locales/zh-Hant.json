@@ -6866,7 +6866,7 @@
 "{more} more after this": "後面還有 {more} 則",
 "{more} more queued": "另有 {more} 條排隊",
 "{m} min {seconds} s": "{m} 分 {seconds} 秒",
-"{names} will appear as a name only: an extended part takes 3 reference pictures.": "{names} 只按名字寫進提示詞：接續段只帶 3 張參考圖。",
+"{names} will appear as a name only: an extended part takes 3 reference images.": "{names} 只按名字寫進提示詞：接續段只帶 3 張參考圖。",
 "{names}: the voice is off. A request takes up to 3 character voices.": "{names} 的聲音未啟用：一次請求最多帶 3 個角色聲音。",
 "{name} copy": "{name} 副本",
 "{name} did not install": "{name} 安裝失敗",
