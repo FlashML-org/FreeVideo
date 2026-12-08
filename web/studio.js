@@ -31,7 +31,7 @@ import { newEngineExit, engineExitText, watchEngineExit, refreshLoopStalls, stop
 import { attachReferencePicker, referenceItems, enhancementMedia, syncReferencePrompt, referenceInputs, mentionAt, handleNames, mediaRows, withoutReferenceGaps, requestRow } from './prompt_references.js';
 import { attachTermSuggest } from './prompt_terms.js';
 import { problem as timedProblem, timedText, parse as timedParse } from './timed_prompt.js';
-import { castInRows, expandCast, mentionHandle, mentionState, mentionedIds, restoreCast, withCharacter, MAX_PICTURES_EACH } from './cast_mention.js';
+import { castInRows, castLeftOut, expandCast, mentionHandle, mentionState, mentionedIds, restoreCast, withCharacter, MAX_PICTURES_EACH } from './cast_mention.js';
 import { attachMentionOverlay } from './cast_overlay.js';
 import { openCastLibrary } from './cast_source.js';
 import { uploadMedia } from './media_upload.js';
@@ -861,7 +861,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const castAssets = () => { const owner = upstream(node, 'media'); const field = owner && widget(owner, 'assets'); return field ? {owner, field} : null; };
     // The library's own upload of a picture goes to the same streaming upload the media panel uses.
     const castUpload = file => uploadMedia(api, file);
-    const castBlocked = reason => ({people: t('Up to 3 characters', '最多 3 个角色'), props: t('Up to 2 props', '最多 2 个道具'), full: t('Up to 32 references', '参考素材最多 32 个'),
+    const castBlocked = reason => ({full: t('Up to 32 references', '参考素材最多 32 个'),
         continued: t('No room left when extending', '接续段位置已满')}[reason] || '');
     const castPending = new Map();
     // The feature tour's "try it": one example into this panel's media list, prompt and settings.
@@ -896,7 +896,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const {applyTourExample} = await import('./tour_try.js');
         const target = castAssets();
         const result = await applyTourExample({node, api, cn, rows: () => mediaRows(node), canApply: canTryTour,
-            setPrompt: text => { set(node, 'text', text); prompt.value = text; placeholder(); castOverlay.refresh(); },
+            setPrompt: text => { set(node, 'text', text); prompt.value = text; placeholder(); castOverlay.refresh(); announceCast(); },
             // Two-pass and preview settle into one pass mode, whichever of the two the example lists first.
             setSetting: (name, input) => {
                 if (['quality', 'two_pass', 'preview', 'base_steps'].includes(name)) holdPreview(false);
@@ -1007,15 +1007,28 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const terms = attachTermSuggest(prompt, {t, host: dialog, suppressed: () => !!mentionAt(prompt.value, prompt.selectionStart, prompt.selectionEnd, handleNames(castChoices()))});
     cleanup.push(() => terms.dispose());
     const castOverlay = attachMentionOverlay(prompt, {people: () => castInRows(mediaRows(node))});
+    // A mentioned card that does not come along whole says so under the box.
+    const castNote = el('p', '', 'fv-prompt-cast-note'); castNote.hidden = true; castNote.setAttribute('role', 'status');
+    promptTools.before(castNote);
+    const showCastNote = () => {
+        const {pictures, voices} = castLeftOut(prompt.value, mediaRows(node), {continued: Boolean(extension.source)});
+        const list = names => ({names: names.join(t(', ', '、'))});
+        const said = [pictures.length ? t('{names} will appear as a name only: an extended part takes 3 reference pictures.', '{names} 只按名字写进提示词：接续段只带 3 张参考图。', list(pictures)) : '',
+            voices.length ? t('{names}: the voice is off. A request takes up to 3 character voices.', '{names} 的声音未启用：一次请求最多带 3 个角色声音。', list(voices)) : ''].filter(Boolean).join(' ');
+        if (castNote.textContent !== said) castNote.textContent = said;
+        castNote.hidden = !said;
+    };
     // The library's entry row rings the characters this prompt uses.
     let castShown = '';
     const announceCast = () => {
+        showCastNote();
         const ids = mentionedIds(prompt.value, mediaRows(node));
         if (ids.join() !== castShown) { castShown = ids.join(); window.dispatchEvent(new CustomEvent('freevideo-cast-mentioned', {detail: ids})); }
     };
     prompt.addEventListener('input', announceCast);
     const castChanged = event => { if (String(event.detail) === String(mediaNode?.id)) { castOverlay.refresh(); references.refresh(); announceCast(); } };
     window.addEventListener('freevideo-media', castChanged);
+    showCastNote();
     node.freevideoContinues = () => Boolean(extension.source);
     // Time lines are read for one video made in a single run; parts of a long video keep the typed text.
     const timedRun = () => !extension.source && (lengthControl?.plan ? lengthControl.plan.count === 1 : Number(value(node, 'seconds')) <= 15);
@@ -3821,6 +3834,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     function syncExtension() {
         releaseExtendThumbnail(); extendMount.replaceChildren();
         const source = extension.source;
+        showCastNote();
         extendMount.hidden = !source; mediaMount.classList.toggle('fv-extend-active', Boolean(source)); blockOriginal('extend', Boolean(source), {text: ['"Use as is" is not available while extending a video. Remove "Extends this video" first.', '接在视频之后时不能“原样使用”，请先移除“接在这条视频后面”。']});
         if (source) runMode = 'single';
         canvasLock.hidden = !source;

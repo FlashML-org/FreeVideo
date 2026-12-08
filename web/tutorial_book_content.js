@@ -194,8 +194,8 @@ export const TUTORIAL_CHAPTERS = [
             settings: {},
         },
         limits: {
-            zh: ['一次请求最多使用 3 个角色。', 'Mac 上角色与首帧、尾帧请选其一使用。', '角色的外观可能每次略有不同。'],
-            en: ['A request uses up to 3 characters.', 'On a Mac, a request uses either characters or first and last frames.', 'A character may look slightly different between runs.'],
+            zh: ['一次请求最多使用 3 个角色的声音。', 'Mac 上角色与首帧、尾帧请选其一使用。', '角色的外观可能每次略有不同。'],
+            en: ['A request uses up to 3 character voices.', 'On a Mac, a request uses either characters or first and last frames.', 'A character may look slightly different between runs.'],
         },
     },
     {
@@ -212,8 +212,8 @@ export const TUTORIAL_CHAPTERS = [
             en: ['Expand "Media" in the creation panel and choose + on the "Scenes" or "Props" row.', 'Enter a "Name" and add images: choose "Upload images" or "Generate with AI". A scene takes up to 3 images, a prop 1.', 'Choose "Save".', 'Later, type @ in the prompt to pick it, and say where it is in the shot or how it is used.'],
         },
         limits: {
-            zh: ['一次请求最多使用 1 个场景和 2 个道具，不占角色的 3 个名额。', 'Mac 上场景、道具与首帧、尾帧请选其一使用。', '物品的细节可能每次略有不同。'],
-            en: ['A request uses up to 1 scene and 2 props, which do not count toward the 3 characters.', 'On a Mac, a request uses either scenes and props or first and last frames.', 'Fine details of an object may differ slightly between runs.'],
+            zh: ['一次请求最多使用 1 个场景。', 'Mac 上场景、道具与首帧、尾帧请选其一使用。', '物品的细节可能每次略有不同。'],
+            en: ['A request uses up to 1 scene.', 'On a Mac, a request uses either scenes and props or first and last frames.', 'Fine details of an object may differ slightly between runs.'],
         },
     },
     {

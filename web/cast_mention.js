@@ -2,10 +2,11 @@
 // While editing, the text keeps the character's name ("@Su Wan"); the character's pictures are ordinary reference rows
 // of the media list that carry `cast: {id, name, description}`, and so is the voice clip of a card that has one. When a request is made the names become <Subject N>
 // and the subject definitions go in front, the same wording the Agent's drama planner writes (agent/drama.py).
-export const MAX_PEOPLE = 3;
 export const MAX_PICTURES_EACH = 2;
 export const MAX_REFERENCES = 32;
-export const MAX_PROPS = 2;
+// The model takes three reference sounds (agent/drama.py MAX_VOICES). A fourth character comes with its pictures; its
+// voice goes into the media list switched off, where it can be switched on, and the page says so under the box.
+export const MAX_VOICES = 3;
 // Which of a card's pictures stands for the person after the sheet; the others follow in the card's own order.
 // three_quarter stays though new cards no longer get that view: older cards, and cards whose pictures were taken from a
 // turning video, carry it; the engine picks the same way (agent/drama.py FACE_ORDER).
@@ -146,10 +147,7 @@ export function expandCast(text, rows, {active = true, continued = false} = {}) 
         }
         if (!active || !person || !person.rows.some(index => numbers.has(index))) { result += person ? person.name : range.name; continue; }
         let number = order.indexOf(person) + 1;
-        if (!number) {
-            if (order.length >= MAX_PEOPLE) { result += person.name; continue; }
-            order.push(person); number = order.length;
-        }
+        if (!number) { order.push(person); number = order.length; }
         result += `<Subject ${number}>`;
     }
     result += text.slice(at);
@@ -158,7 +156,7 @@ export function expandCast(text, rows, {active = true, continued = false} = {}) 
         const description = String(place.description || '').trim().replace(/\.+$/, '');
         return `setting: ${place.name}${description ? ': ' + description : ''}. <Picture ${number}> shows the place.`;
     });
-    const objects = placedProps.slice(0, MAX_PROPS).map(thing => {
+    const objects = placedProps.map(thing => {
         const number = thing.rows.map(index => numbers.get(index)).filter(Boolean)[0];
         const description = String(thing.description || '').trim().replace(/\.+$/, '');
         return `prop: ${thing.name}${description ? ': ' + description : ''}. <Picture ${number}> shows the object.`;
@@ -208,19 +206,32 @@ export function cardPictures(card) {
     return [sheet, ...views.slice(0, 1).filter(file => file !== sheet)];
 }
 
+const cardVoices = list => list.filter(row => enabled(row) && row.role === 'reference' && row.cast?.id && AUDIO.test(row.file || '')).length;
+
+// What a mention in the text does not bring along: names of cards whose pictures a continued part does not keep, and of
+// characters whose voice is switched off. A continued part takes no voices at all.
+export function castLeftOut(text, rows, {continued = false} = {}) {
+    const list = Array.isArray(rows) ? rows : [];
+    const present = new Set(mentionedIds(text, list)), numbers = pictureNumbers(list, continued);
+    const pictures = [], voices = [];
+    for (const person of castInRows(list)) {
+        if (!present.has(person.id)) continue;
+        if (!person.rows.some(index => numbers.has(index))) pictures.push(person.handle);
+        else if (!continued && !person.setting && !person.prop && person.voice === undefined
+            && list.some(row => row?.cast?.id === person.id && AUDIO.test(row.file || ''))) voices.push(person.handle);
+    }
+    return {pictures, voices};
+}
+
 // Whether a character can be mentioned now; `reason` is the one thing in the way.
 // `count` is how many pictures the card would add when only its list row is known; its voice, if any, is one row more
 // (a list row says `voice: true`, a full card holds the clip).
 export function mentionState(rows, card, count = cardPictures(card).length, {continued = false} = {}) {
-    count += count > 0 && card?.kind !== 'setting' && card?.kind !== 'prop' && (card?.voice === true || voiceClip(card)) ? 1 : 0;
     const list = Array.isArray(rows) ? rows : [];
+    count += count > 0 && card?.kind !== 'setting' && card?.kind !== 'prop' && (card?.voice === true || voiceClip(card)) && cardVoices(list) < MAX_VOICES ? 1 : 0;
     const people = castInRows(list);
     if (people.some(person => person.id === card.id)) return {ok: true, present: true};
-    if (card.kind === 'prop') {
-        if (people.filter(person => person.prop).length >= MAX_PROPS) return {ok: false, reason: 'props'};
-    } else if (card.kind === 'setting' ? people.some(person => person.setting) : people.filter(person => !person.setting && !person.prop).length >= MAX_PEOPLE) {
-        return {ok: false, reason: card.kind === 'setting' ? 'place' : 'people'};
-    }
+    if (card.kind === 'setting' && people.some(person => person.setting)) return {ok: false, reason: 'place'};
     // Faces and the place come before props in a continued part, so props alone do not take their positions.
     if (continued) {
         const taken = card.kind === 'prop' ? pictureNumbers(list).size
@@ -251,7 +262,8 @@ export function withCharacter(rows, card, typed = '') {
     if (castInRows(list).some(person => person.id === card.id)) return list;
     const handle = typed || mentionHandle(list, card);
     const cast = {id: card.id, name: card.name, description: card.description || '', ...(card.kind === 'setting' ? {setting: true} : card.kind === 'prop' ? {prop: true} : {}), ...(handle === card.name ? {} : {handle})};
+    const clip = voiceClip(card), heard = cardVoices(list) < MAX_VOICES;
     const pictures = cardPictures(card).slice(0, card.kind === 'prop' ? 1 : undefined).map(file => ({file, role: 'reference', enabled: true, cast}));
-    const voice = pictures.length && voiceClip(card) ? [{file: voiceClip(card), role: 'reference', enabled: true, cast}] : [];
+    const voice = pictures.length && clip ? [{file: clip, role: 'reference', enabled: heard, cast}] : [];
     return [...list, ...pictures, ...voice];
 }
