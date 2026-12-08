@@ -523,7 +523,7 @@ export function loraPanel(node, panel, {promptNode = null} = {}) {
                 { const said = strengthSaid.get(index); if (said.name !== row.name || said.value !== Number(row.strength ?? 1)) { said.text = ''; said.name = row.name; } }
                 const {input: strength, mark: strengthMark, restore: restoreStrengthNote} = loraStrengthBox(row.strength ?? 1, () => { if (strength.value !== '') { row.strength = Number(strength.value); write(rows); } }, strengthSaid.get(index));
                 strength.setAttribute('aria-label', t('LoRA strength', 'LoRA 强度'));
-                const trigger = el('input', null, 'fv-lora-trigger'); trigger.type = 'text'; trigger.maxLength = 300;
+                const trigger = el('input', null, 'fv-lora-trigger'); trigger.type = 'text';
                 trigger.dataset.name = row.name;
                 trigger.placeholder = t('Trigger words', '触发词'); trigger.setAttribute('aria-label', trigger.placeholder);
                 trigger.value = drafts.get(row.name) ?? triggerEntry(row.name).data?.words ?? '';

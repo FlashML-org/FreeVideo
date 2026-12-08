@@ -293,7 +293,6 @@ export function imageGenError(code, info, t) {
         output_unwritable: ['The folder that keeps the images cannot be written (freevideo-image in the ComfyUI input folder). Check that it exists, is writable and has no file of the same name, then try again.',
             '无法写入保存图片的文件夹（ComfyUI 的 input 目录下的 freevideo-image）。请确认该目录存在、可写，且没有同名文件，然后重试。'],
         invalid_layout: ['A layout box cannot be used. Draw it larger or change its words, then generate again.', '有一个布局框无法使用。请把它画大一些或修改文字，再生成。'],
-        too_many_boxes: ['A layout takes at most 8 boxes. Delete one, then generate again.', '布局最多 8 个框。请删掉一个，再生成。'],
         invalid_media: ['This image cannot be read or is larger than 4096×4096 pixels. Choose another image.', '这张图片无法读取，或超过 4096×4096 像素。请换一张图片。'],
         invalid_points: ['Choose 1 to 16 points inside the image, with at least one to select (1 selects, 0 excludes).',
             '请在图片内选 1 到 16 个点，其中至少一个是选中点（1 表示选中，0 表示排除）。'],
@@ -465,7 +464,7 @@ export const NO_REPORT = new Set([
     'busy', 'cancelled', 'disk_full', 'duplicate_lora', 'invalid_dimensions', 'invalid_layout', 'invalid_lora_model',
     'invalid_lora_strength', 'invalid_loras', 'invalid_media', 'invalid_points', 'invalid_prompt', 'invalid_request',
     'invalid_seed', 'lora_not_found', 'output_unwritable', 'segment_not_installed', 'small_memory',
-    'too_many_boxes', 'too_many_images', 'too_many_loras'
+    'too_many_images', 'too_many_loras'
 ]);
 
 // A figure and its unit stay on one line. The sentence is plain text in the catalogue (ordinary spaces), so the page keeps them together.

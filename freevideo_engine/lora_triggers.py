@@ -17,7 +17,6 @@ from .long_paths import io_path
 from .model_repair import valid_name
 from .paths import data_root
 
-MAX_WORDS = 300
 CHUNK_BYTES = 1024 * 1024
 TRIGGERS_FILE = 'lora-triggers.json'
 CACHE_FILE = 'lora-fingerprints.json'
@@ -116,7 +115,7 @@ def _entries(directory):
     return {key: dict(words=row['words'].strip(), source='user', name=row.get('name', ''))
             for key, row in rows.items()
             if isinstance(key, str) and _SHA256.fullmatch(key) and isinstance(row, dict)
-            and isinstance(row.get('words'), str) and 0 < len(row['words'].strip()) <= MAX_WORDS
+            and isinstance(row.get('words'), str) and row['words'].strip()
             and row.get('source') == 'user' and isinstance(row.get('name', ''), str)}
 
 
@@ -137,8 +136,6 @@ def set_trigger(name, words, *, folders=None):
     if not isinstance(words, str):
         raise ValueError('Trigger words must be a string')
     words = words.strip()
-    if len(words) > MAX_WORDS:
-        raise ValueError('Trigger words must be at most 300 characters')
     with _LOCK:
         path = resolve_name(name, folders)
         directory = settings_directory()

@@ -110,7 +110,7 @@ QUEUE_POLL = .1
 QUEUE_LIMIT = 8
 INVALID_ERRORS = frozenset(('invalid_request', 'invalid_prompt', 'invalid_dimensions', 'invalid_seed',
                             'invalid_media', 'invalid_points', 'too_many_images',
-                            'invalid_layout', 'too_many_boxes')) | LORA_ERRORS
+                            'invalid_layout')) | LORA_ERRORS
 
 
 def comfy_server():

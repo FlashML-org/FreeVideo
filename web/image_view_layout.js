@@ -6,9 +6,6 @@
 import { el, t, tip } from './image_view_ui.js';
 import { listenDialogKey } from './dialog_keys.js';
 
-export const LAYOUT_LIMIT = 8;
-export const LINE_LIMIT = 400;
-export const TEXT_LIMIT = 200;
 const SMALLEST = .04;
 const QUOTED = /“([^”]*)”|「([^」]*)」|"([^"]*)"/g;
 
@@ -33,25 +30,23 @@ export function boxRequest(item) {
     const parts = quotedParts(line);
     if (parts.length && !item.textOff) {
         const caption = line.replace(QUOTED, ' ').replace(/\s+/g, ' ').replace(/^[\s,，、:：;；]+|[\s,，、:：;；]+$/g, '').trim();
-        return {label: 'text', text: parts.join('\n').slice(0, TEXT_LIMIT), ...(caption ? {caption} : {}), box};
+        return {label: 'text', text: parts.join('\n'), ...(caption ? {caption} : {}), box};
     }
-    return {caption: line.slice(0, LINE_LIMIT), box};
+    return {caption: line, box};
 }
 
 export function layoutRequest(items) { return (items || []).map(boxRequest).filter(Boolean); }
 
-// The whole picture's words when the description is left empty: the boxes' lines in their order, within the 2000
-// characters a description may have (eight full lines would pass it).
-export const CAPTION_LIMIT = 2000;
+// The whole picture's words when the description is left empty: the boxes' lines in their order.
 export function layoutCaption(items) {
-    return (items || []).map(item => String(item.line || '').trim()).filter(Boolean).join('; ').slice(0, CAPTION_LIMIT).trim();
+    return (items || []).map(item => String(item.line || '').trim()).filter(Boolean).join('; ').trim();
 }
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 const copy = items => items.map(item => ({...item, box: [...item.box]}));
 
 // The box editor over the frame. ``host`` is the frame (the overlay fills it); onChange runs after every change.
-export function createLayout({host, layer = document.body, onChange = () => {}, limit = LAYOUT_LIMIT, narrow = () => matchMedia('(max-width: 719px)').matches,
+export function createLayout({host, layer = document.body, onChange = () => {}, narrow = () => matchMedia('(max-width: 719px)').matches,
     coarse = () => matchMedia('(pointer: coarse)').matches}) {
     let items = [], selected = -1, editing = -1, shown = false, nextId = 1;
     const undo = [], redo = [];
@@ -59,7 +54,7 @@ export function createLayout({host, layer = document.body, onChange = () => {}, 
     // view's own keys (Delete deletes the shown picture) never see them.
     const overlay = el('div', 'fv-iv-layout'); overlay.hidden = true; overlay.tabIndex = -1;
     const ghost = el('div', 'fv-iv-lbox fv-iv-lbox-ghost'); ghost.hidden = true;
-    const field = el('input', 'fv-iv-lbox-input'); field.type = 'text'; field.maxLength = LINE_LIMIT; field.placeholder = t('What goes here', '放什么');
+    const field = el('input', 'fv-iv-lbox-input'); field.type = 'text'; field.placeholder = t('What goes here', '放什么');
     field.setAttribute('aria-label', t('What goes here', '放什么')); field.hidden = true;
     // On a phone the line is written in a bar at the foot, opaque, with the box's number at its start.
     const bar = el('div', 'fv-iv-lbar'), barNo = el('span', 'fv-iv-lbox-no'), done = el('button', 'fv-iv-lbar-done', t('Done', '完成'));
@@ -87,7 +82,6 @@ export function createLayout({host, layer = document.body, onChange = () => {}, 
             (scroller || document.scrollingElement)?.scrollBy({top: over});
         });
     }
-    let hint = null;
     // An Escape the boxes used (closing a line, letting go of a box): the dialog's own cancel still follows it, and the
     // view asks here so that it does not also step back a layer.
     let tookAt = -Infinity;
@@ -97,15 +91,6 @@ export function createLayout({host, layer = document.body, onChange = () => {}, 
     const remember = () => { undo.push(copy(items)); if (undo.length > 100) undo.shift(); redo.length = 0; };
     const frame = () => overlay.getBoundingClientRect();
     const at = event => { const r = frame(); return [clamp((event.clientX - r.left) / r.width, 0, 1), clamp((event.clientY - r.top) / r.height, 0, 1)]; };
-
-    function say(event) {
-        // Once, beside the pointer, gone by itself: never a dialog, never left on the page.
-        hint?.remove();
-        hint = el('div', 'fv-iv-lhint', t('Up to {limit} boxes', '最多 {limit} 个框', { limit })); hint.setAttribute('role', 'status');
-        hint.style.left = `${event.clientX + 12}px`; hint.style.top = `${event.clientY + 12}px`;
-        layer.append(hint);
-        const mine = hint; setTimeout(() => { mine.remove(); if (hint === mine) hint = null; }, 1600);
-    }
 
     let before = null;
     function select(index, edit = false) {
@@ -118,7 +103,7 @@ export function createLayout({host, layer = document.body, onChange = () => {}, 
     }
     function commit() {
         if (editing < 0 || !items[editing]) { editing = -1; return; }
-        const line = field.value.slice(0, LINE_LIMIT), item = items[editing];
+        const line = field.value, item = items[editing];
         // A T switched off stays off while the line still has quotes; quotes taken out and put back bring it back on.
         item.textOff = item.textOff && quotedParts(line).length > 0;
         item.line = line;
@@ -200,7 +185,6 @@ export function createLayout({host, layer = document.body, onChange = () => {}, 
             drag = {kind: handle ? 'resize' : 'move', side: handle?.dataset.side || '', index, start: point, from: [...items[index].box], moved: false};
             selected = index; paint();
         } else {
-            if (items.length >= limit) { say(event); select(-1); return; }
             drag = {kind: 'draw', start: point, box: [...point, ...point], moved: false};
         }
         overlay.setPointerCapture?.(event.pointerId);
@@ -259,7 +243,7 @@ export function createLayout({host, layer = document.body, onChange = () => {}, 
         // Escape closes the line and keeps the box chosen (Delete and the arrows then act on it); a second Escape lets go.
         else if (event.key === 'Escape') { event.preventDefault(); took(); const index = editing; commit(); selected = index; paint(); overlay.focus({preventScroll: true}); onChange(); }
     });
-    field.addEventListener('input', () => { if (editing >= 0) { const item = items[editing]; item.line = field.value.slice(0, LINE_LIMIT); if (!quotedParts(item.line).length) item.textOff = false; onChange(); } });
+    field.addEventListener('input', () => { if (editing >= 0) { const item = items[editing]; item.line = field.value; if (!quotedParts(item.line).length) item.textOff = false; onChange(); } });
     done.addEventListener('click', () => { commit(); select(-1); onChange(); });
 
     // Delete, arrows and undo act on the boxes only while the frame is shown and no box of words has the keys.
@@ -306,10 +290,10 @@ export function createLayout({host, layer = document.body, onChange = () => {}, 
         set(list) {
             if (editing >= 0) commit();
             remember();
-            items = (Array.isArray(list) ? list : []).slice(0, limit).filter(item => Array.isArray(item?.box) && item.box.length === 4)
-                .map(item => ({id: nextId++, box: item.box.map(Number), line: String(item.line || '').slice(0, LINE_LIMIT), textOff: !!item.textOff}));
+            items = (Array.isArray(list) ? list : []).filter(item => Array.isArray(item?.box) && item.box.length === 4)
+                .map(item => ({id: nextId++, box: item.box.map(Number), line: String(item.line || ''), textOff: !!item.textOff}));
             selected = editing = -1; changed();
         },
-        dispose() { unlisten(); unlistenField(); viewport?.removeEventListener('resize', lift); viewport?.removeEventListener('scroll', lift); window.removeEventListener('resize', lift); bar.remove(); hint?.remove(); overlay.remove(); },
+        dispose() { unlisten(); unlistenField(); viewport?.removeEventListener('resize', lift); viewport?.removeEventListener('scroll', lift); window.removeEventListener('resize', lift); bar.remove(); overlay.remove(); },
     };
 }
