@@ -758,7 +758,7 @@ export function openLibrary(t, options = {}) {
             const key = selected && works.has(selected) ? selected : ordered().find(card => !card.hidden)?.dataset.key;
             if (key) { viewing = null; select(key, false); }
         } else {
-            exitFull(); stageWatch?.disconnect(); stageWatch = null; for (const media of viewer.querySelectorAll('video')) media.pause();
+            exitFull(); stageWatch?.disconnect(); stageWatch = null; rowWatch?.disconnect(); rowWatch = null; for (const media of viewer.querySelectorAll('video')) media.pause();
             dialog.append(viewer); viewer.hidden = true; viewer.replaceChildren(); viewing = null; comparedKey = '';
             unreadable.after(dock);
             notice.after(promptBox); promptBox.after(run); run.open = false;
@@ -2415,7 +2415,7 @@ export function openLibrary(t, options = {}) {
     const fullChanged = () => { viewer.dataset.idle = 'false'; if (isFull()) wake(); };
     document.addEventListener('fullscreenchange', fullChanged);
     // The stage: the creation whole (contain), the next one fading in over the last within 120 ms, so it never flashes black.
-    let stageWatch = null, settled = null;
+    let stageWatch = null, rowWatch = null, settled = null;
     // The thumbnail already drawn for a creation (the rail's card), to stand in on the stage until the creation is in.
     const coverOf = key => { const image = cards.get(key)?.querySelector('.fv-library-picture > img'); return image?.complete && image.naturalWidth > 0 ? image.currentSrc || image.src : ''; };
     const dropLayer = layer => { const gone = layer.querySelector('video'); if (gone) { gone.pause(); gone.removeAttribute('src'); gone.load(); } layer.remove(); };
@@ -2423,7 +2423,7 @@ export function openLibrary(t, options = {}) {
         let ready = null;
         const row = works.get(key); if (!row) return;
         if (viewing === 'compare') { for (const media of viewer.querySelectorAll('video')) { media.pause(); media.removeAttribute('src'); media.load(); } viewer.replaceChildren(); }
-        stageWatch?.disconnect(); stageWatch = null;
+        stageWatch?.disconnect(); stageWatch = null; rowWatch?.disconnect(); rowWatch = null;
         // Only the last fully shown creation fades out; creations clicked past on the way (not yet fully in) go at once,
         // so fast clicks never bring one of them back.
         const old = settled?.isConnected ? settled : null;
@@ -2442,7 +2442,9 @@ export function openLibrary(t, options = {}) {
         close.classList.add('fv-library-viewer-close');
         const name = el('strong', viewerName(row), 'fv-library-viewer-name'); cutTip(name, name.textContent);
         const words = el('div', null, 'fv-library-viewer-words'); words.append(name, spec);
-        bottom.append(words, viewerActions(row, key), info, full, close);
+        // The keys that do not fit beside the name take their own line under it, together.
+        const keys = el('div', null, 'fv-library-viewer-keys'); keys.append(viewerActions(row, key), info, full, close);
+        bottom.append(words, keys);
         const main = el('div', null, 'fv-library-viewer-main'), stage = el('div', null, 'fv-library-viewer-stage');
         const layer = el('div', null, 'fv-layer'); layer.dataset.key = key;
         let media;
@@ -2502,6 +2504,9 @@ export function openLibrary(t, options = {}) {
         prev.classList.add('fv-library-viewer-prev'); nextButton.classList.add('fv-library-viewer-next');
         prev.hidden = at <= 0; nextButton.hidden = at < 0 || at >= list.length - 1;
         main.append(stage, prev, nextButton, bottom);
+        // The creation ends above the row, however many lines the row takes (a frame later, so the observers stay quiet).
+        rowWatch = new ResizeObserver(() => requestAnimationFrame(() => main.style.setProperty('--fv-viewer-row', `${bottom.offsetHeight}px`)));
+        rowWatch.observe(bottom);
         const panel = el('aside', null, 'fv-library-viewer-panel'); panel.setAttribute('aria-label', t('Info', '信息'));
         panel.append(promptBox, run); run.open = true; panel.hidden = !infoOpen;
         const hadFocus = viewer.contains(document.activeElement);
