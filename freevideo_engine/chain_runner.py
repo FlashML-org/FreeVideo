@@ -611,6 +611,14 @@ class ChainRunner:
             self.wake.set()
             return self._view(record)
 
+    def working(self):
+        """Whether a video in parts is being made or is about to be: its parts, what comes before the first one and
+        between them, and the join, none of which need show in the host's queue. Every record counts, an Agent's and
+        those the list leaves out included."""
+        with self.lock:
+            return any(row['output_state'] == 'joining' or row['state'] in store.ACTIVE
+                       for row in self.records.values())
+
     def list(self, client_id=None):
         with self.lock:
             records = [row for row in self.records.values()

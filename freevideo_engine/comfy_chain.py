@@ -528,7 +528,9 @@ def register(host_factory=None):
 
     @server.routes.get('/freevideo/chains')
     async def listing(request):
-        value = {'chains': runner.list(asking(request)), 'continuation': continuation_available(),
+        # `working` is for the launcher: one word about every chain, those this page is not listed included.
+        value = {'chains': runner.list(asking(request)), 'working': runner.working(),
+                 'continuation': continuation_available(),
                  'continue_seconds': continue_seconds(), 'continuation_preview': continuation_preview()}
         if fake:
             value['fake'] = True
