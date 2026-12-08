@@ -296,6 +296,9 @@ class Context:
         # fixed words), kept for a report when the worker ends without answering.
         self.h3_plan = {}
         self.progress = None
+        # The part of the text stage spent loading the text encoder: when it began, and the seconds so far.
+        self.encoder_load_since = None
+        self.encoder_load_seconds = None
         # ComfyUI's own models this request unloaded before its worker started (comfy_residency.release_native).
         self.native_release = None
         # Readings taken every few seconds while the worker runs (service.MemorySampler): numbers and fixed words only.
@@ -319,6 +322,14 @@ class Context:
             facts['canvas'] = list(canvas)
         if facts:
             self.h3_plan = facts
+
+    def note_encoder_load(self, loading):
+        now = self.timing.clock()
+        if loading and self.encoder_load_since is None:
+            self.encoder_load_since = now
+        elif not loading and self.encoder_load_since is not None:
+            self.encoder_load_seconds = (self.encoder_load_seconds or 0.) + max(0., now - self.encoder_load_since)
+            self.encoder_load_since = None
 
     def note_progress(self, stage, fraction):
         if stage in STAGES and _number(fraction):
@@ -435,6 +446,12 @@ class Context:
             service['h3_plan'] = dict(self.h3_plan)
         if self.progress:
             service['progress_at_exit'] = dict(self.progress)
+        # A load still going on is counted up to now: a request that failed in it, or a report made while it runs.
+        since, seconds = self.encoder_load_since, self.encoder_load_seconds
+        if since is not None:
+            seconds = (seconds or 0.) + max(0., self.timing.clock() - since)
+        if seconds is not None:
+            service['text_encoder_load_seconds'] = round(seconds, 3)
         released = self.native_release
         if isinstance(released, dict):
             service['comfy_models_released'] = {key: released[key] for key in

@@ -3053,14 +3053,23 @@ class Service:
             heard = heard or phase != 'warmed'
             if phase == 'progress':
                 stage, fraction = row.get('stage'), row.get('fraction')
-                loading = loading and stage in ('start', 'load')
-                if (stage in STAGES and type(fraction) in (int, float)
+                loading = loading and stage in ('start', 'load', 'text_load')
+                if stage == 'text_load':
+                    # The text encoder is loading, inside the text stage: the page says the model is loading, while
+                    # the stage times, the time estimate and failure reports stay with the text.
+                    deadline = time.monotonic() + limit
+                    with self.mutex:
+                        context.note_encoder_load(True)
+                        self.state.update(phase='cancelling' if self.stop.is_set() else 'progress',
+                                          stage='load', fraction=0)
+                elif (stage in STAGES and type(fraction) in (int, float)
                         and math.isfinite(fraction) and 0 <= fraction <= 1):
                     # The limit is for a worker that stops reporting, not for a slow first load.
                     deadline = time.monotonic() + limit
                     with self.mutex:
                         if self.state.get('stage') == stage and type(self.state.get('fraction')) in (int, float):
                             fraction = max(fraction, self.state['fraction'])
+                        context.note_encoder_load(False)
                         context.timing.enter(stage)
                         context.note_progress(stage, fraction)
                         if getattr(context, 'forecast', None) is not None:

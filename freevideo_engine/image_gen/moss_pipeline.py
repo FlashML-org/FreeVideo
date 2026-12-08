@@ -159,7 +159,7 @@ class Kept:
             pass
 
 
-def _encode(module, folder, prompts, device, placement, stats):
+def _encode(module, folder, prompts, device, placement, stats, progress=None):
     """Encode ``prompts`` with the text encoder; returns a list of (embeds, mask) on the CPU."""
     import torch
     from transformers import AutoConfig, AutoModel, AutoTokenizer
@@ -171,8 +171,13 @@ def _encode(module, folder, prompts, device, placement, stats):
     tokenizer = AutoTokenizer.from_pretrained(str(folder / 'tokenizer'), local_files_only=True)
     stream = None
     if placement == 'resident':
+        # Loaded whole before the first prompt; a streamed encoder reads its layers while it encodes.
+        if progress:
+            progress('text_load', 0, 1)
         text_encoder = AutoModel.from_pretrained(str(encoder_dir), dtype=torch.bfloat16, local_files_only=True)
         text_encoder = text_encoder.eval().to(device)
+        if progress:
+            progress('encode', 0, 1)
     else:
         config = AutoConfig.from_pretrained(str(encoder_dir), local_files_only=True)
         with torch.device('meta'):
@@ -263,7 +268,7 @@ def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder,
     if enter is not None:
         enter('encode')
     prompts = [prompt] + ([] if kept.negative is not None else [''])
-    encoded = _encode(module, folder, prompts, device, placement['encoder'], stats)
+    encoded = _encode(module, folder, prompts, device, placement['encoder'], stats, progress)
     embeds, mask = (e.to(device) for e in encoded[0])
     if kept.negative is None:
         kept.negative = tuple(t.to(device) for t in encoded[1])
