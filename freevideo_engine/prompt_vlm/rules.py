@@ -442,15 +442,27 @@ def spoken_lines(scene):
 def continued(scene, match):
     """Whether this quote goes on with the line of the speaker named right before it: "Run," Mia said. "Now."
 
-    The sentence between the two quotes holds only the speaker and the verb. The quote must end with punctuation of its
-    own, as a spoken line does, so a name or a sign after it stays as it is: "Hi," Mia said. "Moby Dick" lies there.
+    The sentence between the two quotes holds only the speaker and the verb, and the speaker is someone (not "Nobody
+    answers."). The quote must end with punctuation of its own, as a spoken line does, so a name after it stays as it
+    is: "Hi," Mia said. "Moby Dick" lies there. So does a sign the words after it describe: "OPEN!" glowed over the
+    door, "NO ENTRY!" is painted on it, “出口。”两个大字亮着, “小心地滑！”的牌子倒了.
     """
     words = next(group for group in match.groups() if group is not None).strip()
-    if words[-1] not in '.!?…,。！？，～~' or (words[-1] == '.' and re.match(r'[ \t]+[a-z]', scene[match.end():])):
+    after = scene[match.end():]
+    if words[-1] not in '.!?…,。！？，～~' or (words[-1] == '.' and re.match(r'[ \t]+[a-z]', after)):
+        return False
+    if after.startswith('的') or re.search(NOUNS + '|字', re.split(r'[.!?;。！？；\n]', after, maxsplit=1)[0], re.I):
+        return False
+    # Lowercase words after "!" or "?" go on with the sentence: a speaker's verb (she adds) or and/then keep it spoken.
+    if words[-1] in '!?…' and re.match(r'[ \t]+(?!(?:and|then|but|so|as|while)\b)[a-z]', after) and not re.match(
+            r'[ \t]+(?:[\w\'-]+[ \t]+){0,3}?(?:%s|%s)\b' % (SAID_VERBS, SPEECH_VERBS), after, re.I):
         return False
     marks = re.escape(''.join(sorted({mark for pair in QUOTES for mark in pair})))
-    gap = re.search(r'[%s]([^%s\n]{1,60})$' % (marks, marks), scene[:match.start()])
-    if not gap or re.search(NOUNS, gap.group(1), re.I):
+    # The gap is at most 60 characters after a quote mark: the last 64 before this quote are enough to look in.
+    gap = re.search(r'[%s]([^%s\n]{1,60})$' % (marks, marks), scene[max(0, match.start() - 64):match.start()])
+    if not gap or re.search(NOUNS, gap.group(1), re.I) or re.match(
+            r'[\s,]*(?:nobody|no one|no-one|none)\b', gap.group(1), re.I) or re.search(
+            r"\b(?:does not|doesn't|did not|didn't|never)\b|没人|没有人|无人|谁也没|没有?(?:说|回|答|应|吭)", gap.group(1), re.I):
         return False
     gap = gap.group(1)
     verbs = '|'.join(map(re.escape, CJK_SPEECH + CJK_STRONG))
