@@ -683,8 +683,8 @@ export const TUTORIAL_CHAPTERS = [
             en: ['Choose "Edit" at the top and move the playhead to where the words should appear.', 'Click the T icon in the toolbar to add a title, or the subtitle icon next to it to add a subtitle, then type.', 'Drag the ends on the timeline to set when they appear, and change the font, size and colour in the panel on the right.', 'With an SRT subtitle file, select a subtitle and choose "Import subtitle file".', 'Choose "Export" at the top right. The words are drawn into the video.'],
         },
         limits: {
-            zh: ['字幕文件只支持 SRT，一次最多导入 500 条。', '所选字体缺少的字会在导出前提示。'],
-            en: ['Only SRT subtitle files can be imported, up to 500 subtitles at a time.', 'Characters the chosen font does not have are reported before export.'],
+            zh: ['字幕文件只支持 SRT。', '所选字体缺少的字会在导出前提示。'],
+            en: ['Only SRT subtitle files can be imported.', 'Characters the chosen font does not have are reported before export.'],
         },
     },
     {

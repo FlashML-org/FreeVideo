@@ -10,7 +10,6 @@ FPS = 24
 WRAP = .86          # editor_text.wrap_text wraps at this share of the picture width
 MIN_FRAMES = 24     # a cue stays up for a second when the next one leaves room
 GAP_BREAK = .35     # a pause this long (seconds) is a natural place to start a new cue
-MAX_CUES = 500      # the subtitle track holds at most this many clips
 
 _CJK = re.compile(r'[\u2e80-\u9fff\u3400-\u4dbf\uf900-\ufaff\uff00-\uffef\u3000-\u303f\U00020000-\U0003ffff]')
 _SOFT_END = '，,、；;：:。.!?！？…'
@@ -146,15 +145,13 @@ def settle(cues, *, total_frames=None, min_frames=MIN_FRAMES):
         result = [c for c in result if c['start'] < total_frames]
         for cue in result:
             cue['frames'] = min(cue['frames'], total_frames - cue['start'])
-    return result[:MAX_CUES]
+    return result
 
 
 def check_cues(cues, measure, width, *, total_frames=None):
     """Problems a writer should fix before the track is saved. Empty means fine."""
     limit = width * WRAP
     problems, end = [], 0
-    if len(cues) > MAX_CUES:
-        problems.append(dict(index=MAX_CUES, reason='too_many'))
     for index, cue in enumerate(cues):
         if not (isinstance(cue.get('start'), int) and isinstance(cue.get('frames'), int)) or cue['start'] < 0 or cue['frames'] < 1:
             problems.append(dict(index=index, reason='time'))
@@ -212,7 +209,7 @@ def from_srt(text, *, fps=FPS):
     if not isinstance(text, str) or len(text) > 4 * 1024 * 1024:
         raise ValueError('Invalid subtitles')
     blocks = re.split(r'\n\s*\n', text.lstrip('\ufeff').replace('\r\n', '\n').replace('\r', '\n').strip())
-    if not blocks or len(blocks) > MAX_CUES:
+    if not blocks:
         raise ValueError('Invalid subtitles')
     cues, end = [], 0
     for block in blocks:

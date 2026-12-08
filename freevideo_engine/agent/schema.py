@@ -1189,8 +1189,9 @@ def project_schema(name):
         'set_ref': (dict(clip_ids=ids, ref=dict(type='string', maxLength=128, pattern=r'^[A-Za-z0-9_-]{0,128}$')), ('clip_ids', 'ref'), 'Set an outside shot reference on selected clips. Use clip IDs from this revision; an empty ref removes it.'),
         'note': (dict(clip_ids=ids, text=dict(type='string', maxLength=400)), ('clip_ids', 'text'), 'Write the one line the user sees under selected picture clips; without it they see the start of the generation text. Do it after you add, generate or change a clip: in the user\'s language, what is in the picture, subject first ("Train through morning mist"); a short clip shows only the first few characters. Not the clip\'s position (opening, part 2) and not its progress. Up to 120 characters on one line; an empty text removes it. It never changes the description used for generation.'),
         'use_version': (dict(clip_id=CLIP, index=number(0, 49, integer=True)), ('clip_id', 'index'), 'Restore a stored clip version. First get the clip ID and its versions array; index is zero based.'),
-        'subtitles': (dict(cues=array(obj(dict(start=EDITOR_FRAME, frames=number(1, 10**7, integer=True), text=dict(type='string', minLength=1, maxLength=400)),
-                                         ('start', 'frames', 'text')), 1, 500), replace=dict(type='boolean')), ('cues',),
+        'subtitles': (dict(cues=dict(type='array', minItems=1, items=obj(dict(start=EDITOR_FRAME, frames=number(1, 10**7, integer=True),
+                                         text=dict(type='string', minLength=1, maxLength=400)), ('start', 'frames', 'text'))),
+                           replace=dict(type='boolean')), ('cues',),
                       'Add subtitle lines as one undo step on the subtitle track (created if missing). Each cue is a start frame, a length in frames and one or two lines of text; cues may not overlap each other or lines already there. replace: true swaps the whole track.'),
     }
     operations = [obj(dict(op={'const': op}, **props), ('op', *required), description=description)

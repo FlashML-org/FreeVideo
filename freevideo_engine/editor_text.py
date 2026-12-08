@@ -62,7 +62,7 @@ def validate_text_project(raw, validate_media):
     for track in filter(is_text_track, raw['tracks']):
         kind = track['kind']
         _check(kind not in kinds and track.get('id') == ('t1' if kind == 'text' else 's1')); kinds.add(kind)
-        _check(isinstance(track.get('clips'), list) and len(track['clips']) <= 500)
+        _check(isinstance(track.get('clips'), list))
         row = dict(id=track['id'], kind=kind, clips=[])
         for flag in ('hidden','locked'):
             _check(flag not in track or type(track[flag]) is bool)

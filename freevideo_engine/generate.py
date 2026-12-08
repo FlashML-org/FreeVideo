@@ -592,8 +592,8 @@ def _run(args):
     frames = getattr(args, 'frames', None)
     redo_sound = getattr(args, 'redo_sound', None)
     if redo_sound is not None:
-        from .redo_audio import probe as redo_probe
-        frames = redo_probe(redo_sound)
+        from .redo_audio import probe as redo_probe, pass_frames
+        frames = pass_frames(redo_probe(redo_sound))   # a longer video is sampled in several passes of this length
     continue_from = getattr(args, 'continue_from', None)
     continue_anchor = getattr(args, 'continue_anchor', None)
     if continue_anchor is not None and continue_from is None:

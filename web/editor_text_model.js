@@ -39,7 +39,7 @@ export function readTextProject(raw, parseMedia) {
     const result = structuredClone(parseMedia(media)), ids = new Set(result.tracks.flatMap(t => t.clips.map(c => c.id))), seen = new Set();
     for (const track of raw.tracks.filter(isTextTrack)) {
         check(!seen.has(track.kind) && track.id === (track.kind === 'text' ? 't1' : 's1'), 'track'); seen.add(track.kind);
-        check(Array.isArray(track.clips) && track.clips.length <= 500, 'track');
+        check(Array.isArray(track.clips), 'track');
         const row = {id: track.id, kind: track.kind, clips: []};
         for (const flag of ['hidden', 'locked']) { check(track[flag] === undefined || typeof track[flag] === 'boolean'); if (track[flag]) row[flag] = true; }
         let end = 0;
@@ -136,9 +136,8 @@ export function parseSRT(text, result = {}) {
     if (skipped) console.warn(`FreeVideo SRT import skipped ${skipped} unreadable blocks.`);
     if (trimmed) console.warn(`FreeVideo SRT import trimmed ${trimmed} overlapping subtitles.`);
     check(entries.length > 0, 'srt');
-    result.skipped = skipped; result.truncated = entries.length > 500;
-    if (result.truncated) console.warn('FreeVideo SRT import kept only the first 500 subtitles.');
-    return entries.slice(0, 500);
+    result.skipped = skipped;
+    return entries;
 }
 // An import replaces every subtitle already there, in one edit that one undo reverses.
 export function importSRT(record, text) {
@@ -154,7 +153,7 @@ export function importSRT(record, text) {
 // the lines join it and any overlap with a line already there refuses the whole call.
 // Every line takes the track's one style (changeSubtitleStyle); a line placed on its own is a text part.
 export function addSubtitles(record, cues, {replace = false} = {}) {
-    check(Array.isArray(cues) && cues.length >= 1 && cues.length <= 500 && typeof replace === 'boolean', 'subtitles');
+    check(Array.isArray(cues) && cues.length >= 1 && typeof replace === 'boolean', 'subtitles');
     const lines = cues.map(cue => {
         check(object(cue) && Object.keys(cue).every(k => ['start', 'frames', 'text'].includes(k)), 'subtitles');
         check(whole(cue.start) && whole(cue.frames, 1) && whole(cue.start + cue.frames), 'range');

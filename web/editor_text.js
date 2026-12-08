@@ -189,8 +189,7 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
                     try{parseSRT(text,result);}catch{actions.notify?.(t('No subtitles found. Only SRT files can be imported.','未找到字幕。仅支持导入 SRT 字幕文件。'));return;}
                 }finally{file.value='';}
                 if(apply(t('Import subtitle file','导入字幕文件'),r=>importSRT(r,text))){const missing=projectMissing(state.record);if(missing.length)actions.notify?.(missingHint([...new Set(missing.flatMap(r=>r.chars))],t));
-                    if(result.truncated)actions.notify?.(t('Only the first 500 subtitles were imported.','只导入了前 500 条字幕。'));
-                    else if(result.skipped)actions.notify?.(t('{skipped} subtitles could not be read and were skipped.','{skipped} 条字幕无法读取，已跳过。', { skipped: result.skipped }));}};
+                    if(result.skipped)actions.notify?.(t('{skipped} subtitles could not be read and were skipped.','{skipped} 条字幕无法读取，已跳过。', { skipped: result.skipped }));}};
             // Shown only where this computer can recognise speech.
             const hear=button(t('Auto subtitles','自动字幕'),{onClick:toggleSpeech});hear.classList.add('fv-ed-auto-subtitles');for(const b of speech.buttons)if(!b.isConnected)speech.buttons.delete(b);speech.buttons.add(hear);speechLabel(speech.busy?speech.shown:null);
             host.append(importButton,hear,file);

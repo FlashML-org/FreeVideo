@@ -71,7 +71,8 @@ def validate(data, channels, patch=(1, 2, 2)):
         raise ValueError(f'The video mask must be {(frames, rows, cols)}, not {mask.shape}')
     audio, audio_mask = data.get('audio'), data.get('audio_mask', 'keep')
     # Redoing the sound alone leaves every picture token kept.
-    if not mask.any() and not (isinstance(audio_mask, str) and audio_mask == 'redo'):
+    redoes_sound = audio_mask == 'redo' if isinstance(audio_mask, str) else audio is not None and np.asarray(audio_mask).any()
+    if not mask.any() and not redoes_sound:
         raise ValueError('The video mask selects nothing')
     if audio is not None:
         if audio.ndim != 3 or audio.shape[:2] != (2, 32):
