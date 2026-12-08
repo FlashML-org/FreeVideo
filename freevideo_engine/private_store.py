@@ -442,12 +442,13 @@ def evict(cache_root, receipt, *, dry_run=False):
     return freed
 
 
-def release(owner_id, *, input_root=None, cache_root=None, keep=frozenset(), dry_run=False, root=None):
+def release(owner_id, *, input_root=None, cache_root=None, keep=frozenset(), dry_run=False, root=None, since=None):
     """Forget ``owner_id``, then remove what it held that no other owner holds and ``keep`` does not name.
 
     ``keep`` is the set of (kind, key) tokens other records still use (``private_refs.scan``); a file
     that is only inferred, not recorded here, is never removed by this. Returns a summary."""
     removed, kept, freed = [], [], 0
+    since = mark() if since is None else since  # from before the caller read ``keep``
     with LOCK:
         value = owner(owner_id, root=root)
         if not value['refs'] and not value['derived']:
@@ -461,7 +462,7 @@ def release(owner_id, *, input_root=None, cache_root=None, keep=frozenset(), dry
         held_derived = {d for rec in others.values() for d in rec['derived']}
         for relative in value['refs']:
             token = classify(relative)
-            if token in held_refs or token in keep or input_root is None:
+            if token in held_refs or token in keep or input_root is None or claimed(token, since):
                 kept.append(redacted(relative, root=root))
                 continue
             if token[0] == 'upload':
@@ -902,6 +903,7 @@ def adopt(input_root, relative, *, root=None):
         suffix = path.suffix.lower()
         key = name_file('upload' + suffix, path, root=root)[:32]
         target = 'freevideo/%s/media%s' % (key, suffix)
+        uploaded(('upload', key))
         existing, _ = check(input_root, target)
         base = _base(input_root)
         if existing is not None and existing[1].st_size == info.st_size:

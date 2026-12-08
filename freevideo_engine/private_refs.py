@@ -554,6 +554,7 @@ def release_attachments(context, names):
     wanted = {name for name in names if isinstance(name, str) and re.fullmatch(r'[0-9a-f]{64}\.(?:png|jpg|jpeg|webp)', name)}
     if not wanted:
         return 0
+    since = private_store.mark()
     try:
         held = _held(context)
     except OSError:
@@ -563,9 +564,12 @@ def release_attachments(context, names):
     for name in sorted(wanted):
         if ('asset', name[:64]) in held:
             continue
-        for relative in ('freevideo/agent/assets/' + name, 'freevideo/agent/assets/.' + name + '.json'):
-            status, _ = private_store.safe_remove(context['input_root'], relative, folders=0)
-            removed += status == 'removed'
+        with private_store.LOCK:
+            if private_store.claimed(('asset', name[:64]), since):
+                continue
+            for relative in ('freevideo/agent/assets/' + name, 'freevideo/agent/assets/.' + name + '.json'):
+                status, _ = private_store.safe_remove(context['input_root'], relative, folders=0)
+                removed += status == 'removed'
     return removed
 
 
@@ -643,6 +647,7 @@ def release_owner(owner_id, context=None, *, input_root=None):
         context = dict(context if context is not None else default_context())
         if input_root is not None:
             context['input_root'] = input_root
+        since = private_store.mark()
         try:
             # Records and pages only: release itself leaves what another owner holds, and this owner is the one going.
             keep = scan(output_root=context.get('output_root'), user_root=context.get('user_root'),
@@ -652,7 +657,7 @@ def release_owner(owner_id, context=None, *, input_root=None):
             logging.warning('[FreeVideo] Kept the files of a deleted work: a record could not be read.')
             return None
         released = private_store.release(owner_id, input_root=context['input_root'], cache_root=data_root() / 'input-cache',
-                                         keep=keep)
+                                         keep=keep, since=since)
         scrub_draft(context.get('user_root'), context['input_root'])
         return released
     except Exception:

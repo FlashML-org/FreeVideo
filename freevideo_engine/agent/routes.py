@@ -2092,7 +2092,10 @@ def register():
             identity = await asyncio.to_thread(digest)
             relative = 'freevideo/agent/assets/' + identity + suffix
             out = port.input_path(relative, create=True)
-            os.replace(target, out)
+            from .. import private_store
+            with private_store.LOCK:
+                os.replace(target, out)
+                private_store.claim([private_store.classify(relative)])
             info['name'] = identity + suffix
             info['original_name'] = name
             if info['kind'] in ('audio', 'video') and info.get('has_audio', info['kind'] == 'audio'):
