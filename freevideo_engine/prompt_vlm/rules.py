@@ -439,6 +439,26 @@ def spoken_lines(scene):
     return [words for _, words in spoken_quotes(scene)]
 
 
+def continued(scene, match):
+    """Whether this quote goes on with the line of the speaker named right before it: "Run," Mia said. "Now."
+
+    The sentence between the two quotes holds only the speaker and the verb. The quote must end with punctuation of its
+    own, as a spoken line does, so a name or a sign after it stays as it is: "Hi," Mia said. "Moby Dick" lies there.
+    """
+    words = next(group for group in match.groups() if group is not None).strip()
+    if words[-1] not in '.!?…,。！？，～~' or (words[-1] == '.' and re.match(r'[ \t]+[a-z]', scene[match.end():])):
+        return False
+    marks = re.escape(''.join(sorted({mark for pair in QUOTES for mark in pair})))
+    gap = re.search(r'[%s]([^%s\n]{1,60})$' % (marks, marks), scene[:match.start()])
+    if not gap or re.search(NOUNS, gap.group(1), re.I):
+        return False
+    gap = gap.group(1)
+    verbs = '|'.join(map(re.escape, CJK_SPEECH + CJK_STRONG))
+    return bool(re.match(r'[ \t]*,?[ \t]*(?:[\w\'-]+[ \t]+){0,3}?(?:%s|%s)\b(?:[ \t-]+(?!(?:and|then|but|while|as|before|after)\b)'
+                         r'[\w\'-]+){0,3}?[ \t]*[.,;:]?[ \t]*$' % (SAID_VERBS, SPEECH_VERBS), gap, re.I)
+                or re.match(r'[\s，,]*(?:と|って)?[^\s，,。.!?！？：:]{0,6}?(?:%s)[^\s，,。.!?！？：:]{0,3}[。，,：:]?\s*$' % verbs, gap))
+
+
 def spoken_quotes(scene):
     """(match, words) of each quote spoken_lines counts as speech, in order."""
     lines = []
@@ -473,9 +493,9 @@ def spoken_quotes(scene):
             said = re.match(r'[\s,]*(?:\w+\s+){0,3}(?:says|said|asks|asked|replies|replied|shouts|shouted|'
                             r'whispers|whispered|calls|called|cries|cried)\b', after, re.I)
             # English keeps the full stop inside the quote for speech too ("Hello." Anna says: "Hi there."), so only a
-            # quote the same sentence calls a name or title gives way: The book "Moby Dick." Mia says: "Read it."
+            # quote the same sentence calls a name or title gives way: The book "Moby Dick." Mia says: "Read it." (or said.)
             if said and words[-1] in '.!?' and not said.group().lstrip().startswith(',') and re.match(
-                    r'[ \t]*:?[ \t]*' + opens, scene[match.end() + said.end():]) and NAMED.search(before):
+                    r'[ \t]*[:.]?[ \t]*' + opens, scene[match.end() + said.end():]) and NAMED.search(before):
                 said = None
             speech = (writing < 0 or writing < len(lead) - 8) and bool(verb or said)
             # A sign word in the same clause as the quote, with no speech verb after it, makes the quote writing
@@ -492,6 +512,8 @@ def spoken_quotes(scene):
                                          other_language(words) or bool(SPANISH_DICE.match(scene[match.end():])))
             if not speech and other and not near_writing:
                 speech = bool(re.search(r'[:：]\s*$', before)) or words[-1] in '.!?…'
+        if not speech and continued(scene, match):
+            speech = True
         if speech:
             lines.append((match, words))
     return lines
@@ -516,6 +538,8 @@ def said_at(scene, match):
     verbs = '|'.join(map(re.escape, CJK_SPEECH + CJK_STRONG))
     if re.match(r'\s*(?:と|って)\s*(?:%s)' % verbs, after):
         return True  # 「また明日ね」と言う
+    if continued(scene, match):
+        return True  # "Run," Mia said. "Now."
     if not lead or lead[-1] in '.!?。！？…' or re.search('[%s]$' % ''.join(b for a, b in QUOTES), lead):
         # A quote that starts its sentence is said when its speaker follows in the same sentence: “好的。”老人点头说.
         return bool(re.match(r'[\s,，]*[^\s,，。.!?！？:：]{0,6}?(?:%s)' % verbs, after)
