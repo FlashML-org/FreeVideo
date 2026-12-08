@@ -500,7 +500,7 @@ class Productions:
                        cast_missing=resolved['missing'], cast_pictures_each=pictures_each(resolved),
                        references=len(resolved['references']) + resolved['own_pictures'])
             try:
-                spec._text(row['prompt'], '/screenplay/shots/%d/prompt' % i, 20000)
+                spec._text(row['prompt'], '/screenplay/shots/%d/prompt' % i)
             except spec.SpecError as error:
                 problems.extend(error.errors)
         _domain(production._invalid, problems)

@@ -61,10 +61,12 @@ def _number(value, path, low, high):
     return float(value)
 
 
-def _text(value, path, limit, *, empty=False):
-    if not isinstance(value, str) or (not empty and not value.strip()) or len(value) > limit or '\x00' in value:
-        fail(path, 'must be a non-empty string of at most %d characters' % limit if not empty
-             else 'must be a string of at most %d characters' % limit)
+def _text(value, path, limit=None, *, empty=False):
+    """limit None: words that go into a prompt, which has no length of its own."""
+    if (not isinstance(value, str) or (not empty and not value.strip())
+            or (limit is not None and len(value) > limit) or '\x00' in value):
+        fail(path, ('must be a string' if empty else 'must be a non-empty string')
+             + ('' if limit is None else ' of at most %d characters' % limit))
     return value
 
 

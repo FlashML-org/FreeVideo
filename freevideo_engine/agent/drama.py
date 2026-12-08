@@ -104,12 +104,12 @@ def check(play, single_seconds=BLOCK_SECONDS):
             continue
         for field in ('name', 'look', 'voice', 'language'):
             if field in person:
-                validate(specs._text, person[field], path + '/' + field, 20000, empty=True)
+                validate(specs._text, person[field], path + '/' + field, empty=True)
         if 'card' in person and (not isinstance(person['card'], str) or not CARD.fullmatch(person['card'])):
             problem(path + '/card', 'must be a cast card ID like c0123456789ab')
     for field in ('title', 'style', 'music', 'language'):
         if field in play:
-            validate(specs._text, play[field], '/' + field, 20000, empty=True)
+            validate(specs._text, play[field], '/' + field, empty=True)
     if 'name' in play and (not isinstance(play['name'], str) or not specs.SLUG.fullmatch(play['name'])):
         problem('/name', 'must be a short project name')
     if 'continuity' in play:
@@ -117,7 +117,7 @@ def check(play, single_seconds=BLOCK_SECONDS):
             problem('/continuity', 'must be an object of text by character name, and optionally "set"')
         else:
             for key, text in play['continuity'].items():
-                validate(specs._text, text, '/continuity/' + str(key).replace('~', '~0').replace('/', '~1'), 20000, empty=True)
+                validate(specs._text, text, '/continuity/' + str(key).replace('~', '~0').replace('/', '~1'), empty=True)
     if 'outline' in play:
         # The story the user confirms before shooting: beats in order, each what happens and why.
         outline = play['outline']
@@ -141,7 +141,7 @@ def check(play, single_seconds=BLOCK_SECONDS):
         path = '/blocking/' + str(key).replace('~', '~0').replace('/', '~1')
         if not isinstance(key, str) or not specs.SLUG.fullmatch(key):
             problem(path, 'scene names must be short names')
-        validate(specs._text, text, path, 20000, empty=True)
+        validate(specs._text, text, path, empty=True)
     if 'captions' in play:
         validate(specs._bool, play['captions'], '/captions')
     if 'quality' in play and (not isinstance(play['quality'], str) or play['quality'] not in specs.QUALITY):
@@ -179,13 +179,13 @@ def check(play, single_seconds=BLOCK_SECONDS):
             problem(path + '/scene', 'must name a scene of blocking')
         for field in ('action', 'idea', 'prompt', 'camera', 'framing', 'sound', 'music', 'blocking'):
             if field in shot:
-                validate(specs._text, shot[field], path + '/' + field, 20000, empty=True)
+                validate(specs._text, shot[field], path + '/' + field, empty=True)
         if 'continuity' in shot:
             if not isinstance(shot['continuity'], dict):
                 problem(path + '/continuity', 'must be an object of text by character name, and optionally "set"')
             else:
                 for key, text in shot['continuity'].items():
-                    validate(specs._text, text, path + '/continuity/' + str(key).replace('~', '~0').replace('/', '~1'), 20000, empty=True)
+                    validate(specs._text, text, path + '/continuity/' + str(key).replace('~', '~0').replace('/', '~1'), empty=True)
         for field, low, high in (('takes', 1, 8), ('seed', 0, specs.MAX_SEED)):
             if field in shot:
                 validate(specs._int, shot[field], path + '/' + field, low, high)
@@ -238,10 +238,10 @@ def check(play, single_seconds=BLOCK_SECONDS):
                 continue
             if not isinstance(line.get('who'), str) or line['who'] not in characters:
                 problem(line_path + '/who', '/shots/%d/lines/%d/who must name a character' % (i, j))
-            validate(specs._text, line.get('line'), line_path + '/line', 20000)
+            validate(specs._text, line.get('line'), line_path + '/line')
             for field in ('how', 'language'):
                 if field in line:
-                    validate(specs._text, line[field], line_path + '/' + field, 20000, empty=True)
+                    validate(specs._text, line[field], line_path + '/' + field, empty=True)
     if problems:
         raise Screenplay(problems)
     return play
@@ -273,14 +273,14 @@ def _check_cuts(shot, path, characters, seconds, problem, validate):
             last = at
         for field in ('framing', 'action', 'camera'):
             if field in cut:
-                validate(specs._text, cut[field], here + '/' + field, 20000, empty=True)
+                validate(specs._text, cut[field], here + '/' + field, empty=True)
         if not any(isinstance(cut.get(k), str) and cut[k].strip() for k in ('action', 'framing')):
             problem(here, 'needs an action or framing')
         for k, line in enumerate(cut.get('lines', []) if isinstance(cut.get('lines', []), list) else [None]):
             if not isinstance(line, dict) or line.get('who') not in characters:
                 problem('%s/lines/%d' % (here, k), 'must be a line from a named character')
             else:
-                validate(specs._text, line.get('line'), '%s/lines/%d/line' % (here, k), 20000)
+                validate(specs._text, line.get('line'), '%s/lines/%d/line' % (here, k))
 
 
 CUT_FIELDS = ('at', 'framing', 'action', 'camera', 'lines')
@@ -582,10 +582,6 @@ def cast_references(play, shot, cards, *, continues=False):
     return result
 
 
-PROMPT_LIMIT = 20000
-DESCRIPTION_CUTS = (500, 250, 120, 0)
-
-
 def ref2va(text, resolved):
     """A prompt written for pictures: tags in the story, then summary, retention_analysis and detailed_description.
 
@@ -636,24 +632,12 @@ def ref2va(text, resolved):
             '\n\ndetailed_description:\n' + body + '\n\noverall_soundscape:' + rest)
 
 
-def with_cast(text, resolved, *, limit=PROMPT_LIMIT):
-    """The submitted prompt: the subject definitions, then the shot's own prompt.
-
-    Cards can grow after a plan; when the whole prompt would pass the limit, the card descriptions are
-    shortened (the pictures still show each person). Plan previews and submissions both call this."""
+def with_cast(text, resolved):
+    """The submitted prompt: the subject definitions, then the shot's own prompt. Plan previews and submissions both
+    call this."""
     if not resolved.get('prefix'):
         return text
-    text = ref2va(text, resolved)
-    full = resolved['prefix'] + '\n\n' + text
-    if len(full) <= limit or not resolved.get('subjects'):
-        return full
-    for cut in DESCRIPTION_CUTS:
-        subjects = [dict(s, description=(s.get('description') or '')[:cut].rstrip() or None)
-                    for s in resolved['subjects']]
-        short = subject_definitions(subjects) + '\n\n' + text
-        if len(short) <= limit:
-            return short
-    return full  # Too long even without descriptions: the prompt check reports it.
+    return resolved['prefix'] + '\n\n' + ref2va(text, resolved)
 
 
 def named(play, people, text):

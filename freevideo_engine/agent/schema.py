@@ -202,7 +202,7 @@ def generation_media(*, local=False, enhance=False):
 
 def generate(*, local=False):
     return obj(dict(kind={'const': 'generate', 'type': 'string', 'default': 'generate'},
-        prompt={'oneOf': [string(20000), obj({'from_job': JOB}, ('from_job',))]},
+        prompt={'oneOf': [string(None), obj({'from_job': JOB}, ('from_job',))]},
         width=number(256, 4096, integer=True, multipleOf=32, description='A multiple of 32. For a size that is not, use the nearest multiple on each side (1000 -> 992).', default=1344),
         height=number(256, 4096, integer=True, multipleOf=32, description='A multiple of 32. For a size that is not, use the nearest multiple on each side (1000 -> 992).', default=768),
         aspect=string(7, pattern=r'^[1-9][0-9]{0,2}:[1-9][0-9]{0,2}$', examples=sorted(ASPECTS)),
@@ -222,7 +222,7 @@ def generate(*, local=False):
         first_frame_reference={'type': 'boolean', 'default': False, 'description':
             'Reduces drift over a continued video: every continuing part also sees the first frame of the whole '
             'video. It holds framing and motion close to that frame.'},
-        part_prompts=array(string(20000), 1, 5, description='One description per part of a video made in several '
+        part_prompts=array(string(None), 1, 5, description='One description per part of a video made in several '
             'parts, in order, so each part plays its own share of the story. The count must equal the '
             'chain_plan.blocks POST /plan gives for this length. Omitted: FreeVideo splits prompt into parts before the first part.'),
         takes=number(1, 8, integer=True, default=1), **common()),
@@ -748,11 +748,11 @@ def drama_schema(name):
     if name == 'choose':
         return obj(dict(take=number(1, integer=True), reason=string(20000), cascade={'type': 'boolean'}, pieces=PIECES, ref=REF), ('take',))
     if name == 'reshoot':
-        changes = {key: dict(type='string', maxLength=20000) for key in ('action', 'camera', 'framing', 'prompt')}
+        changes = {key: dict(type='string') for key in ('action', 'camera', 'framing', 'prompt')}
         changes.update(seconds=number(1.625, 60), lines=dict(type='array', items={'type': 'object'}),
                        **{'continue': dict(type='boolean', enum=[False], description='false makes a continuing shot a new '
                           'shot that starts from the last frame of the chosen take of the shot before')})
-        return obj(dict(note=string(20000), changes=obj(changes), takes=number(1, 8, integer=True, default=1),
+        return obj(dict(note=string(None), changes=obj(changes), takes=number(1, 8, integer=True, default=1),
                         reason=string(20000), ref=REF))
     return obj(dict(ref=REF, **({'transition': enum(('cut', 'crossfade')), 'pieces': FINISH_PIECES} if name == 'finish' else {})))
 
