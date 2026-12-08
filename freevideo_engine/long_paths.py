@@ -360,7 +360,10 @@ AUTHORIZATION = re.compile(
 
 # The same kinds of name in report text: a file name in quotes, one standing alone, ComfyUI's list of the files it knows
 # when a value is not among them, and its "Invalid image file: <name>".
-MEDIA_FILE_LIST = re.compile(r"""\[[^\]\n]*?\.""" + MEDIA_EXTENSIONS + r"""(?i:)['"][^\]\n]*\]""", re.I)
+# A list is taken from "[" to the next "]" on its line and then looked into: one pattern that does both at once takes
+# the cube of the length of a long line with many "[" and no "]" (web/error_panel.js does the same).
+BRACKETED = re.compile(r'\[[^\]\n]*\]?')
+LISTED_MEDIA = re.compile(r'\.' + MEDIA_EXTENSIONS + r'''(?i:)['"]''', re.I)
 INVALID_MEDIA_FILE = re.compile(r'(?i)(\bInvalid (?:image|audio|video|media|input) file: )[^\n]+')
 # A quote ends a name only as itself: "Bob's cat.png" and 'Bob's cat.png' are one name. web/error_panel.js has the same
 # pairs; the typographic ones are what translated messages put around a name.
@@ -420,7 +423,8 @@ def bare_media_name():
     # Pictures a name may be made of (emoji, symbols, joiners): the same ranges as web/error_panel.js's \p{Extended_Pictographic}.
     marks += SYMBOL_CHARS
     # A copy's number after a space ("photo (1).jpg", "a (b).png") is part of the name.
-    return re.compile(r"""(?<![\w""" + marks + r"""<>/\\.@-])(?P<stem>[\w""" + marks + r"""%+~,-][\w""" + marks + r"""%+~,.()-]*(?: \([^()\n]{1,40}\))?)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?![\w""" + marks + r"""-])""", re.I)
+    # The second branch takes the rest of a run that holds no name, so no later place in it is tried again.
+    return re.compile(r"""(?<![\w""" + marks + r"""<>/\\.@-])(?:(?P<stem>[\w""" + marks + r"""%+~,-][\w""" + marks + r"""%+~,.()-]*(?: \([^()\n]{1,40}\))?)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?![\w""" + marks + r"""-])|[\w""" + marks + r"""%+~,-][\w""" + marks + r"""%+~,.()-]*)""", re.I)
 
 
 def _whole_name(name):
@@ -447,11 +451,20 @@ def media_references_removed(text):
     return PATH_TOKEN.sub(_relative_media, text)
 
 
+def file_lists_removed(text):
+    return BRACKETED.sub(lambda m: '[<FILES REMOVED>]' if m.group(0).endswith(']') and LISTED_MEDIA.search(m.group(0))
+                         else m.group(0), text)
+
+
+def bare_names_removed(text):
+    return bare_media_name().sub(lambda m: media_name(m.group('stem') + m.group('ext')) if m.group('ext') else m.group(0), text)
+
+
 def media_names_removed(text):
     """Report text with the names of the pictures, clips and sounds in it replaced by `<FILE>` and their kind."""
     text = media_references_removed(text)
-    text = MEDIA_FILE_LIST.sub('[<FILES REMOVED>]', text)
+    text = file_lists_removed(text)
     text = INVALID_MEDIA_FILE.sub(r'\1<FILE>', text)
     for pattern in QUOTED_MEDIA_NAMES:
         text = pattern.sub(lambda m: m.group('open') + media_name(m.group('stem') + m.group('ext')) + m.group('close'), text)
-    return bare_media_name().sub(lambda m: media_name(m.group('stem') + m.group('ext')), text)
+    return bare_names_removed(text)
