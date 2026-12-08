@@ -1043,6 +1043,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     const runRow = () => running?.id ? jobs.get(running.id) : null;
 
     // The note about a shortened prompt belongs to that result: once the words, the boxes or the model are changed, it is gone.
+    // It speaks of MOSS and says to choose another model, so with another model chosen an older result says nothing.
     let cutShown = null;
     function cutNote() {
         const made = !running && meta.get(shownFile);
@@ -1050,7 +1051,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         const words = JSON.stringify([model.id, prompt.value, layout.snapshot()]);
         if (cutShown?.file !== shownFile) cutShown = {file: shownFile, words};
         else if (cutShown.words !== words) { meta.set(shownFile, {...made, prompt_cut: null}); return ''; }
-        return promptCutNote(made.prompt_cut, t);
+        return model.id === 'moss-image-sft' ? promptCutNote(made.prompt_cut, t) : '';
     }
 
     function paintSlot() {
