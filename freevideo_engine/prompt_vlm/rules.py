@@ -1260,6 +1260,15 @@ def opening_words(body):
     return sentence.rstrip(',，;；:：') + ('。' if wide(sentence) else '.')
 
 
+def dialogue_line(line):
+    """A spoken line as H3 dialogue: H3 reads quoted words as writing on screen. The words stay as written."""
+    found = QUOTED.fullmatch(line)
+    if not found:
+        return line
+    words = next(group for group in found.groups() if group is not None).strip()
+    return '<d>[%s] %s</d>' % (language(words), words)
+
+
 def order_split(value):
     """Part texts when the prompt model cannot sort the description: its sentences in order, each in one part.
 
@@ -1303,7 +1312,7 @@ def order_split(value):
     parts = []
     for index, event in enumerate(events):
         # A part with no sentence of its own goes on quietly instead of inventing speech.
-        words = re.sub(r'\[L(\d+)\]', lambda m: lines[int(m.group(1)) - 1], ' '.join(event)) or quiet(body)
+        words = re.sub(r'\[L(\d+)\]', lambda m: dialogue_line(lines[int(m.group(1)) - 1]), ' '.join(event)) or quiet(body)
         words = ' '.join(([CONTINUE] if index or value.get('continued') else []) +
                          ([opening] if index and opening else []) + [words])
         if sound:
