@@ -680,6 +680,20 @@ class ChainRunner:
                     return row['segments'][0]
         return None
 
+    def description_of(self, output):
+        """The one description the given joined video was divided from, as it was sent: '' once its chain is forgotten,
+        None when its parts were described one by one."""
+        with self.lock:
+            for record in self.records.values():
+                if record['join'] and record['output'] == output and record['output_state'] == 'done':
+                    if (record.get('split') or {}).get('state') not in ('done', 'failed'):
+                        return None
+                    text = record['snapshot']['prompt'][record['node']]['inputs'].get('text')
+                    return text if isinstance(text, str) else ''
+            if any(row['output'] == output for row in self.forgotten.values()):
+                return ''
+        return None
+
     def discard_for(self, runs):
         """After works are gone for good: the records and seam sound of the chains that made them."""
         runs = {run for run in runs if isinstance(run, str) and run}

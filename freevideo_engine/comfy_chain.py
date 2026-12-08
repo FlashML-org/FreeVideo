@@ -389,6 +389,14 @@ def first_part(identity):
     return None
 
 
+def description(identity):
+    """The one description a joined video was divided from ('' when no longer kept), or None."""
+    try:
+        return RUNNER.description_of('FreeVideo/%s/video.mp4' % identity) if RUNNER is not None else None
+    except Exception:
+        return None
+
+
 def segment_identities(identities):
     """The run folders of the hidden part videos that the given creations were joined from: deleting a long video
     takes them with it, in the same undo batch."""

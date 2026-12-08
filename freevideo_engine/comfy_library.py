@@ -398,8 +398,8 @@ _LOOK = re.compile(r'<Subject (\d+)>(?:\s+is\b|\s*[:=–—-])\s*([^\n,.;:(<]+)'
 
 def typed_prompt(output_directory, identity, prompt):
     """What to call a video whose prompt does not name it, on one line and all of it: for a prompt written for the
-    model, the words typed for it, else its picture description; for a joined video, which kept no prompt, its first
-    part's name. None for any other video, which is named by its prompt."""
+    model, the words typed for it, else its picture description; for a joined video, which kept no prompt, the one
+    description it was made from, else its first part's name. None for any other video, which is named by its prompt."""
     sent = str(prompt or '')
     if not sent.strip():
         return _first_part_name(output_directory, identity)
@@ -417,14 +417,19 @@ def typed_prompt(output_directory, identity, prompt):
 
 
 def _first_part_name(output_directory, identity):
-    """What the first part of a joined video is called, or None. A larger copy of one asks the video it was made from."""
+    """What a joined video is called, or None: by its whole description (_whole_name), else as its first part. A larger
+    copy of one asks the video it was made from."""
     from .comfy_chain import first_part
     root = Path(output_directory).resolve() / 'FreeVideo'
     seen = set()
     while identity not in seen and len(seen) < 8:
         seen.add(identity)
         earlier = first_part(identity)
-        if earlier is None:
+        if earlier is not None:
+            whole = _whole_name(output_directory, identity, earlier)
+            if whole:
+                return whole
+        else:
             state = _saved_json(root / identity / 'comfy-request.json', root)
             source = state.get('upscaled_work') if isinstance(state, dict) else None
             earlier = _identity_of(output_directory, source) if isinstance(source, str) else None
@@ -438,6 +443,38 @@ def _first_part_name(output_directory, identity):
         if text:
             return typed_prompt(output_directory, identity, text) or _one_line(text) or None
     return None
+
+
+def _whole_name(output_directory, joined, first):
+    """The description of a long video made from one: the words typed for it, which every part's workflow keeps, else
+    what its chain was sent. None when its parts were described one by one, or neither is kept any more."""
+    from .comfy_chain import description
+    sent = description(joined)
+    if sent is None:
+        return None
+    root = Path(output_directory).resolve() / 'FreeVideo'
+    found = {_typed_in(node, box) for node, box in _boxes(_saved_json(root / first / 'workflow.json', root))}
+    found = [words for words in found if words.strip() and not _DEFINITIONS.match(words) and not _REWRITTEN.match(words)]
+    words = found[0] if len(found) == 1 else sent
+    if _DEFINITIONS.match(words):
+        words = _names_back(words)
+    elif _REWRITTEN.match(words):
+        words = _pictured(words)
+    return _one_line(words) or None
+
+
+def _boxes(saved):
+    """The generate nodes of a saved workflow, each with the words in its box. A text linked in from another node
+    leaves the box with words that were not sent, so such a node is left out."""
+    nodes = saved.get('nodes') if isinstance(saved, dict) else None
+    for node in nodes if isinstance(nodes, list) else ():
+        if not isinstance(node, dict) or node.get('type') != 'FreeVideoGenerate':
+            continue
+        values = node.get('widgets_values')
+        linked = any(isinstance(row, dict) and row.get('name') == 'text' and row.get('link') is not None
+                     for row in node.get('inputs') or ())
+        if not linked and isinstance(values, list) and values and isinstance(values[0], str):
+            yield node, values[0]
 
 
 def _kept_words(output_directory, folder, sent, named):
@@ -465,17 +502,10 @@ def _kept_words(output_directory, folder, sent, named):
     if isinstance(chain, dict) and type(chain.get('count')) is int and chain['count'] > 1:
         return None
     found = set()
-    for node in saved.get('nodes') if isinstance(saved.get('nodes'), list) else ():
-        if not isinstance(node, dict) or node.get('type') != 'FreeVideoGenerate':
-            continue
-        values = node.get('widgets_values')
-        # A text linked in from another node leaves the box with words that were not sent.
-        linked = any(isinstance(row, dict) and row.get('name') == 'text' and row.get('link') is not None
-                     for row in node.get('inputs') or ())
-        if not linked and isinstance(values, list) and values and isinstance(values[0], str):
-            # A part that waited its turn is started later, when the box may hold other words.
-            if not isinstance(chain, dict) or _was_sent(values[0], sent, named):
-                found.add(_typed_in(node, values[0]))
+    for node, box in _boxes(saved):
+        # A part that waited its turn is started later, when the box may hold other words.
+        if not isinstance(chain, dict) or _was_sent(box, sent, named):
+            found.add(_typed_in(node, box))
     found = [words for words in found if words.strip() and (not named or '@' in words)
              and not _DEFINITIONS.match(words) and not _REWRITTEN.match(words)]
     return found[0] if len(found) == 1 else None
