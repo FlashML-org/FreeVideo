@@ -10,6 +10,7 @@ import re
 import stat
 import threading
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -358,6 +359,87 @@ def prompt_text(output_directory, identity):
     except FileNotFoundError:
         return None
     return data.decode('utf-8').strip()
+
+
+def _one_line(text):
+    # Control characters, and format characters (bidirectional marks, zero-width ones) that could turn a name around.
+    return ' '.join(''.join('' if unicodedata.category(ch) == 'Cf' else ' ' if _CONTROL.match(ch) else ch for ch in text).split())
+
+
+_CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f]')
+# A prompt with "@name" written out (web/cast_mention.js, agent/drama.py) opens with these definitions, after the mark
+# of a person replacement when there is one. A video is never named by them: it is named by what was typed.
+_DEFINITIONS = re.compile(r'\s*(?:body_swap:\s*)?(?:subject_definitions:|(?:setting|prop): [\s\S]*?<Picture \d+> shows the (?:place|object)\.)')
+# Where the definitions end: after the last sentence a written-out one closes with (a description may hold line breaks
+# and blank lines of its own), else at the first blank line or the first field of a structured prompt.
+_DEFINED = re.compile(r'(?:its appearance|its voice|shows the place|shows the object)\.[ \t]*\n\s*')
+_AFTER = re.compile(r'\n\s*\n|\n(?=[a-z_]+:)')
+# A structured prompt is read by its picture description, without the field name or the [Shot n] marks.
+_VISUAL_FIELD = re.compile(r'(?m)^[ \t]*integrated_multimodal_description[ \t]*:[ \t]*')
+_NEXT_FIELD = re.compile(r'(?m)^[ \t]*[a-z][a-z_]*[ \t]*:')
+_SHOT_MARK = re.compile(r'^\s*(\[[^\]\n]{1,40}\]\s*)+')
+
+
+def typed_prompt(output_directory, identity, prompt):
+    """What was typed for a video whose prompt has its names written out, on one line and all of it, as the page can put
+    it back into the prompt box; None for any other video, which is named by its prompt."""
+    if not _DEFINITIONS.match(str(prompt or '')):
+        return None
+    try:
+        folder = _video(output_directory, identity).parent
+    except (OSError, ValueError):
+        return None
+    words = _kept_words(output_directory, folder)
+    return _one_line(words if words is not None else _names_back(prompt)) or None
+
+
+def _kept_words(output_directory, folder):
+    """The words kept with a run: the box of the generate node in its saved workflow. A larger copy asks the video it
+    was made from, as the box may have moved on since. None when there are none, or they are not what definitions could
+    have been written from (no "@", or written out themselves)."""
+    root = Path(output_directory).resolve() / 'FreeVideo'
+    seen = set()
+    while folder not in seen and len(seen) < 8:
+        seen.add(folder)
+        state = _saved_json(folder / 'comfy-request.json', root)
+        source = (state.get('upscaled_preview') or state.get('upscaled_work')) if isinstance(state, dict) else None
+        earlier = _identity_of(output_directory, source) if isinstance(source, str) else None
+        if earlier is None or not (root / earlier / 'workflow.json').is_file():
+            break
+        folder = root / earlier
+    saved = _saved_json(folder / 'workflow.json', root)
+    if not isinstance(saved, dict):
+        return None
+    graph = saved.get('workflow') if isinstance(saved.get('workflow'), dict) else saved
+    found = set()
+    for node in graph.get('nodes') if isinstance(graph.get('nodes'), list) else ():
+        if not isinstance(node, dict) or node.get('type') != 'FreeVideoGenerate':
+            continue
+        values = node.get('widgets_values')
+        # A text linked in from another node leaves the box with words that were not sent.
+        linked = any(isinstance(row, dict) and row.get('name') == 'text' and row.get('link') is not None
+                     for row in node.get('inputs') or ())
+        if not linked and isinstance(values, list) and values and isinstance(values[0], str):
+            found.add(values[0])
+    found = [words for words in found if '@' in words and not _DEFINITIONS.match(words)]
+    return found[0] if len(found) == 1 else None
+
+
+def _names_back(prompt):
+    """A written-out prompt without its definitions, each <Subject N> back to "@name", for a video that kept no typed
+    words."""
+    text = prompt.lstrip()
+    end = _DEFINED.search(text) or _AFTER.search(text)
+    head, body = (text[:end.end()], text[end.end():]) if end else (text, '')
+    names = dict(re.findall(r'<Subject (\d+)> is ([^\n]*?)[:.](?=\s|$)', head))
+    if not body.strip():
+        return ' '.join('@' + name for name in names.values())
+    field = _VISUAL_FIELD.search(body)
+    if field:
+        rest = body[field.end():]
+        end = _NEXT_FIELD.search(rest)
+        body = _SHOT_MARK.sub('', rest[:end.start()] if end else rest)
+    return re.sub(r'<Subject (\d+)>', lambda found: '@' + names[found[1]] if found[1] in names else found[0], body)
 
 
 def prompt_seed(output_directory, identity):
@@ -2135,7 +2217,10 @@ def register():
                                             request.query.get('id'))
         except (OSError, ValueError):
             media = None
-        return web.json_response(dict(prompt=text, **({} if seed is None else {'seed': seed}), **({} if media is None else {'media': media})),
+        # A prompt with its "@names" written out is not a name: the page is also told what was typed.
+        typed = await asyncio.to_thread(typed_prompt, folder_paths.get_output_directory(), request.query.get('id'), text)
+        return web.json_response(dict(prompt=text, **({} if typed is None else {'typed': typed}), **({} if seed is None else {'seed': seed}),
+                                      **({} if media is None else {'media': media})),
                                  headers={'Cache-Control': 'no-store'})
 
     @server.routes.post('/freevideo/library/favorite')

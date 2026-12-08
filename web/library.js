@@ -775,7 +775,10 @@ export function openLibrary(t, options = {}) {
     // has deleted them, back when undone (freevideo-works-removed / -restored from image_works.js).
     const heldElsewhere = new Set();
     const dayHeadings = new Map();
-    const prompts = new Map();
+    // Each video's prompt as sent, and, where its names were written out, the words typed for it.
+    const prompts = new Map(), typedWords = new Map();
+    const keepPrompt = (id, body) => { prompts.set(id, body?.prompt || ''); if (body?.typed) typedWords.set(id, body.typed); };
+    const namedBy = id => typedWords.get(id) || prompts.get(id);
     // What each picture was made with (prompt, time), as the image view keeps it in this browser.
     const pictureFacts = createMetaStore();
     // Reuse settings works wherever the library was opened. From the creation panel it fills that panel in place;
@@ -1151,7 +1154,7 @@ export function openLibrary(t, options = {}) {
         const videos = filter.kind === 'image' ? [] : [...works.values()].filter(row => row.kind !== 'image');
         const loadedVideos = [...works.values()].filter(row => row.kind !== 'image');
         const pics = filter.kind === 'video' ? [] : sort === 'new' && !everything ? inOrderPictures(pictureRows, loadedVideos, !!next) : pictureRows;
-        const context = {tagsOf: key => meta.tagsOf(key), promptOf: row => prompts.get(row.id) || ''};
+        const context = {tagsOf: key => meta.tagsOf(key), promptOf: row => [prompts.get(row.id), typedWords.get(row.id)].filter(Boolean).join('\n')};
         return sortRows([...videos, ...pics.filter(row => !pictureBin.holding(row.file) && !heldElsewhere.has(row.file))].filter(row => matches(row, filter, context)), sort);
     }
     const seconds = row => { const g = row.geometry || {}; return g.seconds || (g.frames && g.frames / (g.fps || 24)) || 0; };
@@ -1161,7 +1164,7 @@ export function openLibrary(t, options = {}) {
     const snippet = text => { const first = String(text || '').replace(/\s+/g, ' ').trim(); return first.length > 40 ? first.slice(0, 40) + '…' : first; };
     const clock = row => { const value = new Date(row.created_at); return Number.isNaN(value.getTime()) ? '' : `${String(value.getHours()).padStart(2, '0')}:${String(value.getMinutes()).padStart(2, '0')}`; };
     // A creation is named by its words (or by what it is), never by a date or a time; the line under it is its size.
-    const workName = row => row.agent?.label || snippet(row.kind === 'image' ? picturePrompt(row) : prompts.get(row.id)) || (row.kind === 'image' ? t('Image', '图片') : t('Video', '视频'));
+    const workName = row => row.agent?.label || snippet(row.kind === 'image' ? picturePrompt(row) : namedBy(row.id)) || (row.kind === 'image' ? t('Image', '图片') : t('Video', '视频'));
     function labelCard(key) {
         const row = works.get(key), card = cards.get(key);
         if (!row || !card) return;
@@ -1181,7 +1184,7 @@ export function openLibrary(t, options = {}) {
             const row = promptWanted.shift();
             try {
                 const response = await api.fetchApi('/freevideo/library/prompt?' + new URLSearchParams({id: row.id}), {signal: abort.signal});
-                prompts.set(row.id, response.ok ? (await response.json()).prompt || '' : '');
+                keepPrompt(row.id, response.ok ? await response.json() : null);
             } catch { if (disposed) break; prompts.set(row.id, ''); }
             const key = workKey(row);
             labelCard(key, sort === 'new' || sort === 'old');
@@ -2283,7 +2286,7 @@ export function openLibrary(t, options = {}) {
                 const row = wanted.shift();
                 try {
                     const response = await api.fetchApi('/freevideo/library/prompt?' + new URLSearchParams({id: row.id}), {signal: abort.signal});
-                    prompts.set(row.id, response.ok ? (await response.json()).prompt || '' : '');
+                    keepPrompt(row.id, response.ok ? await response.json() : null);
                 } catch { prompts.set(row.id, ''); }
                 labelCard(workKey(row), sort === 'new' || sort === 'old');
                 if (++changed % 12 === 0 && round === promptRound) render();
@@ -2305,7 +2308,7 @@ export function openLibrary(t, options = {}) {
     // line, the actions and the play bar fade after 2 s without the mouse or a key and come back with either.
     let viewerMuted = true, idleTimer = 0, infoOpen = false, menuClosedAt = 0;
     const viewerName = row => {
-        const words = String(row.agent?.label || (row.kind === 'image' ? picturePrompt(row) : prompts.get(row.id)) || '').replace(/\s+/g, ' ').trim();
+        const words = String(row.agent?.label || (row.kind === 'image' ? picturePrompt(row) : namedBy(row.id)) || '').replace(/\s+/g, ' ').trim();
         return words ? words.slice(0, 300) : row.kind === 'image' ? t('Image', '图片') : t('Video', '视频');
     };
     function wake() {
@@ -2570,7 +2573,7 @@ export function openLibrary(t, options = {}) {
         const rowsOf = [
             [t('Size', '尺寸'), a.kind === 'image' ? pictureDimensions(a) : dimensions(a), b.kind === 'image' ? pictureDimensions(b) : dimensions(b)],
             ...settingRows,
-            [t('Prompt', '提示词'), snippet(prompts.get(a.id)) || '—', snippet(prompts.get(b.id)) || '—']];
+            [t('Prompt', '提示词'), snippet(namedBy(a.id)) || '—', snippet(namedBy(b.id)) || '—']];
         for (const [name, x, y] of rowsOf) {
             const tr = el('tr'); if (x !== y) tr.dataset.differs = 'true';
             // A level from a preview keeps its words in brackets together (holdNote).

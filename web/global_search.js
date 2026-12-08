@@ -16,6 +16,7 @@ const PROMPT_LIMIT = 400, PAGES = 4, PROMPT_FETCH = 96, STALE_MS = 60e3;
 
 const fold = text => String(text ?? '').normalize('NFKC').toLowerCase();
 const clean = text => String(text ?? '').replace(/\s+/g, ' ').trim();
+const WRITTEN_OUT = /^(?:body_swap:\s*)?(?:subject_definitions:|(?:setting|prop): .*?<Picture \d+> shows the (?:place|object)\.)/;
 
 // One row against the query words: every word has to appear in one of its fields. The title field counts most,
 // a match at the start of a field or of a word more than one inside a word. Returns {score, field, at} or null.
@@ -71,6 +72,8 @@ export function createSearch({fetchVideos, fetchPrompt, fetchPictures, pictureMe
     now = () => Date.now(), urls = {}, open = {}, cn = CN} = {}) {
     let videos = [], pictures = [], cast = [], loadedAt = 0, loading = null;
     const prompts = (() => { try { const value = JSON.parse(storage?.getItem(PROMPTS_KEY) || '{}'); return value && typeof value === 'object' ? value : {}; } catch { return {}; } })();
+    // One kept with its names written out is asked for again, to be shown as it was typed.
+    for (const id of Object.keys(prompts)) if (WRITTEN_OUT.test(prompts[id])) delete prompts[id];
     const savePrompts = () => {
         const ids = Object.keys(prompts);
         if (ids.length > PROMPT_LIMIT) for (const id of ids.slice(0, ids.length - PROMPT_LIMIT)) delete prompts[id];
@@ -224,7 +227,8 @@ async function browserSearch() {
         },
         fetchPrompt: async id => {
             const response = await api.fetchApi('/freevideo/library/prompt?' + new URLSearchParams({id}), {cache: 'no-store'});
-            return response.ok ? (await response.json()).prompt || '' : '';
+            const body = response.ok ? await response.json() : null;
+            return body?.typed || body?.prompt || '';
         },
         fetchPictures: () => client.history(),
         pictureMeta: file => { if (Date.now() - metaAt > 2000) { meta = readMeta(); metaAt = Date.now(); } return meta[file] || null; },

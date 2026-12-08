@@ -9,7 +9,8 @@
 // the page already receives (progressSource), the engine's queue (queueSource) and the list of long videos
 // (chainSource). Finished jobs come from one place, the server's own record behind GET /freevideo/jobs
 // (journalSource): it outlives a reload and a restart, and another device sees the same jobs end.
-// No imports: the store and its sources run under Node for the unit tests.
+// Imports only modules with none of their own: the store and its sources run under Node for the unit tests.
+import { shownPrompt, typedIn } from './shown_prompt.js';
 
 export const LOCAL_KEY = 'freevideo.jobs.local';
 export const IMAGE_KEY = 'freevideo.jobs.image';
@@ -413,7 +414,8 @@ export function queueSource(store, {fetchJson, clientId = () => null, interval =
     // A long video's parts are the chain's own (chainSource lists the chain once): they are left out here.
     const ours = row => Boolean(generateOf(row)) && !row?.[3]?.freevideo_chain && (!clientId() || row?.[3]?.client_id === clientId());
     const text = row => {
-        const sent = String(generateOf(row)?.[1]?.inputs?.text ?? '');
+        const [node, generate] = generateOf(row) ?? [];
+        const sent = shownPrompt(String(generate?.inputs?.text ?? ''), typedIn(row?.[3]?.extra_pnginfo?.workflow, node));
         let shown = sent; try { shown = display(sent) ?? sent; } catch { /* the text as sent */ }
         return String(shown).replace(/\s+/g, ' ').trim();
     };
