@@ -84,7 +84,7 @@ let parked = null;
 // Why the server kept a creation: these the user can settle (other files in its folder, an edit or a continuation that
 // uses it, a run that holds it), so no report key; every other reason (no permission, not saved, edits unreadable)
 // gets one, whether one creation or several were deleted.
-const USER_SETTLES = ['foreign-files', 'editor-in-use', 'continuation-in-use', 'in-use'];
+const USER_SETTLES = ['foreign-files', 'editor-in-use', 'continuation-in-use', 'in-use', 'linked-folder'];
 const reportable = reason => !USER_SETTLES.includes(reason);
 const CACHE_KEY = 'freevideo.library.cache';
 // A picture's thumbnail: made once here from the picture (about 320 px wide, WebP) and kept in Cache Storage under its
@@ -1077,6 +1077,10 @@ export function openLibrary(t, options = {}) {
         : reason === 'editor-unavailable' ? t('Not deleted: saved edits could not be checked. Try again in a moment.', '未删除：暂时无法检查已保存的剪辑，请稍后再试。')
         : reason === 'continuation-in-use' ? t('Not deleted: a video continuing from it is running or queued. Try again after it finishes.', '未删除：接在这条视频后面的生成正在运行或排队，请等它完成后再试。')
         : reason === 'in-use' ? t('Not deleted: its second pass is running, or the video is still open. Try again in a moment.', '未删除：正在用它跑二采，或视频仍被占用，请稍后再试。')
+        // Through a linked day folder: where it is saved, when that is another day of the library (the server names it).
+        : reason === 'linked-folder' ? (/^\d{4}-\d{2}-\d{2}$/.test(kept[0] || '')
+            ? t('Not deleted: it is shown here through a linked folder. Delete it under {date}, where it is saved.', '未删除：它是通过链接的文件夹显示在这里的，请到 {date} 下删除，那里是它实际保存的位置。', { date: dayName(kept[0]) })
+            : t('Not deleted: it is shown here through a linked folder. Delete it where it is saved.', '未删除：它是通过链接的文件夹显示在这里的，请到它实际保存的位置删除。'))
         : t('Could not delete this creation.', '无法删除这条作品。');
     // Delete from the detail: the same undoable batch as a selection, so it can be brought back for 10 seconds.
     // Throws a readable Error for the confirmation to show.
@@ -1970,7 +1974,7 @@ export function openLibrary(t, options = {}) {
         if (asked === 1) {
             const row = skipped[0], said = row.reason === 'editor-in-use' ? editsText(t, row.edits, stamp) : null;
             if (said) { keptOpen = said; return said.text; }
-            if (['foreign-files', 'editor-in-use', 'editor-unavailable', 'continuation-in-use', 'in-use'].includes(row.reason)) return refusal(row.reason, row.kept || []);
+            if (['foreign-files', 'editor-in-use', 'editor-unavailable', 'continuation-in-use', 'in-use', 'linked-folder'].includes(row.reason)) return refusal(row.reason, row.kept || []);
         }
         return keptSummary(t, skipped, {selecting});
     }

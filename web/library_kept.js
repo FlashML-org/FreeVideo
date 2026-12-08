@@ -12,6 +12,7 @@ const PARTS = [
     [['in-use'], t => n => t('{n} in use by a second pass or another program', '{n} 个正被二采或其他程序使用', { n })],
     [['failed'], t => n => t('{n} without permission to delete', '{n} 个没有删除权限', { n })],
     [['foreign-files', 'not-freevideo'], t => n => t('{n} in folders that hold other files', '{n} 个所在文件夹里有别的文件', { n })],
+    [['linked-folder'], t => n => t('{n} shown through a linked folder (delete them where they are saved)', '{n} 个通过链接的文件夹显示（请到实际保存的位置删除）', { n })],
     [['unavailable'], t => n => t('{n} whose files no longer exist', '{n} 个文件已不存在', { n })],
     [['unsaved', 'editor-unavailable'], t => n => t('{n} that cannot be deleted right now (try again later)', '{n} 个暂时无法删除（请稍后再试）', { n })],
 ];
