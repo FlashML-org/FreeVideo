@@ -309,6 +309,7 @@ class Redactor:
         # The callback returns only a stable placeholder and the final path
         # component, which is enough to identify a binary/config/log while
         # removing usernames, drive letters, mounts and parent directories.
+        value = long_paths.media_references_removed(value)
         value = ABSOLUTE_PATH.sub(self._path_match, value)
         # A picture, clip or sound a person named: its kind and the reason stay, the name does not.
         return long_paths.media_names_removed(value)

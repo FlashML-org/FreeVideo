@@ -50,11 +50,13 @@ const COMMON = /^(lora|lycoris|adapter|adapter_model|pytorch_lora_weights|model|
 
 function tensorName(key, name) {
     if (typeof key !== 'string') return key;
-    let clean = key.replace(/\b(lora_A|lora_B|lora_down|lora_up)\.(?!(?:weight|default)(?:\.|$))[^.]+/g, '$1.<name>')
+    let clean = key.replace(/\b(lora_A|lora_B|lora_down|lora_up|lora_embedding_A|lora_embedding_B|lora_magnitude_vector)\.(?!(?:weight|default)(?:\.|$))[^.]+/g, '$1.<name>')
         .split('.').map(part => /^[A-Za-z0-9_<>-]*$/.test(part) ? part : '<name>').join('.');
     for (const part of String(name).split(/[\\/]/)) {
         const word = part.replace(/\.[A-Za-z0-9]+$/, '');
-        if (word.length >= 4 && !COMMON.test(word)) clean = clean.split(word).join('<name>');
+        // A tool that names tensors after the file writes its spaces and dashes as it likes ("Alice face", "Alice_face").
+        const loose = word.split(/[\s_.-]+/).filter(Boolean).map(piece => piece.replace(/[$()*+?[\\\]^{|}]/g, '\\$&')).join('[\\s_.-]*');
+        if (word.length >= 4 && !COMMON.test(word) && loose) clean = clean.replace(new RegExp(loose, 'gi'), '<name>');
     }
     return clean;
 }

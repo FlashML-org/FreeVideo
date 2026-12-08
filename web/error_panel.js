@@ -280,13 +280,54 @@ const OWN_MEDIA_STEM = /^(?:video|first|last|preview|audio|output|frame[_-]?\d+|
 const mediaName = (stem, ext) => !stem || OWN_MEDIA_STEM.test(stem) ? stem + ext : '<FILE>' + ext;
 const MEDIA_FILE_LIST = new RegExp('\\[[^\\]\\n]*?\\.' + MEDIA_EXT + '[\'"][^\\]\\n]*\\]', 'gi');
 const INVALID_MEDIA_FILE = /(\bInvalid (?:image|audio|video|media|input) file: )[^\n]+/gi;
-const QUOTED_MEDIA_NAME = new RegExp('(["\'`])([^"\'`\\n<>]{1,200}?)(\\.' + MEDIA_EXT + ')\\1', 'gi');
+// A quote ends a name only as itself ("Bob's cat.png" is one name); the pairs of long_paths._QUOTES.
+const QUOTED_MEDIA_NAMES = [['"', '"', '[^"\\n<>]'], ["'", "'", "(?:[^'\\n<>]|(?<=[\\p{L}\\p{N}_])'(?=[\\p{L}\\p{N}_]))"], ['`', '`', '[^`\\n<>]'],
+    ['“', '”', '[^“”\\n<>]'], ['‘', '’', '[^‘\\n<>]'], ['«', '»', '[^«»\\n<>]'], ['„', '[“”]', '[^„“”\\n<>]'],
+    ['「', '」', '[^「」\\n<>]'], ['『', '』', '[^『』\\n<>]'], ['《', '》', '[^《》\\n<>]'], ['＂', '＂', '[^＂\\n<>]']]
+    .map(([open, close, inside]) => new RegExp('(' + open + '\\s?)(' + inside + '{1,200}?)(\\.' + MEDIA_EXT + ')(\\s?' + close + ')', 'giu'));
+// FreeVideo's own sentences around a name (long_paths.MEDIA_AFTER_SENTENCE and the two beside it).
+const MEDIA_AFTER_SENTENCE = new RegExp('(\\b(?:No such media file|Upload the media file first|Local file not found|Not a relative path|Path leaves the folder|File not found): )'
+    + '(?![/\\\\<]|[A-Za-z]:|\\.{1,2}[/\\\\])([^"\\n<>:]{1,300}?)(\\.' + MEDIA_EXT + ')(?=[ \\t]*(?:$|["\'}\\]),;]))', 'gim');
+const MEDIA_CANNOT_READ = new RegExp('(\\bCannot read (?:image )?)([^"\\n<>/\\\\]{1,200}?)(\\.' + MEDIA_EXT + ')(?=:)', 'gi');
+const MEDIA_BEFORE_SENTENCE = new RegExp('((?:^[ \\t]*|(?<=["\']))(?:(?:[A-Za-z_][\\w.]*(?:Error|Exception)|Error|ERROR|invalid_media): )*)'
+    + '([^"\\n<>/\\\\]{1,200}?)(\\.' + MEDIA_EXT + ')(?= (?:has no (?:video|audio) stream|contains no frames|is not an? (?:image|video|audio) file)\\b)', 'gim');
+// A file under folders (a/b.mp4): the folders are the person's too. One run of path characters at a time, so a long
+// unbroken blob costs no more than its length (long_paths.PATH_TOKEN).
+const PATH_TOKEN = /[^\s"`<>:|*?\[\]{},;=]+/g;
+const LAST_MEDIA = new RegExp('^.*\\.' + MEDIA_EXT + '(?![\\p{L}\\p{N}_-])', 'iu');
+// Where an absolute or ./ path begins: what follows it on its line may be the rest of it (long_paths.PATH_START).
+const PATH_START = /(?<![^\s"'`(=:\[])(?:[\\/](?![\s/])|\.{1,2}[\\/])|(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|<PATH/;
+const relativeMedia = (all, offset, text) => {
+    const token = all.replace(/^[(']+/, ''), lead = all.slice(0, all.length - token.length);
+    if (!/[\\/]/.test(token) || /^(?:[\\/]|\.{1,2}[\\/])/.test(token) || text[offset - 1] === '>') return all;
+    const found = LAST_MEDIA.exec(token)?.[0];
+    if (!found || !/[\\/][^\\/]*[^\\/.][^\\/]*\.\w+$/.test(found)) return all;
+    const start = Math.max(text.lastIndexOf('\n', offset - 1), text.lastIndexOf('"', offset - 1)) + 1;
+    if (offset && PATH_START.test(text.slice(start, offset))) return all;
+    return lead + wholeName(found) + token.slice(found.length);
+};
+const wholeName = name => {
+    const base = name.split(/[\\/]/).pop(), dot = base.lastIndexOf('.');
+    const shown = mediaName(base.slice(0, dot), base.slice(dot));
+    return base !== name && shown === base ? '<PATH>/' + base : shown;
+};
+// Before the rules for paths, which would take the slash of "婚礼/a.png" and leave the folder's name.
+const removeMediaReferences = text => {
+    for (const pattern of [MEDIA_AFTER_SENTENCE, MEDIA_CANNOT_READ, MEDIA_BEFORE_SENTENCE])
+        text = text.replace(pattern, (_, lead, stem, ext) => lead + wholeName(stem + ext));
+    for (const pattern of QUOTED_MEDIA_NAMES)
+        text = text.replace(pattern, (all, open, stem, ext, close) => {
+            const name = stem + ext;
+            return !/[\\/]/.test(name) || /^(?:[\\/<]|[A-Za-z][\w+.-]*:|\.{1,2}[\\/])/.test(name) ? all : open + wholeName(name) + close;
+        });
+    return text.replace(PATH_TOKEN, relativeMedia);
+};
 // The same symbols and emoji as SYMBOL_CHARS in freevideo_engine/long_paths.py.
 const NAME_CHARS = '\\p{L}\\p{N}\\p{M}\\u00a9\\u00ae\\u200d\\u203c\\u2049\\u2122\\u2139\\u2190-\\u2bff\\u3030\\u303d\\u3297\\u3299\\ufe0f\\u{1f000}-\\u{1faff}_';
 const BARE_MEDIA_NAME = new RegExp('(?<![' + NAME_CHARS + '<>/\\\\.@-])([' + NAME_CHARS + '%+~,-][' + NAME_CHARS + '%+~,.()-]*(?: \\([^()\\n]{1,40}\\))?)(\\.' + MEDIA_EXT + ')(?![' + NAME_CHARS + '-])', 'giu');
-const removeMediaNames = text => text.replace(MEDIA_FILE_LIST, '[<FILES REMOVED>]')
-    .replace(INVALID_MEDIA_FILE, '$1<FILE>')
-    .replace(QUOTED_MEDIA_NAME, (_, quote, stem, ext) => quote + mediaName(stem, ext) + quote)
+const removeMediaNames = text => QUOTED_MEDIA_NAMES.reduce(
+    (done, pattern) => done.replace(pattern, (_, open, stem, ext, close) => open + mediaName(stem, ext) + close),
+    removeMediaReferences(text).replace(MEDIA_FILE_LIST, '[<FILES REMOVED>]').replace(INVALID_MEDIA_FILE, '$1<FILE>'))
     .replace(BARE_MEDIA_NAME, (_, stem, ext) => mediaName(stem, ext));
 const windowsPath = path => /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path);
 // A traceback's source file in a path: its name ends a path (keeping "<PATH>/setup.py") when a line number, a quote
@@ -414,6 +455,7 @@ function reportRedactor(detail, context) {
         // Keep traceback source basenames and line numbers, never drive names,
         // home directories or private media filenames (removePaths).
         // A path right after a colon ("Error:C:\\Users\\...", "error:/home/...") counts, not a URL's "://".
+        if (!keepLoras) text = removeMediaReferences(text);
         text = removePaths(text);
         if (!keepLoras) text = removeMediaNames(text);
         text = text.replace(/data:[^\s"'<>]+/gi, '<DATA REMOVED>');
