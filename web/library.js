@@ -2512,6 +2512,8 @@ export function openLibrary(t, options = {}) {
         const hadFocus = viewer.contains(document.activeElement);
         viewer.replaceChildren(main, panel); viewer.hidden = false;
         toggleInfo(infoOpen);
+        // Set now too, so the first frame of the next creation is already sized for its row.
+        main.style.setProperty('--fv-viewer-row', `${bottom.offsetHeight}px`);
         if (hadFocus) (isFull() ? close : full).focus({preventScroll: true});
         if (row.kind !== 'image' && !compatView()) media.play().catch(() => {});
         wake();
