@@ -452,11 +452,20 @@ def spoken_lines(scene):
             # Whichever cue is nearer the quote decides: 招牌亮着，老板说：“…” is speech.
             speech = max(cues) > writing
         else:
-            speech = (writing < 0 or writing < len(lead) - 8) and bool(
-                re.match(r'[\s,，。.!?！？]*(?:と|って)?\s*(?:[^\s,，。.!?！？]{0,6}?)(?:%s)'
-                         % '|'.join(CJK_SPEECH + CJK_STRONG), after)
-                or re.match(r'[\s,]*(?:\w+\s+){0,3}(?:says|said|asks|asked|replies|replied|shouts|shouted|'
-                            r'whispers|whispered|calls|called|cries|cried)\b', after, re.I))
+            opens = '[%s]' % ''.join(sorted({a for a, b in QUOTES}))
+            verb = re.match(r'[\s,，。.!?！？]*(?:と|って)?\s*(?:[^\s,，。.!?！？]{0,6}?)(?:%s)'
+                            % '|'.join(CJK_SPEECH + CJK_STRONG), after)
+            # A verb in the next sentence that opens a quote of its own speaks that one, not this name or title:
+            # 船名“海鸥号”。他喊道：“起锚！”, The boat "Gull." He shouts "Go!"
+            if verb and re.search('[。.!?！？]', verb.group()) and re.match(
+                    r'[\s:：,，]*' + opens, scene[match.end() + verb.end():]):
+                verb = None
+            said = re.match(r'[\s,]*(?:\w+\s+){0,3}(?:says|said|asks|asked|replies|replied|shouts|shouted|'
+                            r'whispers|whispered|calls|called|cries|cried)\b', after, re.I)
+            if said and words[-1] in '.!?' and not said.group().lstrip().startswith(',') and re.match(
+                    r'[ \t]*:?[ \t]*' + opens, scene[match.end() + said.end():]):
+                said = None
+            speech = (writing < 0 or writing < len(lead) - 8) and bool(verb or said)
             # A sign word in the same clause as the quote, with no speech verb after it, makes the quote writing
             # (une enseigne lumineuse : « … », Ein Schild an der Tür: „…“); a sign word before a sentence end or before
             # the speaker's verb does not (Под вывеской стоит мужчина и говорит: «…»).
