@@ -381,10 +381,27 @@ MEDIA_AFTER_SENTENCE = re.compile(
     + r'(?P<stem>[^"\n<>:]{1,300}?)(?P<ext>\.(?i:' + MEDIA_EXTENSIONS + r'))(?=[ \t]*(?:$|["\'}\]),;]))', re.M)
 MEDIA_CANNOT_READ = re.compile(r'(?P<lead>\bCannot read (?:image )?)(?P<stem>[^"\n<>/\\]{1,200}?)(?P<ext>\.(?i:'
                                + MEDIA_EXTENSIONS + r'))(?=:)')
+# What a log writes before its sentence: a time, a level.
+_LINE_START = (r'(?:\[?(?:\d{4}-\d\d-\d\d[ T])?\d\d:\d\d:\d\d(?:[.,]\d{1,9})?Z?\]? )?'
+               r'(?:\[?(?:DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)\]?:? )?')
 MEDIA_BEFORE_SENTENCE = re.compile(
-    r'(?P<lead>(?:^[ \t]*|(?<=["\']))(?:(?:[A-Za-z_][\w.]*(?:Error|Exception)|Error|ERROR|invalid_media): )*)'
+    r'(?P<lead>(?:^[ \t]*|(?<=["\']))' + _LINE_START + r'(?:(?:[A-Za-z_][\w.]*(?:Error|Exception)|Error|ERROR|invalid_media): )*)'
     r'(?P<stem>[^"\n<>/\\]{1,200}?)(?P<ext>\.(?i:' + MEDIA_EXTENSIONS + r'))'
     r'(?= (?:has no (?:video|audio) stream|contains no frames|is not an? (?:image|video|audio) file)\b)', re.M)
+# The upload's refusal of a file type (web/media_upload.js), in every language the page has: the name is the person's
+# whatever its type, which stays.
+_REFUSED_LEAD = (r'FreeVideo (?:cannot use \\?"|kann „|no puede usar \\?"|ne peut pas utiliser «\s?|tidak dapat menggunakan “|'
+                 r'не может использовать «|не може використати «|“)|O FreeVideo não pode usar \\?"|无法使用“|無法使用「')
+_REFUSED_END = (r'\\?": (?:this file type|este tipo)|“ nicht verwenden|\s?»\s?: ce type|”: jenis|»: (?:этот|цей) тип|'
+                r'” dosyasını|”：不支持|」：不支援')
+MEDIA_REFUSED = re.compile('(?P<lead>' + _REFUSED_LEAD + r')(?P<name>[^\n]{1,300}?)(?=' + _REFUSED_END + ')')
+
+
+def _refused_name(match):
+    kind = re.search(r'\.[A-Za-z0-9]{1,10}$', match.group('name'))
+    return match.group('lead') + '<FILE>' + (kind.group(0) if kind else '')
+
+
 # A file under folders, as ComfyUI names one in its input folder (a/b.mp4): the folders are the person's too. Read one
 # run of path characters at a time, so a long unbroken blob costs no more than its length.
 PATH_TOKEN = re.compile(r'[^\s"`<>:|*?\[\]{},;=]+')
@@ -462,9 +479,13 @@ def media_references_removed(text):
     named = lambda m: m.group('lead') + _whole_name(m.group('stem') + m.group('ext'))
     for pattern in (MEDIA_AFTER_SENTENCE, MEDIA_CANNOT_READ, MEDIA_BEFORE_SENTENCE):
         text = pattern.sub(named, text)
+    text = MEDIA_REFUSED.sub(_refused_name, text)
 
     def quoted(m):
         name = m.group('stem') + m.group('ext')
+        # The rules for paths end one at a quote mark, so one inside a quoted path would leave the rest of a name.
+        if m.group('open').startswith("'") and "'" in name and re.match(r'[\\/]|[A-Za-z]:[\\/]|\.{1,2}[\\/]', name):
+            return m.group('open') + path_placeholder(name) + m.group('close')
         if not re.search(r'[\\/]', name) or re.match(r'[\\/<]|[A-Za-z][\w+.-]*:|\.{1,2}[\\/]', name):
             return m.group(0)
         return m.group('open') + _whole_name(name) + m.group('close')

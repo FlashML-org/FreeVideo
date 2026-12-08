@@ -293,8 +293,16 @@ const QUOTED_MEDIA_NAMES = [['"', '"', '[^"\\n<>]'], ["'", "'", "(?:[^'\\n<>]|(?
 const MEDIA_AFTER_SENTENCE = new RegExp('(\\b(?:No such media file|Upload the media file first|Local file not found|Not a relative path|Path leaves the folder|File not found): )'
     + '(?![/\\\\<]|[A-Za-z]:|\\.{1,2}[/\\\\])([^"\\n<>:]{1,300}?)(\\.' + MEDIA_EXT + ')(?=[ \\t]*(?:$|["\'}\\]),;]))', 'gim');
 const MEDIA_CANNOT_READ = new RegExp('(\\bCannot read (?:image )?)([^"\\n<>/\\\\]{1,200}?)(\\.' + MEDIA_EXT + ')(?=:)', 'gi');
-const MEDIA_BEFORE_SENTENCE = new RegExp('((?:^[ \\t]*|(?<=["\']))(?:(?:[A-Za-z_][\\w.]*(?:Error|Exception)|Error|invalid_media): )*)'
+// What a log writes before its sentence: a time, a level.
+const LINE_START = '(?:\\[?(?:\\d{4}-\\d\\d-\\d\\d[ T])?\\d\\d:\\d\\d:\\d\\d(?:[.,]\\d{1,9})?Z?\\]? )?'
+    + '(?:\\[?(?:DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)\\]?:? )?';
+const MEDIA_BEFORE_SENTENCE = new RegExp('((?:^[ \\t]*|(?<=["\']))' + LINE_START + '(?:(?:[A-Za-z_][\\w.]*(?:Error|Exception)|Error|invalid_media): )*)'
     + '([^"\\n<>/\\\\]{1,200}?)(\\.' + MEDIA_EXT + ')(?= (?:has no (?:video|audio) stream|contains no frames|is not an? (?:image|video|audio) file)\\b)', 'gim');
+// The upload's refusal of a file type (web/media_upload.js; long_paths.MEDIA_REFUSED).
+const MEDIA_REFUSED = new RegExp(String.raw`(FreeVideo (?:cannot use \\?"|kann „|no puede usar \\?"|ne peut pas utiliser «\s?|tidak dapat menggunakan “|`
+    + String.raw`не может использовать «|не може використати «|“)|O FreeVideo não pode usar \\?"|无法使用“|無法使用「)([^\n]{1,300}?)`
+    + String.raw`(?=\\?": (?:this file type|este tipo)|“ nicht verwenden|\s?»\s?: ce type|”: jenis|»: (?:этот|цей) тип|` + '”'
+    + String.raw` dosyasını|”：不支持|」：不支援)`, 'g');
 // A file under folders (a/b.mp4): the folders are the person's too. One run of path characters at a time, so a long
 // unbroken blob costs no more than its length (long_paths.PATH_TOKEN).
 const PATH_TOKEN = /[^\s"`<>:|*?\[\]{},;=]+/g;
@@ -338,9 +346,13 @@ const wholeName = name => {
 const removeMediaReferences = text => {
     for (const pattern of [MEDIA_AFTER_SENTENCE, MEDIA_CANNOT_READ, MEDIA_BEFORE_SENTENCE])
         text = text.replace(pattern, (_, lead, stem, ext) => lead + wholeName(stem + ext));
+    text = text.replace(MEDIA_REFUSED, (_, lead, name) => lead + '<FILE>' + (/\.[A-Za-z0-9]{1,10}$/.exec(name)?.[0] ?? ''));
     for (const pattern of QUOTED_MEDIA_NAMES)
         text = text.replace(pattern, (all, open, stem, ext, close) => {
             const name = stem + ext;
+            // The rules for paths end one at a quote mark, so one inside a quoted path would leave the rest of a name.
+            if (open.startsWith("'") && name.includes("'") && /^(?:[\\/]|[A-Za-z]:[\\/]|\.{1,2}[\\/])/.test(name))
+                return open + '<PATH REMOVED>' + close;
             return !/[\\/]/.test(name) || /^(?:[\\/<]|[A-Za-z][\w+.-]*:|\.{1,2}[\\/])/.test(name) ? all : open + wholeName(name) + close;
         });
     return text.replace(PATH_TOKEN, relativeMedia(pathBefore(text)));

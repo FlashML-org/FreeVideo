@@ -28,7 +28,10 @@ def launcher_folder():
 def private(detail):
     """The traceback as the file a person attaches to a public issue holds it: source file names and line numbers stay,
     folders (with the account and installation folder names), sign-ins and addresses of mail do not."""
-    home = str(Path.home())
+    try:
+        home = str(Path.home())
+    except (RuntimeError, OSError, KeyError):
+        home = ''
     try:
         # Imported here: the engine may be the part that failed.
         from . import long_paths
