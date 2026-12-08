@@ -1,10 +1,20 @@
 """Studio capability limits for Agent generation plans, without hardware probing."""
 import json
+import math
 import time
+
+from ..long_paths import io_path
+from ..monitoring import save
 
 # A size asked for the first time is worked out in the background in about 0.1 s. The plan that asks first
 # waits for it, so it answers what the submit after it will do.
 WAIT_SECONDS = 3.
+SPLIT_WAIT_SECONDS = 10.  # A submission whose parts the limit decides, as on the page.
+
+# Submissions that were split on the old assumption because the limit was not known, for the diagnostic report.
+RECORD_FILE = 'length-limit-assumed.json'
+RECORD_KEPT = 8
+RECORD_FIELDS = ('at', 'waited_seconds', 'timed_out', 'assumed_single_seconds', 'requested_seconds', 'width', 'height', 'jobs')
 
 
 def capability_table(port, spec, *, wait=0., references=None, task=None):
@@ -25,6 +35,28 @@ def capability_table(port, spec, *, wait=0., references=None, task=None):
         return dict(status='unavailable')
 
 
+def limit_decides_parts(spec):
+    """Whether the longest single run changes how many parts this request is made in."""
+    return spec['seconds'] > 15
+
+
+def assumed_records(root):
+    """The stored records, oldest first, as numbers and a flag only; none when the file is missing or unreadable."""
+    try:
+        rows = json.loads(io_path(root / RECORD_FILE).read_text(encoding='utf-8'))['records']
+        return [{k: row[k] for k in RECORD_FIELDS if type(row.get(k)) in (int, float, bool) and math.isfinite(row[k])}
+                for row in rows[-RECORD_KEPT:]]
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return []
+
+
+def record_assumed(root, row):
+    try:
+        save(root / RECORD_FILE, dict(records=(assumed_records(root) + [row])[-RECORD_KEPT:]), plain_paths=False)
+    except Exception:
+        pass  # A record that cannot be written never fails a submission.
+
+
 def single_frame_limit(spec, *, port=None, table=None):
     """Frame limit for this normalized size/sampling/task; unknown keeps the 15 s default.
 
@@ -35,7 +67,14 @@ def single_frame_limit(spec, *, port=None, table=None):
     if 'single_max_frames' in spec:
         return spec['single_max_frames']
     if table is None:
-        table = capability_table(port, spec, wait=WAIT_SECONDS) if port is not None else {}
+        started = time.monotonic()
+        wait, deadline = WAIT_SECONDS, getattr(port, 'split_deadline', None)
+        if deadline is not None and limit_decides_parts(spec):
+            wait = max(wait, deadline - started)
+        table = capability_table(port, spec, wait=wait) if port is not None else {}
+        note = getattr(port, 'unknown', None)
+        if note is not None and table.get('status') != 'ready' and limit_decides_parts(spec):
+            note(time.monotonic() - started, table.get('status') == 'computing')
     if table.get('status') != 'ready':
         return None
     tiers = table.get('tiers', {})

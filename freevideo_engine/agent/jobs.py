@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import spec as specs
 from . import schema, errors, assets
-from .length import single_frame_limit
+from .length import limit_decides_parts, record_assumed, single_frame_limit
 from ..system import windows
 
 ACTIVE = ('waiting', 'queued', 'running', 'cancelling')
@@ -476,6 +476,22 @@ class _Warmed:
         return dict(status='unavailable') if table.get('status') == 'computing' else table
 
 
+class _Submitting:
+    """A submit's capability source before Jobs.lock: rows whose parts the limit decides share one longer wait."""
+    def __init__(self, port):
+        from .length import SPLIT_WAIT_SECONDS
+        self.port = port
+        self.split_deadline = time.monotonic() + SPLIT_WAIT_SECONDS
+        self.waited, self.timed_out = 0., False
+        self.missed = False
+
+    def capability_snapshot(self, query):
+        return self.port.capability_snapshot(query)
+
+    def unknown(self, seconds, timed_out):
+        self.waited, self.timed_out, self.missed = self.waited + seconds, self.timed_out or timed_out, True
+
+
 class _ReceiptWrites:
     """Windows receipt outbox. Backoff never holds this lock or Jobs.lock.
 
@@ -623,6 +639,7 @@ class Jobs:
         self.ticks = 0
         self.directory = Path(directory)
         self.clock = clock
+        self.limit_record_root = None  # The installation folder, set by the server; None keeps no record.
         self.jobs = {}
         self.unreadable = 0
         self.lock = threading.RLock()
@@ -1038,17 +1055,33 @@ class Jobs:
         return self.submit_request(payload, client=client, parent=parent, editor=editor)[0]
 
     def warm_capabilities(self, inputs):
-        """Before Jobs.lock: each row waits here (length.WAIT_SECONDS at most) for a size asked for the first time."""
+        """Before Jobs.lock: each row waits here for a size asked for the first time, length.WAIT_SECONDS at most; rows
+        made in parts wait length.SPLIT_WAIT_SECONDS in all, since a split planned without the limit has a part too many."""
         from .routes import substitute
-        names = {}
+        names, source = {}, _Submitting(self.port)
         for raw in inputs:
             item = substitute({k: v for k, v in raw.items() if k not in ('ref', 'takes')}, names)
             if isinstance(raw.get('ref'), str):
                 names[raw['ref']] = specs.new_id()  # Stands in for the id this row gets under the lock.
             try:
-                specs.normalize(item, port=self.port)
+                specs.normalize(item, port=source)
             except Exception:
                 pass  # The locked pass reports it, in batch order.
+        return source
+
+    def note_assumed_limits(self, source, rows):
+        """Keeps what a diagnostic report needs to tell that these rows were split without the machine's limit."""
+        if self.limit_record_root is None or not source.missed:
+            return
+        unknown = [r['spec'] for r in rows if r['kind'] == 'generate' and r['spec'].get('single_max_frames', 0) is None
+                  and limit_decides_parts(r['spec'])]
+        if unknown:
+            from ..chain_plan import single_seconds
+            longest = max(unknown, key=lambda spec: spec['seconds'])
+            record_assumed(self.limit_record_root, dict(
+                at=round(time.time()), waited_seconds=round(source.waited, 2), timed_out=source.timed_out,
+                assumed_single_seconds=single_seconds(None), requested_seconds=longest['seconds'],
+                width=longest['width'], height=longest['height'], jobs=len(unknown)))
 
     def submit_request(self, value, *, client=None, key=None, parent=None, editor=None):
         batch = isinstance(value, dict) and 'jobs' in value
@@ -1060,7 +1093,7 @@ class Jobs:
                 if replay is not None:
                     return replay, True
         inputs = value['jobs'] if batch else [value]
-        self.warm_capabilities(inputs)
+        source = self.warm_capabilities(inputs)
         with self.lock:
             # Another submit may have committed the same key while its tables warmed.
             receipt, replay = self.idempotency('submit', value, key, client)
@@ -1142,7 +1175,8 @@ class Jobs:
                 self.session_open(rows[0]['session'])  # Deleting a conversation checks for work under this same lock.
             self.save_batch(rows)
             self.jobs.update({r['id']: r for r in rows})
-            return rows, False
+        self.note_assumed_limits(source, rows)
+        return rows, False
 
     def get(self, identity):
         row = self.jobs.get(identity) if isinstance(identity, str) else None

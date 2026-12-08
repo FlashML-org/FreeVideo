@@ -766,6 +766,15 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
                 cleaned['loop_stalls'] = stalls
         except Exception:
             pass
+        try:
+            # Long videos split on the 15 s assumption because the machine's limit was not known in time: numbers only.
+            from .comfy_bridge import installation_root
+            from .agent.length import assumed_records
+            assumed = assumed_records(installation_root())
+            if assumed:
+                cleaned['length_limit_assumed'] = assumed
+        except Exception:
+            pass
         save(target, cleaned)
         return target
     except Exception:

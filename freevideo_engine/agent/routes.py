@@ -463,6 +463,11 @@ def register():
         from .sessions import Confirmations, Sessions
         port = ComfyPort(server)
         jobs = Jobs(port, port.output_root / 'FreeVideo' / '.agent' / 'jobs')
+        try:
+            from ..comfy_bridge import installation_root
+            jobs.limit_record_root = installation_root()
+        except Exception:
+            pass  # No record for the diagnostic report; the agent works without it.
         sessions = Sessions(port.output_root / 'FreeVideo' / '.agent' / 'sessions')
         # The user's stop also cancels this session's queued and running agent work and pauses its productions.
         sessions.on_stop.append(lambda sid: asyncio.to_thread(jobs.stop_session, sid))
