@@ -356,6 +356,9 @@ REFERENCE_QUERY_BYTES = 92_820        # per sequence row, at all heads
 # Under this many reference rows (about two pictures) the plan is left alone, as it is for first and last frames.
 # The floor does change plans: a long or large one-picture request on an 8 GB card keeps its measured window.
 REFERENCE_FIT_ROWS = 2048
+# The figures above were measured on these compute capabilities only (sm120). Others keep the plan they had
+# until their own peaks are measured: an estimate that is low there would leave a request short of memory.
+REFERENCE_FIT_CAPABILITIES = ((12, 0),)
 # Kept free beside the estimate. Windows backs an overrun with system memory in
 # silence instead of failing, so it keeps more.
 REFERENCE_MARGIN = {'Windows': 3 * GiB // 2}
@@ -1995,7 +1998,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
     text_rows = canvas.get('reference_text_tokens') if canvas is not None else None
     # Sampling only: the other stage, 'encoding', runs before the references have a length and holds no attention.
     if (text_rows and reference_rows >= REFERENCE_FIT_ROWS and stage == 'generation'
-            and hardware.architecture not in UNIFIED_MEMORY_ARCHITECTURES):
+            and tuple(hardware.capability) in REFERENCE_FIT_CAPABILITIES):
         rows = effective_tokens + text_rows + int(AUDIO_ROWS_PER_FRAME * canvas['frames'])
         room = gpu_budget - REFERENCE_MARGIN.get(hardware.system, REFERENCE_MARGIN_DEFAULT)
         planned = (head, window_batch, 50 if whole_stack else resident, prefetch)
