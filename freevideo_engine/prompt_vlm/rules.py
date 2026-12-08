@@ -1152,35 +1152,34 @@ CJK_NO_NAME = re.compile('他|她|它|我|你|彼|然后|接着|随后|并|同�
                          '抬头|低头|挥|大声|小声|轻声|高声|低声|开心|高兴|兴奋|微笑')
 CJK_MANNER = re.compile('(?:(?:大声|小声|轻声|高声|低声|开心|高兴|兴奋|微笑着|笑着|激动|认真|温柔|轻轻|慢慢)[地的]?'
                         '|(?:对着?|朝着?|向着?)[^，,]{0,4})$')
-# A quote that opens its clause is a line when its speaker and their verb follow it: "Run" the old man says, 「…」と言う.
-SAID_AFTER = re.compile(
-    r"[\s,，\u2014\u2013-]*(?:(?!(?:and|while|as|but)\b)[\w'’]+\s+){0,8}?(?:says|said|asks|asked|replies|replied|shouts|"
-    r"shouted|whispers|whispered|calls|called|cries|cried|yells|yelled|mutters|muttered|murmurs|murmured|exclaims|"
-    r"exclaimed|screams|screamed|sings|sang|announces|announced|adds|added)\b|"
-    r"[\s,，]*(?:と|って)?(?!的)[^\s,，。.!?！？]{0,8}?(?:%s)" % '|'.join(CJK_SPEECH + CJK_STRONG), re.I)
+# Quoted words that are writing or a name: after a word for either (a sign reads "OPEN", 名叫“年糕”) or before a thing
+# that carries writing (an "EXIT" sign, “老街馄饨”的招牌).
+WRITTEN_RIGHT_BEFORE = re.compile(r'\b(?:words?|letters|logos?)$', re.I)  # "the word", not "reads a letter aloud".
+CARRIES_WRITING = re.compile(r'(?:signs?|banners?|posters?|logos?|labels?|buttons?|stickers?)\b|的?(?:招牌|牌子|字样|横幅|'
+                             r'海报|标志|标签|按钮)', re.I)
 
 
-def speech_start(text):
-    """Where speech starts in a description: its first [L] marker, or a quoted line no speech verb brings in (after a
-    colon, ending like a sentence or with a comma, after a comma at the end of its sentence, or followed by who says
-    it), which is not writing named right before it (a sign reads "OPEN"). A quoted name the sentence goes on after
-    (a dog, "Biscuit", sleeps) is not one."""
+def speech_start(text, limit):
+    """Where the opening has to stop: the first [L] marker, or the first quoted words before `limit` that are neither
+    writing nor a name (a dog, "Biscuit", sleeps; “海鸥号”的船长). No list of speech verbs is long enough, so any other
+    quoted words are taken for a line: leaving a quoted name out of the repeats costs less than a line said in every
+    part."""
     found = re.search(r'\[L\d+\]', text)
     end = found.start() if found else len(text)
-    for match in re.finditer('|'.join(re.escape(a) for a in dict.fromkeys(a for a, _ in QUOTES)), text[:end]):
-        whole = QUOTED.match(text, match.start())
-        if not whole:
+    for quote in QUOTED.finditer(text):
+        if quote.start() >= min(end, limit):
+            break
+        words = next(group for group in quote.groups() if group is not None).strip()
+        before = text[max(0, quote.start() - 40):quote.start()].rstrip()
+        lead = before.rstrip(' :：,，')
+        after = text[quote.end():quote.end() + 24].lstrip()
+        if (SIGN_SAYS.search(lead) or any(len(lead) - m.end() <= 6 for m in WRITING.finditer(lead))
+                or WRITTEN_RIGHT_BEFORE.search(lead) or CARRIES_WRITING.match(after)):
             continue
-        words = next(group for group in whole.groups() if group is not None).strip()
-        lead = text[:match.start()].rstrip()
-        rest = text[whole.end():].lstrip()[:1]
-        ends_sentence = rest in ('', *SENTENCE_END) or rest.isupper()  # A new sentence without a full stop before it.
-        introduced = lead.endswith((':', '：')) or lead.endswith((',', '，')) and ends_sentence
-        followed = (not lead or lead[-1] in ',，;；' + SENTENCE_END) and SAID_AFTER.match(text, whole.end())
-        lead = lead.rstrip(' :：,，')
-        writing = max((m.end() for m in WRITING.finditer(lead)), default=-9)
-        if writing < len(lead) - 8 and (introduced or followed or words and words[-1] in SENTENCE_END + '…,，、—'):
-            return match.start()
+        named = after.startswith('的') or before.endswith((',', '，')) and after.startswith((',', '，'))
+        if named and words and words[-1] not in SENTENCE_END + '…,，、—':
+            continue
+        return quote.start()
     return end
 
 
@@ -1196,16 +1195,16 @@ def without_verb(clause):
         cut = min(cut, min(start for end, start in verbs if end == max(verbs)[0]))
     cut = min([cut] + [m.start() for m in SPEECH_VERB.finditer(clause) if len(clause) - m.end() <= 24
                        and (m.group().lower() not in AFTER_SPEECH_ENGLISH or other_language(clause))])
-    clause = re.sub(r'(?:\s+(?:and|then|who|as|while|et|und|y|e|и|і|ve))*[\s,，;；:：]*$', '', clause[:cut], flags=re.I)
+    clause = re.sub(r'(?:\s+(?:and|then|who|as|while|with|to|at|et|und|y|e|и|і|ve))*[\s,，;；:：]*$', '', clause[:cut], flags=re.I)
     return CJK_MANNER.sub('', clause)
 
 
 def opening_words(body):
-    """Who and where a description opens with, to be said again in every part: its opening sentence without speech or
-    the verb that brings speech in. '' when the opening is only speech."""
+    """Who and where a description opens with, to be said again in every part: its opening sentence up to its first
+    spoken or quoted line, without the verb that brings the line in. '' when the opening is only a line."""
     body = ' '.join(body.split())
     sentence = sentences(body)[0]
-    at = speech_start(body)  # A quoted line may run past its first sentence, so the whole description is read.
+    at = speech_start(body, len(sentence))  # The whole description: a quoted line may run past its first sentence.
     if at < len(sentence):
         head = sentence[:at].rstrip(' :：,，')
         if not head:
