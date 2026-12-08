@@ -1044,6 +1044,17 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     const labelOf = file => { const m = meta.get(file); return [IMAGE_MODELS.find(x => x.id === m?.model)?.short, m?.width ? `${m.width} × ${m.height}` : '', m?.seconds ? t('{seconds} s', '{seconds} 秒', { seconds: m.seconds }) : ''].filter(Boolean).join(' · ') || t('Image', '图片'); };
     const runRow = () => running?.id ? jobs.get(running.id) : null;
 
+    // The note about a shortened prompt belongs to that result: once the words or the boxes are changed, it is gone.
+    let cutShown = null;
+    function cutNote() {
+        const made = !running && meta.get(shownFile);
+        if (!made?.prompt_cut) return '';
+        const words = JSON.stringify([prompt.value, layout.snapshot()]);
+        if (cutShown?.file !== shownFile) cutShown = {file: shownFile, words};
+        else if (cutShown.words !== words) { meta.set(shownFile, {...made, prompt_cut: null}); return ''; }
+        return promptCutNote(made.prompt_cut, t);
+    }
+
     function paintSlot() {
         // One fixed-height line above Generate: the most pressing thing there is to say.
         const s = modelState(info, model.id), tooMany = over() > 0;
@@ -1076,7 +1087,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
                 : pendingGenerate ? t('Installing {short}; it generates when done', '正在安装 {short}，完成后自动生成', { short: model.short }) : t('Installing {short}', '正在安装 {short}', { short: model.short }))];
         } else if (s.state === 'missing') {
             kind = 'info'; parts = [icon('cloud'), el('span', 'fv-iv-slot-tx', t('{short} is not installed; Generate installs it first', '{short} 未安装，点生成会先安装', { short: model.short }))];
-        } else if (!running && meta.get(shownFile)?.prompt_cut) { kind = 'info'; parts = [icon('info'), el('span', 'fv-iv-slot-tx', promptCutNote(meta.get(shownFile).prompt_cut, t))]; whole = true; }
+        } else if (cutNote()) { kind = 'info'; parts = [icon('info'), el('span', 'fv-iv-slot-tx', cutNote())]; whole = true; }
         else if (sizeWarning()) { kind = 'warn'; parts = [icon('warn'), el('span', 'fv-iv-slot-tx', sizeWarning())]; }
         else if (fitted && fitted.file === shownFile) { kind = 'info'; parts = [icon('info'), el('span', 'fv-iv-slot-tx', fittedNote(fitted, t, !!info?.unified_memory))]; }
         else parts = running ? [el('span', 'fv-iv-slot-tx', t('Generating; you can leave this view', '正在生成，可以离开这个视图'))] : [];

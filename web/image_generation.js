@@ -1,5 +1,6 @@
 // Image generation's wire adapter, cancellable session and options UI. The editor
 // owns its document/history; this module inserts a result through its commands.
+import { fileLanguage, isChinese } from './i18n.js';
 import * as commands from './image_commands.js';
 import {blankDocument, orientMatrix, rasterKinds, scaleSelection} from './image_editor_engine.js';
 import {saveReport, reportIssue, showReportTip, focusReportTip, REPORT_GONE, reportFetchError} from './report_issue.js';
@@ -391,14 +392,19 @@ export const QUEUE_LABELS = Object.freeze({
     video: ['Queued. It starts when the video finishes.', '已排队，视频生成完后自动开始。'],
 });
 // What the model could not read of a description or a layout (the engine's prompt_cut).
-export const promptCutNote = (cut, t) => cut.boxes
-    ? t('Too long for the model: it read {used} of {total} characters. Boxes left out from the end: {count}.',
-        '超出模型能读的长度：读了 {used} / {total} 字，末尾有 {count} 个框没有用上。', {used: cut.used, total: cut.total, count: cut.boxes})
-    : cut.layout
-        ? t('Too long for the model: the layout was shortened to {used} of {total} characters.',
-            '超出模型能读的长度：布局文字已缩短，读了 {used} / {total} 字。', {used: cut.used, total: cut.total})
-        : t('Too long for the model: it read only the first {used} of {total} characters.',
-            '超出模型能读的长度：只读了前 {used} / {total} 字。', {used: cut.used, total: cut.total});
+export const promptCutNote = (cut, t) => {
+    const tag = isChinese() ? '' : fileLanguage() || 'en-US', number = n => tag ? n.toLocaleString(tag) : String(n);
+    const said = {used: number(cut.used), total: number(cut.total)};
+    if (cut.boxes === 1) return t('The layout text is longer than the model can read, so {used} of {total} characters were used and the last box was left out.',
+        '布局文字超出模型能读的长度，只用了 {used} 字（共 {total} 字），最后 1 个框没有用上。', said);
+    if (cut.boxes) return t('The layout text is longer than the model can read, so {used} of {total} characters were used and the last {count} boxes were left out.',
+        '布局文字超出模型能读的长度，只用了 {used} 字（共 {total} 字），最后 {count} 个框没有用上。', {...said, count: cut.boxes});
+    return cut.layout
+        ? t('The layout text is longer than the model can read, so it was shortened to {used} of {total} characters.',
+            '布局文字超出模型能读的长度，已缩短到 {used} 字（共 {total} 字）。', said)
+        : t('The prompt is longer than the model can read, so only the first {used} of {total} characters were used.',
+            '提示词超出模型能读的长度，只用了前 {used} 字（共 {total} 字）。', said);
+};
 
 export const fittedNote = (size, t, unified = false) => t(...memoryWords(['Not enough GPU memory. Made at {width}\u00a0×\u00a0{height} instead.',
     '显存不足，已改为 {width}\u00a0×\u00a0{height} 生成。', { width: size.width, height: size.height }], unified));
@@ -974,7 +980,7 @@ export function createImageGenSession({client, prepare, apply, onChange = () => 
         catch (error) { if (!disposed) emit(failed(error)); }
         finally { if (!disposed) scheduleInfo(); }
     }
-    return {check, start, resume, cancel, pack, clearError: () => emit({error: '', report_id: null, memory: ''}), state: () => state,
+    return {check, start, resume, cancel, pack, clearError: () => emit({error: '', report_id: null, memory: '', cut: null}), state: () => state,
         // Closing the editor only stops watching: the picture keeps going on the engine, and the job record stays so
         // opening the same picture again picks it up (resume). Only Stop cancels.
         dispose() { disposed = true; unschedule(infoTimer); infoTimer = null; ++epoch; unschedule(timer); timer = null; release(); unwatch?.(); unwatch = null; return Promise.resolve(); }};
