@@ -5545,7 +5545,7 @@
  "The last edit could not be found, so a blank edit is open.": "Не вдалося знайти останній монтаж, тому відкрито порожній.",
  "The last step did not finish": "Останній крок не завершився",
  "The last video did not finish. The loop has stopped.": "Останнє відео не завершилося. Цикл зупинено.",
- "The layout text is longer than the model can read, so it was shortened to {used} of {total} characters.": "Текст макета довший, ніж може прочитати модель, тому його скорочено. Символів: {used} з {total}.",
+ "The layout text is longer than the model can read, so it was shortened to {used} of {total} characters.": "Текст макета довший, ніж може прочитати модель, тому його скорочено. Залишено символів: {used} з {total}.",
  "The layout text is longer than the model can read, so {used} of {total} characters were used and the last box was left out.": "Текст макета довший, ніж може прочитати модель: використано символів {used} з {total}, останню рамку не враховано.",
  "The layout text is longer than the model can read, so {used} of {total} characters were used and the last {count} boxes were left out.": "Текст макета довший, ніж може прочитати модель: використано символів {used} з {total}. Не враховано рамок з кінця: {count}.",
  "The line goes on the Voice track (or on the Dialogue track after separating tracks), which is added if missing. The range runs from the click to the next clip, up to 5 s.": "Репліка розміщується на доріжці «Запис» (після розділення доріжок — на доріжці «Голос»); якщо такої доріжки немає, її буде додано. Діапазон триває від місця клацання до наступного кліпу, щонайбільше 5 с.",

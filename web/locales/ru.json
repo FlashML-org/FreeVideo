@@ -5524,7 +5524,7 @@
  "The last edit could not be found, so a blank edit is open.": "Последний монтаж не найден, поэтому открыт пустой монтаж.",
  "The last step did not finish": "Последний шаг не завершен",
  "The last video did not finish. The loop has stopped.": "Последнее видео не завершено. Цикл остановлен.",
- "The layout text is longer than the model can read, so it was shortened to {used} of {total} characters.": "Текст макета длиннее, чем может прочитать модель, поэтому он сокращён. Символов: {used} из {total}.",
+ "The layout text is longer than the model can read, so it was shortened to {used} of {total} characters.": "Текст макета длиннее, чем может прочитать модель, поэтому он сокращен. Оставлено символов: {used} из {total}.",
  "The layout text is longer than the model can read, so {used} of {total} characters were used and the last box was left out.": "Текст макета длиннее, чем может прочитать модель: использовано символов {used} из {total}, последняя рамка не учтена.",
  "The layout text is longer than the model can read, so {used} of {total} characters were used and the last {count} boxes were left out.": "Текст макета длиннее, чем может прочитать модель: использовано символов {used} из {total}. Не учтено рамок с конца: {count}.",
  "The line goes on the Voice track (or on the Dialogue track after separating tracks), which is added if missing. The range runs from the click to the next clip, up to 5 s.": "Реплика помещается на дорожку «Запись» (после разделения дорожек — на дорожку «Голос»); если такой дорожки нет, она добавляется. Диапазон начинается в месте щелчка и заканчивается у следующего клипа, не более 5 с.",
