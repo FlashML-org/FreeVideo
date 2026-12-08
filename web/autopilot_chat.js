@@ -328,7 +328,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
     const down = press('fv-chat-down', null, () => { scroller.scrollTo({top: scroller.scrollHeight, behavior: 'smooth'}); });
     down.append(glyph('M12 5v14M5 12l7 7 7-7')); down.setAttribute('aria-label', t('Latest', '最新')); down.hidden = true;
     const form = el('form', 'fv-chat-input'), input = el('textarea'), sendButton = el('button', 'fv-chat-send');
-    input.rows = 1; input.maxLength = 8000; input.setAttribute('aria-label', t('Tell the assistant', '对助手说'));
+    input.rows = 1; input.setAttribute('aria-label', t('Tell the assistant', '对助手说'));
     sendButton.type = 'submit'; sendButton.setAttribute('aria-label', t('Send', '发送')); sendButton.append(glyph('M12 19V5M5 12l7-7 7 7'));
     // While the agent is thinking and has started nothing, the send key is the stop key: same place, a solid square.
     let stopMode = false;
@@ -923,7 +923,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
         if (!node || !row || !canRenameConversation(row) || !active()) return;
         naming?.finish(false);
         newError.hidden = newIssue.hidden = true;
-        const box = el('input', 'fv-chat-rename'); box.type = 'text'; box.maxLength = 60; box.value = row.title;
+        const box = el('input', 'fv-chat-rename'); box.type = 'text'; box.value = row.title;
         box.setAttribute('aria-label', t('Chat name', '对话名称'));
         let over = false;
         const finish = async keep => {

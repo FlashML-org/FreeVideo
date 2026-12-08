@@ -1,4 +1,4 @@
-import {chatData, chatPoller, chatDelay, chatReadRequest, emptyChat, chatMerge, chatEntries, newId} from './chat_data.js';
+import {chatData, chatPoller, chatDelay, chatReadRequest, emptyChat, chatMerge, chatEntries, newId, messageTooLong} from './chat_data.js';
 import {phoneText, phoneFailure, jobGroups, mergePhoneJobs, retryWords, queueWords, remainingWords, mediaPath, saveVideo, applyPhoneChain, phonePartWords, phoneJobKey} from './phone_model.js';
 import {wordmark} from './wordmark.js';
 import {applyPreviewStyle, previewStyle, hintWanted, markHintSeen, onPreviewStyle} from './preview_style.js';
@@ -51,7 +51,7 @@ sheet.addEventListener('keydown', event => { if (event.key === 'Escape') { event
 const generations = el('div', 'phone-generations');
 main.append(log, generations);
 const compose = el('form', 'phone-compose'), input = el('textarea'), send = button('phone-send', '', () => compose.requestSubmit());
-input.rows = 1; input.maxLength = 8000; input.placeholder = t('What would you like to make?', '想做什么视频？'); input.setAttribute('aria-label', input.placeholder);
+input.rows = 1; input.placeholder = t('What would you like to make?', '想做什么视频？'); input.setAttribute('aria-label', input.placeholder);
 send.append(icon('M12 19V5M5 12l7-7 7 7')); send.setAttribute('aria-label', t('Send', '发送')); send.disabled = true; compose.append(input, send);
 const warning = el('p', 'phone-notice'); warning.hidden = true; warning.setAttribute('role', 'status');
 const tabs = el('nav', 'phone-tabs'); tabs.setAttribute('aria-label', t('Pages', '页面'));
@@ -129,6 +129,8 @@ input.oninput = () => { if (lastSend?.text !== input.value.trim()) lastSend = nu
 input.onkeydown = event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); compose.requestSubmit(); } };
 compose.onsubmit = async event => {
     event.preventDefault(); const text = input.value.trim(); if (sending || !text) return;
+    // The conversation holds one message of this size; nothing is cut, and the words stay in the box.
+    if (messageTooLong(text)) { notice(t('This message is too long; shorten it or send it in two parts', '这条消息太长，请缩短或分成两条发送')); return; }
     const body = lastSend?.text === text && lastSend.session === (chat.session ?? null) ? lastSend : {id: newId(), text, session: chat.session ?? null};
     lastSend = body; sending = true; const version = revision; grow(); notice();
     try {

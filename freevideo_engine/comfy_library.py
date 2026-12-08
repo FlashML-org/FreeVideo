@@ -21,8 +21,6 @@ from .disk_space import file_reason
 from .system import windows
 
 _ID = re.compile(r'\d{4}-\d{2}-\d{2}/[0-9a-f]{32}')
-# The prompt box takes 20000 characters; a character is at most 4 bytes.
-_PROMPT_BYTES = 4 * 20000
 
 
 def _video(root, identity):
@@ -108,8 +106,7 @@ def _prompt_digest(folder):
     try:
         with os.fdopen(os.open(folder / 'prompt.txt', os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
                                 | getattr(os, 'O_BINARY', 0)), 'rb') as stream:
-            data = stream.read(_PROMPT_BYTES + 1)
-        text = data.decode('utf-8').strip() if len(data) <= _PROMPT_BYTES else ''
+            text = stream.read().decode('utf-8').strip()
     except (OSError, ValueError):
         return None
     return hashlib.sha256(text.encode('utf-8')).hexdigest() if text else None
@@ -357,11 +354,10 @@ def prompt_text(output_directory, identity):
     _report(path)
     try:
         with os.fdopen(os.open(saved, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)), 'rb') as stream:
-            data = stream.read(_PROMPT_BYTES + 1)
+            data = stream.read()
     except FileNotFoundError:
         return None
-    # Longer than the prompt box takes: its beginning alone is not the prompt.
-    return data.decode('utf-8').strip() if len(data) <= _PROMPT_BYTES else None
+    return data.decode('utf-8').strip()
 
 
 def prompt_seed(output_directory, identity):

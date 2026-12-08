@@ -59,9 +59,9 @@ if (typeof window !== 'undefined') {
 }
 
 export function presets(storage) { return read(PRESET_KEY, storage).filter(row => row && typeof row.name === 'string' && row.settings && typeof row.settings === 'object'); }
-// A preset with the same name is replaced; names are trimmed and at most 40 characters.
+// A preset with the same name is replaced; names are trimmed.
 export function savePreset(name, settings, storage, now = Date.now()) {
-    const clean = String(name || '').trim().slice(0, 40);
+    const clean = String(name || '').trim();
     if (!clean) return null;
     const row = {id: `p${now.toString(36)}`, name: clean, at: now, settings};
     const rows = [row, ...presets(storage).filter(item => item.name !== clean)].slice(0, PRESET_MAX);
@@ -184,7 +184,7 @@ export function createPromptLibrary({t, host, fill, snapshot, apply, describe = 
             }, () => { removePreset(item.id, storage); render(); }, t('Delete preset', '删除预设'), {named: true}));
             if (!rows.length) empty(t('Save the current settings to use them again in one step.', '把当前设置存成预设，下次一步套用。'));
             const form = el('form', 'fvs-preset-form');
-            const name = el('input', 'fvs-preset-name'); name.type = 'text'; name.maxLength = 40; name.required = true;
+            const name = el('input', 'fvs-preset-name'); name.type = 'text'; name.required = true;
             name.placeholder = t('Preset name', '预设名称'); name.setAttribute('aria-label', name.placeholder);
             const withPrompt = el('label', 'fvs-preset-check'), promptBox = el('input'); promptBox.type = 'checkbox';
             withPrompt.append(promptBox, document.createTextNode(t('Include the prompt', '包含提示词')));

@@ -89,7 +89,6 @@ PAGE_UPLOAD = re.compile(r'freevideo-image-ref/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{
                          r'|freevideo-image-(?:reference|mask)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png')
 HISTORY_LIMIT = 500  # most names one trash or delete request carries
 HISTORY_PAGE = 200  # default page of the history
-CAST_NAME_LIMIT = 40
 # Where a picture came from (editor saves, and generations that name a source), beside image-models.json.
 RECORDS_FILE = 'image-records.json'
 WORK_SOURCE = re.compile(r'freevideo-image/image-\d{8}-\d{6}-\d{2}\.(?:png|jpg)|[0-9a-f]{64}')
@@ -999,7 +998,7 @@ class Service:
         record = dict(origin=origin)
         name = value.get('cast_name')
         if name is not None:
-            if origin != 'cast' or not isinstance(name, str) or len(name) > CAST_NAME_LIMIT or '\0' in name:
+            if origin != 'cast' or not isinstance(name, str) or '\0' in name:
                 raise ValueError('invalid_request')
             if name.strip():
                 record['cast_name'] = name.strip()

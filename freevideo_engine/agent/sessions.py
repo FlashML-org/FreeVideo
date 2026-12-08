@@ -178,7 +178,7 @@ class Sessions:
             meta['last_seq'] = event['seq']
             if event['title'].strip():
                 meta['title'] = event['title']
-                self._titles[sid] = event['title'].strip()[:60]
+                self._titles[sid] = event['title'].strip()
             else:
                 self._titles.pop(sid, None)
             return

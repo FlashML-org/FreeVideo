@@ -84,7 +84,7 @@ def _check(people):
                 or person.get('framing', 'full') not in ('full', 'half'):
             raise ValueError('invalid_request')
         rows.append(dict(image=person['image'], x=float(x), height=float(tall), feet=float(feet),
-                         name=str(person.get('name') or '')[:40],
+                         name=str(person.get('name') or ''),
                          framing=person.get('framing', 'full'),
                          **({'facing': person['facing']} if 'facing' in person else {})))
     return rows

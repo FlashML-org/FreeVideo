@@ -223,7 +223,7 @@ function createChainPartList(t, save, {onShow = () => {}, onHide = () => {}, red
         if (editing) finish(editing, true);
         editing = row; clearTimeout(timers.get(row.part.id)); timers.delete(row.part.id); tag(row, '');
         const editor = row.editor = el('textarea', null, 'fv-chain-part-editor');
-        editor.maxLength = 20000; editor.value = row.draft = row.part.text;
+        editor.value = row.draft = row.part.text;
         editor.setAttribute('aria-label', t('Part {part} prompt', '第 {part} 段提示词', { part: row.part.index + 1 }));
         editor.addEventListener('input', () => { row.draft = editor.value; });
         listenDialogKey(editor, 'keydown', event => {

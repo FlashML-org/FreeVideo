@@ -2391,7 +2391,7 @@ class Jobs:
                 specs.fail(path, 'a character card with a front picture; add or generate one first')
             person.pop('cast')
             person['image'] = picture['media']['file']
-            person.setdefault('name', card['name'][:40])
+            person.setdefault('name', card['name'])
 
     def wait_image(self, row, code, *, waiting_for=None):
         if code not in IMAGE_WAIT_ERRORS:

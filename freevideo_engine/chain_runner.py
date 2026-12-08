@@ -455,8 +455,8 @@ class ChainRunner:
 
     def set_text(self, chain_id, block_id, text):
         """The description of a part that has not started; the user's own words, used as written."""
-        if not isinstance(text, str) or not text.strip() or len(text) > 20000:
-            raise ValueError('Text must be a nonempty string of at most 20000 characters')
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError('Text must be a nonempty string')
         with self.lock:
             record = self.records[chain_id]
             block = next((row for row in record['blocks'] if row['id'] == block_id), None)
@@ -473,7 +473,7 @@ class ChainRunner:
                 apply_chain_triggers(record)
             except Exception:
                 block['inputs']['text'] = previous
-                raise ValueError('Text must be at most 20000 characters with LoRA triggers') from None
+                raise ValueError('The LoRA trigger words could not be added to this text') from None
             self._save(record)
             return self._view(record)
 
@@ -534,8 +534,8 @@ class ChainRunner:
         `request_id` names one press of the page: the same one again (its reply was lost) returns the chain it
         made, and one that comes with other parameters is refused. The look-up, the new chain and its file are
         under one lock, so two presses with one name at the same moment make one chain."""
-        if text is not None and (not isinstance(text, str) or not text.strip() or len(text) > 20000):
-            raise ValueError('Text must be a nonempty string of at most 20000 characters')
+        if text is not None and (not isinstance(text, str) or not text.strip()):
+            raise ValueError('Text must be a nonempty string')
         if client_id is not None and not isinstance(client_id, str):
             raise ValueError('Client ID must be a string')
         from .lora_triggers import apply_chain_triggers
@@ -595,7 +595,7 @@ class ChainRunner:
                 try:
                     apply_chain_triggers(probe)
                 except Exception:
-                    raise ValueError('Text must be at most 20000 characters with LoRA triggers') from None
+                    raise ValueError('The LoRA trigger words could not be added to this text') from None
                 record['blocks'][start['index']]['inputs']['text'] = probe['blocks'][0]['inputs']['text']
             self._check_parts(record)
             # The kept seams are repaired with the sound the original chain kept for them. Copies left by

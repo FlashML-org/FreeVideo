@@ -34,7 +34,7 @@ def obj(properties=None, required=(), **kw):
 
 
 def string(limit=1024, **kw):
-    return dict(type='string', minLength=1, maxLength=limit, **({'pattern': r'^(?=[\s\S]*\S)[^\x00]*$'} if 'pattern' not in kw else {}), **kw)
+    return dict(type='string', minLength=1, **({} if limit is None else {'maxLength': limit}), **({'pattern': r'^(?=[\s\S]*\S)[^\x00]*$'} if 'pattern' not in kw else {}), **kw)
 
 
 def number(low, high=None, *, integer=False, **kw):
@@ -81,11 +81,11 @@ CHAT_ATTACHMENT = obj(dict(name=CHAT_ATTACHMENT_NAME, original_name=string(255),
 def chat_request():
     # Upload metadata supplied by the page is ignored; only the stored name is authoritative.
     attachment = obj(dict(name=CHAT_ATTACHMENT_NAME, original_name={}, width={}, height={}, bytes={}), ('name',))
-    return obj(dict(text=dict(type='string', minLength=0, maxLength=8000), id=CHAT_ID,
+    return obj(dict(text=dict(type='string', minLength=0), id=CHAT_ID,
                     session=SESSION, whitebox={'type': 'boolean'}, revises=number(1, integer=True),
                     attachments=array(attachment, 0, MAX_CHAT_ATTACHMENTS)), ('text', 'id'),
                **{'if': {'required': ['attachments'], 'properties': {'attachments': {'minItems': 1}}},
-                  'else': {'properties': {'text': string(8000)}}})
+                  'else': {'properties': {'text': string(None)}}})
 
 
 EMPTY = obj()
@@ -295,7 +295,7 @@ def image(*, local=False):
         loras=image_loras(),
         images=array({'oneOf': [FILE, obj(dict(file=FILE), ('file',))]}, high=4, description='Pictures to change '
             'or combine: input files, such as result.file of an earlier picture job. The prompt calls them image 1, image 2.'),
-        people=array(obj(dict(image=FILE, cast=CAST, name=string(40), x=number(0, 1), height=number(.05, 1),
+        people=array(obj(dict(image=FILE, cast=CAST, name=string(None), x=number(0, 1), height=number(.05, 1),
                               feet=number(0, 1), facing=enum(('left', 'right')),
                               framing=enum(('full', 'half'), default='full')),
                          oneOf=[{'required': ['image']}, {'required': ['cast']}]), 1, 3,
@@ -633,7 +633,7 @@ def contracts(*, local=False):
             ('/connect/reset', 'POST', EMPTY), ('/connect/disconnect', 'POST', EMPTY), ('/chat', 'GET', None), ('/chat/now', 'GET', None),
             ('/chat/video', 'GET', None), ('/chat/list', 'GET', None), ('/chat/new', 'POST', EMPTY),
             ('/chat/delete', 'POST', obj({'session': SESSION, 'stop': {'type': 'boolean'}}, ('session',))),
-            ('/chat/rename', 'POST', obj({'session': SESSION, 'title': {'type': 'string', 'maxLength': 60}}, ('session', 'title'))),
+            ('/chat/rename', 'POST', obj({'session': SESSION, 'title': {'type': 'string'}}, ('session', 'title'))),
             ('/chat', 'POST', chat_request()),
             ('/chat/abandon', 'POST', obj({'session': SESSION})),
             ('/chat/confirm', 'POST', obj({'id': string(12, pattern=r'^cf[0-9a-f]{10}$'), 'approve': {'type': 'boolean'},
@@ -776,7 +776,7 @@ def cast_schema(name, *, local=False):
     sound['oneOf'][1]['properties'] = {k: v for k, v in sound['oneOf'][1]['properties'].items() if k not in ('frame', 'edit')}
     sound['oneOf'][1]['properties']['url'] = picture['oneOf'][1]['properties']['url']
     sound['oneOf'][1]['allOf'] = sound['oneOf'][1]['allOf'][:1]
-    fields = dict(name=string(120), description=nullable(string(1000)),
+    fields = dict(name=string(None), description=nullable(string(None)),
                   images=array(obj(dict(media=picture, label=enum(LABELS)), ('media',)), 0, 6),
                   voice=nullable(obj(dict(media=sound, start=number(0, 3600, default=0), end=number(0, 3600)), ('media',))),
                   loras=image_loras())
@@ -810,8 +810,8 @@ def cast_view():
     generated = obj(dict(job=JOB, face_job=nullable(JOB), source=enum(('image', 'video')),
         seed=number(0, 2**53 - 1, integer=True), prompt_version=number(1, integer=True)),
         ('job', 'face_job', 'seed', 'prompt_version'))
-    return dict(obj(dict(id=CAST, kind=enum(('character', 'setting', 'prop', 'image')), name=string(120),
-        description=nullable(string(1000)), revision=number(1, integer=True),
+    return dict(obj(dict(id=CAST, kind=enum(('character', 'setting', 'prop', 'image')), name=string(None),
+        description=nullable(string(None)), revision=number(1, integer=True),
         images=array(picture, 0, 6), candidates=array(picture, 0, 6),
         generating=nullable(generating), generated=nullable(generated),
         generate_error=nullable(obj(dict(code=string(), job=JOB, message=string(), error_zh=string(), error_en=string(),
@@ -1064,7 +1064,7 @@ def confirm_settings():
 
 
 def session_metadata():
-    return obj(dict(session=SESSION, title=nullable(dict(type='string', maxLength=120)),
+    return obj(dict(session=SESSION, title=nullable(dict(type='string')),
                     created_at=string(40), client=nullable(string(80)),
                     by=enum(('user', 'agent', 'builtin', 'system'))),
                ('session', 'title', 'created_at', 'client', 'by'))
@@ -1081,7 +1081,7 @@ def session_view():
 def session_event(*, stored=False, agent_only=False):
     """One event vocabulary for storage, HTTP, MCP and CLI; writers never supply envelope fields."""
     text = dict(type='string', maxLength=8000)
-    variants = [obj(dict(type={'const': 'message'}, text=text), ('type', 'text')),
+    variants = [obj(dict(type={'const': 'message'}, text=dict(type='string')), ('type', 'text')),
         obj(dict(type={'const': 'plan'}, shots=array(obj(dict(text=text, seconds=number(0)), ('text',)),
             1, 20000), total_seconds=number(0)), ('type', 'shots'))]
     if not agent_only:
@@ -1108,7 +1108,7 @@ def session_event(*, stored=False, agent_only=False):
                 ('type', 'id', 'state'), **{'if': {'properties': {'state': {'const': 'asked'}}},
                                         'then': {'required': ['question']}}),
             obj(dict(type={'const': 'control'}, action=enum(('stopped', 'resumed', 'renamed', 'abandoned', 'retried')),
-                title=dict(type='string', maxLength=120),
+                title=dict(type='string'),
                 refs=obj(dict(job=JOB), ('job',), description='retried: the job the user ran again on the page.')),
                 ('type', 'action'),
                 **{'if': {'properties': {'action': {'const': 'renamed'}}},
@@ -1123,7 +1123,7 @@ def session_event(*, stored=False, agent_only=False):
 
 def session_schema(name):
     if name == 'create':
-        return obj(dict(title=nullable(dict(type='string', maxLength=120))))
+        return obj(dict(title=nullable(dict(type='string'))))
     if name == 'list':
         return obj(dict(limit=number(1, 200, integer=True, default=50), before=SESSION))
     if name == 'events':

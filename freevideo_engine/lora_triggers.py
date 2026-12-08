@@ -232,5 +232,3 @@ def apply_chain_triggers(record, *, folders=None):
         if isinstance(item.get('text'), str):
             for phrase in words:
                 item['text'] = prepend_words(item['text'], phrase)
-    if any(len(block['inputs']['text']) > 20000 for block in record['blocks']):
-        raise ValueError('Block text including LoRA triggers must be at most 20000 characters')

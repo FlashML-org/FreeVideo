@@ -142,7 +142,7 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
     actions.addText=(kind,at)=>add(kind,at);
     function buildPanel(host,kind){
         host.closest('.fv-ed-adjust-pane').dataset.textControls='true';
-        const content=el('textarea','fv-ed-text-content');content.rows=3;content.maxLength=16000;content.setAttribute('aria-label',t('Content','内容'));
+        const content=el('textarea','fv-ed-text-content');content.rows=3;content.setAttribute('aria-label',t('Content','内容'));
         const warning=el('p','fv-ed-text-warning');warning.setAttribute('role','status');warning.hidden=true;
         const overflow=el('p','fv-ed-text-warning');overflow.hidden=true;overflow.textContent=overTwoHint(t);
         host.append(row(t('Content','内容'),content),warning,overflow);

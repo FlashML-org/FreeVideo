@@ -98,7 +98,7 @@ function readJSON(storage, key, fallback) {
 function writeJSON(storage, key, value) {
     try { storage?.setItem(key, JSON.stringify(value)); return true; } catch { return false; }
 }
-const cleanName = name => String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+const cleanName = name => String(name || '').replace(/\s+/g, ' ').trim();
 
 // Tags and picture favorites, one store per page; other tabs see the change through the storage event.
 export function createMeta(storage = globalThis.localStorage, target = globalThis) {

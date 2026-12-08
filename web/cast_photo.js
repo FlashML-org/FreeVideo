@@ -190,7 +190,7 @@ export function mountCastPhoto({container, api, text, viewURL, onState = () => {
     photoSlot?.element.classList.add('fv-cp-photo');
     const describe = ai ? el('textarea', 'fv-cg-text fv-cp-describe') : null;
     if (describe) {
-        describe.placeholder = tr('Describe the character', '描述角色'); describe.setAttribute('aria-label', describe.placeholder); describe.maxLength = 1000;
+        describe.placeholder = tr('Describe the character', '描述角色'); describe.setAttribute('aria-label', describe.placeholder);
         describe.addEventListener('input', () => { if (attention) attention = ''; render(); });
         // Enter is a new line; Ctrl/Cmd+Enter generates.
         describe.addEventListener('keydown', event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !generator.state().running) { event.preventDefault(); void begin(); } });
@@ -211,7 +211,7 @@ export function mountCastPhoto({container, api, text, viewURL, onState = () => {
         use: tr('An image of the clothes to wear', '要换上的服装图片'), onChange: () => { outfitRef = ''; render(); }});
     outfitSlot.element.classList.add('fv-cp-outfit-slot');
     const field = ai ? null : el('textarea', 'fv-cg-text fv-cp-outfit');
-    if (field) { field.maxLength = 400; field.rows = 2; field.setAttribute('aria-label', tr('Clothes', '服装')); }
+    if (field) { field.rows = 2; field.setAttribute('aria-label', tr('Clothes', '服装')); }
     const note = el('div', 'fv-cg-note'); note.setAttribute('role', 'status');
     const foot = el('div', 'fv-cg-foot'); foot.append(note);
     // After a new first view (the face from a picture, the front from a description: drawn again, edited, or the picture

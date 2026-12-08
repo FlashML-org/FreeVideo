@@ -1400,7 +1400,7 @@ export function openLibrary(t, options = {}) {
         done.finished.finally(() => { grid.style.viewTransitionName = ''; });
     }
     function tagInput(placeholder, value, done) {
-        const input = el('input', null, 'fv-library-tag-input'); input.type = 'text'; input.maxLength = 40; input.value = value; input.placeholder = placeholder;
+        const input = el('input', null, 'fv-library-tag-input'); input.type = 'text'; input.value = value; input.placeholder = placeholder;
         input.setAttribute('aria-label', placeholder);
         let finished = false;
         const finish = keep => { if (finished) return; finished = true; done(keep ? input.value : null); };

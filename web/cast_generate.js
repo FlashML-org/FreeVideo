@@ -511,7 +511,6 @@ export function mountCastGenerate({container, api, text, t = text, viewURL, onSt
     const field = el('textarea', 'fv-cg-text');
     field.placeholder = kind === 'prop' ? tr('Describe the prop', '描述道具') : scene ? tr('Describe the scene', '描述场景') : tr('Describe the character', '描述角色');
     field.setAttribute('aria-label', field.placeholder);
-    field.maxLength = 1000;
     const note = el('div', 'fv-cg-note'); note.setAttribute('role', 'status');
     const action = el('button', 'fv-cg-action'); action.type = 'button';
     // A caller that passes a fixed list owns the choice; otherwise the panel offers the same picker as image generation.

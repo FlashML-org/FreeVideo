@@ -18,7 +18,8 @@ export const RULES = Object.freeze({maxSeconds: 15, singleSeconds: 30, minSecond
     maxTracks: 7, maxClips: 500, maxText: 8000, maxParts: CHAIN_RULES.max_parts, shortMaxParts: CHAIN_RULES.short_max_parts});
 // Slice and bound user text by Unicode code points, never UTF-16 halves.
 export const truncateText = (text, limit) => Array.from(text).slice(0, limit).join('');
-export const copyName = (name, suffix) => truncateText(name, RULES.maxText - Array.from(suffix).length) + suffix;
+// A name with no room left for the suffix stays as it is: the user's words are not cut to make room.
+export const copyName = (name, suffix) => Array.from(name + suffix).length <= RULES.maxText ? name + suffix : name;
 const validText = text => typeof text === 'string' && Array.from(text).length <= RULES.maxText
     && !Array.from(text).some(c => c.length === 1 && c.charCodeAt(0) >= 0xd800 && c.charCodeAt(0) <= 0xdfff);
 export class EditError extends Error {
