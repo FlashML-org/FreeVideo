@@ -2354,11 +2354,8 @@ class Session:
 
     def rollback_skipped(self):
         """The product version left by going back (updates/rollback.json, written by that version); '' when none."""
-        try:
-            note = io_path(self.updater.root) / 'updates' / 'rollback.json'
-            value = json.loads(note.read_text(encoding='utf-8'))['skipped']
-        except (AttributeError, OSError, ValueError, KeyError, TypeError):
-            return ''
+        from .version_cleanup import rollback_note
+        value = rollback_note(self.updater.root).get('skipped')
         return value if isinstance(value, str) else ''
 
     def release_media_view(self, view):
