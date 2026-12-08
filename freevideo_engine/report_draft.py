@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import time
@@ -13,6 +14,28 @@ from .long_paths import io_path
 
 # A line longer than this is shown in pieces, so that one unbroken file stays quick to scroll.
 LINE_LIMIT = 4000
+PREFIX = 'freevideo-report-'
+# A folder this old was left by a run that could not remove it (ended by force, power cut, a file still open).
+LEFTOVER_SECONDS = 86400
+# Logs can hold runs of NUL after a crash or a power cut and are shown all the same; another file that is
+# largely NUL is not text.
+TEXT_SUFFIXES = ('.log', '.txt', '.json', '.jsonl', '.csv', '.ini', '.toml', '.yaml', '.yml')
+NUL_SHARE = .3
+
+
+def _sweep(parent):
+    """Remove report folders left behind long ago: only ones holding nothing but what a draft writes."""
+    try:
+        found = list(io_path(parent).glob(PREFIX + '*'))
+    except OSError:
+        return
+    for folder in found:
+        try:
+            if (not folder.is_symlink() and folder.is_dir() and time.time() - folder.stat().st_mtime > LEFTOVER_SECONDS
+                    and all(item.name in ('report.zip', 'recent.json') for item in folder.iterdir())):
+                shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            continue
 
 
 def lines(text):
@@ -70,9 +93,38 @@ def _block(row, t, kinds, other):
 
 
 class ReportDraft:
-    def __init__(self):
-        self.folder = Path(tempfile.mkdtemp(prefix='freevideo-report-'))
-        self.path = self.folder / 'report.zip'
+    def __init__(self, fallback=None):
+        """In the temporary folder; in fallback (a folder of the installation) when that cannot be used."""
+        self.fallback = Path(fallback) if fallback is not None else None
+        self.discarded = False
+        self.moved = False
+        self.collection_errors = 0
+        try:
+            _sweep(tempfile.gettempdir())
+            if self.fallback is not None:
+                _sweep(self.fallback)
+            self._place(Path(tempfile.mkdtemp(prefix=PREFIX)))
+        except OSError:
+            if not self.relocate():
+                raise
+
+    def _place(self, folder):
+        self.folder, self.path = folder, folder / 'report.zip'
+
+    def relocate(self):
+        """Start again in the fallback folder. False when there is none, it was already used, or cannot be."""
+        if self.discarded or self.moved or self.fallback is None:
+            return False
+        self.moved = True
+        try:
+            io_path(self.fallback).mkdir(parents=True, exist_ok=True)
+            folder = Path(tempfile.mkdtemp(prefix=PREFIX, dir=str(self.fallback)))
+        except OSError:
+            return False
+        if getattr(self, 'folder', None) is not None:
+            shutil.rmtree(io_path(self.folder), ignore_errors=True)
+        self._place(folder)
+        return True
 
     def entries(self):
         """Every file in the report with its size, in the order it was packed."""
@@ -83,7 +135,10 @@ class ReportDraft:
         """The whole of one file; None when it is not text."""
         with zipfile.ZipFile(io_path(self.path)) as archive:
             data = archive.read(name)
-        return None if b'\0' in data else data.decode('utf-8', errors='replace')
+        if b'\0' in data and Path(name).suffix.lower() not in TEXT_SUFFIXES and data.count(0) > len(data) * NUL_SHARE:
+            return None
+        return re.sub('\0+', lambda run: '\u2400' + ('\u00d7%d' % len(run[0]) if len(run[0]) > 1 else ''),
+                      data.decode('utf-8', errors='replace'))
 
     def save(self, output, overwrite=False):
         """Copy the file as it is. Without overwrite an existing file is never written over."""
@@ -102,4 +157,5 @@ class ReportDraft:
                 pass
 
     def discard(self):
+        self.discarded = True
         shutil.rmtree(io_path(self.folder), ignore_errors=True)

@@ -3,12 +3,14 @@
 Python 3.9 stdlib only. Nothing is uploaded; original reports and media are kept.
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -780,7 +782,8 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
         # archive names or directories supplied by a web request.
         for index, path in enumerate(extra_files):
             add_path('launcher/selected-%d.log' % index, Path(path))
-        disk = shutil.disk_usage(output.parent)
+        # The installation's disk is the one that matters; the report itself may be packed elsewhere.
+        disk = shutil.disk_usage(root if installed and root.is_dir() else output.parent)
         add('current/collector.json', json.dumps({'python': sys.version, 'disk_free_bytes': disk.free,
                                                 'selected_run': plain(selected) if selected else None}).encode())
         archive.writestr('manifest.json', json.dumps(manifest, indent=2))
@@ -801,15 +804,44 @@ def _english(text, _, values=None):
     return text
 
 
+@contextmanager
+def _ended_cleanly():
+    """A closed terminal or a request to stop leaves through the cleanup instead of ending the process at once."""
+    def stop(number, frame):
+        raise SystemExit(128 + number)
+    previous = {}
+    for name in ('SIGHUP', 'SIGTERM'):
+        number = getattr(signal, name, None)
+        # One that is ignored (nohup) stays ignored.
+        if number is not None and signal.getsignal(number) != signal.SIG_IGN:
+            try:
+                previous[number] = signal.signal(number, stop)
+            except ValueError:
+                break  # not the main thread
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+
+
 def _confirmed_report(args, config, record):
     """Pack to a private temporary file, show what the records hold, and save that file only on a yes.
     None when the answer is anything else; the temporary files are removed either way."""
     from .report_draft import ReportDraft, summary
     if io_path(args.out).exists():
         raise FileExistsError(str(args.out))
-    draft = ReportDraft()
+    root = args.root.expanduser()
+    draft = ReportDraft(root / '.freevideo' / 'diagnostics' if root.is_dir() else None)
     try:
-        result = collect(args.root, config, args.run, draft.path, complete=args.full, generations=record)
+        def pack():
+            return collect(args.root, config, args.run, draft.path, complete=args.full, generations=record)
+        try:
+            result = pack()
+        except OSError:
+            if not draft.relocate():
+                raise
+            result = pack()
         copy = draft.folder / 'recent.json'
         copy.write_bytes(record)
         print('Generation records (summary):')
@@ -857,7 +889,8 @@ def main(argv=None):
                 if not record:
                     print('There are no generation records to add.')
         if record:
-            result = _confirmed_report(args, config, record)
+            with _ended_cleanly():
+                result = _confirmed_report(args, config, record)
             if result is None:
                 print('Not saved.')
                 return 0

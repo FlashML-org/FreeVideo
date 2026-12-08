@@ -5675,6 +5675,7 @@
  "The reference videos are longer than the output, so only the first {seconds} s of each is used.": "Referans videolar çıktıdan uzun olduğundan her birinden yalnızca ilk {seconds} sn kullanılır.",
  "The reply could not be read": "Yanıt okunamadı",
  "The reply was incomplete. Try again.": "Yanıt eksikti. Yeniden deneyin.",
+ "The report could not be prepared. Free up disk space and try again, or use \"Copy details\" and paste them into the issue.": "Rapor hazırlanamadı. Diskte yer açıp yeniden deneyin veya “Ayrıntıları kopyala” seçeneğini kullanıp ayrıntıları sorun kaydına yapıştırın.",
  "The report could not be saved. Choose another folder, or use \"Copy details\" and paste them into the issue.": "Rapor kaydedilemedi. Başka bir klasör seçin veya “Ayrıntıları kopyala” seçeneğini kullanıp ayrıntıları sorun kaydına yapıştırın.",
  "The report is large, so it was saved as {savedName}. Please drag it into \"Diagnostic report\", then select Submit new issue.": "Tanılama raporu büyük olduğundan {savedName} olarak kaydedildi. Raporu “Diagnostic report” alanına sürükleyin, ardından Submit new issue düğmesini seçin.",
  "The report is unavailable. Try again.": "Rapor kullanılamıyor. Yeniden deneyin.",

@@ -5691,6 +5691,7 @@
  "The reference videos are longer than the output, so only the first {seconds} s of each is used.": "Video referensi lebih panjang daripada hasilnya, sehingga hanya {seconds} dtk pertama dari masing-masing yang digunakan.",
  "The reply could not be read": "Balasan tidak dapat dibaca",
  "The reply was incomplete. Try again.": "Balasan tidak lengkap. Coba lagi.",
+ "The report could not be prepared. Free up disk space and try again, or use \"Copy details\" and paste them into the issue.": "Laporan tidak dapat disiapkan. Kosongkan ruang disk lalu coba lagi, atau gunakan “Salin detail” lalu tempelkan ke issue.",
  "The report could not be saved. Choose another folder, or use \"Copy details\" and paste them into the issue.": "Laporan tidak dapat disimpan. Pilih folder lain, atau gunakan “Salin detail” lalu tempelkan ke issue.",
  "The report is large, so it was saved as {savedName}. Please drag it into \"Diagnostic report\", then select Submit new issue.": "Laporan diagnostik berukuran besar, sehingga disimpan sebagai {savedName}. Seret file tersebut ke “Diagnostic report”, lalu pilih Submit new issue.",
  "The report is unavailable. Try again.": "Laporan tidak tersedia. Coba lagi.",

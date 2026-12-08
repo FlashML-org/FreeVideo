@@ -5642,6 +5642,7 @@
  "The reference videos are longer than the output, so only the first {seconds} s of each is used.": "Los videos de referencia son más largos que el resultado, por lo que solo se usan los primeros {seconds} s de cada uno.",
  "The reply could not be read": "No se pudo leer la respuesta",
  "The reply was incomplete. Try again.": "La respuesta fue incompleta. Vuelva a intentarlo.",
+ "The report could not be prepared. Free up disk space and try again, or use \"Copy details\" and paste them into the issue.": "No se pudo preparar el informe. Libere espacio en disco e inténtelo de nuevo, o use \"Copiar detalles\" y péguelos en el informe del problema.",
  "The report could not be saved. Choose another folder, or use \"Copy details\" and paste them into the issue.": "No se pudo guardar el informe. Elija otra carpeta o use \"Copiar detalles\" y péguelos en el informe del problema.",
  "The report is large, so it was saved as {savedName}. Please drag it into \"Diagnostic report\", then select Submit new issue.": "El informe es grande, por lo que se guardó como {savedName}. Arrástrelo a \"Informe de diagnóstico\" y luego seleccione Submit new issue.",
  "The report is unavailable. Try again.": "El informe no está disponible. Vuelva a intentarlo.",

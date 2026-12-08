@@ -5696,6 +5696,7 @@
  "The reference videos are longer than the output, so only the first {seconds} s of each is used.": "Опорні відео довші за згенероване, тому використано лише перші {seconds} с кожного з них.",
  "The reply could not be read": "Не вдалося прочитати відповідь",
  "The reply was incomplete. Try again.": "Відповідь неповна. Спробуйте ще раз.",
+ "The report could not be prepared. Free up disk space and try again, or use \"Copy details\" and paste them into the issue.": "Не вдалося підготувати звіт. Звільніть місце на диску та спробуйте ще раз або скористайтеся командою «Копіювати відомості» й вставте їх у звернення.",
  "The report could not be saved. Choose another folder, or use \"Copy details\" and paste them into the issue.": "Не вдалося зберегти звіт. Виберіть іншу папку або скористайтеся командою «Копіювати відомості» й вставте їх у звернення.",
  "The report is large, so it was saved as {savedName}. Please drag it into \"Diagnostic report\", then select Submit new issue.": "Діагностичний звіт великий, тому його збережено як {savedName}. Перетягніть його в поле «Diagnostic report», а потім виберіть Submit new issue.",
  "The report is unavailable. Try again.": "Звіт недоступний. Спробуйте ще раз.",
