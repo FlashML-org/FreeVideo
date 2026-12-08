@@ -306,7 +306,7 @@ try {
         }
     }
     $freevideoReportAsk = ' with this message'
-    if ($freevideoReportCopy) { $freevideoReportAsk = " and attach $freevideoReportCopy (a copy of the setup log with the FreeVideo folder, your user folder and the account and computer names replaced)" }
+    if ($freevideoReportCopy) { $freevideoReportAsk = " and attach $freevideoReportCopy (a copy of the setup log in which the FreeVideo folder, your user folder, and the account and computer names are replaced with placeholders; please look it over before posting)" }
     Write-Host ("To report it: open a new issue at https://github.com/FlashML-org/FreeVideo/issues/new" + $freevideoReportAsk + '.')
     # Report failure: end
 } finally {
