@@ -43,12 +43,13 @@ function pictured(sent) {
     return body.slice(0, 1).toUpperCase() + body.slice(1);
 }
 
-export function shownPrompt(sent, typed) {
+// asBox (optional): how a list shows a rewrite that kept no sentence, or null for its picture description.
+export function shownPrompt(sent, typed, asBox) {
     const named = WRITTEN_OUT.test(sent);
     if (!named && !REWRITTEN.test(sent)) return sent;
     if (typeof typed === 'string' && typed.trim() && (!named || typed.includes('@'))
         && !WRITTEN_OUT.test(typed) && !REWRITTEN.test(typed)) return typed;
-    return named ? namesBack(sent) : pictured(sent);
+    return named ? namesBack(sent) : asBox?.(sent) ?? pictured(sent);
 }
 
 // The words typed for the generate node `nodeId` of a workflow sent with a request (the sentence its rewrite was made

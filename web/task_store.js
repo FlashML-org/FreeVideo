@@ -413,9 +413,14 @@ export function queueSource(store, {fetchJson, clientId = () => null, interval =
     const generateOf = row => Object.entries(row?.[2] || {}).find(([, node]) => node?.class_type === 'FreeVideoGenerate');
     // A long video's parts are the chain's own (chainSource lists the chain once): they are left out here.
     const ours = row => Boolean(generateOf(row)) && !row?.[3]?.freevideo_chain && (!clientId() || row?.[3]?.client_id === clientId());
+    // A rewrite that kept no sentence reads as the box does, unless the box would show <Subject N> for its people.
+    const asBox = sent => {
+        if (/<Subject \d+>/.test(sent)) return null;
+        try { const shown = display(sent); return shown && shown !== sent ? shown : null; } catch { return null; }
+    };
     const text = row => {
         const [node, generate] = generateOf(row) ?? [];
-        const sent = shownPrompt(String(generate?.inputs?.text ?? ''), typedIn(row?.[3]?.extra_pnginfo?.workflow, node));
+        const sent = shownPrompt(String(generate?.inputs?.text ?? ''), typedIn(row?.[3]?.extra_pnginfo?.workflow, node), asBox);
         let shown = sent; try { shown = display(sent) ?? sent; } catch { /* the text as sent */ }
         return String(shown).replace(/\s+/g, ' ').trim();
     };
