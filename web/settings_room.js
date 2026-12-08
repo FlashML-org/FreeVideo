@@ -26,7 +26,7 @@ import { IMAGE_MODELS, modelState, pausedText, continueUse } from './image_view_
 import { swapLoraFailureText } from './swap_lora.js';
 import { MODULES } from './health.js';
 import { userMessage } from './user_message.js';
-import { createVerdicts, describeVerdict, feedbackDraft } from './lora_check.js';
+import { createVerdicts, describeVerdict, feedbackDraft, identify } from './lora_check.js';
 import { feedbackIssueURL } from './feedback.js';
 import { el, icon, tip, button, setText, row, card, groupHead, groupNote, slot, fold, switchify, checkify, segmented, radioList, stepper, field, bar } from './settings_kit.js';
 
@@ -415,7 +415,10 @@ export async function openSetup(options) {
                 more.lastChild.append(report);
                 r.element.tabIndex = 0; r.element.setAttribute('role', 'button'); r.element.setAttribute('aria-expanded', 'false');
                 tip(r.element, t('Details', '详情'), t('Show why it cannot be used', '查看不能使用的原因'));
-                const toggle = () => { more.hidden = !more.hidden; r.element.setAttribute('aria-expanded', String(!more.hidden)); };
+                const toggle = () => {
+                    more.hidden = !more.hidden; r.element.setAttribute('aria-expanded', String(!more.hidden));
+                    if (!more.hidden) identify((path, options) => api.fetchApi(path, options), name, verdict, report);
+                };
                 r.element.onclick = toggle;
                 listenDialogKey(r.element, 'keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle(); } });
             } else if (described?.partial) {

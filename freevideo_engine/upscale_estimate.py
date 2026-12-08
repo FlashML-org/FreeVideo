@@ -132,13 +132,15 @@ def correction(kind, hardware, rows):
     return max(.3, min(3., median(found))) if found else None
 
 
-def estimates(hardware, root, source, frames, *, sizes, generation_ratio=None):
-    """{kind: seconds or None} for the kinds in `sizes` ({kind: (w, h) or None}) of a `source` (w, h) video."""
+def estimates(hardware, root, source, frames, *, sizes, generation_ratio=None, detailed_frames=None):
+    """{kind: seconds or None} for the kinds in `sizes` ({kind: (w, h) or None}) of a `source` (w, h) video of `frames`
+    pictures. The small model upscales every picture; the detailed step runs on its 24 fps clock, so a source at another
+    rate has `detailed_frames` there (work_upscale.resample counts them), `frames` when not given."""
     rows = _times(root)
     result = {}
     for kind in KINDS:
         target = sizes.get(kind)
-        seconds = prior(kind, hardware, source, target, frames) if target else None
+        seconds = prior(kind, hardware, source, target, (detailed_frames or frames) if kind == 'detailed' else frames) if target else None
         if seconds is not None:
             ratio = correction(kind, hardware, rows)
             if ratio is None and kind == 'detailed':

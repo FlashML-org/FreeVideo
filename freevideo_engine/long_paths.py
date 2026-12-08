@@ -362,7 +362,52 @@ AUTHORIZATION = re.compile(
 # when a value is not among them, and its "Invalid image file: <name>".
 MEDIA_FILE_LIST = re.compile(r"""\[[^\]\n]*?\.""" + MEDIA_EXTENSIONS + r"""(?i:)['"][^\]\n]*\]""", re.I)
 INVALID_MEDIA_FILE = re.compile(r'(?i)(\bInvalid (?:image|audio|video|media|input) file: )[^\n]+')
-QUOTED_MEDIA_NAME = re.compile(r"""(?P<quote>["'`])(?P<stem>[^"'`\n<>]{1,200}?)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?P=quote)""", re.I)
+# A quote ends a name only as itself: "Bob's cat.png" and 'Bob's cat.png' are one name. web/error_panel.js has the same
+# pairs; the typographic ones are what translated messages put around a name.
+_QUOTES = (('"', '"', r'[^"\n<>]'), ("'", "'", r"(?:[^'\n<>]|(?<=\w)'(?=\w))"), ('`', '`', r'[^`\n<>]'),
+           ('“', '”', r'[^“”\n<>]'), ('‘', '’', r'[^‘\n<>]'), ('«', '»', r'[^«»\n<>]'), ('„', '[“”]', r'[^„“”\n<>]'),
+           ('「', '」', r'[^「」\n<>]'), ('『', '』', r'[^『』\n<>]'), ('《', '》', r'[^《》\n<>]'), ('＂', '＂', r'[^＂\n<>]'))
+QUOTED_MEDIA_NAMES = tuple(re.compile('(?P<open>' + opening + r'\s?)(?P<stem>' + inside + r'{1,200}?)(?P<ext>\.' + MEDIA_EXTENSIONS
+                                      + r')(?P<close>\s?' + closing + ')', re.I) for opening, closing, inside in _QUOTES)
+# The sentences FreeVideo itself writes around a name (agent/media.py, agent/jobs.py, agent/comfy.py): the name is
+# everything between the fixed words, spaces and all.
+_NOT_ABSOLUTE = r'(?![/\\<]|[A-Za-z]:|\.{1,2}[/\\])'
+MEDIA_AFTER_SENTENCE = re.compile(
+    r'(?P<lead>\b(?:No such media file|Upload the media file first|Local file not found|Not a relative path|'
+    r'Path leaves the folder|File not found): )' + _NOT_ABSOLUTE
+    + r'(?P<stem>[^"\n<>:]{1,300}?)(?P<ext>\.(?i:' + MEDIA_EXTENSIONS + r'))(?=[ \t]*(?:$|["\'}\]),;]))', re.M)
+MEDIA_CANNOT_READ = re.compile(r'(?P<lead>\bCannot read (?:image )?)(?P<stem>[^"\n<>/\\]{1,200}?)(?P<ext>\.(?i:'
+                               + MEDIA_EXTENSIONS + r'))(?=:)')
+MEDIA_BEFORE_SENTENCE = re.compile(
+    r'(?P<lead>(?:^[ \t]*|(?<=["\']))(?:(?:[A-Za-z_][\w.]*(?:Error|Exception)|Error|ERROR|invalid_media): )*)'
+    r'(?P<stem>[^"\n<>/\\]{1,200}?)(?P<ext>\.(?i:' + MEDIA_EXTENSIONS + r'))'
+    r'(?= (?:has no (?:video|audio) stream|contains no frames|is not an? (?:image|video|audio) file)\b)', re.M)
+# A file under folders, as ComfyUI names one in its input folder (a/b.mp4): the folders are the person's too. Read one
+# run of path characters at a time, so a long unbroken blob costs no more than its length.
+PATH_TOKEN = re.compile(r'[^\s"`<>:|*?\[\]{},;=]+')
+LAST_MEDIA = re.compile(r'(?is).*\.' + MEDIA_EXTENSIONS + r'(?![\w-])')
+
+
+# Where an absolute or ./ path begins. What follows it on its line may be the rest of it (a folder with a space).
+PATH_START = re.compile(r"""(?<![^\s"'`(=:\[])(?:[\\/](?![\s/])|\.{1,2}[\\/])|(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|<PATH""")
+
+
+def _relative_media(match):
+    token = match.group(0).lstrip("('")
+    lead = match.group(0)[:len(match.group(0)) - len(token)]
+    # An absolute path, ./ and ../ and what follows <PATH> belong to the rules for paths.
+    if ('/' not in token and '\\' not in token) or token.startswith(('/', '\\', './', '../', '.\\', '..\\')) \
+            or match.string.endswith('>', 0, match.start()):
+        return match.group(0)
+    found = LAST_MEDIA.match(token)
+    if not found or not re.search(r'[\\/][^\\/]*[^\\/.][^\\/]*\.\w+$', found.group(0)):
+        return match.group(0)
+    text = match.string
+    if PATH_START.search(text, max(text.rfind('\n', 0, match.start()), text.rfind('"', 0, match.start())) + 1, match.start()):
+        return match.group(0)
+    return lead + _whole_name(found.group(0)) + token[found.end():]
+
+
 # Symbols and emoji a name may be made of, as code points (flags, skin tones, joiners, (c) (R) TM, !! and the like). web/error_panel.js
 # lists the same ones: tests/report_media_cases.json holds the cases both must give the same answer for.
 SYMBOL_CHARS = '\u00a9\u00ae\u200d\u203c\u2049\u2122\u2139\u2190-\u2bff\u3030\u303d\u3297\u3299\ufe0f\U0001f000-\U0001faff'
@@ -378,9 +423,35 @@ def bare_media_name():
     return re.compile(r"""(?<![\w""" + marks + r"""<>/\\.@-])(?P<stem>[\w""" + marks + r"""%+~,-][\w""" + marks + r"""%+~,.()-]*(?: \([^()\n]{1,40}\))?)(?P<ext>\.""" + MEDIA_EXTENSIONS + r""")(?![\w""" + marks + r"""-])""", re.I)
 
 
+def _whole_name(name):
+    """What stands for a name that may have folders: FreeVideo's own file keeps its name, not the folders."""
+    base = re.split(r'[\\/]', name)[-1]
+    shown = media_name(base)
+    return '<PATH>/' + base if base != name and shown == base else shown
+
+
+def media_references_removed(text):
+    """The names FreeVideo's own sentences and subfolder paths carry, whole. Runs before the rules for absolute paths,
+    which would otherwise take the slash of `婚礼/a.png` and leave the folder's name."""
+    named = lambda m: m.group('lead') + _whole_name(m.group('stem') + m.group('ext'))
+    for pattern in (MEDIA_AFTER_SENTENCE, MEDIA_CANNOT_READ, MEDIA_BEFORE_SENTENCE):
+        text = pattern.sub(named, text)
+
+    def quoted(m):
+        name = m.group('stem') + m.group('ext')
+        if not re.search(r'[\\/]', name) or re.match(r'[\\/<]|[A-Za-z][\w+.-]*:|\.{1,2}[\\/]', name):
+            return m.group(0)
+        return m.group('open') + _whole_name(name) + m.group('close')
+    for pattern in QUOTED_MEDIA_NAMES:
+        text = pattern.sub(quoted, text)
+    return PATH_TOKEN.sub(_relative_media, text)
+
+
 def media_names_removed(text):
     """Report text with the names of the pictures, clips and sounds in it replaced by `<FILE>` and their kind."""
+    text = media_references_removed(text)
     text = MEDIA_FILE_LIST.sub('[<FILES REMOVED>]', text)
     text = INVALID_MEDIA_FILE.sub(r'\1<FILE>', text)
-    text = QUOTED_MEDIA_NAME.sub(lambda m: m.group('quote') + media_name(m.group('stem') + m.group('ext')) + m.group('quote'), text)
+    for pattern in QUOTED_MEDIA_NAMES:
+        text = pattern.sub(lambda m: m.group('open') + media_name(m.group('stem') + m.group('ext')) + m.group('close'), text)
     return bare_media_name().sub(lambda m: media_name(m.group('stem') + m.group('ext')), text)

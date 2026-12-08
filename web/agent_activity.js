@@ -129,6 +129,8 @@ function row(job, t, api, refresh, open, cancellationErrors) {
     const reason = failed && REASONS[error.code];
     if (reason) meta.push(t(...reason));
     else if (failed) meta.push(failureLine(error, t));
+    // The project's short name is the assistant's or the person's own: it is shown here and stays out of the issue.
+    const said = meta.join(' · ');
     if (job.project) meta.push(job.project);
     const foot = el('div', 'fv-agent-foot');
     const details = el('p', 'fv-agent-meta', meta.join(' · '));
@@ -136,8 +138,8 @@ function row(job, t, api, refresh, open, cancellationErrors) {
     foot.append(details);
     // A failed task carries what the engine said, so the report can be acted on.
     const issue = issueButton(t, () => cancellationErrors.has(job.id) || !failed
-        ? {where: ['Assistant tasks', '助手任务'], message: details.textContent}
-        : {where: ['Assistant tasks', '助手任务'], message: error.message || details.textContent,
+        ? {where: ['Assistant tasks', '助手任务'], message: cancellationErrors.get(job.id) || said}
+        : {where: ['Assistant tasks', '助手任务'], message: error.message || said,
            kind: [error.code, error.report_id && `report ${error.report_id}`].filter(Boolean).join(' · ') || null});
     issue.hidden = !failed && !cancellationErrors.has(job.id); foot.append(issue);
     if (['waiting', 'queued', 'running'].includes(job.status)) {

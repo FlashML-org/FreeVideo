@@ -145,7 +145,7 @@ def register():
     @server.routes.get('/freevideo/lora/check')
     async def lora_check(request):
         from .comfy_assets import resolve_loras
-        from .lora_check import check_installed_file
+        from .lora_check import check_installed_file, file_identity
         try:
             name = request.query.get('name')
             if request.query.get('kind') == 'image':
@@ -159,6 +159,9 @@ def register():
                 path = resolve_loras(json.dumps([dict(name=name)]), listed,
                                      lambda n: folder_paths.get_full_path_or_raise('loras', n))[0]['path']
                 result = await asyncio.to_thread(check_installed_file, path)
+                if not result['usable'] and request.query.get('identity') == '1':
+                    # Asked for when the details of one file are opened: hashing reads the whole file.
+                    result['file'] = await asyncio.to_thread(file_identity, path)
         except (OSError, ValueError, TypeError) as error:
             if request.query.get('kind') == 'image':
                 from .image_gen.loras import MESSAGE_ZH

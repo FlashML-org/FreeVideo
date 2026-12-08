@@ -1,10 +1,12 @@
 """What a person sees when FreeVideo fails before its window opens.
 
 Standard library only: the entry points call this when the launcher itself could not load, so nothing it
-uses may be the part that failed. The traceback goes to startup-error.txt, never into the message box.
+uses may be the part that failed. The traceback goes to startup-error.txt, with local folders removed, never into the
+message box.
 """
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import traceback
@@ -23,13 +25,28 @@ def launcher_folder():
     return Path(os.environ.get('LOCALAPPDATA') or str(Path.home())) / 'FreeVideo-launcher'
 
 
+def private(detail):
+    """The traceback as the file a person attaches to a public issue holds it: source file names and line numbers stay,
+    folders (with the account and installation folder names), sign-ins and addresses of mail do not."""
+    home = str(Path.home())
+    try:
+        # Imported here: the engine may be the part that failed.
+        from . import long_paths
+        detail = re.sub(r'(?i)(https?://)[^\s/@]+@', r'\1<REDACTED>@', detail)
+        detail = long_paths.AUTHORIZATION.sub(r'\1\2\3<REDACTED>', detail)
+        detail = long_paths.EMAIL.sub('<REDACTED>', detail)
+        return long_paths.ABSOLUTE_PATH.sub(long_paths.path_match, detail)
+    except Exception:
+        return detail.replace(home, '~').replace(home.replace('\\', '\\\\'), '~') if len(home) > 1 else detail
+
+
 def save(detail, folder):
     """Write the traceback to the first folder that takes it; None when none does."""
     for place in (Path(folder), Path(tempfile.gettempdir())):
         try:
             place.mkdir(parents=True, exist_ok=True)
             path = place / FILE
-            path.write_text(detail, encoding='utf-8')
+            path.write_text(private(detail), encoding='utf-8')
             return path
         except OSError:
             continue

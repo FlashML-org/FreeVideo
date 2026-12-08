@@ -5,7 +5,7 @@ import {pageRepair, repairAction, repairButton} from './repair_hint.js';
 import {detectBrowserExtension, browserExtensionAdvice, extensionSteps, isNetworkTypeError, connectionLostText, engineNotRunning, engineNotRunningText, engineNotResponding, engineNotRespondingText, isRequestTimeout, requestTimeoutText, requestTimeoutAction} from './browser_extension.js';
 import {SAMPLING_EFFORTS, STEP_CACHES, UPSCALE_FACTORS, tableLevel} from './sampling_effort.js';
 import {failureIssue, failureStage} from './failure_issue.js';
-import {engineExitForReport, knownLoopStalls} from './engine_exit.js';
+import {engineExitForReport, knownLoopStalls, stoppedFromLauncher, stoppedFromLauncherText} from './engine_exit.js';
 import {BUSY_TASKS, ownBusyTask} from './busy_tasks.js';
 import {focusReportTip, hideReportTip, reportIssue, showReportTip, reportFetchError, saveReport, REPORT_GONE} from './report_issue.js';
 import { skin } from './glass/library.js';
@@ -280,13 +280,54 @@ const OWN_MEDIA_STEM = /^(?:video|first|last|preview|audio|output|frame[_-]?\d+|
 const mediaName = (stem, ext) => !stem || OWN_MEDIA_STEM.test(stem) ? stem + ext : '<FILE>' + ext;
 const MEDIA_FILE_LIST = new RegExp('\\[[^\\]\\n]*?\\.' + MEDIA_EXT + '[\'"][^\\]\\n]*\\]', 'gi');
 const INVALID_MEDIA_FILE = /(\bInvalid (?:image|audio|video|media|input) file: )[^\n]+/gi;
-const QUOTED_MEDIA_NAME = new RegExp('(["\'`])([^"\'`\\n<>]{1,200}?)(\\.' + MEDIA_EXT + ')\\1', 'gi');
+// A quote ends a name only as itself ("Bob's cat.png" is one name); the pairs of long_paths._QUOTES.
+const QUOTED_MEDIA_NAMES = [['"', '"', '[^"\\n<>]'], ["'", "'", "(?:[^'\\n<>]|(?<=[\\p{L}\\p{N}_])'(?=[\\p{L}\\p{N}_]))"], ['`', '`', '[^`\\n<>]'],
+    ['“', '”', '[^“”\\n<>]'], ['‘', '’', '[^‘\\n<>]'], ['«', '»', '[^«»\\n<>]'], ['„', '[“”]', '[^„“”\\n<>]'],
+    ['「', '」', '[^「」\\n<>]'], ['『', '』', '[^『』\\n<>]'], ['《', '》', '[^《》\\n<>]'], ['＂', '＂', '[^＂\\n<>]']]
+    .map(([open, close, inside]) => new RegExp('(' + open + '\\s?)(' + inside + '{1,200}?)(\\.' + MEDIA_EXT + ')(\\s?' + close + ')', 'giu'));
+// FreeVideo's own sentences around a name (long_paths.MEDIA_AFTER_SENTENCE and the two beside it).
+const MEDIA_AFTER_SENTENCE = new RegExp('(\\b(?:No such media file|Upload the media file first|Local file not found|Not a relative path|Path leaves the folder|File not found): )'
+    + '(?![/\\\\<]|[A-Za-z]:|\\.{1,2}[/\\\\])([^"\\n<>:]{1,300}?)(\\.' + MEDIA_EXT + ')(?=[ \\t]*(?:$|["\'}\\]),;]))', 'gim');
+const MEDIA_CANNOT_READ = new RegExp('(\\bCannot read (?:image )?)([^"\\n<>/\\\\]{1,200}?)(\\.' + MEDIA_EXT + ')(?=:)', 'gi');
+const MEDIA_BEFORE_SENTENCE = new RegExp('((?:^[ \\t]*|(?<=["\']))(?:(?:[A-Za-z_][\\w.]*(?:Error|Exception)|Error|invalid_media): )*)'
+    + '([^"\\n<>/\\\\]{1,200}?)(\\.' + MEDIA_EXT + ')(?= (?:has no (?:video|audio) stream|contains no frames|is not an? (?:image|video|audio) file)\\b)', 'gim');
+// A file under folders (a/b.mp4): the folders are the person's too. One run of path characters at a time, so a long
+// unbroken blob costs no more than its length (long_paths.PATH_TOKEN).
+const PATH_TOKEN = /[^\s"`<>:|*?\[\]{},;=]+/g;
+const LAST_MEDIA = new RegExp('^.*\\.' + MEDIA_EXT + '(?![\\p{L}\\p{N}_-])', 'iu');
+// Where an absolute or ./ path begins: what follows it on its line may be the rest of it (long_paths.PATH_START).
+const PATH_START = /(?<![^\s"'`(=:\[])(?:[\\/](?![\s/])|\.{1,2}[\\/])|(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|<PATH/;
+const relativeMedia = (all, offset, text) => {
+    const token = all.replace(/^[(']+/, ''), lead = all.slice(0, all.length - token.length);
+    if (!/[\\/]/.test(token) || /^(?:[\\/]|\.{1,2}[\\/])/.test(token) || text[offset - 1] === '>') return all;
+    const found = LAST_MEDIA.exec(token)?.[0];
+    if (!found || !/[\\/][^\\/]*[^\\/.][^\\/]*\.\w+$/.test(found)) return all;
+    const start = Math.max(text.lastIndexOf('\n', offset - 1), text.lastIndexOf('"', offset - 1)) + 1;
+    if (offset && PATH_START.test(text.slice(start, offset))) return all;
+    return lead + wholeName(found) + token.slice(found.length);
+};
+const wholeName = name => {
+    const base = name.split(/[\\/]/).pop(), dot = base.lastIndexOf('.');
+    const shown = mediaName(base.slice(0, dot), base.slice(dot));
+    return base !== name && shown === base ? '<PATH>/' + base : shown;
+};
+// Before the rules for paths, which would take the slash of "婚礼/a.png" and leave the folder's name.
+const removeMediaReferences = text => {
+    for (const pattern of [MEDIA_AFTER_SENTENCE, MEDIA_CANNOT_READ, MEDIA_BEFORE_SENTENCE])
+        text = text.replace(pattern, (_, lead, stem, ext) => lead + wholeName(stem + ext));
+    for (const pattern of QUOTED_MEDIA_NAMES)
+        text = text.replace(pattern, (all, open, stem, ext, close) => {
+            const name = stem + ext;
+            return !/[\\/]/.test(name) || /^(?:[\\/<]|[A-Za-z][\w+.-]*:|\.{1,2}[\\/])/.test(name) ? all : open + wholeName(name) + close;
+        });
+    return text.replace(PATH_TOKEN, relativeMedia);
+};
 // The same symbols and emoji as SYMBOL_CHARS in freevideo_engine/long_paths.py.
 const NAME_CHARS = '\\p{L}\\p{N}\\p{M}\\u00a9\\u00ae\\u200d\\u203c\\u2049\\u2122\\u2139\\u2190-\\u2bff\\u3030\\u303d\\u3297\\u3299\\ufe0f\\u{1f000}-\\u{1faff}_';
 const BARE_MEDIA_NAME = new RegExp('(?<![' + NAME_CHARS + '<>/\\\\.@-])([' + NAME_CHARS + '%+~,-][' + NAME_CHARS + '%+~,.()-]*(?: \\([^()\\n]{1,40}\\))?)(\\.' + MEDIA_EXT + ')(?![' + NAME_CHARS + '-])', 'giu');
-const removeMediaNames = text => text.replace(MEDIA_FILE_LIST, '[<FILES REMOVED>]')
-    .replace(INVALID_MEDIA_FILE, '$1<FILE>')
-    .replace(QUOTED_MEDIA_NAME, (_, quote, stem, ext) => quote + mediaName(stem, ext) + quote)
+const removeMediaNames = text => QUOTED_MEDIA_NAMES.reduce(
+    (done, pattern) => done.replace(pattern, (_, open, stem, ext, close) => open + mediaName(stem, ext) + close),
+    removeMediaReferences(text).replace(MEDIA_FILE_LIST, '[<FILES REMOVED>]').replace(INVALID_MEDIA_FILE, '$1<FILE>'))
     .replace(BARE_MEDIA_NAME, (_, stem, ext) => mediaName(stem, ext));
 const windowsPath = path => /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path);
 // A traceback's source file in a path: its name ends a path (keeping "<PATH>/setup.py") when a line number, a quote
@@ -414,6 +455,7 @@ function reportRedactor(detail, context) {
         // Keep traceback source basenames and line numbers, never drive names,
         // home directories or private media filenames (removePaths).
         // A path right after a colon ("Error:C:\\Users\\...", "error:/home/...") counts, not a URL's "://".
+        if (!keepLoras) text = removeMediaReferences(text);
         text = removePaths(text);
         if (!keepLoras) text = removeMediaNames(text);
         text = text.replace(/data:[^\s"'<>]+/gi, '<DATA REMOVED>');
@@ -699,18 +741,14 @@ export function failureAdvice(value, t, known = knownError(value)) {
             ['Check the network connection or choose another download source in Settings, then try again. If it happens again, choose "Report a problem" to send us the report.',
              '请检查网络，或在设置里换一个下载源，然后重试。再次出现时，请点击“提交问题”，把报告发给我们。']);
     // A video the upscale refuses (frame_upscale.REASONS): the engine's own code picks the cause and the next step.
-    const refused = /Cannot upscale this video \((outside|missing|no_request|unfinished|preview|fps|streams|size_step|size_4k)\)/.exec(text)?.[1];
+    const refused = /Cannot upscale this video \((outside|missing|no_request|unfinished|preview|streams|size_step|size_4k)\)/.exec(text)?.[1];
     if (refused) {
-        const fpsShown = /\(fps\): it is ([\d.]+) fps/.exec(text)?.[1];
-        const largest = /\(fps\): .*?"Upscale to (\d+ × \d+)"/.exec(text)?.[1];
         const why = {
             outside: ['It is not in the FreeVideo output folder.', '它不在 FreeVideo 的输出文件夹里。'],
             missing: ['The video file is missing or cannot be read.', '找不到这个视频文件，或文件无法读取。'],
             no_request: ['A merged or imported video can only be upscaled to the largest size.', '合并或导入的视频只能放大到最大尺寸。'],
             unfinished: ['Its generation did not finish.', '它未能生成完成。'],
             preview: ['It is a preview.', '它是预览视频。'],
-            fps: fpsShown ? ['This video is {fps} fps.', '这段视频是 {fps} fps。', { fps: fpsShown }]
-                : ['This video has a variable frame rate.', '这段视频的帧率不固定。'],
             streams: ["This video's format cannot be upscaled.", '这个视频的格式不能放大。'],
             size_step: ['Its size can only be upscaled to the largest size.', '它的尺寸只能放大到最大尺寸。'],
             size_4k: ['It is already the largest size.', '它已经是最大的尺寸。']}[refused];
@@ -720,8 +758,6 @@ export function failureAdvice(value, t, known = knownError(value)) {
             no_request: ['Choose the largest “Upscale to” option in the menu, or upscale each clip before merging.', '请在菜单里选“放大到”最大的那一项，或先放大各个片段再合并。'],
             unfinished: ['Choose a finished video from Creations.', '请从作品库里选择已完成的视频。'],
             preview: ['Generate the full video first, then upscale it.', '请先生成完整视频，再放大。'],
-            fps: largest ? ['Choose “Upscale to {max}”: it takes any frame rate. The other two options need 24 fps.', '请选“放大到 {max}”，它支持任意帧率；另外两项只支持 24 fps。', { max: largest }]
-                : ['Choose the largest “Upscale to” option in the menu.', '请在菜单里选“放大到”最大的那一项。'],
             streams: ['Choose a video generated by FreeVideo.', '请选择 FreeVideo 生成的视频。'],
             size_step: ['Choose the largest “Upscale to” option in the menu.', '请在菜单里选“放大到”最大的那一项。'],
             size_4k: ['', '']}[refused];
@@ -738,6 +774,11 @@ export function failureAdvice(value, t, known = knownError(value)) {
         return row('upscale-memory', ['Not enough GPU memory to upscale', '显存不足，放大未能完成'],
             ['Upscaling needs about 1.5 GB of free GPU memory, and other programs were using it.', '放大需要约 1.5 GB 空闲显存，当时被其他程序占用。'],
             ['Close other programs that use the GPU, then try again.', '请关闭其他占用显卡的程序，然后重试。']);
+    // freevideo_engine/decoded_pixels.py and macos_decode.py: the decoder returned values that are not numbers.
+    if (/video decoder produced (?:invalid|nonfinite) pixels/i.test(text))
+        return row('decode-pixels', ['The video could not be decoded', '视频未能解码'],
+            ['Decoding produced invalid frames, so no video was saved.', '解码出的画面无效，本次没有保存视频。'],
+            ['Try again. If it still fails, export the report and send it to us.', '请重试。仍然失败时，请导出报告并发给我们。']);
     if (/No space left on device|WinError 112|disk (?:is )?full/i.test(text))
         return row('disk', ['Disk space is insufficient', '磁盘空间不足'],
             ['FreeVideo could not write a required file.', 'FreeVideo 无法写入所需文件。'],
@@ -754,6 +795,18 @@ export function failureAdvice(value, t, known = knownError(value)) {
         return row('download', ['Download needs attention', '下载未完成'],
             ['A transfer failed or its received data did not match the expected file.', '传输中断，或收到的数据与预期文件不一致。'],
             ['Choose another download source in Settings and retry; download progress is kept.', '可在设置中切换下载源后重试，下载进度会保留。']);
+    // Windows application control refused a file (the code is added by app_control.py in any system language).
+    // Reinstalling changes nothing, so this stands before the Repair card; the words are the launcher's.
+    if (/WinError 4551|Application Control policy has blocked/.test(text)) {
+        const advice = row('app-control', ['Windows blocked some runtime files', 'Windows 拦截了运行组件'],
+            ['Smart App Control in Windows blocked files that FreeVideo needs, so FreeVideo cannot run on this computer.',
+             'Windows 的“智能应用控制”拦截了 FreeVideo 需要的文件，FreeVideo 无法在这台电脑上运行。'],
+            ['Smart App Control cannot make an exception for one program. FreeVideo can run only if it is turned off: search Windows for "Smart App Control" and open its settings.',
+             '智能应用控制不能为单个程序设置例外。只有关闭它，FreeVideo 才能运行：在 Windows 搜索中输入“智能应用控制”，打开它的设置。']);
+        advice.action += '\n' + t("Turning it off lowers Windows' protection against unknown programs. On some versions of Windows, it can be turned on again only by resetting Windows.",
+            '关闭后，Windows 对未知程序的防护会降低；在部分 Windows 版本上，关闭后只有重置 Windows 才能重新打开。');
+        return advice;
+    }
     // torchvision says this when its native library did not load: a missing or changed file, or a torchvision that
     // does not match the installed PyTorch. Repair compares the versions and puts the pinned files back.
     if (/ModuleNotFoundError|No module named|DLL load failed|operator torchvision::\w+ does not exist/i.test(text))
@@ -922,7 +975,7 @@ export function adviceFor(report, t, value) {
                 : silent ? t('FreeVideo is not responding', 'FreeVideo 没有响应') : t('Lost the connection to FreeVideo', '与 FreeVideo 的连接已断开'),
             // Not answered: the engine may already hold the task, so the next step is the timeout card's own (look in the
             // queue first) and not the plain "try again", which could queue it twice.
-            summary: stopped ? engineNotRunningText(t) : silent ? engineNotRespondingText(t) : connectionLostText(t), action: silent ? requestTimeoutAction(t, report.stage) : ''});
+            summary: stopped ? (stoppedFromLauncher() ? stoppedFromLauncherText(t) : engineNotRunningText(t)) : silent ? engineNotRespondingText(t) : connectionLostText(t), action: silent ? requestTimeoutAction(t, report.stage) : ''});
     }
     // A request that was not answered in time: the card says so and what to check, instead of a bare title.
     if (advice.kind === 'unknown' && ['submission', 'queue'].includes(report.stage)

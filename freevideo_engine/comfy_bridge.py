@@ -21,6 +21,7 @@ from .geometry import geometry
 from .comfy_environment import isolated_environment
 from .monitoring import save
 from . import interrupted_runs
+from . import stopped_run
 
 
 # Longer than the longest yield window of a speculative placement (idle_encoder.KEPT_YIELD_SECONDS when the
@@ -1151,6 +1152,7 @@ def progress_message(event):
     if name == 'first_pass_reused':
         done, total = event.get('completed_steps', 8), event.get('total', 11)
         return dict(label='Continuing from the preview' if event.get('source') == 'preview'
+                    else 'Using the first pass already done, continuing with the second pass' if event.get('source') == 'stopped_run'
                     else 'Reusing the completed first pass', phase='sampling', stage='first_pass_reused',
                     done=done, total=total, display_fraction=done / total, timing_phase='sampling',
                     estimated_step_seconds=None, step_elapsed_seconds=0., remaining_seconds=None,
@@ -1693,8 +1695,25 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     # installation's explicit caps, otherwise its live automatic policy.
     from .resource_settings import read as read_resources
     resources = read_resources(root, backend=machine.get('device_backend', 'cuda'))
-    run = Path(output_directory).resolve() / 'FreeVideo' / time.strftime('%Y-%m-%d', time.gmtime()) / uuid.uuid4().hex
-    run.mkdir(parents=True, exist_ok=False)
+    # Text-only two-pass videos alone: media, adapters, continuations and upscales always start anew.
+    request_identity = None
+    if (two_pass and not (force_regenerate or preview or upscale or work or continue_from is not None or fast_mode is not None)
+            and (export_inputs is None or getattr(export_inputs, 'text_only', False) is True)):
+        from .output_settings import command_option
+        try:
+            request_identity = stopped_run.identity(source, prompt=prompt, width=width, height=height, seconds=seconds,
+                frames=frames, seed=seed, base_steps=base_steps, refine_steps=refine_steps, step_cache=step_cache,
+                upscale_factor=upscale_factor, hide_tail=bool(hide_tail), allow_empty_prompt=allow_empty_prompt is True,
+                resources=resources, output=command_option(root), python=machine['python'], root=str(root))
+        except OSError:
+            pass
+    run = stopped_run.find(output_directory, request_identity) if request_identity else None
+    resuming = run is not None
+    if resuming:
+        stopped_run.set_aside(run)
+    else:
+        run = Path(output_directory).resolve() / 'FreeVideo' / time.strftime('%Y-%m-%d', time.gmtime()) / uuid.uuid4().hex
+        run.mkdir(parents=True, exist_ok=False)
     output = run / 'video.mp4'
     if prompt_rewrite_report:
         from .prompt_vlm.receipt import attach
@@ -1707,6 +1726,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                '--width', str(width), '--height', str(height), '--seconds', str(seconds), '--seed', str(seed),
                '--two-pass' if two_pass else '--no-two-pass',
                '--base-steps', str(base_steps), '--refine-steps', str(refine_steps)]
+    if resuming:
+        command.append('--resume-run')
     if allow_empty_prompt is True:
         command.append('--allow-empty-prompt')
     if step_cache is not None:
@@ -1749,6 +1770,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
              'command': command, 'output': str(output), 'source': str(source), 'resources': resources}
     if level is not None:
         state['level'] = level
+    if request_identity:
+        state['request_identity'] = request_identity
     fallback = pool_fallback()
     if fallback is not None:
         state['multi_gpu_fallback'] = fallback

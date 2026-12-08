@@ -5,6 +5,7 @@ from pathlib import Path
 import os
 import re
 import sys
+import zipfile
 
 from .long_paths import io_path, plain_text
 from .locking import ENGINE_BUSY, OWN_HOLDER, OWN_TASKS
@@ -533,6 +534,36 @@ def setup_command_failure(label, log, exit_code, report=None):
     return '\n'.join(lines) + STEP_OUTPUT + output
 
 
+BUNDLED_GIT_NOT_STARTED = 'The bundled Git could not start'
+
+
+def bundled_git_failure(message, archive, directory, names):
+    """The failed check of the unpacked Git, with what is on disk now compared with the verified archive.
+
+    Exit code 0xFFFFFFFF with no output means Windows ended the process or never ran it.
+    """
+    head, mark, output = message.partition(STEP_OUTPUT)
+    lines = []
+    for name in names:
+        try:
+            data = io_path(Path(directory) / name).read_bytes()
+        except FileNotFoundError:
+            lines.append(name + ': missing')
+            continue
+        except OSError as error:
+            lines.append('%s: present, could not be read: %s' % (name, error))
+            continue
+        try:
+            with zipfile.ZipFile(archive) as zipped:
+                same = 'matches' if zipped.read(name) == data else 'differs from'
+        except (OSError, KeyError, zipfile.BadZipFile) as error:
+            lines.append('%s: present, %d bytes, not compared: %s' % (name, len(data), error))
+            continue
+        lines.append('%s: present, %d bytes, %s the verified archive' % (name, len(data), same))
+    silent = re.search(r'portable-git-check \(exit code (?:4294967295|-1)\)', head) and not output.strip()
+    return '\n'.join(([BUNDLED_GIT_NOT_STARTED] if silent else []) + [head] + lines) + mark + output
+
+
 # uv's error for an interpreter that exists but cannot be started, as in
 # "error: Failed to run `C:\...\python.exe`" then "Caused by: <system language> (os error 5)".
 PYTHON_START_DENIED = r'Failed to run [^\n]*python[^\n]*\s+Caused by:[^\n]*(?:os error 5|WinError 5)\b'
@@ -569,6 +600,13 @@ def file_in_use(text):
 
 # Checked before free space: freeing space cannot fix a disk that cannot hold the installation.
 PLACE_RULES = (
+    (r'The bundled Git could not start', 'bundled-git-start',
+     ('The bundled Git could not start', '自带的 Git 未能启动'),
+     ('Security software may have stopped it. Add the FreeVideo folder to the exclusions in the security software '
+      '(for Windows Security: Virus & threat protection settings → Manage settings → Exclusions), then click '
+      '"Retry installation".',
+      '可能被安全软件拦下了。请把 FreeVideo 所在的文件夹加入安全软件的排除项（Windows 安全中心：病毒和威胁防护设置 → '
+      '管理设置 → 排除项），然后点击“重试安装”。')),
     (r'Git is unavailable\. Check the network connection', 'git-unavailable',
      ('Git could not be set up', '无法准备 Git'),
      ('Check the network connection and click Check again, or install the Apple Command Line Tools.',
@@ -621,6 +659,12 @@ PLACE_RULES = (
      ('This location cannot be used', '无法使用这个位置'),
      ('Windows does not let this account create folders in this location. Choose a folder in the user folder or on another drive.',
       'Windows 不允许当前账户在这个位置创建文件夹。请改选用户文件夹或其他硬盘上的文件夹。')),
+    # install.prepare_diffusers: an old source folder that can be neither read nor renamed.
+    (r'FreeVideo could not move a folder in the installation', 'folder-denied',
+     ('A folder in the installation could not be moved', '安装目录中有一个文件夹未能移动'),
+     ('Close all FreeVideo and ComfyUI windows, then delete or rename this folder (Windows may ask for '
+      'administrator permission) and click "Retry installation". Models and videos are not affected.',
+      '请关闭所有 FreeVideo 和 ComfyUI 窗口，删除这个文件夹或为它改名（Windows 可能要求管理员确认），然后点击“重试安装”。模型和视频不受影响。')),
     (r'Windows does not accept a folder name in the installation folder path', 'folder-name-invalid',
      ('A folder name in the install location is not valid', '安装位置中有无效的文件夹名'),
      ('A folder name in the install location contains a character Windows does not allow, is a name Windows '

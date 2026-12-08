@@ -29,15 +29,22 @@ export function upscaleSize(width, height) {
     return {width: width * 3 / 2, height: height * 3 / 2};
 }
 
-// The work's own picture: finished (not a preview), 24 fps, of a known length and with its saved request.
+// The work's own picture: finished (not a preview), at any frame rate, of a known length and with its saved request.
 export function upscaleSource(row) {
     const g = row?.geometry || {};
     if (!row || row.kind === 'image' || row.preview) return null;
-    if ((g.fps ?? 24) !== 24 || !Number.isSafeInteger(g.frames) || g.frames < 1) return null;
+    if (!Number.isSafeInteger(g.frames) || g.frames < 1) return null;
     // One step resamples with the prompt and seed saved with the work: a merged video has neither (4K does not need them).
     if (row.saved_request === false) return null;
     const size = upscaleSize(g.width, g.height);
-    return size && {...size, frames: g.frames};
+    return size && {...size, frames: framesOn24(g)};
+}
+
+// The step puts the pictures on its 24 fps clock (work_upscale.resample), so its length is the source's seconds times 24,
+// not the source's picture count.
+function framesOn24(g) {
+    const rate = Number.isFinite(g.fps) && g.fps > 0 && g.fps !== 24 ? g.fps : 24;
+    return Math.max(1, Math.round(g.frames * 24 / rate));
 }
 
 // The 4K size (frame_upscale.size): the long side 3840 and the other side in proportion on an 8-pixel grid, scaled down
@@ -66,17 +73,21 @@ export function fastSize(width, height) {
     return Math.min(w, h) >= 8 && Math.max(w, h) > Math.max(width, height) ? {width: w, height: h} : null;
 }
 
-// A finished 24 fps video the quick size makes larger. Like 4K, nothing is asked first and no saved request is needed.
+// A finished video, at any frame rate, the quick size makes larger. Like 4K, nothing is asked first and no saved request is
+// needed; every picture keeps its own time (frame_upscale.write).
 export function upscaleFastOffer(row) {
     const g = row?.geometry || {};
     if (!row || row.kind === 'image' || row.preview) return null;
-    if ((g.fps ?? 24) !== 24 || !Number.isSafeInteger(g.frames) || g.frames < 1) return null;
+    if (!Number.isSafeInteger(g.frames) || g.frames < 1) return null;
     return fastSize(g.width, g.height);
 }
 
 // The menu's times for a finished video (seconds or null for fast, detailed and 4k), from /freevideo/upscale-estimate.
-export async function upscaleTimes(fetchApi, width, height, frames) {
-    const response = await fetchApi('/freevideo/upscale-estimate?' + new URLSearchParams({width, height, frames}));
+// The small model takes every picture (`frames`); the detailed step takes `detailedFrames` on its 24 fps clock.
+export async function upscaleTimes(fetchApi, width, height, frames, detailedFrames = frames) {
+    const query = new URLSearchParams({width, height, frames});
+    if (detailedFrames !== frames) query.set('detailed_frames', detailedFrames);
+    const response = await fetchApi('/freevideo/upscale-estimate?' + query);
     if (!response.ok) return null;
     const reply = await response.json();
     return reply?.seconds && typeof reply.seconds === 'object' ? reply.seconds : null;
@@ -92,11 +103,11 @@ export function upscale4kOffer(row) {
 }
 
 // `read(width, height)` resolves to the longest single request in frames at that size, or null when not known;
-// `readTimes(width, height, frames)` to the rows' seconds for a source of that size and length ({fast, detailed, 4k}).
+// `readTimes(width, height, frames, detailedFrames)` to the rows' seconds for a source of that size and length ({fast, detailed, 4k}).
 export function createUpscaleOffer(read, readTimes = null) {
     const answers = new Map(), pending = new Map(), times = new Map(), timing = new Map();
     const key = size => `${size.width}x${size.height}`;
-    const timeKey = g => `${g.width}x${g.height}x${g.frames}`;
+    const timeKey = g => `${g.width}x${g.height}x${g.frames}x${framesOn24(g)}`;
     function ask(store, waiting, name, question, keep) {
         if (store.has(name)) return store.get(name);
         if (!waiting.has(name)) waiting.set(name, Promise.resolve().then(question).catch(() => null)
@@ -113,7 +124,7 @@ export function createUpscaleOffer(read, readTimes = null) {
         return Promise.all([
             ...[...sizes].map(([name, size]) => ask(answers, pending, name, () => read(size.width, size.height),
                 frames => Number.isSafeInteger(frames) ? frames : null)),
-            ...[...sources].map(([name, g]) => ask(times, timing, name, () => readTimes(g.width, g.height, g.frames),
+            ...[...sources].map(([name, g]) => ask(times, timing, name, () => readTimes(g.width, g.height, g.frames, framesOn24(g)),
                 value => value && typeof value === 'object' ? value : null))]);
     }
     // Seconds this row's kind ('fast', 'detailed', '4k') takes for this work here, or null when not known yet.
@@ -145,13 +156,16 @@ const ROW_USE = {
     '4k-alone': ['Upscales to 4K; sharper and closest to the original; a larger file. Make a larger copy as a new creation.', '放大到 4K，画面更清晰，和原片最接近；文件较大。生成一个更大的新作品，原作品不变。'],
 };
 
-// How long, in one number (menu rows are narrow): under a minute, whole minutes, then half hours.
-export function upscaleTime(seconds) {
-    if (!(Number.isFinite(seconds) && seconds > 0)) return null;
-    if (seconds < 60) return ['Under 1 min', '不到 1 分钟'];
+// How long, in one number (menu rows are narrow): under a minute, whole minutes, then half hours. `rate` appends the
+// 24 fps the detailed step always writes (or says it alone when the time is not known), for a source at another rate.
+// Every text is written out whole so each language's wording is collected as one string.
+export function upscaleTime(seconds, rate = false) {
+    if (!(Number.isFinite(seconds) && seconds > 0)) return rate ? ['24 fps', '24 帧/秒'] : null;
+    if (seconds < 60) return rate ? ['Under 1 min · 24 fps', '不到 1 分钟 · 24 帧/秒'] : ['Under 1 min', '不到 1 分钟'];
     const minutes = Math.round(seconds / 60);
-    if (minutes < 60) return ['About {minutes} min', '约 {minutes} 分钟', { minutes }];
-    return ['About {hours} h', '约 {hours} 小时', { hours: Math.round(seconds / 1800) / 2 }];
+    if (minutes < 60) return rate ? ['About {minutes} min · 24 fps', '约 {minutes} 分钟 · 24 帧/秒', { minutes }] : ['About {minutes} min', '约 {minutes} 分钟', { minutes }];
+    const hours = Math.round(seconds / 1800) / 2;
+    return rate ? ['About {hours} h · 24 fps', '约 {hours} 小时 · 24 帧/秒', { hours }] : ['About {hours} h', '约 {hours} 小时', { hours }];
 }
 export const UPSCALE_QUEUED = ['Queued. It appears in "Creations" when done.', '已加入队列，完成后在“作品”里。'];
 export const UPSCALE_FAILED = ['Could not start upscaling: ', '无法开始放大：'];
@@ -163,6 +177,6 @@ export function upscaleChoices(row, offer) {
         const size = `${larger.width} × ${larger.height}`;
         const label = kind === 'detailed' ? ['Upscale to {size} (detailed)', '放大到 {size}（精细）', { size }] : ['Upscale to {size}', '放大到 {size}', { size }];
         const use = ROW_USE[kind === '4k' && !detailed ? '4k-alone' : kind];
-        return {id, kind, width: larger.width, height: larger.height, options, label, use, note: upscaleTime(offer?.seconds?.(row, kind))};
+        return {id, kind, width: larger.width, height: larger.height, options, label, use, note: upscaleTime(offer?.seconds?.(row, kind), kind === 'detailed' && (row.geometry?.fps ?? 24) !== 24)};
     });
 }

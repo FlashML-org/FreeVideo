@@ -20,7 +20,7 @@ ApplicationWindow {
     property bool settingsOpen: false
     // Any dialog open: a hover tip of the page behind it is closed (the pointer stays on its control under the shade).
     readonly property bool dialogShown: adalnDialog.visible || settings.visible || modelDialog.visible || archivesDialog.visible || updateDialog.visible
-        || releaseNotesPopup.visible || diskDialogOpen || licensesOpen || cleanupConfirm || releaseConfirm || closePending || closeChoice !== "" || !!s.notice
+        || releaseNotesPopup.visible || diskDialogOpen || licensesOpen || cleanupConfirm || releaseConfirm || closePending || closeChoice !== "" || !!stopAsk || !!s.notice
     property bool terminalOpen: false
     property bool lanPasswordEditing: false
     function firstLanLink() { return s.access_links && s.access_links.length ? s.access_links[0] : "" }
@@ -35,6 +35,7 @@ ApplicationWindow {
     // could not be read); "" is no question.
     property string closeChoice: ""
     property string closePlace: "tray"
+    property var stopAsk: null
     property bool cleanupConfirm: false
     property bool releaseConfirm: false
     property bool accepted: false
@@ -116,6 +117,13 @@ ApplicationWindow {
             return metrics.advanceWidth(String(text || "")) <= room * 2
         }
         return fits(title, bodyMetrics) && fits(note, microMetrics)
+    }
+    // The records the report adds are shown before the save dialog; with none to add, the dialog opens at once.
+    function startReportExport() {
+        var record = backend.reportPreview()
+        if (!record) { backend.exportReport(); return }
+        reportPreviewText.text = record
+        reportPreview.open()
     }
     function deviceChangeSentence() {
         if (!s.device_change) return ""
@@ -440,6 +448,24 @@ ApplicationWindow {
         NumberAnimation { target: page; property: "opacity"; from: 0; to: 1; duration: 220; easing.type: Easing.OutCubic }
         NumberAnimation { target: pageShift; property: "y"; from: 8; to: 0; duration: 260; easing.type: Easing.OutCubic }
     }
+    function askStop() {
+        var choice = backend.stopChoice()
+        if (choice.kind === "idle") backend.action("stop-engine", false)
+        else if (choice.kind) stopAsk = choice
+    }
+    function stopQuestion(ask) {
+        if (!ask) return ""
+        var values = {count: ask.count}
+        if (ask.kind === "queued")
+            return ask.count === 1 ? t("1 video is waiting in the queue. Stopping FreeVideo removes it from the queue.", "队列中有 {count} 个视频在等待。停止 FreeVideo 后，它们会从队列中移除。", values)
+                                   : t("{count} videos are waiting in the queue. Stopping FreeVideo removes them from the queue.", "队列中有 {count} 个视频在等待。停止 FreeVideo 后，它们会从队列中移除。", values)
+        if (ask.kind === "both")
+            return ask.count === 1 ? t("A video is being generated and 1 more is waiting. Stopping FreeVideo interrupts the generation and removes the waiting one from the queue.", "正在生成视频，另有 {count} 个在排队。停止 FreeVideo 会中断这次生成，排队的视频也会移除。", values)
+                                   : t("A video is being generated and {count} more are waiting. Stopping FreeVideo interrupts the generation and removes the waiting ones from the queue.", "正在生成视频，另有 {count} 个在排队。停止 FreeVideo 会中断这次生成，排队的视频也会移除。", values)
+        if (ask.kind === "unknown")
+            return t("FreeVideo could not check whether a video is being generated. Stopping interrupts any generation in progress.", "未能确认是否有视频正在生成。停止会中断可能正在进行的生成。")
+        return t("A video is being generated. Stopping FreeVideo interrupts it.", "正在生成视频。停止 FreeVideo 会中断这次生成。")
+    }
     function askClose() {
         var choice = backend.closeChoice()
         if (choice) { closePlace = backend.returnPlace(); closeChoice = choice }
@@ -679,6 +705,10 @@ ApplicationWindow {
                         // Repair sets up again from the launcher's own engine, so it brings the update along.
                         FText { objectName: "repairUpdatesEngine"; visible: !!s.update.with_repair; Layout.fillWidth: true; color: theme.text
                                 text: t("Repair also updates the engine to {version}.", "修复时会一并更新到新版引擎 {version}。", {version: releaseVersion(currentRelease)}) }
+                        // The bundled Git did not start: the offline packages install without Git (README, Windows). Its own line under
+                        // the advice, above the buttons.
+                        FButton { objectName: "offlinePackagesLink"; visible: s.failure.kind === "bundled-git-start" && !!s.offline.runtime_supported; link: true; flat: true; flushLeft: true; Layout.maximumWidth: parent.width
+                                  text: t("Or use the offline packages, no Git needed ↗", "也可以改用离线安装包，不需要 Git ↗"); onClicked: backend.link("https://github.com/FlashML-org/FreeVideo" + (win.uiLanguage.indexOf("zh") === 0 ? "/blob/main/README.zh-CN.md" : "") + "#windows") }
                         Flow {
                             // No row (and no space for one) when the card has no button to show.
                             objectName: "failureActions"; visible: !notAFault && !crowdedFolderNoButtons; Layout.fillWidth: true; spacing: 8
@@ -706,12 +736,14 @@ ApplicationWindow {
                                       text: t("Download the latest ↗", "下载最新版 ↗"); onClicked: backend.link("https://github.com/FlashML-org/FreeVideo/releases/latest") }
                             FButton { objectName: "openUpdateFolder"; visible: s.failure.kind === "update-start-blocked" && !!s.failure.path; primary: !updateStartRefused
                                       text: t("Open download location", "打开下载位置"); onClicked: backend.openUpdateFolder() }
+                            FButton { objectName: "openDeniedFolder"; visible: s.failure.kind === "folder-denied" && !!s.failure.path; primary: true
+                                      text: t("Open folder location", "打开所在位置"); onClicked: backend.openDeniedFolder() }
                             FButton { objectName: "latestLauncherLink"; visible: s.failure.kind === "older-launcher" || (s.failure.kind === "update-start-blocked" && !updateStartRefused); flat: true
                                       text: t("Download the latest ↗", "下载最新版 ↗"); onClicked: backend.link("https://github.com/FlashML-org/FreeVideo/releases/latest") }
                             // A missing Visual C++ runtime: Microsoft's page, not the installer file itself; the person can fix it, so no report.
                             FButton { objectName: "vcRuntimeLink"; visible: s.failure.kind === "vc-runtime"
                                       text: t("Download runtime ↗", "下载运行库 ↗"); onClicked: backend.link("https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist") }
-                            FButton { objectName: "exportError"; visible: !diskFailure && !notAFault && s.failure.kind !== "model-folder-crowded"; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: backend.exportReport() }
+                            FButton { objectName: "exportError"; visible: !diskFailure && !notAFault && s.failure.kind !== "model-folder-crowded"; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: startReportExport() }
                             FButton { objectName: "reportProblem"; visible: s.failure.kind !== "model-folder-crowded" && !diskFailure && !notAFault && !setupStopped && !unsupportedGpu && s.failure.kind !== "port-taken" && s.failure.kind !== "comfy-restart" && s.failure.kind !== "comfy-folder" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
                         }
                         FButton {
@@ -1222,9 +1254,9 @@ ApplicationWindow {
                             objectName: "statusHead"
                             // Every title in English and Chinese and as this language shows it, measured in the title's own font: when the longest one no longer fits
                             // beside the icon, the icon moves above it so the title keeps one line, whatever the state.
-                            readonly property var titleTexts: ["FreeVideo is ready", "FreeVideo 已就绪", "Startup interrupted", "启动未完成", "Starting FreeVideo", "正在启动 FreeVideo", "FreeVideo stopped", "FreeVideo 已停止", "Restart FreeVideo", "请重启 FreeVideo", "Ready to launch", "准备就绪"]
+                            readonly property var titleTexts: ["FreeVideo is ready", "FreeVideo 已就绪", "Startup interrupted", "启动未完成", "Starting FreeVideo", "正在启动 FreeVideo", "FreeVideo stopped", "FreeVideo 已停止", "Restart FreeVideo", "请重启 FreeVideo", "Ready to launch", "准备就绪", "Stopping FreeVideo", "正在停止 FreeVideo"]
                             readonly property var shownTitles: [t("FreeVideo is ready", "FreeVideo 已就绪"), t("Startup interrupted", "启动未完成"), t("Starting FreeVideo", "正在启动 FreeVideo"),
-                                t("FreeVideo stopped", "FreeVideo 已停止"), t("Restart FreeVideo", "请重启 FreeVideo"), t("Ready to launch", "准备就绪")]
+                                t("FreeVideo stopped", "FreeVideo 已停止"), t("Restart FreeVideo", "请重启 FreeVideo"), t("Ready to launch", "准备就绪"), t("Stopping FreeVideo", "正在停止 FreeVideo")]
                             readonly property real titleNeed: { var f = statusTitle.font; return Math.max.apply(null, titleTexts.concat(shownTitles).concat([t("Check needed", "需要重新检查")]).map(function(x) { return Math.ceil(titleMetrics.advanceWidth(x)) })) }
                             readonly property bool stacked: titleNeed + 64 + columnSpacing > width
                             FontMetrics { id: titleMetrics; font: statusTitle.font }
@@ -1247,7 +1279,7 @@ ApplicationWindow {
                             ColumnLayout {
                                 Layout.fillWidth: true; spacing: 6
                                 // A failed start stays failed while another task (an import, a cleanup) runs: the controller's own tasks clear it first.
-                                FText { id: statusTitle; objectName: "statusTitle"; readonly property int titleIndex: s.status === "open" ? 0 : s.status === "failed" ? 1 : s.busy ? 2 : s.status === "restart-required" && s.engine_exit_text ? 3 : s.status === "restart-required" ? 4 : 5
+                                FText { id: statusTitle; objectName: "statusTitle"; readonly property int titleIndex: s.stopping ? 6 : s.status === "open" ? 0 : s.status === "failed" ? 1 : s.busy ? 2 : s.status === "restart-required" && s.engine_exit_text ? 3 : s.status === "restart-required" ? 4 : 5
                                     text: deviceCheck ? t("Check needed", "需要重新检查") : statusHead.shownTitles[titleIndex]; font.pixelSize: theme.section + 2; font.weight: Font.DemiBold; Layout.fillWidth: true }
                                 FText { objectName: "statusDetail"; text: deviceCheck ? deviceChangeSentence() : s.status === "open" ? s.url : s.status === "restart-required" && s.engine_exit_text ? holdNames(s.engine_exit_text) : s.status === "restart-required" ? t("Restart FreeVideo after the update, then choose \"Connect again\".", "更新后需重启 FreeVideo，再点“重新连接”。") : s.status === "failed" ? t("FreeVideo did not start. See the message above.", "FreeVideo 未能启动，原因见上方。") : t("Your models and environment are connected.", "已连接模型与运行环境。"); color: theme.muted; Layout.fillWidth: true
                                     // On a narrow window the address stays one line; the middle gives way so the host and the language tail stay readable.
@@ -1259,9 +1291,10 @@ ApplicationWindow {
                         FButton { objectName: "deviceChangeCheck"; visible: deviceCheck; primary: true; Layout.leftMargin: statusHead.stacked ? 0 : 64 + statusHead.columnSpacing; text: t("Check again", "重新检查"); enabled: s.can_repair; onClicked: backend.action("repair", false) }
                         FMeter { objectName: "statusMeter"; visible: s.busy && s.status !== "failed"; Layout.fillWidth: true; fraction: win.fraction(s.overall); active: visible }
                         RowLayout {
-                            visible: s.status === "open"; Layout.fillWidth: true; spacing: 8
+                            visible: s.status === "open" || !!s.stopping; enabled: !s.stopping; Layout.fillWidth: true; spacing: 8
                             FButton { text: t("Copy address", "复制地址"); onClicked: backend.copy(s.url) }
                             FButton { text: t("Show terminal", "查看终端"); flat: true; onClicked: terminalOpen = true }
+                            FButton { objectName: "stopEngine"; visible: !!s.can_stop_engine || !!s.stopping; text: t("Stop FreeVideo", "停止 FreeVideo"); flat: true; onClicked: askStop() }
                         }
                         Repeater {
                             model: (s.access_links || []).slice(0, 1)
@@ -1348,7 +1381,7 @@ ApplicationWindow {
                         Flow {
                             visible: s.image_pack.install.state === "failed" && !!s.image_pack.report_id
                             Layout.fillWidth: true; spacing: 8
-                            FButton { objectName: "imagePackExport"; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: backend.exportReport() }
+                            FButton { objectName: "imagePackExport"; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: startReportExport() }
                         }
                         FButton { objectName: "imagePackReport"; visible: s.image_pack.install.state === "failed" && s.image_pack.report_offered !== false; text: reportOpened((s.image_pack.detail || "") + (s.image_pack.report_line ? "\n" + s.image_pack.report_line : ""), t("Image pack", "图像模型包")) ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened((s.image_pack.detail || "") + (s.image_pack.report_line ? "\n" + s.image_pack.report_line : ""), t("Image pack", "图像模型包")); onClicked: backend.reportProblem(plainText((s.image_pack.detail || "") + (s.image_pack.report_line ? "\n" + s.image_pack.report_line : "")), plainText(t("Image pack", "图像模型包"))) }
                         FMeter {
@@ -1396,7 +1429,7 @@ ApplicationWindow {
                 anchors.fill: parent; anchors.leftMargin: 24; anchors.rightMargin: 24; spacing: 10
                 FButton { objectName: win.narrow ? "" : "backButton"; text: t("Back", "上一步"); flat: true; visible: s.page === "models" || s.page === "progress"; enabled: !s.busy; onClicked: backend.action("back", false) }
                 Item { Layout.fillWidth: true }
-                FButton { visible: s.busy && !s.cleanup.busy; text: t("Pause", "暂停"); onClicked: backend.action("stop", false) }
+                FButton { visible: s.busy && !s.cleanup.busy && !s.stopping; text: t("Pause", "暂停"); onClicked: backend.action("stop", false) }
                 FButton { objectName: win.narrow ? "" : "launchInstalledButton"; visible: updateFirst && s.retry_kind !== "launch"; flat: true; text: t("Launch current version", "启动当前版本"); onClicked: backend.action("primary", accepted) }
                 FButton {
                     objectName: win.narrow ? "" : "primaryButton"; primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard && !deviceCheck; implicitWidth: Math.max(160, contentItem.implicitWidth+40); implicitHeight: theme.heightLg; waiting: !!s.setup_job_wait
@@ -1423,7 +1456,7 @@ ApplicationWindow {
                 FButton {
                     id: pauseButton; anchors.left: backButton.visible ? backButton.right : parent.left; anchors.leftMargin: backButton.visible ? 8 : 0
                     y: (parent.height - height) / 2
-                    visible: s.busy && !s.cleanup.busy; text: t("Pause", "暂停"); onClicked: backend.action("stop", false)
+                    visible: s.busy && !s.cleanup.busy && !s.stopping; text: t("Pause", "暂停"); onClicked: backend.action("stop", false)
                 }
                 // After a failed start, "Retry launch" already starts the installed version: one button, and the update banner leads.
                 // Other retries (an import) start something else, so this one stays.
@@ -1474,7 +1507,7 @@ ApplicationWindow {
             Flow {
                 Layout.fillWidth: true; spacing: 6
                 FButton { text: t("Copy log", "复制日志"); flat: true; implicitHeight: 28; leftPadding: 8; rightPadding: 8; font.pixelSize: theme.micro; onClicked: backend.copyLog() }
-                FButton { text: t("Export report", "导出报告"); flat: true; implicitHeight: 28; leftPadding: 8; rightPadding: 8; font.pixelSize: theme.micro; enabled: s.report.status !== "running"; onClicked: backend.exportReport() }
+                FButton { text: t("Export report", "导出报告"); flat: true; implicitHeight: 28; leftPadding: 8; rightPadding: 8; font.pixelSize: theme.micro; enabled: s.report.status !== "running"; onClicked: startReportExport() }
                 FButton { text: t("Clear", "清空"); flat: true; implicitHeight: 28; implicitWidth: 64; leftPadding: 8; rightPadding: 8; font.pixelSize: theme.micro; onClicked: backend.clearTerminal() }
             }
             FText { Layout.fillWidth: true; font.pixelSize: theme.micro; color: theme.muted; text: t("Copy or export the full log with private information hidden.", "可复制或导出完整日志，隐私信息已隐藏。") }
@@ -1869,7 +1902,7 @@ ApplicationWindow {
                             Flow {
                                 Layout.fillWidth: true; spacing: 8
                                 FButton { text: t("Copy details", "复制详情"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; onClicked: backend.copy(s.error) }
-                                FButton { text: t("Export report", "导出报告"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; enabled: s.report.status !== "running"; onClicked: backend.exportReport() }
+                                FButton { text: t("Export report", "导出报告"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; enabled: s.report.status !== "running"; onClicked: startReportExport() }
                                 FButton { objectName: "settingsReportProblem"; visible: !unsupportedGpu && s.failure.kind !== "comfy-folder" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
                             }
                             FText {
@@ -2299,6 +2332,46 @@ ApplicationWindow {
         }
     }
 
+    FPopup {
+        id: reportPreview; objectName: "reportPreview"
+        width: Math.min(640, win.width - 32); height: Math.min(560, win.height - 32); closePolicy: Popup.CloseOnEscape
+        onOpened: reportPreviewSave.forceActiveFocus()
+        contentItem: ColumnLayout {
+            spacing: 12
+            FText { text: t("Report contents", "报告内容"); font.pixelSize: theme.section; font.weight: Font.DemiBold; Layout.fillWidth: true }
+            FText {
+                objectName: "reportPreviewNote"; Layout.fillWidth: true; color: theme.muted
+                text: t("The report includes the record below of the most recent generations, exactly as it will be saved. The other files in the report are the usual diagnostic files.",
+                        "报告会附带下面这份最近几次生成的记录，内容与保存的完全一致。报告里的其他文件是常规的诊断文件。")
+            }
+            // The record in a box of its own that scrolls by itself, apart from the sentence above it.
+            Rectangle {
+                objectName: "reportPreviewBox"; Layout.fillWidth: true; Layout.fillHeight: true
+                radius: theme.radiusSm; color: theme.bg; border.color: theme.border
+                ScrollView {
+                    ScrollBar.vertical: FScrollBar {}
+                    ScrollBar.horizontal: FScrollBar {}
+                    anchors.fill: parent; anchors.margins: 6; clip: true
+                    TextArea {
+                        id: reportPreviewText; objectName: "reportPreviewText"; textFormat: TextEdit.PlainText
+                        readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap; color: theme.muted; selectionColor: theme.accentDim
+                        font.family: theme.mono; font.pixelSize: theme.micro; background: null
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Item { Layout.fillWidth: true }
+                FButton { objectName: "reportPreviewCancel"; text: t("Cancel", "取消"); flat: true; onClicked: reportPreview.close() }
+                FButton {
+                    id: reportPreviewSave; objectName: "reportPreviewSave"; text: t("Save report", "保存报告"); primary: true
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                    onClicked: { reportPreview.close(); backend.exportReport() }
+                }
+            }
+        }
+    }
     FDialog {
         objectName: "cleanupConfirmation"; visible: cleanupConfirm
         title: t("Clean download cache?", "清理下载缓存？")
@@ -2326,6 +2399,14 @@ ApplicationWindow {
         acceptText: t("Pause and close", "暂停并退出"); rejectText: t("Keep working", "继续处理"); destructive: true
         onAccepted: { closePending = false; exitAfterQuestions() }
         onRejected: closePending = false
+    }
+    FDialog {
+        objectName: "stopEngineDialog"; visible: !!stopAsk
+        title: t("Stop FreeVideo?", "停止 FreeVideo？")
+        text: stopQuestion(stopAsk)
+        acceptText: t("Stop", "停止"); rejectText: t("Cancel", "取消"); destructive: true
+        onAccepted: { stopAsk = null; backend.action("stop-engine", false) }
+        onRejected: stopAsk = null
     }
     FDialog {
         objectName: "closeChoiceDialog"; visible: closeChoice !== ""

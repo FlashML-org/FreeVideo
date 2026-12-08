@@ -41,6 +41,19 @@ def _check(shape, value):
         raise SessionError('invalid_request', 'Invalid session fields', details=error.errors) from None
 
 
+def _saved_shapes():
+    """What a saved file is read with. A newer FreeVideo may save longer messages and names than this one writes;
+    they are read in full, so a conversation does not disappear after going back a version."""
+    meta, event = deepcopy(schema.session_metadata()), deepcopy(schema.session_event(stored=True))
+    meta['properties']['title'] = schema.nullable(dict(type='string'))
+    for variant in event['oneOf']:
+        kind = variant['properties']['type']['const']
+        name = dict(message='text', control='title').get(kind)
+        if name:
+            variant['properties'][name] = dict(type='string')
+    return meta, event
+
+
 def _invalid(field, allowed):
     return SessionError('invalid_request', 'Invalid session event',
                         details=[schema.diagnostic(field, allowed, None)])
@@ -127,7 +140,8 @@ class Sessions:
             meta = json.loads(first)
             if meta.get('session') != sid:
                 raise _invalid('/session', 'the session id of the saved file')
-            _check(schema.session_metadata(), meta)
+            saved_meta, saved_event = _saved_shapes()
+            _check(saved_meta, meta)
             self._meta[sid] = dict(id=sid, title=meta['title'], created_at=meta['created_at'],
                 updated_at=meta['created_at'], client=meta['client'], last_seq=0, stopped=False)
             self._ids[sid] = {}
@@ -141,8 +155,9 @@ class Sessions:
                     break
                 try:
                     event = json.loads(row)
-                    _check(schema.session_event(stored=True), event)
-                    if event['seq'] != self._meta[sid]['last_seq'] + 1:
+                    _check(saved_event, event)
+                    # A row that cannot be read is skipped alone; only a number already read is not read again.
+                    if event['seq'] <= self._meta[sid]['last_seq']:
                         continue
                 except (ValueError, UnicodeDecodeError, SessionError):
                     # Also skips an interrupted tail separated by a later append.
@@ -365,7 +380,8 @@ class Sessions:
 
     def _events(self, sid, after, limit):
         rows = []
-        expected = 1
+        last = 0
+        _, saved_event = _saved_shapes()
         with self._path(sid).open('rb') as stream:
             stream.readline()
             for line in stream:
@@ -373,12 +389,12 @@ class Sessions:
                     break
                 try:
                     row = json.loads(line)
-                    if not isinstance(row, dict) or row.get('seq') != expected:
+                    _check(saved_event, row)
+                    if row['seq'] <= last:
                         continue
-                    _check(schema.session_event(stored=True), row)
                 except (ValueError, UnicodeDecodeError, SessionError):
                     continue
-                expected += 1
+                last = row['seq']
                 if row['seq'] > after:
                     rows.append(row)
                     if len(rows) >= limit:

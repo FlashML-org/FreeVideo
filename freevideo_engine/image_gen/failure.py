@@ -20,7 +20,7 @@ from .loras import ERRORS as LORA_ERRORS, MESSAGES as LORA_MESSAGES
 
 
 ERRORS = frozenset(('no_memory', 'small_memory', 'busy_video', 'busy', 'pack_missing', 'model_unavailable', 'model_unreadable',
-                    'device_unavailable', 'gpu_kernels_failed', 'worker_exit', 'timeout', 'cancelled', 'disk_full',
+                    'device_unavailable', 'gpu_kernels_failed', 'worker_exit', 'worker_stuck', 'timeout', 'cancelled', 'disk_full',
                     'invalid_request', 'invalid_prompt', 'invalid_dimensions', 'invalid_seed', 'too_many_images', 'output_unwritable',
                     'invalid_media', 'invalid_points', 'segment_not_installed', 'generation_failed')) | LORA_ERRORS
 NO_REPORT = frozenset(('small_memory', 'busy', 'invalid_request', 'invalid_prompt', 'invalid_dimensions', 'invalid_seed',
@@ -53,6 +53,8 @@ MESSAGES = {
                            '显卡的计算检查未通过。请更新显卡驱动后重新启动 FreeVideo；如仍未通过，请下载报告并提交问题。'),
     'worker_exit': ('Image generation stopped unexpectedly. Try again.',
                    '图像生成意外停止，请重试。'),
+    'worker_stuck': ('The previous FreeVideo background process has not closed, so this image was not started. Wait a moment and try again. If it happens again, restart FreeVideo.',
+                    '上一个 FreeVideo 后台进程还没有结束，这张图片未能开始生成。请稍后重试；如再次出现，请重启 FreeVideo。'),
     'timeout': ('This image took too long and was stopped. Try again.',
                '这张图片用时过长，已停止。请重试。'),
     'disk_full': ('Saving the image failed: the disk is full. Free some space, then generate again.',

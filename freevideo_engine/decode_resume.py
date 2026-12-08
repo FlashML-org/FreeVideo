@@ -269,6 +269,23 @@ def save_refine_input(value, artifacts, torch):
         temporary.unlink(missing_ok=True)
 
 
+def keep_refine_input(source, artifacts):
+    """A reused first pass as this attempt's own retained input: a link where the disk allows one."""
+    artifacts = Path(artifacts)
+    artifacts.mkdir(parents=True, exist_ok=True)
+    target = artifacts / 'refine-input.pt'
+    target.unlink(missing_ok=True)
+    try:
+        os.link(source, target)
+    except OSError:
+        temporary = artifacts / 'refine-input.copy.tmp'
+        try:
+            shutil.copyfile(source, temporary)
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def save_first_pass(value, artifacts, torch):
     """Retain a preview's first pass atomically: the input of a later upscale."""
     artifacts = Path(artifacts)

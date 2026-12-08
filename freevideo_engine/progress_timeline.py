@@ -221,6 +221,7 @@ LABEL_KEYS = frozenset((
     'Reusing prompt cache',
     'Reusing text encoder',
     'Reusing the completed first pass',
+    'Using the first pass already done, continuing with the second pass',
     'Sampling',
     'Sampling # / #',
     'Sampling # / # · #%',

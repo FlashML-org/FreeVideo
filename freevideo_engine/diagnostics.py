@@ -65,6 +65,16 @@ LORA_FILE_ERROR = re.compile(r'(\bThe LoRA \\*")[^\n]*?(\\*" is (?:not in your C
 LORA_FILE_PLACEHOLDER = re.compile(r'\bThe LoRA "<LoRA file>"( is (?:not in your ComfyUI loras folders|not a \.safetensors file))')
 
 
+# A LoRA file is named by the person (often after a face or a client). Its field says what it is, and so does the
+# folder it is read from: `loras`, whatever stands under it. Other weight files (the models) keep their names.
+LORA_LABEL = '<LoRA>'
+LORA_KEYS = frozenset(('lora', 'loras', 'lora_name', 'lora_names', 'lora_file', 'lora_files', 'lora_path', 'lora_paths'))
+LORA_ROW_KEYS = frozenset(('name', 'file', 'path', 'lora'))
+LORA_SUFFIX = r'\.(?:safetensors|ckpt|pt)\b'
+_PART = r'[^\\/\n"\'<>|:*?]+'   # one component of a path, spaces included
+LORA_IN_FOLDER = re.compile(r'(?i)(?<![A-Za-z0-9])(loras[\\/]+)(?:' + _PART + r'[\\/]+)*?' + _PART + '?(' + LORA_SUFFIX + ')')
+
+
 def plain_lora_file(text):
     """A report keeps the placeholder; text a person reads says "the selected LoRA file" instead of a template mark."""
     return LORA_FILE_PLACEHOLDER.sub(r'The selected LoRA file\1', text)
@@ -90,6 +100,7 @@ class Redactor:
         self.prompts = set()
         self.secrets = set()
         self.files = set()
+        self.loras = set()
         self.names = set()
         self.known = set()   # what a person called things, as written (lower case, spaces joined)
 
@@ -120,6 +131,14 @@ class Redactor:
                 if self._own_name(item) and (lowered in NAME_KEYS or (lowered == 'name' and parent not in MACHINE_KEYS)):
                     result[key] = self.NAME_LABEL
                     continue
+                if lowered in LORA_KEYS or (parent in ('loras', 'adapters') and lowered in LORA_ROW_KEYS):
+                    if isinstance(item, str):
+                        result[key] = self._lora(item)
+                        continue
+                    if isinstance(item, list):
+                        result[key] = [self._lora(one) if isinstance(one, str) else self.structured(one, 'loras')
+                                       for one in item]
+                        continue
                 if key.lower() in ('prompt', 'negative_prompt', 'prompt_text'):
                     if isinstance(item, str) and item:
                         self.prompts.add(item)
@@ -221,6 +240,20 @@ class Redactor:
             self.prompts.update(self._spellings(text))
             self.prompts.update(line for line in text.splitlines() if line.strip())
 
+    def _lora(self, item):
+        """The value of a field that names a LoRA, as `<LoRA>` with its extension; the name is learned, so that logs
+        and errors that repeat it lose it too."""
+        base = re.split(r'[\\/]', item.rstrip('\\/'))[-1]
+        if not base or base.startswith('<') or base == 'None':
+            return item
+        found = re.search('(?i)' + LORA_SUFFIX + '$', base)
+        suffix = found.group(0) if found else ''
+        stem = base[:len(base) - len(suffix)]
+        if suffix and len(base) > len(suffix):
+            self.loras.update((spelling, LORA_LABEL + suffix) for spelling in self._spellings(base))
+        self._learn_name(stem)
+        return LORA_LABEL + suffix
+
     @staticmethod
     def _spellings(text):
         return {text, repr(text)[1:-1], json.dumps(text, ensure_ascii=True)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
@@ -246,6 +279,9 @@ class Redactor:
         """The text with what must not leave removed. `engine`: the text is a section the engine wrote (a log, a diagnostic
         field), where its own sentences keep a name's word (engine_text); any other text hides a name wherever it stands."""
         value = plain_text(value)
+        for name, label in sorted(self.loras, key=lambda pair: len(pair[0]), reverse=True):
+            value = value.replace(name, label)
+        value = LORA_IN_FOLDER.sub(r'\1<LoRA>\2', value)
         for name in sorted(self.files, key=len, reverse=True):
             value = value.replace(name, long_paths.media_name(name) if name in self.files and name[-1:] != '\\' else name)
         for prompt in sorted(self.prompts, key=len, reverse=True):
@@ -273,6 +309,7 @@ class Redactor:
         # The callback returns only a stable placeholder and the final path
         # component, which is enough to identify a binary/config/log while
         # removing usernames, drive letters, mounts and parent directories.
+        value = long_paths.media_references_removed(value)
         value = ABSOLUTE_PATH.sub(self._path_match, value)
         # A picture, clip or sound a person named: its kind and the reason stay, the name does not.
         return long_paths.media_names_removed(value)
@@ -456,7 +493,81 @@ def windows_state(bootstrap):
             'bootstrap_log': plain(bootstrap / 'bootstrap.log') if bootstrap is not None else None}
 
 
-def collect(root, config, run, output, *, complete=False, extra_files=(), notes='', progress=None):
+GENERATIONS_ENTRY = 'generations/recent.json'
+GENERATIONS_KEPT = 5
+GENERATION_FILE_LIMIT = 32 * 1024 * 1024
+
+
+def _generation_outputs(root, comfy):
+    """The ComfyUI output folders this installation can have written into."""
+    folders = []
+    if comfy is not None:
+        folders += [Path(comfy) / 'output', Path(comfy) / 'ComfyUI' / 'output']
+    if root is not None:
+        try:
+            raw, truncated = read_bounded(io_path(Path(root) / 'machine.json'))
+            recorded = None if truncated else json.loads(raw).get('comfy_root')
+        except (OSError, ValueError, AttributeError):
+            recorded = None
+        if isinstance(recorded, str) and recorded:
+            folders.append(Path(recorded) / 'output')
+        if Path(root).name == 'FreeVideo-engine':
+            folders.append(Path(root).parent / 'output')
+    return folders
+
+
+def recent_generations(root, comfy=None):
+    """The newest generations' technical record, newest first. Each row is built field by field from numbers and
+    fixed labels (diagnostic_summary.summary_report); no text of a request, error or file name is carried over."""
+    from .diagnostic_summary import summary_report, _failure_kind, _label
+    found = {}
+    for folder in _generation_outputs(root, comfy):
+        try:
+            for run in io_path(Path(folder) / 'FreeVideo').glob('*/*'):
+                if is_link(run) or is_link(run.parent):
+                    continue
+                for name in ('video.debug.json', 'video.live.debug.json'):
+                    path = run / name
+                    if path.is_file() and not is_link(path):
+                        found[os.path.normcase(str(path.resolve()))] = (path.stat().st_mtime, path)
+                        break
+        except OSError:
+            continue
+    rows = []
+    for written, path in sorted(found.values(), key=lambda item: item[0], reverse=True):
+        try:
+            if path.stat().st_size > GENERATION_FILE_LIMIT:
+                continue
+            report = json.loads(path.read_bytes())
+            row = summary_report(report)
+            version = (report.get('runtime_code') or {}).get('version')
+            row.pop('version', None)
+            if _label(version):
+                row['version'] = version
+            message = ((report.get('engine') or {}).get('error') or (report.get('bridge') or {}).get('error'))
+            if message:
+                row['error_kind'] = ('invalid_pixels' if 'video decoder produced invalid pixels' in str(message)
+                                     else _failure_kind(message))
+        except Exception:
+            # A damaged or unfamiliar report is left out; the export itself must not fail over one.
+            continue
+        row['written_epoch'] = int(written)
+        rows.append(row)
+        if len(rows) == GENERATIONS_KEPT:
+            break
+    return rows
+
+
+def generations_record(root, comfy=None):
+    """The exact bytes of the report's generations entry; empty when there is none. A caller that shows them
+    before saving passes the same bytes to collect, so what was read is what is written."""
+    rows = recent_generations(root, comfy)
+    if not rows:
+        return b''
+    return (json.dumps(dict(generations=rows), ensure_ascii=False, indent=1, sort_keys=True) + '\n').encode('utf-8')
+
+
+def collect(root, config, run, output, *, complete=False, extra_files=(), notes='', progress=None, generations=None):
     """root None: no installation folder has been chosen. The report then holds only what belongs to the launcher and this
     computer (its logs, the error shown, the graphics and system summary); nothing is read from any installation folder."""
     installed = root is not None
@@ -496,6 +607,16 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
             manifest['payload_bytes'] += len(data)
             if progress is not None:
                 progress(len(manifest['files']))
+
+        # Written as given, not rewritten: these are the bytes the person was shown. First, so that a bounded
+        # collection never leaves them out.
+        if generations is None:
+            generations = generations_record(root) if installed else b''
+        if generations:
+            archive.writestr(GENERATIONS_ENTRY, generations)
+            manifest['files'].append({'file': GENERATIONS_ENTRY, 'bytes': len(generations), 'truncated': False,
+                                      'sha256': hashlib.sha256(generations).hexdigest()})
+            manifest['payload_bytes'] += len(generations)
 
         def add_path(name, path):
             if Path(path).name.lower() in SENSITIVE_FILES:
@@ -675,7 +796,9 @@ def main(argv=None):
     if args.out is None:
         args.out = args.root / '.freevideo' / 'diagnostics' / ('freevideo-diagnostics-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '.zip')
     try:
-        result = collect(args.root, args.config or args.root / 'machine.json', args.run, args.out, complete=args.full)
+        # No generation records here: they are added only where they can be shown before the file is saved.
+        result = collect(args.root, args.config or args.root / 'machine.json', args.run, args.out, complete=args.full,
+                         generations=b'')
     except (OSError, ValueError) as error:
         print('Diagnostics could not be written: ' + str(error), file=sys.stderr)
         return 1

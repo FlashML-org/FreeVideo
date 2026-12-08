@@ -114,7 +114,7 @@ def count_decoded_clips(vae, latent_frames, progress):
 
 
 def render_rgb(vae, latents, pixel_mean, pixel_std, path, progress=None, wide_path=None):
-    """Write exact uint8 output a temporal clip at a time; retain partial data.
+    """Write exact uint8 output a temporal clip at a time; retain partial data, except invalid frames.
 
     With wide_path, the same frames are also written there as 16-bit RGB, from the
     float values and not from the uint8 ones (the optional 10-bit file).
@@ -123,6 +123,7 @@ def render_rgb(vae, latents, pixel_mean, pixel_std, path, progress=None, wide_pa
     from pathlib import Path
     import numpy as np
     import torch
+    from .decoded_pixels import InvalidPixels, count_invalid
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.stem + '.partial.npy')
@@ -138,11 +139,12 @@ def render_rgb(vae, latents, pixel_mean, pixel_std, path, progress=None, wide_pa
         wide = open_store(wide_path, *shape[:3])
     mean = torch.tensor(pixel_mean).view(1, -1, 1, 1, 1)
     std = torch.tensor(pixel_std).view(1, -1, 1, 1, 1)
-    timings = dict(video_decode_seconds=0., video_postprocess_seconds=0., decoded_artifact_save_seconds=0.)
+    timings = dict(video_decode_seconds=0., video_postprocess_seconds=0., decoded_artifact_save_seconds=0.,
+                   decoded_nonfinite_values=0)
     offset = 0
     iterator = iter_decoded_chunks(vae, latents)
     started = time.perf_counter()
-    complete = False
+    complete = invalid = False
     try:
         while True:
             tick = time.perf_counter()
@@ -155,7 +157,9 @@ def render_rgb(vae, latents, pixel_mean, pixel_std, path, progress=None, wide_pa
             timings['video_decode_seconds'] += time.perf_counter() - tick
             tick = time.perf_counter()
             for start in range(0, video.shape[2], 8):
-                part = (video[:, :, start:start + 8].float() * std + mean).clamp_(0, 1)
+                part = video[:, :, start:start + 8].float() * std + mean
+                timings['decoded_nonfinite_values'] += count_invalid(part, 2, offset)
+                part.nan_to_num_(nan=0., posinf=1., neginf=0.).clamp_(0, 1)
                 rgb = (part[0].permute(1, 2, 3, 0) * 255).round().to(torch.uint8)
                 mapping[offset:offset + len(rgb)] = rgb.numpy()
                 if wide is not None:
@@ -174,6 +178,9 @@ def render_rgb(vae, latents, pixel_mean, pixel_std, path, progress=None, wide_pa
         if offset != count:
             raise ValueError('Streamed VAE output length differs from its original temporal plan')
         complete = True
+    except InvalidPixels:
+        invalid = True
+        raise
     finally:
         iterator.close()
         mapping.flush()
@@ -185,6 +192,9 @@ def render_rgb(vae, latents, pixel_mean, pixel_std, path, progress=None, wide_pa
                 # A failed or cancelled decode leaves no multi-gigabyte 16-bit store behind.
                 from .video_10bit import discard_store
                 discard_store(None, wide_path)
+        if invalid:
+            # Frames that are not numbers are of no use to keep.
+            temporary.unlink(missing_ok=True)
     temporary.replace(path)
     # Keep one mapped uint8 plane for the original encoder; no full float video
     # or second RGB copy is materialized. The caller owns this mapping's life.

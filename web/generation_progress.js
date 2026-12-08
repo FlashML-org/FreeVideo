@@ -15,6 +15,14 @@ export const duration = value => {
 };
 
 const progressFields = ['phase', 'stage', 'timing_phase', 'label', 'done', 'total', 'block'];
+// Why an upscale used the quick route (route_note, a code from the engine; the sentences are the engine's own FRAME_ROUTE).
+// An unknown code says nothing.
+const ROUTE_NOTES = {
+    no_request: ['This video cannot use the detailed upscale, so it uses the quick one: it has no saved prompt and seed.', '这段视频不能用精细放大，已改用快速放大：它没有保存提示词和种子。'],
+    size_step: ['This video cannot use the detailed upscale, so it uses the quick one: its width or height is not a multiple of 64.', '这段视频不能用精细放大，已改用快速放大：它的宽或高不是 64 的倍数。'],
+    clip_short: ['This video cannot use the detailed upscale, so it uses the quick one: it is too short.', '这段视频不能用精细放大，已改用快速放大：它的时长太短。'],
+    sound_short: ['This video cannot use the detailed upscale, so it uses the quick one: its sound ends before its pictures.', '这段视频不能用精细放大，已改用快速放大：它的声音比画面先结束。'],
+};
 // The approved substage sentences. Unknown engine labels never reach the UI.
 const SUBACTIVITY = {
     start: ['Starting generation', '正在启动生成'],
@@ -28,6 +36,8 @@ const SUBACTIVITY = {
     load: ['Loading the video model', '正在载入视频模型'],
     // A Mac second pass waiting up to a minute for memory other processes give back (macos_stages.fitting_compute).
     memory_wait: ['Waiting for free memory before the second pass', '正在等待可用内存，随后开始二采'],
+    // A stopped video made again from the first pass its folder kept (stopped_run).
+    first_kept: ['Using the first pass already done, continuing with the second pass', '沿用上次已完成的一采，接着做二采'],
     first: ['Running the first step (it takes longer the first time a size is used or after an update)',
         '正在进行第一步（首次使用这个尺寸或更新后，第一步要多花一些时间）'],
     upscale: ['Upscaling the video', '正在放大画面'],
@@ -145,7 +155,7 @@ const LABEL_ACTIVITY = {
     load: ['Loading the video model', 'Loading video model', 'Loading native MPS model', 'Loading cached video model',
         'Preparing offloaded weight storage', 'Video model ready', 'Loading LoRAs', 'Preparing two-pass upscaler',
         'Low-memory mode for this GPU', 'Waiting for free memory before the second pass'],
-    refine: ['Upscaling before the second pass', 'Continuing from the preview', 'Reusing the completed first pass'],
+    refine: ['Upscaling before the second pass', 'Continuing from the preview', 'Reusing the completed first pass', 'Using the first pass already done, continuing with the second pass'],
     decode: ['Loading video VAE', 'Decoding video and audio', 'Decoding the video', 'Decoding video tiles',
         'Loading and decoding audio', 'Processing video colors', 'Decoding audio',
         'Reusing completed sampling · retrying video and audio decoding',
@@ -261,6 +271,7 @@ function baseActivityLabel(message, t, plan = {}, secondPass = false, references
         load: 'load', decode: 'decode', save: 'save',
     }[phase] || labelActivities.get(message.stage);
     if (!key) return null;
+    if (message.label === SUBACTIVITY.first_kept[0]) return {key: 'upscale', text: t(...SUBACTIVITY.first_kept)};
     if (key === 'refine') return {key: 'upscale', text: t('Second pass · upscaling', '二采 · 放大')};
     // Named encoder and post-sampling events stay distinct, even before a pause.
     const substage = SUBACTIVITY_LABELS[message.label] || (key === 'reference' ? 'reference' : null);
@@ -543,7 +554,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
     // The picture and its hint share one block, so a short stage can put the text on one line above it.
     const pictureBox = el('div', 'fv-generation-picture'); pictureBox.append(frames);
     element.append(heading, track, label, mini, pictureBox, times, late, compatibilityNote, status, live);
-    let recovery = '', lowMemory = false, compatibility = null, samplingPlan = {}, secondPass = false, references = false, splitFailed = null;
+    let recovery = '', lowMemory = false, routeNote = '', compatibility = null, samplingPlan = {}, secondPass = false, references = false, splitFailed = null;
     let hasHeartbeat = false;
     // Mac: the unified-memory notice of this request, and whether its first pass has ended.
     let memoryTight = null, firstPassOver = false;
@@ -1006,10 +1017,10 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         } else { decodeMinutes = null; decodeMinutesAt = -Infinity; }
         const decodeEta = decodeMinutes === null ? '' : t('About {decodeMinutes} min left', '还需约 {decodeMinutes} 分钟', { decodeMinutes });
         const progressText = [paused ? pauseText : '', decodeEta].filter(Boolean).join(t(' · ', '，'));
-        const level = ended ? '' : recovery ? 'retry' : paused ? 'pause'
+        const level = ended ? (routeNote && overall.status === 'complete' ? 'route' : '') : recovery ? 'retry' : paused ? 'pause'
             : lowMemory ? 'memory' : memoryTight ? 'unified-memory' : automatic ? 'automatic'
                 : compatibility && compatibility.level > 0 ? 'compatibility' : trims.size ? 'notice'
-                    : splitFailed && !progressText ? 'split' : '';
+                    : splitFailed && !progressText ? 'split' : routeNote ? 'route' : '';
         const explanation = {retry: recovery,
             pause: progressText,
             memory: t('This video\'s size and length do not fit in GPU memory, so some data is kept in RAM. It will take longer than usual, but it will finish.',
@@ -1026,6 +1037,8 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
                 '已开启兼容性设置，生成会较慢。') : '',
             automatic: compatibilityText,
             notice: trimStatus([...trims.values()], t),
+            // The reason and the long decode's time left are both said; the reason never pushes the time out.
+            route: routeNote ? [t(...ROUTE_NOTES[routeNote]), decodeEta && decodeEta + t('.', '。')].filter(Boolean).join(t(' ', '')) : '',
             // A long video whose part descriptions could not be written: the server's own words stay in the report.
             split: splitFailed === 'model_missing' ? t('Prompt model not installed. The prompt is split across the parts by sentence.', '未安装提示词模型，提示词按句子顺序分到各段')
                 : t('The prompt is split across the parts by sentence.', '提示词按句子顺序分到各段')}[level] || (!ended ? progressText : '');
@@ -1172,7 +1185,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
             pauseAnnounced = false; lastExplanation = ''; announcedMessages.clear();
             live.textContent = ''; status.textContent = ''; resetRemaining(); lastActivity = null; resetMini();
             stopCount(); countShown = null;
-            recovery = ''; lowMemory = false; compatibility = null; references = false; trims.clear(); splitFailed = null;
+            recovery = ''; lowMemory = false; routeNote = ''; compatibility = null; references = false; trims.clear(); splitFailed = null;
             memoryTight = null; firstPassOver = false;
             samplingPlan = {}; secondPass = false; hasHeartbeat = false;
             detail = null; localShare = null; workShares.clear(); decodeMinutes = null; decodeMinutesAt = -Infinity;
@@ -1216,6 +1229,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         if (!heartbeat && message.phase === 'sampling' && valid(message.done))
             completedSteps = Math.max(completedSteps, message.done);
         if (message.low_memory && typeof message.low_memory === 'object') lowMemory = true;
+        if (Object.hasOwn(ROUTE_NOTES, message.route_note)) routeNote = message.route_note;
         if (message.compatibility && typeof message.compatibility === 'object') compatibility = message.compatibility;
         if (message.chain && typeof message.chain === 'object') splitFailed = typeof message.chain.split_failed === 'string' ? message.chain.split_failed : null;
         // Whether the request has reference media (first or last frame, references).
@@ -1306,7 +1320,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
     }
     function hide() {
         clearFrames();
-        element.hidden = true; status.hidden = true; recovery = ''; placeholder = false; elapsedLead = 0; trims.clear(); lowMemory = false; compatibility = null; references = false; hasHeartbeat = false; splitFailed = null;
+        element.hidden = true; status.hidden = true; recovery = ''; placeholder = false; elapsedLead = 0; trims.clear(); lowMemory = false; routeNote = ''; compatibility = null; references = false; hasHeartbeat = false; splitFailed = null;
         compatibilityNote.hidden = true; compatibilityNote.textContent = '';
         memoryTight = null; firstPassOver = false;
         elapsedShown = 0;

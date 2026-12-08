@@ -2657,9 +2657,7 @@ class Service:
                                 with self.lease(lock_path, descriptor) as held:
                                     try:
                                         resident_process.release_idle_cache(env, held, keep=('encoder',) if keep_encoder else ())
-                                    except resident_process.SessionRestarted:
-                                        raise
-                                    except RuntimeError:
+                                    except resident_process.MissingCapability:
                                         if not keep_encoder:
                                             raise
                                         # A worker from before partial release: give everything back as before.
@@ -2809,6 +2807,9 @@ class Service:
                         resident_process.OWNER.release('image_session_end')
         except BlockingIOError as error:
             failure = 'busy_video'
+            failure_error = error
+        except resident_process.WorkerStillRunning as error:
+            failure = 'worker_stuck'
             failure_error = error
         except TimeoutError as error:
             failure = 'timeout'
@@ -3254,7 +3255,8 @@ def register():
     @server.routes.get('/freevideo/image-gen')
     async def info(request):
         try:
-            return web.json_response(dict(service.info(), token=token))
+            # The model folder is read here; on a slow disk that must not hold the server's other requests.
+            return web.json_response(dict(await asyncio.to_thread(service.info), token=token))
         except (OSError, ValueError):
             return web.json_response(dict(error='setup_required'), status=400)
         except image_pack.PackError as error:

@@ -440,6 +440,19 @@ def create_ui(session, *, show=True, instance=None):
         def copyLog(self):
             self.invoke(lambda: app.clipboard().setText(session.full_log()))
 
+        @Slot(result=str)
+        def reportPreview(self):
+            """The generation records the report will add; empty when there is nothing to show first."""
+            session.report_record = b''
+            if session.report['status'] == 'running':
+                return ''
+            try:
+                return session.preview_report()
+            except Exception:
+                # The report must still be exportable; it then goes without the records.
+                log_error(traceback.format_exc())
+                return ''
+
         @Slot()
         def exportReport(self):
             if session.report['status'] == 'running':
@@ -522,6 +535,18 @@ def create_ui(session, *, show=True, instance=None):
             self.invoke(QDesktopServices.openUrl, QUrl.fromLocalFile(str(folder.resolve())))
 
         @Slot()
+        def openDeniedFolder(self):
+            """Where the folder that could not be moved is, so the person can delete or rename it there."""
+            from PySide6.QtGui import QDesktopServices
+            path = (self.value.get('failure') or {}).get('path')
+            folder = Path(path).parent if path else None
+            if folder is None or not folder.is_dir():
+                session.action_notice = 'folder_open_failed'
+                self.refresh()
+                return
+            self.invoke(QDesktopServices.openUrl, QUrl.fromLocalFile(str(folder.resolve())))
+
+        @Slot()
         def openDownloadFolder(self):
             from PySide6.QtGui import QDesktopServices
             folder = session.download_export
@@ -594,6 +619,13 @@ def create_ui(session, *, show=True, instance=None):
                 return session.close_choice()
             except Exception:
                 return ''
+
+        @Slot(result='QVariant')
+        def stopChoice(self):
+            try:
+                return session.stop_choice()
+            except Exception:
+                return dict(kind='unknown', count=0)
 
         @Slot(result=str)
         def returnPlace(self):

@@ -2553,7 +2553,12 @@ class Installer:
         if not executable.is_file():
             raise RuntimeError('Portable Git archive is incomplete: ' + str(executable))
         self.env['PATH'] = str(executable.parent) + os.pathsep + self.env['PATH']
-        self.command('portable-git-check', [executable, '--version'])
+        try:
+            self.command('portable-git-check', [executable, '--version'])
+        except RuntimeError as error:
+            from .failure_details import bundled_git_failure
+            raise RuntimeError(bundled_git_failure(str(error), archive, directory,
+                                                   (spec['executable'], 'mingw64/bin/git.exe'))) from error
         self.env['FREEVIDEO_GIT'] = str(executable)
 
     def install_toolkit(self, cuda):

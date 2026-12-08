@@ -326,9 +326,9 @@ def decoder_measurements(value):
     result = numbers(value, ('vae_load_seconds', 'video_decode_seconds',
         'audio_load_decode_seconds', 'video_postprocess_seconds', 'encode_seconds',
         'decoded_artifact_save_seconds', 'decode_save_seconds', 'vae_resident_blocks',
-        'vae_pinned_weight_bytes', 'audio_rms', 'audio_peak', 'audio_samples'))
+        'vae_pinned_weight_bytes', 'decoded_nonfinite_values', 'audio_rms', 'audio_peak', 'audio_samples'))
     for key in ('vae_linear_compute_cache', 'resident_vae_cache_hit', 'resident_audio_vae_cache_hit',
-                'streamed_video_output', 'streamed_vae_weights'):
+                'streamed_video_output', 'streamed_vae_weights', 'decode_retried'):
         if type(value.get(key)) is bool:
             result[key] = value[key]
     prepared = numbers(value.get('vae_compute_cache_preparation'),
