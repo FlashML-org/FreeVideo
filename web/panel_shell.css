@@ -217,9 +217,8 @@
 .fv-body[data-cols="3"] .fv-sc-section[data-section=advanced] *{min-width:0;max-width:100%;box-sizing:border-box}
 .fv-body[data-cols="3"] .fv-sc-section[data-section=advanced] .fvs-tray{margin-top:12px}
 .fv-studio.fv-create .fv-body[data-cols="3"] .fvs-chip.fv-reference-trigger.fv-sc-mention{width:auto;padding:0 var(--fv-sp-12,12px);gap:6px;font-size:var(--fv-fs-2,13px)}
-/* compact layout: only the prompt (taller) and the main button */
+/* compact layout: only the prompt and the main button */
 .fv-body[data-cols="3"] .fv-controls[data-compact=true] .fv-sc-section:not([data-section=prompt]),.fv-body[data-cols="3"] .fv-controls[data-compact=true] :is(.fv-sc-tools,.fv-sc-section[data-section=prompt] .fvs-tray){display:none}
-.fv-studio .fv-body[data-cols="3"] .fv-controls[data-compact=true] .fv-sc-section[data-section=prompt] .fv-prompt-editor textarea{min-height:min(52vh,420px)}
 /* the prompt box grows with its text, 170 px at least (more in a tall window); studio_columns.js sets that and how far it
    goes (the column's spare height) */
 .fv-studio .fv-body[data-cols="3"] .fv-sc-section[data-section=prompt] .fv-prompt-editor{height:auto;min-height:0;max-height:none}
