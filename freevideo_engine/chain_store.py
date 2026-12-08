@@ -64,7 +64,7 @@ def json_value(value):
     return False
 
 
-def validate(payload):
+def validate(payload, *, saved=False):
     if not isinstance(payload, dict):
         raise ValueError('A chain object is required')
     node, prompt = payload.get('node'), payload.get('prompt')
@@ -142,7 +142,8 @@ def validate(payload):
             raise ValueError('Block part must be a string')
         after, before = reference(row.get('after'), queue), reference(row.get('before'), queue)
         text, frames = row.get('text'), row.get('frames')
-        if not isinstance(text, str) or len(text) > 20000:
+        # A newer FreeVideo may save longer text than this one accepts; a saved record keeps it.
+        if not isinstance(text, str) or (not saved and len(text) > 20000):
             raise ValueError('Block text must be a string of at most 20000 characters')
         if type(frames) is not int or frames < 1:
             raise ValueError('Block frames must be a positive integer')
@@ -429,7 +430,7 @@ def load_all(directory, limit=200, *, identity=None, visitor=None):
                 queue=record.get('queue', False), blocks=[{key: row[key] for key in ('id', 'part', 'after', 'before', 'fill', 'context')}
                         | row['inputs']
                         for row in record['blocks']], join=record['join'],
-                **({'original_audio': record['original_audio']} if 'original_audio' in record else {})))
+                **({'original_audio': record['original_audio']} if 'original_audio' in record else {})), saved=True)
             if record['state'] not in CHAIN_STATES:
                 raise ValueError('Invalid chain state')
             for row, clean in zip(record['blocks'], normalized['blocks']):
