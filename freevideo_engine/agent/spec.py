@@ -9,8 +9,6 @@ from .length import single_frame_limit
 QUALITY, ASPECTS = contract.QUALITY, contract.ASPECTS
 KINDS = tuple(contract.KINDS)
 FRAMES = ('first', 'last')
-# A part that continues a video carries at most this many reference pictures, and no other reference media.
-CONTINUED_PICTURES = 3
 MAX_SEED = contract.generate()['properties']['seed']['maximum']
 JOB_ID = re.compile(contract.JOB['pattern'].strip('^$'))
 LIBRARY_ID = re.compile(contract.SAVED['pattern'].strip('^$'))

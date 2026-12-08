@@ -6,27 +6,6 @@ import {tip} from './editor_tips.js';
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const IMAGE = /\.(png|jpe?g|webp|bmp|tiff?)$/i;
 const MAX = 32;
-// The engine keeps three references of a part that continues: the first three, or, with two or more characters,
-// the last picture of each (the face) and then the others (continuation.pick_pictures).
-const CONTINUE_MAX = 3;
-const personOf = ({row}) => typeof row.cast?.id === 'string' && row.cast.id && row.cast.setting !== true && row.cast.prop !== true ? row.cast.id : null;
-const placeOf = ({row}) => row.cast?.setting === true;
-const propOf = ({row}) => row.cast?.prop === true;
-function pickContinued(list) {
-    // A scene's picture keeps one place after the others (continuation.pick_pictures).
-    const places = list.filter(placeOf), place = places[places.length - 1];
-    if (place) list = list.filter(entry => !placeOf(entry));
-    // Props come after the people and the place and keep only the positions left over.
-    const props = list.filter(propOf);
-    list = list.filter(entry => !propOf(entry));
-    const room = CONTINUE_MAX - (place ? 1 : 0);
-    const last = new Map();
-    list.forEach((entry, at) => { const person = personOf(entry); if (person) last.set(person, at); });
-    const chosen = last.size < 2 ? list.slice(0, room)
-        : [...[...last.values()].sort((a, b) => a - b).map(at => list[at]), ...list.filter(entry => !personOf(entry))].slice(0, room);
-    const kept = [...chosen, ...props.slice(0, room - chosen.length)];
-    return place ? [...kept, place] : kept;
-}
 export function createEditorReferences({t, source, size = () => null, seconds = null, error = () => {}, notify = () => {}}) {
     const root = el('div', 'fv-ed-refs'), chips = el('div', 'fv-ed-ref-chips');
     const add = el('button', 'fv-ed-ref-add'); add.type = 'button';
@@ -39,13 +18,13 @@ export function createEditorReferences({t, source, size = () => null, seconds = 
     let shown = false, continuing = false, busy = false, working = false, uploading = false, opener = null, disposed = false, entries = [], waited = false;
     const active = () => source.rows().map((row, index) => ({row, index})).filter(({row}) => row.enabled !== false);
     const isImage = file => IMAGE.test(file || '');
-    // The pictures this part uses: all of them, or the first reference images of a part that continues
+    // The pictures this part uses: all of them, or the reference images of a part that continues
     // (sound or video references do not count there, as the engine skips them).
-    const used = () => continuing ? pickContinued(active().filter(({row}) => (row.role || 'reference') === 'reference' && isImage(row.file))) : active();
-    const full = () => continuing ? used().length >= CONTINUE_MAX : active().length >= MAX;
+    const used = () => continuing ? active().filter(({row}) => (row.role || 'reference') === 'reference' && isImage(row.file)) : active();
+    const full = () => active().length >= MAX;
     // On hover without a full stop; in the notice line with one.
     const waitText = () => t('Available after generation finishes', '生成完成后可改');
-    const fullText = () => continuing ? t('Up to 3 images when extending', '接续时最多 3\u00a0张') : t('Up to 32 images', '最多 32\u00a0张');
+    const fullText = () => t('Up to 32 images', '最多 32\u00a0张');
     const sentence = text => text + t('.', '。');
     const label = (role, row) => role === 'first' ? t('First frame', '首帧') : role === 'last' ? t('Last frame', '尾帧')
         : role === 'middle' ? (Number.isFinite(secondsOf(row)) ? middleLabels.chipTitle(secondsOf(row), t) : middleLabels.role(t)) : t('Reference', '参考');

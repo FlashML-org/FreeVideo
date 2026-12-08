@@ -861,8 +861,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const castAssets = () => { const owner = upstream(node, 'media'); const field = owner && widget(owner, 'assets'); return field ? {owner, field} : null; };
     // The library's own upload of a picture goes to the same streaming upload the media panel uses.
     const castUpload = file => uploadMedia(api, file);
-    const castBlocked = reason => ({full: t('Up to 32 references', '参考素材最多 32 个'),
-        continued: t('No room left when extending', '接续段位置已满')}[reason] || '');
+    const castBlocked = reason => ({full: t('Up to 32 references', '参考素材最多 32 个')}[reason] || '');
     const castPending = new Map();
     // The feature tour's "try it": one example into this panel's media list, prompt and settings.
     const canTryTour = entry => !busy && !queued && !capturing && (!entry.prompt || !linked(node, 'text'))
@@ -945,7 +944,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const places = (sceneLibrary?.list() || []).map(card => ({...card, kind: 'setting'}));
         const objects = (propLibrary?.list() || []).map(card => ({...card, kind: 'prop'}));
         return [...castLibrary.list(), ...places, ...objects].filter(card => card.name).map(card => {
-            const state = mentionState(rows, card, Math.min(MAX_PICTURES_EACH, Number(card.images) || 0), {continued: Boolean(extension.source)});
+            const state = mentionState(rows, card, Math.min(MAX_PICTURES_EACH, Number(card.images) || 0));
             return {id: card.id, name: card.name, handle: mentionHandle(rows, card, castPending), thumb: card.thumbnail?.file ? view(card.thumbnail.file) : card.thumbnail?.url || '',
                 ...(card.kind === 'setting' ? {setting: true} : card.kind === 'prop' ? {prop: true} : {}), blocked: state.ok ? '' : castBlocked(state.reason) || true};
         });
@@ -956,13 +955,13 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (castInRows(mediaRows(node)).some(entry => entry.id === person.id)) return true;
         const library = person.setting ? sceneLibrary : person.prop ? propLibrary : castLibrary;
         if (!library) return false;
-        if (!mentionState(mediaRows(node), {id: person.id, ...(person.setting ? {kind: 'setting'} : person.prop ? {kind: 'prop'} : {})}, 1, {continued: Boolean(extension.source)}).ok) return false;
+        if (!mentionState(mediaRows(node), {id: person.id, ...(person.setting ? {kind: 'setting'} : person.prop ? {kind: 'prop'} : {})}, 1).ok) return false;
         const typed = person.handle || person.name;
         castPending.set(person.id, typed);
         library.get(person.id).then(card => {
             if (disposed) return;
             const rows = mediaRows(node), target = castAssets();
-            if (!target || !mentionState(rows, card, undefined, {continued: Boolean(extension.source)}).ok) return;
+            if (!target || !mentionState(rows, card).ok) return;
             target.field.value = JSON.stringify(withCharacter(rows, card, typed));
             target.owner.graph?.change?.();
             window.dispatchEvent(new CustomEvent('freevideo-media', {detail: target.owner.id}));
@@ -1011,11 +1010,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const castNote = el('p', '', 'fv-prompt-cast-note'); castNote.hidden = true; castNote.setAttribute('role', 'status');
     promptTools.before(castNote);
     const showCastNote = () => {
-        const {pictures, scenes, voices} = castLeftOut(prompt.value, mediaRows(node), {continued: Boolean(extension.source)});
-        const list = names => ({names: names.join(t(', ', '、'))});
-        const said = [pictures.length ? t('An extended part takes up to 3 reference images. Used by name only: {names}.', '接续段最多带 3 张参考图，{names} 只按名字写进提示词。', list(pictures)) : '',
-            scenes.length ? t('An extended part keeps one scene. Used by name only: {names}.', '接续段只保留一个场景，{names} 只按名字写进提示词。', list(scenes)) : '',
-            voices.length ? t('A request takes up to 3 character voices, so the voice of {names} is not used this time.', '一次请求最多带 3 个角色的声音，{names} 的声音这次不使用。', list(voices)) : ''].filter(Boolean).join(' ');
+        const {voices} = castLeftOut(prompt.value, mediaRows(node), {continued: Boolean(extension.source)});
+        const said = voices.length ? t('A request takes up to 3 character voices, so the voice of {names} is not used this time.', '一次请求最多带 3 个角色的声音，{names} 的声音这次不使用。', {names: voices.join(t(', ', '、'))}) : '';
         if (castNote.textContent !== said) castNote.textContent = said;
         castNote.hidden = !said;
     };

@@ -156,9 +156,8 @@ def continuation_problems(spec, prefix='', *, editor=None):
     if others:
         problems.append(schema.diagnostic(prefix + '/media', 'only references' + why + ' (continue_from carries the previous video)',
                                           None))
-    elif len(pictures) > specs.CONTINUED_PICTURES or not all(specs.still_picture(item) for item in pictures):
-        problems.append(schema.diagnostic(prefix + '/media/references', 'at most %d pictures%s' % (specs.CONTINUED_PICTURES, why),
-                                          len(pictures)))
+    elif not all(specs.still_picture(item) for item in pictures):
+        problems.append(schema.diagnostic(prefix + '/media/references', 'only pictures' + why, len(pictures)))
     return problems
 
 

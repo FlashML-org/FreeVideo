@@ -1199,13 +1199,10 @@ def compose_sheet(pictures, out):
 
 def continued_pictures(cards):
     """The pictures a shot that continues the previous one carries for these cards (the current cards, from
-    `Cast.snapshot`), at most three: a single person carries the sheet then the face close-up; two or three people
-    carry one each, the face (else the front view, the three-quarter view, the first other picture), no sheet.
+    `Cast.snapshot`): the same as a shot that starts fresh, the sheet then the face close-up of each.
     Each is a media item."""
     from . import drama
-    cards = list(cards)[:spec.CONTINUED_PICTURES]
-    return [media for card in cards
-            for media in drama.person_pictures(card, alone=len(cards) == 1, continues=True)][:spec.CONTINUED_PICTURES]
+    return [media for card in cards for media in drama.person_pictures(card)]
 
 
 def _unreadable(error):

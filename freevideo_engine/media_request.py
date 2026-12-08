@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 MAX_MIDDLE = 3
+MAX_REFERENCES = 32  # reference rows one request may hold
 TASKS = ('t2va', 'i2va', 'l2va', 'fl2va', 'ref2va', 'ref2va_audio', 'ref2va_av')
 
 
@@ -66,8 +67,8 @@ def read(path):
         entries = value.get(field)
         if entries is None:
             entries = []
-        if not isinstance(entries, list) or len(entries) > 32:
-            raise ValueError('At most 32 ' + field + ' per request')
+        if not isinstance(entries, list) or len(entries) > MAX_REFERENCES:
+            raise ValueError('At most %d %s per request' % (MAX_REFERENCES, field))
         result[field] = []
         for entry in entries:
             if not isinstance(entry, dict):

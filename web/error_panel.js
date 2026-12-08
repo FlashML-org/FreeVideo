@@ -46,9 +46,9 @@ const PLAIN_ERRORS = [
     {key: 'continuation-refine', message: 'Extend from video cannot be used with these settings. Clear either "Second pass of preview" or "Extend from video".',
         title: ['An extended part is made in full', '接续会完整生成这一段'],
         summary: ['Clear either "Second pass of preview" or "Extend from video".', '请清空“继续二采”或“接着生成”其中一项。']},
-    {key: 'continuation-media', message: 'Extend from video cannot be used with these settings. Connect up to 3 images as references, and remove video, audio and pre-encoded inputs.',
+    {key: 'continuation-media', message: 'Extend from video cannot be used with these settings. Use images as references, and remove video, audio and pre-encoded inputs.',
         title: ['An extended part takes image references only', '接续段只能用图片参考'],
-        summary: ['Connect up to 3 images as references, and remove video, audio and pre-encoded inputs.', '最多接 3 张图片作为参考图，并移除视频、音频参考和预编码输入。']},
+        summary: ['Use images as references, and remove video, audio and pre-encoded inputs.', '参考素材只用图片，请移除视频、音频参考和预编码输入。']},
     // Only the Mac engine still refuses keyframes next to references; elsewhere they become still guides.
     {key: 'media-mixed-layout', message: 'Reference and first/last keyframe layouts cannot be mixed in one request on this Mac; keep one of the two',
         title: ['Use references or first and last frames', '参考素材与首尾帧请选其一'],

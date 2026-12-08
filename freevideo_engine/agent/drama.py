@@ -61,7 +61,7 @@ CAPTIONED = 3  # the score of a take with unwanted captions
 CARD = re.compile(r'c[0-9a-f]{12}')  # characters.<key>.card names a cast library card
 # How a shot carries its cast cards. Change these after the reference tests; nothing else needs to.
 # Each person is two pictures: one sheet of every view (made by the cast library when the card has none), then
-# the face close-up. A continuing shot with several people has no room for two each: it carries one picture a person.
+# the face close-up. A continuing shot carries the same pictures.
 FACE_ORDER = ('face', 'front', 'three_quarter')  # the one picture standing for a person, then any other label, in card order
 MAX_VOICES = 3      # voice clips per shot, the model limit
 MAX_REFERENCES = 32
@@ -213,8 +213,6 @@ def check(play, single_seconds=BLOCK_SECONDS):
             refs = shot['references']
             if not isinstance(refs, list) or len(refs) > 32:
                 problem(path + '/references', 'must be a list of at most 32 items')
-            elif shot.get('continue') and len(refs) > specs.CONTINUED_PICTURES:
-                problem(path + '/references', 'at most %d pictures when the shot continues' % specs.CONTINUED_PICTURES)
             if isinstance(refs, list):
                 for j, ref in enumerate(refs):
                     validate(specs.media_item, ref, path + '/references/%d' % j, image=bool(shot.get('continue')))
@@ -475,14 +473,11 @@ def sheet_of(card):
     return own or card.get('_sheet')
 
 
-def person_pictures(card, *, alone=True, continues=False):
+def person_pictures(card):
     """The pictures one person carries into a shot, in order: the sheet, then the face close-up (the front view
     when there is no face). Two of them on every device. A card that has no sheet (one picture, or none could be
-    made) carries its face alone (else the front view). A shot that continues the previous one with several
-    people carries only the face (else the front view) of each, with no sheet."""
+    made) carries its face alone (else the front view)."""
     views = _views(card)
-    if continues and not alone:
-        return views[:1] or ([sheet_of(card)] if sheet_of(card) else [])
     sheet = sheet_of(card)
     if sheet is None:
         return views[:1]
@@ -499,9 +494,8 @@ def cast_references(play, shot, cards, *, continues=False):
     names its own first frame, which carries only the written descriptions, or an empty list of references), 'missing' (a card was deleted),
     'partial' (not everyone fit) or 'cards'. 'omitted' lists people left out
     entirely; 'voice_omitted' lists people whose pictures are carried but whose
-    voice did not fit. A shot that continues the previous one carries no voice
-    clip (its voices carry on from the previous shot) and at most CONTINUED_PICTURES
-    pictures: two for a single person, else one for each of up to that many people."""
+    voice did not fit. A shot that continues the previous one carries the same
+    pictures as any shot and no voice clip (its voices carry on from the previous shot)."""
     characters = play.get('characters', {})
     keys = [k for k in cast(play, shot) if isinstance(characters[k].get('card'), str)]
     result = dict(cast_reference=None, people=[], omitted=[], voice_omitted=[], missing=[], references=[],
@@ -535,26 +529,21 @@ def cast_references(play, shot, cards, *, continues=False):
         spoken[line['who']] = spoken.get(line['who'], 0) + 1
     # People with more lines come first when not everyone fits; ties keep the order of appearance.
     chosen, pictures, voices = [], 0, 0
-    alone = sum(1 for k in keys if cards.get(characters[k]['card']) is not None
-                and (cards[characters[k]['card']].get('images') or [])) == 1
     for key in sorted(keys, key=lambda k: -spoken.get(k, 0)):
         identity = characters[key]['card']
         card = cards.get(identity)
         if card is None:
             result['missing'].append(key)
             continue
-        images = person_pictures(card, alone=alone, continues=continues)
-        if continues:
-            if images and offset + len(chosen) < specs.CONTINUED_PICTURES:
-                chosen.append((key, card, images, False))
-            else:
-                result['omitted'].append(key)
+        images = person_pictures(card)
+        if continues and not images:
+            result['omitted'].append(key)  # nothing to show, and a continuing shot takes no voice
             continue
-        voice = card.get('voice') is not None and voices < MAX_VOICES
+        voice = not continues and card.get('voice') is not None and voices < MAX_VOICES
         if offset + pictures + len(images) + voices + voice > MAX_REFERENCES:
             result['omitted'].append(key)
             continue
-        if card.get('voice') is not None and not voice:
+        if card.get('voice') is not None and not voice and not continues:
             result['voice_omitted'].append(key)  # shown, without the voice that did not fit
         pictures, voices = pictures + len(images), voices + voice
         chosen.append((key, card, images, voice))

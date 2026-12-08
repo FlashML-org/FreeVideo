@@ -514,8 +514,8 @@ export const TUTORIAL_CHAPTERS = [
             alt: {zh: '剪辑视图：选中的接续段和“素材”按钮已用红框标出。', en: 'The Edit view, with the selected continuation and the Media button outlined in red.'},
         },
         steps: {
-            zh: ['选中要接续的一段。', '点“素材”，上传或生成图片，最多 3 张。', '填写描述，然后点“生成”。'],
-            en: ['Select the part to extend.', 'Choose "Media" to upload or generate images, up to 3.', 'Describe it, then choose "Generate".'],
+            zh: ['选中要接续的一段。', '点“素材”，上传或生成图片。', '填写描述，然后点“生成”。'],
+            en: ['Select the part to extend.', 'Choose "Media" to upload or generate images.', 'Describe it, then choose "Generate".'],
         },
         example: {
             assets: [],
@@ -523,8 +523,8 @@ export const TUTORIAL_CHAPTERS = [
             settings: {},
         },
         limits: {
-            zh: ['接续生成最多使用 3 张参考图，不使用首帧和尾帧。', '剪辑视图只能添加图片；参考视频和音频在创作面板的“素材”中添加。', '段数限制相同；需要 NVIDIA 显卡或 Mac。'],
-            en: ['An extended part uses up to 3 reference images and no first or last frames.', 'Edit takes images only. Add reference videos and audio under "Media" in the creation panel.', 'The same part limits apply. An NVIDIA graphics card or a Mac is required.'],
+            zh: ['接续生成使用参考图，不使用首帧和尾帧。', '剪辑视图只能添加图片；参考视频和音频在创作面板的“素材”中添加。', '段数限制相同；需要 NVIDIA 显卡或 Mac。'],
+            en: ['An extended part uses reference images and no first or last frames.', 'Edit takes images only. Add reference videos and audio under "Media" in the creation panel.', 'The same part limits apply. An NVIDIA graphics card or a Mac is required.'],
         },
     },
     {

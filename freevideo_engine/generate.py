@@ -606,7 +606,7 @@ def _run(args):
         if continue_anchor is not None:
             raise ValueError('Choose --first-frame-reference or --continue-anchor, not both')
         first_frame = dict(requested=True, used=False)
-    from .media_request import read as read_media, task_for, cache_key
+    from .media_request import read as read_media, task_for, cache_key, MAX_REFERENCES
     from .original_audio import cli_media, prepare_request
     media = cli_media(args, read_media(getattr(args, 'media', None)))
     upscale_work = None
@@ -926,6 +926,8 @@ def _run(args):
                 # request to tail encoding. Decide only after those checks, before encoding media.
                 if 'tail' in continuation:
                     voice_reference['reason'] = 'source_predates'
+                elif len(media.get('references') or []) >= MAX_REFERENCES:
+                    voice_reference['reason'] = 'references_full'
                 else:
                     from .continuation import chain_first_sound, unpack_first_sound
                     try:

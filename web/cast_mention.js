@@ -51,30 +51,13 @@ function audioNumbers(rows) {
 const voiceClip = card => card?.kind === 'setting' || card?.kind === 'prop' ? null
     : AUDIO.test(card?.voice?.clip?.file || '') ? card.voice.clip.file : null;
 // The number H3 gives each reference picture: images in list order (connected inputs come after the list).
-// A part that continues a video keeps CONTINUE_PICTURES of them (continuation.PICTURES_MAX): the first ones, or, with two or
-// more characters, the last picture of each (the face) and then the pictures of no character (continuation.pick_pictures).
-export const CONTINUE_PICTURES = 3;
-function pictureNumbers(rows, continued = false) {
+// A part that continues a video numbers them the same way: it carries every one of them.
+function pictureNumbers(rows) {
     const picked = [];
     rows.forEach((row, index) => {
         if (enabled(row) && row.role === 'reference' && IMAGE.test(row.file || '')) picked.push(index);
     });
-    let kept = picked;
-    if (continued) {
-        // The picture of a scene keeps its place after the others, and props fill what is left (continuation.pick_pictures).
-        const places = picked.filter(index => rows[index].cast?.setting === true);
-        const place = places.length ? places[places.length - 1] : null;
-        const props = picked.filter(index => rows[index].cast?.prop === true);
-        const rest = picked.filter(index => rows[index].cast?.setting !== true && rows[index].cast?.prop !== true);
-        const last = new Map();
-        rest.forEach(index => { if (rows[index].cast?.id) last.set(rows[index].cast.id, index); });
-        kept = last.size < 2 ? rest : [...last.values()].sort((a, b) => a - b).concat(rest.filter(index => !rows[index].cast?.id));
-        kept = kept.slice(0, CONTINUE_PICTURES - (place === null ? 0 : 1));
-        // Props come after the people and the place: they keep only the positions those leave free.
-        kept = kept.concat(props.slice(0, CONTINUE_PICTURES - (place === null ? 0 : 1) - kept.length));
-        if (place !== null) kept.push(place);
-    }
-    return new Map(kept.map((index, at) => [index, at + 1]));
+    return new Map(picked.map((index, at) => [index, at + 1]));
 }
 
 // The characters present in the media list, in list order, with the rows that carry each one's pictures.
@@ -120,9 +103,8 @@ export function mentionRanges(text, people) {
 // The prompt a request carries. Characters mentioned in the text are numbered in order of first mention; one whose
 // pictures are gone is written as a plain name. `active: false` leaves every name plain too. First and last frames do
 // not change the numbers: next to references they go after them as guides the prompt does not name (a Mac engine refuses
-// the combination with its own message). `continued` (the part continues a video) lets the characters stay: the part
-// keeps three reference pictures (see pictureNumbers) and its frames come after them, so a character whose pictures are
-// not among those three is written as a plain name.
+// the combination with its own message). A part that continues a video (`continued`) numbers them the same way and
+// carries no voices.
 export function expandCast(text, rows, {active = true, continued = false} = {}) {
     text = String(text ?? '');
     const list = Array.isArray(rows) ? rows : [];
@@ -130,7 +112,7 @@ export function expandCast(text, rows, {active = true, continued = false} = {}) 
     const ranges = mentionRanges(text, people);
     if (!ranges.length) return {text, subjects: []};
     const placed = [], placedProps = [];
-    const numbers = pictureNumbers(list, continued);
+    const numbers = pictureNumbers(list);
     const order = [];
     let result = '', at = 0;
     for (const range of ranges) {
@@ -208,35 +190,28 @@ export function cardPictures(card) {
 
 const cardVoices = list => list.filter(row => enabled(row) && row.role === 'reference' && row.cast?.id && AUDIO.test(row.file || '')).length;
 
-// What a mention in the text does not bring along: names of cards whose pictures a continued part does not keep (a second
-// scene apart, since that part keeps one scene), and of characters whose voice is switched off. A continued part takes no voices at all.
+// What a mention in the text does not bring along: names of characters whose voice is switched off.
+// A continued part takes no voices at all, so it has nothing to say.
 export function castLeftOut(text, rows, {continued = false} = {}) {
     const list = Array.isArray(rows) ? rows : [];
-    const present = new Set(mentionedIds(text, list)), numbers = pictureNumbers(list, continued);
-    const pictures = [], scenes = [], voices = [];
+    const present = new Set(mentionedIds(text, list));
+    const voices = [];
     for (const person of castInRows(list)) {
         if (!present.has(person.id)) continue;
-        if (!person.rows.some(index => numbers.has(index))) (person.setting ? scenes : pictures).push(person.handle);
-        else if (!continued && !person.setting && !person.prop && person.voice === undefined
+        if (!continued && !person.setting && !person.prop && person.voice === undefined
             && list.some(row => row?.cast?.id === person.id && AUDIO.test(row.file || ''))) voices.push(person.handle);
     }
-    return {pictures, scenes, voices};
+    return {voices};
 }
 
 // Whether a character can be mentioned now; `reason` is the one thing in the way.
 // `count` is how many pictures the card would add when only its list row is known; its voice, if any, is one row more
 // (a list row says `voice: true`, a full card holds the clip).
-export function mentionState(rows, card, count = cardPictures(card).length, {continued = false} = {}) {
+export function mentionState(rows, card, count = cardPictures(card).length) {
     const list = Array.isArray(rows) ? rows : [];
     count += count > 0 && card?.kind !== 'setting' && card?.kind !== 'prop' && (card?.voice === true || voiceClip(card)) && cardVoices(list) < MAX_VOICES ? 1 : 0;
     const people = castInRows(list);
     if (people.some(person => person.id === card.id)) return {ok: true, present: true};
-    // Faces and the place come before props in a continued part, so props alone do not take their positions.
-    if (continued) {
-        const taken = card.kind === 'prop' ? pictureNumbers(list).size
-            : pictureNumbers(list.filter(row => row?.cast?.prop !== true)).size;
-        if (taken >= CONTINUE_PICTURES) return {ok: false, reason: 'continued'};
-    }
     if (list.filter(enabled).length + count > MAX_REFERENCES) return {ok: false, reason: 'full'};
     return {ok: true, present: false};
 }
