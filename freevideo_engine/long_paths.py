@@ -402,7 +402,23 @@ def named_file_in_folder(path):
     return 0 <= slash < dot and re.fullmatch(r'\w+', path[dot + 1:]) is not None and path[slash + 1:dot].strip('.') != ''
 
 
-def _relative_media(match):
+def path_begun_before(text):
+    """Whether such a path begins between the last line break or quote before a place and that place. For places asked
+    in rising order: the text is read once, where a fresh search per place took the square of a line with many paths."""
+    breaks = re.finditer(r'[\n"]', text)
+    upcoming, start, found, searched = next(breaks, None), 0, None, False
+
+    def before(at):
+        nonlocal upcoming, start, found, searched
+        while upcoming and upcoming.start() < at:
+            start, upcoming = upcoming.end(), next(breaks, None)
+        if not searched or (found and found.start() < start):
+            found, searched = PATH_START.search(text, start), True
+        return found is not None and found.end() <= at
+    return before
+
+
+def _relative_media(match, begun_before):
     token = match.group(0).lstrip("('")
     lead = match.group(0)[:len(match.group(0)) - len(token)]
     # An absolute path, ./ and ../ and what follows <PATH> belong to the rules for paths.
@@ -412,8 +428,7 @@ def _relative_media(match):
     found = LAST_MEDIA.match(token)
     if not found or not named_file_in_folder(found.group(0)):
         return match.group(0)
-    text = match.string
-    if PATH_START.search(text, max(text.rfind('\n', 0, match.start()), text.rfind('"', 0, match.start())) + 1, match.start()):
+    if begun_before(match.start()):
         return match.group(0)
     return lead + _whole_name(found.group(0)) + token[found.end():]
 
@@ -455,7 +470,8 @@ def media_references_removed(text):
         return m.group('open') + _whole_name(name) + m.group('close')
     for pattern in QUOTED_MEDIA_NAMES:
         text = pattern.sub(quoted, text)
-    return PATH_TOKEN.sub(_relative_media, text)
+    begun_before = path_begun_before(text)
+    return PATH_TOKEN.sub(lambda match: _relative_media(match, begun_before), text)
 
 
 def file_lists_removed(text):

@@ -300,19 +300,33 @@ const MEDIA_BEFORE_SENTENCE = new RegExp('((?:^[ \\t]*|(?<=["\']))(?:(?:[A-Za-z_
 const PATH_TOKEN = /[^\s"`<>:|*?\[\]{},;=]+/g;
 const LAST_MEDIA = new RegExp('^.*\\.' + MEDIA_EXT + '(?![\\p{L}\\p{N}_-])', 'iu');
 // Where an absolute or ./ path begins: what follows it on its line may be the rest of it (long_paths.PATH_START).
-const PATH_START = /(?<![^\s"'`(=:\[])(?:[\\/](?![\s/])|\.{1,2}[\\/])|(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|<PATH/;
+const PATH_START = /(?<![^\s"'`(=:\[])(?:[\\/](?![\s/])|\.{1,2}[\\/])|(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|<PATH/g;
 // Whether the last part of a path is a name with an extension. Read from the end: as one pattern it took the square of a long folder name.
 const namedFileInFolder = path => {
     const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')), dot = path.lastIndexOf('.');
     return slash >= 0 && dot > slash && /^\w+$/.test(path.slice(dot + 1)) && /[^.]/.test(path.slice(slash + 1, dot));
 };
-const relativeMedia = (all, offset, text) => {
+// Whether such a path begins between the last line break or quote before a place and that place. For places asked in
+// rising order: the text is read once, where a fresh search per place took the square of a line with many paths.
+const pathBefore = text => {
+    const breaks = text.matchAll(/[\n"]/g);
+    let upcoming = breaks.next().value, start = 0, found, end = 0;
+    return at => {
+        while (upcoming && upcoming.index < at) { start = upcoming.index + 1; upcoming = breaks.next().value; }
+        if (found === undefined || (found && found.index < start)) {
+            PATH_START.lastIndex = start;
+            found = PATH_START.exec(text);
+            end = PATH_START.lastIndex;
+        }
+        return found !== null && end <= at;
+    };
+};
+const relativeMedia = begunBefore => (all, offset, text) => {
     const token = all.replace(/^[(']+/, ''), lead = all.slice(0, all.length - token.length);
     if (!/[\\/]/.test(token) || /^(?:[\\/]|\.{1,2}[\\/])/.test(token) || text[offset - 1] === '>') return all;
     const found = LAST_MEDIA.exec(token)?.[0];
     if (!found || !namedFileInFolder(found)) return all;
-    const start = Math.max(text.lastIndexOf('\n', offset - 1), text.lastIndexOf('"', offset - 1)) + 1;
-    if (offset && PATH_START.test(text.slice(start, offset))) return all;
+    if (begunBefore(offset)) return all;
     return lead + wholeName(found) + token.slice(found.length);
 };
 const wholeName = name => {
@@ -329,7 +343,7 @@ const removeMediaReferences = text => {
             const name = stem + ext;
             return !/[\\/]/.test(name) || /^(?:[\\/<]|[A-Za-z][\w+.-]*:|\.{1,2}[\\/])/.test(name) ? all : open + wholeName(name) + close;
         });
-    return text.replace(PATH_TOKEN, relativeMedia);
+    return text.replace(PATH_TOKEN, relativeMedia(pathBefore(text)));
 };
 // The same symbols and emoji as SYMBOL_CHARS in freevideo_engine/long_paths.py.
 const NAME_CHARS = '\\p{L}\\p{N}\\p{M}\\u00a9\\u00ae\\u200d\\u203c\\u2049\\u2122\\u2139\\u2190-\\u2bff\\u3030\\u303d\\u3297\\u3299\\ufe0f\\u{1f000}-\\u{1faff}_';
@@ -406,6 +420,7 @@ export const longTextSteps = {
     fileLists: removeFileLists,
     bareNames: removeBareNames,
     namedFileInFolder,
+    pathBefore,
 };
 
 function reportRedactor(detail, context) {
