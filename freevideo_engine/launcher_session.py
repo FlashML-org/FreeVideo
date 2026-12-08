@@ -2344,10 +2344,22 @@ class Session:
         view['engine_earlier'] = since(current, self.installed_product_version()) if view['engine'] else []
         due = ((view.get('candidate') and row['status'] in ('available', 'ready', 'error'))
                or (view['engine'] and self.page == 'launcher'))
+        # Going back from a later release leaves a note of the version left: it is not offered unasked.
+        offered = (view.get('candidate') or {}).get('product_version')
+        skipped = bool(offered) and offered == self.rollback_skipped()
         view['remind'] = bool(key and due and self.update_snoozed.get(key, 0) <= time.monotonic()
-                              and not self.update_intent and not view['phase'])
+                              and not self.update_intent and not view['phase'] and not skipped)
         view['media'] = self.release_media_view(view)
         return view
+
+    def rollback_skipped(self):
+        """The product version left by going back (updates/rollback.json, written by that version); '' when none."""
+        try:
+            note = io_path(self.updater.root) / 'updates' / 'rollback.json'
+            value = json.loads(note.read_text(encoding='utf-8'))['skipped']
+        except (AttributeError, OSError, ValueError, KeyError, TypeError):
+            return ''
+        return value if isinstance(value, str) else ''
 
     def release_media_view(self, view):
         """The cover and file of the update's and the current version's media, for the notes windows."""
