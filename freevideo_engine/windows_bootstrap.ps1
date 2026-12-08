@@ -330,3 +330,44 @@ function Get-FreeVideoUnpackBlocked {
     }
     return $null
 }
+
+# Setup logs name this computer's folders and account. What a person is asked to attach to a public issue is a copy
+# with placeholders; the log itself stays as it was written, for looking into the failure on this computer.
+function Remove-FreeVideoPrivateText {
+    param([AllowEmptyString()][string]$Text, [string[]]$Folders = @())
+    # A password written into a proxy or index address.
+    $Text = [regex]::Replace($Text, '(?i)(://)[^/\\\s"''<>@]+@', '${1}<CREDENTIAL>@')
+    $known = @($Folders | Where-Object { $_ } | ForEach-Object { @{Path = $_; Label = '<FREEVIDEO>'} })
+    if ($env:USERPROFILE) { $known += @{Path = $env:USERPROFILE; Label = '<HOME>'} }
+    # The longest first, so a folder inside another one is not left half replaced.
+    foreach ($entry in @($known | Sort-Object -Property { $_.Path.Length } -Descending)) {
+        $parts = @($entry.Path -split '[\\/]+' | Where-Object { $_ })
+        if ($parts.Count -lt 2) { continue }
+        # Either kind of slash, also doubled as JSON writes it.
+        $pattern = (@($parts | ForEach-Object { [regex]::Escape($_) }) -join '[\\/]+') + '(?![^\\/\s"''`:;,)\]])'
+        $Text = [regex]::Replace($Text, $pattern, $entry.Label, 'IgnoreCase')
+    }
+    # Any other account folder, including the short form Windows gives it (NAME~1).
+    $Text = [regex]::Replace($Text, '(?i)([\\/]Users[\\/]+)(?!Public[\\/]|<)[^\\/\r\n"''`<>|:*?]+', '${1}<USER>')
+    foreach ($entry in @(@{Name = $env:USERNAME; Label = '<USER>'}, @{Name = $env:COMPUTERNAME; Label = '<PC>'})) {
+        if ($entry.Name -and $entry.Name.Length -ge 3) {
+            $Text = [regex]::Replace($Text, '(?<![\w<])' + [regex]::Escape($entry.Name) + '(?![\w>])', $entry.Label, 'IgnoreCase')
+        }
+    }
+    return $Text
+}
+
+# Returns the copy's path, or $null when it could not be written (the person is then not asked to attach a log).
+function Write-FreeVideoReportLog {
+    param([Parameter(Mandatory=$true)][string]$LogPath, [AllowEmptyString()][string]$Message = '', [string[]]$Folders = @())
+    try {
+        $copy = Join-Path (Split-Path -Parent $LogPath) 'bootstrap-report.log'
+        # ReadAllText reads both encodings these logs have had (UTF-8, and UTF-16 from older Windows PowerShell).
+        $text = [IO.File]::ReadAllText($LogPath)
+        # The end of a long log, where the failure is.
+        if ($text.Length -gt 1000000) { $text = $text.Substring($text.IndexOf("`n", $text.Length - 1000000) + 1) }
+        $text += [Environment]::NewLine + 'FreeVideo could not start: ' + $Message + [Environment]::NewLine
+        [IO.File]::WriteAllText($copy, (Remove-FreeVideoPrivateText -Text $text -Folders $Folders), [Text.UTF8Encoding]::new($false))
+        return $copy
+    } catch { return $null }
+}
