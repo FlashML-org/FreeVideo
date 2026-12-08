@@ -842,6 +842,19 @@ def run_voice_replace(jobs, row, *, poll=.25):
         mono = audio.mean(axis=0)
         # voice_lines times the lines from the start of the selection, not of the clip
         base = ctx['base'] + ctx['start']
+        kept = None if separated_now else _kept_words(ctx)
+        about, language = _about(spec.get('recognition'))
+        # a line silenced by an earlier change has no sound here: where it was spoken, and how loudly, is read from
+        # the voice before any change (what is left around it here is only the recording's background)
+        hushed = set()
+        for line in every:
+            old = _same(kept['lines'], base + line['start'], base + line['end']) if kept else None
+            if (old or about.get(line['id']) or {}).get('silent'):
+                hushed.add(line['id'])
+        unchanged = read_audio(original_wav)[0].mean(axis=0) if hushed else None
+
+        def heard(line):
+            return unchanged if line['id'] in hushed else mono
         spans = {}
         for position, line in enumerate(every):
             first, last = base + line['start'], base + line['end']
@@ -851,15 +864,13 @@ def run_voice_replace(jobs, row, *, poll=.25):
                 low = min(first, (base + every[position - 1]['end'] + first) / 2)
             if position + 1 < len(every) and base + every[position + 1]['start'] < high:
                 high = max(last, (last + base + every[position + 1]['start']) / 2)
-            spans[line['id']] = _measure(mono, low, high) or (first, last)
+            spans[line['id']] = _measure(heard(line), low, high) or (first, last)
         windows, failures = _windows(every, todo, spans, base, min(ctx['base'] + ctx['end'], total))
         work = [line for line in todo if line['id'] in windows and not silent(line)]
         quiet = [line for line in todo if line['id'] in windows and silent(line)]
         if not work and not quiet:
             raise JobError('voice_failed', 'None of the changed lines can be dubbed')
         # the references are cut from the voice before any change, so their text is what that voice says there
-        kept = None if separated_now else _kept_words(ctx)
-        about, language = _about(spec.get('recognition'))
         originals = {line['id']: about[line['id']]['source'] if line['id'] in about else
                      _source(kept, base + line['start'], base + line['end'], line['original_text'].strip())
                      for line in every}
@@ -876,7 +887,7 @@ def run_voice_replace(jobs, row, *, poll=.25):
             window = windows[line['id']]
             made = dict(key=line['id'], text=line['text'].strip(), seconds=round(length, 3),
                         onset=round(window['onset'] - window['first'], 3), offset=round(offset - window['first'], 3))
-            level = _level(mono, windows[line['id']]['onset'], windows[line['id']]['offset'])
+            level = _level(heard(line), windows[line['id']]['onset'], windows[line['id']]['offset'])
             if level:
                 made['level'] = level
             if own and line['end'] - line['start'] >= 1. and originals[line['id']]:
@@ -996,7 +1007,7 @@ def run_voice_replace(jobs, row, *, poll=.25):
             old = _same(kept['lines'], base + line['start'], base + line['end']) if kept else None
             said = line['original_text'].strip()
             # where nothing was put in, the file still says what the note before said there
-            words, is_quiet = (old['text'], bool(old.get('silent'))) if old else (said, bool(known.get('silent')))
+            words, is_quiet = old['text'] if old else said, line['id'] in hushed
             if done and done['replaced']:
                 if silent(line):
                     is_quiet = True
