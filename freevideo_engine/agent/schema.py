@@ -286,7 +286,7 @@ def image_loras():
 def image(*, local=False):
     return obj(dict(kind={'const': 'image', 'type': 'string'},
         prompt=dict(type='string', minLength=1),
-        width=number(256, 4096, integer=True), height=number(256, 4096, integer=True),
+        width=number(256, 8192, integer=True), height=number(256, 8192, integer=True),
         aspect=enum(IMAGE_ASPECTS, description='Instead of width and height; 1:1 when all three are omitted.'),
         model=enum(('minimax-h3-image', 'qwen-image-2.1-turbo'), description='The picture model; leave it out to use the installed one, '
             'or the one chosen on the picture page when both are installed.'),
@@ -308,6 +308,8 @@ def image(*, local=False):
         ('kind',), allOf=[{'if': {'not': {'required': ['scene_image']}}, 'then': {'required': ['prompt']}},
                {'if': {'required': ['people']}, 'then': {'properties': {
                    key: number(256, 2048, integer=True, multipleOf=32) for key in ('width', 'height')}}},
+               {'if': {'required': ['model'], 'properties': {'model': {'const': 'qwen-image-2.1-turbo'}}}, 'then': {'properties': {
+                   key: number(256, 2048, integer=True) for key in ('width', 'height')}}},
                {'if': {'required': ['width']}, 'then': {'required': ['height']}},
                {'if': {'required': ['height']}, 'then': {'required': ['width']}},
                {'if': {'required': ['aspect']},
@@ -316,8 +318,8 @@ def image(*, local=False):
 
 
 def image_result():
-    return obj(dict(file=FILE, url=string(), width=number(256, 4096, integer=True),
-        height=number(256, 4096, integer=True), seed=number(-(2**53 - 1), 2**53 - 1, integer=True),
+    return obj(dict(file=FILE, url=string(), width=number(256, 8192, integer=True),
+        height=number(256, 8192, integer=True), seed=number(-(2**53 - 1), 2**53 - 1, integer=True),
         thumbnail=string()), ('file', 'url', 'width', 'height', 'thumbnail'))
 
 

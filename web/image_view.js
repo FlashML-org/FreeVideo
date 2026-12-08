@@ -312,7 +312,6 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         canGenerate: () => !running && modelState(info, model.id).state === 'ready' && hasWords(), onDraft: () => render()});
     enhancer.model.read().then(value => { enhancerReady = value?.ready === true; render(); fitSoon(); }).catch(() => {});
     const promptBar = el('div', 'fv-iv-prompt-bar');
-    const promptCount = el('span', 'fv-iv-prompt-count');
     // The prompt's tool row also adds reference pictures; their strip sits under the box when there are any.
     const refAdd = button('fv-iv-text-btn fv-iv-ref-tool', {iconName: 'refs', label: t('References', '参考图')}); const refCount = el('span', 'fv-iv-ref-count'); refAdd.append(refCount);
     // Expand sits in the tool row under the box (as in the studio), not over the text.
@@ -328,10 +327,9 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     // Prompt from a picture or video: a key beside Expand; while it runs the same key stops it. The file only feeds the
     // description (it is not added to the references).
     const reverseKey = button('fv-iv-icon-btn fv-iv-reverse-tool', {iconName: 'reverse', name: t('Prompt from an image or video', '从图片或视频生成提示词'), use: t("Pick an image or video; its prompt fills the box", '选一张图片或一段视频，生成的提示词填入提示词框')});
-    promptBar.append(refAdd, sketchAdd, layoutAdd, enhancer.chip, el('span', 'fv-iv-grow'), promptCount, reverseKey, expand.element);
+    promptBar.append(refAdd, sketchAdd, layoutAdd, enhancer.chip, el('span', 'fv-iv-grow'), reverseKey, expand.element);
     // The row stays on one line inside the panel, Expand at the same inset as the box: when its words do not fit (a
-    // narrow panel, longer words), its keys keep their icons only (their hover cards still name them). Measured again
-    // whenever the row's own contents change (the count near the limit), not only when the panel is resized.
+    // narrow panel, longer words), its keys keep their icons only (their hover cards still name them).
     const fitPromptBar = () => {
         if (!promptBar.isConnected) return;
         delete promptBar.dataset.compact;
@@ -1212,11 +1210,6 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             : references.some((r, at) => r.sketch && at < cap_(model))
                 ? t('Write what the sketch shows, for example: a person raising both hands', '写下草图画的是什么，例如：一个人举起双手') : '';
         prompt.setAttribute('aria-label', references.length ? t('What to make or change', '要画什么或要改什么') : t('Describe the image', '描述画面'));
-        // Said only near the limit.
-        promptCount.textContent = prompt.value.length >= 1600 ? `${prompt.value.length} / 2000` : '';
-        // The count shows only near the limit; the row is fitted again when it comes or goes.
-        const counted = promptCount.hidden; promptCount.hidden = prompt.value.length < 1600;
-        if (counted !== promptCount.hidden) fitPromptBar();
         if (tooMany) notice.dataset.keep = 'false';
         if (!tooMany && notice.dataset.keep !== 'true') notice.textContent = '';
         if (ratio === 'same' && !references.length) ratio = sizes.ratio && sizes.ratio !== 'same' ? sizes.ratio : '1:1';
@@ -1427,18 +1420,14 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         const seed = seedInput.value === '' ? undefined : Number(seedInput.value);
         // The boxes as they are now (MOSS only); the frame gives way to the picture being made.
         const boxes = layoutActive() ? layout.request() : [], drawn = boxes.length ? layout.snapshot().filter(item => item.line.trim()) : null;
-        // The words the engine will read (the picture marks written out, the pictures listed): it takes 1 to 2,000 characters of them.
+        // The words the engine will read (the picture marks written out, the pictures listed): there have to be some, of any length.
         const engineSeed = seed ?? Math.floor(Math.random() * 1e9);
         const sentWords = () => boxes.length && !prompt.value.trim() ? layout.caption() : engineText(engineSeed);
         // False, with the reason said, when the engine would refuse the words; asked again after a rewrite that was still running has finished.
         const fits = () => {
-            const length = sentWords().trim() ? sentWords().length : 0;
-            if (length > 0 && length <= 2000) return true;
+            if (sentWords().trim()) return true;
             note.dataset.kind = '';
-            say(length > 2000
-                ? t('With the image references counted, the prompt is over 2,000 characters. Shorten it by {count} and try again.',
-                    '加上图片引用后，提示词超过 2000 字。请缩短 {count} 字后重试。', { count: length - 2000 })
-                : t('The prompt has only image references and no words. Describe the image you want, then try again.', '提示词里只有图片引用，没有文字。请写上要生成的画面后重试。'));
+            say(t('The prompt has only image references and no words. Describe the image you want, then try again.', '提示词里只有图片引用，没有文字。请写上要生成的画面后重试。'));
             return false;
         };
         if (!fits()) { prompt.focus(); return; }

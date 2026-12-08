@@ -159,7 +159,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 :is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-prompt-bar .fv-iv-enhance-tool[aria-pressed=true]{color:var(--fv-accent-ink)}
 /* While the count shows (from 1600 characters) the row's keys keep their icons only (their hover cards name them), so
    the count, Clear and Expand fit on the row's one line. */
-:is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-prompt-bar:is([data-compact=true],[data-hx-cnt]) .fv-iv-text-btn .fv-iv-btn-label{display:none}
+:is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-prompt-bar[data-compact=true] .fv-iv-text-btn .fv-iv-btn-label{display:none}
 /* the helper's status line (with its report button) only while the helper is on */
 .fv-iv .fv-image-enhance:not([data-hx-chk],[data-reverse=true]) .fv-enhance-status{display:none}
 .fv-iv .fv-image-enhance[data-off=true] :is(.fv-enhance-bar,.fv-enhance-status,.fv-enhance-install){display:none}
@@ -178,8 +178,6 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 :is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-prompt-bar .fv-ed-expand:active{transform:scale(.96);transition-duration:0s}
 :is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-prompt-bar .fv-iv-enhance-tool:not([aria-pressed=true]){color:var(--fv-fg2)}
 :is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-prompt-bar .fv-iv-text-btn{height:28px;padding:0 8px;font-size:var(--fv-fs-1,12px);color:var(--fv-fg3)}
-/* The count (shown from 1600 characters) stays on one line at its full width; the empty space before it gives way first. */
-.fv-iv .fv-iv-prompt-count{flex:none;white-space:nowrap;font-size:var(--fv-fs-1,12px);color:var(--fv-fg3);font-variant-numeric:tabular-nums}
 
 /* references */
 .fv-iv .fv-iv-refs{display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-top:8px}

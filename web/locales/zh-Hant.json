@@ -6501,7 +6501,6 @@
 "With music on the \"Audio 2\" track, clips you drag snap to its beats.": "「聲音 2」軌上有音樂時，拖曳片段會貼齊到音樂的拍點。",
 "With no task running, the status in the top bar shows the video memory in use and the graphics card temperature; while a task runs it shows the task's progress instead.": "沒有任務時，頂欄的執行狀態顯示顯示卡記憶體佔用和顯示卡溫度；有任務時改為顯示任務進度。",
 "With the current shape kept, the new image is added to the canvas as a new layer.": "保持目前比例時，新圖作為一個新圖層加入目前畫布。",
-"With the image references counted, the prompt is over 2,000 characters. Shorten it by {count} and try again.": "加上圖片引用後，提示詞超過 2000 字。請縮短 {count} 字後重試。",
 "With the model that supports Fast, you can use the Fast level; on this GPU, the other levels are about 5% slower. It downloads about {size}": "換用支援極速檔的模型後，就可以使用極速檔；在這張顯示卡上，其他等級約慢 5%。需要下載約 {size}",
 "With the proportions changed, images and shapes stretch; text keeps its shape.": "比例改變後，圖片和形狀會拉伸，文字保持原樣。",
 "With this setting off, the top bar shows no figures for this computer and nothing is read in the background; \"This computer\" in the Run status panel is shown as usual.": "不開啟這項設定時，頂欄不顯示本機資料，也不在背景讀取；「執行狀態」面板裡的「本機」照常顯示。",

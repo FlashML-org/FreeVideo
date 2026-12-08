@@ -113,6 +113,9 @@ def fit_prompt(prompt, count, limit=MAX_TOKENS):
         layout = json.loads(prompt)
         caption = layout['summary']['caption']
         captions = [item['caption'] for item in layout['items']]
+        words = [caption, *captions, *(item.get('text', '') for item in layout['items'])]
+        if not all(isinstance(value, str) for value in words):
+            raise TypeError('not a layout')
     except (ValueError, KeyError, TypeError):
         used = _longest(len(prompt), lambda n: count(prompt[:n]) <= limit)
         return prompt[:used], dict(used=used, total=len(prompt))
