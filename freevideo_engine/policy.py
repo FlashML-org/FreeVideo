@@ -1286,12 +1286,13 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
             gpu_reserve_gib=None, ram_reserve_gib=None, available_backends=None, canvas=None,
             demonstrated_ram_bytes=None, allow_capacity_trial=False, stage='generation',
             lora_max_block_bytes=0, lora_root_bytes=0, precision='fp8', step_cache_bytes=0,
-            commit_cap=None, slot_from_cap=False):
+            commit_cap=None, slot_from_cap=False, loaded_blocks=None):
     """precision is the prepared cache's: int8 caches run int8 projections.
 
     commit_cap is the sampling budget the Windows commit headroom allows, or None.
     slot_from_cap judges the second transfer slot against that capped budget, as
-    a plan without the slot's own allowance would."""
+    a plan without the slot's own allowance would.
+    loaded_blocks is set for the first of two passes: the blocks the load already put on the card."""
     from .geometry import geometry
     if stage not in ('encoding', 'generation'):
         raise ValueError('Resource planning stage must be encoding or generation')
@@ -2004,6 +2005,12 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
         planned = (head, window_batch, 50 if whole_stack else resident, prefetch)
         fitted = reference_fit(canvas, rows, room, head=head, window_batch=window_batch,
                                resident=planned[2], prefetch=prefetch, block_bytes=block_bytes, needed=ram_wants)
+        if loaded_blocks is not None and fitted[2] < loaded_blocks:
+            # A pass cannot take the load's blocks off the card, so its attention narrows beside them instead.
+            fitted = reference_fit(canvas, rows, room, head=head, window_batch=window_batch, resident=loaded_blocks,
+                                   prefetch=prefetch, block_bytes=block_bytes, needed=loaded_blocks)
+            if fitted[2] < loaded_blocks:  # nothing fits beside them: the narrowest work there is
+                fitted = min(head, 4), 1, loaded_blocks, False
         if fitted != planned:
             head, window_batch, held, prefetch = fitted
             whole_stack = whole_stack and held == 50
