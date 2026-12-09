@@ -415,6 +415,9 @@ NOTICES = {'image': ('NOTICE.txt', NOTICE_TEXT), 'h3-image': ('MINIMAX-H3-IMAGE-
            'music': ('MUSIC-NOTICE.txt', MUSIC_NOTICE_TEXT),
            'stems': ('STEMS-NOTICE.txt', STEMS_NOTICE_TEXT),
            'moss-image': ('MOSS-IMAGE-NOTICE.txt', MOSS_NOTICE_TEXT)}
+# An agreement that has to travel with the weights and is not one of the pack's downloaded files (H3 Image and
+# MOSS-Image download theirs): written beside them from the copy FreeVideo ships.
+AGREEMENTS = {'image': ('QWEN-IMAGE-LICENSE.txt', Path(__file__).resolve().parents[1] / 'licenses/Qwen-Research-License.txt')}
 
 
 def _notice():
@@ -433,16 +436,27 @@ def _notice_ready(path, *, group='image'):
         return False
 
 
+def _papers(group):
+    """The names of the notice and, when there is one, the agreement kept beside this group's weights."""
+    key = _notice_key(group)
+    return [NOTICES[key][0], *([AGREEMENTS[key][0]] if key in AGREEMENTS else [])]
+
+
 def _write_notice(folder, owned, *, group='image'):
-    """Put the notice into the model folder when possible; a failure is logged and the install goes on."""
-    try:
-        notice = _path(folder, NOTICES[_notice_key(group)][0])
-        if notice.exists():
-            return   # present (ours or the user's own text): left as it is
-        notice.write_bytes(NOTICES[_notice_key(group)][1])
-        _own(folder, owned, notice)
-    except Exception as error:
-        logging.warning('[FreeVideo] Could not write the image model notice: %s', redacted_launcher_error(error))
+    """Put the notice and agreement into the model folder when possible; a failure is logged and the install goes on."""
+    key = _notice_key(group)
+    texts = [(NOTICES[key][0], lambda: NOTICES[key][1])]
+    if key in AGREEMENTS:
+        texts.append((AGREEMENTS[key][0], AGREEMENTS[key][1].read_bytes))
+    for name, read in texts:
+        try:
+            path = _path(folder, name)
+            if path.exists():
+                continue   # present (ours or the user's own text): left as it is
+            path.write_bytes(read())
+            _own(folder, owned, path)
+        except Exception as error:
+            logging.warning('[FreeVideo] Could not write the image model notice: %s', redacted_launcher_error(error))
 
 
 _RECHECKS = {}
@@ -1233,9 +1247,9 @@ def _kinds(group):
 def removal_plan(root=None, *, group='image'):
     folder = base(root)
     owned = _read(folder, OWNERSHIP)
-    notice = NOTICES[_notice_key(group)][0]
+    papers = _papers(group)
     kinds = _kinds(group)
-    allowed = {notice, *kinds}
+    allowed = {*papers, *kinds}
     for name in kinds:
         _path(folder, name, kind=kinds[name])
     files, skipped = [], []
@@ -1245,7 +1259,7 @@ def removal_plan(root=None, *, group='image'):
         try:
             path = _path(folder, name, kind=kinds.get(name, 'record'))
         except PackError:
-            if name != notice:
+            if name not in papers:
                 raise
             skipped.append(name)
             continue
@@ -1259,8 +1273,8 @@ def removal_plan(root=None, *, group='image'):
                 skipped.append(name)
         except FileNotFoundError:
             continue  # removed while this was read (a removal running beside it): nothing left to plan for
-    # The notice goes last: a removal stopped part way leaves the license notice beside the weights still there.
-    files.sort(key=lambda f: f['file'] == notice)
+    # The notice and agreement go last: a removal stopped part way leaves them beside the weights still there.
+    files.sort(key=lambda f: (f['file'] in papers, f['file'] == papers[0]))
     return dict(files=files, bytes=sum(f['bytes'] for f in files), skipped=skipped)
 
 
