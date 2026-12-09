@@ -381,7 +381,7 @@ def load_all(directory, limit=200, *, identity=None, visitor=None):
                                                or type(record['output_short']) is not bool):
                 raise ValueError('Invalid output lineage')
             split = record.setdefault('split', None)
-            if split is not None and (not isinstance(split, dict) or set(split) != {'state', 'reason'}
+            if split is not None and (not isinstance(split, dict) or not {'state', 'reason'} <= set(split)
                                       or split['state'] not in SPLIT_STATES
                                       or split['reason'] is not None and split['reason'] not in SPLIT_REASONS):
                 raise ValueError('Invalid chain split')
