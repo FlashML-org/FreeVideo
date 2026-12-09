@@ -1291,6 +1291,9 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
             settle(receivedAt); // the stage just left may have lasted its 2 s
             enterStage(activity.key === 'download' ? `download:${state.stage || state.phase}` : activity.key, receivedAt);
             lastActivity = activity;
+            // The kept first pass is over in well under a second, before the 2 s that name a stage: its sentence is
+            // the stage line from the start, and the second pass replaces it once that has lasted its own 2 s.
+            if (state.label === SUBACTIVITY.first_kept[0]) { labelId = stageId; labelText = activity.text; labelParts = null; away = null; }
         }
         detail = subactivity(state, lastActivity, t);
         localShare = null;
