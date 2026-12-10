@@ -177,6 +177,12 @@ Thanks to the community members who sent diagnostic reports. FreeVideo already r
 | 3060 | 12&nbsp;GB | 32&nbsp;GB | 768×1344 | 10.1&nbsp;s | Light | 0.4.36 | 969&nbsp;s | 0.4.36 | Already&nbsp;optimal |
 | M2&nbsp;Max | Unified | 32&nbsp;GB | 544×960 | 10.1&nbsp;s | Custom¹⁹ | 0.4.28 | 2264&nbsp;s | 0.4.31 | 1660&nbsp;s&nbsp;(−604&nbsp;s)¹⁹ |
 | 4060&nbsp;Laptop | 8&nbsp;GB | 32&nbsp;GB | 1344×768 | 10.1&nbsp;s | Light | 0.4.33 | 949&nbsp;s | 0.4.33 | Virtual&nbsp;memory‑limited²¹ |
+| 4070&nbsp;Ti&nbsp;SUPER | 16&nbsp;GB | 32&nbsp;GB | 1184×672 | 15.1&nbsp;s | Light | 0.4.21 | 987&nbsp;s | 0.4.25 | 930&nbsp;s&nbsp;(−57&nbsp;s) |
+| 3060 | 12&nbsp;GB | 30&nbsp;GB | 1344×768 | 10.8&nbsp;s | Light | 0.4.23 | 1075&nbsp;s | 0.4.27 | 900&nbsp;s&nbsp;(−175&nbsp;s) |
+| 5070 | 12&nbsp;GB | 32&nbsp;GB | 768×1344 | 10.1&nbsp;s | Light | 0.4.24 | 459&nbsp;s | 0.4.29 | 420&nbsp;s&nbsp;(−39&nbsp;s) |
+| 4070 | 12&nbsp;GB | 32&nbsp;GB | 1344×768 | 10.1&nbsp;s | Light | 0.4.32 | 560&nbsp;s | 0.5.4 | 440&nbsp;s&nbsp;(−120&nbsp;s)²² |
+| 4070&nbsp;Laptop | 8&nbsp;GB | 32&nbsp;GB | 1344×768 | 5.9&nbsp;s | Light | 0.4.35 | 389&nbsp;s | 0.5.4 | 330&nbsp;s&nbsp;(−59&nbsp;s) |
+| 3070&nbsp;Ti&nbsp;Laptop | 8&nbsp;GB | 48&nbsp;GB | 544×960 | 10.1&nbsp;s | Light | 0.5.3 | 337&nbsp;s | 0.6.1 | 300&nbsp;s&nbsp;(−37&nbsp;s) |
 
 - Time: end to end, from submission until the video is saved.
 - After: the estimated time, derived from the report's stage times and from complete planned runs on our test machines (RTX 3090 and RTX 5060 Ti on Windows, RTX PRO 6000 on Linux) under the reporting machine's VRAM and RAM limits, not from reruns on that machine.
@@ -202,3 +208,4 @@ Thanks to the community members who sent diagnostic reports. FreeVideo already r
 - ¹⁹ Custom: a single pass of 2 steps. The estimate assumes the same Metal error occurs again (this run stopped once and repeated its first step); from 0.4.31 the retry continues after the last completed step. Without the error, the same request takes about 1520 s.
 - ²⁰ GPU shared: other programs were using about 35% of the graphics card while this request was computing, and at least 20% of it for 79% of that time. FreeVideo 0.4.25 already places this request in the best way for this machine.
 - ²¹ Virtual memory-limited: in the second pass about 40 s of each 124 s step was spent waiting for model weights to be read from the drive, as Windows was low on memory and FreeVideo read fewer weights in advance. When the model was loaded, Windows had about 11.3 GB of commit memory available against 17.9 GB of free RAM, not enough to lock the planned 4.4 GB of weights in memory. FreeVideo 0.6.19 still plans this request the same way; more Windows virtual memory lets FreeVideo lock those weights.
+- ²² An interrupted second pass: the run was interrupted during the second pass and repeated steps it had already completed. The figure shown assumes the same interruption occurs again and the second pass still waits for model reads as it did in this run; from 0.5.4 the second pass resumes after its last completed step and reads the model ahead while it computes, so when it no longer waits for those reads the estimate is lower.
