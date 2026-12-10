@@ -1,37 +1,74 @@
 {
   "schema": 1,
-  "product_version": "0.6.25",
+  "product_version": "0.6.26",
   "en": {
-    "summary": "0.6.25 offers both 1.5× upscales at any frame rate, continues a stopped text-only video from its first pass, adds a Stop FreeVideo button to the launcher, no longer runs out of graphics memory for long videos on Windows cards with more than 18 GB, no longer saves a black video when decoding fails, and improves pictures, the Create panel, the library, Windows messages and diagnostic reports.",
+    "summary": "0.6.26 removes limits the models do not need, so long prompts, all characters and props, every subtitle line and all reference pictures of a continued part are kept. It plans videos with many reference pictures to fit RTX 50-series cards on the first attempt, keeps a long video's subject in every part, names videos by what you typed, and fixes redubbing, linked creations and going back from 0.7.",
     "changes": [
-      "Upscale: The detailed 1.5× size accepts videos at any frame rate; the result is 24 fps, and the time estimate is based on the 24 fps result. The quick 1.5× size is offered at any frame rate and keeps each frame at its own time. When the quick step is used instead of the detailed one, the page says why in the display language, including when a clip is too short for the detailed step.",
-      "Stopped videos: A text-only video that stopped after its first pass continues from that pass when the same request is made again, instead of starting over.",
-      "Long videos on Windows: On graphics cards with more than 18 GB, a long video made in 15-second parts no longer runs out of graphics memory while sampling.",
-      "Video decoding: When decoding produces invalid pixel values, the video is decoded once more at higher precision, and if they are still invalid, generation stops with an error instead of saving a black video with sound only.",
-      "Launcher: A Stop FreeVideo button stops the engine and keeps the window open, and an open page says that FreeVideo was stopped rather than that it crashed. When the bundled Git cannot start, the launcher says so and links to the offline packages, which need no Git. A source folder that cannot be renamed during setup is tried again, and if it still fails, a failure card names that folder.",
-      "Pictures: When a picture needs different memory settings from the running background process, FreeVideo waits up to 60 seconds for that process to close, and says so if it does not, instead of failing.",
-      "Create panel: With “Match image” chosen and no image in Media, the video is made in the last chosen shape (16:9 if none) and the status line says which. A shape and resolution outside the supported sizes is brought to the nearest size with a line saying so, and the line stays while the video runs.",
-      "Library: Videos made through the assistant or with a 10-bit copy can be deleted, also after an interrupted copy. The list of creations loads faster when there are many saved videos, so the editor no longer times out with “Creations could not be loaded”.",
-      "Windows: When Windows application control (Smart App Control) blocks a file while a video is being made, the page explains it as the launcher does, in any Windows display language, instead of offering a Repair that cannot help.",
-      "Diagnostic reports: The launcher report includes recent generation records, shown before saving. Reports hide more media names, including names inside translated messages and subfolder paths, and the startup error file no longer contains local folders. “Report a mistake” for a LoRA check names no file or folder; the file’s size and SHA-256 prefix identify it."
+      "Limits: Prompts, part prompts, project names and other text you write are kept whole, with no length limit. Image prompts of any length are accepted; when a model reads only part of a long description or layout, the page says so on the picture. Layout boxes, box words and LoRA trigger words have no count limit.",
+      "Characters and props: Every character and prop mentioned with @ is written into the request. A request carries up to three character voices, the most the model accepts; the prompt box names any character whose voice is left out.",
+      "Continued parts: A continued part takes every reference picture and every scene. When the references are full, the node says what was left out.",
+      "Long videos without the prompt model: Every part keeps the subject named at the start of the description, and spoken lines reach each part as dialogue instead of being drawn as on-screen text. A quotation that follows the speaker's sentence is read as that speaker's line.",
+      "Reference pictures on RTX 50-series cards: A video with many reference pictures is planned to fit in graphics memory on the first attempt, so fewer retries are needed.",
+      "Video names: A video is named by the words you typed, not by the character definitions written for the model. A long video is named by its description, and a joined video by its first part.",
+      "Voice in Edit: Redub works again after a line has been silenced, and a silenced line that is written again comes back at its volume. A selection that starts inside a clip is replaced where it is heard. Subtitles keep every line. Redoing the sound of a whole video covers its full length; for some longer videos this adds one more part and takes a little longer.",
+      "Library: Deleting a creation that is a link removes only the link, never the creation it points to, and a linked creation is kept while a running request still reads it. Deleting a work or conversation keeps any file that has gained a new use in the meantime. The large view keeps a work's name readable.",
+      "Create panel: Before splitting a video into parts, Generate waits until this computer's longest single part is known, and says so while it waits. The prompt box grows with its text again, and a size you typed on one side is kept while the other side is empty. A stopped text-only video that continues from its first pass now says so on the page.",
+      "Pictures: Loading the picture model and its text encoder is shown as the loading stage. Qwen-Image 2.1 installs its license text beside its weights.",
+      "Reports: Export report lists every file before it is saved and can add recent generation records when you choose. Long lines no longer slow down the error panel or report redaction, and logs that contain unusual characters are displayed. When Windows setup fails, it saves a copy of the setup log with the FreeVideo folder, your user folder, and the account and computer names replaced by placeholders, and asks you to look it over before attaching it to a report.",
+      "Launcher and setup: The launcher counts a video made in parts as running from start to finish, so closing, restarting or updating asks first. Paired choices that do not fit side by side are stacked instead of breaking a word. Windows setup waits longer while another program holds the new environment's Python file. After going back from 0.7, 0.6 no longer offers 0.7 again on its own, and its cleanup keeps 0.7's environment."
     ]
   },
   "zh": {
-    "summary": "0.6.25 让两种 1.5× 放大都支持任意帧率，让中途停止的纯文字视频从第一遍接着做，在启动器里加入“停止 FreeVideo”按钮，解决 Windows 上显存超过 18 GB 的显卡生成长视频时显存不足的问题，解码失败时不再保存全黑视频，并改进了图片、创作面板、作品库、Windows 提示和诊断报告。",
+    "summary": "0.6.26 去掉了模型并不需要的长度和数量上限，长提示词、所有角色和道具、全部字幕、接续段的全部参考图都会保留。同时，在 RTX 50 系显卡上，带多张参考图的视频第一次就能放下；长视频的每一段都保留主体；作品按输入的文字命名；并修复了重新配音、删除链接作品和从 0.7 退回的问题。",
     "changes": [
-      "放大：精细 1.5× 放大支持任意帧率的视频，成片为 24 fps，时间估算按这个长度计算。快速 1.5× 放大在任意帧率下都可以选，并保留每一帧原来的时间。改用快速放大时，页面会用当前语言说明原因，包括视频太短、无法做精细放大的情况。",
-      "中途停止的视频：只用文字描述的视频在第一遍完成后停止时，再次提交同样的请求会从第一遍接着做，不再从头开始。",
-      "Windows 上的长视频：显存超过 18 GB 的显卡，按 15 秒分段生成长视频时，采样不再出现显存不足。",
-      "视频解码：解码出现无效的像素值时，会以更高精度再解码一次；仍然无效就报错停止，不再保存只有声音的全黑视频。",
-      "启动器：新增“停止 FreeVideo”按钮，停止引擎但保留窗口，已打开的页面会说明 FreeVideo 是被停止的，而不是崩溃。自带的 Git 无法启动时，启动器会说明，并给出不需要 Git 的离线包链接。安装时无法重命名的源码文件夹会先重试，仍然失败时在单独的失败卡片里写明这个文件夹。",
-      "图片：图片需要的内存设置与正在运行的后台进程不同时，会等待最多 60 秒让这个进程关闭；仍未关闭时会说明原因，不再直接失败。",
-      "创作面板：选了“跟随图片”但素材里没有图片时，视频按上次选的比例生成（没有就用 16:9），状态栏会写明用的是哪个。超出支持范围的比例和分辨率会调到最接近的尺寸并写明，这行说明在生成期间一直显示。",
-      "作品库：通过助手生成的视频、带 10-bit 副本的视频都可以删除，复制中断后也一样。保存的视频很多时，作品列表加载更快，编辑器不再因此超时显示“作品库未能加载”。",
-      "Windows：生成视频时，如果 Windows 的应用控制（智能应用控制）拦下了某个文件，页面会像启动器一样说明原因，任何系统显示语言下都能识别，不再提示无法解决问题的“修复”。",
-      "诊断报告：启动器导出的报告会附上最近的生成记录，保存前可以先查看。报告会隐去更多素材名称，包括翻译后的消息和子文件夹路径里的名称，启动错误文件里也不再包含本地文件夹。LoRA 检查的“报告误判”不再写出文件名或文件夹，改用文件大小和 SHA-256 前缀识别文件。"
+      "上限：提示词、分段提示词、项目名等文字全部保留，不限长度。图片提示词长度不限；模型只读了长描述或布局的一部分时，页面会在图片上注明。布局框、框内文字和 LoRA 触发词不限个数。",
+      "角色和道具：所有用 @ 提到的角色和道具都会写进请求。一次请求最多带 3 个角色的声音，这是模型能接受的上限；没带上声音的角色会在输入框里写明。",
+      "接续段：接续生成的一段会带上全部参考图和全部场景；参考已满时，节点上会写明哪些没有放进去。",
+      "不用提示词模型的长视频：每一段都保留描述开头写的主体；台词作为对白传给每一段，不再被画成屏幕上的文字。紧接在说话人句子后面的引号，也算作这个人的台词。",
+      "RTX 50 系显卡上的参考图：带多张参考图的视频按显存规划，第一次就能放下，重试更少。",
+      "作品名称：作品按输入的文字命名，不再显示写给模型的角色定义。长视频按它的描述命名，拼接的视频按第一段命名。",
+      "剪辑页配音：静音过一句后，“重新配音”恢复正常；被静音的句子重新写过后，音量恢复。从片段中间开始的选区，在听到的位置替换。字幕保留全部条目。给整段视频重做声音时覆盖全长；部分较长的视频因此要多生成一段，用时略长。",
+      "作品库：删除链接型作品只删链接，不会删掉它指向的作品；正在运行的请求还在读的链接作品会保留。删除作品或对话时，期间被重新用到的文件会保留。大图视图里作品名称保持清晰可读。",
+      "创作面板：分段之前，“生成”会等读出本机单段最长时长，等待时有提示。提示词框重新随文字增高；尺寸只填了一边时，填的值会保留。纯文字视频从第一遍接着做时，页面上会写明。",
+      "图片：图片模型和文字编码器的加载显示为“加载”阶段。Qwen-Image 2.1 安装时会在权重旁写入它的许可原文。",
+      "报告：导出报告在保存前列出全部文件，需要时可以加上最近的生成记录。超长文字不再拖慢错误面板和报告脱敏，含特殊字符的日志也能正常显示。Windows 安装失败时，会另存一份安装日志副本，把 FreeVideo 文件夹、用户文件夹、账号名和计算机名换成占位符，并提示附到报告之前先看一遍。",
+      "启动器和安装：分段生成的视频从开始到拼完都算在运行，关窗口、重启或更新前会先询问。成对的选项并排放不下时上下排列，不再从单词中间断开。Windows 安装时，若新环境的 Python 文件被其他程序占用，会等得更久。从 0.7 退回后，0.6 不再主动提示升级到 0.7，清理时也保留 0.7 的环境。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.6.25",
+      "en": {
+        "summary": "0.6.25 offers both 1.5× upscales at any frame rate, continues a stopped text-only video from its first pass, adds a Stop FreeVideo button to the launcher, no longer runs out of graphics memory for long videos on Windows cards with more than 18 GB, no longer saves a black video when decoding fails, and improves pictures, the Create panel, the library, Windows messages and diagnostic reports.",
+        "changes": [
+          "Upscale: The detailed 1.5× size accepts videos at any frame rate; the result is 24 fps, and the time estimate is based on the 24 fps result. The quick 1.5× size is offered at any frame rate and keeps each frame at its own time. When the quick step is used instead of the detailed one, the page says why in the display language, including when a clip is too short for the detailed step.",
+          "Stopped videos: A text-only video that stopped after its first pass continues from that pass when the same request is made again, instead of starting over.",
+          "Long videos on Windows: On graphics cards with more than 18 GB, a long video made in 15-second parts no longer runs out of graphics memory while sampling.",
+          "Video decoding: When decoding produces invalid pixel values, the video is decoded once more at higher precision, and if they are still invalid, generation stops with an error instead of saving a black video with sound only.",
+          "Launcher: A Stop FreeVideo button stops the engine and keeps the window open, and an open page says that FreeVideo was stopped rather than that it crashed. When the bundled Git cannot start, the launcher says so and links to the offline packages, which need no Git. A source folder that cannot be renamed during setup is tried again, and if it still fails, a failure card names that folder.",
+          "Pictures: When a picture needs different memory settings from the running background process, FreeVideo waits up to 60 seconds for that process to close, and says so if it does not, instead of failing.",
+          "Create panel: With “Match image” chosen and no image in Media, the video is made in the last chosen shape (16:9 if none) and the status line says which. A shape and resolution outside the supported sizes is brought to the nearest size with a line saying so, and the line stays while the video runs.",
+          "Library: Videos made through the assistant or with a 10-bit copy can be deleted, also after an interrupted copy. The list of creations loads faster when there are many saved videos, so the editor no longer times out with “Creations could not be loaded”.",
+          "Windows: When Windows application control (Smart App Control) blocks a file while a video is being made, the page explains it as the launcher does, in any Windows display language, instead of offering a Repair that cannot help.",
+          "Diagnostic reports: The launcher report includes recent generation records, shown before saving. Reports hide more media names, including names inside translated messages and subfolder paths, and the startup error file no longer contains local folders. “Report a mistake” for a LoRA check names no file or folder; the file’s size and SHA-256 prefix identify it."
+        ]
+      },
+      "zh": {
+        "summary": "0.6.25 让两种 1.5× 放大都支持任意帧率，让中途停止的纯文字视频从第一遍接着做，在启动器里加入“停止 FreeVideo”按钮，解决 Windows 上显存超过 18 GB 的显卡生成长视频时显存不足的问题，解码失败时不再保存全黑视频，并改进了图片、创作面板、作品库、Windows 提示和诊断报告。",
+        "changes": [
+          "放大：精细 1.5× 放大支持任意帧率的视频，成片为 24 fps，时间估算按这个长度计算。快速 1.5× 放大在任意帧率下都可以选，并保留每一帧原来的时间。改用快速放大时，页面会用当前语言说明原因，包括视频太短、无法做精细放大的情况。",
+          "中途停止的视频：只用文字描述的视频在第一遍完成后停止时，再次提交同样的请求会从第一遍接着做，不再从头开始。",
+          "Windows 上的长视频：显存超过 18 GB 的显卡，按 15 秒分段生成长视频时，采样不再出现显存不足。",
+          "视频解码：解码出现无效的像素值时，会以更高精度再解码一次；仍然无效就报错停止，不再保存只有声音的全黑视频。",
+          "启动器：新增“停止 FreeVideo”按钮，停止引擎但保留窗口，已打开的页面会说明 FreeVideo 是被停止的，而不是崩溃。自带的 Git 无法启动时，启动器会说明，并给出不需要 Git 的离线包链接。安装时无法重命名的源码文件夹会先重试，仍然失败时在单独的失败卡片里写明这个文件夹。",
+          "图片：图片需要的内存设置与正在运行的后台进程不同时，会等待最多 60 秒让这个进程关闭；仍未关闭时会说明原因，不再直接失败。",
+          "创作面板：选了“跟随图片”但素材里没有图片时，视频按上次选的比例生成（没有就用 16:9），状态栏会写明用的是哪个。超出支持范围的比例和分辨率会调到最接近的尺寸并写明，这行说明在生成期间一直显示。",
+          "作品库：通过助手生成的视频、带 10-bit 副本的视频都可以删除，复制中断后也一样。保存的视频很多时，作品列表加载更快，编辑器不再因此超时显示“作品库未能加载”。",
+          "Windows：生成视频时，如果 Windows 的应用控制（智能应用控制）拦下了某个文件，页面会像启动器一样说明原因，任何系统显示语言下都能识别，不再提示无法解决问题的“修复”。",
+          "诊断报告：启动器导出的报告会附上最近的生成记录，保存前可以先查看。报告会隐去更多素材名称，包括翻译后的消息和子文件夹路径里的名称，启动错误文件里也不再包含本地文件夹。LoRA 检查的“报告误判”不再写出文件名或文件夹，改用文件大小和 SHA-256 前缀识别文件。"
+        ]
+      }
+    },
     {
       "product_version": "0.6.24",
       "en": {
@@ -422,43 +459,6 @@
           "剪辑页：任何界面语言下，生成栏都按实际空间排版，下拉列表显示在最前面并可用键盘操作；各窗口里的名称、轨道名称和“生成”键上的时间不再被截断。触屏上提示更容易关闭，“提交问题”键完整显示；未命名的空白剪辑会自动清理。",
           "面板和界面文字：小窗口、托盘、抽屉、快捷键表和命令面板一律不透明，关闭玻璃效果或减少透明度时侧栏也不透明。更多中文提示改用书面用语。图片文字层和分享卡片可以正常显示繁体中文、韩文、越南语、泰语、阿拉伯语、波斯语和印地语；阿拉伯语、波斯语和印地语请在文字层中添加，智能编辑目前还不能正确绘制这三种文字。",
           "其他修复：第一次启动不再把新功能介绍当作升级显示；任务列表里每次“生成”只占一行；取消选择文件不再关闭打开它的视图；角色卡的面部特写显示完整的头部。启动器提示中的按钮名称与实际按钮一致，窄窗口里按钮名称不再折行。在自己的 ComfyUI 中使用时，清除缓存、下载各类包和删除作品后的清理都作用于 FreeVideo 的安装目录，下载完成的极速档也不再被报告缺少文件；FreeVideo 只使用 CUDA_VISIBLE_DEVICES 列出的显卡。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.13",
-      "en": {
-        "summary": "0.6.13 gives the create panel the same three-column layout as the image view, adds a Traditional Chinese interface and a Fast quality level that generates faster than Light, no longer stops installation on Windows on Arm computers while packages are prepared, and removes more user folder names, email addresses and sign-in details from reports.",
-        "changes": [
-          "Three-column create panel: settings on the left, the video in the middle and your creations on the right, laid out like the image view. In narrower windows the side columns fold into icons that open as drawers, and in a phone-width window the video sits above the settings.",
-          "Creations beside the video: search, sort and favorite your videos, or pick two to compare, without leaving the create panel. A Favorite button under the video adds the current video to your favorites.",
-          "Advanced options in one section: LoRA, generation mode, seed, steps and parts are grouped in one section that stays closed until you open it and remembers how you left it.",
-          "Compact layout: turn on Compact layout in Settings > Appearance to keep only the prompt, the video and Generate in the create panel.",
-          "Queue: each task has its own stop or remove button, which asks before it acts, in both the create panel and the image view.",
-          "Traditional Chinese: the web interface and the launcher are available in Traditional Chinese, with Taiwan wording that also serves Hong Kong and Macau.",
-          "Choosing the interface language: the launcher's globe button opens a list of the languages, and Settings > Language in the web interface offers the same list. Until a language is chosen, FreeVideo follows the system language.",
-          "Messages in the chosen language: failure cards for videos, images and the launcher, and the reasons the engine gives, are shown in the interface language.",
-          "Fast level: the new Fast quality level generates faster than Light; in shots with a lot of motion, fine detail may flicker. The first time you choose it, FreeVideo downloads about 2.2 GB, only once.",
-          "Windows on Arm installation: on Windows on Arm computers, installation no longer fails while preparing packages and can continue. When a required package has no version for the computer, the launcher names the package instead of showing an interrupted download. Generating videos and images works as usual; editing projects and images with the Agent is not available yet, because a component it needs has no Arm version.",
-          "Privacy in reports: diagnostic reports and problem reports remove your user folder name from more forms of local file paths. Problem reports and download failure records also remove email addresses and sign-in details sent to download servers, while keeping the reason a file or connection failed.",
-          "Options row in narrow windows: when the editor's options row is short of room, Media and LoRA fold to their icon and count, then Enhance to its icon, and then the duration, size and quality keys take their short form, instead of the row wrapping or cutting keys off."
-        ]
-      },
-      "zh": {
-        "summary": "0.6.13 的创作面板改为与图像视图一致的三栏布局，新增繁体中文界面和比轻量档更快的“极速”质量档；Windows on Arm 电脑上的安装不再在准备软件包时失败；报告中会去掉更多用户文件夹名、邮箱地址和登录信息。",
-        "changes": [
-          "三栏创作面板：左边是设置，中间是视频，右边是作品，排法与图像视图一致。窗口较窄时两侧栏收成图标，点开后以抽屉展开；窗口为手机宽度时，视频位于设置上方。",
-          "作品就在视频旁边：不离开创作面板，即可搜索、排序、收藏视频，或选两条视频并排对比。视频下方新增“收藏”键，可直接收藏当前视频。",
-          "高级选项收在一节：LoRA、生成方式、种子、步数和分段放在同一节，默认收起，并记住您上次的状态。",
-          "简洁模式：在“设置 > 外观”中打开“简洁模式”后，创作面板只保留提示词、视频和生成。",
-          "队列：每个任务都有自己的停止或移出键，操作前会先确认；创作面板和图像视图都一样。",
-          "繁体中文：网页界面和启动器都提供繁体中文，用词按台湾习惯，香港和澳门也适用。",
-          "选择界面语言：启动器右上角的地球按钮打开语言列表，网页的“设置 > 语言”里是同样的列表。没有选过时，FreeVideo 跟随系统语言。",
-          "提示用所选语言显示：视频、图片和启动器的失败卡片，以及引擎给出的原因，都按界面语言显示。",
-          "极速档：质量档位新增“极速”，生成比轻量档更快；动作较多的镜头里，画面细节可能闪烁。第一次选用时需下载约 2.2 GB，只需下载一次。",
-          "Windows on Arm 安装：在 Windows on Arm 电脑上，安装不再在准备软件包时失败，可以继续进行。所需软件包没有适用于这台电脑的版本时，启动器会写明是哪个软件包，不再显示为下载中断。生成视频和图片照常可用；用 Agent 编辑项目和图片暂不可用，因为所需组件尚无 Arm 版本。",
-          "报告中的隐私：诊断报告和提交的问题会从更多形式的本机文件路径中去掉用户文件夹名；提交的问题和下载失败的记录还会去掉邮箱地址和发给下载服务器的登录信息，同时保留文件或连接失败的原因。",
-          "窄窗口里的选项行：剪辑页的选项行放不下时，先把素材和 LoRA 收成图标加数量，再把增强收成图标，最后时长、尺寸和质量键改用简短写法，不再换行或截断按键。"
         ]
       }
     }
