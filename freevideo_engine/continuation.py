@@ -37,46 +37,7 @@ UNSUPPORTED = 'Extend from video cannot be used with these settings.'
 UNSUPPORTED_DEVICE = UNSUPPORTED + ' Extending a video needs an NVIDIA GPU or a Mac. To make a new video, clear "Extend from video".'
 UNSUPPORTED_PASSES = UNSUPPORTED + ' Turn on "Faster second pass" and turn off the first-pass preview.'
 UNSUPPORTED_REFINE = UNSUPPORTED + ' Clear either "Second pass of preview" or "Extend from video".'
-UNSUPPORTED_MEDIA = UNSUPPORTED + ' Connect up to 3 images as references, and remove video, audio and pre-encoded inputs.'
-# A continued part keeps the cast's pictures, one per person and at most three people in a frame.
-PICTURES_MAX = 3
-
-
-def pick_pictures(rows, person, scene=None, prop=None):
-    """The pictures a continued part keeps from image rows in panel order: at most PICTURES_MAX.
-
-    person(row) is the id of the character a row belongs to, or None. With two or more characters each keeps
-    only the last of its rows (the face close-up, or the one picture its card has) so that everyone is seen; the
-    other pictures follow. With none or one character the first rows are kept.
-    scene(row) is true for the picture of a setting card: the last such row keeps one place, after the others, so the
-    part still shows the same place. prop(row) is true for the picture of a prop card: props come after the
-    characters and the place, so they keep only the positions those leave free, in panel order, before the place."""
-    rows = list(rows)
-    place = None
-    if scene is not None:
-        places = [row for row in rows if scene(row)]
-        if places:
-            place = places[-1]
-            rows = [row for row in rows if not scene(row)]
-    things = []
-    if prop is not None:
-        things = [row for row in rows if prop(row)]
-        rows = [row for row in rows if not prop(row)]
-    last = {}
-    for index, row in enumerate(rows):
-        if person(row) is not None:
-            last[person(row)] = index
-    room = PICTURES_MAX - (place is not None)
-    if len(last) < 2:
-        chosen = rows[:room]
-    else:
-        faces = [rows[index] for index in sorted(last.values())]
-        others = [row for row in rows if person(row) is None]
-        chosen = (faces + others)[:room]
-    chosen = chosen + things[:room - len(chosen)]
-    return chosen + ([place] if place is not None else [])
-
-
+UNSUPPORTED_MEDIA = UNSUPPORTED + ' Use images as references, and remove video, audio and pre-encoded inputs.'
 INVALID_FRAMES = 'Frame count must be 5 + 17n and at least 39 (39, 56, 73, 90, ...).'
 INVALID_FILE = 'Choose an existing MP4 video using its absolute path.'
 
@@ -155,7 +116,7 @@ def validate_route(*, task='t2va', two_pass=True, preview=False, refine_from=Non
     kinds = ([row.get('kind') if isinstance(row, dict) else None for row in references]
              if isinstance(references, list) else None)
     valid_reference = (kinds is not None and kinds.count('image') + kinds.count('audio') == len(kinds)
-                       and kinds.count('image') <= (PICTURES_MAX if anchor else 0)
+                       and (anchor or not kinds.count('image'))
                        and kinds.count('audio') == (1 if sound else 0))
     valid_task = task == ('ref2va' if anchor else 't2va')
     if sound:
@@ -181,16 +142,16 @@ def encoded_references(conditions, task, anchor):
     images = [row for row in rows if row['kind'] == 'image' and row.get('audio_latent') is None]
     sound = (task == ('ref2va_av' if anchor else 'ref2va_audio') and len(rows) == len(images) + 1
              and rows[-1]['kind'] == 'audio' and rows[-1].get('audio_latent') is not None)
-    if not rows or anchor != bool(images) or len(images) + sound != len(rows) or len(images) > PICTURES_MAX:
-        raise ValueError('Extending takes one to %d images, followed only by its own sound' % PICTURES_MAX)
+    if not rows or anchor != bool(images) or len(images) + sound != len(rows):
+        raise ValueError('Extending takes images, followed only by its own sound')
     return sound
 
 
 def continuation_pictures(media):
-    """The pictures a continued part takes: image references only, at most PICTURES_MAX (one per person)."""
+    """The pictures a continued part takes: every image reference, as a part that starts fresh; no other media."""
     references = media.get('references') or []
     pictures = [row for row in references if row.get('kind') == 'image']
-    if len(pictures) != len(references) or len(pictures) > PICTURES_MAX:
+    if len(pictures) != len(references):
         raise ValueError(UNSUPPORTED_MEDIA)
     return pictures
 

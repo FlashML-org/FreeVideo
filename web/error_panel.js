@@ -9,6 +9,7 @@ import {engineExitForReport, knownLoopStalls, stoppedFromLauncher, stoppedFromLa
 import {BUSY_TASKS, ownBusyTask} from './busy_tasks.js';
 import {focusReportTip, hideReportTip, reportIssue, showReportTip, reportFetchError, saveReport, REPORT_GONE} from './report_issue.js';
 import { skin } from './glass/library.js';
+import {MEDIA_ROW_OPTIONS, NODE_OPTIONS} from './node_options.js';
 const reports = new WeakSet();
 const captured = new WeakMap();
 const diagnosticReports = new WeakSet();
@@ -46,9 +47,9 @@ const PLAIN_ERRORS = [
     {key: 'continuation-refine', message: 'Extend from video cannot be used with these settings. Clear either "Second pass of preview" or "Extend from video".',
         title: ['An extended part is made in full', '接续会完整生成这一段'],
         summary: ['Clear either "Second pass of preview" or "Extend from video".', '请清空“继续二采”或“接着生成”其中一项。']},
-    {key: 'continuation-media', message: 'Extend from video cannot be used with these settings. Connect up to 3 images as references, and remove video, audio and pre-encoded inputs.',
+    {key: 'continuation-media', message: 'Extend from video cannot be used with these settings. Use images as references, and remove video, audio and pre-encoded inputs.',
         title: ['An extended part takes image references only', '接续段只能用图片参考'],
-        summary: ['Connect up to 3 images as references, and remove video, audio and pre-encoded inputs.', '最多接 3 张图片作为参考图，并移除视频、音频参考和预编码输入。']},
+        summary: ['Use images as references, and remove video, audio and pre-encoded inputs.', '参考素材只用图片，请移除视频、音频参考和预编码输入。']},
     // Only the Mac engine still refuses keyframes next to references; elsewhere they become still guides.
     {key: 'media-mixed-layout', message: 'Reference and first/last keyframe layouts cannot be mixed in one request on this Mac; keep one of the two',
         title: ['Use references or first and last frames', '参考素材与首尾帧请选其一'],
@@ -278,7 +279,11 @@ const pathRemoved = (path, posix) => {
 const MEDIA_EXT = '(?:png|jpe?g|webp|gif|bmp|tiff?|heic|heif|avif|mp4|m4v|mov|mkv|webm|avi|flv|wmv|wav|mp3|flac|m4a|aac|ogg|opus)';
 const OWN_MEDIA_STEM = /^(?:video|first|last|preview|audio|output|frame[_-]?\d+|reference-\d{2}|part-\d+)$/i;
 const mediaName = (stem, ext) => !stem || OWN_MEDIA_STEM.test(stem) ? stem + ext : '<FILE>' + ext;
-const MEDIA_FILE_LIST = new RegExp('\\[[^\\]\\n]*?\\.' + MEDIA_EXT + '[\'"][^\\]\\n]*\\]', 'gi');
+// A list is taken from "[" to the next "]" on its line and then looked into: one pattern that does both at once takes
+// the cube of the length of a long line with many "[" and no "]" (long_paths.file_lists_removed does the same).
+const BRACKETED = /\[[^\]\n]*\]?/g;
+const LISTED_MEDIA = new RegExp('\\.' + MEDIA_EXT + '[\'"]', 'i');
+const removeFileLists = text => text.replace(BRACKETED, list => list.endsWith(']') && LISTED_MEDIA.test(list) ? '[<FILES REMOVED>]' : list);
 const INVALID_MEDIA_FILE = /(\bInvalid (?:image|audio|video|media|input) file: )[^\n]+/gi;
 // A quote ends a name only as itself ("Bob's cat.png" is one name); the pairs of long_paths._QUOTES.
 const QUOTED_MEDIA_NAMES = [['"', '"', '[^"\\n<>]'], ["'", "'", "(?:[^'\\n<>]|(?<=[\\p{L}\\p{N}_])'(?=[\\p{L}\\p{N}_]))"], ['`', '`', '[^`\\n<>]'],
@@ -289,21 +294,48 @@ const QUOTED_MEDIA_NAMES = [['"', '"', '[^"\\n<>]'], ["'", "'", "(?:[^'\\n<>]|(?
 const MEDIA_AFTER_SENTENCE = new RegExp('(\\b(?:No such media file|Upload the media file first|Local file not found|Not a relative path|Path leaves the folder|File not found): )'
     + '(?![/\\\\<]|[A-Za-z]:|\\.{1,2}[/\\\\])([^"\\n<>:]{1,300}?)(\\.' + MEDIA_EXT + ')(?=[ \\t]*(?:$|["\'}\\]),;]))', 'gim');
 const MEDIA_CANNOT_READ = new RegExp('(\\bCannot read (?:image )?)([^"\\n<>/\\\\]{1,200}?)(\\.' + MEDIA_EXT + ')(?=:)', 'gi');
-const MEDIA_BEFORE_SENTENCE = new RegExp('((?:^[ \\t]*|(?<=["\']))(?:(?:[A-Za-z_][\\w.]*(?:Error|Exception)|Error|invalid_media): )*)'
+// What a log writes before its sentence: a time, a level.
+const LINE_START = '(?:\\[?(?:\\d{4}-\\d\\d-\\d\\d[ T])?\\d\\d:\\d\\d:\\d\\d(?:[.,]\\d{1,9})?Z?\\]? )?'
+    + '(?:\\[?(?:DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)\\]?:? )?';
+const MEDIA_BEFORE_SENTENCE = new RegExp('((?:^[ \\t]*|(?<=["\']))' + LINE_START + '(?:(?:[A-Za-z_][\\w.]*(?:Error|Exception)|Error|invalid_media): )*)'
     + '([^"\\n<>/\\\\]{1,200}?)(\\.' + MEDIA_EXT + ')(?= (?:has no (?:video|audio) stream|contains no frames|is not an? (?:image|video|audio) file)\\b)', 'gim');
+// The upload's refusal of a file type (web/media_upload.js; long_paths.MEDIA_REFUSED).
+const MEDIA_REFUSED = new RegExp(String.raw`(FreeVideo (?:cannot use \\?"|kann „|no puede usar \\?"|ne peut pas utiliser «\s?|tidak dapat menggunakan “|`
+    + String.raw`не может использовать «|не може використати «|“)|O FreeVideo não pode usar \\?"|无法使用“|無法使用「)([^\n]{1,300}?)`
+    + String.raw`(?=\\?": (?:this file type|este tipo)|“ nicht verwenden|\s?»\s?: ce type|”: jenis|»: (?:этот|цей) тип|` + '”'
+    + String.raw` dosyasını|”：不支持|」：不支援)`, 'g');
 // A file under folders (a/b.mp4): the folders are the person's too. One run of path characters at a time, so a long
 // unbroken blob costs no more than its length (long_paths.PATH_TOKEN).
 const PATH_TOKEN = /[^\s"`<>:|*?\[\]{},;=]+/g;
 const LAST_MEDIA = new RegExp('^.*\\.' + MEDIA_EXT + '(?![\\p{L}\\p{N}_-])', 'iu');
 // Where an absolute or ./ path begins: what follows it on its line may be the rest of it (long_paths.PATH_START).
-const PATH_START = /(?<![^\s"'`(=:\[])(?:[\\/](?![\s/])|\.{1,2}[\\/])|(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|<PATH/;
-const relativeMedia = (all, offset, text) => {
+const PATH_START = /(?<![^\s"'`(=:\[])(?:[\\/](?![\s/])|\.{1,2}[\\/])|(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|<PATH/g;
+// Whether the last part of a path is a name with an extension. Read from the end: as one pattern it took the square of a long folder name.
+const namedFileInFolder = path => {
+    const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')), dot = path.lastIndexOf('.');
+    return slash >= 0 && dot > slash && /^\w+$/.test(path.slice(dot + 1)) && /[^.]/.test(path.slice(slash + 1, dot));
+};
+// Whether such a path begins between the last line break or quote before a place and that place. For places asked in
+// rising order: the text is read once, where a fresh search per place took the square of a line with many paths.
+const pathBefore = text => {
+    const breaks = text.matchAll(/[\n"]/g);
+    let upcoming = breaks.next().value, start = 0, found, end = 0;
+    return at => {
+        while (upcoming && upcoming.index < at) { start = upcoming.index + 1; upcoming = breaks.next().value; }
+        if (found === undefined || (found && found.index < start)) {
+            PATH_START.lastIndex = start;
+            found = PATH_START.exec(text);
+            end = PATH_START.lastIndex;
+        }
+        return found !== null && end <= at;
+    };
+};
+const relativeMedia = begunBefore => (all, offset, text) => {
     const token = all.replace(/^[(']+/, ''), lead = all.slice(0, all.length - token.length);
     if (!/[\\/]/.test(token) || /^(?:[\\/]|\.{1,2}[\\/])/.test(token) || text[offset - 1] === '>') return all;
     const found = LAST_MEDIA.exec(token)?.[0];
-    if (!found || !/[\\/][^\\/]*[^\\/.][^\\/]*\.\w+$/.test(found)) return all;
-    const start = Math.max(text.lastIndexOf('\n', offset - 1), text.lastIndexOf('"', offset - 1)) + 1;
-    if (offset && PATH_START.test(text.slice(start, offset))) return all;
+    if (!found || !namedFileInFolder(found)) return all;
+    if (begunBefore(offset)) return all;
     return lead + wholeName(found) + token.slice(found.length);
 };
 const wholeName = name => {
@@ -315,20 +347,26 @@ const wholeName = name => {
 const removeMediaReferences = text => {
     for (const pattern of [MEDIA_AFTER_SENTENCE, MEDIA_CANNOT_READ, MEDIA_BEFORE_SENTENCE])
         text = text.replace(pattern, (_, lead, stem, ext) => lead + wholeName(stem + ext));
+    text = text.replace(MEDIA_REFUSED, (_, lead, name) => lead + '<FILE>' + (/\.[A-Za-z0-9]{1,10}$/.exec(name)?.[0] ?? ''));
     for (const pattern of QUOTED_MEDIA_NAMES)
         text = text.replace(pattern, (all, open, stem, ext, close) => {
             const name = stem + ext;
+            // The rules for paths end one at a quote mark, so one inside a quoted path would leave the rest of a name.
+            if (open.startsWith("'") && name.includes("'") && /^(?:[\\/]|[A-Za-z]:[\\/]|\.{1,2}[\\/])/.test(name))
+                return open + '<PATH REMOVED>' + close;
             return !/[\\/]/.test(name) || /^(?:[\\/<]|[A-Za-z][\w+.-]*:|\.{1,2}[\\/])/.test(name) ? all : open + wholeName(name) + close;
         });
-    return text.replace(PATH_TOKEN, relativeMedia);
+    return text.replace(PATH_TOKEN, relativeMedia(pathBefore(text)));
 };
 // The same symbols and emoji as SYMBOL_CHARS in freevideo_engine/long_paths.py.
 const NAME_CHARS = '\\p{L}\\p{N}\\p{M}\\u00a9\\u00ae\\u200d\\u203c\\u2049\\u2122\\u2139\\u2190-\\u2bff\\u3030\\u303d\\u3297\\u3299\\ufe0f\\u{1f000}-\\u{1faff}_';
-const BARE_MEDIA_NAME = new RegExp('(?<![' + NAME_CHARS + '<>/\\\\.@-])([' + NAME_CHARS + '%+~,-][' + NAME_CHARS + '%+~,.()-]*(?: \\([^()\\n]{1,40}\\))?)(\\.' + MEDIA_EXT + ')(?![' + NAME_CHARS + '-])', 'giu');
-const removeMediaNames = text => QUOTED_MEDIA_NAMES.reduce(
+// The second branch takes the rest of a run that holds no name, so that no later place in it is tried again: the time
+// stays in step with the length. Any name found from a later place would have been found from the first.
+const BARE_MEDIA_NAME = new RegExp('(?<![' + NAME_CHARS + '<>/\\\\.@-])(?:([' + NAME_CHARS + '%+~,-][' + NAME_CHARS + '%+~,.()-]*(?: \\([^()\\n]{1,40}\\))?)(\\.' + MEDIA_EXT + ')(?![' + NAME_CHARS + '-])|[' + NAME_CHARS + '%+~,-][' + NAME_CHARS + '%+~,.()-]*)', 'giu');
+const removeBareNames = text => text.replace(BARE_MEDIA_NAME, (run, stem, ext) => ext ? mediaName(stem, ext) : run);
+const removeMediaNames = text => removeBareNames(QUOTED_MEDIA_NAMES.reduce(
     (done, pattern) => done.replace(pattern, (_, open, stem, ext, close) => open + mediaName(stem, ext) + close),
-    removeMediaReferences(text).replace(MEDIA_FILE_LIST, '[<FILES REMOVED>]').replace(INVALID_MEDIA_FILE, '$1<FILE>'))
-    .replace(BARE_MEDIA_NAME, (_, stem, ext) => mediaName(stem, ext));
+    removeFileLists(removeMediaReferences(text)).replace(INVALID_MEDIA_FILE, '$1<FILE>')));
 const windowsPath = path => /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path);
 // A traceback's source file in a path: its name ends a path (keeping "<PATH>/setup.py") when a line number, a quote
 // or the end of the line follows it, and the line goes on after it. A folder such as "node.js projects" is no source.
@@ -385,11 +423,31 @@ function hideShortInput(text, secret) {
     return result + text.slice(from);
 }
 
+// Both start a word only once, so a very long word takes time in step with its length, not with its square.
+const JWT = /\beyJ[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b)?/g;
+const NAMED_SECRET = /(["']?(?:(?<![\w-])[\w-]*(?:token|password|secret|credential|api[_-]?key)|cookie|username|hostname|computer_name)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi;
+// The steps a test holds against the patterns they replaced.
+export const longTextSteps = {
+    jwt: text => text.replace(JWT, (found, signed) => signed ? '<CREDENTIAL REMOVED>' : found),
+    namedSecret: text => text.replace(NAMED_SECRET, '$1<REDACTED>'),
+    fileLists: removeFileLists,
+    bareNames: removeBareNames,
+    namedFileInFolder,
+    pathBefore,
+};
+
+// A fixed option standing in its own field is the program's word, not the user's: removed as an input, it would also
+// go from the engine's sentences ("reference", "none"). The same word in any other field is removed like any other.
+const isOption = (options, field, value) => Object.hasOwn(options, field) && options[field].includes(value);
+const isNodeOption = (type, input, value) => Object.hasOwn(NODE_OPTIONS, type)
+    && isOption(NODE_OPTIONS[type], input, Array.isArray(value) && value.length === 1 ? value[0] : value);
+
 function reportRedactor(detail, context) {
     // Input values are used only to remove echoed private content. They are
     // never included in the report, nor are workflow/inputs/extra_info objects.
     const hidden = new Set(), seen = new WeakSet();
-    function remember(value) {
+    // rows: the value is a Media node's list of files, so each row's own fields may hold one of its options.
+    function remember(value, rows = false) {
         if (typeof value === 'string' && value) {
             hidden.add(value);
             hidden.add(JSON.stringify(value).slice(1, -1));
@@ -397,32 +455,46 @@ function reportRedactor(detail, context) {
                 .replace(/\r/g, '\\r').replace(/\n/g, '\\n').replace(/\t/g, '\\t'));
             for (const line of value.split(/\r?\n/)) if (line.trim()) hidden.add(line.trim());
             if (/^\s*[\[{]/.test(value)) {
-                try { remember(JSON.parse(value)); } catch { /* ordinary prompt text */ }
+                try { remember(JSON.parse(value), rows); } catch { /* ordinary prompt text */ }
             }
         } else if (value && typeof value === 'object' && !seen.has(value)) {
             seen.add(value);
-            for (const item of Object.values(value)) remember(item);
+            if (Array.isArray(value)) for (const item of value) remember(item, rows);
+            else for (const [field, item] of Object.entries(value))
+                if (!(rows && isOption(MEDIA_ROW_OPTIONS, field, item))) remember(item);
         }
     }
-    remember(detail?.current_inputs);
+    const rememberInput = (type, input, value) => {
+        if (!isNodeOption(type, input, value)) remember(value, type === 'FreeVideoMedia' && input === 'assets');
+    };
+    const rememberWidgets = node => {
+        for (const widget of list(node?.widgets)) {
+            // ComfyUI adds this control beside a seed, so its options are in the widget itself, not in our definitions.
+            if (widget.name === 'control_after_generate' && list(widget.options?.values).includes(widget.value)) continue;
+            rememberInput(scalar(node.comfyClass || node.type), widget.name, widget.value);
+        }
+    };
+    for (const [input, value] of Object.entries(record(detail?.current_inputs)))
+        rememberInput(scalar(detail.node_type), input, value);
     for (const row of Object.values(record(context.snapshot?.output)))
-        for (const input of Object.values(record(row?.inputs))) {
+        for (const [name, input] of Object.entries(record(row?.inputs))) {
             // API links contain node IDs, not private input text.
             if (Array.isArray(input) && input.length === 2 && Number.isInteger(input[1])) continue;
-            remember(input);
+            rememberInput(scalar(row.class_type), name, input);
         }
     for (const node of list(context.graph?._nodes)) {
         remember(node.properties?.freevideo_prompt_versions?.original);
         remember(node.properties?.freevideo_prompt_versions?.rewritten);
         remember(node.properties?.freevideo_prompt_versions?.model);
-        for (const widget of list(node.widgets)) remember(widget.value);
+        rememberWidgets(node);
     }
     remember(context.node?.properties?.freevideo_prompt_versions?.original);
     remember(context.node?.properties?.freevideo_prompt_versions?.rewritten);
     remember(context.node?.properties?.freevideo_prompt_versions?.model);
-    for (const widget of list(context.node?.widgets)) remember(widget.value);
+    rememberWidgets(context.node);
     for (const node of Object.values(record(detail?.response?.node_errors ?? detail?.node_errors)))
-        for (const reason of list(node?.errors)) remember(reason?.extra_info?.received_value);
+        for (const reason of list(node?.errors))
+            rememberInput(scalar(node?.class_type), reason?.extra_info?.input_name, reason?.extra_info?.received_value);
     const values = [...hidden].sort((a, b) => b.length - a.length);
     const removeInputs = value => {
         let text = scalar(value);
@@ -447,8 +519,8 @@ function reportRedactor(detail, context) {
             .replace(AUTHORIZATION, '$1$2$3<CREDENTIAL REMOVED>')
             .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '<CREDENTIAL REMOVED>')
             .replace(/\b(?:hf_|sk-|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{8,}\b/g, '<CREDENTIAL REMOVED>')
-            .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '<CREDENTIAL REMOVED>')
-            .replace(/(["']?(?:[\w-]*(?:token|password|secret|credential|api[_-]?key)|cookie|username|hostname|computer_name)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi, '$1<REDACTED>')
+            .replace(JWT, (found, signed) => signed ? '<CREDENTIAL REMOVED>' : found)
+            .replace(NAMED_SECRET, '$1<REDACTED>')
             .replace(/(["']?(?:prompt|negative_prompt|prompt_text|text)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi, '$1<INPUT REMOVED>')
             .replace(EMAIL, '<EMAIL REMOVED>')
             .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '<ADDRESS REMOVED>');

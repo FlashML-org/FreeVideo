@@ -3,12 +3,14 @@
 Python 3.9 stdlib only. Nothing is uploaded; original reports and media are kept.
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -36,6 +38,9 @@ NAMES = {'report.json', 'report.csv', 'inventory.json', 'case.json', 'status.jso
          'result.json', 'gpu.csv', 'ram.jsonl', 'network.jsonl', 'optimization.json', 'storage.json', 'kernel-capabilities.json'}
 SENSITIVE_FILES = frozenset(('lan-password.json', 'lan-devices.json'))
 GPU_UUID = re.compile(r'\b(?:GPU|MIG)-[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\b')
+# user:password@ in a web address. Looked for only where an @ follows: with none, a long run of colons took
+# the square of its length.
+SIGN_IN = re.compile(r'(?i)(https?://)(?=[^\s/@]*@)[^\s/@]+:[^\s/@]+@')
 SENSITIVE = re.compile(r'(?:^|[_-])(?:token|password|secret|credential|api[_-]?key)(?:$|[_-])', re.I)
 # Path-bearing fields are retained only as installation-relative names (when a
 # known report root is available) or as a basename under ``<PATH>``.  Reports
@@ -297,8 +302,8 @@ class Redactor:
         value = LORA_FILE_ERROR.sub(r'\1<LoRA file>\2', value)
         # An address keeps the path report_addresses keeps (on a repository host only FreeVideo's own
         # repositories), with no query or fragment; then no user or password, authorization or email.
-        value = report_addresses.URL.sub(report_addresses.record, value)
-        value = re.sub(r'(?i)(https?://)[^\s/@]+:[^\s/@]+@', r'\1<REDACTED>@', value)
+        value = report_addresses.sub_addresses(report_addresses.URL, report_addresses.record, value)
+        value = SIGN_IN.sub(r'\1<REDACTED>@', value)
         value = AUTHORIZATION.sub(r'\1\2\3<REDACTED>', value)
         value = EMAIL.sub('<REDACTED>', value)
         value = re.sub(r'\bhf_[A-Za-z0-9_-]{8,}\b', '<REDACTED>', value)
@@ -777,11 +782,86 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
         # archive names or directories supplied by a web request.
         for index, path in enumerate(extra_files):
             add_path('launcher/selected-%d.log' % index, Path(path))
-        disk = shutil.disk_usage(output.parent)
+        # The installation's disk is the one that matters; the report itself may be packed elsewhere.
+        disk = shutil.disk_usage(root if installed and root.is_dir() else output.parent)
         add('current/collector.json', json.dumps({'python': sys.version, 'disk_free_bytes': disk.free,
                                                 'selected_run': plain(selected) if selected else None}).encode())
         archive.writestr('manifest.json', json.dumps(manifest, indent=2))
     return manifest
+
+
+def interactive():
+    """Whether a question can be put to someone and answered."""
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty()
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def _english(text, _, values=None):
+    for name, value in (values or {}).items():
+        text = text.replace('{%s}' % name, str(value))
+    return text
+
+
+@contextmanager
+def _ended_cleanly():
+    """A closed terminal or a request to stop leaves through the cleanup instead of ending the process at once."""
+    def stop(number, frame):
+        raise SystemExit(128 + number)
+    previous = {}
+    for name in ('SIGHUP', 'SIGTERM'):
+        number = getattr(signal, name, None)
+        # One that is ignored (nohup) stays ignored.
+        if number is not None and signal.getsignal(number) != signal.SIG_IGN:
+            try:
+                previous[number] = signal.signal(number, stop)
+            except ValueError:
+                break  # not the main thread
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+
+
+def _confirmed_report(args, config, record):
+    """Pack to a private temporary file, show what the records hold, and save that file only on a yes.
+    None when the answer is anything else; the temporary files are removed either way."""
+    from .report_draft import ReportDraft, summary
+    if io_path(args.out).exists():
+        raise FileExistsError(str(args.out))
+    root = args.root.expanduser()
+    draft = ReportDraft(root / '.freevideo' / 'diagnostics' if root.is_dir() else None)
+    try:
+        def pack():
+            return collect(args.root, config, args.run, draft.path, complete=args.full, generations=record)
+        try:
+            result = pack()
+        except OSError:
+            if not draft.relocate():
+                raise
+            result = pack()
+        copy = draft.folder / 'recent.json'
+        copy.write_bytes(record)
+        print('Generation records (summary):')
+        for block in summary(record.decode('utf-8'), _english):
+            print('\n'.join('  ' + line for line in block) + '\n')
+        print('Files in the report:')
+        for name, size in draft.entries():
+            print('  %s (%d bytes)' % (name, size))
+        print('\nThe full records can be read at: %s' % copy, flush=True)
+        try:
+            answer = input('Save report with these records? [y/N] ')
+        except (EOFError, KeyboardInterrupt):
+            print()
+            answer = ''
+        if answer.strip().lower() not in ('y', 'yes'):
+            return None
+        draft.save(args.out)
+        return result
+    finally:
+        draft.discard()
 
 
 def main(argv=None):
@@ -792,13 +872,30 @@ def main(argv=None):
     parser.add_argument('--out', type=Path, help='New ZIP; default <installation>/.freevideo/diagnostics/')
     parser.add_argument('--full', action='store_true',
                         help='Include every eligible report/log sidecar in full; media, tensors, weights, prompts and credentials remain excluded')
+    parser.add_argument('--generations', action='store_true',
+                        help='Add a technical record of recent generations; it is shown first and the report is saved only after you confirm')
     args = parser.parse_args(argv)
     if args.out is None:
         args.out = args.root / '.freevideo' / 'diagnostics' / ('freevideo-diagnostics-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '.zip')
+    config = args.config or args.root / 'machine.json'
     try:
-        # No generation records here: they are added only where they can be shown before the file is saved.
-        result = collect(args.root, args.config or args.root / 'machine.json', args.run, args.out, complete=args.full,
-                         generations=b'')
+        # Generation records go in only where they can be shown before the file is saved.
+        record = b''
+        if args.generations:
+            if not interactive():
+                print('Generation records left out: there is no terminal to show them and ask before saving.')
+            else:
+                record = generations_record(resolved(args.root.expanduser()))
+                if not record:
+                    print('There are no generation records to add.')
+        if record:
+            with _ended_cleanly():
+                result = _confirmed_report(args, config, record)
+            if result is None:
+                print('Not saved.')
+                return 0
+        else:
+            result = collect(args.root, config, args.run, args.out, complete=args.full, generations=b'')
     except (OSError, ValueError) as error:
         print('Diagnostics could not be written: ' + str(error), file=sys.stderr)
         return 1

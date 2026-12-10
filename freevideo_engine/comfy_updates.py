@@ -54,6 +54,14 @@ def launcher_view(status):
     return view
 
 
+def skipped_version():
+    """The version left by going back (updates/rollback.json of the launcher), which pages do not bring up unasked."""
+    from .desktop_runtime import launcher_root
+    from .version_cleanup import rollback_note
+    value = rollback_note(launcher_root()).get('skipped')
+    return value if isinstance(value, str) else ''
+
+
 class UpdateStatus:
     """One bounded background check per server, shared by all browser tabs.
 
@@ -110,6 +118,8 @@ class UpdateStatus:
             if self.current or available:
                 state.update(status='available' if available else 'current', available=available)
             state['launcher'] = launcher
+        offered = (state.get('available') or {}).get('product_version')
+        state['skipped'] = bool(offered) and offered == skipped_version()
         # The update's cover and video come ahead of the click that shows them.
         available = release_media.entry((state.get('available') or {}).get('media'))
         if client and available and self.media is not None:

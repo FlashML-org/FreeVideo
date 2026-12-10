@@ -87,7 +87,8 @@ export function createEditorNarration({state, store, t, sources = () => new Map(
         heard.set(key, entry); emit();
         store.hear({found: {clipId: clip.id, start: 0, end: clip.frames / FPS}, own: entry.own}).then(result => {
             const base = clip.start / FPS;
-            entry.lines = (result?.lines || []).filter(line => Number.isFinite(line.speaker) && line.end > line.start)
+            // A silenced line of a changed voice is nobody's voice.
+            entry.lines = (result?.lines || []).filter(line => !line.silent && Number.isFinite(line.speaker) && line.end > line.start)
                 .map(line => ({clip: clip.id, speaker: line.speaker, start: line.start, end: line.end, text: line.text || '', at: base + line.start, atEnd: base + line.end}));
             entry.phase = 'done';
         }, () => {

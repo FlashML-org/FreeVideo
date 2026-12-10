@@ -732,7 +732,7 @@ export async function openSetup(options) {
     tip(news, t("What's new", '新功能'), t('Play the tour of this version', '播放这一版的新功能介绍'));
     news.onclick = async () => { await close(); import('./whatsnew.js').then(({showWhatsNew}) => showWhatsNew(cn)); };
     about.querySelector('.acts').append(news);
-    const notice = createUpdateNotice(cn); notice.element.classList.add('st-update');
+    const notice = createUpdateNotice(cn, {asked: true}); notice.element.classList.add('st-update');
     const noticeCard = card(notice.element); noticeCard.classList.add('st-update-card');
     later(notice.dispose);
     const notesBox = el('div', 'st-notes');

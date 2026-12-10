@@ -79,7 +79,6 @@ const RULES = [
     ['flat', '.fv-chat-job', host => kid(host, c => c.matches('.fv-chat-preview:not([data-shape=tall])'))],
     ['font', '.fv-select', host => kid(host, c => c.matches('.fv-ed-text-font'))],
     ['libopen', ':root', host => shown(host, 'dialog.fv-library[open]')],
-    ['cnt', '.fv-iv-prompt-bar', host => shown(host, '.fv-iv-prompt-count:not([hidden])')],
     ['chk', '.fv-image-enhance', host => shown(host, '.fv-enhance-toggle input:checked')],
     ['pin', '.fv-iv-li', host => shown(host, '.fv-iv-pin[aria-pressed=true]')],
     ['unl', '.fv-iv-tile', host => shown(host, 'img[data-loaded=false]')],

@@ -2,10 +2,11 @@
 // While editing, the text keeps the character's name ("@Su Wan"); the character's pictures are ordinary reference rows
 // of the media list that carry `cast: {id, name, description}`, and so is the voice clip of a card that has one. When a request is made the names become <Subject N>
 // and the subject definitions go in front, the same wording the Agent's drama planner writes (agent/drama.py).
-export const MAX_PEOPLE = 3;
 export const MAX_PICTURES_EACH = 2;
 export const MAX_REFERENCES = 32;
-export const MAX_PROPS = 2;
+// The model takes three reference sounds (agent/drama.py MAX_VOICES). A fourth character comes with its pictures; its
+// voice goes into the media list switched off, where it can be switched on, and the page says so under the box.
+export const MAX_VOICES = 3;
 // Which of a card's pictures stands for the person after the sheet; the others follow in the card's own order.
 // three_quarter stays though new cards no longer get that view: older cards, and cards whose pictures were taken from a
 // turning video, carry it; the engine picks the same way (agent/drama.py FACE_ORDER).
@@ -50,30 +51,13 @@ function audioNumbers(rows) {
 const voiceClip = card => card?.kind === 'setting' || card?.kind === 'prop' ? null
     : AUDIO.test(card?.voice?.clip?.file || '') ? card.voice.clip.file : null;
 // The number H3 gives each reference picture: images in list order (connected inputs come after the list).
-// A part that continues a video keeps CONTINUE_PICTURES of them (continuation.PICTURES_MAX): the first ones, or, with two or
-// more characters, the last picture of each (the face) and then the pictures of no character (continuation.pick_pictures).
-export const CONTINUE_PICTURES = 3;
-function pictureNumbers(rows, continued = false) {
+// A part that continues a video numbers them the same way: it carries every one of them.
+function pictureNumbers(rows) {
     const picked = [];
     rows.forEach((row, index) => {
         if (enabled(row) && row.role === 'reference' && IMAGE.test(row.file || '')) picked.push(index);
     });
-    let kept = picked;
-    if (continued) {
-        // The picture of a scene keeps its place after the others, and props fill what is left (continuation.pick_pictures).
-        const places = picked.filter(index => rows[index].cast?.setting === true);
-        const place = places.length ? places[places.length - 1] : null;
-        const props = picked.filter(index => rows[index].cast?.prop === true);
-        const rest = picked.filter(index => rows[index].cast?.setting !== true && rows[index].cast?.prop !== true);
-        const last = new Map();
-        rest.forEach(index => { if (rows[index].cast?.id) last.set(rows[index].cast.id, index); });
-        kept = last.size < 2 ? rest : [...last.values()].sort((a, b) => a - b).concat(rest.filter(index => !rows[index].cast?.id));
-        kept = kept.slice(0, CONTINUE_PICTURES - (place === null ? 0 : 1));
-        // Props come after the people and the place: they keep only the positions those leave free.
-        kept = kept.concat(props.slice(0, CONTINUE_PICTURES - (place === null ? 0 : 1) - kept.length));
-        if (place !== null) kept.push(place);
-    }
-    return new Map(kept.map((index, at) => [index, at + 1]));
+    return new Map(picked.map((index, at) => [index, at + 1]));
 }
 
 // The characters present in the media list, in list order, with the rows that carry each one's pictures.
@@ -119,9 +103,8 @@ export function mentionRanges(text, people) {
 // The prompt a request carries. Characters mentioned in the text are numbered in order of first mention; one whose
 // pictures are gone is written as a plain name. `active: false` leaves every name plain too. First and last frames do
 // not change the numbers: next to references they go after them as guides the prompt does not name (a Mac engine refuses
-// the combination with its own message). `continued` (the part continues a video) lets the characters stay: the part
-// keeps three reference pictures (see pictureNumbers) and its frames come after them, so a character whose pictures are
-// not among those three is written as a plain name.
+// the combination with its own message). A part that continues a video (`continued`) numbers them the same way and
+// carries no voices.
 export function expandCast(text, rows, {active = true, continued = false} = {}) {
     text = String(text ?? '');
     const list = Array.isArray(rows) ? rows : [];
@@ -129,7 +112,7 @@ export function expandCast(text, rows, {active = true, continued = false} = {}) 
     const ranges = mentionRanges(text, people);
     if (!ranges.length) return {text, subjects: []};
     const placed = [], placedProps = [];
-    const numbers = pictureNumbers(list, continued);
+    const numbers = pictureNumbers(list);
     const order = [];
     let result = '', at = 0;
     for (const range of ranges) {
@@ -146,19 +129,16 @@ export function expandCast(text, rows, {active = true, continued = false} = {}) 
         }
         if (!active || !person || !person.rows.some(index => numbers.has(index))) { result += person ? person.name : range.name; continue; }
         let number = order.indexOf(person) + 1;
-        if (!number) {
-            if (order.length >= MAX_PEOPLE) { result += person.name; continue; }
-            order.push(person); number = order.length;
-        }
+        if (!number) { order.push(person); number = order.length; }
         result += `<Subject ${number}>`;
     }
     result += text.slice(at);
-    const places = placed.slice(0, 1).map(place => {
+    const places = placed.map(place => {
         const number = place.rows.map(index => numbers.get(index)).filter(Boolean)[0];
         const description = String(place.description || '').trim().replace(/\.+$/, '');
         return `setting: ${place.name}${description ? ': ' + description : ''}. <Picture ${number}> shows the place.`;
     });
-    const objects = placedProps.slice(0, MAX_PROPS).map(thing => {
+    const objects = placedProps.map(thing => {
         const number = thing.rows.map(index => numbers.get(index)).filter(Boolean)[0];
         const description = String(thing.description || '').trim().replace(/\.+$/, '');
         return `prop: ${thing.name}${description ? ': ' + description : ''}. <Picture ${number}> shows the object.`;
@@ -208,25 +188,30 @@ export function cardPictures(card) {
     return [sheet, ...views.slice(0, 1).filter(file => file !== sheet)];
 }
 
+const cardVoices = list => list.filter(row => enabled(row) && row.role === 'reference' && row.cast?.id && AUDIO.test(row.file || '')).length;
+
+// What a mention in the text does not bring along: names of characters whose voice is switched off.
+// A continued part takes no voices at all, so it has nothing to say.
+export function castLeftOut(text, rows, {continued = false} = {}) {
+    const list = Array.isArray(rows) ? rows : [];
+    const present = new Set(mentionedIds(text, list));
+    const voices = [];
+    for (const person of castInRows(list)) {
+        if (!present.has(person.id)) continue;
+        if (!continued && !person.setting && !person.prop && person.voice === undefined
+            && list.some(row => row?.cast?.id === person.id && AUDIO.test(row.file || ''))) voices.push(person.handle);
+    }
+    return {voices};
+}
+
 // Whether a character can be mentioned now; `reason` is the one thing in the way.
 // `count` is how many pictures the card would add when only its list row is known; its voice, if any, is one row more
 // (a list row says `voice: true`, a full card holds the clip).
-export function mentionState(rows, card, count = cardPictures(card).length, {continued = false} = {}) {
-    count += count > 0 && card?.kind !== 'setting' && card?.kind !== 'prop' && (card?.voice === true || voiceClip(card)) ? 1 : 0;
+export function mentionState(rows, card, count = cardPictures(card).length) {
     const list = Array.isArray(rows) ? rows : [];
+    count += count > 0 && card?.kind !== 'setting' && card?.kind !== 'prop' && (card?.voice === true || voiceClip(card)) && cardVoices(list) < MAX_VOICES ? 1 : 0;
     const people = castInRows(list);
     if (people.some(person => person.id === card.id)) return {ok: true, present: true};
-    if (card.kind === 'prop') {
-        if (people.filter(person => person.prop).length >= MAX_PROPS) return {ok: false, reason: 'props'};
-    } else if (card.kind === 'setting' ? people.some(person => person.setting) : people.filter(person => !person.setting && !person.prop).length >= MAX_PEOPLE) {
-        return {ok: false, reason: card.kind === 'setting' ? 'place' : 'people'};
-    }
-    // Faces and the place come before props in a continued part, so props alone do not take their positions.
-    if (continued) {
-        const taken = card.kind === 'prop' ? pictureNumbers(list).size
-            : pictureNumbers(list.filter(row => row?.cast?.prop !== true)).size;
-        if (taken >= CONTINUE_PICTURES) return {ok: false, reason: 'continued'};
-    }
     if (list.filter(enabled).length + count > MAX_REFERENCES) return {ok: false, reason: 'full'};
     return {ok: true, present: false};
 }
@@ -251,7 +236,8 @@ export function withCharacter(rows, card, typed = '') {
     if (castInRows(list).some(person => person.id === card.id)) return list;
     const handle = typed || mentionHandle(list, card);
     const cast = {id: card.id, name: card.name, description: card.description || '', ...(card.kind === 'setting' ? {setting: true} : card.kind === 'prop' ? {prop: true} : {}), ...(handle === card.name ? {} : {handle})};
+    const clip = voiceClip(card), heard = cardVoices(list) < MAX_VOICES;
     const pictures = cardPictures(card).slice(0, card.kind === 'prop' ? 1 : undefined).map(file => ({file, role: 'reference', enabled: true, cast}));
-    const voice = pictures.length && voiceClip(card) ? [{file: voiceClip(card), role: 'reference', enabled: true, cast}] : [];
+    const voice = pictures.length && clip ? [{file: clip, role: 'reference', enabled: heard, cast}] : [];
     return [...list, ...pictures, ...voice];
 }

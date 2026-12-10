@@ -1,32 +1,48 @@
 """Make new sound for a clip and leave its picture as it is.
 
-The clip is read whole at the model's canvas and encoded with the video encoder. Every picture token
-is kept (the video mask selects nothing) and every sound frame is redone, so the sampler draws only the
-sound, listening to the held picture. The saved clip is the original's own video packets with the new
-track beside them; the picture is never decoded or encoded again.
+The clip is read at the model's canvas and encoded with the video encoder. Every picture token is kept
+(the video mask selects nothing) and the sampler draws only the sound, listening to the held picture.
+A video longer than one pass is covered by overlapping passes: each one holds the sound already drawn
+for the pictures it shares with the pass before, except the last second, which it draws again and fades into.
+The joined sound is decoded as one track. The saved
+clip is the original's own video packets, all of them, with the new track beside them; the picture is
+never decoded or encoded again.
 """
 import math
-from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
 
 from .continuation import validate_path
-from .continuation_tail import (AUDIO_RATE, FPS, TICK_SAMPLES, UNREADABLE, _fit, _picture, _rate)
+from .continuation_tail import AUDIO_RATE, FPS, UNREADABLE, _fit, _picture, _rate
+from .geometry import aligned_frames
 
-MIN_FRAMES = 39
-FRAME_STEP = 17
+MIN_FRAMES = 39          # the shortest video the model draws
+FRAME_STEP = 17          # the model draws 5 + 17k frames
+PASS_FRAMES = 243        # frames drawn in one pass; a longer video takes several
+RETAKE = 24              # frames at the end of the sound so far that the next pass draws again: a pass ends by fading out
+OVERLAP = 39 + RETAKE    # frames a pass shares with the one before, at least: 39 held as they are, then the retake
+FADE_TICKS = 20          # sound frames over which the old sound gives way to the retake
+DECODE_TICKS = 600       # sound frames (40 per second) decoded at a time
+DECODE_MARGIN = 40       # and the neighbours each window also hears
 TOO_SHORT = 'The video is too short to make new sound for; it needs to be at least 1.7 s long.'
-TOO_LONG = 'The video is too long to make new sound for in one go.'
-MAX_FRAMES = 243
 SIZE_MISMATCH = 'The video has a different shape than this canvas.'
 
 
-def usable_frames(count):
-    """The longest length the model draws that fits in `count` frames (5 + 17k), at 24 fps."""
-    if count < MIN_FRAMES:
+def pass_frames(total):
+    """The length of each pass over a video of `total` frames at 24 fps: the first the model draws that holds it."""
+    if total < MIN_FRAMES:
         raise ValueError(TOO_SHORT)
-    return min(MAX_FRAMES, MIN_FRAMES + (count - MIN_FRAMES) // FRAME_STEP * FRAME_STEP)
+    return min(PASS_FRAMES, aligned_frames(total))
+
+
+def pass_starts(total):
+    """The first frame of every pass. All are multiples of 3, where a picture frame and a sound frame begin together."""
+    frames = pass_frames(total)
+    if total <= frames:
+        return [0]
+    last = (total - frames + 2) // 3 * 3
+    return [*range(0, last, frames - OVERLAP), last]
 
 
 def sound_ticks(frames):
@@ -34,7 +50,7 @@ def sound_ticks(frames):
 
 
 def probe(video_path):
-    """How many frames of the video the new sound covers; reads the file's packets and decodes nothing."""
+    """The video's length in 24 fps frames; reads the file's packets and decodes nothing."""
     import av
     try:
         with av.open(str(validate_path(video_path))) as container:
@@ -45,62 +61,152 @@ def probe(video_path):
             rate = _rate(stream)
     except (av.FFmpegError, OSError) as error:
         raise ValueError(UNREADABLE) from error
-    return usable_frames(count if abs(rate - FPS) <= .01 else round(count * FPS / rate))
+    total = count if abs(rate - FPS) <= .01 else round(count * FPS / rate)
+    pass_frames(total)  # refuses a video that is too short before anything is loaded
+    return total
 
 
-def read(video_path, canvas, directory):
-    """The first usable frames of the video at the canvas size, as a file of this run.
+def _passes(video_path, canvas, total, rate):
+    """One array per pass, read in one go through the file; only the pictures of the current pass are held.
 
-    A video at another frame rate gives the pictures a 24 fps copy of it. Runs without a GPU.
+    A video at another frame rate gives the pictures a 24 fps copy of it; past the end the last picture is held.
     """
     import av
-    directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
+    frames, starts = pass_frames(total), pass_starts(total)
+    held = {}                # 24 fps frame index -> picture at the canvas size
     try:
         with av.open(str(validate_path(video_path))) as container:
-            if not container.streams.video:
-                raise ValueError(UNREADABLE)
-            rate = _rate(container.streams.video[0])
-            pictures = [_picture(frame) for frame in container.decode(video=0)]
+            decoded = container.decode(video=0)
+            number, picture, fitted = -1, None, None
+            for start in starts:
+                held = {index: value for index, value in held.items() if index >= start}
+                for index in range(start, start + frames):
+                    if index in held:
+                        continue
+                    wanted = index if abs(rate - FPS) <= .01 else round(index * rate / FPS)
+                    while number < wanted:
+                        following = next(decoded, None)
+                        if following is None:
+                            break
+                        number, picture, fitted = number + 1, following, None
+                    if picture is None:
+                        raise ValueError(UNREADABLE)
+                    if fitted is None:
+                        fitted = np.asarray(_fit(_picture(picture), canvas['width'], canvas['height']))
+                    held[index] = fitted
+                yield np.stack([held[index] for index in range(start, start + frames)])
     except (av.FFmpegError, OSError) as error:
         raise ValueError(UNREADABLE) from error
-    if not pictures:
+
+
+def read(video_path, canvas):
+    """The video's length and shape, and its pictures pass by pass (`clips`). Runs without a GPU."""
+    import av
+    total = probe(video_path)
+    try:
+        with av.open(str(validate_path(video_path))) as container:
+            rate = _rate(container.streams.video[0])
+            first = next(container.decode(video=0), None)
+    except (av.FFmpegError, OSError) as error:
+        raise ValueError(UNREADABLE) from error
+    if first is None:
         raise ValueError(UNREADABLE)
-    width, height = pictures[0].size
+    width, height = _picture(first).size
     if abs(width * canvas['height'] - height * canvas['width']) > 32 * max(width, height):
         raise ValueError(SIZE_MISMATCH)
-    total = len(pictures) if abs(rate - FPS) <= .01 else round(len(pictures) * FPS / rate)
-    frames = usable_frames(total)
-    picked = (range(frames) if abs(rate - FPS) <= .01
-              else [min(len(pictures) - 1, round(index * rate / FPS)) for index in range(frames)])
-    target = directory / 'redo-audio-clip.npy'
-    np.save(target, np.stack([np.asarray(_fit(pictures[index], canvas['width'], canvas['height'])) for index in picked]),
-            allow_pickle=False)
-    return {'frames': frames, 'clip': str(target), 'source': {'width': width, 'height': height, 'fps': rate}}
+    return {'frames': total, 'source': {'width': width, 'height': height, 'fps': rate},
+            'clips': _passes(video_path, canvas, total, rate)}
 
 
-def encode(clip, base, *, device='cuda', before_upload=None):
-    """The clip's video latent (1, C, F, H/16, W/16) as a float tensor on the CPU."""
+def encode(clips, base, *, device='cuda', before_upload=None):
+    """Each pass's video latent (1, C, F, H/16, W/16) as a float tensor on the CPU."""
     import gc
     import torch
     from .media_encoding import encode_visual
     from .vae_weights import load_video_encoder
     vae, _ = load_video_encoder(base, before_upload=None if before_upload is None else
                                 lambda model: before_upload(model, False), device=device)
-    pixels = np.load(clip, mmap_mode='r', allow_pickle=False)
-    latent = encode_visual(vae, pixels, device=device, posterior='mode')
-    del vae, pixels
+    latents = [encode_visual(vae, pixels, device=device, posterior='mode') for pixels in clips]
+    del vae
     gc.collect()
     if torch.device(device).type == 'cuda':
         torch.cuda.empty_cache()
-    return latent
+    return latents
 
 
-def mask_data(latent):
-    """The sampler's input for sound only: no picture token is redrawn and no sound is held."""
+def mask_data(latent, held=None, ticks=None):
+    """The sampler's input for sound only: no picture token is redrawn.
+
+    `held`: sound latents (2, 32, k) already drawn for the first k of this pass's `ticks` sound frames, which stay.
+    """
     rows, cols = latent.shape[3] // 2, latent.shape[4] // 2
-    return dict(video=latent, video_mask=np.zeros((latent.shape[2], rows, cols), dtype=bool),
+    data = dict(video=latent, video_mask=np.zeros((latent.shape[2], rows, cols), dtype=bool),
                 audio=None, audio_mask='redo')
+    if held is not None:
+        audio = held.new_zeros((2, 32, ticks))
+        audio[:, :, :held.shape[2]] = held
+        data.update(audio=audio, audio_mask=np.arange(audio.shape[2]) >= held.shape[2])
+    return data
+
+
+def draw(sample, latents, total, seed):
+    """Draw the sound of every pass and join it.
+
+    `sample(index, mask_data, seed, join)` runs one pass and returns (video, audio, sampled); `join(audio)`
+    is the whole sound up to the end of that pass, and `join.checkpoint(save)` is `save` for the checkpoint made
+    inside the last pass: it is given the whole sound and the record of every pass. Returns the last video, the whole sound and the receipts
+    of all passes as one.
+    """
+    import torch
+    starts = pass_starts(total)
+    ticks = sound_ticks(pass_frames(total))
+    sound = video = None
+    receipts = []
+    for index, (start, latent) in enumerate(zip(starts, latents)):
+        # A short video's one pass is the request as it is; later passes take over the sound drawn so far.
+        held = None if sound is None else sound[:, :, sound_ticks(start):-sound_ticks(RETAKE)]
+
+        def join(audio, before=sound, held=held):
+            if before is None:
+                return audio
+            before, fresh = before.to(audio.device, audio.dtype), audio[:, :, held.shape[2]:]
+            cut = before.shape[2] - sound_ticks(RETAKE)
+            weight = torch.arange(1, FADE_TICKS + 1, device=audio.device, dtype=audio.dtype) / (FADE_TICKS + 1)
+            faded = torch.lerp(before[:, :, cut:cut + FADE_TICKS], fresh[:, :, :FADE_TICKS], weight)
+            return torch.cat([before[:, :, :cut], faded, fresh[:, :, FADE_TICKS:]], dim=2)
+
+        join.checkpoint = lambda save, join=join: lambda video, audio, sampled: save(
+            video, join(audio), _together([*receipts, sampled]))
+
+        video, audio, sampled = sample(index, mask_data(latent, held, ticks), (seed + index) % 2**63, join)
+        sound = join(audio).cpu()
+        receipts.append(sampled)
+    return video, sound, _together(receipts)
+
+
+def _together(receipts):
+    result = dict(receipts[-1])
+    if len(receipts) > 1:
+        result['sample_seconds'] = sum(item['sample_seconds'] for item in receipts)
+        result['step_seconds'] = [value for item in receipts for value in item['step_seconds']]
+        for key in ('torch_peak_allocated_bytes', 'torch_peak_reserved_bytes'):
+            if key in result:
+                result[key] = max(item[key] for item in receipts)
+    return result
+
+
+def decode_windows(decode, latents):
+    """`decode` over windows of sound latents (2, 32, n) with their neighbours, cut back and joined."""
+    import torch
+    total = latents.shape[2]
+    parts = []
+    for start in range(0, total, DECODE_TICKS):
+        end = min(total, start + DECODE_TICKS)
+        low, high = max(0, start - DECODE_MARGIN), min(total, end + DECODE_MARGIN)
+        sound = decode(latents[:, :, low:high])
+        per = sound.shape[-1] // (high - low)
+        parts.append(sound[..., (start - low) * per:(end - low) * per].cpu())
+    return torch.cat(parts, dim=-1)
 
 
 def decode_sound(audio_latents, base, frames, *, device='cuda'):
@@ -112,8 +218,16 @@ def decode_sound(audio_latents, base, frames, *, device='cuda'):
     vae.eval().requires_grad_(False)
     mean = torch.tensor(vae.config.latents_mean, device=device).view(1, -1, 1)
     std = torch.tensor(vae.config.latents_std, device=device).view(1, -1, 1)
-    sound = vae.decode(audio_latents.to(device) * std + mean, return_dict=False)[0]
-    sound = sound.float().permute(1, 0, 2)[0].cpu()
+
+    def decode(part):
+        return vae.decode(part.to(device) * std + mean, return_dict=False)[0].float()
+
+    # Up to one pass's length the track is decoded in one piece.
+    if audio_latents.shape[2] <= sound_ticks(PASS_FRAMES):
+        sound = decode(audio_latents)
+    else:
+        sound = decode_windows(decode, audio_latents)
+    sound = sound.permute(1, 0, 2)[0].cpu()
     rate = vae.config.sampling_rate
     del vae, mean, std
     gc.collect()
@@ -124,38 +238,33 @@ def decode_sound(audio_latents, base, frames, *, device='cuda'):
     return sound[:, :math.floor(frames * AUDIO_RATE / FPS)].numpy()
 
 
-def mux(video_path, samples, output, frames):
-    """The original's picture packets, untouched, with `samples` (2, n) as the sound.
+def mux(video_path, samples, output):
+    """The original's picture packets, all of them and untouched, with `samples` (2, n) as the sound.
 
-    Packets are kept in decode order up to the last one that shows a frame inside the first `frames`
-    frames. A kept B-frame may refer to a later frame that the decoder reads first, so a handful of frames
-    past the cut (at most one group of B-frames) come along; the sound is padded with silence to cover them.
-    Returns the length of the picture in seconds, whatever the original's frame rate.
+    The sound is cut or padded with silence to the length of the picture. Returns that length in seconds,
+    whatever the original's frame rate.
     """
     import av
     from .comfy_metadata import _copy_stream
     output = Path(output)
     with av.open(str(video_path)) as reader:
         source = reader.streams.video[0]
-        step = Fraction(1, 24) / source.time_base
         packets = [packet for packet in reader.demux(source)
                    if packet.dts is not None and packet.pts is not None and packet.size]
         begin = source.start_time if source.start_time is not None else min(packet.pts for packet in packets)
-        inside = [index for index, packet in enumerate(packets) if (packet.pts - begin) // step < frames]
-        kept = packets[:inside[-1] + 1]
         rate = _rate(source)
-        last = max(kept, key=lambda packet: packet.pts)
+        last = max(packets, key=lambda packet: packet.pts)
         length = (last.pts + (last.duration or round(1 / rate / source.time_base)) - begin) * source.time_base
         seconds = float(length)
         with av.open(str(output), 'w', format='mp4', options={'movflags': 'use_metadata_tags+faststart'}) as writer:
             picture = _copy_stream(writer, source)
             audio = writer.add_stream('aac', rate=AUDIO_RATE)
             audio.layout = 'stereo'
-            for packet in kept:
+            for packet in packets:
                 packet.stream = picture
                 writer.mux(packet)
-            data = np.ascontiguousarray(samples, dtype=np.float32)
             wanted = math.floor(seconds * AUDIO_RATE)
+            data = np.ascontiguousarray(np.asarray(samples, dtype=np.float32)[:, :wanted])
             if data.shape[1] < wanted:
                 data = np.pad(data, ((0, 0), (0, wanted - data.shape[1])))
             chunk, position = 1024, 0

@@ -106,7 +106,7 @@ export function createImageLoras({t, fetchApi, el = domEl, getPrompt = () => '',
             strength.min = String(-IMAGE_LORA_STRENGTH); strength.max = String(IMAGE_LORA_STRENGTH); strength.value = row.strength;
             strength.setAttribute('aria-label', t('LoRA strength', 'LoRA 强度'));
             const remove = el('button', '×'); remove.type = 'button'; remove.setAttribute('aria-label', t('Remove LoRA', '移除 LoRA'));
-            const trigger = el('input', null, 'fv-ie-lora-trigger'); trigger.type = 'text'; trigger.maxLength = 300;
+            const trigger = el('input', null, 'fv-ie-lora-trigger'); trigger.type = 'text';
             trigger.placeholder = t('Trigger words', '触发词'); trigger.setAttribute('aria-label', trigger.placeholder);
             trigger.value = drafts.get(row.name) ?? words.get(row.name) ?? '';
             const problem = el('p', '', 'fv-ie-lora-problem'); problem.hidden = true;

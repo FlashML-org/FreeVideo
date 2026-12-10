@@ -115,7 +115,7 @@ export function extendSnapshot(snapshot, node, source, {multiple = false} = {}) 
     const media = copy.output[String(inputs.media?.[0])];
     if (media?.class_type === 'FreeVideoMedia') {
         // The continuation's own last frames stand in for connected media; the panel's pictures (characters, references)
-        // go with it, and the engine keeps up to three of them (continuation.PICTURES_MAX).
+        // go with it, all of the reference images (comfy_assets.continued_assets).
         for (const key of Object.keys(media.inputs)) if (key !== 'assets') delete media.inputs[key];
     }
     return copy;

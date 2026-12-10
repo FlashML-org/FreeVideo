@@ -257,7 +257,11 @@ class Productions:
                 json.dump(record, stream, ensure_ascii=False, allow_nan=False)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, path)
+            from .. import private_store
+            from ..private_refs import uses
+            with private_store.LOCK:
+                os.replace(temporary, path)
+                private_store.claim(uses(json.dumps(record, ensure_ascii=False)))
         finally:
             temporary.unlink(missing_ok=True)
         self.records[record['state']['id']] = record
@@ -496,7 +500,7 @@ class Productions:
                        cast_missing=resolved['missing'], cast_pictures_each=pictures_each(resolved),
                        references=len(resolved['references']) + resolved['own_pictures'])
             try:
-                spec._text(row['prompt'], '/screenplay/shots/%d/prompt' % i, 20000)
+                spec._text(row['prompt'], '/screenplay/shots/%d/prompt' % i)
             except spec.SpecError as error:
                 problems.extend(error.errors)
         _domain(production._invalid, problems)

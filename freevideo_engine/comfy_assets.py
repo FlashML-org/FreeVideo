@@ -26,6 +26,7 @@ EXTENSIONS = {
     'video': {'.mp4', '.mov', '.webm', '.mkv', '.m4v'},
     'audio': {'.wav', '.mp3', '.flac', '.ogg', '.m4a', '.aac', '.opus'},
 }
+ROLES = ('first', 'last', 'middle', 'reference')  # what a media row may be used as (resolve_assets)
 REFERENCE_INPUTS = ('reference', *(f'reference_{i}' for i in range(2, 9)))
 
 
@@ -152,7 +153,7 @@ def resolve_assets(serialized, input_directory):
             elif row.get('lines') is True:
                 reference.update(lines=True, early_steps=3)
             if cast_id(row) is not None:
-                reference['cast'] = cast_id(row)   # only a continued part reads it (comfy_media.continued)
+                reference['cast'] = cast_id(row)   # dropped before the engine request (comfy_media._plain)
                 if is_setting(row):
                     reference['scene'] = True
                 if is_prop(row):
@@ -201,12 +202,10 @@ def resolve_assets(serialized, input_directory):
 
 
 def continued_assets(serialized):
-    """The panel rows a continued part uses: enabled image references in panel order, at most three
-    (continuation.pick_pictures: with two or more characters, one picture each).
+    """The panel rows a continued part uses: every enabled image reference in panel order.
 
     Its frames and sounds stay in the panel for parts that start fresh, but never reach a continued part's checks.
     The one exception is a sound used as is: every part plays its own range of it (original_audio_chain.block_prompt)."""
-    from .continuation import pick_pictures
     try:
         rows = json.loads(serialized)
     except (TypeError, ValueError):
@@ -224,7 +223,7 @@ def continued_assets(serialized):
                 image = False
             if image:
                 pictures.append(row)
-    return json.dumps([_kept_row(row) for row in pick_pictures(pictures, cast_id, is_setting, is_prop)] + original)
+    return json.dumps([_kept_row(row) for row in pictures] + original)
 
 
 def cast_id(row):

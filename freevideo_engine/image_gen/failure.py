@@ -25,7 +25,7 @@ ERRORS = frozenset(('no_memory', 'small_memory', 'busy_video', 'busy', 'pack_mis
                     'invalid_media', 'invalid_points', 'segment_not_installed', 'generation_failed')) | LORA_ERRORS
 NO_REPORT = frozenset(('small_memory', 'busy', 'invalid_request', 'invalid_prompt', 'invalid_dimensions', 'invalid_seed',
                        'too_many_images', 'output_unwritable', 'invalid_media', 'invalid_points', 'segment_not_installed', 'cancelled',
-                       'disk_full', 'invalid_layout', 'too_many_boxes', 'layout_too_long')) | LORA_ERRORS
+                       'disk_full', 'invalid_layout')) | LORA_ERRORS
 STAGES = ('start', 'load', 'text', 'encode', 'denoise', 'decode')
 KINDS = ('generate', 'edit', 'cast', 'compose', 'download', 'install')
 # Each failure in English and Chinese. The image page writes the same sentences in imageGenError (a test keeps the
@@ -63,8 +63,7 @@ MESSAGES = {
                          '图像生成时出错，请重试。'),
     'invalid_request': ('The image settings are invalid. Adjust them and try again.',
                        '图片设置有误，请调整后重试。'),
-    'invalid_prompt': ('The prompt is empty, or longer than 2,000 characters once the image references are counted. Shorten it and try again.',
-                      '提示词为空，或加上图片引用后超过 2000 字。请缩短提示词后重试。'),
+    'invalid_prompt': ('Enter a prompt first.', '请先填写提示词。'),
     'invalid_dimensions': ('The image size is outside what the chosen model supports. Change the size and try again.',
                           '图片尺寸超出所选模型支持的范围。请调整尺寸后重试。'),
     'invalid_seed': ('The seed is not valid. Clear it or use a smaller whole number, then try again.',
@@ -297,6 +296,9 @@ class Context:
         # fixed words), kept for a report when the worker ends without answering.
         self.h3_plan = {}
         self.progress = None
+        # The part of the text stage spent loading the text encoder: when it began, and the seconds so far.
+        self.encoder_load_since = None
+        self.encoder_load_seconds = None
         # ComfyUI's own models this request unloaded before its worker started (comfy_residency.release_native).
         self.native_release = None
         # Readings taken every few seconds while the worker runs (service.MemorySampler): numbers and fixed words only.
@@ -320,6 +322,14 @@ class Context:
             facts['canvas'] = list(canvas)
         if facts:
             self.h3_plan = facts
+
+    def note_encoder_load(self, loading):
+        now = self.timing.clock()
+        if loading and self.encoder_load_since is None:
+            self.encoder_load_since = now
+        elif not loading and self.encoder_load_since is not None:
+            self.encoder_load_seconds = (self.encoder_load_seconds or 0.) + max(0., now - self.encoder_load_since)
+            self.encoder_load_since = None
 
     def note_progress(self, stage, fraction):
         if stage in STAGES and _number(fraction):
@@ -436,6 +446,12 @@ class Context:
             service['h3_plan'] = dict(self.h3_plan)
         if self.progress:
             service['progress_at_exit'] = dict(self.progress)
+        # A load still going on is counted up to now: a request that failed in it, or a report made while it runs.
+        since, seconds = self.encoder_load_since, self.encoder_load_seconds
+        if since is not None:
+            seconds = (seconds or 0.) + max(0., self.timing.clock() - since)
+        if seconds is not None:
+            service['text_encoder_load_seconds'] = round(seconds, 3)
         released = self.native_release
         if isinstance(released, dict):
             service['comfy_models_released'] = {key: released[key] for key in

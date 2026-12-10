@@ -296,9 +296,19 @@ try {
 } catch {
     Write-Host ("FreeVideo could not start: " + $_.Exception.Message) -ForegroundColor Red
     Write-Host 'Existing files are retained. Retry the same command after resolving the reported issue.'
-    $freevideoReportLog = ''
-    if ($bootstrapLog -and (Test-Path -LiteralPath $bootstrapLog)) { $freevideoReportLog = " and attach $bootstrapLog" }
-    Write-Host ("To report it: open a new issue at https://github.com/FlashML-org/FreeVideo/issues/new with this message" + $freevideoReportLog + '.')
+    # Report failure: begin (scripts/test_windows_report_log.ps1 runs this block)
+    $freevideoReportCopy = $null
+    if ($bootstrapRoot -and (Get-Command Write-FreeVideoReportLog -ErrorAction SilentlyContinue)) {
+        # Join-Path throws for a drive that is not there, and the line below would then be lost.
+        $freevideoLogFile = [IO.Path]::Combine($bootstrapRoot, 'bootstrap.log')
+        if (Test-Path -LiteralPath $freevideoLogFile) {
+            $freevideoReportCopy = Write-FreeVideoReportLog -LogPath $freevideoLogFile -Message $_.Exception.Message -Folders @($freevideoRoot, $bootstrapRoot, $PSScriptRoot)
+        }
+    }
+    $freevideoReportAsk = ' with this message'
+    if ($freevideoReportCopy) { $freevideoReportAsk = " and attach $freevideoReportCopy (a copy of the setup log in which the FreeVideo folder, your user folder, and the account and computer names are replaced with placeholders; please look it over before posting)" }
+    Write-Host ("To report it: open a new issue at https://github.com/FlashML-org/FreeVideo/issues/new" + $freevideoReportAsk + '.')
+    # Report failure: end
 } finally {
     [Console]::OutputEncoding = $freevideoConsoleEncoding
     foreach ($name in $freevideoSavedEnvironment.Keys) {

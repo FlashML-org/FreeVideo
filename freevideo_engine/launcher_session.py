@@ -89,6 +89,8 @@ EXPORT_FAILURES = {
                'Close that program, or choose another name.',
                '原文件正被其他程序打开或为只读，未被替换。请关闭该程序，或换一个文件名。'),
     'disk': ('Not enough disk space. Free up space, then export again.', '磁盘空间不足，请释放空间后再导出。'),
+    'pack': ('The report could not be prepared. Free up disk space and try again, or use "Copy details" and paste them into the issue.',
+             '报告未能生成。请释放磁盘空间后再试，或改用“复制详情”，把内容贴到问题里。'),
     'other': ('The report could not be saved. Choose another folder, or use "Copy details" and paste them into the issue.',
               '报告未能保存。请换一个文件夹，或改用“复制详情”，把内容贴到问题里。'),
 }
@@ -249,6 +251,8 @@ class Session:
         self.pending_check = None
         self.report = dict(status='idle', path='', error='')
         self.report_record = b''   # the generation records last shown before an export
+        self.report_draft = None    # the packed report being read before it is saved
+        self.report_drafts = []     # every one made, removed when the launcher closes
         self.compatibility = dict(available=False, level=0, automatic=False)
         self.probe = Probe()
         self.tail = Tail()
@@ -1849,7 +1853,68 @@ class Session:
         self.report_record = generations_record(root, Path(comfy).expanduser() if comfy and root is not None else None)
         return self.report_record.decode('utf-8')
 
-    def export_report(self, output, overwrite=False):
+    def draft_report(self):
+        """Pack the whole report into a temporary file, so that every file in it can be read before it is saved."""
+        if self.report['status'] == 'running':
+            return
+        from .report_draft import ReportDraft
+        self.discard_report()
+        try:
+            self.preview_report()
+        except Exception:
+            # The report must still be exportable; it then goes without the records.
+            self.report_record = b''
+        fallback = None
+        if self.folder_chosen():
+            root = self.engine_root()
+            if root.is_dir():
+                fallback = root / '.freevideo' / 'diagnostics'
+        try:
+            draft = ReportDraft(fallback)
+        except OSError as error:
+            self.report = dict(status='error', path='', reason=export_reason(error) if export_reason(error) == 'disk' else 'pack',
+                               error=str(error))
+            return
+        # Every draft until the launcher closes, including one still being packed after its window was closed.
+        self.report_drafts = [row for row in self.report_drafts if row.folder.exists()] + [draft]
+        self.report_draft = draft
+        self.export_report(draft.path, draft=draft)
+
+    def save_report(self, output, overwrite=False):
+        """Save the report that was read, byte for byte. It stays readable if the save fails."""
+        draft = self.report_draft
+        if draft is None or self.report['status'] == 'running':
+            return
+        from .diagnostics import Redactor
+        try:
+            draft.save(output, overwrite)
+        except OSError as error:
+            reason = ('in-use' if overwrite and isinstance(error, PermissionError) and Path(output).exists()
+                      else export_reason(error))
+            replacements = [(self.token, '<REDACTED>')] if self.token else []
+            self.report = dict(status='error', path=str(output), reason=reason,
+                               error=Redactor(replacements).text(str(error)))
+            return
+        self.report = dict(status='complete', path=str(output), error='', collection_errors=draft.collection_errors)
+        self.report_draft = None
+        draft.discard()
+
+    def discard_report(self):
+        """Close the report being read without saving it; one still being packed is removed when it is done."""
+        draft, self.report_draft = self.report_draft, None
+        if draft is None:
+            return
+        if self.report['status'] != 'running':
+            draft.discard()
+        if self.report['status'] != 'error':
+            self.report = dict(status='idle', path='', error='')
+
+    def remove_report_drafts(self):
+        self.report_draft = None
+        for draft in self.report_drafts:
+            draft.discard()
+
+    def export_report(self, output, overwrite=False, draft=None):
         """Write the report ZIP; overwrite replaces a file the save dialog already asked about."""
         if self.report['status'] == 'running':
             return
@@ -1867,10 +1932,13 @@ class Session:
         started = time.monotonic()
         self.report = dict(status='running', path=str(output), error='', files=0)
 
+        def current():
+            return draft is None or self.report_draft is draft
+
         def packed(count):
             # The count is shown only when packing takes longer than a few seconds.
-            if self.report.get('status') == 'running':
-                self.report = dict(self.report, files=count if time.monotonic() - started > 5 else 0)
+            if current() and self.report.get('status') == 'running':
+                self.report = dict(self.report, files=count if draft or time.monotonic() - started > 5 else 0)
 
         def work():
             target = Path(output)
@@ -1881,20 +1949,40 @@ class Session:
                 # The count is read here, off the window's thread, when no ComfyUI start has read it.
                 from .launcher_issue import cuda_lines
                 text = notes + ''.join('\n' + line for line in cuda_lines(notes, read=True))
-                result = collect(root, root / 'machine.json' if root is not None else None, None, partial,
-                                 complete=True, extra_files=logs, notes=text, progress=packed, generations=record)
+                def pack(into):
+                    return collect(root, root / 'machine.json' if root is not None else None, None, into,
+                                   complete=True, extra_files=logs, notes=text, progress=packed, generations=record)
+                try:
+                    result = pack(partial)
+                except OSError:
+                    if draft is None or not current() or not draft.relocate():
+                        raise
+                    target = partial = draft.path
+                    result = pack(partial)
+                if draft:
+                    draft.collection_errors = len(result['errors'])
                 if partial != target:
                     replacing = True
                     os.replace(io_path(partial), io_path(target))
-                self.report = dict(status='complete', path=str(output), error='',
-                                   collection_errors=len(result['errors']))
+                if current():
+                    self.report = dict(status='ready' if draft else 'complete', path='' if draft else str(output),
+                                       error='', collection_errors=len(result['errors']))
             except Exception as error:
                 # The new file was already written beside the old one, so the folder is writable:
                 # Windows refuses the swap when the old file is open elsewhere or read-only.
                 reason = 'in-use' if replacing and isinstance(error, PermissionError) else export_reason(error)
-                self.report = dict(status='error', path=str(output), reason=reason,
-                                   error=Redactor(replacements).text(str(error)))
+                if draft is not None and reason != 'disk':
+                    # Nothing was being saved: no folder has been chosen yet.
+                    reason = 'pack'
+                if current():
+                    self.report = dict(status='error', path='' if draft else str(output), reason=reason,
+                                       error=Redactor(replacements).text(str(error)))
+                    if draft is not None:
+                        self.report_draft = None
+                        draft.discard()
             finally:
+                if draft is not None and not current():
+                    draft.discard()
                 if partial != target:
                     try:
                         io_path(partial).unlink()
@@ -2344,10 +2432,19 @@ class Session:
         view['engine_earlier'] = since(current, self.installed_product_version()) if view['engine'] else []
         due = ((view.get('candidate') and row['status'] in ('available', 'ready', 'error'))
                or (view['engine'] and self.page == 'launcher'))
+        # Going back from a later release leaves a note of the version left: it is not offered unasked.
+        offered = (view.get('candidate') or {}).get('product_version')
+        skipped = bool(offered) and offered == self.rollback_skipped()
         view['remind'] = bool(key and due and self.update_snoozed.get(key, 0) <= time.monotonic()
-                              and not self.update_intent and not view['phase'])
+                              and not self.update_intent and not view['phase'] and not skipped)
         view['media'] = self.release_media_view(view)
         return view
+
+    def rollback_skipped(self):
+        """The product version left by going back (updates/rollback.json, written by that version); '' when none."""
+        from .version_cleanup import rollback_note
+        value = rollback_note(self.updater.root).get('skipped')
+        return value if isinstance(value, str) else ''
 
     def release_media_view(self, view):
         """The cover and file of the update's and the current version's media, for the notes windows."""
@@ -2382,6 +2479,8 @@ class Session:
     def close(self):
         self.repair_request = None
         self.importer.cancelled.set()
+        if hasattr(self, 'report_drafts'):
+            self.remove_report_drafts()
         if getattr(self, '_closed', False):
             return
         try:

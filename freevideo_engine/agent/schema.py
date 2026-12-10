@@ -34,7 +34,7 @@ def obj(properties=None, required=(), **kw):
 
 
 def string(limit=1024, **kw):
-    return dict(type='string', minLength=1, maxLength=limit, **({'pattern': r'^(?=[\s\S]*\S)[^\x00]*$'} if 'pattern' not in kw else {}), **kw)
+    return dict(type='string', minLength=1, **({} if limit is None else {'maxLength': limit}), **({'pattern': r'^(?=[\s\S]*\S)[^\x00]*$'} if 'pattern' not in kw else {}), **kw)
 
 
 def number(low, high=None, *, integer=False, **kw):
@@ -81,11 +81,11 @@ CHAT_ATTACHMENT = obj(dict(name=CHAT_ATTACHMENT_NAME, original_name=string(255),
 def chat_request():
     # Upload metadata supplied by the page is ignored; only the stored name is authoritative.
     attachment = obj(dict(name=CHAT_ATTACHMENT_NAME, original_name={}, width={}, height={}, bytes={}), ('name',))
-    return obj(dict(text=dict(type='string', minLength=0, maxLength=8000), id=CHAT_ID,
+    return obj(dict(text=dict(type='string', minLength=0), id=CHAT_ID,
                     session=SESSION, whitebox={'type': 'boolean'}, revises=number(1, integer=True),
                     attachments=array(attachment, 0, MAX_CHAT_ATTACHMENTS)), ('text', 'id'),
                **{'if': {'required': ['attachments'], 'properties': {'attachments': {'minItems': 1}}},
-                  'else': {'properties': {'text': string(8000)}}})
+                  'else': {'properties': {'text': string(None)}}})
 
 
 EMPTY = obj()
@@ -202,7 +202,7 @@ def generation_media(*, local=False, enhance=False):
 
 def generate(*, local=False):
     return obj(dict(kind={'const': 'generate', 'type': 'string', 'default': 'generate'},
-        prompt={'oneOf': [string(20000), obj({'from_job': JOB}, ('from_job',))]},
+        prompt={'oneOf': [string(None), obj({'from_job': JOB}, ('from_job',))]},
         width=number(256, 4096, integer=True, multipleOf=32, description='A multiple of 32. For a size that is not, use the nearest multiple on each side (1000 -> 992).', default=1344),
         height=number(256, 4096, integer=True, multipleOf=32, description='A multiple of 32. For a size that is not, use the nearest multiple on each side (1000 -> 992).', default=768),
         aspect=string(7, pattern=r'^[1-9][0-9]{0,2}:[1-9][0-9]{0,2}$', examples=sorted(ASPECTS)),
@@ -222,7 +222,7 @@ def generate(*, local=False):
         first_frame_reference={'type': 'boolean', 'default': False, 'description':
             'Reduces drift over a continued video: every continuing part also sees the first frame of the whole '
             'video. It holds framing and motion close to that frame.'},
-        part_prompts=array(string(20000), 1, 5, description='One description per part of a video made in several '
+        part_prompts=array(string(None), 1, 5, description='One description per part of a video made in several '
             'parts, in order, so each part plays its own share of the story. The count must equal the '
             'chain_plan.blocks POST /plan gives for this length. Omitted: FreeVideo splits prompt into parts before the first part.'),
         takes=number(1, 8, integer=True, default=1), **common()),
@@ -285,8 +285,8 @@ def image_loras():
 
 def image(*, local=False):
     return obj(dict(kind={'const': 'image', 'type': 'string'},
-        prompt=dict(type='string', minLength=1, maxLength=2000),
-        width=number(256, 4096, integer=True), height=number(256, 4096, integer=True),
+        prompt=dict(type='string', minLength=1),
+        width=number(256, 8192, integer=True), height=number(256, 8192, integer=True),
         aspect=enum(IMAGE_ASPECTS, description='Instead of width and height; 1:1 when all three are omitted.'),
         model=enum(('minimax-h3-image', 'qwen-image-2.1-turbo'), description='The picture model; leave it out to use the installed one, '
             'or the one chosen on the picture page when both are installed.'),
@@ -295,7 +295,7 @@ def image(*, local=False):
         loras=image_loras(),
         images=array({'oneOf': [FILE, obj(dict(file=FILE), ('file',))]}, high=4, description='Pictures to change '
             'or combine: input files, such as result.file of an earlier picture job. The prompt calls them image 1, image 2.'),
-        people=array(obj(dict(image=FILE, cast=CAST, name=string(40), x=number(0, 1), height=number(.05, 1),
+        people=array(obj(dict(image=FILE, cast=CAST, name=string(None), x=number(0, 1), height=number(.05, 1),
                               feet=number(0, 1), facing=enum(('left', 'right')),
                               framing=enum(('full', 'half'), default='full')),
                          oneOf=[{'required': ['image']}, {'required': ['cast']}]), 1, 3,
@@ -308,6 +308,8 @@ def image(*, local=False):
         ('kind',), allOf=[{'if': {'not': {'required': ['scene_image']}}, 'then': {'required': ['prompt']}},
                {'if': {'required': ['people']}, 'then': {'properties': {
                    key: number(256, 2048, integer=True, multipleOf=32) for key in ('width', 'height')}}},
+               {'if': {'required': ['model'], 'properties': {'model': {'const': 'qwen-image-2.1-turbo'}}}, 'then': {'properties': {
+                   key: number(256, 2048, integer=True) for key in ('width', 'height')}}},
                {'if': {'required': ['width']}, 'then': {'required': ['height']}},
                {'if': {'required': ['height']}, 'then': {'required': ['width']}},
                {'if': {'required': ['aspect']},
@@ -316,8 +318,8 @@ def image(*, local=False):
 
 
 def image_result():
-    return obj(dict(file=FILE, url=string(), width=number(256, 4096, integer=True),
-        height=number(256, 4096, integer=True), seed=number(-(2**53 - 1), 2**53 - 1, integer=True),
+    return obj(dict(file=FILE, url=string(), width=number(256, 8192, integer=True),
+        height=number(256, 8192, integer=True), seed=number(-(2**53 - 1), 2**53 - 1, integer=True),
         thumbnail=string()), ('file', 'url', 'width', 'height', 'thumbnail'))
 
 
@@ -424,7 +426,7 @@ VOICE_FIELDS = dict(
     lines=array(VOICE_LINE, 1, 200, description='The lines voice_lines gave, with the edited ones changed; only those are made again.'),
     voice=obj(dict(preset=string(64), reference=VOICE_REFERENCE),
               description='Omit for each line to keep its own speaker\'s voice.'),
-    recognition=string(64, description='The recognition voice_lines gave (required); the lines are checked against it. When it is no longer kept, run voice_lines again.'),
+    recognition=string(64, description='The recognition voice_lines gave, or the one in the result of the change that made the sound now on the clip (required); the lines are checked against it. When it is no longer kept, run voice_lines again.'),
     seed=number(0, 2**31 - 1, integer=True, description='Same seed and lines, same voice.'),
     lay={'type': 'boolean', 'default': True,
          'description': 'False leaves the new voice unplaced: result.apply says how the page puts it on the timeline.'})
@@ -633,7 +635,7 @@ def contracts(*, local=False):
             ('/connect/reset', 'POST', EMPTY), ('/connect/disconnect', 'POST', EMPTY), ('/chat', 'GET', None), ('/chat/now', 'GET', None),
             ('/chat/video', 'GET', None), ('/chat/list', 'GET', None), ('/chat/new', 'POST', EMPTY),
             ('/chat/delete', 'POST', obj({'session': SESSION, 'stop': {'type': 'boolean'}}, ('session',))),
-            ('/chat/rename', 'POST', obj({'session': SESSION, 'title': {'type': 'string', 'maxLength': 60}}, ('session', 'title'))),
+            ('/chat/rename', 'POST', obj({'session': SESSION, 'title': {'type': 'string'}}, ('session', 'title'))),
             ('/chat', 'POST', chat_request()),
             ('/chat/abandon', 'POST', obj({'session': SESSION})),
             ('/chat/confirm', 'POST', obj({'id': string(12, pattern=r'^cf[0-9a-f]{10}$'), 'approve': {'type': 'boolean'},
@@ -748,11 +750,11 @@ def drama_schema(name):
     if name == 'choose':
         return obj(dict(take=number(1, integer=True), reason=string(20000), cascade={'type': 'boolean'}, pieces=PIECES, ref=REF), ('take',))
     if name == 'reshoot':
-        changes = {key: dict(type='string', maxLength=20000) for key in ('action', 'camera', 'framing', 'prompt')}
+        changes = {key: dict(type='string') for key in ('action', 'camera', 'framing', 'prompt')}
         changes.update(seconds=number(1.625, 60), lines=dict(type='array', items={'type': 'object'}),
                        **{'continue': dict(type='boolean', enum=[False], description='false makes a continuing shot a new '
                           'shot that starts from the last frame of the chosen take of the shot before')})
-        return obj(dict(note=string(20000), changes=obj(changes), takes=number(1, 8, integer=True, default=1),
+        return obj(dict(note=string(None), changes=obj(changes), takes=number(1, 8, integer=True, default=1),
                         reason=string(20000), ref=REF))
     return obj(dict(ref=REF, **({'transition': enum(('cut', 'crossfade')), 'pieces': FINISH_PIECES} if name == 'finish' else {})))
 
@@ -776,7 +778,7 @@ def cast_schema(name, *, local=False):
     sound['oneOf'][1]['properties'] = {k: v for k, v in sound['oneOf'][1]['properties'].items() if k not in ('frame', 'edit')}
     sound['oneOf'][1]['properties']['url'] = picture['oneOf'][1]['properties']['url']
     sound['oneOf'][1]['allOf'] = sound['oneOf'][1]['allOf'][:1]
-    fields = dict(name=string(120), description=nullable(string(1000)),
+    fields = dict(name=string(None), description=nullable(string(None)),
                   images=array(obj(dict(media=picture, label=enum(LABELS)), ('media',)), 0, 6),
                   voice=nullable(obj(dict(media=sound, start=number(0, 3600, default=0), end=number(0, 3600)), ('media',))),
                   loras=image_loras())
@@ -810,8 +812,8 @@ def cast_view():
     generated = obj(dict(job=JOB, face_job=nullable(JOB), source=enum(('image', 'video')),
         seed=number(0, 2**53 - 1, integer=True), prompt_version=number(1, integer=True)),
         ('job', 'face_job', 'seed', 'prompt_version'))
-    return dict(obj(dict(id=CAST, kind=enum(('character', 'setting', 'prop', 'image')), name=string(120),
-        description=nullable(string(1000)), revision=number(1, integer=True),
+    return dict(obj(dict(id=CAST, kind=enum(('character', 'setting', 'prop', 'image')), name=string(None),
+        description=nullable(string(None)), revision=number(1, integer=True),
         images=array(picture, 0, 6), candidates=array(picture, 0, 6),
         generating=nullable(generating), generated=nullable(generated),
         generate_error=nullable(obj(dict(code=string(), job=JOB, message=string(), error_zh=string(), error_en=string(),
@@ -876,7 +878,7 @@ def image_pixel_op(*, mask=False):
 
 
 def image_text():
-    return obj(dict(content=dict(type='string', maxLength=2000), size=number(6, 2000), color=COLOR,
+    return obj(dict(content=dict(type='string'), size=number(6, 2000), color=COLOR,
                     font=enum(TEXT_FONTS, default='sans'), weight={'enum': [400, 700], 'type': 'integer', 'default': 700},
                     align=enum(('left', 'center', 'right'), default='left'), shadow={'type': 'boolean', 'default': True},
                     outline={'anyOf': [{'type': 'boolean'}, COLOR], 'default': False}, lineHeight=number(.5, 4, default=1.25)),
@@ -1064,7 +1066,7 @@ def confirm_settings():
 
 
 def session_metadata():
-    return obj(dict(session=SESSION, title=nullable(dict(type='string', maxLength=120)),
+    return obj(dict(session=SESSION, title=nullable(dict(type='string')),
                     created_at=string(40), client=nullable(string(80)),
                     by=enum(('user', 'agent', 'builtin', 'system'))),
                ('session', 'title', 'created_at', 'client', 'by'))
@@ -1081,7 +1083,7 @@ def session_view():
 def session_event(*, stored=False, agent_only=False):
     """One event vocabulary for storage, HTTP, MCP and CLI; writers never supply envelope fields."""
     text = dict(type='string', maxLength=8000)
-    variants = [obj(dict(type={'const': 'message'}, text=text), ('type', 'text')),
+    variants = [obj(dict(type={'const': 'message'}, text=dict(type='string')), ('type', 'text')),
         obj(dict(type={'const': 'plan'}, shots=array(obj(dict(text=text, seconds=number(0)), ('text',)),
             1, 20000), total_seconds=number(0)), ('type', 'shots'))]
     if not agent_only:
@@ -1108,7 +1110,7 @@ def session_event(*, stored=False, agent_only=False):
                 ('type', 'id', 'state'), **{'if': {'properties': {'state': {'const': 'asked'}}},
                                         'then': {'required': ['question']}}),
             obj(dict(type={'const': 'control'}, action=enum(('stopped', 'resumed', 'renamed', 'abandoned', 'retried')),
-                title=dict(type='string', maxLength=120),
+                title=dict(type='string'),
                 refs=obj(dict(job=JOB), ('job',), description='retried: the job the user ran again on the page.')),
                 ('type', 'action'),
                 **{'if': {'properties': {'action': {'const': 'renamed'}}},
@@ -1123,7 +1125,7 @@ def session_event(*, stored=False, agent_only=False):
 
 def session_schema(name):
     if name == 'create':
-        return obj(dict(title=nullable(dict(type='string', maxLength=120))))
+        return obj(dict(title=nullable(dict(type='string'))))
     if name == 'list':
         return obj(dict(limit=number(1, 200, integer=True, default=50), before=SESSION))
     if name == 'events':
@@ -1189,8 +1191,9 @@ def project_schema(name):
         'set_ref': (dict(clip_ids=ids, ref=dict(type='string', maxLength=128, pattern=r'^[A-Za-z0-9_-]{0,128}$')), ('clip_ids', 'ref'), 'Set an outside shot reference on selected clips. Use clip IDs from this revision; an empty ref removes it.'),
         'note': (dict(clip_ids=ids, text=dict(type='string', maxLength=400)), ('clip_ids', 'text'), 'Write the one line the user sees under selected picture clips; without it they see the start of the generation text. Do it after you add, generate or change a clip: in the user\'s language, what is in the picture, subject first ("Train through morning mist"); a short clip shows only the first few characters. Not the clip\'s position (opening, part 2) and not its progress. Up to 120 characters on one line; an empty text removes it. It never changes the description used for generation.'),
         'use_version': (dict(clip_id=CLIP, index=number(0, 49, integer=True)), ('clip_id', 'index'), 'Restore a stored clip version. First get the clip ID and its versions array; index is zero based.'),
-        'subtitles': (dict(cues=array(obj(dict(start=EDITOR_FRAME, frames=number(1, 10**7, integer=True), text=dict(type='string', minLength=1, maxLength=400)),
-                                         ('start', 'frames', 'text')), 1, 500), replace=dict(type='boolean')), ('cues',),
+        'subtitles': (dict(cues=dict(type='array', minItems=1, items=obj(dict(start=EDITOR_FRAME, frames=number(1, 10**7, integer=True),
+                                         text=dict(type='string', minLength=1, maxLength=400)), ('start', 'frames', 'text'))),
+                           replace=dict(type='boolean')), ('cues',),
                       'Add subtitle lines as one undo step on the subtitle track (created if missing). Each cue is a start frame, a length in frames and one or two lines of text; cues may not overlap each other or lines already there. replace: true swaps the whole track.'),
     }
     operations = [obj(dict(op={'const': op}, **props), ('op', *required), description=description)
@@ -1252,7 +1255,7 @@ def production_response():
             cast_reference=CAST_REFERENCE, cast_omitted=dict(type='array', items=string()),
             cast_voice_omitted=dict(type='array', items=string()),
             cast_missing=dict(type='array', items=string()),
-            cast_pictures_each=dict(type=['integer', 'null'], description='Most pictures one person carries in this shot: two (the sheet of every view and the face close-up), or one each when a continuing shot has several people.'),
+            cast_pictures_each=dict(type=['integer', 'null'], description='Most pictures one person carries in this shot: two (the sheet of every view and the face close-up).'),
             takes=dict(type='array', items=dict(type='object', properties=dict(take=number(1, integer=True), job=REF,
                 task={'oneOf': [JOB, {'type': 'null'}]}, generation=number(0, integer=True), seed=number(0, integer=True),
                 stale={'type': 'boolean'}, error={'type': ['object', 'null']},

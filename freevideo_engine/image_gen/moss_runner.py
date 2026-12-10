@@ -28,8 +28,6 @@ class MossRunner:
         self.last_plan = None
         self.last_stats = None
         self.kept = None
-        if progress is not None:
-            progress('load', 1.)
 
     def generate(self, prompt, *, width, height, seed=None, reference_images=None, progress=None, cancel=None,
                  setup=None, stage=None, **_):
@@ -59,7 +57,7 @@ class MossRunner:
         except moss_pipeline.Cancelled:
             raise InterruptedError('cancelled') from None
         finally:
-            self.last_plan = dict(seed=seed, **{key: stats[key] for key in ('canvas', 'placement') if key in stats})
+            self.last_plan = dict(seed=seed, **{key: stats[key] for key in ('canvas', 'placement', 'prompt_cut') if key in stats})
 
     def idle(self, should_stop):
         """Nothing to prepare: the kept weights stay on the card."""

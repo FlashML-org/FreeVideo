@@ -25,7 +25,8 @@ itself wrote:
   item or running launcher starts, this installation's target, or a copy of a
   running launcher's own version;
 * envs/comfyui-*: a separate environment for this same ComfyUI folder that the
-  current one replaced;
+  current one replaced (none after going back from a later release, see
+  later_version_left);
 * the downloaded PyTorch wheel archives, once every environment has them.
 
 Every path lies inside its folder and is reached without links or junctions. A
@@ -473,6 +474,22 @@ def approved_digests(launcher_root, current=None):
     return keep
 
 
+def rollback_note(launcher_root):
+    """What a later release wrote when the user went back from it (updates/rollback.json); {} when none."""
+    try:
+        value = json.loads((io_path(launcher_root) / 'updates' / 'rollback.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def later_version_left(launcher_root, build):
+    """The note's row for the version that was left, when it is later than the running build; else None."""
+    from .release_notes import older
+    left = rollback_note(launcher_root).get('left') if launcher_root else None
+    return left if isinstance(left, dict) and isinstance(build, dict) and older(build, left) else None
+
+
 def run(*, launcher_root=None, launcher_source=None, launcher_build=None, running=(), engine=None,
         comfy_root=None, engine_source=None, server_source=None, receipt=True):
     """Remove what the current launcher and installation no longer use; report what was freed."""
@@ -491,8 +508,15 @@ def run(*, launcher_root=None, launcher_source=None, launcher_build=None, runnin
     snapshot = references()
     engine = io_path(engine).absolute() if engine else None
 
+    # After going back from a later release, going forward again should not download it once more. Its launcher
+    # copies carry its digest in their path; its sources are newer than ours, which is never removed anyway.
+    left = later_version_left(launcher_root, launcher_build)
+    spared = {part[:64] for part in re.split(r'[\\/]', str(left.get('exe'))) if DIGEST.fullmatch(part)} if left else set()
+
     def drop(path, root, kind):
         path = io_path(path)
+        if path.name[:64] in spared:
+            return
         released = remove(path, root, snapshot)
         if not Path(path).exists():
             result['released_bytes'] += released
@@ -572,7 +596,8 @@ def run(*, launcher_root=None, launcher_source=None, launcher_build=None, runnin
                 except (OSError, ValueError, KeyError, TypeError):
                     pass
                 if current is not None and current.is_dir() and local_path(engine, current):
-                    for path in environments(engine, current):
+                    # An environment records no release, so after going back none can be told to be an earlier one.
+                    for path in environments(engine, current) if left is None else ():
                         drop(path, engine, 'comfyui-environment')
                     result['released_bytes'] += finish_retired(engine / 'envs', engine, ENVIRONMENT)
                 # Offline package extractions and download leftovers that duplicate verified model files.

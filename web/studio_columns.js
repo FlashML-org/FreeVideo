@@ -13,7 +13,7 @@ export function layoutColumns({t, controls, consoleUI, parts, fold, rail}) {
         ...consoleUI.trays.querySelectorAll('[data-tray]')].filter(Boolean);
     const parents = [...new Set([controls, ...movers.map(node => node.parentNode).filter(Boolean)])];
     const before = parents.map(parent => [parent, [...parent.childNodes]]);
-    let built = null;
+    let built = null, dragged = 0; // the least height of the prompt box, once pulled by hand
     const apply = () => { rail.querySelectorAll('.fv-sc-rail-icon').forEach(node => node.remove()); built = build(); };
     // The Enhance chip's own bar (switch, versions) follows the chip wherever it stands; studio.js sets it next to the chip.
     const barOf = () => { const next = parts.enhance?.nextElementSibling; return next?.classList.contains('fv-enhance-bar') ? next : null; };
@@ -21,6 +21,7 @@ export function layoutColumns({t, controls, consoleUI, parts, fold, rail}) {
     const dress = (node, ...names) => { if (!node) return; node.classList.add(...names); dressed.push([node, names]); };
     const restore = () => {
         const bar = barOf();
+        built?.stopFit?.();
         for (const [node, names] of dressed.splice(0)) node.classList.remove(...names);
         controls.querySelector('.fv-sc-tools')?.watch?.disconnect();
         for (const tray of controls.querySelectorAll('[data-pinned]')) { delete tray.dataset.pinned; tray.open = false; } /* the console starts with its trays put away */
@@ -115,7 +116,67 @@ export function layoutColumns({t, controls, consoleUI, parts, fold, rail}) {
     controls.replaceChildren(head, scroll, foot, rail);
     controls.dataset.columns = 'true';
     controls.classList.add('fv-sc-col'); // the narrow rail's keys are the picture view's icon keys: its rules reach the whole column, rail included
-    return {scroll, foot, head};
+    return {scroll, foot, head, stopFit: fitPrompt(controls, scroll, foot)};
+    }
+
+    // The prompt box follows its text (panel_shell.css). Here is only what CSS cannot say: how tall it may be before Quality
+    // (in one column: the main button) would leave the screen, and the least height after it was pulled by hand.
+    function fitPrompt(controls, scroll, foot) {
+        const section = scroll.querySelector('[data-section=prompt]'), quality = scroll.querySelector('[data-section=quality]');
+        const area = section.querySelector('.fv-prompt-editor textarea'), editor = area?.closest('.fv-prompt-editor');
+        if (!area || typeof ResizeObserver !== 'function') return null;
+        const own = typeof CSS !== 'undefined' && CSS.supports?.('field-sizing', 'content');
+        let around = 0, watched = null; // around: what the editor holds beside the text box
+        // Without field-sizing the height is set from the text.
+        const follow = () => {
+            if (own || !area.getClientRects().length) return;
+            const top = area.scrollTop, column = scroll.scrollTop, body = watched?.scrollTop;
+            area.style.height = '0px';
+            area.style.height = `${area.scrollHeight + area.offsetHeight - area.clientHeight}px`;
+            area.scrollTop = top; scroll.scrollTop = column; if (watched) watched.scrollTop = body;
+        };
+        const fit = () => {
+            const body = controls.closest('.fv-body');
+            if (!body || !section.isConnected || !area.getClientRects().length) return;
+            if (watched !== body) { watched = body; sizes.observe(body); }
+            const scale = section.getBoundingClientRect().height / section.offsetHeight || 1;
+            const tall = area.offsetHeight, rect = node => node.getBoundingClientRect();
+            const room = getComputedStyle(scroll).overflowY === 'visible' // one column: the whole page scrolls
+                ? body.clientHeight - (rect(foot).bottom - rect(section).top) / scale + tall
+                : scroll.clientHeight - ((rect(quality.getClientRects().length ? quality : section).bottom - rect(scroll).top) / scale + scroll.scrollTop) + tall;
+            const most = Math.max(170, Math.floor(room));
+            section.style.setProperty('--fv-prompt-max', `${most}px`);
+            // A tall window starts the box taller, as it always has (prompt_references.css).
+            const least = window.matchMedia('(min-height:960px) and (min-width:681px)').matches ? Math.min(340, Math.round(Math.max(170, window.innerHeight * .24))) : 170;
+            section.style.setProperty('--fv-prompt-min', `${Math.min(Math.max(least, dragged), most)}px`);
+            around = editor.offsetHeight - area.offsetHeight;
+            follow();
+        };
+        // None of these changes size with the text box, so measuring never feeds itself.
+        const sizes = new ResizeObserver(fit);
+        for (const node of [foot, ...[...scroll.children].filter(node => node !== section && node.dataset.section !== 'advanced'),
+            ...[...section.querySelector('.fvs-console-prompt').parentNode.children].filter(node => !node.contains(area))]) sizes.observe(node);
+        // The resize corner writes a height on the editor: that is the new least height of the box.
+        const pulled = new MutationObserver(() => {
+            const height = parseFloat(editor.style.height);
+            if (!height) return;
+            dragged = Math.max(170, Math.round(height - around));
+            editor.style.height = ''; fit();
+        });
+        pulled.observe(editor, {attributes: true, attributeFilter: ['style']});
+        const value = Object.getOwnPropertyDescriptor(area, 'value');
+        if (!own) {
+            const base = value || Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+            // Reusing a work or taking a saved prompt writes the box without an input event.
+            Object.defineProperty(area, 'value', {configurable: true, enumerable: true, get() { return base.get.call(this); }, set(next) { base.set.call(this, next); follow(); }});
+            area.addEventListener('input', follow);
+        }
+        return () => {
+            sizes.disconnect(); pulled.disconnect();
+            if (own) return;
+            area.removeEventListener('input', follow); area.style.height = '';
+            if (value) Object.defineProperty(area, 'value', value); else delete area.value;
+        };
     }
 }
 

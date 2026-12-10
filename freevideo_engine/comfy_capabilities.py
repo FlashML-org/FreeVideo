@@ -281,6 +281,32 @@ class CapabilityCache:
             return self.entries[key]
 
 
+# What the studio sends when Generate went on without the longest single run; nothing else is kept.
+ASSUMED_INPUTS = (('width', 1, 16384), ('height', 1, 16384), ('requested_seconds', 0, 86400),
+                  ('waited_seconds', 0, 600), ('jobs', 1, 1000))
+
+
+def _assumed_row(value):
+    from .chain_plan import single_seconds
+    row = {}
+    for name, least, most in ASSUMED_INPUTS:
+        number = value[name]
+        if type(number) not in (int, float) or not least <= number <= most:
+            raise ValueError(name)
+        row[name] = number
+    return dict(row, at=round(time.time()), timed_out=True, assumed_single_seconds=single_seconds(None))
+
+
+def _keep_assumed(row):
+    """The same record as the Agent's, which the diagnostic report reads; it never fails a request."""
+    try:
+        from .agent.length import record_assumed
+        from .comfy_bridge import installation_root
+        record_assumed(installation_root(), row)
+    except Exception:
+        pass
+
+
 def _query(query):
     aspect = query.get('aspect', '16:9')
     size = None
@@ -469,6 +495,15 @@ def register():
             logging.debug('[FreeVideo] Upscale times could not be estimated.', exc_info=True)
             result = dict(seconds=dict(fast=None, detailed=None, **{'4k': None}), sizes=None)
         return web.json_response(result, headers={'Cache-Control': 'no-store'})
+
+    @server.routes.post('/freevideo/capabilities/assumed')
+    async def assumed(request):
+        try:
+            row = _assumed_row(await request.json())
+        except (ValueError, TypeError, KeyError, OverflowError, RecursionError) as error:
+            raise web.HTTPBadRequest(text='Expected numbers.') from error
+        await asyncio.to_thread(_keep_assumed, row)
+        return web.json_response(dict(status='ok'))
 
     @server.routes.get('/freevideo/capabilities')
     async def capabilities(request):

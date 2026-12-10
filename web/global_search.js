@@ -8,6 +8,7 @@
 // Moving to an engine search (GET /freevideo/library?q=) replaces the fetchers and nothing else.
 import { t, words, CN } from './context_menu.js';
 import { copyText } from './clipboard_text.js';
+import { REWRITTEN_ON_A_LINE, WRITTEN_OUT } from './shown_prompt.js';
 
 const browser = typeof document !== 'undefined';
 export const SEARCH_MIN = 2;
@@ -71,6 +72,9 @@ export function createSearch({fetchVideos, fetchPrompt, fetchPictures, pictureMe
     now = () => Date.now(), urls = {}, open = {}, cn = CN} = {}) {
     let videos = [], pictures = [], cast = [], loadedAt = 0, loading = null;
     const prompts = (() => { try { const value = JSON.parse(storage?.getItem(PROMPTS_KEY) || '{}'); return value && typeof value === 'object' ? value : {}; } catch { return {}; } })();
+    // One kept as written for the model is asked for again, to be shown as it was typed; so is a video kept without
+    // words, which may have a name by now (a joined long video takes its first part's).
+    for (const id of Object.keys(prompts)) if (!prompts[id] || WRITTEN_OUT.test(prompts[id]) || REWRITTEN_ON_A_LINE.test(prompts[id])) delete prompts[id];
     const savePrompts = () => {
         const ids = Object.keys(prompts);
         if (ids.length > PROMPT_LIMIT) for (const id of ids.slice(0, ids.length - PROMPT_LIMIT)) delete prompts[id];
@@ -224,7 +228,8 @@ async function browserSearch() {
         },
         fetchPrompt: async id => {
             const response = await api.fetchApi('/freevideo/library/prompt?' + new URLSearchParams({id}), {cache: 'no-store'});
-            return response.ok ? (await response.json()).prompt || '' : '';
+            const body = response.ok ? await response.json() : null;
+            return body?.typed || body?.prompt || '';
         },
         fetchPictures: () => client.history(),
         pictureMeta: file => { if (Date.now() - metaAt > 2000) { meta = readMeta(); metaAt = Date.now(); } return meta[file] || null; },

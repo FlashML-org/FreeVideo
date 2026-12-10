@@ -7,6 +7,7 @@ import re
 import threading
 import uuid
 
+from .. import private_store
 from . import media, schema
 
 FOLDER = 'freevideo/agent/assets'
@@ -38,7 +39,8 @@ def _metadata(target):
 
 def publish(input_root, temporary, name, original_name):
     """Publish decoded bytes atomically; the first filename for identical content wins."""
-    with _LOCK:
+    with _LOCK, private_store.LOCK:
+        private_store.claim([('asset', name[:64])])
         target = path(input_root, name)
         target.parent.mkdir(parents=True, exist_ok=True)
         metadata = _metadata(target)
@@ -63,6 +65,7 @@ def read(input_root, name):
         target = path(input_root, name)
         if not target.is_file() or target.stat().st_size > schema.MAX_CHAT_ATTACHMENT_BYTES:
             raise ValueError('No saved attachment within the upload limit')
+        private_store.claim([('asset', name[:64])])  # a message is being sent with it: a running cleanup keeps it
         info, suffix = media.validate_upload(target)
         if suffix not in ('.png', '.jpg', '.webp') or info['kind'] != 'image':
             raise ValueError('Not a chat image')

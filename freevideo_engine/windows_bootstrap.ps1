@@ -330,3 +330,92 @@ function Get-FreeVideoUnpackBlocked {
     }
     return $null
 }
+
+# Setup logs name this computer's folders and account. What a person is asked to attach to a public issue is a copy
+# with placeholders; the log itself stays as it was written, for looking into the failure on this computer.
+
+# A pattern for a name as it is, or with any of its characters percent-encoded as an address writes them.
+function Get-FreeVideoNamePattern {
+    param([Parameter(Mandatory=$true)][string]$Name)
+    $pattern = ''
+    for ($i = 0; $i -lt $Name.Length; $i++) {
+        $character = [string]$Name[$i]
+        if ([char]::IsHighSurrogate($Name[$i]) -and $i + 1 -lt $Name.Length) { $i++; $character += $Name[$i] }
+        $plain = [regex]::Escape($character)
+        if ($character -match '^[A-Za-z0-9_.~-]$') { $pattern += $plain; continue }
+        $encoded = -join @([Text.Encoding]::UTF8.GetBytes($character) | ForEach-Object { '%' + $_.ToString('X2') })
+        $pattern += "(?:$plain|$encoded)"
+    }
+    return $pattern
+}
+
+function Remove-FreeVideoPrivateText {
+    param([AllowEmptyString()][string]$Text, [string[]]$Folders = @())
+    # A password written into a proxy or index address, which may itself hold an @.
+    $Text = [regex]::Replace($Text, '(?i)(://)[^/\\\s"''<>]+@', '${1}<CREDENTIAL>@')
+    $known = @($Folders | Where-Object { $_ } | ForEach-Object { @{Path = $_; Label = '<FREEVIDEO>'} })
+    if ($env:USERPROFILE) { $known += @{Path = $env:USERPROFILE; Label = '<HOME>'} }
+    # The longest first, so a folder inside another one is not left half replaced.
+    foreach ($entry in @($known | Sort-Object -Property { $_.Path.Length } -Descending)) {
+        $parts = @($entry.Path -split '[\\/]+' | Where-Object { $_ })
+        if ($parts.Count -lt 2) { continue }
+        # Either kind of slash, also doubled as JSON writes it. It ends here unless the name goes on (FreeVideo2, FreeVideo.bak).
+        $pattern = (@($parts | ForEach-Object { Get-FreeVideoNamePattern $_ }) -join '(?:[\\/]|%5C|%2F)+') + '(?![A-Za-z0-9_\-~]|\.[A-Za-z0-9_])'
+        $Text = [regex]::Replace($Text, $pattern, $entry.Label, 'IgnoreCase')
+    }
+    # What this computer knows is taken out whole first, whatever it holds (a comma, brackets, ordinary words).
+    $accounts = @()
+    if ($env:USERPROFILE) { $accounts += @($env:USERPROFILE -split '[\\/]+' | Where-Object { $_ })[-1] }
+    if ($env:USERNAME) { $accounts += $env:USERNAME }
+    $organisations = @($env:OneDrive, $env:OneDriveCommercial, $env:OneDriveConsumer | Where-Object { $_ -match 'OneDrive - ([^\\/]+)[\\/]*$' } |
+        ForEach-Object { $null = $_ -match 'OneDrive - ([^\\/]+)[\\/]*$'; $Matches[1] } | Select-Object -Unique)
+    foreach ($organisation in $organisations) {
+        $Text = [regex]::Replace($Text, '(OneDrive(?: |%20)-(?: |%20))' + (Get-FreeVideoNamePattern $organisation) + '(?![A-Za-z0-9_])', '${1}<ORG>', 'IgnoreCase')
+    }
+    # The whole folder level goes with it: "name.OLDPC", "name-LAPTOP.000", or a longer name a slash closes.
+    $rest = '(?:(?=[ .\-_~(])[^\\/\r\n"''`<>|:*?]{0,255}(?<![ .])(?=[\\/])|(?:[.\-_~][^\\/\s"''`<>|:*?,;().\-_~]+){0,32})'
+    foreach ($account in $accounts) {
+        $Text = [regex]::Replace($Text, '([\\/]Users(?:[\\/]|%5C|%2F)+)' + (Get-FreeVideoNamePattern $account) + $rest + '(?![A-Za-z0-9_])', '${1}<USER>', 'IgnoreCase')
+    }
+    # Anything else is read from the text. An account or organisation folder name may hold spaces. Where a slash or a quote closes it, all of it is the name.
+    # Otherwise it ends where a message goes on, so the reason of a failure is not thrown away with the name.
+    $inside = '(?:[^\\/\r\n"''`<>|:*?\u2018\u2019\u201C\u201D]|[''\u2019](?=\w))'
+    # Bounded by what a folder name can hold, so a long line cannot make this slow.
+    $closed = $inside + '{1,255}(?<![ .])(?=[\\/"`\u201D]|[''\u2019](?!\w))'
+    $goesOn = '\s{0,8}(?:[\r\n\\/"`<>|:*?,;()\u201C\u201D\u3001\u3002\uFF08\uFF09\uFF0C\uFF1A\uFF1B]|$)|[''\u2019](?!\w)|\s{1,8}-\s|\s{1,8}[\u4E00-\u9FFF]{3}|\.?\s{0,8}$|\s{1,8}(?-i:is|was|are|has|have|does|did|do|not|could|cannot|can|will|failed|denied|and|or|for|to|from|in|on|at|already|because|exists|with|by)(?!\w)'
+    $segment = '(?:' + $closed + '|' + $inside + '{1,255}?(?=' + $goesOn + ')|' + $inside + '{1,255})'
+    # A work account's OneDrive folder carries the organisation's name: "OneDrive - Name".
+    $Text = [regex]::Replace($Text, '(?i)(OneDrive(?: |%20)-(?: |%20))(?!<)' + $segment, '${1}<ORG>')
+    # Any other account folder, including the short form Windows gives it (NAME~1).
+    $Text = [regex]::Replace($Text, '(?i)([\\/]Users[\\/]+)(?!Public[\\/]|<)' + $segment, '${1}<USER>')
+    # The full domain name first: an account name may be its first part.
+    $names = @(@{Name = $env:USERDNSDOMAIN; Label = '<DOMAIN>'}) + @($organisations | ForEach-Object { @{Name = $_; Label = '<ORG>'} }) + @($accounts | ForEach-Object { @{Name = $_; Label = '<USER>'} }) + @(
+        @{Name = $env:COMPUTERNAME; Label = '<PC>'},
+        @{Name = $env:USERDOMAIN; Label = '<DOMAIN>'}
+    )
+    foreach ($entry in $names) {
+        if (-not $entry.Name -or $entry.Name -eq 'WORKGROUP') { continue }
+        # Two Latin letters are ordinary text; two characters of another script are a whole name, and its text has no spaces.
+        $latin = $entry.Name -notmatch '[^\x00-\x7F]'
+        if ($entry.Name.Length -lt 2 -or ($latin -and $entry.Name.Length -lt 3)) { continue }
+        $word = if ($latin) { '\w' } else { 'A-Za-z0-9_' }
+        $pattern = "(?<![$word<])" + (Get-FreeVideoNamePattern $entry.Name) + "(?![$word>])"
+        $Text = [regex]::Replace($Text, $pattern, $entry.Label, 'IgnoreCase')
+    }
+    return $Text
+}
+
+# Returns the copy's path, or $null when it could not be written (the person is then not asked to attach a log).
+function Write-FreeVideoReportLog {
+    param([Parameter(Mandatory=$true)][string]$LogPath, [AllowEmptyString()][string]$Message = '', [string[]]$Folders = @())
+    try {
+        $copy = Join-Path (Split-Path -Parent $LogPath) 'bootstrap-report.log'
+        # ReadAllText reads both encodings these logs have had (UTF-8, and UTF-16 from older Windows PowerShell).
+        $text = [IO.File]::ReadAllText($LogPath)
+        # The end of a long log, where the failure is.
+        if ($text.Length -gt 1000000) { $text = $text.Substring($text.IndexOf("`n", $text.Length - 1000000) + 1) }
+        $text += [Environment]::NewLine + 'FreeVideo could not start: ' + $Message + [Environment]::NewLine
+        [IO.File]::WriteAllText($copy, (Remove-FreeVideoPrivateText -Text $text -Folders $Folders), [Text.UTF8Encoding]::new($false))
+        return $copy
+    } catch { return $null }
+}

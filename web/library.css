@@ -574,15 +574,15 @@ dialog.fv-studio.fv-library::backdrop{background:var(--lib-page)}
 /* The current thumbnail: a 2 px light outline, as in the image view (dark grey in the light theme). */
 :root .fv-library[data-layout=stage] .fv-library-card[aria-pressed=true]:not(.fv-picked) .fv-library-picture{box-shadow:0 0 0 2px rgb(255 255 255 / .92)!important}
 :root[data-theme=light] .fv-library[data-layout=stage] .fv-library-card[aria-pressed=true]:not(.fv-picked) .fv-library-picture{box-shadow:0 0 0 2px rgb(20 24 32 / .78)!important}
-.fv-library[data-layout=stage] .fv-library-viewer-stage{inset:48px 48px 96px}
-.fv-library[data-layout=stage] .fv-library-viewer-top{top:auto;bottom:24px;height:40px;padding:0 var(--fv-sp-48,48px)}
+.fv-library[data-layout=stage] .fv-library-viewer-stage{inset:48px 48px max(96px,calc(var(--fv-viewer-row,40px) + 32px))}
+.fv-library[data-layout=stage] .fv-library-viewer-top{top:auto;bottom:24px;height:auto;min-height:40px;padding:0 var(--fv-sp-48,48px)}
 .fv-library[data-layout=stage] .fv-library-viewer-foot{left:48px;right:48px;bottom:24px;justify-content:space-between}
 .fv-library[data-layout=stage] .fv-library-viewer-foot>.fv-library-viewer-actions:only-child{margin-left:auto}
 .fv-library[data-layout=stage] :is(.fv-library-viewer-prev,.fv-library-viewer-next,.fv-library-viewer-info,.fv-library-viewer-close){display:none}
 /* Full screen: only the creation; arrows, the line and the actions return with the mouse. */
 .fv-library-viewer:is(:fullscreen,[data-full=true]){position:fixed;inset:0;z-index:2147483000;width:100vw;height:100vh;background:#0b0c0e}
-.fv-library-viewer:is(:fullscreen,[data-full=true]) .fv-library-viewer-stage{inset:48px 64px 96px}
-.fv-library-viewer:is(:fullscreen,[data-full=true]) .fv-library-viewer-top{top:auto;bottom:24px;height:40px;padding:0 var(--fv-sp-24,24px)}
+.fv-library-viewer:is(:fullscreen,[data-full=true]) .fv-library-viewer-stage{inset:48px 64px max(96px,calc(var(--fv-viewer-row,40px) + 32px))}
+.fv-library-viewer:is(:fullscreen,[data-full=true]) .fv-library-viewer-top{top:auto;bottom:24px;height:auto;min-height:40px;padding:0 var(--fv-sp-24,24px)}
 .fv-library-viewer:is(:fullscreen,[data-full=true]) .fv-library-viewer-foot{left:64px;right:64px;bottom:16px;justify-content:center}
 .fv-library-viewer:is(:fullscreen,[data-full=true]) :is(.fv-library-viewer-prev:not([hidden]),.fv-library-viewer-next:not([hidden]),.fv-library-viewer-close,.fv-library-viewer-info){display:grid}
 .fv-library-viewer:is(:fullscreen,[data-full=true]) .fv-library-viewer-full{display:none}
@@ -599,10 +599,15 @@ dialog.fv-studio.fv-library::backdrop{background:var(--lib-page)}
 .fv-library-viewer-main .fv-library-viewer-group>video{display:block;width:100%;max-width:none;max-height:none;object-fit:contain;border-radius:0;box-shadow:none;background:#000;cursor:pointer}
 .fv-library-viewer-group>.fv-library-viewer-play{flex:none;width:100%;max-width:none;height:32px}
 .fv-library-viewer-time{flex:none;font-size:var(--fv-fs-1,12px);color:var(--fv-fg3);font-variant-numeric:tabular-nums;white-space:nowrap}
-.fv-library-viewer-top .fv-library-viewer-words{flex:1;min-width:0;display:flex;align-items:baseline;gap:var(--fv-sp-16,16px)}
-.fv-library-viewer-words>.fv-library-viewer-name{flex:0 1 auto}
+/* The name keeps its room: keys that would take it go to the next line, and wrap among themselves when one is not enough. */
+.fv-library-viewer-top{flex-wrap:wrap;column-gap:var(--fv-sp-16,16px)}
+.fv-library-viewer-top .fv-library-viewer-words{flex:1 1 360px;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;column-gap:var(--fv-sp-16,16px)}
+/* Where even the words' own line is short (details open beside it), the size goes under the name. */
+.fv-library-viewer-words>.fv-library-viewer-name{flex:1 1 200px;max-width:max-content}
 .fv-library-viewer-words>.fv-library-viewer-spec{margin:0}
-.fv-library-viewer-top>.fv-library-viewer-actions{flex:none;margin-left:var(--fv-sp-16,16px)}
+.fv-library-viewer-keys{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:var(--fv-sp-4,4px);max-width:100%;margin-left:auto}
+/* One run of keys, so a second line starts where the first is full. */
+.fv-library-viewer-keys>.fv-library-viewer-actions{display:contents}
 @media(prefers-reduced-motion:reduce){.fv-library-viewer-main .fv-library-viewer-stage>.fv-layer,.fv-library-viewer-main .fv-layer>img.fv-full{transition:none}}
 
 /* The shelf keeps its place itself when creations arrive above (render() compensates), so the browser does not too. */

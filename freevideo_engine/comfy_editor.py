@@ -157,8 +157,8 @@ def _whole(value, low=0, high=2**53 - 1):
     return type(value) in (int, float) and low <= value <= high and value == int(value)
 
 
-def _text(value, limit):
-    return isinstance(value, str) and len(value) <= limit and not any(0xd800 <= ord(c) <= 0xdfff for c in value)
+def _text(value, limit=None):
+    return isinstance(value, str) and (limit is None or len(value) <= limit) and not any(0xd800 <= ord(c) <= 0xdfff for c in value)
 
 
 def _made(raw, out):
@@ -237,7 +237,7 @@ def validate(record):
         raise ValueError('Invalid frame rate')
     if any(not _whole(record.get(side), 2, 8192) or record[side] % 2 for side in ('width', 'height')):
         raise ValueError('Invalid picture size')
-    if not _text(record.get('name'), 8000):
+    if not _text(record.get('name')):
         raise ValueError('Invalid project name')
     settings = record.get('settings')
     if settings is not None and not isinstance(settings, dict):

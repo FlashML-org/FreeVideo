@@ -487,6 +487,9 @@ def inventory(gpu=None):
 WINDOWS_MIN_GIT = (2, 35)
 # Seconds to wait before creating an environment again after another program held a file.
 ENVIRONMENT_BUSY_WAITS = (3, 10, 30)
+# Creating the environment waits longer: security software that scans the freshly
+# unpacked Python can hold its file for minutes on a slow disk.
+ENVIRONMENT_VENV_WAITS = (3, 10, 30, 60, 60)
 # What Windows' Python launcher answers when the interpreter an environment points to is gone.
 WINDOWS_NO_PYTHON_EXIT = 103
 ORPHANED_PYTHON_TEXT = 'No Python at'
@@ -1886,13 +1889,14 @@ class Installer:
                 if executable.exists() and environment_seeded(folder) and not orphaned:
                     return None
                 from .failure_details import environment_python_removed, file_in_use
-                for wait in (*ENVIRONMENT_BUSY_WAITS, None):
+                for attempt, wait in enumerate((*ENVIRONMENT_VENV_WAITS, None)):
                     command = [uv, 'venv', '--seed', '--python', self.python_request()]
                     # The Python file came back (restored from quarantine) without
                     # the seed packages: keep it and add them. Without the file, the
                     # folder is a leftover that uv replaces.
                     # The file is there but the interpreter behind it is gone: the folder is a leftover too.
-                    if executable.exists() and not orphaned:
+                    # After a failed attempt the file may be a half-written copy: the folder is a leftover as well.
+                    if executable.exists() and not orphaned and not attempt:
                         command.append('--allow-existing')
                     elif folder.exists():
                         command.append('--clear')
@@ -1906,11 +1910,18 @@ class Installer:
                     except RuntimeError as error:
                         # Another program (usually security software scanning the
                         # Python file just unpacked) held it open while uv copied it.
-                        if wait is not None and file_in_use(error) and not self.cancel.is_set():
+                        busy = file_in_use(error) and not self.cancel.is_set()
+                        held = self.python_holders(executable) if busy else ''
+                        if wait is not None and busy:
                             self.ui.write('A file is in use by another program; trying again in %d s.\n' % wait)
+                            if held:
+                                self.ui.write(held + '\n')
                             if not self.cancel.wait(wait):
                                 continue
                             raise
+                        if held:
+                            # Still held after every wait: the error names who holds it.
+                            raise RuntimeError(str(error) + '\n' + held) from error
                         # uv failed while the new interpreter was disappearing.
                         removed = '' if executable.exists() else environment_python_removed([executable], [executable])
                         if not removed:
@@ -2108,6 +2119,14 @@ class Installer:
         finally:
             if active:
                 self.ui.event('progress', key=key, label='Download', detail='', state='complete')
+
+    def python_holders(self, executable):
+        """The 'Held by:' line naming the programs that hold the base Python or the environment's Python open, or ''."""
+        from .file_holders import held_by
+        base = Path(self.env.get('UV_PYTHON_INSTALL_DIR') or '')
+        paths = [*sorted(base.glob('cpython-' + self.versions['python'] + '-*/python.exe')), executable] \
+            if str(base) not in ('', '.') else [executable]
+        return held_by(paths)
 
     def packages(self, label, args, family='pypi', *, wait_busy=True):
         from .failure_details import file_in_use

@@ -101,6 +101,10 @@ def voice(request, media, details, artifacts):
     if 'tail' in request:
         report['reason'] = 'source_predates'
         return media
+    from .media_request import MAX_REFERENCES
+    if len(media.get('references') or []) >= MAX_REFERENCES:
+        report['reason'] = 'references_full'
+        return media
     try:
         kept = chain.chain_first_sound(request, request.get('source_video'))
         raw = chain.unpack_first_sound(kept) if kept is not None else None

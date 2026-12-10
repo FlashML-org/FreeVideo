@@ -10,6 +10,7 @@ import re
 import stat
 import threading
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -21,8 +22,6 @@ from .disk_space import file_reason
 from .system import windows
 
 _ID = re.compile(r'\d{4}-\d{2}-\d{2}/[0-9a-f]{32}')
-# The prompt box takes 20000 characters; a character is at most 4 bytes.
-_PROMPT_BYTES = 4 * 20000
 
 
 def _video(root, identity):
@@ -108,8 +107,7 @@ def _prompt_digest(folder):
     try:
         with os.fdopen(os.open(folder / 'prompt.txt', os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
                                 | getattr(os, 'O_BINARY', 0)), 'rb') as stream:
-            data = stream.read(_PROMPT_BYTES + 1)
-        text = data.decode('utf-8').strip() if len(data) <= _PROMPT_BYTES else ''
+            text = stream.read().decode('utf-8').strip()
     except (OSError, ValueError):
         return None
     return hashlib.sha256(text.encode('utf-8')).hexdigest() if text else None
@@ -357,11 +355,231 @@ def prompt_text(output_directory, identity):
     _report(path)
     try:
         with os.fdopen(os.open(saved, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)), 'rb') as stream:
-            data = stream.read(_PROMPT_BYTES + 1)
+            data = stream.read()
     except FileNotFoundError:
         return None
-    # Longer than the prompt box takes: its beginning alone is not the prompt.
-    return data.decode('utf-8').strip() if len(data) <= _PROMPT_BYTES else None
+    return data.decode('utf-8').strip()
+
+
+def _one_line(text):
+    # Control characters, and format characters (bidirectional marks, zero-width ones) that could turn a name around.
+    return ' '.join(''.join('' if unicodedata.category(ch) == 'Cf' else ' ' if _CONTROL.match(ch) else ch for ch in text).split())
+
+
+_CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f]')
+# A video is never named by what was written for the model, of which there are two kinds.
+# A prompt with "@name" written out (web/cast_mention.js, agent/drama.py) opens with these definitions, after a LoRA's
+# trigger words and the mark of a person replacement when there are any. Subjects count only in the wording those two
+# write: a definition names the picture or the sound that shows its subject.
+_FRONT = r'\s*(?:[^\n]{1,400}?, )??(?:body_swap:\s*)?'
+_DEFINITIONS = re.compile(
+    _FRONT + r'(?:subject_definitions: <Subject 1> is '
+    r'(?:(?!\s(?:summary|retention_analysis|detailed_description|integrated_multimodal_description):)[\s\S])*?'
+    r'(?:<Picture \d+> shows? its appearance[.;]|<Audio \d+> is its voice\.)'
+    r'|(?:setting|prop): [\s\S]*?<Picture \d+> shows the (?:place|object)\.)')
+# The sections a rewrite is written in (prompt_vlm/rules.py), every heading on a line of its own and in this order, to
+# the last one: words that only mention a section are not these. An edited rewrite has no summary (prompt_sections.js).
+_REWRITTEN = re.compile(
+    _FRONT + r'(?:subject_definitions:[\s\S]*?\n\s*)?'
+    r'(?:integrated_multimodal_description:|(?:summary:[\s\S]*?\n\s*)?retention_analysis:[\s\S]*?\n\s*detailed_description:)'
+    r'[\s\S]*?\n\s*overall_soundscape:[\s\S]*?\n\s*non_diegetic_music:')
+# Both patterns are in web/shown_prompt.js too.
+# Where the definitions end: after the last sentence a written-out one closes with (a description may hold line breaks
+# and blank lines of its own), else at the first blank line or the first field of a structured prompt.
+_DEFINED = re.compile(r'(?:its appearance|its voice|shows the place|shows the object)\.[ \t]*\n\s*')
+_AFTER = re.compile(r'\n\s*\n|\n(?=[a-z_]+:)')
+# A structured prompt is read by its picture description, without the field name or the [Shot n] marks.
+_VISUAL_FIELD = re.compile(r'(?m)(?:^|, |body_swap:)[^\S\n]*(?:integrated_multimodal_description|detailed_description)[^\S\n]*:\s*')
+_NEXT_FIELD = re.compile(r'(?m)^[^\S\n]*[a-z][a-z_]*[^\S\n]*:')
+_SHOT_MARK = re.compile(r'^\s*(\[[^\]\n]{1,40}\]\s*)+')
+# The first words a rewrite says of a subject: "<Subject 1> is a young woman, from <Picture 1>."
+_LOOK = re.compile(r'<Subject (\d+)>(?:\s+is\b|\s*[:=–—-])\s*([^\n,.;:(<]+)')
+
+
+def typed_prompt(output_directory, identity, prompt):
+    """What to call a video whose prompt does not name it, on one line and all of it: for a prompt written for the
+    model, the words typed for it, else its picture description; for a joined video, which kept no prompt, the one
+    description it was made from, else its first part's name. None for any other video, which is named by its prompt."""
+    sent = str(prompt or '')
+    if not sent.strip():
+        return _first_part_name(output_directory, identity)
+    named = bool(_DEFINITIONS.match(sent))
+    if not named and not _REWRITTEN.match(sent):
+        return None
+    try:
+        folder = _video(output_directory, identity).parent
+    except (OSError, ValueError):
+        return None
+    words = _kept_words(output_directory, folder, sent, named)
+    if words is None:
+        words = _names_back(sent) if named else _pictured(sent)
+    return _one_line(words) or None
+
+
+def _first_part_name(output_directory, identity):
+    """What a joined video is called, or None: by its whole description (_whole_name), else as its first part. A larger
+    copy of one asks the video it was made from."""
+    from .comfy_chain import first_part
+    root = Path(output_directory).resolve() / 'FreeVideo'
+    seen = set()
+    while identity not in seen and len(seen) < 8:
+        seen.add(identity)
+        earlier = first_part(identity)
+        if earlier is not None:
+            whole = _whole_name(output_directory, identity, earlier)
+            if whole:
+                return whole
+        else:
+            state = _saved_json(root / identity / 'comfy-request.json', root)
+            source = state.get('upscaled_work') if isinstance(state, dict) else None
+            earlier = _identity_of(output_directory, source) if isinstance(source, str) else None
+        if earlier is None:
+            return None
+        identity = earlier
+        try:
+            text = prompt_text(output_directory, identity)
+        except (OSError, ValueError):
+            return None
+        if text:
+            return typed_prompt(output_directory, identity, text) or _one_line(text) or None
+    return None
+
+
+def _whole_name(output_directory, joined, first):
+    """The description of a long video made from one: the words typed for it, which every part's workflow keeps, else
+    what its chain was sent. None when its parts were described one by one, or neither is kept any more."""
+    from .comfy_chain import description
+    sent = description(joined)
+    if sent is None:
+        return None
+    root = Path(output_directory).resolve() / 'FreeVideo'
+    saved = _saved_json(root / first / 'workflow.json', root)
+    boxes = list(_boxes(saved))
+    if sent:
+        named = bool(_DEFINITIONS.match(sent))
+        boxes = [(node, box) for node, box in boxes if _was_sent(box, sent, named)]
+    elif len(boxes) != len(_generators(saved)):
+        boxes = []  # a node took its words over a link, and a forgotten chain cannot tell whether that node ran
+    found = {_typed_in(node, box) for node, box in boxes}
+    found = [words for words in found if words.strip() and not _DEFINITIONS.match(words) and not _REWRITTEN.match(words)]
+    words = found[0] if len(found) == 1 else sent
+    if _DEFINITIONS.match(words):
+        words = _names_back(words)
+    elif _REWRITTEN.match(words):
+        words = _pictured(words)
+    return _one_line(words) or None
+
+
+def _generators(saved):
+    """The generate nodes of a saved workflow."""
+    nodes = saved.get('nodes') if isinstance(saved, dict) else None
+    return [node for node in nodes if isinstance(node, dict) and node.get('type') == 'FreeVideoGenerate'] \
+        if isinstance(nodes, list) else []
+
+
+def _boxes(saved):
+    """The generate nodes of a saved workflow, each with the words in its box. A text linked in from another node
+    leaves the box with words that were not sent, so such a node is left out."""
+    for node in _generators(saved):
+        values = node.get('widgets_values')
+        linked = any(isinstance(row, dict) and row.get('name') == 'text' and row.get('link') is not None
+                     for row in node.get('inputs') or ())
+        if not linked and isinstance(values, list) and values and isinstance(values[0], str):
+            yield node, values[0]
+
+
+def _kept_words(output_directory, folder, sent, named):
+    """The words kept with a run: the sentence a rewrite was made from, else the box of the generate node in its saved
+    workflow. A larger copy asks the video it was made from, as the box may have moved on since. None when there are
+    none, they were written for the model themselves, the prompt has names written out and they hold no "@", the run
+    is a part of a long video, or a background chain made it from words that are not the box's."""
+    root = Path(output_directory).resolve() / 'FreeVideo'
+    seen = set()
+    while folder not in seen and len(seen) < 8:
+        seen.add(folder)
+        state = _saved_json(folder / 'comfy-request.json', root)
+        source = (state.get('upscaled_preview') or state.get('upscaled_work')) if isinstance(state, dict) else None
+        earlier = _identity_of(output_directory, source) if isinstance(source, str) else None
+        if earlier is None or not (root / earlier / 'workflow.json').is_file():
+            break
+        folder = root / earlier
+    saved = _saved_json(folder / 'workflow.json', root)
+    if not isinstance(saved, dict):
+        return None
+    # Every part of a long video is sent with the page's one workflow, whose box does not hold this part's words. Its
+    # receipt says how many parts there were (comfy_nodes.py); a video extended on its own is a chain of one.
+    receipt = _saved_json(folder / 'video.request.json', root)
+    chain = receipt.get('chain') if isinstance(receipt, dict) else None
+    if isinstance(chain, dict) and type(chain.get('count')) is int and chain['count'] > 1:
+        return None
+    found = set()
+    for node, box in _boxes(saved):
+        # A part that waited its turn is started later, when the box may hold other words.
+        if not isinstance(chain, dict) or _was_sent(box, sent, named):
+            found.add(_typed_in(node, box))
+    found = [words for words in found if words.strip() and (not named or '@' in words)
+             and not _DEFINITIONS.match(words) and not _REWRITTEN.match(words)]
+    return found[0] if len(found) == 1 else None
+
+
+# A word, or one character of a script written without spaces; numbers, times and marks are not counted.
+_UNSPACED = r'\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff'
+_WORD = re.compile(rf'[{_UNSPACED}]|[^\W\d_{_UNSPACED}]+')
+
+
+def _was_sent(box, sent, named):
+    """Whether every word of the box is in what was sent, in the box's order. Of a rewrite, the box's first paragraph is
+    asked for: the box shows the sound under a heading of its own."""
+    if _REWRITTEN.match(sent):
+        box = box.strip().split('\n\n')[0]
+    rest = iter(_WORD.findall((_names_back(sent) if named else sent).lower()))
+    words = _WORD.findall(box.lower())
+    return bool(words) and all(word in rest for word in words)
+
+
+def _typed_in(node, box):
+    """The sentence the box's rewrite was made from, while the box still holds that rewrite (or, for one made while the
+    request waited, the sentence itself); else the box."""
+    properties = node.get('properties')
+    versions = properties.get('freevideo_prompt_versions') if isinstance(properties, dict) else None
+    if not isinstance(versions, dict) or versions.get('selected') != 'rewritten':
+        return box
+    original = versions.get('original')
+    if isinstance(original, str) and original.strip() and box in (versions.get('rewritten'), original):
+        return original
+    return box
+
+
+def _names_back(prompt):
+    """A written-out prompt without its definitions, each <Subject N> back to "@name", for a video that kept no typed
+    words."""
+    text = prompt.lstrip()
+    end = _DEFINED.search(text) or _AFTER.search(text)
+    head, body = (text[:end.end()], text[end.end():]) if end else (text, '')
+    names = dict(re.findall(r'<Subject (\d+)> is ([^\n]*?)[:.](?=\s|$)', head))
+    if not body.strip():
+        return ' '.join('@' + name for name in names.values())
+    field = _VISUAL_FIELD.search(body)
+    if field:
+        body = _description(body, field)
+    return re.sub(r'<Subject (\d+)>', lambda found: '@' + names[found[1]] if found[1] in names else found[0], body)
+
+
+def _pictured(prompt):
+    """A rewrite's picture description, each <Subject N> back to the first words said of it, for a video that kept no
+    typed words."""
+    field = _VISUAL_FIELD.search(prompt)
+    looks = {}
+    for number, words in _LOOK.findall(prompt[:field.start()]):
+        looks.setdefault(number, words.strip())
+    body = re.sub(r'<Subject (\d+)>', lambda found: looks.get(found[1]) or found[0], _description(prompt, field)).lstrip()
+    return body[:1].upper() + body[1:]
+
+
+def _description(text, field):
+    rest = text[field.end():]
+    end = _NEXT_FIELD.search(rest)
+    return _SHOT_MARK.sub('', rest[:end.start()] if end else rest)
 
 
 def prompt_seed(output_directory, identity):
@@ -764,6 +982,60 @@ def _plain(path):
     return stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)
 
 
+def _is_link(path):
+    """A symbolic link, or on Windows a junction or other reparse point, without following it; False when absent."""
+    try:
+        return _linked(os.lstat(path))
+    except OSError:
+        return False
+
+
+def _drop_link(path):
+    """Remove a link itself, never what it points to: a file or folder symbolic link, or a Windows junction."""
+    try:
+        os.unlink(path)
+    except (IsADirectoryError, PermissionError):
+        if not windows():
+            raise
+        os.rmdir(path)  # a directory symbolic link or junction on Windows; never a real folder (it is not empty)
+
+
+def _real_day(root, day):
+    """The day folder of this library a linked day folder leads to, by name; None when it leads anywhere else."""
+    try:
+        real = (root / day).resolve(strict=True)
+        if real.parent != root.resolve() or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', real.name) or not _plain(real):
+            return None
+        return real.name if real.is_dir() else None
+    except (OSError, RuntimeError):
+        return None
+
+
+def _work_entry(root, identity):
+    """The run folder of a creation as the library names it, FreeVideo/<day>/<run>, never resolved through a link,
+    with whether that run folder is itself a link. Deleting works on this name: when the run folder is a link (or
+    junction) the link is the creation, so it alone moves and goes; when its video.mp4 is a link the folder holding
+    that link does. Resolving first would move or delete the creation the link points to instead (a link to another
+    creation in the library). A creation reached through a linked FreeVideo or day folder is refused, 'linked-folder':
+    moving the folder link would hide every creation behind it at once, and going through it would delete the
+    original; it can be deleted where that folder really is."""
+    if not isinstance(identity, str) or not _ID.fullmatch(identity):
+        raise ValueError('Invalid saved video')
+    day, run = identity.split('/')
+    folder = root / day / run
+    if _is_link(root):
+        raise DeleteRefused('linked-folder')
+    if _is_link(root / day):
+        # Where it really is, when that is another day of this library: the page says where to delete it.
+        raise DeleteRefused('linked-folder', [name for name in [_real_day(root, day)] if name])
+    info = os.lstat(folder)  # FileNotFoundError when it is gone, as reading its summary says
+    if _linked(info):
+        return folder, True
+    if not _plain(folder) or not stat.S_ISDIR(info.st_mode):
+        raise DeleteRefused('not-freevideo')
+    return folder, False
+
+
 def _same_file(one, other):
     """The same file under two names (a hard link): the same device and file number, as os.path.samefile compares,
     without following links, and more than one name on both. Windows gives every NTFS file its number too. A file
@@ -809,7 +1081,8 @@ def _remove(folder):
     except AliasUnavailable:
         return 0, [plain(folder)]
     freed, left = 0, []
-    if is_junction(folder):
+    if is_junction(folder) or _is_link(folder):
+        # Walking a folder link would remove what it points to; a link is taken away with _drop_link.
         return 0, [plain(folder)]
     if windows():
         # Bottom-up os.walk cannot prune before entering a Windows junction.
@@ -1199,12 +1472,17 @@ def _trash_creation(output_directory, identity, queue, cache, announce=None):
     ``announce(target, identifier)`` runs under the same locks just before the move, so a
     caller can write down where the folder is going first; if it raises, nothing moves.
     """
-    path = _video(output_directory, identity)
-    _report(path)
     root = Path(output_directory).resolve() / 'FreeVideo'
-    folder = path.parent
-    if folder.parent.parent != root or not _plain(folder.parent) or not _plain(folder):
-        raise DeleteRefused('not-freevideo')
+    folder, linked = _work_entry(root, identity)
+    path = folder / 'video.mp4'
+    # Only the link goes when the creation is one (its run folder, or its video.mp4): what it points to, and the
+    # records kept for that content, stay.
+    video_linked = not linked and _is_link(path)
+    _report(path)
+    try:
+        real = path.resolve()  # what a running request names, to tell whether it still reads this video
+    except OSError:
+        raise DeleteRefused('not-freevideo') from None
     # Not while the startup release is deleting files in this folder. _PENDING comes first,
     # as in undo_deleted, so the move and its in-flight mark cannot interleave with a purge.
     with _PENDING, _RELEASING, (queue.mutex if queue is not None else nullcontext()):
@@ -1216,29 +1494,31 @@ def _trash_creation(output_directory, identity, queue, cache, announce=None):
         if edits:
             # kept: the names, as before; edits: which edit, which clip and whether the timeline shows it.
             raise DeleteRefused('editor-in-use', [edit['name'] for edit in edits], edits)
-        kept = _foreign(folder)
+        # A linked run folder's contents are not ours to judge: none of them moves or goes, only the link.
+        kept = [] if linked else [name for name in _foreign(folder) if not (video_linked and name == 'video.mp4')]
         if kept:
             raise DeleteRefused('foreign-files', kept)
-        if _queued_continuation_uses(path, output_directory, queue):
+        if _queued_continuation_uses(real, output_directory, queue):
             raise DeleteRefused('continuation-in-use')
         # A second pass of this preview may be reading its first pass right now.
         for state in _request_states(root, cache):
             if not isinstance(state, dict) or state.get('status') not in ('queued', 'starting', 'running'):
                 continue
             source = state.get('upscaled_preview')
-            if isinstance(source, str) and Path(source).resolve() == path:
+            if isinstance(source, str) and Path(source).resolve() == real:
                 raise DeleteRefused('in-use')
             command = state.get('command', [])
             if isinstance(command, list) and '--continue-from' in command:
                 index = command.index('--continue-from') + 1
-                if index < len(command) and isinstance(command[index], str) and Path(command[index]).resolve() == path:
+                if index < len(command) and isinstance(command[index], str) and Path(command[index]).resolve() == real:
                     raise DeleteRefused('continuation-in-use')
         # Content addressing needs the MP4 while it still exists. Optional
         # cleanup may fail, including in lightweight CI without PyAV.
         identifier = None
         try:
             from .continuation_store import video_id
-            identifier = video_id(path)
+            # Content addressing names the video a link points to: its data belongs to that creation, which stays.
+            identifier = None if linked or video_linked else video_id(path)
         except ModuleNotFoundError as error:
             if error.name not in ('av', __package__ + '.continuation_store'):
                 raise
@@ -1252,11 +1532,32 @@ def _trash_creation(output_directory, identity, queue, cache, announce=None):
         if announce is not None:
             announce(target, identifier)
         try:
-            folder.rename(target)
+            folder.rename(target)  # a link moves as itself, never what it points to
         except OSError as error:
             raise DeleteRefused('in-use') from error
         _INFLIGHT.add(target.name)
     return target, identifier
+
+
+def _discard(folder):
+    """Remove a creation taken into the trash for good: a link only as itself, a run folder with what it holds.
+    Returns (bytes freed, paths left, the facts _forget_works needs or None for a link)."""
+    if _is_link(folder):
+        try:
+            _drop_link(folder)
+        except OSError:
+            return 0, [plain(folder)], None
+        return 0, [], None
+    facts = _work_facts(folder)
+    video = Path(folder) / 'video.mp4'
+    if _is_link(video):
+        # The one link a deletable run folder may hold (_trash_creation let it through): it goes as a link.
+        try:
+            _drop_link(video)
+        except OSError:
+            pass  # left, and _remove reports it
+    freed, left = _remove(folder)
+    return freed, left, facts
 
 
 def _forget(identifiers, root):
@@ -1414,10 +1715,9 @@ def delete_video(output_directory, identity, *, queue=None):
     target, identifier = _trash_creation(output_directory, identity, queue, {})
     try:
         _forget([identifier], root)
-        facts = _work_facts(target)
-        freed, left = _remove(target)
+        freed, left, facts = _discard(target)
         _forget_results({identity}, root)
-        _forget_works(root, [facts])
+        _forget_works(root, [facts] if facts else [])
     finally:
         with _PENDING:
             _INFLIGHT.discard(target.name)
@@ -1542,7 +1842,10 @@ def _purge_trash(trash, keep=()):
         facts = []
         for earlier in leftovers:
             try:
-                if _plain(earlier) and earlier.is_dir():
+                if _is_link(earlier):
+                    if _TRASH_NAME.fullmatch(earlier.name):
+                        _drop_link(earlier)  # a linked creation left behind: only the link
+                elif _plain(earlier) and earlier.is_dir():
                     facts.append(_work_facts(earlier))
                     freed += _remove(earlier)[0]
             except OSError:
@@ -1562,10 +1865,10 @@ def _restore_moved(root, rows):
             # Named before it moved: a folder that never left, or is already back, needs nothing.
             if not os.path.lexists(source):
                 continue
-            if folder.exists():
+            if os.path.lexists(folder):
                 raise OSError
             folder.parent.mkdir(parents=True, exist_ok=True)
-            source.rename(folder)
+            source.rename(folder)  # a link comes back as the link it was
         except OSError:
             failed.append(row['id'])
     return failed
@@ -1726,9 +2029,11 @@ def finish_deleted(output_directory, *, everything=False):
         facts = []
         for item in rows:
             folder = trash / item['name']
-            if folder.name == item['name'] and _plain(folder) and folder.is_dir():
-                facts.append(_work_facts(folder))
-                freed += _remove(folder)[0]
+            if folder.name == item['name'] and (_is_link(folder) or (_plain(folder) and folder.is_dir())):
+                gained, _, fact = _discard(folder)
+                freed += gained
+                if fact:
+                    facts.append(fact)
         _forget_results({item.get('id') for item in rows}, root)
         _forget_works(root, facts)
     return freed + _purge_trash(trash)
@@ -1772,7 +2077,8 @@ def undo_deleted(output_directory, token):
                 continue
             try:
                 source, folder = trash / item['name'], root / item['id']
-                if folder.exists() or not _plain(source):
+                # A linked creation comes back as its link, pointing where it did.
+                if os.path.lexists(folder) or not (_plain(source) or _is_link(source)):
                     raise OSError
                 folder.parent.mkdir(parents=True, exist_ok=True)
                 source.rename(folder)
@@ -2051,7 +2357,10 @@ def register():
                                             request.query.get('id'))
         except (OSError, ValueError):
             media = None
-        return web.json_response(dict(prompt=text, **({} if seed is None else {'seed': seed}), **({} if media is None else {'media': media})),
+        # A prompt written for the model is not a name: the page is also told what to call the video.
+        typed = await asyncio.to_thread(typed_prompt, folder_paths.get_output_directory(), request.query.get('id'), text)
+        return web.json_response(dict(prompt=text, **({} if typed is None else {'typed': typed}), **({} if seed is None else {'seed': seed}),
+                                      **({} if media is None else {'media': media})),
                                  headers={'Cache-Control': 'no-store'})
 
     @server.routes.post('/freevideo/library/favorite')

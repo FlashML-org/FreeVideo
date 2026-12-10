@@ -84,7 +84,7 @@ let parked = null;
 // Why the server kept a creation: these the user can settle (other files in its folder, an edit or a continuation that
 // uses it, a run that holds it), so no report key; every other reason (no permission, not saved, edits unreadable)
 // gets one, whether one creation or several were deleted.
-const USER_SETTLES = ['foreign-files', 'editor-in-use', 'continuation-in-use', 'in-use'];
+const USER_SETTLES = ['foreign-files', 'editor-in-use', 'continuation-in-use', 'in-use', 'linked-folder'];
 const reportable = reason => !USER_SETTLES.includes(reason);
 const CACHE_KEY = 'freevideo.library.cache';
 // A picture's thumbnail: made once here from the picture (about 320 px wide, WebP) and kept in Cache Storage under its
@@ -758,7 +758,7 @@ export function openLibrary(t, options = {}) {
             const key = selected && works.has(selected) ? selected : ordered().find(card => !card.hidden)?.dataset.key;
             if (key) { viewing = null; select(key, false); }
         } else {
-            exitFull(); stageWatch?.disconnect(); stageWatch = null; for (const media of viewer.querySelectorAll('video')) media.pause();
+            exitFull(); stageWatch?.disconnect(); stageWatch = null; rowWatch?.disconnect(); rowWatch = null; for (const media of viewer.querySelectorAll('video')) media.pause();
             dialog.append(viewer); viewer.hidden = true; viewer.replaceChildren(); viewing = null; comparedKey = '';
             unreadable.after(dock);
             notice.after(promptBox); promptBox.after(run); run.open = false;
@@ -775,7 +775,10 @@ export function openLibrary(t, options = {}) {
     // has deleted them, back when undone (freevideo-works-removed / -restored from image_works.js).
     const heldElsewhere = new Set();
     const dayHeadings = new Map();
-    const prompts = new Map();
+    // Each video's prompt as sent, and, where that does not name it, what the engine says to call it.
+    const prompts = new Map(), typedWords = new Map();
+    const keepPrompt = (id, body) => { prompts.set(id, body?.prompt || ''); if (body?.typed) typedWords.set(id, body.typed); };
+    const namedBy = id => typedWords.get(id) || prompts.get(id);
     // What each picture was made with (prompt, time), as the image view keeps it in this browser.
     const pictureFacts = createMetaStore();
     // Reuse settings works wherever the library was opened. From the creation panel it fills that panel in place;
@@ -1077,6 +1080,10 @@ export function openLibrary(t, options = {}) {
         : reason === 'editor-unavailable' ? t('Not deleted: saved edits could not be checked. Try again in a moment.', '未删除：暂时无法检查已保存的剪辑，请稍后再试。')
         : reason === 'continuation-in-use' ? t('Not deleted: a video continuing from it is running or queued. Try again after it finishes.', '未删除：接在这条视频后面的生成正在运行或排队，请等它完成后再试。')
         : reason === 'in-use' ? t('Not deleted: its second pass is running, or the video is still open. Try again in a moment.', '未删除：正在用它跑二采，或视频仍被占用，请稍后再试。')
+        // Through a linked day folder: where it is saved, when that is another day of the library (the server names it).
+        : reason === 'linked-folder' ? (/^\d{4}-\d{2}-\d{2}$/.test(kept[0] || '')
+            ? t('Not deleted: it is shown here through a linked folder. Delete it under {date}, where it is saved.', '未删除：它是通过链接的文件夹显示在这里的，请到 {date} 下删除，那里是它实际保存的位置。', { date: dayName(kept[0]) })
+            : t('Not deleted: it is shown here through a linked folder. Delete it where it is saved.', '未删除：它是通过链接的文件夹显示在这里的，请到它实际保存的位置删除。'))
         : t('Could not delete this creation.', '无法删除这条作品。');
     // Delete from the detail: the same undoable batch as a selection, so it can be brought back for 10 seconds.
     // Throws a readable Error for the confirmation to show.
@@ -1147,7 +1154,7 @@ export function openLibrary(t, options = {}) {
         const videos = filter.kind === 'image' ? [] : [...works.values()].filter(row => row.kind !== 'image');
         const loadedVideos = [...works.values()].filter(row => row.kind !== 'image');
         const pics = filter.kind === 'video' ? [] : sort === 'new' && !everything ? inOrderPictures(pictureRows, loadedVideos, !!next) : pictureRows;
-        const context = {tagsOf: key => meta.tagsOf(key), promptOf: row => prompts.get(row.id) || ''};
+        const context = {tagsOf: key => meta.tagsOf(key), promptOf: row => [prompts.get(row.id), typedWords.get(row.id)].filter(Boolean).join('\n')};
         return sortRows([...videos, ...pics.filter(row => !pictureBin.holding(row.file) && !heldElsewhere.has(row.file))].filter(row => matches(row, filter, context)), sort);
     }
     const seconds = row => { const g = row.geometry || {}; return g.seconds || (g.frames && g.frames / (g.fps || 24)) || 0; };
@@ -1157,7 +1164,7 @@ export function openLibrary(t, options = {}) {
     const snippet = text => { const first = String(text || '').replace(/\s+/g, ' ').trim(); return first.length > 40 ? first.slice(0, 40) + '…' : first; };
     const clock = row => { const value = new Date(row.created_at); return Number.isNaN(value.getTime()) ? '' : `${String(value.getHours()).padStart(2, '0')}:${String(value.getMinutes()).padStart(2, '0')}`; };
     // A creation is named by its words (or by what it is), never by a date or a time; the line under it is its size.
-    const workName = row => row.agent?.label || snippet(row.kind === 'image' ? picturePrompt(row) : prompts.get(row.id)) || (row.kind === 'image' ? t('Image', '图片') : t('Video', '视频'));
+    const workName = row => row.agent?.label || snippet(row.kind === 'image' ? picturePrompt(row) : namedBy(row.id)) || (row.kind === 'image' ? t('Image', '图片') : t('Video', '视频'));
     function labelCard(key) {
         const row = works.get(key), card = cards.get(key);
         if (!row || !card) return;
@@ -1177,7 +1184,7 @@ export function openLibrary(t, options = {}) {
             const row = promptWanted.shift();
             try {
                 const response = await api.fetchApi('/freevideo/library/prompt?' + new URLSearchParams({id: row.id}), {signal: abort.signal});
-                prompts.set(row.id, response.ok ? (await response.json()).prompt || '' : '');
+                keepPrompt(row.id, response.ok ? await response.json() : null);
             } catch { if (disposed) break; prompts.set(row.id, ''); }
             const key = workKey(row);
             labelCard(key, sort === 'new' || sort === 'old');
@@ -1400,7 +1407,7 @@ export function openLibrary(t, options = {}) {
         done.finished.finally(() => { grid.style.viewTransitionName = ''; });
     }
     function tagInput(placeholder, value, done) {
-        const input = el('input', null, 'fv-library-tag-input'); input.type = 'text'; input.maxLength = 40; input.value = value; input.placeholder = placeholder;
+        const input = el('input', null, 'fv-library-tag-input'); input.type = 'text'; input.value = value; input.placeholder = placeholder;
         input.setAttribute('aria-label', placeholder);
         let finished = false;
         const finish = keep => { if (finished) return; finished = true; done(keep ? input.value : null); };
@@ -1970,7 +1977,7 @@ export function openLibrary(t, options = {}) {
         if (asked === 1) {
             const row = skipped[0], said = row.reason === 'editor-in-use' ? editsText(t, row.edits, stamp) : null;
             if (said) { keptOpen = said; return said.text; }
-            if (['foreign-files', 'editor-in-use', 'editor-unavailable', 'continuation-in-use', 'in-use'].includes(row.reason)) return refusal(row.reason, row.kept || []);
+            if (['foreign-files', 'editor-in-use', 'editor-unavailable', 'continuation-in-use', 'in-use', 'linked-folder'].includes(row.reason)) return refusal(row.reason, row.kept || []);
         }
         return keptSummary(t, skipped, {selecting});
     }
@@ -2279,7 +2286,7 @@ export function openLibrary(t, options = {}) {
                 const row = wanted.shift();
                 try {
                     const response = await api.fetchApi('/freevideo/library/prompt?' + new URLSearchParams({id: row.id}), {signal: abort.signal});
-                    prompts.set(row.id, response.ok ? (await response.json()).prompt || '' : '');
+                    keepPrompt(row.id, response.ok ? await response.json() : null);
                 } catch { prompts.set(row.id, ''); }
                 labelCard(workKey(row), sort === 'new' || sort === 'old');
                 if (++changed % 12 === 0 && round === promptRound) render();
@@ -2301,7 +2308,7 @@ export function openLibrary(t, options = {}) {
     // line, the actions and the play bar fade after 2 s without the mouse or a key and come back with either.
     let viewerMuted = true, idleTimer = 0, infoOpen = false, menuClosedAt = 0;
     const viewerName = row => {
-        const words = String(row.agent?.label || (row.kind === 'image' ? picturePrompt(row) : prompts.get(row.id)) || '').replace(/\s+/g, ' ').trim();
+        const words = String(row.agent?.label || (row.kind === 'image' ? picturePrompt(row) : namedBy(row.id)) || '').replace(/\s+/g, ' ').trim();
         return words ? words.slice(0, 300) : row.kind === 'image' ? t('Image', '图片') : t('Video', '视频');
     };
     function wake() {
@@ -2408,7 +2415,7 @@ export function openLibrary(t, options = {}) {
     const fullChanged = () => { viewer.dataset.idle = 'false'; if (isFull()) wake(); };
     document.addEventListener('fullscreenchange', fullChanged);
     // The stage: the creation whole (contain), the next one fading in over the last within 120 ms, so it never flashes black.
-    let stageWatch = null, settled = null;
+    let stageWatch = null, rowWatch = null, settled = null;
     // The thumbnail already drawn for a creation (the rail's card), to stand in on the stage until the creation is in.
     const coverOf = key => { const image = cards.get(key)?.querySelector('.fv-library-picture > img'); return image?.complete && image.naturalWidth > 0 ? image.currentSrc || image.src : ''; };
     const dropLayer = layer => { const gone = layer.querySelector('video'); if (gone) { gone.pause(); gone.removeAttribute('src'); gone.load(); } layer.remove(); };
@@ -2416,7 +2423,7 @@ export function openLibrary(t, options = {}) {
         let ready = null;
         const row = works.get(key); if (!row) return;
         if (viewing === 'compare') { for (const media of viewer.querySelectorAll('video')) { media.pause(); media.removeAttribute('src'); media.load(); } viewer.replaceChildren(); }
-        stageWatch?.disconnect(); stageWatch = null;
+        stageWatch?.disconnect(); stageWatch = null; rowWatch?.disconnect(); rowWatch = null;
         // Only the last fully shown creation fades out; creations clicked past on the way (not yet fully in) go at once,
         // so fast clicks never bring one of them back.
         const old = settled?.isConnected ? settled : null;
@@ -2435,7 +2442,9 @@ export function openLibrary(t, options = {}) {
         close.classList.add('fv-library-viewer-close');
         const name = el('strong', viewerName(row), 'fv-library-viewer-name'); cutTip(name, name.textContent);
         const words = el('div', null, 'fv-library-viewer-words'); words.append(name, spec);
-        bottom.append(words, viewerActions(row, key), info, full, close);
+        // The keys that do not fit beside the name take their own line under it, together.
+        const keys = el('div', null, 'fv-library-viewer-keys'); keys.append(viewerActions(row, key), info, full, close);
+        bottom.append(words, keys);
         const main = el('div', null, 'fv-library-viewer-main'), stage = el('div', null, 'fv-library-viewer-stage');
         const layer = el('div', null, 'fv-layer'); layer.dataset.key = key;
         let media;
@@ -2495,11 +2504,16 @@ export function openLibrary(t, options = {}) {
         prev.classList.add('fv-library-viewer-prev'); nextButton.classList.add('fv-library-viewer-next');
         prev.hidden = at <= 0; nextButton.hidden = at < 0 || at >= list.length - 1;
         main.append(stage, prev, nextButton, bottom);
+        // The creation ends above the row, however many lines the row takes (a frame later, so the observers stay quiet).
+        rowWatch = new ResizeObserver(() => requestAnimationFrame(() => main.style.setProperty('--fv-viewer-row', `${bottom.offsetHeight}px`)));
+        rowWatch.observe(bottom);
         const panel = el('aside', null, 'fv-library-viewer-panel'); panel.setAttribute('aria-label', t('Info', '信息'));
         panel.append(promptBox, run); run.open = true; panel.hidden = !infoOpen;
         const hadFocus = viewer.contains(document.activeElement);
         viewer.replaceChildren(main, panel); viewer.hidden = false;
         toggleInfo(infoOpen);
+        // Set now too, so the first frame of the next creation is already sized for its row.
+        main.style.setProperty('--fv-viewer-row', `${bottom.offsetHeight}px`);
         if (hadFocus) (isFull() ? close : full).focus({preventScroll: true});
         if (row.kind !== 'image' && !compatView()) media.play().catch(() => {});
         wake();
@@ -2566,7 +2580,7 @@ export function openLibrary(t, options = {}) {
         const rowsOf = [
             [t('Size', '尺寸'), a.kind === 'image' ? pictureDimensions(a) : dimensions(a), b.kind === 'image' ? pictureDimensions(b) : dimensions(b)],
             ...settingRows,
-            [t('Prompt', '提示词'), snippet(prompts.get(a.id)) || '—', snippet(prompts.get(b.id)) || '—']];
+            [t('Prompt', '提示词'), snippet(namedBy(a.id)) || '—', snippet(namedBy(b.id)) || '—']];
         for (const [name, x, y] of rowsOf) {
             const tr = el('tr'); if (x !== y) tr.dataset.differs = 'true';
             // A level from a preview keeps its words in brackets together (holdNote).

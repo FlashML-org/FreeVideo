@@ -176,7 +176,7 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
         const title = el('h2', '', id ? word(text('Edit character', '编辑角色'), text('Edit scene', '编辑场景'), text('Edit prop', '编辑道具')) : word(text('New character', '新建角色'), text('New scene', '新建场景'), text('New prop', '新建道具')));
         dialog.setAttribute('aria-label', title.textContent);
         top.append(title);
-        const name = el('input', 'fv-cast-name'); name.type = 'text'; name.maxLength = 120; name.autofocus = true;
+        const name = el('input', 'fv-cast-name'); name.type = 'text'; name.autofocus = true;
         name.placeholder = word(text('Name', '名字'), text('Name', '名称')); name.setAttribute('aria-label', name.placeholder);
         name.oninput = () => sync();
         name.onkeydown = event => { if (event.key === 'Enter') event.preventDefault(); };

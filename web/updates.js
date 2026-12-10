@@ -17,6 +17,8 @@ const listeners = new Set();
 const working = new Set(['checking', 'downloading', 'waiting', 'restarting', 'engine']);
 let value = null, dismissed, started = false, pending = false, retrying = false, lastCheck = -Infinity, timer = null;
 let loadedVersion, updating = false, offline = false, failure = '', reloading = false;
+// The update was asked for in this page: from then on its notices show even for a version that was skipped.
+let requested = false;
 try { dismissed = sessionStorage.getItem(storageKey); } catch { /* Session memory still works. */ }
 // The launcher passes its language in the first address, which ComfyUI later
 // rewrites; keep it when reloading into an updated engine.
@@ -194,7 +196,7 @@ export async function checkUpdates() {
 }
 
 export async function applyUpdate() {
-    failure = '';
+    failure = ''; requested = true;
     try {
         const response = await api.fetchApi('/freevideo/updates/apply', {method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(10000)});
         if (!response.ok) throw new Error(response.statusText);
@@ -241,7 +243,8 @@ export function startUpdateChecks() {
     try { api.addEventListener('reconnected', () => { lastCheck = -Infinity; void checkUpdates(); }); } catch { /* Polling still works. */ }
 }
 
-export function createUpdateNotice(cn) {
+// `asked`: the user opened this notice's place to look for the update (Settings), so a skipped version shows too.
+export function createUpdateNotice(cn, {asked = false} = {}) {
     const t = translator(cn);
     const element = document.createElement('aside'); element.className = 'fv-update-notice fv-update-bar';
     element.hidden = true; element.setAttribute('role', 'status');
@@ -316,7 +319,7 @@ export function createUpdateNotice(cn) {
         } else if (failure) {
             text = t('Open the FreeVideo launcher to update, or download the new version.', '请在 FreeVideo 启动器中更新，或下载新版。');
             actions = true;
-        } else if (candidate && dismissed !== identity(candidate)) {
+        } else if (candidate && dismissed !== identity(candidate) && (asked || requested || !value.skipped)) {
             text = t('FreeVideo update available', 'FreeVideo 有新版本') + ' · ' + displayVersion(candidate);
             // The launcher's own reason (its copy, in the user's language) follows “last attempt failed”: its first
             // sentence, the cause, like the other parts without a full stop. The whole reason is the tooltip and goes in

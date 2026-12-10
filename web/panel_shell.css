@@ -120,7 +120,7 @@
 .fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-section[data-section=quality] .fv-effort-heading{position:absolute;top:0;right:var(--fv-sc-side,16px);height:36px;max-width:60%;margin:0;align-items:center}
 .fv-body[data-cols="3"] .fv-effort-estimate{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .fv-body[data-cols="3"] .fv-effort-time{display:inline-block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fv-fs-1,12px);line-height:16px;color:var(--fv-fg3,var(--fv-muted));font-variant-numeric:tabular-nums}
-.fv-body[data-cols="3"] .fv-effort-time[data-busy]{width:56px;height:12px;border-radius:6px;background:var(--fv-ctl-bg,rgb(var(--fv-tint) / .08));animation:fv-effort-wait 1.2s ease-in-out infinite alternate}
+.fv-body[data-cols="3"] .fv-effort-time[data-busy]{width:56px;height:12px;border-radius:var(--fv-rad-pill);background:var(--fv-ctl-bg,rgb(var(--fv-tint) / .08));animation:fv-effort-wait 1.2s ease-in-out infinite alternate}
 @keyframes fv-effort-wait{from{opacity:.45}to{opacity:1}}
 /* As tall as the title's row, which is 44 px where controls grow to be touched (a11y.css). */
 @media (max-width:720px){.fv-studio.fv-create .fv-body[data-cols="3"] .fv-sc-section[data-section=quality] .fv-effort-heading{height:44px}}
@@ -217,9 +217,12 @@
 .fv-body[data-cols="3"] .fv-sc-section[data-section=advanced] *{min-width:0;max-width:100%;box-sizing:border-box}
 .fv-body[data-cols="3"] .fv-sc-section[data-section=advanced] .fvs-tray{margin-top:12px}
 .fv-studio.fv-create .fv-body[data-cols="3"] .fvs-chip.fv-reference-trigger.fv-sc-mention{width:auto;padding:0 var(--fv-sp-12,12px);gap:6px;font-size:var(--fv-fs-2,13px)}
-/* compact layout: only the prompt (taller) and the main button */
+/* compact layout: only the prompt and the main button */
 .fv-body[data-cols="3"] .fv-controls[data-compact=true] .fv-sc-section:not([data-section=prompt]),.fv-body[data-cols="3"] .fv-controls[data-compact=true] :is(.fv-sc-tools,.fv-sc-section[data-section=prompt] .fvs-tray){display:none}
-.fv-body[data-cols="3"] .fv-controls[data-compact=true] .fvs-console-prompt textarea{min-height:min(52vh,420px)}
+/* the prompt box grows with its text, 170 px at least (more in a tall window); studio_columns.js sets that and how far it
+   goes (the column's spare height) */
+.fv-studio .fv-body[data-cols="3"] .fv-sc-section[data-section=prompt] .fv-prompt-editor{height:auto;min-height:0;max-height:none}
+.fv-studio .fv-body[data-cols="3"] .fv-sc-section[data-section=prompt] .fv-prompt-editor textarea{flex:none;height:auto;field-sizing:content;min-height:var(--fv-prompt-min,170px);max-height:var(--fv-prompt-max,340px);transition-property:border-color,box-shadow,background-color,color}
 /* (position: the words only a screen reader reads are placed absolutely and stay inside the tray, in every look; as a window the tray is their place already) */
 .fv-body[data-cols="3"] .fv-sc-section .fvs-tray.fv-at>.fv-at-body{position:relative;grid-template-columns:minmax(0,1fr);row-gap:12px;padding-top:0;--fv-at-w:132px}
 .fv-body[data-cols="3"] .fv-sc-section .fvs-tray.fv-at{min-width:0;max-width:100%;box-sizing:border-box}

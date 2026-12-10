@@ -159,19 +159,25 @@ class Kept:
             pass
 
 
-def _encode(module, folder, prompts, device, placement, stats):
+def _encode(module, folder, prompts, device, placement, stats, progress=None):
     """Encode ``prompts`` with the text encoder; returns a list of (embeds, mask) on the CPU."""
     import torch
     from transformers import AutoConfig, AutoModel, AutoTokenizer
     from .layer_stream import DiskLayerStream
+    from .moss_layout import MAX_TOKENS, fit_prompt
     from .staged_weights import layer_key, open_index
     folder = Path(folder)
     encoder_dir = folder / 'text_encoder'
     tokenizer = AutoTokenizer.from_pretrained(str(folder / 'tokenizer'), local_files_only=True)
     stream = None
     if placement == 'resident':
+        # Loaded whole before the first prompt; a streamed encoder reads its layers while it encodes.
+        if progress:
+            progress('text_load', 0, 1)
         text_encoder = AutoModel.from_pretrained(str(encoder_dir), dtype=torch.bfloat16, local_files_only=True)
         text_encoder = text_encoder.eval().to(device)
+        if progress:
+            progress('encode', 0, 1)
     else:
         config = AutoConfig.from_pretrained(str(encoder_dir), local_files_only=True)
         with torch.device('meta'):
@@ -189,7 +195,12 @@ def _encode(module, folder, prompts, device, placement, stats):
     started = time.time()
     with torch.no_grad():
         for prompt in prompts:
-            embeds, mask = pipe.encode_prompt(prompt)
+            prompt, cut = fit_prompt(prompt, lambda text: len(tokenizer(tokenizer.apply_chat_template(
+                [{'role': 'user', 'content': text}], tokenize=False, add_generation_prompt=True,
+                enable_thinking=True))['input_ids']))
+            if cut:
+                stats['prompt_cut'] = cut
+            embeds, mask = pipe.encode_prompt(prompt, MAX_TOKENS)
             out.append((embeds.cpu(), mask.cpu()))
     stats['encode_s'] = round(time.time() - started, 2)
     if stream is not None:
@@ -230,7 +241,7 @@ def _build_dit(module, folder, device, placement, keep=0):
 
 def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder, vram_gib=None, kept=None,
              stats=None, steps=STEPS, guidance=GUIDANCE, enter=None):
-    """Return a PIL image. ``progress(stage, done, total)`` stages are encode, denoise, decode."""
+    """Return a PIL image. ``progress(stage, done, total)`` stages are encode, load, denoise, decode."""
     import torch
     progress = progress or (lambda *a: None)
     stats = stats if stats is not None else {}
@@ -257,7 +268,7 @@ def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder,
     if enter is not None:
         enter('encode')
     prompts = [prompt] + ([] if kept.negative is not None else [''])
-    encoded = _encode(module, folder, prompts, device, placement['encoder'], stats)
+    encoded = _encode(module, folder, prompts, device, placement['encoder'], stats, progress)
     embeds, mask = (e.to(device) for e in encoded[0])
     if kept.negative is None:
         kept.negative = tuple(t.to(device) for t in encoded[1])
@@ -265,13 +276,14 @@ def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder,
     torch.cuda.empty_cache()
     progress('encode', 1, 1)
     check()
-    if enter is not None:
-        enter('denoise')
     started = time.time()
     resident = placement['dit'] == 'resident'
     if resident and kept.dit is not None:
+        if enter is not None:
+            enter('denoise')
         transformer, stream = kept.dit, None
     else:
+        progress('load', 0, 1)  # a stage of its own, not part of the text
         transformer, stream = _build_dit(module, folder, device, placement['dit'], placement.get('keep', 0))
         if resident:
             kept.dit = transformer

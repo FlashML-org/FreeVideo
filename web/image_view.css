@@ -159,7 +159,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 :is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-prompt-bar .fv-iv-enhance-tool[aria-pressed=true]{color:var(--fv-accent-ink)}
 /* While the count shows (from 1600 characters) the row's keys keep their icons only (their hover cards name them), so
    the count, Clear and Expand fit on the row's one line. */
-:is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-prompt-bar:is([data-compact=true],[data-hx-cnt]) .fv-iv-text-btn .fv-iv-btn-label{display:none}
+:is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-prompt-bar[data-compact=true] .fv-iv-text-btn .fv-iv-btn-label{display:none}
 /* the helper's status line (with its report button) only while the helper is on */
 .fv-iv .fv-image-enhance:not([data-hx-chk],[data-reverse=true]) .fv-enhance-status{display:none}
 .fv-iv .fv-image-enhance[data-off=true] :is(.fv-enhance-bar,.fv-enhance-status,.fv-enhance-install){display:none}
@@ -178,8 +178,6 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 :is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-prompt-bar .fv-ed-expand:active{transform:scale(.96);transition-duration:0s}
 :is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-prompt-bar .fv-iv-enhance-tool:not([aria-pressed=true]){color:var(--fv-fg2)}
 :is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-prompt-bar .fv-iv-text-btn{height:28px;padding:0 8px;font-size:var(--fv-fs-1,12px);color:var(--fv-fg3)}
-/* The count (shown from 1600 characters) stays on one line at its full width; the empty space before it gives way first. */
-.fv-iv .fv-iv-prompt-count{flex:none;white-space:nowrap;font-size:var(--fv-fs-1,12px);color:var(--fv-fg3);font-variant-numeric:tabular-nums}
 
 /* references */
 .fv-iv .fv-iv-refs{display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-top:8px}
@@ -275,7 +273,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 :is(.fv-iv,.fv-work-column) .fv-iv-slot .fv-iv-icon{width:15px;height:15px}
 .fv-iv .fv-iv-slot-tx{flex:1;min-width:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:16px}
 .fv-iv .fv-iv-slot[data-whole]{height:auto;min-height:40px;padding-top:8px;padding-bottom:8px;align-items:flex-start}
-.fv-iv .fv-iv-slot[data-whole] .fv-iv-slot-tx{display:block;-webkit-line-clamp:unset;-webkit-user-select:text;user-select:text}
+.fv-iv .fv-iv-slot[data-whole] .fv-iv-slot-tx{display:block;text-wrap:pretty;-webkit-line-clamp:unset;-webkit-user-select:text;user-select:text}
 .fv-iv .fv-iv-slot[data-kind=note]{background:rgb(var(--fv-solid3))}
 .fv-iv .fv-iv-folder-say,.fv-iv .fv-iv-folder-path{display:block}
 .fv-iv .fv-iv-folder-path{overflow-wrap:anywhere}
@@ -812,11 +810,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fv-iv-lbar .fv-iv-lbox-input{position:static;flex:1;width:auto;height:44px;margin:0;box-shadow:none;padding:0 12px;border:1px solid var(--fv-line,rgb(255 255 255 / .16));
   border-radius:var(--fv-r-sm,8px);background:var(--fv-ctl-bg,transparent);color:inherit;font:inherit;font-size:16px}
 .fv-iv-lbar-done{flex:none;min-width:64px;height:44px;border:0;border-radius:var(--fv-r-sm,8px);background:var(--fv-accent,#4c8dff);color:#fff;font:inherit;font-weight:600}
-.fv-iv-lhint{position:fixed;z-index:2147483000;padding:4px 8px;border-radius:var(--fv-r-sm,8px);background:var(--fv-shell-bg,#0b121c);color:var(--fv-fg,#fff);font-size:var(--fv-fs-1,12px);
-  box-shadow:0 4px 14px rgb(0 0 0 / .3);pointer-events:none;animation:fv-iv-lhint 1.6s ease forwards}
-@keyframes fv-iv-lhint{0%,70%{opacity:1}100%{opacity:0}}
-@media(prefers-reduced-motion:reduce){.fv-iv-lhint{animation:none}}
-:root[data-theme=light] .fv-iv-lbar,:root[data-theme=light] .fv-iv-lhint{box-shadow:0 4px 14px rgb(30 40 60 / .18)}
+:root[data-theme=light] .fv-iv-lbar{box-shadow:0 4px 14px rgb(30 40 60 / .18)}
 /* Prompt from a picture or video: the key beside Expand (24 px wide, two closer to the row so the words of References, Sketch and Enhance still fit in Chinese); Stop while it runs; grey while the queue runs. */
 .fv-iv .fv-iv-prompt-bar .fv-iv-reverse-tool{flex:none;width:24px;height:28px;min-width:24px;margin-left:-2px;color:var(--fv-fg2)}
 .fv-iv .fv-iv-prompt-bar .fv-iv-reverse-tool[aria-disabled=true]{opacity:.4;cursor:not-allowed}

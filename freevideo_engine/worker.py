@@ -149,7 +149,7 @@ def generate(request, resident=None):
             metrics['audio_context'] = continuation['audio_context']
         redo_sound = request.get('redo_audio')
         if redo_sound is not None:
-            # New sound for a finished picture: one pass, nothing continued, no sound of its own to keep.
+            # New sound for a finished picture: no second pass, nothing continued, no sound of its own to keep.
             if (continuation is not None or original_audio is not None or request.get('resume')
                     or request.get('sampling_plan', {}).get('enabled')):
                 raise ValueError('Making new sound for a video takes a single pass of its own')
@@ -216,17 +216,18 @@ def generate(request, resident=None):
             continuation, metrics['continuation_encode'] = complete(
                 continuation, request['geometry'], manifest, request.get('sampling_plan'), resident=resident)
             request['continuation'] = continuation
-        redo_mask = None
+        redo_latents = redo_frames = None
         if redo_sound is not None:
             from . import redo_audio
             from .paths import base_path
             tick = time.perf_counter()
-            clip = redo_audio.read(redo_sound['video'], request['geometry'], Path(request['output']).parent)
-            if clip['frames'] != request['geometry']['frames']:
+            clip = redo_audio.read(redo_sound['video'], request['geometry'])
+            if redo_audio.pass_frames(clip['frames']) != request['geometry']['frames']:
                 raise ValueError('The video does not match the requested length')
-            redo_mask = redo_audio.mask_data(redo_audio.encode(clip['clip'], redo_sound.get('base') or base_path()))
-            Path(clip['clip']).unlink(missing_ok=True)
-            metrics['redo_audio'].update(encode_seconds=time.perf_counter() - tick, source=clip['source'])
+            redo_frames = clip['frames']
+            redo_latents = redo_audio.encode(clip['clips'], redo_sound.get('base') or base_path())
+            metrics['redo_audio'].update(frames=redo_frames, passes=len(redo_latents),
+                                         encode_seconds=time.perf_counter() - tick, source=clip['source'])
         if manifest.get('precision') not in ('fp8', 'int8', 'bf16'):
             raise ValueError('The Engine requires an official FP8 or int8 cache')
         options, decoder = request['engine_options'], request['decoder_options']
@@ -749,14 +750,30 @@ def generate(request, resident=None):
                     if continuation is not None:
                         from .continuation import load
                         single_context = load(continuation, 'final')
-                    latents, audio, sampled = engine.sample(request['conditioning'], request['seed'],
+                    single = dict(
                         **({'continuation': single_context} if single_context is not None else {}),
                         frames=canvas.get('frames', 243), width=canvas.get('width', 1344), height=canvas.get('height', 768),
                         final_step_callback=None if decoder_cached else read_decoder_ahead,
                         step_callback=memory_diagnostics.complete, sampling_complete_callback=sampling_complete,
                         gpu_reserve_bytes=request.get('gpu_reserve_bytes', 0),
-                        budget_refresh=refresh_budget if live_budget is not None else None,
-                        **({'video_mask': redo_mask} if redo_mask is not None else {}))
+                        budget_refresh=refresh_budget if live_budget is not None else None)
+                    if redo_latents is None:
+                        latents, audio, sampled = engine.sample(request['conditioning'], request['seed'], **single)
+                    else:
+                        from . import redo_audio
+
+                        def redo_pass(index, mask, seed, join):
+                            options, passes = dict(single, video_mask=mask), len(redo_latents)
+                            if passes > 1:
+                                last = index == passes - 1
+                                options.update(progress_offset=index * engine.steps, progress_total=passes * engine.steps,
+                                    final_step_callback=single['final_step_callback'] if last else None,
+                                    # The saved latents are those of the whole sound, once it is complete.
+                                    sampling_complete_callback=join.checkpoint(sampling_complete) if last else None)
+                            return engine.sample(request['conditioning'], seed, **options)
+
+                        latents, audio, sampled = redo_audio.draw(redo_pass, redo_latents, redo_frames, request['seed'])
+                        audio = audio.to('cuda')
             finally:
                 frame_preview.clear()
                 metrics['sampling_memory'] = memory_diagnostics.close()
@@ -827,9 +844,9 @@ def generate(request, resident=None):
         elif redo_sound is not None:
             from . import redo_audio
             decode_phase('audio_decode')
-            sound = redo_audio.decode_sound(audio, base, request['geometry']['frames'])
+            sound = redo_audio.decode_sound(audio, base, redo_frames)
             decode_phase('mp4_save')
-            seconds = redo_audio.mux(redo_sound['video'], sound, request['output'], request['geometry']['frames'])
+            seconds = redo_audio.mux(redo_sound['video'], sound, request['output'])
             metrics['redo_audio'].update(samples=int(sound.shape[1]), picture_seconds=round(seconds, 3))
         else:
             metrics.update(decode_to_file(latents, audio, request['output'], base=base, artifacts_dir=artifacts,

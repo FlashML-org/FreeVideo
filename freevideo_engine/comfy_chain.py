@@ -378,6 +378,25 @@ def hidden_outputs(root):
         return set()
 
 
+def first_part(identity):
+    """The run folder of the part a joined video begins with, or None."""
+    try:
+        name = RUNNER.first_part_of('FreeVideo/%s/video.mp4' % identity) if RUNNER is not None else None
+        if name and name.startswith('FreeVideo/') and name.endswith('/video.mp4'):
+            return name[len('FreeVideo/'):-len('/video.mp4')]
+    except Exception:
+        pass
+    return None
+
+
+def description(identity):
+    """The one description a joined video was divided from ('' when no longer kept), or None."""
+    try:
+        return RUNNER.description_of('FreeVideo/%s/video.mp4' % identity) if RUNNER is not None else None
+    except Exception:
+        return None
+
+
 def segment_identities(identities):
     """The run folders of the hidden part videos that the given creations were joined from: deleting a long video
     takes them with it, in the same undo batch."""
@@ -528,7 +547,9 @@ def register(host_factory=None):
 
     @server.routes.get('/freevideo/chains')
     async def listing(request):
-        value = {'chains': runner.list(asking(request)), 'continuation': continuation_available(),
+        # `working` is for the launcher: one word about every chain, those this page is not listed included.
+        value = {'chains': runner.list(asking(request)), 'working': runner.working(),
+                 'continuation': continuation_available(),
                  'continue_seconds': continue_seconds(), 'continuation_preview': continuation_preview()}
         if fake:
             value['fake'] = True

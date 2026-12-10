@@ -440,22 +440,42 @@ def create_ui(session, *, show=True, instance=None):
         def copyLog(self):
             self.invoke(lambda: app.clipboard().setText(session.full_log()))
 
-        @Slot(result=str)
-        def reportPreview(self):
-            """The generation records the report will add; empty when there is nothing to show first."""
-            session.report_record = b''
-            if session.report['status'] == 'running':
-                return ''
-            try:
-                return session.preview_report()
-            except Exception:
-                # The report must still be exportable; it then goes without the records.
-                log_error(traceback.format_exc())
-                return ''
+        @Slot()
+        def draftReport(self):
+            self.invoke(session.draft_report)
 
         @Slot()
-        def exportReport(self):
-            if session.report['status'] == 'running':
+        def discardReport(self):
+            self.invoke(session.discard_report)
+
+        @Slot(result='QVariantList')
+        def reportFiles(self):
+            """Every file of the packed report, the generation records first."""
+            from .diagnostics import GENERATIONS_ENTRY
+            draft = session.report_draft
+            if draft is None or session.report['status'] == 'running' or not draft.path.is_file():
+                return []
+            rows = [dict(name=name, folder=name.rpartition('/')[0], label=name.rpartition('/')[2], size=size,
+                         record=name == GENERATIONS_ENTRY) for name, size in draft.entries()]
+            # The files at the top level, then folder by folder, so each folder heading appears once.
+            return sorted(rows, key=lambda row: (not row['record'], bool(row['folder']), row['folder']))
+
+        @Slot(str, result='QVariantMap')
+        def reportFile(self, name):
+            from .diagnostics import GENERATIONS_ENTRY
+            from .report_draft import lines, summary
+            draft = session.report_draft
+            if draft is None:
+                return dict(text=False, lines=[], summary=[])
+            text = draft.text(name)
+            if text is None:
+                return dict(text=False, lines=[], summary=[])
+            return dict(text=True, lines=lines(text),
+                        summary=['\n'.join(block) for block in summary(text, session.t)] if name == GENERATIONS_ENTRY else [])
+
+        @Slot()
+        def saveReport(self):
+            if session.report['status'] == 'running' or session.report_draft is None:
                 return
             path, _ = QFileDialog.getSaveFileName(None, session.t('Export report', '导出报告'),
                 'freevideo-diagnostics-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '.zip',
@@ -464,7 +484,7 @@ def create_ui(session, *, show=True, instance=None):
                 # The dialog asked before replacing the name it returned; a name we extend was never asked about.
                 from .launcher_session import report_target
                 path, confirmed = report_target(path)
-                self.invoke(session.export_report, path, confirmed)
+                self.invoke(session.save_report, path, confirmed)
 
         @Slot(str)
         def link(self, value):

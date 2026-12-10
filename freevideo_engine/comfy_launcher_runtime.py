@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
+from urllib.error import HTTPError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -578,10 +579,32 @@ def _refused(error):
     return isinstance(error, ConnectionRefusedError) or isinstance(getattr(error, 'reason', None), ConnectionRefusedError)
 
 
+def _chain_working(row):
+    """A listed chain that is being made or is about to be."""
+    return row.get('joining') is True or row.get('state') in ('queued', 'running', 'cancelling')
+
+
+def chains_state(url, timeout=3):
+    """'busy' while a video is being made in parts. /queue shows one only while a part of it is there: not while its
+    descriptions are written, between parts or while they are joined, and not at all in FreeVideo's own page service.
+    'idle' when none is, or there is no such interface; 'unknown' when it cannot be read."""
+    try:
+        value = get_json(loopback_url(url) + '/freevideo/chains', timeout=timeout)
+        working = value.get('working')
+        if not isinstance(working, bool):
+            # An engine from before it said so: what it lists.
+            working = any(_chain_working(row) for row in value.get('chains') or ())
+        return 'busy' if working else 'idle'
+    except HTTPError as error:
+        return 'idle' if error.code == 404 else 'unknown'
+    except (OSError, ValueError, AttributeError, TypeError) as error:
+        return 'idle' if _refused(error) else 'unknown'
+
+
 def queue_state(url, timeout=3):
-    """'busy' while ComfyUI is running or holding jobs, or a pool has not confirmed every executor idle;
-    'idle' when nothing is running (a refused connection means nothing listens, so there is no job);
-    'unknown' when the queue or the pool cannot be read, a timeout included."""
+    """'busy' while ComfyUI is running or holding jobs, a video is being made in parts, or a pool has not confirmed
+    every executor idle; 'idle' when nothing is running (a refused connection means nothing listens, so there is no
+    job); 'unknown' when the queue, the pool or the videos in parts cannot be read, a timeout included."""
     from .gpu_pool import pool_enabled
     try:
         value = get_json(loopback_url(url) + '/queue', timeout=timeout)
@@ -589,10 +612,11 @@ def queue_state(url, timeout=3):
             return 'busy'
         if pool_enabled():
             state = get_json(loopback_url(url) + '/freevideo/pool', timeout=timeout)
-            return 'idle' if state.get('busy') is False and state.get('confirmed') is True else 'busy'
-        return 'idle'
+            if state.get('busy') is not False or state.get('confirmed') is not True:
+                return 'busy'
     except (OSError, ValueError, AttributeError) as error:
         return 'idle' if _refused(error) else 'unknown'
+    return chains_state(url, timeout)
 
 
 RETIRE_IDLE_SECONDS = 30.

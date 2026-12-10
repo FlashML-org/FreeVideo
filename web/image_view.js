@@ -21,7 +21,7 @@ import { openAutopilot, viewChanged, viewSwitch } from './view_navigation.js';
 import { wordmark } from './wordmark.js';
 import { keepViewSwitchPlace } from './view_switch_place.js';
 import { openReferenceMenu, removeSavedImages } from './image_library.js';
-import { BLANK_CANVAS_AREAS, createImageGenClient, fittedNote, imageGenError, imageRemainingText, imageReportBar, originStep, errorType, renderImageFailure, WAITING_TEXT } from './image_generation.js';
+import { BLANK_CANVAS_AREAS, createImageGenClient, fittedNote, promptCutNote, imageGenError, imageRemainingText, imageReportBar, originStep, errorType, renderImageFailure, WAITING_TEXT } from './image_generation.js';
 import { duration } from './generation_progress.js';
 import { randomSeed } from './studio_queue.js';
 import { createLayout } from './image_view_layout.js';
@@ -84,7 +84,7 @@ export function imageSize(ratio, tier = 'standard', same = null, model = '') {
 // references: how many pictures each model row reports it takes, as the engine does. history: rows to start with.
 // install: per model, 'missing' | 'failed' | 'downloading' to start in that state. sizes: the engine's tier list.
 export function createFakeImageClient({delay = 600, ready = {'minimax-h3-image': true, 'qwen-image-2.1-turbo': true, 'moss-image-sft': true}, fail = null, steps = 0,
-    references = {'minimax-h3-image': 0, 'qwen-image-2.1-turbo': 4, 'moss-image-sft': 0}, history = [], install = {}, sizes = ['standard', 'high'], fitted = null, bytes = 12.5e9, rate = 5e6} = {}) {
+    references = {'minimax-h3-image': 0, 'qwen-image-2.1-turbo': 4, 'moss-image-sft': 0}, history = [], install = {}, sizes = ['standard', 'high'], fitted = null, promptCut = null, bytes = 12.5e9, rate = 5e6} = {}) {
     const items = history.map(row => typeof row === 'string' ? {file: row, name: row.slice(row.lastIndexOf('/') + 1)} : row); let count = 0;
     const jobs = new Map(), state = {...ready}; const loading = new Map(), failed = new Set(Object.keys(install).filter(id => install[id] === 'failed'));
     // 'paused:<reason>' (busy_video, busy_picture, busy_engine): a download waiting for the card, until Continue.
@@ -113,7 +113,7 @@ export function createFakeImageClient({delay = 600, ready = {'minimax-h3-image':
             const preview = step ? {step, total: steps, serial: step, width: 256, height: 256} : undefined;
             if (fraction < 1) return {state: 'running', stage: fraction < .3 ? 'load' : 'sample', fraction, overall: fraction * .97, remaining_seconds: Math.max(0, (1 - fraction) * delay / 1000), report_id: 'a'.repeat(32), preview};
             const file = `freevideo-image/fake-${job}.png`; if (!items.some(i => i.file === file)) items.unshift({file, name: file.slice(15), model: row.model});
-            return {state: 'done', file, fraction: 1, report_id: 'a'.repeat(32), ...(fitted ? {fitted} : {})};
+            return {state: 'done', file, fraction: 1, report_id: 'a'.repeat(32), ...(fitted ? {fitted} : {}), ...(promptCut ? {prompt_cut: promptCut} : {})};
         },
         async previewImage(job) {
             const row = jobs.get(job); if (!steps || !row) return null;
@@ -156,7 +156,7 @@ if (typeof window !== 'undefined') window.addEventListener('freevideo-job-done',
     const source = row.meta?.source ? {source: row.meta.source, edit: row.meta.edit || 'edit'} : {};
     // The words stay in this page's memory only; the browser keeps the picture's model, size and time.
     if (text) sessionPrompts.set(row.result.file, text);
-    meta.set(row.result.file, {model: row.model || '', width: made.width, height: made.height, seconds, at: row.finished_at || Date.now(), references: row.meta?.withImages ? 1 : 0, ...source});
+    meta.set(row.result.file, {model: row.model || '', width: made.width, height: made.height, seconds, at: row.finished_at || Date.now(), references: row.meta?.withImages ? 1 : 0, ...source, ...(row.meta?.prompt_cut ? {prompt_cut: row.meta.prompt_cut} : {})});
     // An edit's words describe a change, not a picture: they stay out of the prompt history.
     if (!row.meta?.source) writeStore(HISTORY_KEY, rememberPrompt(readStore(HISTORY_KEY, []), text, {model: row.model || ''}));
     if (row.meta?.fitted?.width && row.meta?.width && row.meta.fitted.width * row.meta.fitted.height < row.meta.width * row.meta.height) {
@@ -271,7 +271,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     // Prompt: the enhancer wraps the box, as on the video page.
     // Every group is open as it is (nobody folds these); when the panel has no room it scrolls.
     const promptGroup = section('prompt', {title: t('Prompt', '提示词'), iconName: 'prompt', fixed: true});
-    const prompt = el('textarea', 'fv-image-prompt fv-iv-prompt'); prompt.rows = 3; prompt.maxLength = 2000;
+    const prompt = el('textarea', 'fv-image-prompt fv-iv-prompt'); prompt.rows = 3;
     // Prompt help (the creation panel's own: switch, original and rewritten, rewrite again, back to the original,
     // download and enable, errors) for a picture: the engine rewrites in the chosen model's own style, with the
     // reference pictures the model takes in view; they are uploaded only when a rewrite runs.
@@ -312,7 +312,6 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         canGenerate: () => !running && modelState(info, model.id).state === 'ready' && hasWords(), onDraft: () => render()});
     enhancer.model.read().then(value => { enhancerReady = value?.ready === true; render(); fitSoon(); }).catch(() => {});
     const promptBar = el('div', 'fv-iv-prompt-bar');
-    const promptCount = el('span', 'fv-iv-prompt-count');
     // The prompt's tool row also adds reference pictures; their strip sits under the box when there are any.
     const refAdd = button('fv-iv-text-btn fv-iv-ref-tool', {iconName: 'refs', label: t('References', '参考图')}); const refCount = el('span', 'fv-iv-ref-count'); refAdd.append(refCount);
     // Expand sits in the tool row under the box (as in the studio), not over the text.
@@ -328,10 +327,9 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     // Prompt from a picture or video: a key beside Expand; while it runs the same key stops it. The file only feeds the
     // description (it is not added to the references).
     const reverseKey = button('fv-iv-icon-btn fv-iv-reverse-tool', {iconName: 'reverse', name: t('Prompt from an image or video', '从图片或视频生成提示词'), use: t("Pick an image or video; its prompt fills the box", '选一张图片或一段视频，生成的提示词填入提示词框')});
-    promptBar.append(refAdd, sketchAdd, layoutAdd, enhancer.chip, el('span', 'fv-iv-grow'), promptCount, reverseKey, expand.element);
+    promptBar.append(refAdd, sketchAdd, layoutAdd, enhancer.chip, el('span', 'fv-iv-grow'), reverseKey, expand.element);
     // The row stays on one line inside the panel, Expand at the same inset as the box: when its words do not fit (a
-    // narrow panel, longer words), its keys keep their icons only (their hover cards still name them). Measured again
-    // whenever the row's own contents change (the count near the limit), not only when the panel is resized.
+    // narrow panel, longer words), its keys keep their icons only (their hover cards still name them).
     const fitPromptBar = () => {
         if (!promptBar.isConnected) return;
         delete promptBar.dataset.compact;
@@ -1044,6 +1042,18 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     const labelOf = file => { const m = meta.get(file); return [IMAGE_MODELS.find(x => x.id === m?.model)?.short, m?.width ? `${m.width} × ${m.height}` : '', m?.seconds ? t('{seconds} s', '{seconds} 秒', { seconds: m.seconds }) : ''].filter(Boolean).join(' · ') || t('Image', '图片'); };
     const runRow = () => running?.id ? jobs.get(running.id) : null;
 
+    // The note about a shortened prompt belongs to that result: once the words, the boxes or the model are changed, it is gone.
+    // It speaks of the model that made it and says to choose another, so with another chosen an older result says nothing.
+    let cutShown = null;
+    function cutNote() {
+        const made = !running && meta.get(shownFile);
+        if (!made?.prompt_cut) return '';
+        const words = JSON.stringify([model.id, prompt.value, layout.snapshot()]);
+        if (cutShown?.file !== shownFile) cutShown = {file: shownFile, words};
+        else if (cutShown.words !== words) { meta.set(shownFile, {...made, prompt_cut: null}); return ''; }
+        return model.id === (made.prompt_cut.model || 'moss-image-sft') ? promptCutNote(made.prompt_cut, t) : '';
+    }
+
     function paintSlot() {
         // One fixed-height line above Generate: the most pressing thing there is to say.
         const s = modelState(info, model.id), tooMany = over() > 0;
@@ -1076,7 +1086,8 @@ export function openImageView(node, {studio = null, client: given = null, poll =
                 : pendingGenerate ? t('Installing {short}; it generates when done', '正在安装 {short}，完成后自动生成', { short: model.short }) : t('Installing {short}', '正在安装 {short}', { short: model.short }))];
         } else if (s.state === 'missing') {
             kind = 'info'; parts = [icon('cloud'), el('span', 'fv-iv-slot-tx', t('{short} is not installed; Generate installs it first', '{short} 未安装，点生成会先安装', { short: model.short }))];
-        } else if (sizeWarning()) { kind = 'warn'; parts = [icon('warn'), el('span', 'fv-iv-slot-tx', sizeWarning())]; }
+        } else if (cutNote()) { kind = 'info'; parts = [icon('info'), el('span', 'fv-iv-slot-tx', cutNote())]; whole = true; }
+        else if (sizeWarning()) { kind = 'warn'; parts = [icon('warn'), el('span', 'fv-iv-slot-tx', sizeWarning())]; }
         else if (fitted && fitted.file === shownFile) { kind = 'info'; parts = [icon('info'), el('span', 'fv-iv-slot-tx', fittedNote(fitted, t, !!info?.unified_memory))]; }
         else parts = running ? [el('span', 'fv-iv-slot-tx', t('Generating; you can leave this view', '正在生成，可以离开这个视图'))] : [];
         slot.dataset.kind = kind; slot.replaceChildren(...parts); holdNamesIn(slot);
@@ -1200,11 +1211,6 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             : references.some((r, at) => r.sketch && at < cap_(model))
                 ? t('Write what the sketch shows, for example: a person raising both hands', '写下草图画的是什么，例如：一个人举起双手') : '';
         prompt.setAttribute('aria-label', references.length ? t('What to make or change', '要画什么或要改什么') : t('Describe the image', '描述画面'));
-        // Said only near the limit.
-        promptCount.textContent = prompt.value.length >= 1600 ? `${prompt.value.length} / 2000` : '';
-        // The count shows only near the limit; the row is fitted again when it comes or goes.
-        const counted = promptCount.hidden; promptCount.hidden = prompt.value.length < 1600;
-        if (counted !== promptCount.hidden) fitPromptBar();
         if (tooMany) notice.dataset.keep = 'false';
         if (!tooMany && notice.dataset.keep !== 'true') notice.textContent = '';
         if (ratio === 'same' && !references.length) ratio = sizes.ratio && sizes.ratio !== 'same' ? sizes.ratio : '1:1';
@@ -1415,18 +1421,14 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         const seed = seedInput.value === '' ? undefined : Number(seedInput.value);
         // The boxes as they are now (MOSS only); the frame gives way to the picture being made.
         const boxes = layoutActive() ? layout.request() : [], drawn = boxes.length ? layout.snapshot().filter(item => item.line.trim()) : null;
-        // The words the engine will read (the picture marks written out, the pictures listed): it takes 1 to 2,000 characters of them.
+        // The words the engine will read (the picture marks written out, the pictures listed): there have to be some, of any length.
         const engineSeed = seed ?? Math.floor(Math.random() * 1e9);
         const sentWords = () => boxes.length && !prompt.value.trim() ? layout.caption() : engineText(engineSeed);
         // False, with the reason said, when the engine would refuse the words; asked again after a rewrite that was still running has finished.
         const fits = () => {
-            const length = sentWords().trim() ? sentWords().length : 0;
-            if (length > 0 && length <= 2000) return true;
+            if (sentWords().trim()) return true;
             note.dataset.kind = '';
-            say(length > 2000
-                ? t('With the image references counted, the prompt is over 2,000 characters. Shorten it by {count} and try again.',
-                    '加上图片引用后，提示词超过 2000 字。请缩短 {count} 字后重试。', { count: length - 2000 })
-                : t('The prompt has only image references and no words. Describe the image you want, then try again.', '提示词里只有图片引用，没有文字。请写上要生成的画面后重试。'));
+            say(t('The prompt has only image references and no words. Describe the image you want, then try again.', '提示词里只有图片引用，没有文字。请写上要生成的画面后重试。'));
             return false;
         };
         if (!fits()) { prompt.focus(); return; }

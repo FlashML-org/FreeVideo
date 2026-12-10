@@ -287,6 +287,9 @@ class QwenImageGenerator:
             check_cancel()
 
         check_cancel()
+        self.prompt_cut = None
+        if hasattr(self.text_encoder, "fit"):
+            prompt, self.prompt_cut = self.text_encoder.fit(prompt)
         images, vae_images, sizes = self._reference_inputs(reference_images)
         if hasattr(self.text_encoder, "prepare_images"):
             self.text_encoder.prepare_images(images)

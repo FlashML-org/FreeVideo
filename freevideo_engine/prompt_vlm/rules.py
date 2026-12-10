@@ -429,8 +429,50 @@ def other_language(scene):
     return other >= 2 and other > english
 
 
+# A quote right after the word that calls it a name or title: The book "Moby Dick.", a ship named "Gull."
+NAMED = re.compile(r'\b(?:book|novel|story|poem|ship|boat|yacht|film|movie|song|album|show|play|title|titled|named|called|'
+                   r'shop|store|caf[eé]|restaurant|bar|hotel|brand|band|magazine|newspaper)[ \t]*:?[ \t]*$', re.I)
+
+
 def spoken_lines(scene):
     """Quoted spans the user introduced as speech (not signs or captions), in order."""
+    return [words for _, words in spoken_quotes(scene)]
+
+
+def continued(scene, match):
+    """Whether this quote goes on with the line of the speaker named right before it: "Run," Mia said. "Now."
+
+    The sentence between the two quotes holds only the speaker and the verb, and the speaker is someone (not "Nobody
+    answers."). The quote must end with punctuation of its own, as a spoken line does, so a name after it stays as it
+    is: "Hi," Mia said. "Moby Dick" lies there. So does a sign the words after it describe: "OPEN!" glowed over the
+    door, "NO ENTRY!" is painted on it, “出口。”两个大字亮着, “小心地滑！”的牌子倒了.
+    """
+    words = next(group for group in match.groups() if group is not None).strip()
+    after = scene[match.end():]
+    if words[-1] not in '.!?…,。！？，～~' or (words[-1] == '.' and re.match(r'[ \t]+[a-z]', after)):
+        return False
+    if after.startswith('的') or re.search(NOUNS + '|字', re.split(r'[.!?;。！？；\n]', after, maxsplit=1)[0], re.I):
+        return False
+    # Lowercase words after "!" or "?" go on with the sentence: a speaker's verb (she adds) or and/then keep it spoken.
+    if words[-1] in '!?…' and re.match(r'[ \t]+(?!(?:and|then|but|so|as|while)\b)[a-z]', after) and not re.match(
+            r'[ \t]+(?:[\w\'-]+[ \t]+){0,3}?(?:%s|%s)\b' % (SAID_VERBS, SPEECH_VERBS), after, re.I):
+        return False
+    marks = re.escape(''.join(sorted({mark for pair in QUOTES for mark in pair})))
+    # The gap is at most 60 characters after a quote mark: the last 64 before this quote are enough to look in.
+    gap = re.search(r'[%s]([^%s\n]{1,60})$' % (marks, marks), scene[max(0, match.start() - 64):match.start()])
+    if not gap or re.search(NOUNS, gap.group(1), re.I) or re.match(
+            r'[\s,]*(?:nobody|no one|no-one|none)\b', gap.group(1), re.I) or re.search(
+            r"\b(?:does not|doesn't|did not|didn't|never)\b|没人|没有人|无人|谁也没|没有?(?:说|回|答|应|吭)", gap.group(1), re.I):
+        return False
+    gap = gap.group(1)
+    verbs = '|'.join(map(re.escape, CJK_SPEECH + CJK_STRONG))
+    return bool(re.match(r'[ \t]*,?[ \t]*(?:[\w\'-]+[ \t]+){0,3}?(?:%s|%s)\b(?:[ \t-]+(?!(?:and|then|but|while|as|before|after)\b)'
+                         r'[\w\'-]+){0,3}?[ \t]*[.,;:]?[ \t]*$' % (SAID_VERBS, SPEECH_VERBS), gap, re.I)
+                or re.match(r'[\s，,]*(?:と|って)?[^\s，,。.!?！？：:]{0,6}?(?:%s)[^\s，,。.!?！？：:]{0,3}[。，,：:]?\s*$' % verbs, gap))
+
+
+def spoken_quotes(scene):
+    """(match, words) of each quote spoken_lines counts as speech, in order."""
     lines = []
     other = other_language(scene)
     turkish = bool(re.search('[\u0131\u0130\u015f\u015e\u011f\u011e]', scene))
@@ -446,17 +488,31 @@ def spoken_lines(scene):
         writing = max((m.end() for m in (*WRITING.finditer(lead), *(OTHER_WRITING.finditer(lead) if other else ()),
                                          *(TURKISH_WRITING.finditer(lead) if turkish else ()))), default=-1)
         cues = [len(lead) for verb in CJK_SPEECH if lead.endswith(verb)]
-        cues += [lead.rfind(verb) + len(verb) for verb in CJK_STRONG if verb in lead[-6:]]
+        # A verb a sentence end parts from the quote speaks it only when the quote has its own stop (他大喊。“快跑！”),
+        # not a name that follows: “你好，”她说。“海鸥号”停在岸边。
+        cues += [lead.rfind(verb) + len(verb) for verb in CJK_STRONG if verb in lead[-6:] and (
+            words[-1] in '。！？!?，,…～~' or not re.search('[。！？!?]', lead[lead.rfind(verb) + len(verb):]))]
         cues += [m.start() + 1 for m in EN_SPEECH.finditer(lead)]
         if cues:
             # Whichever cue is nearer the quote decides: 招牌亮着，老板说：“…” is speech.
             speech = max(cues) > writing
         else:
-            speech = (writing < 0 or writing < len(lead) - 8) and bool(
-                re.match(r'[\s,，。.!?！？]*(?:と|って)?\s*(?:[^\s,，。.!?！？]{0,6}?)(?:%s)'
-                         % '|'.join(CJK_SPEECH + CJK_STRONG), after)
-                or re.match(r'[\s,]*(?:\w+\s+){0,3}(?:says|said|asks|asked|replies|replied|shouts|shouted|'
-                            r'whispers|whispered|calls|called|cries|cried)\b', after, re.I))
+            opens = '[%s]' % ''.join(sorted({a for a, b in QUOTES}))
+            verb = re.match(r'[\s,，。.!?！？]*(?:と|って)?\s*(?:[^\s,，。.!?！？]{0,6}?)(?:%s)'
+                            % '|'.join(CJK_SPEECH + CJK_STRONG), after)
+            # A verb in the next sentence that opens a quote of its own speaks that one, not this name or title:
+            # 船名“海鸥号”。他喊道：“起锚！” Chinese speech keeps its full stop inside the quote, a name does not.
+            if verb and re.search('[。.!?！？]', verb.group()) and re.match(
+                    r'[\s:：,，]*' + opens, scene[match.end() + verb.end():]):
+                verb = None
+            said = re.match(r'[\s,]*(?:\w+\s+){0,3}(?:says|said|asks|asked|replies|replied|shouts|shouted|'
+                            r'whispers|whispered|calls|called|cries|cried)\b', after, re.I)
+            # English keeps the full stop inside the quote for speech too ("Hello." Anna says: "Hi there."), so only a
+            # quote the same sentence calls a name or title gives way: The book "Moby Dick." Mia says: "Read it." (or said.)
+            if said and words[-1] in '.!?' and not said.group().lstrip().startswith(',') and re.match(
+                    r'[ \t]*[:.]?[ \t]*' + opens, scene[match.end() + said.end():]) and NAMED.search(before):
+                said = None
+            speech = (writing < 0 or writing < len(lead) - 8) and bool(verb or said)
             # A sign word in the same clause as the quote, with no speech verb after it, makes the quote writing
             # (une enseigne lumineuse : « … », Ein Schild an der Tür: „…“); a sign word before a sentence end or before
             # the speaker's verb does not (Под вывеской стоит мужчина и говорит: «…»).
@@ -471,9 +527,46 @@ def spoken_lines(scene):
                                          other_language(words) or bool(SPANISH_DICE.match(scene[match.end():])))
             if not speech and other and not near_writing:
                 speech = bool(re.search(r'[:：]\s*$', before)) or words[-1] in '.!?…'
+        if not speech and continued(scene, match):
+            speech = True
         if speech:
-            lines.append(words)
+            lines.append((match, words))
     return lines
+
+
+# English verbs that say the quote right beside them; unlike EN_SPEECH, nothing may come between: asks about "Dune".
+SAID_VERBS = (r'says?|said|asks?|asked|repl(?:y|ies|ied)|answers?|answered|shouts?|shouted|yells?|yelled|whispers?|'
+              r'whispered|calls? out|called out|cries|cried(?: out)?|screams?|screamed|mutters?|muttered|'
+              r'murmurs?|murmured|adds?|added|exclaims?|exclaimed|tells?|told|announces?|announced|begs?|begged|'
+              r'pleads?|pleaded|sighs?|sighed|sings?|sang|saying|asking|shouting|yelling|whispering|singing|'
+              r'calling out|crying out|muttering|murmuring')
+
+
+def said_at(scene, match):
+    """Whether this quote, which spoken_lines counts as speech, is plainly someone speaking it here.
+
+    spoken_lines may count a name or title as speech, which only keeps its words as written; drawing it as dialogue
+    makes a character say it, so only a quote a speaker introduces or answers right beside it is written as dialogue.
+    """
+    lead = scene[:match.start()].rstrip(' \t\u3000')
+    after = scene[match.end():match.end() + 40]
+    verbs = '|'.join(map(re.escape, CJK_SPEECH + CJK_STRONG))
+    if re.match(r'\s*(?:と|って)\s*(?:%s)' % verbs, after):
+        return True  # 「また明日ね」と言う
+    if continued(scene, match):
+        return True  # "Run," Mia said. "Now."
+    if not lead or lead[-1] in '.!?。！？…' or re.search('[%s]$' % ''.join(b for a, b in QUOTES), lead):
+        # A quote that starts its sentence is said when its speaker follows in the same sentence: “好的。”老人点头说.
+        return bool(re.match(r'[\s,，]*[^\s,，。.!?！？:：]{0,6}?(?:%s)' % verbs, after)
+                    or re.match(r'[\s,\u2014\u2013-]*(?:\w+\s+){0,3}?(?:%s|%s)\b' % (SAID_VERBS, SPEECH_VERBS), after, re.I))
+    if lead[-1] in ':：,，':
+        return True
+    # A sign or screen in the same clause is what says it: a shop sign saying "OPEN".
+    if re.search(NOUNS, re.split(r'[.!?;。！？；,，]', lead)[-1], re.I):
+        return False
+    return (any(lead.endswith(verb) for verb in CJK_SPEECH + CJK_STRONG) or
+            bool(re.search(r'\b(?:%s|%s)(?:\s+\w+ly|\s+(?:to\s+)?(?:him|her|them|me|us|you)|\s+to\s+(?:the\s+|a\s+|an\s+|his\s+|her\s+)?\w+)?$'
+                           % (SAID_VERBS, SPEECH_VERBS), lead, re.I)))
 
 
 def split_source(text):
@@ -907,11 +1000,13 @@ def speech_seconds(words):
     return round(cjk / 4.5 + len(re.findall(r'[A-Za-z0-9À-ɏ]+', words)) / 2.6, 1)
 
 
-def part_source(text):
+def part_source(text, said=None):
     """(body, sound sections, lines): the description with each spoken line as [L1], [L2], ...
 
-    H3 prompts keep their sound sections apart; they describe the whole video and are repeated as written.
+    H3 prompts keep their sound sections apart; they describe the whole video and are repeated as written. A list
+    given as said gets, for each line, whether it may be written as dialogue (said_at).
     """
+    said = [] if said is None else said
     body, sound = text.strip(), ''
     found = re.search(r'(?m)^overall_soundscape:', body)
     if body.startswith('integrated_multimodal_description:') and found:
@@ -921,14 +1016,19 @@ def part_source(text):
     lines = []
     def tagged(match):
         lines.append(match.group(0))
+        said.append(True)
         return '[L%d]' % len(lines)
     body = SPEAKER.sub(tagged, body)
-    spoken = set(spoken_lines(body))
+    found = spoken_quotes(body)
+    spoken = {words for _, words in found}
+    here = {match.start() for match, _ in found}
     def quoted(match):
         words = next(group for group in match.groups() if group is not None).strip()
         if words not in spoken:
             return match.group(0)
         lines.append(match.group(0))
+        # The same words can be a sign in one place and spoken in another: each place is judged by itself.
+        said.append(match.start() in here and said_at(body, match))
         return '[L%d]' % len(lines)
     if spoken:
         body = QUOTED.sub(quoted, body)
@@ -1036,10 +1136,16 @@ def clauses(text):
     return [piece.strip() for piece in pieces if piece.strip()]
 
 
-def sentences(body):
-    """Sentences in order; a spoken line [L1] ends one. A period before a digit or a letter does not."""
+def sentences(body, lines=()):
+    """Sentences in order; a spoken line [L1] ends one. A period before a digit or a letter does not.
+
+    A line the sentence goes on after does not end it: lowercase words follow (A nurse says, "Wake up," and opens the
+    blinds.), or, given the lines, it ends with a comma (护士说：“醒醒，”然后拉开窗帘。).
+    """
+    going_on = [str(n) for n, line in enumerate(lines, 1) if re.search(r'[,，、]$', line.strip(' "”“」『』「\'’'))]
+    marker = r'\[L%s\d+\](?![,，]?\s*[a-z])[。！？!?.，,]*' % ('(?!(?:%s)\\])' % '|'.join(going_on) if going_on else '')
     return [piece.strip() for piece in re.findall(
-        r'.+?(?:\[L\d+\][。！？!?.，,]*|[。！？!?]+[”"’』」)]*|\.(?![\w])[”"’』」)]*|$)', ' '.join(body.split()), re.S)
+        r'.+?(?:%s|[。！？!?]+[”"’』」)]*|\.(?![\w])[”"’』」)]*|$)' % marker, ' '.join(body.split()), re.S)
         if piece.strip()]
 
 
@@ -1087,7 +1193,7 @@ def validate_split(text, value, *, strict=False):
         raise InvalidOutput('split_event_repeats_shared')
     # Clauses after the opening sentence, each with whether it stands in the first half of the description.
     told_at, story = 0, []
-    for index, sentence in enumerate(sentences(body)):
+    for index, sentence in enumerate(sentences(body, lines)):
         for piece in clauses(sentence):
             words = plain(re.sub(r'\[L\d+\]', '', piece))
             if index and action(words):
@@ -1144,16 +1250,143 @@ def validate_split(text, value, *, strict=False):
     return parts
 
 
+# What stands before a speech verb and names who speaks: "a little girl in yellow", "Tom", 一位老人. A pronoun, a
+# connective or a manner ("then she turns", 边跑边, 笑着) names nobody new.
+EN_NAMES = re.compile(r"(?:(?i:and|then|where|while|as|but|so)\s+)*(?:(?i:a|an|the|two|three|four|some|one|another)\s|"
+                      r"(?!(?:Then|And|Suddenly|Finally|He|She|They|It|We|You|I)\b)[A-Z]\w)")
+CJK_NO_NAME = re.compile('他|她|它|我|你|彼|然后|接着|随后|并|同时|边|一边|又|再|最后|忽然|突然|于是|还|也|对|朝|向|笑|看着|转|回头|'
+                         '抬头|低头|挥|大声|小声|轻声|高声|低声|开心|高兴|兴奋|微笑')
+CJK_MANNER = re.compile('(?:(?:大声|小声|轻声|高声|低声|开心|高兴|兴奋|微笑着|笑着|激动|认真|温柔|轻轻|慢慢)[地的]?'
+                        '|(?:对着?|朝着?|向着?)[^，,]{0,4})$')
+# Quoted words that are writing or a name: after a word for either (a sign reads "OPEN", 名叫“年糕”) or before a thing
+# that carries writing (an "EXIT" sign, “老街馄饨”的招牌).
+WRITTEN_RIGHT_BEFORE = re.compile(r'\b(?:words?|letters|logos?)$', re.I)  # "the word", not "reads a letter aloud".
+CARRIES_WRITING = re.compile(r'(?:signs?|banners?|posters?|logos?|labels?|buttons?|stickers?)\b|的?(?:招牌|牌子|字样|横幅|'
+                             r'海报|标志|标签|按钮)', re.I)
+
+
+def speech_start(text, limit):
+    """Where the opening has to stop: the first [L] marker, or the first quoted words before `limit` that are neither
+    writing nor a name (a dog, "Biscuit", sleeps; “海鸥号”的船长). No list of speech verbs is long enough, so any other
+    quoted words are taken for a line: leaving a quoted name out of the repeats costs less than a line said in every
+    part."""
+    found = re.search(r'\[L\d+\]', text)
+    end = found.start() if found else len(text)
+    for quote in QUOTED.finditer(text):
+        if quote.start() >= min(end, limit):
+            break
+        words = next(group for group in quote.groups() if group is not None).strip()
+        before = text[max(0, quote.start() - 40):quote.start()].rstrip()
+        lead = before.rstrip(' :：,，')
+        after = text[quote.end():quote.end() + 24].lstrip()
+        if (SIGN_SAYS.search(lead) or any(len(lead) - m.end() <= 6 for m in WRITING.finditer(lead))
+                or WRITTEN_RIGHT_BEFORE.search(lead) or CARRIES_WRITING.match(after)):
+            continue
+        named = after.startswith('的') or before.endswith((',', '，')) and after.startswith((',', '，'))
+        if named and words and words[-1] not in SENTENCE_END + '…,，、—':
+            continue
+        return quote.start()
+    return end
+
+
+def without_verb(clause):
+    """The clause that leads into a line, up to its speech verb."""
+    found = EN_SPEECH.search(clause)
+    cut = found.start() if found else len(clause)
+    # A Chinese or Japanese speech verb stands right before its line; the nearest one counts (讲台上说).
+    tail = max(0, len(clause) - 6)
+    verbs = [(m.end(), m.start()) for verb in CJK_SPEECH + CJK_STRONG
+             for m in re.finditer(re.escape(verb) + ('(?![台桌座堂])' if verb == '讲' else ''), clause) if m.start() >= tail]
+    if verbs:
+        cut = min(cut, min(start for end, start in verbs if end == max(verbs)[0]))
+    cut = min([cut] + [m.start() for m in SPEECH_VERB.finditer(clause) if len(clause) - m.end() <= 24
+                       and (m.group().lower() not in AFTER_SPEECH_ENGLISH or other_language(clause))])
+    clause = re.sub(r'(?:\s+(?:and|then|who|as|while|with|to|at|et|und|y|e|и|і|ve))*[\s,，;；:：]*$', '', clause[:cut], flags=re.I)
+    return CJK_MANNER.sub('', clause)
+
+
+# An opening whose subject is a pronoun names nobody: said again, it only acts the same moment out after every join.
+SUBJECT_PRONOUN = re.compile(
+    r"(?:(?:and|but|so|then|now|next|later|suddenly|slowly|finally|meanwhile)\b[\s,]*|然后|接着|随后|突然|忽然|只见|这时)*"
+    r"(?:(?:he|she|they|it(?!['’]s\b|\s+(?:is|was|snows|rains)\b)|elle|elles|ils|er|sie|él|ellos|ellas|он|она|они|він|вона|вони)\b"
+    r"|[他她它]们?(?!的)|彼女?ら?(?![の方岸])|(?:그|그녀|그들)(?:는|은|가|이)(?!\w))", re.I)
+ENGLISH_SELF = re.compile(r'(?:I(?!\s+\w+i\b)|You)\b')  # Not the Italian article: "I cani".
+# A clause that only says when, where or how, so the subject comes after it: "In a snowy forest, he", “清晨，她”.
+# A name may end like an adverb (Emily, King Arthur) or be as short as one (小丽跳舞), so neither says so by itself.
+LEAD_IN = re.compile(
+    r"(?:(?:in|on|at|under|beneath|inside|outside|by|near|after|before|during|with|without|as|when|while|from|beside|"
+    r"behind|across|along|through|over|amid|early|late|then|now|later|suddenly|slowly|finally|meanwhile|next)\b"
+    r"|(?:one|that|every|the next) (?:day|night|morning|evening|afternoon)\b|\w+(?:ing|ly)[，,]$"
+    r"|\w+ly \w+ing\b|\w+ing (?:out|in|on|at|into|onto|up|down|over|under|through|across|along|by|with|from|to|toward|"
+    r"towards|around|behind|beside|near|off|back|away|a|an|the|his|her|their|its)\b"
+    r"|(?:清晨|早晨|早上|上午|中午|下午|傍晚|黄昏|黎明|夜晚|深夜|晚上|第二天|次日|不久|片刻后|这天|那天|一天|某天|然后|接着|随后|突然|忽然|这时|此时)[，,]$"
+    r"|(?:在|当|随着)|[^，,在着了站坐走跑躺蹲]*(?:里|中|时|时分|时候|之后|下|边)[，,]$)", re.I)
+
+
+def pronoun_subject(opening):
+    for clause in clauses(opening):
+        if SUBJECT_PRONOUN.match(clause) or ENGLISH_SELF.match(clause) and not other_language(opening):
+            return True
+        if not LEAD_IN.match(clause):
+            break
+    return False
+
+
+def opening_words(body):
+    """Who and where a description opens with, to be said again in every part: its opening sentence up to its first
+    spoken or quoted line, without the verb that brings the line in. '' when the opening is only a line, or names its
+    subject by a pronoun alone."""
+    body = ' '.join(body.split())
+    sentence = sentences(body)[0]
+    trailed = re.split(r'(?<=…)\s*(?=[A-Z\u4e00-\u9fff])', sentence)  # "up the stairs… He lights the lamp."
+    if len(trailed) > 1:
+        sentence = trailed[0].rstrip('… ')
+    at = speech_start(body, len(sentence))  # The whole description: a quoted line may run past its first sentence.
+    if at < len(sentence):
+        head = sentence[:at].rstrip(' :：,，')
+        if not head:
+            return ''
+        last = clauses(head)[-1]
+        before = head[:head.rfind(last)]
+        said = without_verb(last)
+        names = (said and not CJK_NO_NAME.match(said)) if re.search('[\u3040-\u30ff\u4e00-\u9fff]', said) \
+            else said and other_language(body) or EN_NAMES.match(said)  # Keeping too much costs less than losing who.
+        # A clause that names nobody goes with the line, when the clauses before it say enough by themselves.
+        sentence = before + said if names or not action(plain(before)) else before
+        sentence = re.sub(r'[\s,，;；:：]*$', '', sentence)
+        if re.search(r'(?<![\w])(?:he|she|they|it|we|you|i)$', sentence, re.I):
+            return ''  # "Smiling, she says …": a pronoun left alone names nobody.
+    sentence = sentence.strip()
+    if len(plain(QUOTED.sub('', sentence))) < (2 if wide(sentence) else 3):  # Only speech.
+        return ''
+    if pronoun_subject(sentence):
+        return ''
+    if sentence.rstrip('”"’』」)')[-1:] in SENTENCE_END:
+        return sentence
+    return sentence.rstrip(',，;；:：') + ('。' if wide(sentence) else '.')
+
+
+def dialogue_line(line):
+    """A spoken line as H3 dialogue: H3 reads quoted words as writing on screen. The words stay as written."""
+    found = QUOTED.fullmatch(line)
+    if not found:
+        return line
+    words = next(group for group in found.groups() if group is not None).strip()
+    return '<d>[%s] %s</d>' % (language(words), words)
+
+
 def order_split(value):
     """Part texts when the prompt model cannot sort the description: its sentences in order, each in one part.
 
-    Nothing is repeated, so no part plays the story again; a spoken line ends its sentence. A part between
-    sentences carries on from the previous one without speech. Shot labels and their times describe the whole video and
-    are left out.
+    The opening sentence (who and where, without speech) is said again in every part: a part that names no subject
+    draws whatever the last frames suggest. Everything else is said once, so no part plays the story again; a spoken
+    line ends its sentence unless the sentence goes on after it. A part between sentences carries on from the previous
+    one without speech. Shot labels and their times describe the whole video and are left out.
     """
-    body, sound, lines = part_source(value['text'])
+    said = []
+    body, sound, lines = part_source(value['text'], said)
     body = re.sub(r'\[Shot \d+\]\s*|\bAt \d{2}:\d{2}(?:\.\d+)?\s*[:,]?\s*', '', body)
-    pieces = sentences(body)
+    pieces = sentences(body, lines)
     count = len(value['seconds'])
     if not pieces:
         raise ValueError('invalid_prompt')
@@ -1182,11 +1415,13 @@ def order_split(value):
     events = [[] for _ in range(count)]
     for piece, part in zip(pieces, owner):
         events[part].append(piece)
+    opening = opening_words(body)
     parts = []
     for index, event in enumerate(events):
         # A part with no sentence of its own goes on quietly instead of inventing speech.
-        words = re.sub(r'\[L(\d+)\]', lambda m: lines[int(m.group(1)) - 1], ' '.join(event)) or quiet(body)
-        words = ' '.join(([CONTINUE] if index or value.get('continued') else []) + [words])
+        words = re.sub(r'\[L(\d+)\]', lambda m: dialogue_line(lines[int(m.group(1)) - 1]) if said[int(m.group(1)) - 1] else lines[int(m.group(1)) - 1], ' '.join(event)) or quiet(body)
+        words = ' '.join(([CONTINUE] if index or value.get('continued') else []) +
+                         ([opening] if index and opening else []) + [words])
         if sound:
             words = 'integrated_multimodal_description: [Shot 1] ' + words + '\n\n' + sound
         parts.append(words)

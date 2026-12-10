@@ -463,6 +463,11 @@ def register():
         from .sessions import Confirmations, Sessions
         port = ComfyPort(server)
         jobs = Jobs(port, port.output_root / 'FreeVideo' / '.agent' / 'jobs')
+        try:
+            from ..comfy_bridge import installation_root
+            jobs.limit_record_root = installation_root()
+        except Exception:
+            pass  # No record for the diagnostic report; the agent works without it.
         sessions = Sessions(port.output_root / 'FreeVideo' / '.agent' / 'sessions')
         # The user's stop also cancels this session's queued and running agent work and pauses its productions.
         sessions.on_stop.append(lambda sid: asyncio.to_thread(jobs.stop_session, sid))
@@ -1530,15 +1535,14 @@ def register():
                 logging.getLogger(__name__).warning('[FreeVideo] Could not remove the pictures of a deleted conversation.')
             try:
                 named_folders = set(getattr(store, 'folders_of_deleted', ())) | owned
-                elsewhere = store.other_text(sid) + jobs.text_outside_session(sid)
-                for folder in sorted(named_folders):
-                    if folder not in elsewhere:
-                        shutil.rmtree(port.input_root / folder, ignore_errors=True)
-                        if folder.rsplit('/', 1)[-1].startswith('i-'):  # an image-editing session goes with its folder
-                            try:
-                                jobs.images._path(folder.rsplit('/', 1)[-1]).unlink(missing_ok=True)
-                            except Exception:
-                                pass
+                from ..private_refs import release_folders
+                for folder in release_folders(port.input_root, named_folders,
+                                              lambda: store.other_text(sid) + jobs.text_outside_session(sid)):
+                    if folder.rsplit('/', 1)[-1].startswith('i-'):  # an image-editing session goes with its folder
+                        try:
+                            jobs.images._path(folder.rsplit('/', 1)[-1]).unlink(missing_ok=True)
+                        except Exception:
+                            pass
             except Exception:
                 logging.getLogger(__name__).warning('[FreeVideo] Could not remove the files of a deleted conversation.')
             try:
@@ -2087,7 +2091,10 @@ def register():
             identity = await asyncio.to_thread(digest)
             relative = 'freevideo/agent/assets/' + identity + suffix
             out = port.input_path(relative, create=True)
-            os.replace(target, out)
+            from .. import private_store
+            with private_store.LOCK:
+                os.replace(target, out)
+                private_store.claim([private_store.classify(relative)])
             info['name'] = identity + suffix
             info['original_name'] = name
             if info['kind'] in ('audio', 'video') and info.get('has_audio', info['kind'] == 'audio'):

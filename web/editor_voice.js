@@ -64,6 +64,8 @@ export function createEditorVoice({state, store, t, onChange = () => {}, place =
     // A line already silenced by the last run stays as it is until words are written into it again.
     const textOf = (current, line) => current.texts.get(line.id) ?? line.text;
     const changed = current => voice.changedLines(current.lines, current.texts).filter(line => !(current.silenced.has(line.id) && voice.isBlank(textOf(current, line))));
+    // A line silenced before this stretch was last looked at has no row; it still goes with the others, unchanged.
+    const shown = current => current.lines.filter(line => !line.silent || current.silenced.has(line.id));
     function edit(id, text, current = session()) {
         if (!current || current.phase === 'dubbing') return;
         // What the last run said about this line no longer fits its new words.
@@ -100,11 +102,13 @@ export function createEditorVoice({state, store, t, onChange = () => {}, place =
             placing = true;
             try { current.voiceClip = (await place(result))?.voiceClip || current.found.clipId; } finally { placing = false; }
             current.results = voice.lineResults(result); current.failed = result.failed || 0; current.sources = result.sources;
+            // The next change is of the new sound, whose lines the service knows under a recognition of their own.
+            current.recognition = result.recognition || current.recognition;
             // A silenced line keeps the words it was recognised with (the service needs them to tell the line apart); the page remembers it is silent.
             for (const line of current.lines) {
                 const done = current.results.get(line.id);
                 if (done?.state !== 'placed') continue;
-                if (done.silent) current.silenced.add(line.id); else { current.silenced.delete(line.id); line.text = textOf(current, line); }
+                if (done.silent) current.silenced.add(line.id); else { current.silenced.delete(line.id); line.text = textOf(current, line); line.silent = false; }
             }
             current.compare = 'new'; current.active = null; current.phase = 'done'; current.revision = state.record.revision;
             emit(); return result;
@@ -150,7 +154,7 @@ export function createEditorVoice({state, store, t, onChange = () => {}, place =
     });
     // The entry appears once the engine says it can dub; a stretch already chosen is looked at then.
     function refresh() { const found = target(); if (found) open(found); emit(); }
-    return {refresh, target, session, open, edit, redub, cancel, setCompare, shorten, restore, playLine,
+    return {refresh, target, session, open, edit, redub, cancel, setCompare, shorten, restore, playLine, shown,
         dispose() { for (const current of sessions.values()) clearCompare(current); disposed = true; unsubscribe(); sessions.clear(); }, changed};
 }
 
@@ -208,7 +212,7 @@ export function createVoicePanel(host, controller, {t}) {
         const changedIds = new Set(controller.changed(current).map(line => line.id));
         // Taking the rows out and putting them back would drop the cursor from the line it stands in.
         const held = list.contains(document.activeElement) ? document.activeElement : null;
-        list.replaceChildren(...current.lines.map(line => {
+        list.replaceChildren(...controller.shown(current).map(line => {
             const entry = row(line), result = current.results.get(line.id), short = current.shortened.get(line.id);
             const value = current.texts.get(line.id) ?? line.text;
             if (entry.text.value !== value) { entry.text.value = value; }

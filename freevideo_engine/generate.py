@@ -491,6 +491,20 @@ def encoder_size_mismatch(encoding):
     return checkpoint.get('tested_size') is False
 
 
+def note_reference_rows(canvas, info):
+    """The encoded references' rows, which the planner places the request by."""
+    names = {'reference_video_tokens': 'reference_video_tokens', 'reference_audio_tokens': 'reference_audio_tokens'}
+    # The prompt's own length with its pictures' vision tokens: what the planner sizes attention for.
+    if str(info.get('task', '')).startswith('ref2va'):
+        names['text_tokens'] = 'reference_text_tokens'
+    for source, name in names.items():
+        count = info.get(source, 0)
+        if type(count) is not int or count < 0:
+            raise ValueError('Invalid reference token count')
+        if count or source != 'text_tokens':
+            canvas[name] = count
+
+
 def finished_receipt(destination):
     """Whether the engine recorded this video as finished: a resumed run must not remove it."""
     try:
@@ -592,8 +606,8 @@ def _run(args):
     frames = getattr(args, 'frames', None)
     redo_sound = getattr(args, 'redo_sound', None)
     if redo_sound is not None:
-        from .redo_audio import probe as redo_probe
-        frames = redo_probe(redo_sound)
+        from .redo_audio import probe as redo_probe, pass_frames
+        frames = pass_frames(redo_probe(redo_sound))   # a longer video is sampled in several passes of this length
     continue_from = getattr(args, 'continue_from', None)
     continue_anchor = getattr(args, 'continue_anchor', None)
     if continue_anchor is not None and continue_from is None:
@@ -606,7 +620,7 @@ def _run(args):
         if continue_anchor is not None:
             raise ValueError('Choose --first-frame-reference or --continue-anchor, not both')
         first_frame = dict(requested=True, used=False)
-    from .media_request import read as read_media, task_for, cache_key
+    from .media_request import read as read_media, task_for, cache_key, MAX_REFERENCES
     from .original_audio import cli_media, prepare_request
     media = cli_media(args, read_media(getattr(args, 'media', None)))
     upscale_work = None
@@ -926,6 +940,8 @@ def _run(args):
                 # request to tail encoding. Decide only after those checks, before encoding media.
                 if 'tail' in continuation:
                     voice_reference['reason'] = 'source_predates'
+                elif len(media.get('references') or []) >= MAX_REFERENCES:
+                    voice_reference['reason'] = 'references_full'
                 else:
                     from .continuation import chain_first_sound, unpack_first_sound
                     try:
@@ -1150,11 +1166,7 @@ def _run(args):
             if info:
                 if any(info.get(k) != canvas[k] for k in ('width', 'height', 'frames')):
                     raise ValueError('Encoded media does not match the requested geometry')
-                for name in ('reference_video_tokens', 'reference_audio_tokens'):
-                    count = info.get(name, 0)
-                    if type(count) is not int or count < 0:
-                        raise ValueError('Invalid reference token count')
-                    canvas[name] = count
+                note_reference_rows(canvas, info)
                 if 'early_reference' in info:
                     canvas['early_reference'] = info['early_reference']
                 profile['engine']['task'] = info['task']

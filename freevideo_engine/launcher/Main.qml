@@ -118,12 +118,38 @@ ApplicationWindow {
         }
         return fits(title, bodyMetrics) && fits(note, microMetrics)
     }
-    // The records the report adds are shown before the save dialog; with none to add, the dialog opens at once.
+    // The whole report is packed first and read here; the save dialog comes after.
+    property var reportFiles: []
+    property var reportShown: ({text: true, lines: [], summary: []})
+    property int reportIndex: -1
+    property string reportView: "summary"
+    // A narrow window shows the list and one file in turn.
+    property bool reportReading: false
+    readonly property string reportState: s.report.status
+    onReportStateChanged: followReport()
     function startReportExport() {
-        var record = backend.reportPreview()
-        if (!record) { backend.exportReport(); return }
-        reportPreviewText.text = record
+        reportFiles = []; reportIndex = -1; reportReading = false; reportView = "summary"
+        reportShown = {text: true, lines: [], summary: []}
         reportPreview.open()
+        backend.draftReport()
+        followReport()
+    }
+    function followReport() {
+        if (!reportPreview.visible) return
+        // A report that could not be packed is explained where export errors always are.
+        if (s.report.status === "error" && !reportFiles.length) { reportPreview.close(); return }
+        if (s.report.status !== "ready" || reportFiles.length) return
+        reportFiles = backend.reportFiles()
+        showReportFile(0)
+    }
+    function showReportFile(index) {
+        if (index < 0 || index >= reportFiles.length) return
+        reportIndex = index
+        reportView = "summary"
+        reportShown = backend.reportFile(reportFiles[index].name)
+    }
+    function fileSize(n) {
+        return n < 1048576 ? (n < 1024 ? n + " B" : Math.round(n / 1024) + " KB") : bytes(n)
     }
     function deviceChangeSentence() {
         if (!s.device_change) return ""
@@ -769,7 +795,7 @@ ApplicationWindow {
 
                 FText {
                     objectName: "reportStatus"
-                    visible: s.report.status !== "idle"; Layout.fillWidth: true; font.pixelSize: theme.micro
+                    visible: s.report.status !== "idle" && s.report.status !== "ready"; Layout.fillWidth: true; font.pixelSize: theme.micro
                     color: s.report.status === "error" ? theme.danger : theme.muted
                     text: s.report.status === "running" ? t("Exporting full logs…", "正在导出完整日志…") + (s.report.files > 0 ? t(" · {count} files packed", " · 已打包 {count} 个文件", {count: s.report.files}) : "") :
                         s.report.status === "error" ? t("Export failed: {error}", "导出失败：{error}", {error: s.report.error}) :
@@ -780,8 +806,8 @@ ApplicationWindow {
                 ColumnLayout {
                     objectName: "comfyPage"
                     visible: s.page === "comfy"; Layout.fillWidth: true; spacing: shortWindow ? 14 : 20
-                    RowLayout {
-                        Layout.fillWidth: true; spacing: 12
+                    FChoiceRow {
+                        objectName: "comfyMethodChoice"; Layout.fillWidth: true
                         FChoice {
                             objectName: "newComfyMethod"; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1; Layout.fillHeight: true
                             text: t("New installation", "全新安装")
@@ -875,9 +901,9 @@ ApplicationWindow {
                     visible: s.page === "models"; Layout.fillWidth: true; spacing: 16
                     // One model or the other, never both at once; the one not chosen can be added later in the app.
                     FText { objectName: "installModelHeading"; visible: !!s.model_choice; text: t("Which model to install?", "选择模型"); font.pixelSize: theme.strong; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                    RowLayout {
+                    FChoiceRow {
                         objectName: "installModelChoice"; visible: !!s.model_choice
-                        Layout.fillWidth: true; spacing: 12
+                        Layout.fillWidth: true
                         FChoice {
                             objectName: "installVideoModel"; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1; Layout.fillHeight: true
                             text: "MiniMax H3\u00a0Video"
@@ -939,10 +965,10 @@ ApplicationWindow {
                         FButton { text: t("Change", "更改"); flat: true; enabled: !s.busy; onClicked: backend.action("back", false) }
                     }
                     FText { visible: !s.image_only; text: usingRuntime ? t("Where should the models come from?", "选择模型来源") : t("How would you like to get the rest?", "选择下载方式"); font.pixelSize: theme.strong; font.weight: Font.DemiBold; Layout.fillWidth: true; Layout.topMargin: 6 }
-                    RowLayout {
+                    FChoiceRow {
                         // MiniMax H3 Image downloads by itself; the offline packages hold the video model.
                         objectName: "modelMethodChoice"; visible: !s.image_only
-                        Layout.fillWidth: true; spacing: 12
+                        Layout.fillWidth: true
                         FChoice {
                             objectName: "automaticMethod"; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1; Layout.fillHeight: true
                             text: t("Automatic download", "自动下载")
@@ -1906,7 +1932,7 @@ ApplicationWindow {
                                 FButton { objectName: "settingsReportProblem"; visible: !unsupportedGpu && s.failure.kind !== "comfy-folder" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
                             }
                             FText {
-                                visible: s.report.status !== "idle"; Layout.fillWidth: true; font.pixelSize: theme.micro; color: theme.muted
+                                visible: s.report.status !== "idle" && s.report.status !== "ready"; Layout.fillWidth: true; font.pixelSize: theme.micro; color: theme.muted
                                 text: s.report.status === "running" ? t("Exporting full logs…", "正在导出完整日志…") + (s.report.files > 0 ? t(" · {count} files packed", " · 已打包 {count} 个文件", {count: s.report.files}) : "") :
                                     s.report.status === "error" ? s.report.error : t("Saved: {path}", "已保存：{path}", {path: s.report.path})
                             }
@@ -2334,40 +2360,179 @@ ApplicationWindow {
 
     FPopup {
         id: reportPreview; objectName: "reportPreview"
-        width: Math.min(640, win.width - 32); height: Math.min(560, win.height - 32); closePolicy: Popup.CloseOnEscape
-        onOpened: reportPreviewSave.forceActiveFocus()
+        readonly property bool narrow: availableWidth < 640
+        width: Math.min(920, win.width - 32); height: Math.min(640, win.height - 32); closePolicy: Popup.CloseOnEscape
+        padding: win.width < 600 ? 16 : 28
+        onOpened: followReport()
+        onClosed: backend.discardReport()
         contentItem: ColumnLayout {
             spacing: 12
             FText { text: t("Report contents", "报告内容"); font.pixelSize: theme.section; font.weight: Font.DemiBold; Layout.fillWidth: true }
             FText {
                 objectName: "reportPreviewNote"; Layout.fillWidth: true; color: theme.muted
-                text: t("The report includes the record below of the most recent generations, exactly as it will be saved. The other files in the report are the usual diagnostic files.",
-                        "报告会附带下面这份最近几次生成的记录，内容与保存的完全一致。报告里的其他文件是常规的诊断文件。")
+                text: t("The saved report is exactly what you see here. FreeVideo does not send it anywhere by itself.",
+                        "保存的报告与这里看到的完全一致。FreeVideo 不会自动发送它。")
             }
-            // The record in a box of its own that scrolls by itself, apart from the sentence above it.
-            Rectangle {
-                objectName: "reportPreviewBox"; Layout.fillWidth: true; Layout.fillHeight: true
-                radius: theme.radiusSm; color: theme.bg; border.color: theme.border
-                ScrollView {
-                    ScrollBar.vertical: FScrollBar {}
-                    ScrollBar.horizontal: FScrollBar {}
-                    anchors.fill: parent; anchors.margins: 6; clip: true
-                    TextArea {
-                        id: reportPreviewText; objectName: "reportPreviewText"; textFormat: TextEdit.PlainText
-                        readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap; color: theme.muted; selectionColor: theme.accentDim
-                        font.family: theme.mono; font.pixelSize: theme.micro; background: null
+            Item {
+                Layout.fillWidth: true; Layout.fillHeight: true
+                visible: !reportFiles.length
+                FText {
+                    objectName: "reportPreparing"; anchors.centerIn: parent; width: parent.width; color: theme.muted
+                    horizontalAlignment: Text.AlignHCenter
+                    text: t("Preparing the report… {count} files added", "正在整理报告…已加入 {count} 个文件", {count: s.report.files || 0})
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; Layout.fillHeight: true; spacing: 12
+                visible: reportFiles.length > 0
+                ColumnLayout {
+                    visible: !reportPreview.narrow || !reportReading
+                    Layout.fillHeight: true; Layout.fillWidth: reportPreview.narrow
+                    Layout.preferredWidth: reportPreview.narrow ? -1 : 240; Layout.maximumWidth: reportPreview.narrow ? Number.POSITIVE_INFINITY : 240
+                    spacing: 6
+                    FText {
+                        objectName: "reportCount"; Layout.fillWidth: true; color: theme.muted; font.pixelSize: theme.micro
+                        readonly property real total: reportFiles.reduce(function(sum, row) { return sum + row.size }, 0)
+                        text: reportFiles.length === 1 ? t("1 file · {size}", "1 个文件 · {size}", {size: fileSize(total)})
+                                                       : t("{count} files · {size}", "{count} 个文件 · {size}", {count: reportFiles.length, size: fileSize(total)})
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true; Layout.fillHeight: true
+                        radius: theme.radiusSm; color: theme.bg; border.color: reportList.activeFocus ? theme.accentDim : theme.border
+                        ListView {
+                            id: reportList; objectName: "reportList"
+                            anchors.fill: parent; anchors.margins: 4; clip: true; boundsBehavior: Flickable.StopAtBounds
+                            ScrollBar.vertical: FScrollBar {}
+                            model: reportFiles
+                            currentIndex: reportIndex
+                            activeFocusOnTab: true; keyNavigationEnabled: false
+                            // The chosen file stays in sight when the keys move past an edge.
+                            highlightFollowsCurrentItem: false
+                            onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                            Keys.onUpPressed: showReportFile(reportIndex - 1)
+                            Keys.onDownPressed: showReportFile(reportIndex + 1)
+                            Keys.onReturnPressed: reportReading = true
+                            delegate: Column {
+                                id: reportRow
+                                required property var modelData
+                                required property int index
+                                width: ListView.view.width
+                                FText {
+                                    visible: !reportRow.modelData.record && reportRow.modelData.folder !== ""
+                                             && (reportRow.index === 0 || reportFiles[reportRow.index - 1].record
+                                                 || reportFiles[reportRow.index - 1].folder !== reportRow.modelData.folder)
+                                    width: parent.width; leftPadding: 8; topPadding: 8; bottomPadding: 2
+                                    color: theme.muted; font.pixelSize: theme.micro; elide: Text.ElideMiddle; wrapMode: Text.NoWrap
+                                    text: reportRow.modelData.folder + "/"
+                                }
+                                Rectangle {
+                                    objectName: "reportRow-" + reportRow.modelData.name
+                                    width: parent.width; height: rowText.implicitHeight + 10; radius: theme.radiusSm - 2
+                                    color: reportRow.index === reportIndex && !reportPreview.narrow ? theme.accentSubtle : rowMouse.containsMouse ? theme.hover : "transparent"
+                                    RowLayout {
+                                        id: rowText
+                                        anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                        anchors.leftMargin: 8; anchors.rightMargin: 10; spacing: 8
+                                        ColumnLayout {
+                                            Layout.fillWidth: true; spacing: 0
+                                            FText {
+                                                Layout.fillWidth: true; elide: Text.ElideMiddle; wrapMode: Text.NoWrap; font.pixelSize: theme.micro + 1
+                                                text: reportRow.modelData.record ? t("Recent generations", "最近的生成记录") : reportRow.modelData.label
+                                            }
+                                            FText {
+                                                visible: reportRow.modelData.record; Layout.fillWidth: true; elide: Text.ElideMiddle; wrapMode: Text.NoWrap
+                                                color: theme.muted; font.pixelSize: theme.micro; text: reportRow.modelData.name
+                                            }
+                                        }
+                                        Text { text: fileSize(reportRow.modelData.size); color: theme.muted; font.family: theme.mono; font.pixelSize: theme.micro }
+                                    }
+                                    MouseArea {
+                                        id: rowMouse; anchors.fill: parent; hoverEnabled: true
+                                        onClicked: { reportList.forceActiveFocus(); showReportFile(reportRow.index); reportReading = true }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
+                ColumnLayout {
+                    visible: !reportPreview.narrow || reportReading
+                    Layout.fillWidth: true; Layout.fillHeight: true; spacing: 6
+                    readonly property var file: reportIndex >= 0 && reportIndex < reportFiles.length ? reportFiles[reportIndex] : null
+                    id: reportPane
+                    FButton {
+                        objectName: "reportBack"; visible: reportPreview.narrow; flat: true; flushLeft: true
+                        implicitHeight: theme.heightSm; text: t("← Files", "← 文件列表")
+                        onClicked: reportReading = false
+                    }
+                    FText {
+                        visible: reportPane.file !== null && !(reportPane.file.record && reportShown.summary.length)
+                        Layout.fillWidth: true; color: theme.muted; font.pixelSize: theme.micro; elide: Text.ElideMiddle; wrapMode: Text.NoWrap
+                        text: reportPane.file ? reportPane.file.name : ""
+                    }
+                    FSegmented {
+                        objectName: "reportViews"; compact: true
+                        visible: reportShown.summary.length > 0
+                        Layout.fillWidth: true; Layout.maximumWidth: 240
+                        current: reportView; onPicked: function(value) { reportView = value }
+                        options: [{value: "summary", label: t("Summary", "摘要")}, {value: "full", label: t("Full text", "全文")}]
+                    }
+                    Rectangle {
+                        objectName: "reportPreviewBox"; Layout.fillWidth: true; Layout.fillHeight: true
+                        radius: theme.radiusSm; color: theme.bg; border.color: theme.border
+                        FText {
+                            objectName: "reportNotText"
+                            visible: !reportShown.text; anchors.centerIn: parent; width: parent.width - 24
+                            horizontalAlignment: Text.AlignHCenter; color: theme.muted
+                            text: t("This file is not text and cannot be shown here ({size}).", "这个文件不是文字，无法在这里显示（{size}）。",
+                                    {size: reportPane.file ? fileSize(reportPane.file.size) : ""})
+                        }
+                        ListView {
+                            objectName: "reportSummary"
+                            visible: reportShown.summary.length > 0 && reportView === "summary"
+                            anchors.fill: parent; anchors.margins: 10; clip: true; spacing: 14; boundsBehavior: Flickable.StopAtBounds
+                            ScrollBar.vertical: FScrollBar {}
+                            model: reportShown.summary
+                            header: FText {
+                                width: ListView.view.width; bottomPadding: 14; color: theme.muted; font.pixelSize: theme.micro
+                                text: t("This summary is made from the full text. The report contains the full text.", "摘要由全文整理而来，报告里保存的是全文。")
+                            }
+                            delegate: FText {
+                                required property string modelData
+                                width: ListView.view.width - 10; textFormat: Text.PlainText; font.pixelSize: theme.micro + 1
+                                text: modelData
+                            }
+                        }
+                        ListView {
+                            id: reportLines; objectName: "reportPreviewText"
+                            visible: reportShown.text && !(reportShown.summary.length > 0 && reportView === "summary")
+                            anchors.fill: parent; anchors.margins: 8; clip: true; boundsBehavior: Flickable.StopAtBounds
+                            ScrollBar.vertical: FScrollBar {}
+                            model: reportShown.lines
+                            delegate: Text {
+                                required property string modelData
+                                width: ListView.view.width - 10; textFormat: Text.PlainText; wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                                text: modelData; color: theme.muted; font.family: theme.mono; font.pixelSize: theme.micro
+                            }
+                        }
+                    }
+                }
+            }
+            FText {
+                objectName: "reportSaveError"; Layout.fillWidth: true; color: theme.danger
+                visible: reportFiles.length > 0 && s.report.status === "error"
+                text: t("Export failed: {error}", "导出失败：{error}", {error: s.report.error || ""})
             }
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
                 Item { Layout.fillWidth: true }
                 FButton { objectName: "reportPreviewCancel"; text: t("Cancel", "取消"); flat: true; onClicked: reportPreview.close() }
                 FButton {
-                    id: reportPreviewSave; objectName: "reportPreviewSave"; text: t("Save report", "保存报告"); primary: true
+                    objectName: "reportPreviewSave"; text: t("Save report", "保存报告"); primary: true
+                    enabled: reportFiles.length > 0
                     Keys.onReturnPressed: clicked()
                     Keys.onEnterPressed: clicked()
-                    onClicked: { reportPreview.close(); backend.exportReport() }
+                    onClicked: { backend.saveReport(); if (s.report.status === "complete") reportPreview.close() }
                 }
             }
         }

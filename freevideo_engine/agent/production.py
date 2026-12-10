@@ -143,7 +143,7 @@ def plan(request, *, fields=True, single_seconds=drama.BLOCK_SECONDS):
         for i, shot in enumerate(rows):
             text = _compiled(play, shot)
             label = '%s · %s' % (play.get('title') or 'drama', shot['id'])
-            for value, path, limit in ((text, '/screenplay/shots/%d/prompt' % i, 20000),
+            for value, path, limit in ((text, '/screenplay/shots/%d/prompt' % i, None),
                                        (label, '/screenplay/title', 120)):
                 try:
                     spec._text(value, path, limit)
@@ -202,7 +202,7 @@ def _pause_guard(state, by):
 def _optional_text(value, path):
     if value is not None:
         try:
-            spec._text(value, path, 20000)
+            spec._text(value, path)
         except spec.SpecError as error:
             _invalid(error.errors)
 
@@ -261,7 +261,7 @@ def _schedule(state, shot, count, by, note=None, *, automatic=False):
     source = state['screenplay']['shots'][shot['index'] - 1]
     text = corrected_prompt(state['screenplay'], source, note)
     try:
-        spec._text(text, '/prompt', 20000)
+        spec._text(text, '/prompt')
     except spec.SpecError as error:
         _invalid(error.errors)
     jobs = []

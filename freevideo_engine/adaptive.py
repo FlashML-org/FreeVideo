@@ -827,6 +827,19 @@ def complete_observation(metrics, canvas, output, artifacts, telemetry):
     from .system import memory_complete, memory_peak
     from .validation import _retained_array_header, finite_number
     expected = canvas['frames']
+    if metrics.get('redo_audio') is not None:
+        # Only sound was drawn; the picture is the original's own packets, at its own size, length and rate. There are
+        # no decoded arrays to compare, and the timings are not those of an ordinary request (no observation).
+        if (metrics.get('success') is not True or metrics.get('phase') != 'complete'
+                or metrics.get('finite_latents') is not True
+                or any(metrics.get('geometry', {}).get(k) != canvas[k] for k in ('width','height','frames','fps'))):
+            raise ValueError('A successful complete request with matching geometry is required.')
+        import av
+        with av.open(str(output)) as container:
+            video, audio = container.streams.video, container.streams.audio
+            if len(video) != 1 or len(audio) != 1 or audio[0].codec_context.channels != 2:
+                raise ValueError('The completed MP4 must contain video and audio.')
+        return None
     continuation = metrics.get('continuation')
     from .continuation import validate_hide_tail
     hidden = validate_hide_tail(metrics.get('hide_tail_frames', 0))

@@ -31,7 +31,7 @@ import { newEngineExit, engineExitText, watchEngineExit, refreshLoopStalls, stop
 import { attachReferencePicker, referenceItems, enhancementMedia, syncReferencePrompt, referenceInputs, mentionAt, handleNames, mediaRows, withoutReferenceGaps, requestRow } from './prompt_references.js';
 import { attachTermSuggest } from './prompt_terms.js';
 import { problem as timedProblem, timedText, parse as timedParse } from './timed_prompt.js';
-import { castInRows, expandCast, mentionHandle, mentionState, mentionedIds, restoreCast, withCharacter, MAX_PICTURES_EACH } from './cast_mention.js';
+import { castInRows, castLeftOut, expandCast, mentionHandle, mentionState, mentionedIds, restoreCast, withCharacter, MAX_PICTURES_EACH } from './cast_mention.js';
 import { attachMentionOverlay } from './cast_overlay.js';
 import { openCastLibrary } from './cast_source.js';
 import { uploadMedia } from './media_upload.js';
@@ -67,7 +67,7 @@ const studioShapes = t => [...frameShapes(t), ...[[4, 3], [3, 4], [3, 2], [2, 3]
 import { createFirstRunGuide, createFirstStart } from './first_run_guide.js';
 import { SHOWCASE_SCENE } from './entry_showcase.js';
 import { registerTourWorkspace, triggerFeatureTour, offerVersionTour } from './feature_tour.js';
-import { createStudioLength, savedSeconds } from './studio_length.js?v=20261011-length';
+import { createStudioLength, savedSeconds } from './studio_length.js?v=20261208-limit2';
 import { firstFrameRow } from './first_frame_row.js';
 import { createReplacePerson, swapMissingText } from './replace_person.js';
 import { swapState, swapMissing, effectiveRows, prepareSwapLora, releaseSwapLora, peopleOf } from './replace_state.js';
@@ -223,7 +223,7 @@ function createChainPartList(t, save, {onShow = () => {}, onHide = () => {}, red
         if (editing) finish(editing, true);
         editing = row; clearTimeout(timers.get(row.part.id)); timers.delete(row.part.id); tag(row, '');
         const editor = row.editor = el('textarea', null, 'fv-chain-part-editor');
-        editor.maxLength = 20000; editor.value = row.draft = row.part.text;
+        editor.value = row.draft = row.part.text;
         editor.setAttribute('aria-label', t('Part {part} prompt', '第 {part} 段提示词', { part: row.part.index + 1 }));
         editor.addEventListener('input', () => { row.draft = editor.value; });
         listenDialogKey(editor, 'keydown', event => {
@@ -523,7 +523,7 @@ export function loraPanel(node, panel, {promptNode = null} = {}) {
                 { const said = strengthSaid.get(index); if (said.name !== row.name || said.value !== Number(row.strength ?? 1)) { said.text = ''; said.name = row.name; } }
                 const {input: strength, mark: strengthMark, restore: restoreStrengthNote} = loraStrengthBox(row.strength ?? 1, () => { if (strength.value !== '') { row.strength = Number(strength.value); write(rows); } }, strengthSaid.get(index));
                 strength.setAttribute('aria-label', t('LoRA strength', 'LoRA 强度'));
-                const trigger = el('input', null, 'fv-lora-trigger'); trigger.type = 'text'; trigger.maxLength = 300;
+                const trigger = el('input', null, 'fv-lora-trigger'); trigger.type = 'text';
                 trigger.dataset.name = row.name;
                 trigger.placeholder = t('Trigger words', '触发词'); trigger.setAttribute('aria-label', trigger.placeholder);
                 trigger.value = drafts.get(row.name) ?? triggerEntry(row.name).data?.words ?? '';
@@ -861,8 +861,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const castAssets = () => { const owner = upstream(node, 'media'); const field = owner && widget(owner, 'assets'); return field ? {owner, field} : null; };
     // The library's own upload of a picture goes to the same streaming upload the media panel uses.
     const castUpload = file => uploadMedia(api, file);
-    const castBlocked = reason => ({people: t('Up to 3 characters', '最多 3 个角色'), props: t('Up to 2 props', '最多 2 个道具'), full: t('Up to 32 references', '参考素材最多 32 个'),
-        continued: t('No room left when extending', '接续段位置已满')}[reason] || '');
+    const castBlocked = reason => ({full: t('Up to 32 references', '参考素材最多 32 个')}[reason] || '');
     const castPending = new Map();
     // The feature tour's "try it": one example into this panel's media list, prompt and settings.
     const canTryTour = entry => !busy && !queued && !capturing && (!entry.prompt || !linked(node, 'text'))
@@ -896,7 +895,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const {applyTourExample} = await import('./tour_try.js');
         const target = castAssets();
         const result = await applyTourExample({node, api, cn, rows: () => mediaRows(node), canApply: canTryTour,
-            setPrompt: text => { set(node, 'text', text); prompt.value = text; placeholder(); castOverlay.refresh(); },
+            setPrompt: text => { set(node, 'text', text); prompt.value = text; placeholder(); castOverlay.refresh(); announceCast(); },
             // Two-pass and preview settle into one pass mode, whichever of the two the example lists first.
             setSetting: (name, input) => {
                 if (['quality', 'two_pass', 'preview', 'base_steps'].includes(name)) holdPreview(false);
@@ -945,7 +944,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const places = (sceneLibrary?.list() || []).map(card => ({...card, kind: 'setting'}));
         const objects = (propLibrary?.list() || []).map(card => ({...card, kind: 'prop'}));
         return [...castLibrary.list(), ...places, ...objects].filter(card => card.name).map(card => {
-            const state = mentionState(rows, card, Math.min(MAX_PICTURES_EACH, Number(card.images) || 0), {continued: Boolean(extension.source)});
+            const state = mentionState(rows, card, Math.min(MAX_PICTURES_EACH, Number(card.images) || 0));
             return {id: card.id, name: card.name, handle: mentionHandle(rows, card, castPending), thumb: card.thumbnail?.file ? view(card.thumbnail.file) : card.thumbnail?.url || '',
                 ...(card.kind === 'setting' ? {setting: true} : card.kind === 'prop' ? {prop: true} : {}), blocked: state.ok ? '' : castBlocked(state.reason) || true};
         });
@@ -956,13 +955,13 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (castInRows(mediaRows(node)).some(entry => entry.id === person.id)) return true;
         const library = person.setting ? sceneLibrary : person.prop ? propLibrary : castLibrary;
         if (!library) return false;
-        if (!mentionState(mediaRows(node), {id: person.id, ...(person.setting ? {kind: 'setting'} : person.prop ? {kind: 'prop'} : {})}, 1, {continued: Boolean(extension.source)}).ok) return false;
+        if (!mentionState(mediaRows(node), {id: person.id, ...(person.setting ? {kind: 'setting'} : person.prop ? {kind: 'prop'} : {})}, 1).ok) return false;
         const typed = person.handle || person.name;
         castPending.set(person.id, typed);
         library.get(person.id).then(card => {
             if (disposed) return;
             const rows = mediaRows(node), target = castAssets();
-            if (!target || !mentionState(rows, card, undefined, {continued: Boolean(extension.source)}).ok) return;
+            if (!target || !mentionState(rows, card).ok) return;
             target.field.value = JSON.stringify(withCharacter(rows, card, typed));
             target.owner.graph?.change?.();
             window.dispatchEvent(new CustomEvent('freevideo-media', {detail: target.owner.id}));
@@ -1007,15 +1006,26 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const terms = attachTermSuggest(prompt, {t, host: dialog, suppressed: () => !!mentionAt(prompt.value, prompt.selectionStart, prompt.selectionEnd, handleNames(castChoices()))});
     cleanup.push(() => terms.dispose());
     const castOverlay = attachMentionOverlay(prompt, {people: () => castInRows(mediaRows(node))});
+    // A mentioned card that does not come along whole says so under the box.
+    const castNote = el('p', '', 'fv-prompt-cast-note'); castNote.hidden = true; castNote.setAttribute('role', 'status');
+    promptTools.before(castNote);
+    const showCastNote = () => {
+        const {voices} = castLeftOut(prompt.value, mediaRows(node), {continued: Boolean(extension.source)});
+        const said = voices.length ? t('A request takes up to 3 character voices, so the voice of {names} is not used this time.', '一次请求最多带 3 个角色的声音，{names} 的声音这次不使用。', {names: voices.join(t(', ', '、'))}) : '';
+        if (castNote.textContent !== said) castNote.textContent = said;
+        castNote.hidden = !said;
+    };
     // The library's entry row rings the characters this prompt uses.
     let castShown = '';
     const announceCast = () => {
+        showCastNote();
         const ids = mentionedIds(prompt.value, mediaRows(node));
         if (ids.join() !== castShown) { castShown = ids.join(); window.dispatchEvent(new CustomEvent('freevideo-cast-mentioned', {detail: ids})); }
     };
     prompt.addEventListener('input', announceCast);
     const castChanged = event => { if (String(event.detail) === String(mediaNode?.id)) { castOverlay.refresh(); references.refresh(); announceCast(); } };
     window.addEventListener('freevideo-media', castChanged);
+    showCastNote();
     node.freevideoContinues = () => Boolean(extension.source);
     // Time lines are read for one video made in a single run; parts of a long video keep the typed text.
     const timedRun = () => !extension.source && (lengthControl?.plan ? lengthControl.plan.count === 1 : Number(value(node, 'seconds')) <= 15);
@@ -3011,7 +3021,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         // Planning the parts and adding a batch are different waits; a count is only shown when the queue really has one.
         const adding = queueState?.batch ? t('Adding {current}/{total}…',
             '正在添加 {current}/{total}…', { current: Math.min(queueState.batch.done + 1, queueState.batch.total), total: queueState.batch.total })
-            : capturing ? t('Planning segments…', '正在规划分段…') : t('Adding…', '正在添加…');
+            : capturing ? (lengthControl.preparing ? t('Preparing…', '正在准备…') : t('Planning segments…', '正在规划分段…')) : t('Adding…', '正在添加…');
         // With a preview chosen in the key's menu every mode's label names previews: a batch or loop sends the choice with each video it adds.
         const previews = !borrowed && previewFirst.checked && !previewFirst.disabled;
         const label = submitting ? adding
@@ -3350,7 +3360,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
             }
             if (disposed) return;
             const sizeNote = selected !== 'input' || dimensionsLinked ? '' : mediaPicture() ? await inputRatio(true) || '' : matchWithoutImage();
-            const lengthPlan = await lengthControl.ready();
+            const lengthPlan = await lengthControl.ready(batchCount);
             if (disposed || lengthControl.blocked) return;
             // A video made in parts has its own descriptions per part: it is rewritten (or not) now, as before.
             if (queuedEnhance && lengthPlan?.count > 1) { queuedEnhance = null; if (await enhancer.beforeGenerate() === false) return; }
@@ -3569,7 +3579,11 @@ export function openStudio(node, {extendFrom = null} = {}) {
             else if (change.source === 'size') choosePixels(change.pixels);
             // Typed width × height and the lock go through the panel's own fields, so their rules stay in one place.
             else if (change.source === 'lock') { if (shapeKept !== change.locked) keepShape.click(); }
-            else if (change.source === 'empty') { emptySide = change.side; (change.side === 'height' ? height : width).value = ''; }
+            else if (change.source === 'empty') {
+                // A side typed while the other stands empty is kept: it goes into the workflow now.
+                if (change.typed) { const input = change.typed === 'height' ? height : width; input.value = String(change[change.typed]); input.onchange(); }
+                emptySide = change.side; (change.side === 'height' ? height : width).value = '';
+            }
             else if (change.source === 'dimensions') { const input = change.side === 'height' ? height : width; input.value = String(change[change.side === 'height' ? 'height' : 'width']); input.onchange(); }
             updateCanvas(); showNext();
         },
@@ -3821,6 +3835,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     function syncExtension() {
         releaseExtendThumbnail(); extendMount.replaceChildren();
         const source = extension.source;
+        showCastNote();
         extendMount.hidden = !source; mediaMount.classList.toggle('fv-extend-active', Boolean(source)); blockOriginal('extend', Boolean(source), {text: ['"Use as is" is not available while extending a video. Remove "Extends this video" first.', '接在视频之后时不能“原样使用”，请先移除“接在这条视频后面”。']});
         if (source) runMode = 'single';
         canvasLock.hidden = !source;

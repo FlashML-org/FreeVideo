@@ -18,9 +18,11 @@ export const RULES = Object.freeze({maxSeconds: 15, singleSeconds: 30, minSecond
     maxTracks: 7, maxClips: 500, maxText: 8000, maxParts: CHAIN_RULES.max_parts, shortMaxParts: CHAIN_RULES.short_max_parts});
 // Slice and bound user text by Unicode code points, never UTF-16 halves.
 export const truncateText = (text, limit) => Array.from(text).slice(0, limit).join('');
-export const copyName = (name, suffix) => truncateText(name, RULES.maxText - Array.from(suffix).length) + suffix;
-const validText = text => typeof text === 'string' && Array.from(text).length <= RULES.maxText
+// A copy is always told apart from its original; a project name has no length limit.
+export const copyName = (name, suffix) => name + suffix;
+const validName = text => typeof text === 'string'
     && !Array.from(text).some(c => c.length === 1 && c.charCodeAt(0) >= 0xd800 && c.charCodeAt(0) <= 0xdfff);
+const validText = text => validName(text) && Array.from(text).length <= RULES.maxText;
 export class EditError extends Error {
     constructor(code, message = code) { super(message); this.name = 'EditError'; this.code = code; }
 }
@@ -145,7 +147,7 @@ export function parse(value) {
     check(value.version === VERSION, 'version');
     check(value.id === null || (typeof value.id === 'string' && /^e-[0-9a-f]{32}$/.test(value.id)), 'id');
     check((value.id !== null || value.revision === 0) && whole(value.revision, 0, Number.MAX_SAFE_INTEGER) && whole(value.serial, 0, 999999999), 'invalid');
-    check(validText(value.name), 'text');
+    check(validName(value.name), 'text');
     check(value.fps === FPS, 'fps');
     check(whole(value.width, 2, 8192) && whole(value.height, 2, 8192)
         && value.width % 2 === 0 && value.height % 2 === 0, 'size');

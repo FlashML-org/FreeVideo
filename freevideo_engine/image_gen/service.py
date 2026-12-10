@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 
-from . import image_model, image_pack, keep, progress_model
+from . import LINE_LIMIT, image_model, image_pack, keep, progress_model
 from .. import model_repair, server_mode
 from .loras import ERRORS as LORA_ERRORS, resolve_selection
 from ..disk_space import ran_out
@@ -43,7 +43,7 @@ def write_refused(error):
     return isinstance(error, PermissionError) or getattr(error, 'errno', None) in (errno.EACCES, errno.EPERM, errno.EROFS)
 
 
-BODY_LIMIT = 64 * 1024
+BODY_LIMIT = 1024 * 1024
 CANCEL_GRACE = 5.
 MAX_IMAGES = 4
 # Reference pictures H3 Image takes, each one labelled "Picture N" in upload order.
@@ -89,7 +89,6 @@ PAGE_UPLOAD = re.compile(r'freevideo-image-ref/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{
                          r'|freevideo-image-(?:reference|mask)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png')
 HISTORY_LIMIT = 500  # most names one trash or delete request carries
 HISTORY_PAGE = 200  # default page of the history
-CAST_NAME_LIMIT = 40
 # Where a picture came from (editor saves, and generations that name a source), beside image-models.json.
 RECORDS_FILE = 'image-records.json'
 WORK_SOURCE = re.compile(r'freevideo-image/image-\d{8}-\d{6}-\d{2}\.(?:png|jpg)|[0-9a-f]{64}')
@@ -111,7 +110,7 @@ QUEUE_POLL = .1
 QUEUE_LIMIT = 8
 INVALID_ERRORS = frozenset(('invalid_request', 'invalid_prompt', 'invalid_dimensions', 'invalid_seed',
                             'invalid_media', 'invalid_points', 'too_many_images',
-                            'invalid_layout', 'too_many_boxes', 'layout_too_long')) | LORA_ERRORS
+                            'invalid_layout')) | LORA_ERRORS
 
 
 def comfy_server():
@@ -171,7 +170,7 @@ class Worker:
     def read(self):
         try:
             for line in self.process.stdout:
-                if len(line) > 128 * 1024:
+                if len(line) > LINE_LIMIT:
                     continue
                 try:
                     row = json.loads(line)
@@ -999,7 +998,7 @@ class Service:
         record = dict(origin=origin)
         name = value.get('cast_name')
         if name is not None:
-            if origin != 'cast' or not isinstance(name, str) or len(name) > CAST_NAME_LIMIT or '\0' in name:
+            if origin != 'cast' or not isinstance(name, str) or '\0' in name:
                 raise ValueError('invalid_request')
             if name.strip():
                 record['cast_name'] = name.strip()
@@ -1600,7 +1599,7 @@ class Service:
         if not isinstance(value, dict):
             raise ValueError('invalid_request')
         prompt = value.get('prompt')
-        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 2000:
+        if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError('invalid_prompt')
         # A picture is asked for: a generation started (the creation panel's first-run examples stop, first_generation.py).
         from .. import first_generation
@@ -1678,7 +1677,7 @@ class Service:
                       path=self.output_path(named=True),
                       **(dict(loras=loras) if loras else {}), **(dict(model=model) if model else {}))
         # Leave room for action, kind and the small size-fit record added at dispatch.
-        if loras and len(json.dumps(result, ensure_ascii=True).encode('utf-8')) > BODY_LIMIT - 1024:
+        if loras and len(json.dumps(result, ensure_ascii=True).encode('utf-8')) > LINE_LIMIT - 1024:
             raise ValueError('invalid_loras')
         return result
 
@@ -2294,8 +2293,10 @@ class Service:
             key = progress_model.key_for(value.get('model') or '', value['width'], value['height'], len(images))
             history = progress_model.History(Path(habit).with_name('image-stage-times.json'))
             predicted, kind = history.predict(key, bool(images))
-            context.forecast = progress_model.Forecast(predicted, kind)
-            context.forecast.update('load', 0.)
+            context.forecast = progress_model.Forecast(predicted, kind,
+                                                       order=progress_model.order_for(value.get('model')))
+            if context.forecast.stages[0] == 'load':
+                context.forecast.update('load', 0.)
             context.forecast_key, context.forecast_history = key, history
         except (KeyError, TypeError, ValueError, OSError):
             context.forecast = None
@@ -3052,14 +3053,23 @@ class Service:
             heard = heard or phase != 'warmed'
             if phase == 'progress':
                 stage, fraction = row.get('stage'), row.get('fraction')
-                loading = loading and stage in ('start', 'load')
-                if (stage in STAGES and type(fraction) in (int, float)
+                loading = loading and stage in ('start', 'load', 'text_load')
+                if stage == 'text_load':
+                    # The text encoder is loading, inside the text stage: the page says the model is loading, while
+                    # the stage times, the time estimate and failure reports stay with the text.
+                    deadline = time.monotonic() + limit
+                    with self.mutex:
+                        context.note_encoder_load(True)
+                        self.state.update(phase='cancelling' if self.stop.is_set() else 'progress',
+                                          stage='load', fraction=0)
+                elif (stage in STAGES and type(fraction) in (int, float)
                         and math.isfinite(fraction) and 0 <= fraction <= 1):
                     # The limit is for a worker that stops reporting, not for a slow first load.
                     deadline = time.monotonic() + limit
                     with self.mutex:
                         if self.state.get('stage') == stage and type(self.state.get('fraction')) in (int, float):
                             fraction = max(fraction, self.state['fraction'])
+                        context.note_encoder_load(False)
                         context.timing.enter(stage)
                         context.note_progress(stage, fraction)
                         if getattr(context, 'forecast', None) is not None:
@@ -3118,6 +3128,10 @@ class Service:
                                   seconds=seconds, plan=row.get('plan'), report_id=report_id)
                     if isinstance(row.get('attention'), dict):
                         result['attention'] = row['attention']
+                    # The model read only part of the description: the page says so on the picture.
+                    cut = row['plan'].get('prompt_cut') if isinstance(row.get('plan'), dict) else None
+                    if isinstance(cut, dict):
+                        result['prompt_cut'] = cut
                 with self.mutex:
                     if 'fitted' in self.state:
                         result['fitted'] = self.state['fitted']

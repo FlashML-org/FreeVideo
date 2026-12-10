@@ -82,8 +82,6 @@ class H3Runner:
         self.last_plan = None
         self.last_stats = None
         self.kept = None
-        if progress is not None:
-            progress('load', 1.)
 
     def generate(self, prompt, *, width, height, seed=None, reference_images=None, progress=None, cancel=None,
                  setup=None, preview=None, stage=None, note=None, **_):
@@ -105,8 +103,9 @@ class H3Runner:
         except ImportError:
             raise RuntimeError('H3 Image generation is not available in this build') from None
         setup = setup or {}
-        # The engine reports (stage, done, total) with stage encode/denoise/decode; the page's stages are text/denoise/decode.
-        names = dict(encode='text')
+        # The engine reports (stage, done, total): encode (the prompt), references, load, denoise, decode. The page calls
+        # the prompt 'text' and the reference pictures 'encode'.
+        names = dict(encode='text', references='encode')
 
         def report(stage, done, total):
             progress(names.get(stage, stage), done / total if total else 0.)

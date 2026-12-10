@@ -8,9 +8,11 @@ against the card's budget. Requests below the 4 MP floor are generated at 4 MP
 with the same proportions and are not scaled back.
 """
 import argparse
+import json
 import os
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -372,8 +374,46 @@ def _tensor_bytes(value):
     return 0
 
 
+def _encoding_has_begun(log):
+    """Whether the encoder worker's log says the weights are on the card and the prompt is being encoded."""
+    try:
+        text = Path(log).read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return False
+    for line in text.splitlines():
+        if 'encoder_phase' in line:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get('event') == 'encoder_phase' and row.get('stage') == 'encoder_compute':
+                return True
+    return False
+
+
+def _report_encoder_load(report, log):
+    """Say the text encoder is loading until ``log`` shows the encoding itself; returns the function that stops
+    watching. Loading takes most of the time (a process, 15 GB of weights); encoding a prompt takes seconds."""
+    report('text_load', 0, 1)
+    done = threading.Event()
+
+    def watch():
+        while not done.wait(.25):
+            if _encoding_has_begun(log):
+                report('encode', 0, 1)
+                return
+
+    thread = threading.Thread(target=watch, daemon=True)
+    thread.start()
+
+    def stop():
+        done.set()
+        thread.join()
+    return stop
+
+
 def _encode(prompt, *, encoder, comfy_root, comfy_python, model_paths, vram_gib, ram_gib, vision_images=(),
-            resident_endpoint=None, release_gpu=True):
+            resident_endpoint=None, release_gpu=True, loading=None):
     """Run the shared text encoder in its own process and return the saved conditioning."""
     import os
     import sys
@@ -383,10 +423,11 @@ def _encode(prompt, *, encoder, comfy_root, comfy_python, model_paths, vram_gib,
     previous = os.environ.get(ENV)
     if resident_endpoint:
         os.environ[ENV] = resident_endpoint
+    watched = dict(loading=loading) if loading else {}
     try:
         try:
             return _encode_once(prompt, encoder, comfy_root, comfy_python, model_paths, vram_gib, ram_gib, vision_images,
-                                release_gpu=release_gpu)
+                                release_gpu=release_gpu, **watched)
         except MemoryError as error:
             import json
             from ..encoder_commit import ENCODER_GPU_FLOOR, commit_exhausted
@@ -399,7 +440,7 @@ def _encode(prompt, *, encoder, comfy_root, comfy_python, model_paths, vram_gib,
             print(json.dumps({'event': 'encoder_commit_retry', 'vram_gib': retry_gib}), flush=True)
             return _encode_once(prompt, encoder, comfy_root, comfy_python, model_paths,
                                 min(vram_gib, retry_gib) if vram_gib else retry_gib, ram_gib, vision_images,
-                                release_gpu=release_gpu)
+                                release_gpu=release_gpu, **watched)
     except BaseException as error:
         # The caller's classifier keeps only a code; the text of the failure goes to the worker's log.
         print('H3 encode failed: %s: %s' % (type(error).__name__, str(error)[-2000:]), file=sys.stderr, flush=True)
@@ -413,7 +454,7 @@ def _encode(prompt, *, encoder, comfy_root, comfy_python, model_paths, vram_gib,
 
 
 def _encode_once(prompt, encoder, comfy_root, comfy_python, model_paths, vram_gib, ram_gib, vision_images=(),
-                 release_gpu=True):
+                 release_gpu=True, loading=None):
     from .. import encode as encode_command
     import sys
     with tempfile.TemporaryDirectory(prefix='freevideo-h3img-') as directory:
@@ -424,13 +465,19 @@ def _encode_once(prompt, encoder, comfy_root, comfy_python, model_paths, vram_gi
         for index, image in enumerate(vision_images):
             pictures.append(Path(directory) / f'picture-{index + 1}.png')
             image.save(pictures[-1], format='PNG', compress_level=1)
-        encode_command.run(argparse.Namespace(
+        stop = _report_encoder_load(loading, out.with_suffix('.encoding.log')) if loading else None
+        arguments = argparse.Namespace(
             prompt_file=prompt_file, out=out, encoder=encoder,
             comfy_root=Path(comfy_root) if comfy_root else None, model_paths=Path(model_paths) if model_paths else None,
             comfy_python=comfy_python or sys.executable, vram_gib=vram_gib, ram_gib=ram_gib, attention='auto',
             gpu_reserve_gib=None, ram_reserve_gib=None, release_gpu=release_gpu,
             # A kept encoder gives back only the encoding's working memory, which the picture plans with.
-            empty_cache=not release_gpu, h3_image_references=pictures))
+            empty_cache=not release_gpu, h3_image_references=pictures)
+        try:
+            encode_command.run(arguments)
+        finally:
+            if stop:
+                stop()
         return torch.load(out, map_location='cpu', weights_only=False)
 
 
@@ -621,8 +668,8 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     ``resident`` overrides the planned
     layer count. ``stats`` (a dict) receives timings, the plan and the peak memory.
     ``preview`` is the sampler's ``preview_callback`` (see ``step_preview``); it never changes the picture.
-    ``enter(stage)`` names the stage a failure belongs to without moving the progress: the DiT loads after the
-    text, so a load error would otherwise be filed under the text stage.
+    ``enter(stage)`` names the stage a failure belongs to without moving the progress, for a refusal that comes
+    before the stage's first progress row.
     ``resident_endpoint`` is the video worker whose resident encoder does the text encoding. ``kept`` (a
     ``KeptModels``) holds the DiT stack and the decoder between requests. ``note(facts)`` receives the planned
     placement once, before the first step (see ``plan_facts``); it never changes the picture.
@@ -687,14 +734,18 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
         compute=lambda: _encode(prompt, encoder=encoder, comfy_root=comfy_root, model_paths=model_paths,
                                 comfy_python=comfy_python, vram_gib=vram_gib, ram_gib=ram_gib,
                                 vision_images=[vision for _, vision in copies], resident_endpoint=resident_endpoint,
-                                release_gpu=not keep_encoder))
+                                release_gpu=not keep_encoder,
+                                # An encoder already on the card has nothing to load.
+                                loading=None if placed else report))
     stats['encode_s'] = round(time.perf_counter() - tick, 2)
+    report('encode', 1, 1)
     check()
     moments = []
     if copies:
         # Encoded before the DiT loads, so the card holds only the encoder and one batch of tiles.
         if enter is not None:
             enter('encode')
+        report('references', 0, 1)
         tick = time.perf_counter()
         if vram_gib:
             total = torch.cuda.get_device_properties(0).total_memory
@@ -709,7 +760,7 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
                      reference_encode_peak_gib=round(torch.cuda.max_memory_allocated() / 2**30, 2),
                      reference_sizes=[list(vae.size) for vae, _ in copies],
                      text_tokens=int(cond['prompt_embeds'].shape[-2]))
-    report('encode', 1, 1)
+        report('references', 1, 1)
     check()
 
     from .h3_vae import H3ImageDecoder, to_unit
@@ -741,8 +792,9 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
         # limit that also left out the kept decoder would count it twice.
         torch.cuda.set_per_process_memory_fraction(min(1.0, card_budget(vram_gib) / total))
     canvas_h, canvas_w = h3_dit.canvas_size(height, width)
-    if enter is not None:
-        enter('load')
+    # A stage of its own: the picture model often loads longer than the text takes, and the page, the time estimate
+    # and the diagnostic report all read these rows.
+    report('load', 0, 1)
     tick = time.perf_counter()
     # Read before the weights are loaded. A kept model is given back when the host no longer covers its working
     # room, and the load below then locks only what the host has now.

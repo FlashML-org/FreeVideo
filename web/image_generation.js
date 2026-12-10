@@ -1,5 +1,7 @@
 // Image generation's wire adapter, cancellable session and options UI. The editor
 // owns its document/history; this module inserts a result through its commands.
+import { pageLanguage } from './i18n.js';
+import {IMAGE_MODELS} from './image_view_models.js';
 import * as commands from './image_commands.js';
 import {blankDocument, orientMatrix, rasterKinds, scaleSelection} from './image_editor_engine.js';
 import {saveReport, reportIssue, showReportTip, focusReportTip, REPORT_GONE, reportFetchError} from './report_issue.js';
@@ -286,16 +288,13 @@ export function imageGenError(code, info, t) {
         disk_full: ['Saving the image failed: the disk is full. Free some space, then generate again.', '保存图片时出错：磁盘空间不够，空出空间后再生成。'],
         cancelled: ['Image generation was cancelled.', '已取消图像生成。'],
         invalid_request: ['The image settings are invalid. Adjust them and try again.', '图片设置有误，请调整后重试。'],
-        invalid_prompt: ['The prompt is empty, or longer than 2,000 characters once the image references are counted. Shorten it and try again.',
-            '提示词为空，或加上图片引用后超过 2000 字。请缩短提示词后重试。'],
+        invalid_prompt: ['Enter a prompt first.', '请先填写提示词。'],
         invalid_dimensions: ['The image size is outside what the chosen model supports. Change the size and try again.', '图片尺寸超出所选模型支持的范围。请调整尺寸后重试。'],
         invalid_seed: ['The seed is not valid. Clear it or use a smaller whole number, then try again.', '随机种子无效。请清空种子或改用较小的整数后重试。'],
         too_many_images: ['There are more reference images than the chosen model supports. Remove some and try again.', '参考图超过所选模型支持的数量。请减少参考图后重试。'],
         output_unwritable: ['The folder that keeps the images cannot be written (freevideo-image in the ComfyUI input folder). Check that it exists, is writable and has no file of the same name, then try again.',
             '无法写入保存图片的文件夹（ComfyUI 的 input 目录下的 freevideo-image）。请确认该目录存在、可写，且没有同名文件，然后重试。'],
         invalid_layout: ['A layout box cannot be used. Draw it larger or change its words, then generate again.', '有一个布局框无法使用。请把它画大一些或修改文字，再生成。'],
-        too_many_boxes: ['A layout takes at most 8 boxes. Delete one, then generate again.', '布局最多 8 个框。请删掉一个，再生成。'],
-        layout_too_long: ['The words in the layout are too long. Shorten the lines in the boxes, then generate again.', '布局里的文字太长。请缩短框里的文字，再生成。'],
         invalid_media: ['This image cannot be read or is larger than 4096×4096 pixels. Choose another image.', '这张图片无法读取，或超过 4096×4096 像素。请换一张图片。'],
         invalid_points: ['Choose 1 to 16 points inside the image, with at least one to select (1 selects, 0 excludes).',
             '请在图片内选 1 到 16 个点，其中至少一个是选中点（1 表示选中，0 表示排除）。'],
@@ -393,6 +392,25 @@ export const QUEUE_LABELS = Object.freeze({
     image: ['Added to the queue. It starts when the previous one finishes.', '已加入队列，前面的完成后自动开始。'],
     video: ['Queued. It starts when the video finishes.', '已排队，视频生成完后自动开始。'],
 });
+// What the model could not read of a description or a layout (the engine's prompt_cut).
+export const promptCutNote = (cut, t) => {
+    // Counts as the page writes any number, models by the names the model list shows.
+    const number = n => new Intl.NumberFormat(pageLanguage(), {useGrouping: true}).format(n);
+    // MOSS-Image and Qwen-Image have a window (a result without a model is MOSS's); the way forward is H3 Image.
+    const name = id => IMAGE_MODELS.find(m => m.id === id).name;
+    const said = {used: number(cut.used), total: number(cut.total), model: name(cut.model || 'moss-image-sft'),
+        other: name('minimax-h3-image')};
+    if (cut.boxes === 1) return t('{model} can read only part of layout text this long: {used} of {total} characters were used and the last box was left out. To use all of it, switch to {other}; layout boxes are not kept there.',
+        '{model} 能读的布局文字长度有限，只用了 {used} 字（共 {total} 字），最后 1 个框没有用上。如需完整读取，可改用 {other}，但改用后不保留布局框。', said);
+    if (cut.boxes) return t('{model} can read only part of layout text this long: {used} of {total} characters were used and the last {count} boxes were left out. To use all of it, switch to {other}; layout boxes are not kept there.',
+        '{model} 能读的布局文字长度有限，只用了 {used} 字（共 {total} 字），最后 {count} 个框没有用上。如需完整读取，可改用 {other}，但改用后不保留布局框。', {...said, count: cut.boxes});
+    return cut.layout
+        ? t('{model} can read only part of layout text this long, so it was shortened to {used} of {total} characters. To use all of it, switch to {other}; layout boxes are not kept there.',
+            '{model} 能读的布局文字长度有限，已缩短到 {used} 字（共 {total} 字）。如需完整读取，可改用 {other}，但改用后不保留布局框。', said)
+        : t('{model} can read only part of a prompt this long: the first {used} of {total} characters were used. To use the whole prompt, switch to {other}.',
+            '{model} 能读的提示词长度有限，只用了前 {used} 字（共 {total} 字）。如需完整读取，可改用 {other}。', said);
+};
+
 export const fittedNote = (size, t, unified = false) => t(...memoryWords(['Not enough GPU memory. Made at {width}\u00a0×\u00a0{height} instead.',
     '显存不足，已改为 {width}\u00a0×\u00a0{height} 生成。', { width: size.width, height: size.height }], unified));
 export const REPORT_LABELS = Object.freeze({
@@ -466,8 +484,8 @@ export function pageImageReport({error, stage, step, memory, error_type} = {}, v
 export const NO_REPORT = new Set([
     'busy', 'cancelled', 'disk_full', 'duplicate_lora', 'invalid_dimensions', 'invalid_layout', 'invalid_lora_model',
     'invalid_lora_strength', 'invalid_loras', 'invalid_media', 'invalid_points', 'invalid_prompt', 'invalid_request',
-    'invalid_seed', 'layout_too_long', 'lora_not_found', 'output_unwritable', 'segment_not_installed', 'small_memory',
-    'too_many_boxes', 'too_many_images', 'too_many_loras'
+    'invalid_seed', 'lora_not_found', 'output_unwritable', 'segment_not_installed', 'small_memory',
+    'too_many_images', 'too_many_loras'
 ]);
 
 // A figure and its unit stay on one line. The sentence is plain text in the catalogue (ordinary spaces), so the page keeps them together.
@@ -718,7 +736,7 @@ export function createImageGenSession({client, prepare, apply, onChange = () => 
     visible = () => globalThis.document?.visibilityState !== 'hidden', tasks = null}) {
     let epoch = 0, timer = null, infoTimer = null, disposed = false, checking = null, unwatch = null, wake = null;
     let state = {info: null, checking: false, running: false, job: null, fraction: 0, remaining: null, stage: '', error: '', report_id: null,
-        waiting: '', fitted: null};
+        waiting: '', fitted: null, cut: null};
     const emit = patch => { state = {...state, ...patch}; if (!disposed) onChange(state); };
     const failed = error => error.code === 'cancelled' ? {error: '', report_id: null, stage: '', memory: '', step: ''}
         : {error: error.code || 'generation_failed', report_id: error.report_id || null, stage: error.stage || '', step: error.step || '',
@@ -766,6 +784,7 @@ export function createImageGenSession({client, prepare, apply, onChange = () => 
             stop();
             if (row.status === 'done' && row.result?.file) {
                 void Promise.resolve(apply({file: row.result.file, fitted: row.meta?.fitted || null}, context, alive)).then(() => {
+                    if (alive() && row.meta?.prompt_cut) emit({cut: row.meta.prompt_cut});
                     if (!alive()) return;
                     forget(); tasks.placed?.(row);
                     emit({running: false, job: null, fraction: 1, stage: '', waiting: '', stopping: false, ...(row.meta?.fitted ? {fitted: row.meta.fitted} : {})});
@@ -797,6 +816,7 @@ export function createImageGenSession({client, prepare, apply, onChange = () => 
                 if (row.state === 'done') {
                     if (!row.file) throw failure(undefined, {step: 'result_missing'});
                     await apply(row, context, alive);
+                    if (alive() && row.prompt_cut) emit({cut: row.prompt_cut});
                     if (alive()) { forget(); emit({running: false, job: null, fraction: 1, stage: '', waiting: ''}); }
                 } else if (row.state === 'error') throw failure(row.error, row);
                 else timer = schedule(() => { timer = null; void poll(); }, IMAGE_GEN_POLL_MS);
@@ -835,7 +855,7 @@ export function createImageGenSession({client, prepare, apply, onChange = () => 
         if (state.running || disposed || !request.prompt.trim() || !state.info?.installed) return;
         const current = ++epoch;
         // A picture that is edited sends its reference images first; there is no job to report on yet.
-        emit({running: true, job: null, fraction: 0, stage: request.mode === 'edit' ? 'upload' : '', error: '', report_id: null, memory: '', waiting: '', fitted: null});
+        emit({running: true, job: null, fraction: 0, stage: request.mode === 'edit' ? 'upload' : '', error: '', report_id: null, memory: '', waiting: '', fitted: null, cut: null});
         const alive = () => current === epoch && !disposed;
         let sent = [], submitted = false;
         const gone = new Set();
@@ -936,12 +956,12 @@ export function createImageGenSession({client, prepare, apply, onChange = () => 
             tasks.startJobSources?.();
             if (!task || !tasks.jobs.get(job)) { forget(); return false; }
             const current = ++epoch;
-            emit({running: true, job, fraction: 0, stage: '', error: '', report_id: null, memory: '', waiting: '', fitted: null});
+            emit({running: true, job, fraction: 0, stage: '', error: '', report_id: null, memory: '', waiting: '', fitted: null, cut: null});
             follow(current, job, context);
             return true;
         }
         const current = ++epoch;
-        emit({running: true, job, fraction: 0, stage: '', error: '', report_id: null, memory: '', waiting: '', fitted: null});
+        emit({running: true, job, fraction: 0, stage: '', error: '', report_id: null, memory: '', waiting: '', fitted: null, cut: null});
         track(current, job, context, withImages, true);
         return true;
     }
@@ -956,7 +976,7 @@ export function createImageGenSession({client, prepare, apply, onChange = () => 
         ++epoch; unschedule(timer); timer = null; release();
         const job = state.job;
         forget();
-        emit({running: false, job: null, stage: '', fraction: 0, error: '', report_id: null, memory: '', waiting: '', fitted: null});
+        emit({running: false, job: null, stage: '', fraction: 0, error: '', report_id: null, memory: '', waiting: '', fitted: null, cut: null});
         return job ? cancelJob(job) : Promise.resolve();
     }
     // Start or pause the download of the image models; the reply is the new state, then polling follows it.
@@ -965,7 +985,7 @@ export function createImageGenSession({client, prepare, apply, onChange = () => 
         catch (error) { if (!disposed) emit(failed(error)); }
         finally { if (!disposed) scheduleInfo(); }
     }
-    return {check, start, resume, cancel, pack, clearError: () => emit({error: '', report_id: null, memory: ''}), state: () => state,
+    return {check, start, resume, cancel, pack, clearError: () => emit({error: '', report_id: null, memory: '', cut: null}), state: () => state,
         // Closing the editor only stops watching: the picture keeps going on the engine, and the job record stays so
         // opening the same picture again picks it up (resume). Only Stop cancels.
         dispose() { disposed = true; unschedule(infoTimer); infoTimer = null; ++epoch; unschedule(timer); timer = null; release(); unwatch?.(); unwatch = null; return Promise.resolve(); }};
@@ -1059,7 +1079,7 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
         // The button is only marked unavailable, so a click while the service is being checked is turned away here.
         const now = session.state();
         if (now.checking || !now.info?.installed) return;
-        if (!prompt.trim() || prompt.length > 2000) {
+        if (!prompt.trim()) {
             promptRequired = true; update();
             if (mounted) {
                 const {input} = mounted;
@@ -1199,16 +1219,14 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
             mounted.failureKey = null;
             note.textContent = pack ? pack.note
                 : missing ? imagePackUnavailableMessage(state.info, t)
-                // A trigger word a LoRA adds in front can take the prompt past what the engine accepts.
-                : promptRequired ? (prompt.length > 2000
-                    ? t('The prompt is over 2,000 characters. Shorten it by {count} and try again.', '提示词超过 2000 字。请缩短 {count} 字后重试。', { count: prompt.length - 2000 })
-                    : t('Enter a prompt first.', '请先填写提示词。'))
+                : promptRequired ? t('Enter a prompt first.', '请先填写提示词。')
                 : state.running && state.waiting ? t(...(QUEUE_LABELS[state.waiting] || QUEUE_LABELS.image))
                 : state.running && state.fitted ? t(...memoryWords(['Not enough GPU memory. Retrying at {width}\u00a0×\u00a0{height}',
                     '显存不足，改用 {width}\u00a0×\u00a0{height} 重试', { width: state.fitted.width, height: state.fitted.height }], state.info?.unified_memory)) + ' · ' + percent
                 : state.running && state.stage === 'upload' ? t('Uploading reference images', '正在上传参考图')
                 : state.running ? (state.stage === 'load' ? t('Loading the model', '加载模型') + ' '
                     : state.stage === 'encode' ? t('Reading reference images', '读取参考图') + ' ' : '') + percent
+                : state.cut ? promptCutNote(state.cut, t)
                 : state.fitted ? fittedNote(state.fitted, t, state.info?.unified_memory) : '';
         }
         note.hidden = !note.textContent;
@@ -1251,7 +1269,7 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
         const refs = el('div', null, 'fv-ie-gen-refs'); refs.setAttribute('role', 'list');
         refs.setAttribute('aria-label', t('Reference images', '参考图'));
         const box = el('div', null, 'fv-ie-gen-box');
-        const input = el('textarea', null, 'fv-ie-gen-prompt'); input.rows = 1; input.maxLength = 2000; input.value = prompt;
+        const input = el('textarea', null, 'fv-ie-gen-prompt'); input.rows = 1; input.value = prompt;
         const fold = el('div', null, 'fv-ie-gen-fold'); fold.setAttribute('aria-hidden', 'true');
         box.append(input, fold);
         loras ||= createImageLoras({t, fetchApi, el, onChange: () => mounted && update(), getPrompt: () => prompt,
@@ -1304,7 +1322,7 @@ export function createImageGeneration({client, renderer, t, getDoc, getSelection
         input.addEventListener('blur', () => grow());
         input.oninput = () => {
             prompt = input.value;
-            if (prompt.trim() && prompt.length <= 2000) promptRequired = false;
+            if (prompt.trim()) promptRequired = false;
             clearAttention(); session.clearError(); grow();
         };
         input.onkeydown = event => {

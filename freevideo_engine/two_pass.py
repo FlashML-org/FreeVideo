@@ -484,7 +484,7 @@ def first_pass_policy(profile, canvas, sampling_plan):
     first = geometry(**sampling_plan['first'])
     # Reference audio does not shrink with the image. Retain the full reference
     # video allowance too; keyframes may be resized but ref2va inputs need not be.
-    for name in ('reference_video_tokens', 'reference_audio_tokens'):
+    for name in ('reference_video_tokens', 'reference_audio_tokens', 'reference_text_tokens'):
         if name in canvas:
             first[name] = canvas[name]
     first['steps'] = sampling_plan['base_steps']
@@ -495,7 +495,8 @@ def first_pass_policy(profile, canvas, sampling_plan):
                       lora_max_block_bytes=policy.get('lora_max_block_bytes', 0),
                       lora_root_bytes=policy.get('lora_root_bytes', 0),
                       precision='int8' if profile['engine'].get('linear_compute') == 'int8' else 'fp8',
-                      canvas=first, allow_capacity_trial=policy.get('capacity_trial', False)).legacy_profile()
+                      canvas=first, allow_capacity_trial=policy.get('capacity_trial', False),
+                      loaded_blocks=profile['engine'].get('resident_blocks')).legacy_profile()
     selected['engine']['steps'] = sampling_plan['base_steps']
     selected['policy']['engine']['steps'] = sampling_plan['base_steps']
     return dict(geometry=first, profile=selected)

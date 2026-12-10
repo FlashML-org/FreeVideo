@@ -249,6 +249,8 @@ function baseActivityLabel(message, t, plan = {}, secondPass = false, references
             ? t('Second pass · upscaling to {width} × {height}',
                 '二采 · 放大到 {width} × {height}', { width: second.width, height: second.height })
             : t('Second pass · upscaling', '二采 · 放大')};
+    // The kept first pass is reported as a sampling event, so its sentence comes before the step counts.
+    if (message.label === SUBACTIVITY.first_kept[0]) return {key: 'upscale', text: t(...SUBACTIVITY.first_kept)};
     if (phase === 'sampling' || phase === 'refinement' || message.stage === 'preview_mismatch') {
         const done = Number.isInteger(message.done) ? message.done : null;
         const total = Number.isInteger(message.total) && message.total > 0 ? message.total : null;
@@ -271,7 +273,6 @@ function baseActivityLabel(message, t, plan = {}, secondPass = false, references
         load: 'load', decode: 'decode', save: 'save',
     }[phase] || labelActivities.get(message.stage);
     if (!key) return null;
-    if (message.label === SUBACTIVITY.first_kept[0]) return {key: 'upscale', text: t(...SUBACTIVITY.first_kept)};
     if (key === 'refine') return {key: 'upscale', text: t('Second pass · upscaling', '二采 · 放大')};
     // Named encoder and post-sampling events stay distinct, even before a pause.
     const substage = SUBACTIVITY_LABELS[message.label] || (key === 'reference' ? 'reference' : null);
@@ -1290,6 +1291,9 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
             settle(receivedAt); // the stage just left may have lasted its 2 s
             enterStage(activity.key === 'download' ? `download:${state.stage || state.phase}` : activity.key, receivedAt);
             lastActivity = activity;
+            // The kept first pass is over in well under a second, before the 2 s that name a stage: its sentence is
+            // the stage line from the start, and the second pass replaces it once that has lasted its own 2 s.
+            if (state.label === SUBACTIVITY.first_kept[0]) { labelId = stageId; labelText = activity.text; labelParts = null; away = null; }
         }
         detail = subactivity(state, lastActivity, t);
         localShare = null;

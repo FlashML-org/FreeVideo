@@ -2,7 +2,7 @@
 import logging
 from pathlib import Path
 from .comfy_assets import REFERENCE_INPUTS
-from .media_request import validate_early_steps
+from .media_request import MAX_REFERENCES, validate_early_steps
 
 
 def _image(value, path):
@@ -45,27 +45,31 @@ def _audio(value, path):
             container.mux(packet)
 
 
-def continued(exported, notes=None):
-    """What a continued part keeps of exported inputs: up to three pictures, and the LoRAs.
+def continued(exported, notes=None, voice=False):
+    """What a continued part keeps of exported inputs: its pictures, and the LoRAs.
 
     It starts from the footage, so a first or last frame image becomes one more picture after the
     reference pictures; pre-encoded conditioning, clips and sound are left out, except a sound used
-    as is, which every part plays its own range of. When keyframes are used or pictures are left out,
-    notes gets one line saying so."""
-    from .continuation import PICTURES_MAX, pick_pictures
+    as is, which every part plays its own range of. Frame images only take the room the reference
+    limit leaves: one that does not fit is left out. notes gets a line for each thing used or left
+    out; voice says the opening voice was asked for, which also needs room."""
     media = (exported or {}).get('media') or {}
     kept = {key: value for key, value in media.items()
             if key not in ('first', 'last', 'middle', 'references', 'conditioning_info')}
     pictures = [row for row in media.get('references', []) if row.get('kind') == 'image']
     original = [row for row in media.get('references', []) if row.get('kind') == 'audio' and row.get('use') == 'original']
     keyframes = [name for name in ('first', 'last') if media.get(name)]
-    # Characters added by an @ mention keep one picture each when there are several (pick_pictures).
-    chosen = pick_pictures(pictures, lambda row: None if row.get('scene') or row.get('prop') else row.get('cast'),
-                           lambda row: row.get('scene') is True, lambda row: row.get('prop') is True)
-    candidates = [_plain(row) for row in chosen] + [{'kind': 'image', 'path': media[name]} for name in keyframes]
+    room = max(0, MAX_REFERENCES - len(pictures) - len(original))
+    keyframes, left = keyframes[:room], keyframes[room:]
+    candidates = [_plain(row) for row in pictures] + [{'kind': 'image', 'path': media[name]} for name in keyframes]
     if candidates or original:
-        kept['references'] = candidates[:PICTURES_MAX] + original
-    lines = [continued_note(len(pictures), keyframes, len(candidates[:PICTURES_MAX]))]
+        kept['references'] = candidates + original
+    lines = [continued_note(keyframes)]
+    if left:
+        lines.append('The limit is %d references, so the %s frame%s not used.' % (
+            MAX_REFERENCES, ' and '.join(left), 's are' if len(left) > 1 else ' is'))
+    if voice and not original and len(candidates) >= MAX_REFERENCES:
+        lines.append('The limit is %d references, so Voice reference is not used.' % MAX_REFERENCES)
     if media.get('middle'):
         lines.append('A continued part does not use middle frames.')
     if any(row.get('kind') != 'image' and row not in original for row in media.get('references', [])) \
@@ -84,18 +88,13 @@ def _plain(row):
     return {key: value for key, value in row.items() if key not in ('cast', 'scene', 'prop')}
 
 
-def continued_note(pictures, keyframes, used):
-    """One line for a continued part whose keyframes became pictures or whose pictures did not all fit."""
-    frames = 'the %s frame%s' % (' and '.join(keyframes), 's' if len(keyframes) > 1 else '')
-    if pictures + len(keyframes) > used:
-        return ('Continuing the previous video with %d of %d pictures: references first, then %s.'
-                % (used, pictures + len(keyframes), frames) if keyframes
-                else 'Continuing the previous video with the first %d of %d references.' % (used, pictures))
-    if keyframes:
-        return 'Continuing the previous video. %s %s used as %s.' % (
-            frames[0].upper() + frames[1:], 'are' if len(keyframes) > 1 else 'is',
-            'references' if len(keyframes) > 1 else 'a reference')
-    return None
+def continued_note(keyframes):
+    """One line for a continued part whose keyframes became pictures."""
+    if not keyframes:
+        return None
+    return 'Continuing the previous video. The %s frame%s used as %s.' % (
+        ' and '.join(keyframes), 's are' if len(keyframes) > 1 else ' is',
+        'references' if len(keyframes) > 1 else 'a reference')
 
 
 def _middle(rows, canvas, *, has_first, has_last):

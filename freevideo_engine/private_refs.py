@@ -10,6 +10,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import time
 
@@ -41,6 +42,29 @@ def tokens(text):
     for kind, pattern in TOKENS:
         found.update((kind, key) for key in pattern.findall(text))
     return found
+
+
+def uses(text):
+    """What writing ``text`` as a record claims: its files, and the conversation folders it names."""
+    from .agent.sessions import FOLDER_NAMED
+    return tokens(text) | {('folder', name) for name in FOLDER_NAMED.findall(text)}
+
+
+def release_folders(input_root, folders, elsewhere):
+    """Remove a deleted conversation's folders that nothing else names. ``elsewhere()`` reads what everything else
+    says; a folder a record written after that reading names stays. Returns the folders removed."""
+    from . import private_store
+    since = private_store.mark()
+    text, removed = elsewhere(), []
+    for folder in sorted(folders):
+        if folder in text:
+            continue
+        with private_store.LOCK:
+            if private_store.claimed(('folder', folder), since):
+                continue
+            shutil.rmtree(Path(input_root) / folder, ignore_errors=True)
+        removed.append(folder)
+    return removed
 
 
 def _plain_dir(path):
@@ -153,6 +177,9 @@ def scan(*, output_root=None, user_root=None, queue=None, extra=(), roots=()):
 
     ``roots`` are more folders of records (an Agent jobs folder kept elsewhere); a card tombstone there holds nothing."""
     found = set(extra)
+    # The queue is read before and after the records: a request that finishes meanwhile writes its record where the
+    # reading may already have been, and is gone from the queue at the end.
+    found |= _queued(queue)
     for folder in roots:
         for path in _walk(Path(folder), ('.json', '.jsonl')):
             if _holds(path):
@@ -171,6 +198,11 @@ def scan(*, output_root=None, user_root=None, queue=None, extra=(), roots=()):
         for path in _walk(Path(user_root), ('.json',)):
             if not _is_draft(path):
                 found |= tokens(_read_text(path))
+    return found | _queued(queue)
+
+
+def _queued(queue):
+    found = set()
     if queue is not None:
         try:
             running, pending = queue.get_current_queue_volatile()
@@ -207,13 +239,15 @@ def released(output_root):
 def run_sweep(*, input_root, output_root=None, user_root=None, queue=None, extra=(), roots=(), root=None, now=None):
     """One scan of earlier files; nothing is removed when any record cannot be read."""
     from . import private_store
+    since = private_store.mark()
     try:
         referenced = scan(output_root=output_root, user_root=user_root, queue=queue, extra=extra, roots=roots)
     except OSError as error:
         logging.warning('[FreeVideo] Private file cleanup skipped: a record could not be read (%s).',
                         type(error).__name__)
         return None
-    summary = private_store.sweep(input_root, referenced, root=root, now=now, released=released(output_root))
+    summary = private_store.sweep(input_root, referenced, root=root, now=now, released=released(output_root),
+                                  since=since)
     # A prompt a deleted creation had and that could not yet be taken out of the histories kept for the page.
     if root is None:
         private_store.retry_forget(now=now)
@@ -306,7 +340,8 @@ def review(context, *, root=None, now=None):
     rows = []
     for row in private_store.candidates(context['input_root'], now=now):
         token = (row['kind'], row['key'])
-        if token in held or (token not in gone and row['age'] < private_store.grace(row['kind'])):
+        young = (token not in gone or private_store.in_use_again(token)) and row['age'] < private_store.grace(row['kind'])
+        if token in held or young:
             continue
         rows.append(dict(token='%s:%s' % token, kind=row['kind'], bytes=row['bytes'],
                          path=private_store.redacted(row['path'], root=root)))
@@ -326,15 +361,16 @@ def clean(context, tokens, *, root=None, now=None):
         raise ValueError('Invalid list')
     wanted = {tuple(token.split(':', 1)) for token in tokens if ':' in token}
     now = time.time() if now is None else now
+    since = private_store.mark()
     held = _held(context, root)
     gone = released(context.get('output_root'))
     removed, freed = 0, 0
     with private_store.LOCK:
         for row in private_store.candidates(context['input_root'], now=now):
             token = (row['kind'], row['key'])
-            if token not in wanted or token in held:
+            if token not in wanted or token in held or private_store.claimed(token, since):
                 continue
-            if token not in gone and row['age'] < private_store.grace(row['kind']):
+            if (token not in gone or private_store.in_use_again(token)) and row['age'] < private_store.grace(row['kind']):
                 continue
             if row['kind'] == 'upload':
                 status, size, _ = private_store.remove_upload(context['input_root'], row['key'])
@@ -542,6 +578,7 @@ def release_attachments(context, names):
     wanted = {name for name in names if isinstance(name, str) and re.fullmatch(r'[0-9a-f]{64}\.(?:png|jpg|jpeg|webp)', name)}
     if not wanted:
         return 0
+    since = private_store.mark()
     try:
         held = _held(context)
     except OSError:
@@ -551,9 +588,12 @@ def release_attachments(context, names):
     for name in sorted(wanted):
         if ('asset', name[:64]) in held:
             continue
-        for relative in ('freevideo/agent/assets/' + name, 'freevideo/agent/assets/.' + name + '.json'):
-            status, _ = private_store.safe_remove(context['input_root'], relative, folders=0)
-            removed += status == 'removed'
+        with private_store.LOCK:
+            if private_store.claimed(('asset', name[:64]), since):
+                continue
+            for relative in ('freevideo/agent/assets/' + name, 'freevideo/agent/assets/.' + name + '.json'):
+                status, _ = private_store.safe_remove(context['input_root'], relative, folders=0)
+                removed += status == 'removed'
     return removed
 
 
@@ -631,6 +671,7 @@ def release_owner(owner_id, context=None, *, input_root=None):
         context = dict(context if context is not None else default_context())
         if input_root is not None:
             context['input_root'] = input_root
+        since = private_store.mark()
         try:
             # Records and pages only: release itself leaves what another owner holds, and this owner is the one going.
             keep = scan(output_root=context.get('output_root'), user_root=context.get('user_root'),
@@ -640,7 +681,7 @@ def release_owner(owner_id, context=None, *, input_root=None):
             logging.warning('[FreeVideo] Kept the files of a deleted work: a record could not be read.')
             return None
         released = private_store.release(owner_id, input_root=context['input_root'], cache_root=data_root() / 'input-cache',
-                                         keep=keep)
+                                         keep=keep, since=since)
         scrub_draft(context.get('user_root'), context['input_root'])
         return released
     except Exception:
@@ -670,7 +711,7 @@ def held_roots():
     return (user_store.root(),)
 
 
-def release_tokens(context, tokens):
+def release_tokens(context, tokens, *, since=None):
     """Remove at once the FreeVideo files of an item the user deleted (a card) that nothing else uses: no record,
     queued job or open page names them. Anything still used stays for the cleanup to look at again. Returns how many
     files went."""
@@ -678,6 +719,7 @@ def release_tokens(context, tokens):
     wanted = {tuple(token.split(':', 1)) for token in tokens if isinstance(token, str) and ':' in token}
     if not wanted:
         return 0
+    since = private_store.mark() if since is None else since  # from when the user deleted the item
     try:
         held = _held(context)
     except OSError:
@@ -687,7 +729,7 @@ def release_tokens(context, tokens):
     with private_store.LOCK:
         for row in private_store.candidates(context['input_root']):
             token = (row['kind'], row['key'])
-            if token not in wanted or token in held:
+            if token not in wanted or token in held or private_store.claimed(token, since):
                 continue
             if row['kind'] == 'upload':
                 status = private_store.remove_upload(context['input_root'], row['key'])[0]
