@@ -816,7 +816,8 @@ def rewrite(folder, value, stats):
         if late:
             correction += TIMESTAMP_RETRY % ((value['seconds'],) * 3)
         if missing:
-            correction += DIALOGUE_RETRY + '\n'.join('- [%s] %s' % (language(line), line) for line in missing) + '\n'
+            correction += DIALOGUE_RETRY + '\n'.join('- [%s] %s' % (language(line, value['text']), line)
+                                                    for line in missing) + '\n'
         if marks:
             correction += TIMING_RETRY + ', '.join(marks) + '\n'
         retry = messages + [{'role': 'assistant', 'content': text}, {'role': 'user', 'content': correction}]

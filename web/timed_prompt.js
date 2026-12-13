@@ -54,12 +54,109 @@ function cuts(words) {
     return cutPatterns.get(key);
 }
 
-export function language(words) {
+// Latin-letter lines: English or a language the page is offered in, by weighing the words; the same rule as
+// freevideo_engine/timed_prompt.py, which says why.
+const LATIN = ['English', 'Spanish', 'Portuguese', 'French', 'German', 'Italian', 'Turkish', 'Indonesian', 'Vietnamese'];
+const LATIN_WORDS = Object.fromEntries(Object.entries({
+    English: 'the and of with is are was were she he his her him they their them this that from into while for an as by '
+           + 'its then there who which says said a in on at to it you we i be not no up down over under out off my your '
+           + 'our me us do does did have has had will would can could hello hi hey yes yeah okay ok please thanks thank '
+           + 'sorry wait look here come go stop good bye what where why how help let know love just right now see get got '
+           + 'want need think tell where when never always again too very much die den bin gut tag soy con dice hay lo '
+           + 'boa sim ma ton dove per gel git al mira',
+    Spanish: 'hola gracias adiós adios sí señor señora señorita qué cómo dónde cuándo por porque pero muy el la los las '
+           + 'unos unas una yo tú usted ustedes ellos ellas nosotros vamos mira espera ven aquí ahora nada todo bueno '
+           + 'buenos buenas días noches mañana amigo amiga es está estás estoy eres soy somos estamos tengo tienes tiene '
+           + 'hay del al con para te lo y que no se mi tu quiero puedo vale claro perdón siento hasta luego también de un '
+           + 'dice responde pregunta grita susurra',
+    Portuguese: 'olá ola obrigado obrigada sim não você vocês eu ele ela nós eles elas está estou é muito tudo isso isto '
+              + 'aqui agora vamos meu minha seu sua também já bom boa dia noite tchau por favor com do da dos das que um '
+              + 'uma o e em no na nos nas mas te se me de diz pergunta',
+    French: 'bonjour bonsoir salut merci oui non je tu il elle nous vous ils elles est suis es sont ça ce cette ces mais '
+          + 'très bien moi toi lui leur mon ma mes ton ta tes sa ses au aux voilà allez allons viens attends regarde '
+          + 'pourquoi comment quoi où qui que et avec dans pas rien tout le la les un une des du de ne qu revoir madame '
+          + 'monsieur mademoiselle chérie chéri alors encore toujours peut être vite arrête me te se dit répond demande '
+          + 'murmure crie',
+    German: 'ich du er sie wir ihr es ist bin bist sind nicht ja nein danke bitte hallo guten tag morgen abend nacht '
+          + 'tschüss und oder aber mit der die das den dem ein eine einen kein keine was wie wo warum wer komm komme mal '
+          + 'doch noch schon jetzt hier auf zu mein meine dein deine sein sehr gut los schnell warte hilfe liebe dich '
+          + 'mich mir dir uns auch sagt ruft fragt flüstert antwortet',
+    Italian: 'ciao grazie prego sì buongiorno buonasera arrivederci io tu lui noi voi loro sono è non che il gli della '
+           + 'dello degli delle perché come cosa dove quando questo questa quello quella bene molto anche ma mio tuo tua '
+           + 'andiamo aspetta guarda vieni amore ecco basta allora ho hai ha abbiamo siamo sei un una uno di da per con '
+           + 'la le lo mi ti ci si scusa piacere no e dice risponde chiede',
+    Turkish: 'merhaba evet hayır tamam lütfen teşekkürler teşekkür günaydın hoşça bir değil gel git bak dedi diyor sordu',
+    Indonesian: 'terima kasih selamat pagi malam siang tidak saya kamu aku kita kami mereka ini itu yang dengan apa '
+              + 'tolong maaf sudah belum ayo jangan iya sekarang mau bisa',
+    Vietnamese: 'xin chào không tôi bạn anh nói',
+}).map(([name, words]) => [name, new Set(words.split(' '))]));
+const LATIN_LETTERS = {
+    'ñ': 'Spanish', 'ã': 'Portuguese', 'õ': 'Portuguese', 'ß': 'German', 'ä': 'German', 'ö': 'German Turkish',
+    'ü': 'German Turkish', 'ç': 'French Portuguese Turkish', 'œ': 'French', 'î': 'French', 'û': 'French', 'ë': 'French',
+    'ï': 'French', 'ÿ': 'French', 'â': 'French Portuguese', 'ê': 'French Portuguese', 'ô': 'French Portuguese',
+    'è': 'French Italian', 'à': 'French Italian Portuguese', 'ù': 'French Italian', 'ì': 'Italian', 'ò': 'Italian',
+    'á': 'Spanish Portuguese', 'í': 'Spanish Portuguese', 'ó': 'Spanish Portuguese', 'ú': 'Spanish Portuguese',
+    'é': 'French Spanish Portuguese Italian', 'ı': 'Turkish', 'ğ': 'Turkish', 'ş': 'Turkish', 'ă': 'Vietnamese',
+    'đ': 'Vietnamese', 'ơ': 'Vietnamese', 'ư': 'Vietnamese'
+};
+const LETTER = '[a-z\u00df-\u00f6\u00f8-\u00ff\u0100-\u024f\u1e00-\u1eff]';
+const LATIN_WORD = new RegExp(`${LETTER}+(?:-${LETTER}+)*`, 'g');
+const LATIN_WEAK = new Set('ha ho la um er yo'.split(' '));
+const ARABIC = /[\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufefc]/;
+const PERSIAN = /[\u067e\u0686\u0698\u06a9\u06af\u06cc]/;
+
+// [counts per language, the languages a word counted for alone].
+function latinCounts(words) {
+    let found = [];
+    for (const [token] of words.toLowerCase().matchAll(LATIN_WORD)) {
+        const parts = token.split('-');
+        // A letter joined by a hyphen is no word: E-mail, T-shirt.
+        for (const word of parts.length > 1 ? parts.filter(part => part.length > 1) : parts) {
+            let listed = LATIN.filter(name => LATIN_WORDS[name].has(word));
+            if (!listed.length) {
+                const sets = [...word].filter(c => c in LATIN_LETTERS).map(c => LATIN_LETTERS[c].split(' '));
+                if (/[\u1ea0-\u1ef9]/.test(word)) sets.push(['Vietnamese']);
+                const both = LATIN.filter(name => sets.length && sets.every(set => set.includes(name)));
+                listed = both.length ? both : LATIN.filter(name => sets.some(set => set.includes(name)));
+            }
+            found.push([word, listed]);
+        }
+    }
+    const strong = found.filter(([word, listed]) => listed.length && !LATIN_WEAK.has(word)).map(([word]) => word);
+    if (!strong.some(word => [...word].length > 1 || LATIN_WORDS.English.has(word))) found = [];
+    // A sound counts only for a language another word of the line has: Ha ha, very funny! stays English.
+    const backed = new Set(found.filter(([word]) => !LATIN_WEAK.has(word)).flatMap(([, listed]) => listed));
+    found = found.map(([word, listed]) =>
+        [word, LATIN_WEAK.has(word) ? listed.filter(name => backed.has(name)) : listed]);
+    const counts = Object.fromEntries(LATIN.map(name => [name, 0])), sole = new Set();
+    for (const [word, listed] of found) {
+        for (const name of listed) counts[name] += 1;
+        if (listed.length === 1) sole.add(listed[0]);
+    }
+    if (/[\u00bf\u00a1]/.test(words)) counts.Spanish += 1;
+    return [counts, sole];
+}
+
+function latin(words, context = '') {
+    const [counts, sole] = latinCounts(words), top = Math.max(...Object.values(counts));
+    const tied = LATIN.filter(name => counts[name] === top);
+    if (tied.length === 1) return tied[0];
+    if (tied.includes('English') && sole.has('English')) return 'English';
+    if (context) {
+        const around = latinCounts(context)[0], best = Math.max(...tied.map(name => around[name]));
+        if (best && tied.filter(name => around[name] === best).length === 1) return tied.find(name => around[name] === best);
+    }
+    return tied[0];
+}
+
+// The language a spoken line is tagged with; a Latin line that does not decide takes the language of its context.
+export function language(words, context = '') {
     if (/[぀-ヿ]/.test(words)) return 'Japanese';
     if (/[가-힯]/.test(words)) return 'Korean';
     if (/[一-鿿]/.test(words)) return 'Chinese';
     if (/[Ѐ-ӿ]/.test(words)) return ukrainian(words) ? 'Ukrainian' : 'Russian';
-    return 'English';
+    if (ARABIC.test(words)) return PERSIAN.test(words) ? 'Persian' : 'Arabic';
+    return latin(words, context);
 }
 
 const pad = (value, width) => String(value).padStart(width, '0');
@@ -121,7 +218,7 @@ export function convert(text, seconds, speakers = null, offset = 0, cutWords = K
         else if (row.kind === 'event') last.parts.push(at + sentence(row.words));
         else {
             if (!(row.who in ids)) ids[row.who] = Math.max(0, ...Object.values(ids)) + 1;
-            last.parts.push(`${at}${row.who} (S${ids[row.who]}) begins saying: <d>[${language(row.words)}] ${row.words}</d>`);
+            last.parts.push(`${at}${row.who} (S${ids[row.who]}) begins saying: <d>[${language(row.words, text)}] ${row.words}</d>`);
         }
     }
     const out = shots.map((shot, index) => {

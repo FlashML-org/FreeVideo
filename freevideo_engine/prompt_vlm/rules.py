@@ -450,11 +450,18 @@ def continued(scene, match):
     The sentence between the two quotes holds only the speaker and the verb, and the speaker is someone (not "Nobody
     answers."). The quote must end with punctuation of its own, as a spoken line does, so a name after it stays as it
     is: "Hi," Mia said. "Moby Dick" lies there. So does a sign the words after it describe: "OPEN!" glowed over the
-    door, "NO ENTRY!" is painted on it, “出口。”两个大字亮着, “小心地滑！”的牌子倒了.
+    door, "NO ENTRY!" is painted on it, “出口。”两个大字亮着, “小心地滑！”的牌子倒了. Japanese 「」 need no mark of
+    their own (see below).
     """
     words = next(group for group in match.groups() if group is not None).strip()
     after = scene[match.end():]
-    if words[-1] not in '.!?…,。！？，～~' or (words[-1] == '.' and re.match(r'[ \t]+[a-z]', after)):
+    # Japanese leaves the full stop out of 「」: 「走ろう」と彼は言った。「早く」 goes on without one, when the quote
+    # ends the sentence or is said (と, って); a name stays as it is: 「ゆきかぜ」は港にいる, 「出口」の看板, 「ゆきかぜ」という
+    # 船, と呼ばれる, と「はやて」, との, とか, っていう.
+    japanese = (match.group(0)[0] in '「『' and re.match(
+        r'[ \t]*(?:$|[。、！？!?]|と(?!い[うっわ]|呼|名|書|記|[「『]|の|か)|って(?!いう|呼))', after)
+                and re.search('[\u3040-\u30ff]', scene[max(0, match.start() - 64):match.end()]))
+    if words[-1] not in '.!?…,。！？，～~' and not japanese or (words[-1] == '.' and re.match(r'[ \t]+[a-z]', after)):
         return False
     if after.startswith('的') or re.search(NOUNS + '|字', re.split(r'[.!?;。！？；\n]', after, maxsplit=1)[0], re.I):
         return False
@@ -590,11 +597,12 @@ def dialogue(text, scene):
     the user's own words and punctuation are restored. On-screen text stays quoted.
     """
     lines = spoken_lines(scene) if isinstance(scene, str) else []
+    around = scene if isinstance(scene, str) else ''  # a line that does not show its language takes the scene's
     by_words = {plain(line): line for line in lines}
     single = len(set(by_words)) == 1
     def tag(match):
         body = match.group(1).strip()
-        return '<d>[%s] %s</d>' % (language(body), body)
+        return '<d>[%s] %s</d>' % (language(body, around), body)
     # <d>speech</d> without a language, or <en>speech</en>-style tags.
     text = re.sub(r'<d>(?!\s*\[)\s*([^<\n]{1,400}?)\s*</d>', tag, text)
     text = re.sub(r'<(?:en|zh|ja|ko|cn)>\s*([^<\n]{1,400}?)\s*</(?:en|zh|ja|ko|cn)>', tag, text)
@@ -625,9 +633,9 @@ def dialogue(text, scene):
         else:
             lead = ''.join(pieces)[-24:]
             speaker = '' if re.search(r'\(S\d+(?:,S\d+)*\)[^()<]{0,16}$', lead) else '(S1) ' if single else ''
-            replacement = '%s<d>[%s] %s</d>' % (speaker, language(line), line)
+            replacement = '%s<d>[%s] %s</d>' % (speaker, language(line, around), line)
             gloss = re.match(r'\s*\([A-Za-z][^()\n]{0,80}\)', text[match.end():])
-            if gloss and language(line) != 'English':
+            if gloss and language(line, around) != 'English':
                 # A translation gloss after the line would be read as more speech.
                 pieces.append(replacement)
                 position = match.end() + gloss.end()
@@ -644,7 +652,8 @@ def dialogue(text, scene):
         # Last resort after the worker's retry: never drop the user's dialogue silently.
         ids = [int(n) for n in re.findall(r'\(S(\d+)', text)]
         speaker = 'S%d' % (max(ids) + 1 if ids else 1)
-        said = ' '.join('The speaker (%s) says: <d>[%s] %s</d>' % (speaker, language(line), line) for line in missing)
+        said = ' '.join('The speaker (%s) says: <d>[%s] %s</d>' % (speaker, language(line, around), line)
+                       for line in missing)
         found = re.search(r'(?m)^overall_soundscape:', text)
         end = found.start() if found else len(text)
         text = text[:end].rstrip() + ' ' + said + ('\n\n' + text[end:] if end < len(text) else '')
@@ -709,7 +718,7 @@ def user_text(value):
     lines = spoken_lines(value['text'])
     if lines:
         text += '\n\nSpoken lines to keep verbatim inside <d>[Language] ...</d>:\n' + '\n'.join(
-            '- [%s] %s' % (language(line), line) for line in lines)
+            '- [%s] %s' % (language(line, value['text']), line) for line in lines)
     return text
 
 
@@ -1866,7 +1875,7 @@ def reverse_camera(value):
 def reverse_text(description, camera, lines):
     """What the user sees: the description, the camera sentence, then each spoken line exactly as given."""
     parts = [description.strip(), camera.strip()]
-    spoken = ' '.join('<d>[%s] %s</d>' % (language(line), line) for line in lines)
+    spoken = ' '.join('<d>[%s] %s</d>' % (language(line, description), line) for line in lines)
     if spoken:
         parts.append(spoken)
     return '\n\n'.join(part for part in parts if part)

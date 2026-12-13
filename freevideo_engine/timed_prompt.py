@@ -75,7 +75,120 @@ def _cuts(own):
     return re.compile('^' + source + r'[ \t　]*[:：][ \t　]*(.*)$'), re.compile('^' + source + '$')
 
 
-def language(words):
+# Lines in Latin letters: English, or one of the languages the page is offered in (Spanish, Portuguese, French,
+# German, Italian, Turkish, Indonesian, Vietnamese), by weighing the words. A common word of a language counts for it
+# (a word two languages write counts for both: que, la, no); a word in no list counts for the languages whose letters
+# it has (ñ Spanish, ã Portuguese, ß German, ı ğ ş Turkish, ơ ư đ Vietnamese ...), and ¿ ¡ for Spanish. English
+# lists the words it writes too (die, gut, soy, gel), and sounds (Ha ha! Um... La la la) count for nothing alone. The
+# most counted language is the line's; a tie with English is English when a word only English has is in the line, so a
+# name or loanword (José, café) in an English line keeps it English. A line with no word of any language (Mia! OK.)
+# or another tie (Te amo, Die, monster!) takes the language of the words around it (context, e.g. the scene) and
+# otherwise the first of the tied in the order above (English first). Known limits: a short line with no common word
+# (Estuve esperando) counts only its letters, and a language not listed (Dutch, Polish) reads as English or the
+# nearest listed one.
+LATIN = ('English', 'Spanish', 'Portuguese', 'French', 'German', 'Italian', 'Turkish', 'Indonesian', 'Vietnamese')
+LATIN_WORDS = {
+    'English': 'the and of with is are was were she he his her him they their them this that from into while for an '
+               'as by its then there who which says said a in on at to it you we i be not no up down over under out '
+               'off my your our me us do does did have has had will would can could hello hi hey yes yeah okay ok '
+               'please thanks thank sorry wait look here come go stop good bye what where why how help let know '
+               'love just right now see get got want need think tell where when never always again too very much '
+               'die den bin gut tag soy con dice hay lo boa sim ma ton dove per gel git al mira',
+    'Spanish': 'hola gracias adiós adios sí señor señora señorita qué cómo dónde cuándo por porque pero muy el la '
+               'los las unos unas una yo tú usted ustedes ellos ellas nosotros vamos mira espera ven aquí ahora '
+               'nada todo bueno buenos buenas días noches mañana amigo amiga es está estás estoy eres soy somos '
+               'estamos tengo tienes tiene hay del al con para te lo y que no se mi tu quiero puedo vale claro '
+               'perdón siento hasta luego también de un dice responde pregunta grita susurra',
+    'Portuguese': 'olá ola obrigado obrigada sim não você vocês eu ele ela nós eles elas está estou é muito tudo '
+                  'isso isto aqui agora vamos meu minha seu sua também já bom boa dia noite tchau por favor com do '
+                  'da dos das que um uma o e em no na nos nas mas te se me de diz pergunta',
+    'French': 'bonjour bonsoir salut merci oui non je tu il elle nous vous ils elles est suis es sont ça ce cette '
+              'ces mais très bien moi toi lui leur mon ma mes ton ta tes sa ses au aux voilà allez allons viens '
+              'attends regarde pourquoi comment quoi où qui que et avec dans pas rien tout le la les un une des du '
+              'de ne qu revoir madame monsieur mademoiselle chérie chéri alors encore toujours peut être vite '
+              'arrête me te se dit répond demande murmure crie',
+    'German': 'ich du er sie wir ihr es ist bin bist sind nicht ja nein danke bitte hallo guten tag morgen abend '
+              'nacht tschüss und oder aber mit der die das den dem ein eine einen kein keine was wie wo warum wer '
+              'komm komme mal doch noch schon jetzt hier auf zu mein meine dein deine sein sehr gut los schnell '
+              'warte hilfe liebe dich mich mir dir uns auch sagt ruft fragt flüstert antwortet',
+    'Italian': 'ciao grazie prego sì buongiorno buonasera arrivederci io tu lui noi voi loro sono è non che il gli '
+               'della dello degli delle perché come cosa dove quando questo questa quello quella bene molto anche '
+               'ma mio tuo tua andiamo aspetta guarda vieni amore ecco basta allora ho hai ha abbiamo siamo sei un '
+               'una uno di da per con la le lo mi ti ci si scusa piacere no e dice risponde chiede',
+    'Turkish': 'merhaba evet hayır tamam lütfen teşekkürler teşekkür günaydın hoşça bir değil gel git bak dedi '
+               'diyor sordu',
+    'Indonesian': 'terima kasih selamat pagi malam siang tidak saya kamu aku kita kami mereka ini itu yang dengan '
+                  'apa tolong maaf sudah belum ayo jangan iya sekarang mau bisa',
+    'Vietnamese': 'xin chào không tôi bạn anh nói',
+}
+LATIN_WORDS = {name: frozenset(words.split()) for name, words in LATIN_WORDS.items()}
+LATIN_LETTERS = {
+    'ñ': 'Spanish', 'ã': 'Portuguese', 'õ': 'Portuguese', 'ß': 'German', 'ä': 'German', 'ö': 'German Turkish',
+    'ü': 'German Turkish', 'ç': 'French Portuguese Turkish', 'œ': 'French', 'î': 'French', 'û': 'French',
+    'ë': 'French', 'ï': 'French', 'ÿ': 'French', 'â': 'French Portuguese', 'ê': 'French Portuguese',
+    'ô': 'French Portuguese', 'è': 'French Italian', 'à': 'French Italian Portuguese', 'ù': 'French Italian',
+    'ì': 'Italian', 'ò': 'Italian', 'á': 'Spanish Portuguese', 'í': 'Spanish Portuguese', 'ó': 'Spanish Portuguese',
+    'ú': 'Spanish Portuguese', 'é': 'French Spanish Portuguese Italian', 'ı': 'Turkish', 'ğ': 'Turkish',
+    'ş': 'Turkish', 'ă': 'Vietnamese', 'đ': 'Vietnamese', 'ơ': 'Vietnamese', 'ư': 'Vietnamese'}
+LETTER = '[a-z\u00df-\u00f6\u00f8-\u00ff\u0100-\u024f\u1e00-\u1eff]'
+LATIN_WORD = re.compile('%s+(?:-%s+)*' % (LETTER, LETTER))
+# Words that are also English sounds (Ha ha! Um... Er... La la la, Yo!) and one-letter words of other languages
+# (O Romeo!) count only beside a word that is not one of them.
+LATIN_WEAK = frozenset('ha ho la um er yo'.split())
+ARABIC = re.compile('[\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufefc]')
+PERSIAN = re.compile('[\u067e\u0686\u0698\u06a9\u06af\u06cc]')
+
+
+def latin_counts(words):
+    """(counts per language, the languages a word counted for alone)."""
+    found = []
+    for token in LATIN_WORD.findall(words.lower()):
+        parts = token.split('-')
+        # A letter joined by a hyphen is no word: E-mail, T-shirt.
+        for word in [part for part in parts if len(part) > 1] if len(parts) > 1 else parts:
+            listed = [name for name in LATIN if word in LATIN_WORDS[name]]
+            if not listed:
+                sets = [set(LATIN_LETTERS[c].split()) for c in word if c in LATIN_LETTERS]
+                sets += [{'Vietnamese'}] if re.search('[\u1ea0-\u1ef9]', word) else []
+                both = (set.intersection(*sets) or set.union(*sets)) if sets else set()
+                listed = [name for name in LATIN if name in both]
+            found.append((word, listed))
+    strong = [word for word, listed in found if listed and word not in LATIN_WEAK]
+    if not any(len(word) > 1 or word in LATIN_WORDS['English'] for word in strong):
+        found = []
+    # A sound counts only for a language another word of the line has: Ha ha, very funny! stays English.
+    backed = {name for word, listed in found if word not in LATIN_WEAK for name in listed}
+    found = [(word, [name for name in listed if name in backed] if word in LATIN_WEAK else listed)
+             for word, listed in found]
+    counts, sole = dict.fromkeys(LATIN, 0), set()
+    for word, listed in found:
+        for name in listed:
+            counts[name] += 1
+        sole.update(listed if len(listed) == 1 else ())
+    if re.search('[\u00bf\u00a1]', words):
+        counts['Spanish'] += 1
+    return counts, sole
+
+
+def latin(words, context=''):
+    counts, sole = latin_counts(words)
+    top = max(counts.values())
+    tied = [name for name in LATIN if counts[name] == top]
+    if len(tied) == 1:
+        return tied[0]
+    if 'English' in tied and 'English' in sole:
+        return 'English'
+    if context:
+        around = latin_counts(context)[0]
+        best = max(around[name] for name in tied)
+        if best and [around[name] for name in tied].count(best) == 1:
+            return next(name for name in tied if around[name] == best)
+    return tied[0]
+
+
+def language(words, context=''):
+    """The language a spoken line is tagged with: by its letters, and for Latin or Cyrillic letters by its words; a
+    Latin line that does not decide takes the language of its context (the text around it)."""
     if re.search('[぀-ヿ]', words):
         return 'Japanese'
     if re.search('[가-힯]', words):
@@ -84,7 +197,9 @@ def language(words):
         return 'Chinese'
     if re.search('[Ѐ-ӿ]', words):
         return 'Ukrainian' if ukrainian(words) else 'Russian'
-    return 'English'
+    if ARABIC.search(words):
+        return 'Persian' if PERSIAN.search(words) else 'Arabic'
+    return latin(words, context)
 
 
 def clock(ms):
@@ -163,7 +278,7 @@ def convert(text, seconds, speakers=None, offset=0, cut_words=()):
             if row['who'] not in ids:
                 ids[row['who']] = max(ids.values(), default=0) + 1
             shots[-1]['parts'].append('%s%s (S%d) begins saying: <d>[%s] %s</d>'
-                                      % (at, row['who'], ids[row['who']], language(row['words']), row['words']))
+                                      % (at, row['who'], ids[row['who']], language(row['words'], text), row['words']))
     out = []
     for index, shot in enumerate(shots, 1):
         label = '[Shot 1]' if index == 1 else '[Shot %d] At %s,' % (index, clock(shot['ms']))
