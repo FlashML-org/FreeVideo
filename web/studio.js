@@ -2697,7 +2697,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         });
         b.dataset.mode = id; modeButtons.push(b); optionsPanel.append(b);
     }
-    const count = el('input'); count.type = 'number'; count.required = true; count.min = '2'; count.max = '100'; count.step = '1';  // disabled unless a batch uses it
+    const count = el('input'); count.type = 'number'; count.required = true; count.min = '2'; count.step = '1';  // disabled unless a batch uses it
     count.value = node.properties?.freevideo_batch_count ?? 4;
     count.setAttribute('aria-label', t('Number of videos', '生成数量'));
     const countField = field(t('Number of videos', '生成数量'), count); optionsPanel.append(countField);
@@ -2776,7 +2776,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         }
         updateRunButton();
     };
-    // A count past 2–100 becomes that end, and the line under the field says so.
+    // A count under 2 becomes 2, and the line under the field says so (a batch has no number of its own at the top).
     const countNote = fieldNote(count, {t, place: () => countField}); fieldNotes.set(count, countNote);
     count.onchange = () => { if (countNote.settle()) count.oninput(); };
     runOptions.append(optionsToggle, optionsPanel);
@@ -2898,12 +2898,16 @@ export function openStudio(node, {extendFrom = null} = {}) {
     }, 'fv-quiet');
     // The queue (each video with its place, Move to front, Remove) and Cancel are in the top bar's task panel
     // (topbar.js); under the picture only a loop's stop and a stopped long video's Continue remain, while they apply.
-    queueActions.append(stopLoop, resumeChain);
+    // A large batch takes a while to add, one request at a time; this stops it. What was added stays in the queue.
+    const stopAdding = button(t('Stop adding', '停止添加'), () => queueController.stopAdding(), 'fv-quiet'); stopAdding.hidden = true;
+    tip(stopAdding, t('Stop adding', '停止添加'), t('Videos already added stay in the queue.', '已添加的视频会留在队列里。'));
+    let addingSince = 0;
+    queueActions.append(stopAdding, stopLoop, resumeChain);
     tip(stopLoop, t('Stop after this video', '完成当前后停止'), t('Finish this one, then start no more', '做完这一个就不再继续'));
     tip(queueToggle, t('Queue', '队列'), t('See, reorder or remove waiting videos', '查看、调整或移除排队的视频'));
     syncResume = () => {
         resumeChain.hidden = !['cancelled', 'failed', 'interrupted'].includes(chainController?.state?.state) || partList.resumes();
-        queueActions.hidden = stopLoop.hidden && resumeChain.hidden;
+        queueActions.hidden = stopAdding.hidden && stopLoop.hidden && resumeChain.hidden;
     };
     const otherUsage = createOtherUsageNotice(runbar, t, api.fetchApi.bind(api));
     cleanup.push(() => otherUsage.dispose());
@@ -3016,7 +3020,10 @@ export function openStudio(node, {extendFrom = null} = {}) {
             : chain?.state === 'queued' ? (chain.waiting ? waitingText(chain.waiting, t) : t('Queued…', '排队中…'))
             : t('Generating part {part}…', '正在生成第 {part} 段…', { part: position.index + 1 });
         const fastShort = fastShortfall(), fastWait = fastUnknown();
-        generate.disabled = submitting || chainWait || (lengthControl.blocked && !lengthControl.retryable) || Boolean(fastShort) || fastWait === 'checking' || (runMode === 'loop' && queueState?.looping) || enhancer.reversing;
+        // A batch being added for more than a second: the key stays pressable and a press stops adding (the stage's own key may be out of view).
+        addingSince = queueState?.batch ? addingSince || Date.now() : 0;
+        const stoppable = Boolean(addingSince) && Date.now() - addingSince >= 1000;
+        generate.disabled = (submitting && !stoppable) || chainWait || (lengthControl.blocked && !lengthControl.retryable) || Boolean(fastShort) || fastWait === 'checking' || (runMode === 'loop' && queueState?.looping) || enhancer.reversing;
         paintReverse?.();
         // Planning the parts and adding a batch are different waits; a count is only shown when the queue really has one.
         const adding = queueState?.batch ? t('Adding {current}/{total}…',
@@ -3039,6 +3046,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
             ? t('Each line is one video, sent as written without enhancement', '每行生成一个视频，按原文发送，不做描述增强')
             : t('Each line of the prompt is one video', '提示词的每一行生成一个视频');
         const use = videoMissing ? t('Download the video model before generating', '下载视频模型后才能生成视频')
+            : stoppable && !generate.disabled ? t('Videos already added stay in the queue.', '已添加的视频会留在队列里。')
             : generate.disabled ? ''
             : byLine() ? lineUse
             : runMode === 'batch' ? t(...TIPS['studio.mode.batch'].use)
@@ -3060,7 +3068,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (lengthWhy.textContent !== lengthSaid) lengthWhy.textContent = lengthSaid;
         if (lengthWhy.hidden !== !lengthSaid) lengthWhy.hidden = !lengthSaid;
         const notes = keyShowsEta ? [keySetup ? t('Includes first-time setup', '含首次准备') : '', keyRewrite].filter(Boolean) : [];
-        const words = {fvTipName: keyLabel.textContent.replace(/…$/, ''), fvTipUse: use && notes.length ? [use, ...notes].join(' · ') : use, fvTipKey: TIPS['studio.generate'].key, fvTipWhy: why};
+        const words = {fvTipName: stoppable && !generate.disabled ? t('Stop adding', '停止添加') : keyLabel.textContent.replace(/…$/, ''), fvTipUse: use && notes.length ? [use, ...notes].join(' · ') : use, fvTipKey: TIPS['studio.generate'].key, fvTipWhy: why};
         for (const [field, value] of Object.entries(words)) {
             if (value) { if (generate.dataset[field] !== value) generate.dataset[field] = value; } else delete generate.dataset[field];
         }
@@ -3100,7 +3108,9 @@ export function openStudio(node, {extendFrom = null} = {}) {
             : t('Same settings, a new seed for each video.', '用当前设置，每个视频换一个种子。'));
         // With one video per GPU each running row carries its own Cancel; "current" would be ambiguous.
         put(stopLoop, 'hidden', !queueState?.looping);
-        put(queueActions, 'hidden', stopLoop.hidden && resumeChain.hidden);
+        // The button shows only when adding takes more than a second, so a small batch never flashes it.
+        put(stopAdding, 'hidden', !stoppable);
+        put(queueActions, 'hidden', stopAdding.hidden && stopLoop.hidden && resumeChain.hidden);
         updateExtendButton();
         paintRail();
     }
@@ -3254,6 +3264,10 @@ export function openStudio(node, {extendFrom = null} = {}) {
         } catch (error) { cancelling = false; updateRunButton(); showQueueError(error); }
     }
     async function submitDraft(options) {
+        // While a batch is being added the key is the stop key (after the first second, as the key itself is; a shortcut too).
+        if (queueState?.batch && !borrowed) { if (addingSince && Date.now() - addingSince >= 1000) queueController.stopAdding(); return; }
+        // A press just after stopping (a double click, Ctrl+Enter) must not start a new batch; the queue owns the window.
+        if (queueController.justStopped()) return;
         // Generating again shows the generation again, as going back to the run does.
         returnToRun();
         submitStarted = false;
@@ -3335,11 +3349,10 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const chosenMode = runMode, texts = byLine() ? lineTexts() : null;
         const batchCount = texts ? texts.length : chosenMode === 'batch' ? Number(count.value) : 1;
         if (texts && !texts.length) { status.dataset.error = 'true'; status.textContent = t('Write one prompt per line, then add them.', '每行写一条提示词后再添加。'); prompt.focus(); return; }
-        if (texts && texts.length > 100) { status.dataset.error = 'true'; status.textContent = t('At most 100 lines at a time; there are {count}.', '一次最多 100 行，现在有 {count} 行。', { count: texts.length }); prompt.focus(); return; }
         if (texts && timedParse(texts.join('\n'))[1].length) { status.dataset.error = 'true'; status.textContent = t('Timed lines cannot be split into separate videos. Turn off One prompt per line.', '带时间的台词不能拆成多个视频，请关闭“每行一条提示词”。'); return; }
         const mediaProblem = texts ? lineMediaProblem(texts) : '';
         if (mediaProblem) { status.dataset.error = 'true'; status.textContent = mediaProblem; prompt.focus(); return; }
-        let lineNote = '';
+        let lineNote = '', stopped = null;
         const originalSeed = value(node, 'seed'), seedMode = mode.value;
         // A request that is not accepted leaves the node mode as the user had it; a retry turns it on again.
         // Once the server has taken a request it stays taken; only a request it never took is undone.
@@ -3420,13 +3433,13 @@ export function openStudio(node, {extendFrom = null} = {}) {
                 if (!chain) { if (source) throw new Error(extendText(t, 'unavailable')); lengthControl.fallback(); if (!durationNote.settle()) return;
                     // The time shown was the parts' total; no time was shown for the one run made instead.
                     snapshot = withShownEstimate(snapshot, node.id, null);
-                    await queueController.start(snapshot, {count: batchCount, repeat: chosenMode === 'loop', seedIndex, onAccepted}); }
+                    stopped = await queueController.start(snapshot, {count: batchCount, repeat: chosenMode === 'loop', seedIndex, onAccepted}); }
             } else {
                 const lines = texts ? lineRequests(snapshot, texts) : null;
                 if (lines?.problem) { status.dataset.error = 'true'; status.textContent = lines.problem; prompt.focus(); return; }
                 if (lines?.note) lineNote = t('Some reference images come from connected nodes, so every line uses all reference images in this batch; @ does not choose images.',
                     '部分参考图来自连接的节点，这一批每行都会使用全部参考图，@ 不会按行挑选图片。');
-                await queueController.start(snapshot, {count: batchCount, repeat: chosenMode === 'loop', seedIndex, onAccepted,
+                stopped = await queueController.start(snapshot, {count: batchCount, repeat: chosenMode === 'loop', seedIndex, onAccepted,
                     ...(lines ? {texts: lines.texts, textIndex: node.widgets.findIndex(w => w.name === 'text'), media: lines.media, saved: lines.saved} : {})});
             }
             if (queuedEnhance && accepted) enhancer.noteQueued();
@@ -3438,8 +3451,11 @@ export function openStudio(node, {extendFrom = null} = {}) {
                     ? (originalSeed <= 0 ? max : originalSeed - 1) : originalSeed;
                 set(node, 'seed', next); seed.value = next;
             }
+            // The line stays through the running video's progress messages, which rewrite this line, until the next add.
+            const stoppedNote = stopped ? t('{added} of {total} videos were added; the rest were not.', '已添加 {added}/{total} 个视频，其余未添加。', stopped) : '';
+            if (stoppedNote) lineNote = [stoppedNote, lineNote].filter(Boolean).join(' ');
             if (!queueController.state().error) {
-                sentSizeNote = sizeNote;
+                sentSizeNote = [stoppedNote, sizeNote].filter(Boolean).join(' ');
                 status.textContent = [held
                     ? t('The FreeVideo node was off in Nodes view. It has been turned back on.', 'FreeVideo 节点在节点视图里是关闭的，已自动打开。') : '', sizeNote, lineNote].filter(Boolean).join(' ');
                 if (lineNote || sizeNote) holdAt(status);
@@ -3703,6 +3719,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
     cleanup.push(listenDialogKey(dialog, 'keydown', historyKeys));
     const escape = e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
+        // A held key repeats; only the first press acts (a repeat after Stop adding would start a new batch).
+        if (e.repeat) return;
         if (generate.disabled) {
             generate.scrollIntoView({block: 'center'});
             return;

@@ -6,6 +6,7 @@ import platform
 import re
 import subprocess
 from pathlib import Path
+from .log_tail import tail as log_tail
 
 GiB = 1 << 30
 
@@ -323,7 +324,7 @@ def detect():
                 'print(json.dumps(_detect_local().to_dict()))' % str(Path(__file__).resolve().parents[1]))
         result = subprocess_output.run_python([sys.executable, '-c', code], capture_output=True)
         if result.returncode:
-            text = result.stderr[-2000:]
+            text = log_tail(result.stderr, 2000)
             if not _DIAGNOSED.search(text):
                 # The check ended before it said why (a native crash leaves only what printed before it). This process
                 # loads no torch: read the driver here, so an old one is still named and the rest is on record. Only an

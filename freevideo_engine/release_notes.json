@@ -1,41 +1,78 @@
 {
   "schema": 1,
-  "product_version": "0.6.26",
+  "product_version": "0.6.27",
   "en": {
-    "summary": "0.6.26 removes limits the models do not need, so long prompts, all characters and props, every subtitle line and all reference pictures of a continued part are kept. It plans videos with many reference pictures to fit RTX 50-series cards on the first attempt, keeps a long video's subject in every part, names videos by what you typed, and fixes redubbing, linked creations and going back from 0.7.",
+    "summary": "0.6.27 makes several pictures with one press on the Picture page, lets a Studio batch hold any number of videos, keeps the scene, shot and sound in every part of a long video, tags spoken lines with their language in more scripts, and fixes setup, model files, reports and using a clip's own sound on Mac.",
     "changes": [
-      "Limits: Prompts, part prompts, project names and other text you write are kept whole, with no length limit. Image prompts of any length are accepted; when a model reads only part of a long description or layout, the page says so on the picture. Layout boxes, box words and LoRA trigger words have no count limit.",
-      "Characters and props: Every character and prop mentioned with @ is written into the request. A request carries up to three character voices, the most the model accepts; the prompt box names any character whose voice is left out.",
-      "Continued parts: A continued part takes every reference picture and every scene. When the references are full, the node says what was left out.",
-      "Long videos without the prompt model: Every part keeps the subject named at the start of the description, and spoken lines reach each part as dialogue instead of being drawn as on-screen text. A quotation that follows the speaker's sentence is read as that speaker's line.",
-      "Reference pictures on RTX 50-series cards: A video with many reference pictures is planned to fit in graphics memory on the first attempt, so fewer retries are needed.",
-      "Video names: A video is named by the words you typed, not by the character definitions written for the model. A long video is named by its description, and a joined video by its first part.",
-      "Voice in Edit: Redub works again after a line has been silenced, and a silenced line that is written again comes back at its volume. A selection that starts inside a clip is replaced where it is heard. Subtitles keep every line. Redoing the sound of a whole video covers its full length; for some longer videos this adds one more part and takes a little longer.",
-      "Library: Deleting a creation that is a link removes only the link, never the creation it points to, and a linked creation is kept while a running request still reads it. Deleting a work or conversation keeps any file that has gained a new use in the meantime. The large view keeps a work's name readable.",
-      "Create panel: Before splitting a video into parts, Generate waits until this computer's longest single part is known, and says so while it waits. The prompt box grows with its text again, and a size you typed on one side is kept while the other side is empty. A stopped text-only video that continues from its first pass now says so on the page.",
-      "Pictures: Loading the picture model and its text encoder is shown as the loading stage. Qwen-Image 2.1 installs its license text beside its weights.",
-      "Reports: Export report lists every file before it is saved and can add recent generation records when you choose. Long lines no longer slow down the error panel or report redaction, and logs that contain unusual characters are displayed. When Windows setup fails, it saves a copy of the setup log with the FreeVideo folder, your user folder, and the account and computer names replaced by placeholders, and asks you to look it over before attaching it to a report.",
-      "Launcher and setup: The launcher counts a video made in parts as running from start to finish, so closing, restarting or updating asks first. Paired choices that do not fit side by side are stacked instead of breaking a word. Windows setup waits longer while another program holds the new environment's Python file. After going back from 0.7, 0.6 no longer offers 0.7 again on its own, and its cleanup keeps 0.7's environment."
+      "Picture page: A new Generation mode offers Single or Batch. In Batch, one press of Generate makes several pictures; Stop ends the current picture and cancels the rest. When the batch ends, the page lists which pictures finished and why any did not, and the batch appears in history once.",
+      "Studio batches: A batch can hold any number of videos, including more than 100, and every result is kept. While a batch is being added, Stop adding ends it, and the message then says how many videos were added.",
+      "Long videos in parts: The scene, the shot and the sound written in the description stay in every part, including a scene written after the shot and sound. A story with fewer events than parts is spread over the whole video, a story crowded into one part after Part 1 is shared across the parts, and the whole story is kept when the split stops early.",
+      "Spoken lines in long videos: A spoken line the split leaves out goes back after its own sentence, in order. A quotation right after the speaker's sentence stays with that speaker, while a sign or a name after it is not read as speech.",
+      "Spoken-line language: Lines in Latin and Arabic script are tagged with their language, and a Japanese quotation without its own full stop now continues correctly.",
+      "Mac: When a clip's own sound is set to be used as is, that sound is kept, also from the command line and with two-pass sampling.",
+      "Model files: When a prepared model is missing its manifest, FreeVideo fetches it instead of stopping, also on Mac and with long Windows paths.",
+      "Windows setup: Setup picks a Python that can load every module FreeVideo needs, so a Python whose ssl module cannot load is skipped. If the Python named in Settings cannot be used, setup says why.",
+      "Installation folders: When a folder in the installation cannot be read during a run, the page says so in plain words and gives the repair step.",
+      "Going back to this version: After going back from a later version, the app no longer prompts you to update to it; Settings still offers it. Cleanup keeps the later version's environment and launcher copy.",
+      "Long videos with their own sound: A part whose sound ends at the nearest audio sample after its last frame is no longer rejected after it is made.",
+      "Reports: The path of your home folder is hidden before the end of a log or program output goes into a report."
     ]
   },
   "zh": {
-    "summary": "0.6.26 去掉了模型并不需要的长度和数量上限，长提示词、所有角色和道具、全部字幕、接续段的全部参考图都会保留。同时，在 RTX 50 系显卡上，带多张参考图的视频第一次就能放下；长视频的每一段都保留主体；作品按输入的文字命名；并修复了重新配音、删除链接作品和从 0.7 退回的问题。",
+    "summary": "0.6.27 让图片页按一次“生成”就能出多张图，创作室的批量不再限个数，长视频的每一段都保留场景、镜头和声音，台词能识别更多文字的语言，并修复了安装、模型文件、报告，以及 Mac 上直接使用视频原声的问题。",
     "changes": [
-      "上限：提示词、分段提示词、项目名等文字全部保留，不限长度。图片提示词长度不限；模型只读了长描述或布局的一部分时，页面会在图片上注明。布局框、框内文字和 LoRA 触发词不限个数。",
-      "角色和道具：所有用 @ 提到的角色和道具都会写进请求。一次请求最多带 3 个角色的声音，这是模型能接受的上限；没带上声音的角色会在输入框里写明。",
-      "接续段：接续生成的一段会带上全部参考图和全部场景；参考已满时，节点上会写明哪些没有放进去。",
-      "不用提示词模型的长视频：每一段都保留描述开头写的主体；台词作为对白传给每一段，不再被画成屏幕上的文字。紧接在说话人句子后面的引号，也算作这个人的台词。",
-      "RTX 50 系显卡上的参考图：带多张参考图的视频按显存规划，第一次就能放下，重试更少。",
-      "作品名称：作品按输入的文字命名，不再显示写给模型的角色定义。长视频按它的描述命名，拼接的视频按第一段命名。",
-      "剪辑页配音：静音过一句后，“重新配音”恢复正常；被静音的句子重新写过后，音量恢复。从片段中间开始的选区，在听到的位置替换。字幕保留全部条目。给整段视频重做声音时覆盖全长；部分较长的视频因此要多生成一段，用时略长。",
-      "作品库：删除链接型作品只删链接，不会删掉它指向的作品；正在运行的请求还在读的链接作品会保留。删除作品或对话时，期间被重新用到的文件会保留。大图视图里作品名称保持清晰可读。",
-      "创作面板：分段之前，“生成”会等读出本机单段最长时长，等待时有提示。提示词框重新随文字增高；尺寸只填了一边时，填的值会保留。纯文字视频从第一遍接着做时，页面上会写明。",
-      "图片：图片模型和文字编码器的加载显示为“加载”阶段。Qwen-Image 2.1 安装时会在权重旁写入它的许可原文。",
-      "报告：导出报告在保存前列出全部文件，需要时可以加上最近的生成记录。超长文字不再拖慢错误面板和报告脱敏，含特殊字符的日志也能正常显示。Windows 安装失败时，会另存一份安装日志副本，把 FreeVideo 文件夹、用户文件夹、账号名和计算机名换成占位符，并提示附到报告之前先看一遍。",
-      "启动器和安装：分段生成的视频从开始到拼完都算在运行，关窗口、重启或更新前会先询问。成对的选项并排放不下时上下排列，不再从单词中间断开。Windows 安装时，若新环境的 Python 文件被其他程序占用，会等得更久。从 0.7 退回后，0.6 不再主动提示升级到 0.7，清理时也保留 0.7 的环境。"
+      "图片页：新增“生成方式”，可选“单张”或“批量”。批量时按一次“生成”会出多张图；“停止”会结束正在生成的这一张，并取消其余几张。批量结束后，页面会列出哪些图已完成，以及未完成的原因；历史记录里这一批只记一次。",
+      "创作室批量：一批可以放任意多个视频，超过 100 个也可以，每个结果都会保留。批量正在加入时可以点“停止加入”，停止后的提示会写明已加入几个视频。",
+      "分段生成的长视频：描述里写的场景、镜头和声音会保留在每一段，写在镜头和声音之后的场景也一样。事件比段数少的故事会分布到整个视频；第 1 段之后堆在一段里的故事会分到各段；分段结果中途截断时，故事也会完整保留。",
+      "长视频里的台词：分段时漏掉的台词会按顺序放回它自己那句之后。紧跟在说话人句子后面的引语，仍算这个人的台词；句子后面的招牌或名字不会被当成台词。",
+      "台词语言：拉丁字母和阿拉伯字母写的台词会标上对应的语言；没有句号的日文引语也能正确接续。",
+      "Mac：选择直接使用视频原声时，会保留这段原声，用命令行或两遍采样时也一样。",
+      "模型文件：准备好的模型缺少清单文件时，FreeVideo 会去获取它，不再停下；Mac 上和 Windows 长路径下也一样。",
+      "Windows 安装：安装程序会挑选能加载全部所需模块的 Python，ssl 等模块加载不了的会被跳过。设置里指定的 Python 用不了时，会写明原因。",
+      "安装文件夹：运行时如果安装里的某个文件夹读不了，页面会用直白的话说明，并给出修复步骤。",
+      "退回到这一版：从更新的版本退回后，页面不再主动提示更新到那个版本，设置里仍可选择。清理时会保留更新版本的运行环境和启动器副本。",
+      "带原声的长视频：某一段结束在最后一帧之后最近的音频采样点上时，生成后不会再被拒收。",
+      "报告：在把日志或程序输出的末尾放进报告之前，会先隐去用户主文件夹的路径。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.6.26",
+      "en": {
+        "summary": "0.6.26 removes limits the models do not need, so long prompts, all characters and props, every subtitle line and all reference pictures of a continued part are kept. It plans videos with many reference pictures to fit RTX 50-series cards on the first attempt, keeps a long video's subject in every part, names videos by what you typed, and fixes redubbing and linked creations.",
+        "changes": [
+          "Limits: Prompts, part prompts, project names and other text you write are kept whole, with no length limit. Image prompts of any length are accepted; when a model reads only part of a long description or layout, the page says so on the picture. Layout boxes, box words and LoRA trigger words have no count limit.",
+          "Characters and props: Every character and prop mentioned with @ is written into the request. A request carries up to three character voices, the most the model accepts; the prompt box names any character whose voice is left out.",
+          "Continued parts: A continued part takes every reference picture and every scene. When the references are full, the node says what was left out.",
+          "Long videos without the prompt model: Every part keeps the subject named at the start of the description, and spoken lines reach each part as dialogue instead of being drawn as on-screen text. A quotation that follows the speaker's sentence is read as that speaker's line.",
+          "Reference pictures on RTX 50-series cards: A video with many reference pictures is planned to fit in graphics memory on the first attempt, so fewer retries are needed.",
+          "Video names: A video is named by the words you typed, not by the character definitions written for the model. A long video is named by its description, and a joined video by its first part.",
+          "Voice in Edit: Redub works again after a line has been silenced, and a silenced line that is written again comes back at its volume. A selection that starts inside a clip is replaced where it is heard. Subtitles keep every line. Redoing the sound of a whole video covers its full length; for some longer videos this adds one more part and takes a little longer.",
+          "Library: Deleting a creation that is a link removes only the link, never the creation it points to, and a linked creation is kept while a running request still reads it. Deleting a work or conversation keeps any file that has gained a new use in the meantime. The large view keeps a work's name readable.",
+          "Create panel: Before splitting a video into parts, Generate waits until this computer's longest single part is known, and says so while it waits. The prompt box grows with its text again, and a size you typed on one side is kept while the other side is empty. A stopped text-only video that continues from its first pass now says so on the page.",
+          "Pictures: Loading the picture model and its text encoder is shown as the loading stage. Qwen-Image 2.1 installs its license text beside its weights.",
+          "Reports: Export report lists every file before it is saved and can add recent generation records when you choose. Long lines no longer slow down the error panel or report redaction, and logs that contain unusual characters are displayed. When Windows setup fails, it saves a copy of the setup log with the FreeVideo folder, your user folder, and the account and computer names replaced by placeholders, and asks you to look it over before attaching it to a report.",
+          "Launcher and setup: The launcher counts a video made in parts as running from start to finish, so closing, restarting or updating asks first. Paired choices that do not fit side by side are stacked instead of breaking a word. Windows setup waits longer while another program holds the new environment's Python file."
+        ]
+      },
+      "zh": {
+        "summary": "0.6.26 去掉了模型并不需要的长度和数量上限，长提示词、所有角色和道具、全部字幕、接续段的全部参考图都会保留。同时，在 RTX 50 系显卡上，带多张参考图的视频第一次就能放下；长视频的每一段都保留主体；作品按输入的文字命名；并修复了重新配音和删除链接作品的问题。",
+        "changes": [
+          "上限：提示词、分段提示词、项目名等文字全部保留，不限长度。图片提示词长度不限；模型只读了长描述或布局的一部分时，页面会在图片上注明。布局框、框内文字和 LoRA 触发词不限个数。",
+          "角色和道具：所有用 @ 提到的角色和道具都会写进请求。一次请求最多带 3 个角色的声音，这是模型能接受的上限；没带上声音的角色会在输入框里写明。",
+          "接续段：接续生成的一段会带上全部参考图和全部场景；参考已满时，节点上会写明哪些没有放进去。",
+          "不用提示词模型的长视频：每一段都保留描述开头写的主体；台词作为对白传给每一段，不再被画成屏幕上的文字。紧接在说话人句子后面的引号，也算作这个人的台词。",
+          "RTX 50 系显卡上的参考图：带多张参考图的视频按显存规划，第一次就能放下，重试更少。",
+          "作品名称：作品按输入的文字命名，不再显示写给模型的角色定义。长视频按它的描述命名，拼接的视频按第一段命名。",
+          "剪辑页配音：静音过一句后，“重新配音”恢复正常；被静音的句子重新写过后，音量恢复。从片段中间开始的选区，在听到的位置替换。字幕保留全部条目。给整段视频重做声音时覆盖全长；部分较长的视频因此要多生成一段，用时略长。",
+          "作品库：删除链接型作品只删链接，不会删掉它指向的作品；正在运行的请求还在读的链接作品会保留。删除作品或对话时，期间被重新用到的文件会保留。大图视图里作品名称保持清晰可读。",
+          "创作面板：分段之前，“生成”会等读出本机单段最长时长，等待时有提示。提示词框重新随文字增高；尺寸只填了一边时，填的值会保留。纯文字视频从第一遍接着做时，页面上会写明。",
+          "图片：图片模型和文字编码器的加载显示为“加载”阶段。Qwen-Image 2.1 安装时会在权重旁写入它的许可原文。",
+          "报告：导出报告在保存前列出全部文件，需要时可以加上最近的生成记录。超长文字不再拖慢错误面板和报告脱敏，含特殊字符的日志也能正常显示。Windows 安装失败时，会另存一份安装日志副本，把 FreeVideo 文件夹、用户文件夹、账号名和计算机名换成占位符，并提示附到报告之前先看一遍。",
+          "启动器和安装：分段生成的视频从开始到拼完都算在运行，关窗口、重启或更新前会先询问。成对的选项并排放不下时上下排列，不再从单词中间断开。Windows 安装时，若新环境的 Python 文件被其他程序占用，会等得更久。"
+        ]
+      }
+    },
     {
       "product_version": "0.6.25",
       "en": {
@@ -422,43 +459,6 @@
           "显存：显存较小的显卡带参考图生成图片时，不再因为未计入已在显卡上的文本编码器而在开始前被拒绝。",
           "界面文字：引号里的名称和档位名在显示时不再被拆到两行；更多中文提示改用书面用语；统一了几处英文说法；没有“提交问题”键的失败提示会写明下一步；图像视图里模型下载失败的提示会完整显示，布局限制类的报错不再提供报告。",
           "其他修复：创作面板里对比的分界线会跟着拖动，不再停在中间；兼容性提示在收到无法读取的回复时会直接说明，连续失败只保留最新一行；Windows 崩溃时的提示卡会写出 Windows 记录的模块；离线安装包说明在各语言中都使用下载页上的文件名。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.14",
-      "en": {
-        "summary": "0.6.14 makes the first upscale download about 300 MB instead of 26 GB, lets the Fast level finish videos on 8 GB Windows graphics cards, lets more video players fill the window with volume and speed controls, keeps Windows setup going when security software briefly blocks a file, removes more personal details from reports, explains more errors, and fixes many layout problems.",
-        "changes": [
-          "Upscaling: the first upscale of a finished video downloads about 300 MB of prepared sampling caches instead of 26 GB of original model files, and the \"Upscale to …\" option is offered in the menu again.",
-          "Fast level: The Fast level now finishes videos on 8 GB Windows graphics cards instead of failing at the last step. On Macs with Apple M1–M5 chips and at least 16 GB of unified memory, the Fast level is also available. On FP8 installations, the Fast level is shown as unavailable with the reason and the download size, and the launcher offers the model it needs; on workstation cards it says the other levels are about 5% slower with that model.",
-          "Windows installation: setup checks the Visual C++ runtime before it first loads PyTorch. When Windows or security software briefly blocks a Python file, a package file or the new launcher, the step is tried again before it stops, and the card then names the blocked file. A graphics card that FreeVideo does not support is named as such instead of asking for a driver update, and a folder name in the install location that Windows does not accept is pointed out, with its position and the kind of problem, before installing starts.",
-          "Privacy in reports: diagnostic reports and problem reports remove user folder names from more kinds of paths, such as a path right after a colon or a user folder on a network share, and diagnostic reports also remove email addresses and sign-in details. In reports and download failure records, addresses on model and code hosting sites keep only the site name, except for FreeVideo's own files.",
-          "Prompt enhancement: When a prompt enhancement request is too long, the message now says about how far over the limit it is. A rewrite that runs past its length limit is reported separately. Writing a prompt from an image or video in the create panel works again; it had stopped with \"Could not read this image\".",
-          "Starting, memory and disk: a video started right after FreeVideo starts no longer waits about 15 seconds, and two-pass videos reach the second pass and decoding sooner, as the upscaler file is no longer re-checked in full each time. A request that is too large for the memory free on the computer is now declined at the start, with the amount it needs, instead of stopping after most of its time has been spent. Downloads that fail their check no longer pile up on disk: at most the newest copy of each file is kept, and none once the right file is in place.",
-          "Errors with reasons: an image that fails without a known cause names the step it stopped at and still offers a report, a failed video in Autopilot names a recognized cause such as too little graphics memory, and an image model file that cannot be written is named with the reason. In the editor, a request that could not be completed says which step failed, and a file that is in use or cannot be read is named as the cause. Results and reports also say when the graphics card's power limit held its clock down, and whether other work on the card came from FreeVideo or another program.",
-          "Video players: videos in the create panel, node results and Autopilot can be enlarged to fill the window, and these players and the library's have volume and playback speed controls. On the position bar, the arrow keys move 1 second back or forward (5 seconds with Shift), and Home and End go to the start and the end, in all of these players.",
-          "Create panel: the Media window no longer overlaps the size and duration settings when you have many characters, scenes or props, and the added images are shown in full. The quality levels can be chosen from the keyboard alone (Tab, the arrow keys, Home and End), a screen reader reads them as one group, and when continuing a video or wired nodes make the quality fixed, the greyed-out levels say why on hover. With a workflow that sets its own step counts, moving to Generate with the keyboard no longer shifts the settings column up or leaves an unreachable strip below it.",
-          "Editor: in every interface language the generation bar fits the room it has, drop-down lists open in front and work with the keyboard, and names in its windows, track names and the time on Generate are no longer cut short. Notices are easier to close on touch screens and keep Report a problem whole, and empty edits that were never named are cleared away.",
-          "Panels and interface text: small windows, trays, drawers, the shortcut sheet and the command palette are always opaque, and so are side panels when glass effects are off or transparency is reduced. More Chinese messages use formal written wording. The image text layer and share cards display Traditional Chinese, Korean, Vietnamese, Thai, Arabic, Persian and Hindi correctly; add Arabic, Persian and Hindi text in the text layer, because smart editing cannot draw them correctly yet.",
-          "Other fixes: a first launch no longer shows the what's-new tour as an upgrade; each Generate is one row in the jobs list; cancelling a file picker no longer closes its view; a cast card's face close-up shows the whole head. Launcher messages name their buttons exactly, and button names no longer wrap in narrow windows. With ComfyUI started without the launcher, clearing the cache, pack downloads and the cleanup after deleting a work use the FreeVideo folder, and a downloaded Fast level is no longer reported missing; FreeVideo uses only the graphics cards in CUDA_VISIBLE_DEVICES."
-        ]
-      },
-      "zh": {
-        "summary": "0.6.14 第一次放大视频只需下载约 300 MB，不再下载 26 GB；极速档在 8 GB 显存的 Windows 显卡上可以完整生成；更多视频播放器可以放大铺满窗口，并可以调节音量和播放速度；安全软件短暂拦住文件时，Windows 安装会自动重试，不再直接中断；报告中会去掉更多个人信息；更多错误会说明原因；并修复了多处排版问题。",
-        "changes": [
-          "放大：第一次放大已完成的视频时，只需下载约 300 MB 的采样缓存，不再下载 26 GB 的原始模型文件；菜单里重新提供“放大到 …”选项。",
-          "极速档：极速档在 8 GB 显存的 Windows 显卡上可以完整生成视频，不再在最后一步失败。搭载 Apple M1–M5 芯片、统一内存 16 GB 及以上的 Mac 也可以使用极速档。FP8 安装上，极速档会显示为不可用，并写明原因和下载量，启动器提供所需的模型；工作站显卡上会说明换用后其他档位约慢 5%。",
-          "Windows 安装：安装会在第一次载入 PyTorch 之前检查 Visual C++ 运行库。Windows 或安全软件短暂拦住 Python 文件、软件包文件或新版启动器时，会先自动重试，仍未成功才停下，并在卡片上写明是哪个文件。FreeVideo 不支持的显卡会直接说明，不再提示更新驱动；安装位置中有 Windows 不接受的文件夹名时，会在开始安装前指出是第几个文件夹名、哪种问题。",
-          "报告中的隐私：诊断报告和提交的问题会从更多写法的路径中去掉用户文件夹名，例如紧跟在冒号后的路径和网络共享上的用户文件夹；诊断报告也会去掉邮箱地址和登录信息。报告和下载失败记录中，模型和代码托管网站上的地址只保留网站名，FreeVideo 自己的文件地址除外。",
-          "提示词增强：提示词增强的请求过长时，提示会写明大约超出上限多少；改写结果超出长度上限时会单独提示。创作面板里由图片或视频生成提示词恢复正常，之前会提示“无法读取这张图片”。",
-          "启动、内存与磁盘：FreeVideo 刚启动时发视频，不再先等约 15 秒才开始；两遍生成的视频进入第二遍和解码更快，因为放大模型文件不再每次都完整重新校验。请求太大、电脑可用内存放不下时，现在会在开始时就停下并说明需要多少内存，不再跑了大半时间才中途停止。校验未通过的下载副本不再在磁盘上越积越多：每个文件最多保留最新的一份，装好正确的文件后全部删除。",
-          "出错时说明原因：图片没有具体原因而失败时，会写明停在哪一步，并可下载报告；AI 全自动里视频失败时，会说明显存不足等能识别的原因；图像模型文件未能写入时，会写明哪个文件和原因。剪辑页里请求未能完成时，会说明是哪一步未完成；文件被占用、无法读取等原因会直接说明。结果和报告还会说明显卡是否因功耗上限降低了频率，以及显卡上的其他任务来自 FreeVideo 还是其他程序。",
-          "视频播放器：创作面板、节点结果和 AI 全自动对话里的视频可以放大铺满窗口，这些播放器和作品库里的视频都可以调节音量和播放速度。在位置条上，方向键后退或前进 1 秒，按住 Shift 为 5 秒，Home、End 跳到开头和结尾，这些播放器都一样。",
-          "创作面板：角色、场景、道具较多时，素材窗口不再与下方的画幅和时长设置重叠，已添加的素材缩略图完整显示。质量档位可以只用键盘选择（Tab、方向键、Home 和 End），读屏器按一组单选朗读；续写视频或节点连线使质量不能修改时，变灰的档位在悬停时说明原因。工作流带自定义步数时，用键盘移到“生成”键不再让设置栏往上跳，也不会在栏底留出一段滚不到的空白。",
-          "剪辑页：任何界面语言下，生成栏都按实际空间排版，下拉列表显示在最前面并可用键盘操作；各窗口里的名称、轨道名称和“生成”键上的时间不再被截断。触屏上提示更容易关闭，“提交问题”键完整显示；未命名的空白剪辑会自动清理。",
-          "面板和界面文字：小窗口、托盘、抽屉、快捷键表和命令面板一律不透明，关闭玻璃效果或减少透明度时侧栏也不透明。更多中文提示改用书面用语。图片文字层和分享卡片可以正常显示繁体中文、韩文、越南语、泰语、阿拉伯语、波斯语和印地语；阿拉伯语、波斯语和印地语请在文字层中添加，智能编辑目前还不能正确绘制这三种文字。",
-          "其他修复：第一次启动不再把新功能介绍当作升级显示；任务列表里每次“生成”只占一行；取消选择文件不再关闭打开它的视图；角色卡的面部特写显示完整的头部。启动器提示中的按钮名称与实际按钮一致，窄窗口里按钮名称不再折行。在自己的 ComfyUI 中使用时，清除缓存、下载各类包和删除作品后的清理都作用于 FreeVideo 的安装目录，下载完成的极速档也不再被报告缺少文件；FreeVideo 只使用 CUDA_VISIBLE_DEVICES 列出的显卡。"
         ]
       }
     }

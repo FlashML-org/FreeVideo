@@ -14,11 +14,15 @@ REF_FIELDS = ('subject_definitions', 'summary', 'retention_analysis', 'detailed_
               'overall_soundscape', 'non_diegetic_music')
 
 
+# The longest description the prompt model takes (the page and the chain runner say too_long past it).
+PROMPT_CHARS = 12000
+
+
 def request(value):
     if not isinstance(value, dict):
         raise ValueError('invalid_request')
     prompt, seconds, media = value.get('text'), value.get('seconds'), value.get('media', [])
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 12000:
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > PROMPT_CHARS:
         raise ValueError('invalid_prompt')
     if value.get('target', 'video') not in ('video', 'image'):
         raise ValueError('invalid_request')
@@ -205,11 +209,12 @@ CHECKS = {
     'answer_count': 'structure', 'answer_fields': 'structure', 'answer_error': 'structure',
     'split_not_text': 'structure', 'split_sections': 'structure', 'split_event_repeats_shared': 'structure',
     'split_action_placed_twice': 'structure', 'split_empty_part': 'structure', 'parts_count': 'structure',
+    'split_dropped_tail': 'structure',
     'timestamp_not_before_duration': 'timing', 'timing_lost': 'timing',
     'picture_index_out_of_range': 'media', 'unsupported_audio_video_reference': 'media',
     'missing_picture_reference': 'media',
     'missing_text': 'text', 'split_text_changed': 'text', 'reverse_line_missing': 'text',
-    'split_lines_order': 'dialogue',
+    'split_lines_order': 'dialogue', 'split_unknown_line': 'dialogue',
 }
 
 
@@ -445,11 +450,18 @@ def continued(scene, match):
     The sentence between the two quotes holds only the speaker and the verb, and the speaker is someone (not "Nobody
     answers."). The quote must end with punctuation of its own, as a spoken line does, so a name after it stays as it
     is: "Hi," Mia said. "Moby Dick" lies there. So does a sign the words after it describe: "OPEN!" glowed over the
-    door, "NO ENTRY!" is painted on it, “出口。”两个大字亮着, “小心地滑！”的牌子倒了.
+    door, "NO ENTRY!" is painted on it, “出口。”两个大字亮着, “小心地滑！”的牌子倒了. Japanese 「」 need no mark of
+    their own (see below).
     """
     words = next(group for group in match.groups() if group is not None).strip()
     after = scene[match.end():]
-    if words[-1] not in '.!?…,。！？，～~' or (words[-1] == '.' and re.match(r'[ \t]+[a-z]', after)):
+    # Japanese leaves the full stop out of 「」: 「走ろう」と彼は言った。「早く」 goes on without one, when the quote
+    # ends the sentence or is said (と, って); a name stays as it is: 「ゆきかぜ」は港にいる, 「出口」の看板, 「ゆきかぜ」という
+    # 船, と呼ばれる, と「はやて」, との, とか, っていう.
+    japanese = (match.group(0)[0] in '「『' and re.match(
+        r'[ \t]*(?:$|[。、！？!?]|と(?!い[うっわ]|呼|名|書|記|[「『]|の|か)|って(?!いう|呼))', after)
+                and re.search('[\u3040-\u30ff]', scene[max(0, match.start() - 64):match.end()]))
+    if words[-1] not in '.!?…,。！？，～~' and not japanese or (words[-1] == '.' and re.match(r'[ \t]+[a-z]', after)):
         return False
     if after.startswith('的') or re.search(NOUNS + '|字', re.split(r'[.!?;。！？；\n]', after, maxsplit=1)[0], re.I):
         return False
@@ -585,11 +597,12 @@ def dialogue(text, scene):
     the user's own words and punctuation are restored. On-screen text stays quoted.
     """
     lines = spoken_lines(scene) if isinstance(scene, str) else []
+    around = scene if isinstance(scene, str) else ''  # a line that does not show its language takes the scene's
     by_words = {plain(line): line for line in lines}
     single = len(set(by_words)) == 1
     def tag(match):
         body = match.group(1).strip()
-        return '<d>[%s] %s</d>' % (language(body), body)
+        return '<d>[%s] %s</d>' % (language(body, around), body)
     # <d>speech</d> without a language, or <en>speech</en>-style tags.
     text = re.sub(r'<d>(?!\s*\[)\s*([^<\n]{1,400}?)\s*</d>', tag, text)
     text = re.sub(r'<(?:en|zh|ja|ko|cn)>\s*([^<\n]{1,400}?)\s*</(?:en|zh|ja|ko|cn)>', tag, text)
@@ -620,9 +633,9 @@ def dialogue(text, scene):
         else:
             lead = ''.join(pieces)[-24:]
             speaker = '' if re.search(r'\(S\d+(?:,S\d+)*\)[^()<]{0,16}$', lead) else '(S1) ' if single else ''
-            replacement = '%s<d>[%s] %s</d>' % (speaker, language(line), line)
+            replacement = '%s<d>[%s] %s</d>' % (speaker, language(line, around), line)
             gloss = re.match(r'\s*\([A-Za-z][^()\n]{0,80}\)', text[match.end():])
-            if gloss and language(line) != 'English':
+            if gloss and language(line, around) != 'English':
                 # A translation gloss after the line would be read as more speech.
                 pieces.append(replacement)
                 position = match.end() + gloss.end()
@@ -639,7 +652,8 @@ def dialogue(text, scene):
         # Last resort after the worker's retry: never drop the user's dialogue silently.
         ids = [int(n) for n in re.findall(r'\(S(\d+)', text)]
         speaker = 'S%d' % (max(ids) + 1 if ids else 1)
-        said = ' '.join('The speaker (%s) says: <d>[%s] %s</d>' % (speaker, language(line), line) for line in missing)
+        said = ' '.join('The speaker (%s) says: <d>[%s] %s</d>' % (speaker, language(line, around), line)
+                       for line in missing)
         found = re.search(r'(?m)^overall_soundscape:', text)
         end = found.start() if found else len(text)
         text = text[:end].rstrip() + ' ' + said + ('\n\n' + text[end:] if end < len(text) else '')
@@ -704,7 +718,7 @@ def user_text(value):
     lines = spoken_lines(value['text'])
     if lines:
         text += '\n\nSpoken lines to keep verbatim inside <d>[Language] ...</d>:\n' + '\n'.join(
-            '- [%s] %s' % (language(line), line) for line in lines)
+            '- [%s] %s' % (language(line, value['text']), line) for line in lines)
     return text
 
 
@@ -972,6 +986,8 @@ def validate_answers(answers, value):
 #
 # The small local model only sorts the events: spoken lines become placeholders it places, and the shared
 # description, the sound sections and the words themselves are put back by code, so they cannot drift.
+# As many parts as a long video can have (chain_plan.MAX_PARTS; a test keeps them equal). The worker process does
+# not import chain_plan, which reads web/chain_rules.js.
 SPLIT_MAX_PARTS = 8
 # Asking for no pause, or for everything in progress to keep going, makes the model keep talking past the
 # seam with invented words; the plain sentence keeps the picture going without that.
@@ -985,7 +1001,7 @@ def split_request(value):
     text, seconds = value.get('text'), value.get('seconds')
     if type(value.get('continued', False)) is not bool:
         raise ValueError('invalid_request')
-    if not isinstance(text, str) or not text.strip() or len(text) > 12000:
+    if not isinstance(text, str) or not text.strip() or len(text) > PROMPT_CHARS:
         raise ValueError('invalid_prompt')
     if (not isinstance(seconds, list) or not 2 <= len(seconds) <= SPLIT_MAX_PARTS or
             any(type(s) not in (float, int) or not math.isfinite(s) or not 1 <= s <= 60 for s in seconds)):
@@ -1045,36 +1061,58 @@ def split_instruction(value):
         rows.append(f'Part {i}: {start:.0f}-{start + length:.0f} s')
         start += length
     opening = 'continues an earlier video' if value.get('continued') else 'is the opening'
+    # Without spoken lines the markers go unmentioned: told about them, the model adds one with a note on it.
+    spoken = bool(part_source(value['text'])[2])
+    markers = """; the
+[L] markers and how someone speaks belong in the parts""" if spoken else ''
+    lines = """
+The markers [L1], [L2], ... are all the words spoken in the video; their speaking time is given. Copy each
+marker once, in order, into the part where it is said, together with the words that bring it in, as "he
+nods and says [L2]." or "她点点头说 [L2]。"; spread them so each part's speech fits its seconds.""" if spoken else ''
+    example = ("""She waves and shouts [L1], runs to the end of the pier and jumps
+into the sea. Speaking time: [L1] 2 s""" if spoken else """She waves, runs to the end of the pier and jumps
+into the sea.""")
+    first = 'She waves and shouts [L1], then' if spoken else 'She waves, then'
     return f"""A long video is made of {count} parts generated one after another; each part continues where the
 previous one ended. Sort the user's description into what stays the same and what happens in each part:
 {chr(10).join(rows)}
 Shared: only what stays the same in every part: who is in the scene and how they look, the place, the
 lighting, the camera framing, the style and the background sound. Copy these words from the description.
-Leave out every action, movement, event and change, camera moves, anything that only appears later, every
-[L] marker and all talking: how someone speaks belongs next to their marker. Shared never retells the story.
+Leave out every action, movement, event and change, camera moves and anything that only appears later{markers}. Shared never retells the story.
 Part N: only what happens during that part, in the order of the description, so each action happens
 once. Part 1 {opening}; each later part picks up where the previous part ended. When the story is
 shorter than the video, the later parts carry it on with a simple new development that follows from it,
-such as a next small action or a new view of the scene; they never repeat an earlier action and add no
-speech. Every part has something of its own.
-The markers [L1], [L2], ... stand for spoken lines; their speaking time is given. Put each marker in
-exactly one part, in order, where it is said, as "he says [L2]" or "她说 [L2]"; spread them so each
-part's speech fits its seconds. Do not write any other speech: nobody talks, keeps talking or goes
-on speaking except at a marker.
+such as a next small action or a new view of the scene; they never repeat an earlier action. Every part
+has something of its own.{lines}
 Example for a 2-part video. Description: A girl in a yellow raincoat stands on a wooden pier at dawn,
-filmed in a wide shot, gulls crying. She waves and shouts [L1], runs to the end of the pier and jumps
-into the sea. Speaking time: [L1] 2 s
+filmed in a wide shot, gulls crying. {example}
 Shared: A girl in a yellow raincoat on a wooden pier at dawn, filmed in a wide shot, gulls crying.
-Part 1: She waves and shouts [L1], then starts running along the pier.
+Part 1: {first} starts running along the pier.
 Part 2: She reaches the end of the pier and jumps into the sea.
 Write in the language of the description. Answer with exactly these lines and nothing else:
 Shared: ...
 {chr(10).join(f'Part {i}: ...' for i in range(1, count + 1))}"""
 
 
+def line_ends(line):
+    """Whether a spoken line ends with its own full stop, question or exclamation mark."""
+    return re.sub(r'<[^>]{1,24}>', '', line).strip(' "”“」『』「\'’')[-1:] in SENTENCE_END
+
+
+def ended_lines(body, lines):
+    """The description with a full stop after the marker of a line that ends its sentence, when another follows: a
+    marker swallows the mark with its line, and "says [L1] The potter" reads to the model as one sentence it may
+    leave out whole."""
+    def mark(match):
+        if not line_ends(lines[int(match.group(1)) - 1]):
+            return match.group(0)
+        return match.group(0) + ('。' if wide(lines[int(match.group(1)) - 1]) else '.')
+    return re.sub(r'\[L(\d+)\](?=\s+[A-Z]|\s*[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af])', mark, body)
+
+
 def split_user_text(value):
     body, _, lines = part_source(value['text'])
-    text = f'Description of the whole {sum(value["seconds"]):.0f}-second video:\n{body}'
+    text = f'Description of the whole {sum(value["seconds"]):.0f}-second video:\n{ended_lines(body, lines)}'
     if lines:
         text += '\n\nSpeaking time: ' + ', '.join('[L%d] %.0f s' % (i, max(1, speech_seconds(line)))
                                                  for i, line in enumerate(lines, 1))
@@ -1087,11 +1125,13 @@ def split_answer(text, count):
     text = text.strip().strip('`').strip()
     found = list(re.finditer(r'(?m)^[ \t*#]*(Shared|Part[ \t]+(\d+))[ \t*]*[:：]', text))
     names = [m.group(2) or 'shared' for m in found]
-    if names != ['shared'] + [str(i) for i in range(1, count + 1)] or text[:found[0].start()].strip(' \t\n*#'):
+    # An answer that stops after the last part with something to tell leaves the later parts empty.
+    if (not 1 < len(names) <= count + 1 or names != ['shared'] + [str(i) for i in range(1, len(names))]
+            or text[:found[0].start()].strip(' \t\n*#')):
         raise InvalidOutput('split_sections')
     ends = [m.start() for m in found[1:]] + [len(text)]
     values = [' '.join(text[m.end():end].split()).strip('* ') for m, end in zip(found, ends)]
-    return values[0], values[1:]
+    return values[0], values[1:] + [''] * (count + 1 - len(names))
 
 
 def place_lines(body, lines, seconds):
@@ -1100,6 +1140,8 @@ def place_lines(body, lines, seconds):
     A line starts halfway between where an even spread of the speech puts it and where it stands in the
     story between the first and the last line; a line that would run into the next part starts early enough to fit.
     """
+    if not lines:
+        return []
     total, lengths = sum(seconds), [max(1., speech_seconds(line)) for line in lines]
     ends = [sum(seconds[:i + 1]) for i in range(len(seconds))]
     gap = max(0., total - sum(lengths)) / len(lines)
@@ -1120,6 +1162,11 @@ def place_lines(body, lines, seconds):
         placed.append(part)
         clock = start + length
     return placed
+
+
+def weight(piece, lines):
+    """How much time a piece of story takes: its words, with its spoken lines put back."""
+    return len(re.sub(r'\[[LP](\d+)\]', lambda m: lines[int(m.group(1)) - 1], piece))
 
 
 def spoken(line, words):
@@ -1160,11 +1207,146 @@ def action(words):
     return len(words) >= (6 if re.search('[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]', words) else 12)
 
 
+# A sentence is about the shot or the sound only when that is what it says from its start: a label ("Sound:",
+# "声音："), a framing ("Static medium shot", "A close-up of ...", "The shot is a static medium shot", "Filmed in a
+# medium shot", "固定中景", "特写镜头对准碗", "采用中景") or the camera as the subject of a camera move ("The camera
+# follows ...", "镜头在低处从侧面跟拍"). The same words inside a story sentence keep it story ("He takes a long shot at
+# the goal.", "她把镜头对准窗外", "镜头前的她摇了摇头", "镜头里她慢慢转过身去", "远景处一只鸟飞过"): taken for the shot, it
+# would stay in Shared and the action would repeat in every part. So does someone acting after a framing ("Close-up,
+# she lifts the bowl.", "Wide shot, a boat drifts across the lake.", "特写，她把碗举到灯下。"): the framing clause is the
+# shot and stays in Shared where the model put it, the action is story and is told once.
+SHOT_LABEL = re.compile(r'^\W*(?:sounds?|audio|camera|shot|framing|声音|音效|镜头|拍摄)\s*[:：]', re.I)
+FILMING = re.compile(
+    r'^\W*(?:(?:an?|the|one)\s+)?(?:(?:static|fixed|steady|slow|extreme|wide|medium|long|full|tracking|aerial'
+    r'|establishing|overhead|handheld|low-angle|high-angle)[- ])*(?:(?:wide|medium|close|long|full|tracking|aerial'
+    r'|establishing|overhead|handheld|low-angle|high-angle|two)[- ]shots?|two-shots?'
+    r'|close-ups?(?!\s+(?:photos?|photographs?|pictures?|images?|portraits?)\b))\b'
+    r'|^\W*(?:an?\s+)?(?:static|fixed|locked-off|handheld|steady) camera\s*(?:[,.;:]|$)'
+    r'|^\W*the (?:shot|framing) is\b|^\W*(?:filmed|shot|framed) (?:in|as|from|with) (?:an?|one) \w'
+    r'|^\W*(?:(?:采用|使用)?(?:一个|一组)?(?:固定|静止|手持)?的?(?:大?特写|中近景|中景|近景|远景|全景|俯拍|仰拍|航拍)(?:镜头)?'
+    r'|(?:固定|跟拍|手持)镜头)(?![处里中上下内外前])(?:[^了着过]|过(?=渡))*$',
+    re.I)
+# The camera as the subject, then a camera move.
+CAMERA_MOVE = re.compile(
+    r'^\W*(?:the\s+|an?\s+)?(?:(?:static|fixed|handheld|steady)\s+)?camera\s+(?:(?:slowly|then|gently|now|also)\s+)?'
+    r'(?:follows|tracks|pans|tilts|zooms|dollies|pushes|pulls|moves|circles|orbits|holds|stays|rises|cranes|drifts'
+    r'|is (?:static|still|fixed|handheld|locked-off))\b'
+    r'|^\W*(?:一个)?镜头(?![前里外中内上下])[^。！？，,]{0,12}?(?:跟拍|跟随|推近|推进|拉远|拉近|拉开|摇向|下移|上移|移向|移到'
+    r'|环绕|俯拍|仰拍|固定|对准|定格|慢慢|缓缓)', re.I)
+# Someone or something other than the camera doing something in the same sentence: "The camera moves to her face and
+# she smiles.", "Close-up, she lifts the bowl.", "Wide shot, a boat drifts across the lake.", "特写，她把碗举到灯下。"
+# A pronoun counts where a clause starts ("A close-up of the bowl she made." is the shot); a word ending in s after
+# "the/a + noun" counts when more words follow it and the word before it is not a preposition ("Medium shot, a woman
+# with glasses.", "Static medium shot, the soft morning tones." are the shot, "Medium shot, a woman with glasses sits
+# down." is story). A short action that ends the sentence ("Wide shot, the wind howls.") stays with the shot. A noun and a word ending in s with words after them can
+# still be a noun ("Wide shot, the harbour lights glow."): taken for story, the framing clause still stays and only
+# the rest is told once.
+BY = r'(?:with|of|in|on|at|by|from|for|under|over|near|behind|beside|and|or)\b'
+ACTOR = re.compile(r"(?:^|[,;:]|\b(?:and|while|as|when|until|before|after|then))\s*(?:he|she|they|we|you)\s+[a-z']+"
+                   r"|\b(?:and|while|as|when|until|before|after|then)\s+(?:the|an?|his"
+                   r"|her|their|its)\s+(?!camera\b)[a-z-]+\s+[a-z]+(?:s|ed)\b"
+                   r"|[,;]\s*(?:the|an?|his|her|their|its)\s+(?!camera\b)(?:[a-z-]+\s+){0,3}?(?!%s)[a-z-]+\s+"
+                   r"(?!is\b|was\b|has\b)[a-z]*[a-rt-z]s\s+\w|[，,；;]\s*[他她它](?!们?的)" % BY, re.I)
+# The first sentence after the shot and the sound is the scene when it brings someone or something in.
+BRINGS_IN = re.compile(r'\W*(?:an?|one|two|three)\s|\W*[一两三](?:[位个只名群艘座片辆条张对家棵间所块头匹排盏扇道]|人)', re.I)
+
+
+def filming(sentence):
+    """A sentence about the shot or the sound ("Static medium shot", "The camera follows...", "Sound: ...",
+    "镜头从侧面跟拍"), not story. Only these: "She picks up the camera." and "Close-up, she lifts the bowl." are story."""
+    sentence = sentence.strip()
+    return bool(SHOT_LABEL.search(sentence) or (FILMING.search(sentence) or CAMERA_MOVE.search(sentence))
+                and not ACTOR.search(sentence))
+
+
 def quiet(body):
     return '画面继续，没有人说话。' if language(body) == 'Chinese' else 'The scene goes on and nobody speaks.'
 
 
-def validate_split(text, value, *, strict=False):
+def sentence_words(text):
+    """What two wordings of one sentence share: words of three letters or more, or pairs of Chinese, Japanese or
+    Korean characters."""
+    text = re.sub(r'\[[LP]\d+\]', ' ', text)
+    if wide(text):
+        letters = plain(text)
+        return {letters[i:i + 2] for i in range(len(letters) - 1)}
+    return {word for word in re.findall(r'[^\W\d_]{3,}', text.lower())}
+
+
+def sources(pieces, told, common=frozenset(), marked=None):
+    """For each piece, the description sentence (an index into told, their sentence_words) most of its words come
+    from, or None. A piece as near to two sentences as to each other (the description says nearly the same thing
+    twice) takes the first of them after the sentence the pieces before it came from, so each is taken in turn.
+    Common words (in told already without them) do not count. Given marked (the sentence of each spoken line), a
+    piece with a line's marker comes from that line's sentence."""
+    found, last = [], -1
+    for piece in pieces:
+        line = re.search(r'\[L(\d+)\]', piece) if marked else None
+        if line and int(line.group(1)) <= len(marked) and marked[int(line.group(1)) - 1] is not None:
+            found.append(marked[int(line.group(1)) - 1])
+            last = found[-1]
+            continue
+        words = sentence_words(piece) - common
+        share = [len(words & each) / len(words) for each in told] if len(words) >= 2 and told else [0.]
+        if max(share) < .5:
+            found.append(None)
+            continue
+        ties = [index for index, each in enumerate(share) if each == max(share)]
+        found.append(next((index for index in ties if index > last), ties[-1]))
+        last = found[-1]
+    return found
+
+
+def put_back_lines(events, body, lines, *, strict=False):
+    """The events with every spoken line in them once, in order: a line the model left out goes back right after
+    the model's wording of the sentence the line ends, so where the line is said still follows where the model put
+    that moment. Each sentence of a part is taken for the description's sentence most of its words come from. When
+    the model left that sentence out too, or the line opens it ("Hello," she says.), the line goes before the next
+    sentence the model kept, or after the one before. None when none is found between the lines around it; the lines
+    are then placed by speaking time. Strict takes only the line's own sentence: a part that lost it lost story too,
+    and the model is asked again.
+
+    A line put back stands as [P]: the model's sentence may have lost the words that bring it in.
+    """
+    where = {int(n): part for part, event in enumerate(events) for n in re.findall(r'\[L(\d+)\]', event)}
+    missing = [n for n in range(1, len(lines) + 1) if n not in where]
+    if not missing:
+        return events
+    told = [sentence_words(sentence) for sentence in sentences(body, lines)]
+    marked = [next((i for i, sentence in enumerate(sentences(body, lines)) if '[L%d]' % n in sentence), None)
+              for n in range(1, len(lines) + 1)]
+    events = [sentences(event) for event in events]
+    for number in missing:
+        index = marked[number - 1]
+        if index is None:
+            return None
+        low = max([part for n, part in where.items() if n < number], default=0)
+        high = min([part for n, part in where.items() if n > number], default=len(events) - 1)
+        where_at = [(part, at) for part in range(len(events)) for at in range(len(events[part]))]
+        traced = sources([events[part][at] for part, at in where_at], told)
+        found = [(told_at, part, at) for told_at, (part, at) in zip(traced, where_at) if low <= part <= high]
+        # Each model sentence comes from one description sentence (sources), so it takes only that one's lines.
+        own = [(part, at + 1) for told_at, part, at in found if told_at == index]
+        later = [(told_at, part, at) for told_at, part, at in found if told_at is not None and told_at > index]
+        earlier = [(told_at, part, at + 1) for told_at, part, at in found if told_at is not None and told_at < index]
+        if own:
+            part, at = own[-1]
+        elif strict:
+            return None
+        elif later:
+            _, part, at = min(later)
+        elif earlier:
+            _, part, at = max(earlier)
+        else:
+            return None
+        while at < len(events[part]) and re.fullmatch(r'\[[LP]\d+\]', events[part][at]):
+            at += 1  # After a line already put back there.
+        events[part].insert(at, '[P%d]' % number)
+        where[number] = part
+    return [('' if wide(' '.join(pieces)) else ' ').join(pieces) for pieces in events]
+
+
+def validate_split(text, value, *, strict=False, notes=None):
     """Part texts built from the model's sorting; every spoken line kept once, in order.
 
     Shared is what every part repeats, so an action in it is played again in every part: words of Shared
@@ -1173,31 +1355,71 @@ def validate_split(text, value, *, strict=False):
     answer in another language than the description. Strict also fails on such words, on a part with
     nothing of its own and on lines not placed once and in order, so the model can be asked again;
     otherwise a misplaced line is placed by speaking time and an empty later part carries on quietly.
+    A story told in fewer parts than the video has is spread over the video (notes['spread'] says so).
     """
     body, sound, lines = part_source(value['text'])
     shared, events = split_answer(text, len(value['seconds']))
+    written = shared  # Before story is taken out of it: what the model held in Shared it did not leave out.
+    def known(event):
+        # A marker for a line the description does not have is the model writing about markers, not story: strict
+        # asks again, otherwise the marker and what follows it in that part go.
+        for match in re.finditer(r'\[L(\d+)\]', event):
+            if not 1 <= int(match.group(1)) <= len(lines):
+                if strict:
+                    raise InvalidOutput('split_unknown_line')
+                return event[:match.start()].strip()
+        return event
+    events = [known(event) for event in events]
     if re.search(r'\[L\d+\]', shared) or wide(body) != wide(shared + ' '.join(events)):
         raise InvalidOutput('split_text_changed')
     used = set()
     def once(match):
-        # A marker written twice stays where it first stands.
-        if match.group(0) in used:
+        # A marker written twice stays where it first stands; the space before the one that goes goes too ("he says
+        # again.", not "he says again .").
+        if match.group(1) in used:
             return ''
-        used.add(match.group(0))
+        used.add(match.group(1))
         return match.group(0)
-    events = [' '.join(re.sub(r'\[L\d+\]', once, event).split()) for event in events]
+    events = [' '.join(re.sub(r'\s*(\[L\d+\])', once, event).split()) for event in events]
     keys = [plain(re.sub(r'\[L\d+\]', '', event)) for event in events]
     if any(len(event) > 4000 for event in events):
         raise InvalidOutput('split_event_length')
     if any(key and (key in plain(shared) or key == plain(body)) for key in keys):
         raise InvalidOutput('split_event_repeats_shared')
-    # Clauses after the opening sentence, each with whether it stands in the first half of the description.
+    # Each part sentence is taken for the description sentence most of its words come from.
+    described = sentences(body, lines)
+    # Words in many of the sentences ("the", "potter") make a sentence in other words look like one it is not.
+    words = [sentence_words(sentence) for sentence in described]
+    common = {word for word in set().union(*words) if sum(word in each for each in words) > max(1, len(words) / 3)}
+    words = [each - common for each in words]
+    marked = [next((i for i, sentence in enumerate(described) if '[L%d]' % n in sentence), None)
+              for n in range(1, len(lines) + 1)]
+    # The description writes the scene, then the shot and the sound, then the story. What comes before the shot and
+    # sound sentences that come before the sentence the parts start from is the scene, and stays in Shared for every
+    # part (12-09: "Behind the potter, wooden shelves...", "Static medium shot", "Sound: the low hum of the wheel"
+    # played in Part 1 only). Story the model left in Shared after them still opens Part 1. The parts start from
+    # the sentence their first traced one comes from: a later part that carries on in its own words ("passes
+    # beneath a birch trunk") can come nearest a scene sentence. A description that opens with the shot and the sound
+    # writes its scene right after them: its first sentence about neither is the scene, as the first sentence is when
+    # the scene comes first (12-09 L4: "远景，手持镜头。声音：海浪……。一位穿绿色雨衣的年轻女子……" moved the woman and the pier into
+    # Part 1). Only that one sentence, and only when it brings someone or something in ("A potter...", "一位..."):
+    # after a framing that already set the scene ("A wide shot of an old potter at a wheel. He pulls the clay up.",
+    # "Static medium shot. The potter pulls..."), the next sentence is the opening action, and story the model left
+    # in Shared opens Part 1 instead of repeating in every part.
+    first = next((index for index in sources([piece for event in events for piece in sentences(event)], words, common,
+                                             marked) if index is not None), 0)
+    scene = next((index for index in range(first) if not filming(described[index])), -1)
+    if scene > 0 and not BRINGS_IN.match(described[scene]):
+        scene = -1
+    opens = max(1 + scene, 1 + max((index for index in range(first) if filming(described[index])), default=0))
+    # Story clauses, each with whether it stands in the first half of the description. The framing clause of a story
+    # sentence ("Static medium shot, she lifts the bowl.") is the shot.
     told_at, story = 0, []
-    for index, sentence in enumerate(sentences(body, lines)):
+    for index, sentence in enumerate(described):
         for piece in clauses(sentence):
-            words = plain(re.sub(r'\[L\d+\]', '', piece))
-            if index and action(words):
-                story.append((words, told_at < len(body) / 2))
+            said = plain(re.sub(r'\[L\d+\]', '', piece))
+            if index >= opens and not filming(sentence) and not filming(piece) and action(said):
+                story.append((said, told_at < len(body) / 2))
             told_at += len(piece)
     if not 20 <= len(shared) <= 4000:
         raise InvalidOutput('split_shared_length')
@@ -1212,11 +1434,16 @@ def validate_split(text, value, *, strict=False):
     kept = [piece for piece in clauses(shared) if not placed_twice(piece) and told(piece) is None]
     # Story the model left in Shared alone: its first half opens the video, the rest is not repeated.
     opening = [piece for piece in clauses(shared) if not placed_twice(piece) and told(piece)]
+    taken = len(kept) < len(clauses(shared))
     shared = ' '.join(join.join(kept).split()).rstrip(',，;；')
+    if taken and shared and not re.search(r'[.!?。！？…]["”’』」)]*$', shared):
+        shared += '。' if join == '' else '.'  # "Close-up." before the part, not "Close-up She lifts".
+    leading = 0  # Sentences of story moved from Shared to the opening of Part 1.
     if opening:
         lead = ' '.join(join.join(opening).split()).rstrip(',，;；。.') + ('。' if join == '' else '.')
         events[0] = join.join([lead[:1].upper() + lead[1:], events[0]]).strip()
         keys[0] = plain(re.sub(r'\[L\d+\]', '', events[0]))
+        leading = len(sentences(lead))
     seen, cleaned = [], []
     for event, key in zip(events, keys):
         if any(key in earlier for earlier in seen):
@@ -1224,21 +1451,98 @@ def validate_split(text, value, *, strict=False):
         seen.append(key)
         cleaned.append(event if key else ' '.join(re.findall(r'\[L\d+\]', event)))
     events = cleaned
-    if not re.sub(r'\[L\d+\]', '', events[0]).strip() or strict and not all(
+    # A story longer than the video has parts: the model told its first events, one a part, and stopped (12-09,
+    # L4-mm-*-a16-p8). What the description tells after the last sentence the parts come from, and Shared does not
+    # hold, is the end of the story it left out. Strict asks again and says where the answer stopped; otherwise the
+    # end is told after the model's parts, the parts and the left-out sentences shared out over the video in order.
+    # Sentences the model wrote after the last one traced to the description stand for as many of what follows it,
+    # in its own words.
+    pieces = [piece for event in events for piece in sentences(event)]
+    traced = sources(pieces, words, common, marked)
+    last = max((at for at, index in enumerate(traced) if index is not None), default=None)
+    held, dropped = set(sources(clauses(written), words, common)), []
+    if last is not None:
+        reworded = sum(len(sentence_words(piece)) >= 2 for piece in pieces[last + 1:])
+        after = max(index for index in traced if index is not None) + 1
+        dropped = [sentence for index, sentence in enumerate(described[after:], after) if index not in held
+                   and action(plain(re.sub(r'\[L\d+\]', '', sentence)))][reworded:]
+    if dropped and notes is not None:
+        notes['dropped'] = dropped
+    if dropped and strict:
+        raise InvalidOutput('split_dropped_tail')
+    if dropped:
+        placed = set(re.findall(r'\[L\d+\]', ' '.join(events)))
+        def unsaid(sentence):
+            # A line the model already placed is said there; the sentence still ends ("... and says." not "... and
+            # says He leaves").
+            kept = re.sub(r'\s*(\[L\d+\])', lambda m: '' if m.group(1) in placed else m.group(0), sentence).strip()
+            if kept == sentence.strip() or re.search(r'[.!?。！？…]["”」』]?$|\[L\d+\]$', kept):
+                return kept
+            kept = kept.rstrip(' ,;:，；：、')
+            return kept + ('。' if wide(kept) else '.') if kept else kept
+        pieces = []
+        for event in events + [unsaid(sentence) for sentence in dropped]:
+            if not re.sub(r'\[L\d+\]', '', event).strip():
+                if pieces and event.strip():
+                    pieces[-1] = pieces[-1] + ' ' + event.strip()  # A line on its own stays with the story before it.
+                continue
+            pieces.append(' '.join(event.split()))
+        if len(pieces) <= len(events):
+            events = pieces + [''] * (len(events) - len(pieces))  # Spread below, as a story the model told in full.
+        else:
+            events = [''] * len(events)
+            for piece, part in zip(pieces, allot([weight(piece, lines) for piece in pieces], value['seconds'])):
+                events[part] = join.join(each for each in (events[part], piece) if each)
+    # A story shorter than the video: the model told it in the first parts and left the rest empty, or did not
+    # write them. Its sentences are spread over the video, each followed by parts that carry on quietly, so the
+    # story lasts the whole video instead of ending early; the number of parts and their seconds stay. A part that
+    # tells several sentences (the whole story in Part 1) gives each its own place.
+    own = [event for event in events if re.sub(r'\[L\d+\]', '', event).strip()]
+    spread = 0 < len(own) < len(events) and own == events[:len(own)] and not ''.join(events[len(own):]).strip()
+    if spread:
+        pieces, events = [piece for event in own for piece in sentences(event, lines)], [''] * len(events)
+        pieces[:leading + 1] = [join.join(pieces[:leading + 1])]  # Story moved from Shared opens the first one.
+        for piece, part in zip(pieces, allot([weight(piece, lines) for piece in pieces], value['seconds'])):
+            events[part] = join.join(each for each in (events[part], piece) if each)
+    if not re.sub(r'\[L\d+\]', '', events[0]).strip() or strict and not spread and not all(
             re.sub(r'\[L\d+\]', '', event).strip() for event in events):
         raise InvalidOutput('split_empty_part')
-    placed = [int(n) for event in events for n in re.findall(r'\[L(\d+)\]', event)]
+    # A part with far more of the story than the others plays only a few of its events in its seconds: asked again
+    # after stopping early, the model put the rest of a 16-event story in its last part ([1,1,1,1,1,1,1,9], 12-09).
+    # The sentences after Part 1 are then shared out over the video in order. Far more is over twice the even share
+    # and at least four (three still fit a part's seconds); the model's own uneven answers in the A/B stayed at 1.5
+    # times or less. Part 1 is not counted as piled and opens the video as written: it can open with story moved from
+    # Shared. Counting it changes none of the 909 recorded answers (12-09: Part 1 holds one sentence in 769, none is
+    # over twice the even share); it was left out when the scene still moved into Part 1 (three to six sentences, 210
+    # of them over).
+    count = [sum(bool(re.sub(r'\[L\d+\]', '', piece).strip()) for piece in sentences(event, lines)) for event in events]
+    if max(count[1:], default=0) >= 4 and max(count[1:]) > 2 * sum(count) / len(events):
+        pieces = [events[0]]
+        for piece in (piece for event in events[1:] for piece in sentences(event, lines)):
+            if not re.sub(r'\[L\d+\]', '', piece).strip():
+                pieces[-1] = join.join([pieces[-1], piece.strip()])  # A line on its own stays with its sentence.
+                continue
+            pieces.append(piece)
+        events = [''] * len(events)
+        for piece, part in zip(pieces, allot([weight(piece, lines) for piece in pieces], value['seconds'])):
+            events[part] = join.join(each for each in (events[part], piece) if each)
+    events = put_back_lines(events, body, lines, strict=strict) or events
+    placed = [int(n) for event in events for n in re.findall(r'\[[LP](\d+)\]', event)]
     if placed != list(range(1, len(lines) + 1)) and strict:
         raise InvalidOutput('split_lines_order')
     if placed != list(range(1, len(lines) + 1)):
-        # The model lost or reordered a line: keep its events, place the lines by time.
-        events = [' '.join(re.sub(r'\s*\[L\d+\]\s*[:：,，]?', ' ', event).split()).rstrip(':：,，') for event in events]
+        # The model reordered a line, or left one out where its sentence cannot be found: keep its events, place the
+        # lines by time.
+        events = [' '.join(re.sub(r'\s*\[[LP]\d+\]\s*[:：,，]?', ' ', event).split()).rstrip(':：,，') for event in events]
         for number, part in enumerate(place_lines(body, lines, value['seconds']), 1):
             events[part] = (events[part] + ' [P%d]' % number).strip()
     def restore(words):
-        # [L] stands where the model put a line in its own words; [P] where code placed it.
-        return re.sub(r'\[([LP])(\d+)\]', lambda m: (lines[int(m.group(2)) - 1] if m.group(1) == 'L'
-                                                      else spoken(lines[int(m.group(2)) - 1], shared)), words)
+        # [L] stands where the model put a line in its own words; [P] where code placed it. A full stop the model
+        # copied after the marker of a line that ends with its own goes (the model was shown one, see ended_lines).
+        def put(m):
+            line = lines[int(m.group(2)) - 1]
+            return (line if m.group(1) == 'L' else spoken(line, shared)) + ('' if line_ends(line) else m.group(3))
+        return re.sub(r'\[([LP])(\d+)\]([.。]?)', put, words)
     parts = []
     for index, event in enumerate(events):
         words = ' '.join(([CONTINUE] if index or value.get('continued') else []) + ([shared] if shared else []) +
@@ -1247,6 +1551,8 @@ def validate_split(text, value, *, strict=False):
         if sound:
             words = 'integrated_multimodal_description: [Shot 1] ' + words + '\n\n' + sound
         parts.append(words)
+    if notes is not None:
+        notes['spread'] = spread
     return parts
 
 
@@ -1375,6 +1681,27 @@ def dialogue_line(line):
     return '<d>[%s] %s</d>' % (language(words), words)
 
 
+def allot(sizes, seconds):
+    """The part each piece of a story goes to, in order. Fewer pieces than parts are spread evenly over the video;
+    otherwise each part takes the pieces whose middle falls in its share of the video, at least one each."""
+    count = len(seconds)
+    if len(sizes) <= count:
+        return [index * count // len(sizes) for index in range(len(sizes))]
+    owner, total, ends, clock, done = [], max(1, sum(sizes)), [], 0., 0
+    for length in seconds:
+        clock += length
+        ends.append(clock / sum(seconds))
+    for index, size in enumerate(sizes):
+        middle = (done + size / 2) / total
+        done += size
+        part = next(n for n, end in enumerate(ends) if middle <= end or n == count - 1)
+        low = owner[-1] if owner else 0
+        # Room for every later part to get one piece, and no part skipped while pieces remain.
+        part = max(low, count - (len(sizes) - index), min(part, low + 1 if owner else 0))
+        owner.append(part)
+    return owner
+
+
 def order_split(value):
     """Part texts when the prompt model cannot sort the description: its sentences in order, each in one part.
 
@@ -1390,28 +1717,8 @@ def order_split(value):
     count = len(value['seconds'])
     if not pieces:
         raise ValueError('invalid_prompt')
-    owner = []
-    if len(pieces) <= count:
-        # A short story is spread over the video instead of ending early.
-        owner = [index * count // len(pieces) for index in range(len(pieces))]
-    else:
-        # Each part takes the sentences whose middle falls in its share of the video, at least one each.
-        # Spoken lines take time: a sentence weighs as much as its words with the lines put back.
-        sizes = [len(re.sub(r'\[L(\d+)\]', lambda m: lines[int(m.group(1)) - 1], piece)) for piece in pieces]
-        total, ends = sum(sizes), []
-        clock = 0.
-        for length in value['seconds']:
-            clock += length
-            ends.append(clock / sum(value['seconds']))
-        done = 0
-        for index, size in enumerate(sizes):
-            middle = (done + size / 2) / total
-            done += size
-            part = next(n for n, end in enumerate(ends) if middle <= end or n == count - 1)
-            low = owner[-1] if owner else 0
-            # Room for every later part to get one sentence, and no part skipped while sentences remain.
-            part = max(low, count - (len(pieces) - index), min(part, low + 1 if owner else 0))
-            owner.append(part)
+    # A short story is spread over the video instead of ending early; a longer one goes by its sentences' sizes.
+    owner = allot([weight(piece, lines) for piece in pieces], value['seconds'])
     events = [[] for _ in range(count)]
     for piece, part in zip(pieces, owner):
         events[part].append(piece)
@@ -1482,9 +1789,37 @@ def validate_parts(parts, value):
     return parts
 
 
+# What the retry says about the first answer, by the check it failed: greedy decoding answers the same request the same.
+SPLIT_REASONS = {
+    'split_dropped_tail': ('Your answer stopped before the end of the description and left out {dropped} and what '
+                           'follows. Tell the whole description: when it has more events than the video has parts, put '
+                           'several events in each part, in order, about as many in each part.'),
+    'split_empty_part': 'In your answer a part had nothing of its own.',
+    'split_sections': 'Your answer did not have the Shared line and one line for each part.',
+    'split_action_placed_twice': 'In your answer an action stood in Shared as well as in a part.',
+    'split_event_repeats_shared': 'In your answer an action stood in Shared as well as in a part.',
+    'split_lines_order': 'In your answer the [L] markers were not each copied once and in order.',
+}
+
+
 SPLIT_RETRY = ('Answer again with exactly one "Shared:" line and the "Part N:" lines, every [L] marker exactly once '
                'and in order, and no marker in Shared. Shared holds no action, and every part has something of its '
                'own that no other part repeats.')
+
+
+def split_retry(value, reason=None, dropped=None):
+    """SPLIT_RETRY, without the markers for a description without spoken lines (see split_instruction), after what
+    was wrong with the first answer (reason, the check it failed; dropped, the sentences it left out at the end)."""
+    if part_source(value['text'])[2]:
+        again = SPLIT_RETRY
+    else:
+        again = ('Answer again with exactly one "Shared:" line and the "Part N:" lines. Shared holds no action, and '
+                 'every part has something of its own that no other part repeats.')
+    said = SPLIT_REASONS.get(reason)
+    if not said:
+        return again
+    first = ' '.join(dropped[0].split())[:300] if dropped else ''
+    return said.format(dropped='"%s"' % first if first else 'its end') + ' ' + again
 
 
 # Reverse prompt: describe a video from frames shown with their times, then ask for its camera movement.
@@ -1540,7 +1875,7 @@ def reverse_camera(value):
 def reverse_text(description, camera, lines):
     """What the user sees: the description, the camera sentence, then each spoken line exactly as given."""
     parts = [description.strip(), camera.strip()]
-    spoken = ' '.join('<d>[%s] %s</d>' % (language(line), line) for line in lines)
+    spoken = ' '.join('<d>[%s] %s</d>' % (language(line, description), line) for line in lines)
     if spoken:
         parts.append(spoken)
     return '\n\n'.join(part for part in parts if part)

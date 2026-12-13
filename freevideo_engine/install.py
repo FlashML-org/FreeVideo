@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from . import execution_paths
+from .log_tail import tail as log_tail
 from .environments import uv_build_environment
 from .long_paths import io_path
 from .paths import data_root, vdn_root
@@ -49,7 +50,7 @@ def install(root=None, *, packages=False):
             result = run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             print(result.stdout, flush=True)
             if result.returncode:
-                raise RuntimeError(result.stdout[-2500:])
+                raise RuntimeError(log_tail(result.stdout, 2500))
         network.package_command(network.installed_plan(), 'pypi', install_packages)
         # src is imported from this pinned checkout by paths.add_vdn(). Its
         # training-package metadata unconditionally requires FA4, whereas the

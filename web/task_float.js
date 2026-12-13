@@ -257,7 +257,7 @@ const raise = element => { try { if (element.matches(':popover-open')) element.h
 // ---------- the stop question, anchored to any button (the floating window's own, or a view's Stop) ----------
 // host: where the question goes (a panel it belongs to, so a press on it does not close that panel); by default the
 // open dialog the button is in, or the page.
-export function confirmStop(anchor, {kind = 'video', queued = false, host = null, agent = false} = {}) {
+export function confirmStop(anchor, {kind = 'video', queued = false, host = null, agent = false, batch = false} = {}) {
     return new Promise(resolve => {
         const box = el('div', 'sgf sgf-confirm'); box.setAttribute('popover', 'manual'); box.dataset.fvTipScope = '';
         const sheet = el('div', 'sgf-sheet'); sheet.setAttribute('role', 'alertdialog');
@@ -269,6 +269,7 @@ export function confirmStop(anchor, {kind = 'video', queued = false, host = null
                 : t('What this step has made so far is not kept. Finished creations stay.', '这一步做到一半的不会保留，已经完成的作品不受影响。');
         } else text.textContent = queued ? t('It has not started; it will not be made.', '这项尚未开始，取消后不会生成。')
             : voice ? t('Lines already dubbed are kept; the rest can be dubbed again later.', '已配好的台词会保留，其余台词可以稍后重新配音。')
+            : kind === 'image' && batch ? t('This image will not be kept, and the rest of the batch will not be made. Finished images stay.', '这一张不会保留，批量里剩下的也不再生成。已经生成的图片会保留。')
             : kind === 'image' ? t('This image will not be kept.', '这张图不会保留。') : t('What has been made so far is not kept. Queued jobs go on.', '已生成的部分不会保留，排队的任务照常进行。');
         const ask = el('div', 'sgf-ask'), acts = el('div', 'sgf-acts');
         const keep = el('button', 'pill line'), stop = el('button', 'pill danger');

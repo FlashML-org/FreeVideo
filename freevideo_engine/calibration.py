@@ -28,6 +28,7 @@ import traceback
 import uuid
 
 from .hardware import detect
+from .log_tail import tail as log_tail
 from .geometry import geometry
 from .kernel_capabilities import available_backends
 from .policy import choose
@@ -348,10 +349,10 @@ def main(argv=None):
                 # traceback, which is how this bug was found -- by hand, from a
                 # console the machine's owner had to copy out.
                 output = log.read_text(encoding='utf-8', errors='replace')
-                print(output[-8000:], flush=True)
+                print(log_tail(output, 8000), flush=True)
                 deliver(dict(schema_version=1, calibration_id=uuid.uuid4().hex,
                              hardware=hardware.to_dict(), geometry=dict(canvas),
-                             status='error', results=[], traceback=output[-4000:],
+                             status='error', results=[], traceback=log_tail(output, 4000),
                              error='encode: freevideo encode exited with code %d' % returncode))
                 # Not parser.error: a usage dump buries the child's traceback,
                 # which is the only thing here that says what went wrong.
@@ -391,7 +392,7 @@ def main(argv=None):
     except BaseException as error:
         deliver(dict(context, status='error', results=[],
                      error='%s: %s' % (type(error).__name__, error),
-                     traceback=traceback.format_exc()[-4000:]))
+                     traceback=log_tail(traceback.format_exc(), 4000)))
         raise
     report.update(
         context, status='complete',

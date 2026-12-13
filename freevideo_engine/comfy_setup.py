@@ -14,6 +14,7 @@ import threading
 import uuid
 
 from . import windows_names
+from .log_tail import tail as log_tail
 from .long_paths import io_path, resolved, plain, plain_text, plain_errors
 from .comfy_bridge import installation, installation_root, source_root
 from .environments import ENVIRONMENTS
@@ -484,7 +485,7 @@ class Setup:
             elif kind == 'progress':
                 self.state['progress'] = value
             elif kind == 'log':
-                self.state['tail'] = (self.state.get('tail', '') + value)[-8192:]
+                self.state['tail'] = log_tail(self.state.get('tail', '') + value, 8192)
             elif kind == 'done':
                 self.state.update({key: value[key] for key in ('status', 'action', 'error', 'wall_seconds', 'log')})
                 if value['status'] == 'failed' and not value.get('error'):

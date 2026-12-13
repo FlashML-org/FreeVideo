@@ -13,14 +13,15 @@ import platform
 import subprocess
 import time
 
-from .paths import data_root
+from .log_tail import tail as log_tail
+from .paths import INSTALL_UNREADABLE, data_root
 
 
 class WorkerExit(RuntimeError):
     def __init__(self, code, log):
         self.returncode, self.log = code, Path(log)
         super().__init__('Worker exited %s; see %s\n%s' %
-                         (code, log, self.log.read_text(encoding='utf-8', errors='replace')[-4000:]))
+                         (code, log, log_tail(self.log.read_text(encoding='utf-8', errors='replace'), 4000)))
 
 
 def cuda_runtime_error(error):
@@ -144,6 +145,9 @@ def classify_failure(error, metrics=None):
         kind, outcome, retry = 'gpu_oom', 'resource_failure', True
     elif isinstance(error, MemoryError) or details.get('kind') == 'ram_pressure' or commit_exhausted(error):
         kind, outcome, retry = 'ram_pressure', 'resource_failure', True
+    elif INSTALL_UNREADABLE.lower() in text:
+        # The same files are there for the next try: only repairing the installation changes this.
+        kind, outcome, retry = 'install_unreadable', 'discarded', False
     elif isinstance(error, WorkerExit) and not (metrics or {}).get('error'):
         kind, outcome, retry = 'unknown_worker_exit', 'discarded', False
     else:
@@ -853,11 +857,10 @@ def complete_observation(metrics, canvas, output, artifacts, telemetry):
             raise ValueError('Original audio export was not verified')
         count, rate = original_audio['samples_per_channel'], original_audio['sample_rate']
         output_frames = (count * canvas['fps'] + rate - 1) // rate
-        if hidden or not 0 < output_frames <= expected:
-            raise ValueError('Original audio exceeds the generated canvas')
         if isinstance(original_audio.get('segment'), dict):
-            # A chain part keeps its whole picture grid; the join trims the tail.
-            output_frames = expected
+            # A chain part keeps its whole picture grid; the join trims the tail. Parts split the sound on the nearest
+            # sample, so a part may end up to half a sample past its last picture, as the join also allows.
+            output_frames = expected if 2 * (count * canvas['fps'] - expected * rate) <= canvas['fps'] else expected + 1
         if hidden or not 0 < output_frames <= expected:
             raise ValueError('Original audio exceeds the generated canvas')
     if continuation is not None:

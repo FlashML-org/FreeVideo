@@ -1256,6 +1256,10 @@ def progress_message(event):
                     timing_phase='load', phase='load', stage='reference_download' if reference else 'preset_download',
                     done=event.get('done_bytes'), total=event.get('total_bytes'),
                     bytes_per_second=event.get('bytes_per_second'), unit='bytes')
+    if name == 'model_file_restore':
+        return dict(label='Downloading a missing model file', timing_phase='load', phase='load', stage='sources_download',
+                    done=event.get('done_bytes'), total=event.get('total_bytes'),
+                    bytes_per_second=event.get('bytes_per_second'), unit='bytes')
     if name == 'adaln_sources_download':
         # A step count without published tables, or an FP8 LoRA that changes
         # modulation: the original modulation weights, downloaded once.
@@ -1911,7 +1915,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         from .original_audio import prepare_request
         from copy import deepcopy
         original_audio, audio_canvas = prepare_request(deepcopy(extra.get('media') or {}), width, height,
-            continuation=continue_from is not None, backend=machine.get('device_backend', 'cuda'))
+            continuation=continue_from is not None)
         if original_audio is not None:
             canvas = audio_canvas
             state['geometry'] = canvas

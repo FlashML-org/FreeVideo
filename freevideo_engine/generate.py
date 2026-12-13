@@ -782,6 +782,10 @@ def _run(args):
         if args.conditioning and any(media.get(k) for k in ('first', 'last', 'references')):
             raise ValueError('Preencoded conditioning already includes media; use conditioning_info, not another set of files')
     base_cache = args.cache
+    # The planner below reads the precision from the manifest, so a missing one is fetched first.
+    from .model_manifest import ensure as ensure_manifest, read as read_manifest
+    if args.cache is not None:
+        ensure_manifest(args.cache)
     from .resident_process import credit
     planning = []
     if args.profile:
@@ -831,7 +835,7 @@ def _run(args):
         profile['benchmark_allocator_limit_bytes'] = allocator_limit_bytes
     if args.out.suffix.lower() != '.mp4':
         raise ValueError('--out must name an MP4 file')
-    manifest = json.loads((args.cache / 'manifest.json').read_text(encoding='utf-8'))
+    manifest = read_manifest(args.cache)
     if continuation is not None:
         from .two_pass import plan as continuation_plan
         validate_route(task=profile['engine'].get('task', 't2va'), anchor=anchored,
@@ -928,8 +932,7 @@ def _run(args):
                 args._lora_max_block_bytes = prepared['report'].get('max_block_bytes', 0)
                 args._lora_root_bytes = prepared['report'].get('root_bytes', 0)
                 if continuation is not None:
-                    continuation = usable_continuation(continuation, canvas,
-                        json.loads((args.cache / 'manifest.json').read_text(encoding='utf-8')))
+                    continuation = usable_continuation(continuation, canvas, read_manifest(args.cache))
                     if 'tail' in continuation:
                         report['continuation']['context'] = 'encoded'
                 if args._lora_max_block_bytes or args._lora_root_bytes:
@@ -1192,7 +1195,7 @@ def _run(args):
                                original_audio=original_audio is not None,
                                **(dict(sound=True, media=media) if voice_reference and voice_reference['used'] else {}))
                 continuation = usable_continuation(continuation, canvas,
-                    json.loads((args.cache / 'manifest.json').read_text(encoding='utf-8')), sampling_plan)
+                    read_manifest(args.cache), sampling_plan)
                 if 'tail' in continuation:
                     report['continuation']['context'] = 'encoded'
             if preview:

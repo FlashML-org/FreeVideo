@@ -33,9 +33,24 @@ def installed_model_root():
     return model_root()
 
 
+# The lead of the error when a file the engine needs cannot be looked at; the failure kind and card match it.
+INSTALL_UNREADABLE = 'INSTALL_FOLDER_UNREADABLE:'
+
+
+def _installed(path):
+    """Whether this file of the installation is there; a refusal to look is said as one, not as a crash."""
+    try:
+        return path.is_file()
+    except OSError as error:
+        code = getattr(error, 'winerror', None)
+        raise RuntimeError('%s %s a folder in the installation (stat failed, %s): %s' % (
+            INSTALL_UNREADABLE, 'Windows does not let FreeVideo read' if code == 5 else 'FreeVideo could not read',
+            'WinError %d' % code if code else 'errno %s' % error.errno, path.parent)) from error
+
+
 def add_vdn(root=None):
     root = (root or vdn_root()).resolve()
-    if not (root / 'src/models/hybrid_attention.py').is_file():
+    if not _installed(root / 'src/models/hybrid_attention.py'):
         raise RuntimeError('VDN dependency is missing. Run freevideo setup or set FREEVIDEO_VDN_ROOT.')
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
@@ -43,7 +58,7 @@ def add_vdn(root=None):
     # Resolve the pinned sibling source explicitly when a workspace is mounted
     # or moved under a different prefix (for example a capacity container).
     diffusers = root / 'diffusers' / 'src'
-    if not (diffusers / 'diffusers/__init__.py').is_file():
+    if not _installed(diffusers / 'diffusers/__init__.py'):
         raise RuntimeError('Patched Diffusers dependency is missing. Run freevideo setup --install-packages.')
     if str(diffusers) not in sys.path:
         sys.path.insert(0, str(diffusers))

@@ -816,7 +816,8 @@ def rewrite(folder, value, stats):
         if late:
             correction += TIMESTAMP_RETRY % ((value['seconds'],) * 3)
         if missing:
-            correction += DIALOGUE_RETRY + '\n'.join('- [%s] %s' % (language(line), line) for line in missing) + '\n'
+            correction += DIALOGUE_RETRY + '\n'.join('- [%s] %s' % (language(line, value['text']), line)
+                                                    for line in missing) + '\n'
         if marks:
             correction += TIMING_RETRY + ', '.join(marks) + '\n'
         retry = messages + [{'role': 'assistant', 'content': text}, {'role': 'user', 'content': correction}]
@@ -890,7 +891,7 @@ def rewrite(folder, value, stats):
 
 def split(folder, value, stats):
     """One description per part of a long video; text leaves only via stdout."""
-    from .rules import SPLIT_RETRY, split_instruction, split_user_text, validate_split
+    from .rules import split_instruction, split_retry, split_user_text, validate_split
     count = len(value['seconds'])
     limit = min(2 * OUTPUT_TOKENS - 200, 600 + 300 * count)  # Within the cache reserved for a rewrite and its retry.
     stats.update(stage='imports', pid=os.getpid(), mode='split', part_count=count, answer_tokens=limit, dtype='bfloat16',
@@ -928,28 +929,32 @@ def split(folder, value, stats):
     ids, _ = generate(torch, model, inputs.to(device), limit, loaded, on_token, ended)
     answers = answer(ids)
     stats.update(split_seconds=time.monotonic() - loaded, output_tokens=len(ids))
-    parts = None
+    parts, notes = None, {}
     try:
-        parts = validate_split(answers[0], value, strict=True)
-    except (ValueError, IndexError):
-        # One more try with the rules restated; resending the wrong answer would not fit the cache.
+        parts = validate_split(answers[0], value, strict=True, notes=notes)
+    except (ValueError, IndexError) as error:
+        # One more try with the rules restated after what was wrong (the same request gives the same answer under
+        # greedy decoding); resending the wrong answer would not fit the cache.
+        reason = (getattr(error, 'details', None) or {}).get('condition')
         retry = [messages[0], {'role': 'user', 'content': [{'type': 'text', 'text': (
-            split_user_text(value) + '\n\n' + SPLIT_RETRY)}]}]
+            split_user_text(value) + '\n\n' + split_retry(value, reason, notes.pop('dropped', None)))}]}]
         retry_inputs = tokenize(processor, retry)
         if retry_inputs.input_ids.shape[-1] + limit <= stats.get('kv_positions', 10 ** 9):
             ids, _ = generate(torch, model, retry_inputs.to(device), limit, time.monotonic(), lambda timing: None, ended)
-            stats.update(split_retry=True, retry_output_tokens=len(ids), split_seconds=time.monotonic() - loaded)
+            stats.update(split_retry=True, split_retry_reason=reason, retry_output_tokens=len(ids),
+                         split_seconds=time.monotonic() - loaded)
             answers[:0] = answer(ids)
         for strict in (True, False):
             for answer in answers:
                 try:
-                    parts = parts or validate_split(answer, value, strict=strict)
+                    parts = parts or validate_split(answer, value, strict=strict, notes=notes)
                 except ValueError:
                     pass
         if parts is None:
             raise ValueError('split_failed')
     stats['stage'] = 'complete'
-    emit(phase='complete', parts=parts, diagnostics=dict(stats))
+    # spread: the story was told in fewer parts than the video has and spread over them (the page says so).
+    emit(phase='complete', parts=parts, spread=bool(notes.get('spread')), diagnostics=dict(stats))
 
 
 def ask(folder, value, stats):

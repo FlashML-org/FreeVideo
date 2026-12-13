@@ -22,6 +22,7 @@ MESSAGES = {
     'audio_original_part': ('With "Use as is", each part can be up to 30 seconds.', '用“原样使用”时，每一段最长 30 秒。'),
     'audio_original_passes': ('Audio longer than 30 seconds used as is is made in parts, which needs "Faster second pass". Turn it on or set the audio to "Reference".', '超过 30 秒的音频选“原样使用”时会分段生成，需要“二采加速”。请打开“二采加速”，或把音频改选“参考”。'),
     'audio_original_route': ('"Use as is" is not available here yet. Set the audio to "Reference".', '这里还不能用“原样使用”的音频，请改选“参考”。'),
+    # Nothing raises this any more; kept because the language files are generated with it.
     'audio_original_backend': ('"Use as is" is not available on this computer yet.', '这台电脑上还不能用“原样使用”。'),
     'audio_original_lead': ('To continue a video with audio used as is, select audio that starts at least 1 second into the file: the first second overlaps the saved video.', '续接已保存的视频并原样使用音频时，所选音频要从文件第 1 秒之后开始：前 1 秒与已保存的视频重叠。'),
     'audio_original_slot': ('The selected audio is longer than this part. Make the part longer or select less audio.', '所选音频比这一段长，请把这一段拉长，或少选一些音频。'),
@@ -121,15 +122,13 @@ def cli_media(args, media):
     return media
 
 
-def prepare_request(media, width, height, *, continuation=False, backend='cuda'):
+def prepare_request(media, width, height, *, continuation=False):
     row = original(media)
     if row is None:
         return None, None
     segment = row.get('segment')
     if continuation and segment is None:
         raise AudioUseError('audio_original_route')
-    if backend != 'cuda':
-        raise AudioUseError('audio_original_backend')
     info = inspect(row, max_seconds=(segment['frames'] + 23) // 24) if segment else inspect(row)
     if segment is not None:
         from .geometry import geometry

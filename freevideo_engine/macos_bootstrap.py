@@ -14,6 +14,7 @@ import subprocess
 import sys
 
 from . import network
+from .log_tail import tail as log_tail
 from .uv_bootstrap import extract, verified, wheel_url
 
 PYTHON_VERSION = '3.12.3'
@@ -219,7 +220,7 @@ def dependency_status(root):
             'import importlib.metadata as m,json; print(json.dumps({d.metadata["Name"].lower().replace("_","-"):d.version for d in m.distributions()}))'],
             capture_output=True, text=True, timeout=30)
         if result.returncode:
-            row['error'] = result.stderr[-1000:]
+            row['error'] = log_tail(result.stderr, 1000)
         else:
             installed = json.loads(result.stdout)
             row.update(installed={p: installed.get(p) for p in sorted(required)},

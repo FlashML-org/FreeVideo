@@ -135,7 +135,7 @@ def encoder_runtime(value):
 
 
 PREWARM_FAILURE_KINDS = ('cuda_error', 'worker_stop_unconfirmed', 'cancelled', 'timeout', 'gpu_oom',
-                         'ram_pressure', 'unknown_worker_exit', 'code_error')
+                         'ram_pressure', 'unknown_worker_exit', 'code_error', 'install_unreadable')
 
 
 # The Quality level a request ran at; custom is any other step plan.
@@ -828,7 +828,7 @@ def failure(value):
     if isinstance(value.get('memory_at_start'), dict):
         result['memory_at_start'] = clean_sample(value['memory_at_start'])
     if value.get('kind') in ('gpu_oom', 'ram_pressure', 'cuda_error', 'timeout', 'cancelled',
-                            'code_error', 'unknown_worker_exit', 'worker_stop_unconfirmed'):
+                            'code_error', 'unknown_worker_exit', 'worker_stop_unconfirmed', 'install_unreadable'):
         result['kind'] = value['kind']
     for key in ('exception', 'controller_exception'):
         result[key] = [trace(row) for row in sequence(value.get(key))[:4]]

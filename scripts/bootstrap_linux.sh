@@ -46,27 +46,54 @@ fv_slow_download_failure() {
     [[ ! "$detail" =~ no\ solution\ found|no\ matching\ distribution|could\ not\ find\ a\ version|certificate\ verify\ failed|certificate_verify_failed|invalid\ peer\ certificate|unknown\ issuer|not\ found|resolutionimpossible|failed\ to\ build|invalid\ wheel|permission\ denied|no\ space\ left\ on\ device|disk\ full ]]
 }
 
+# freevideo-python-probe: begin
+# fv_select_python PROBE NAMED CANDIDATE...: sets fv_selected_python to the first candidate that is a Python 3.9 or later
+# loading every module the setup program imports at start (PROBE is python_probe.py, which names the one that fails).
+# NAMED is a Python the user chose, or empty: it is the only candidate then, and is never passed over. Returns 0 when one
+# was chosen, 1 when none was, 2 when the named one cannot be used; fv_python_problem then holds the reason. Needs nothing else.
+fv_python_problem=''
+fv_selected_python=''
+fv_select_python() {
+    local probe="$1" named="$2" candidate output status
+    shift 2
+    fv_python_problem=''
+    fv_selected_python=''
+    [[ -z "$named" ]] || set -- "$named"
+    for candidate in "$@"; do
+        if [[ -z "$candidate" ]] || ! command -v -- "$candidate" >/dev/null 2>&1; then
+            [[ -z "$named" ]] || { fv_python_problem="$candidate: not found"; return 2; }
+            continue
+        fi
+        status=0
+        output="$("$candidate" -I -B "$probe" ssl hashlib ctypes zlib lzma bz2 socket select unicodedata binascii math array json csv struct datetime random heapq queue tarfile zipfile http.client urllib.request subprocess shutil pathlib 2>/dev/null)" || status=$?
+        if (( status == 0 )); then
+            fv_selected_python="$(command -v -- "$candidate")"
+            return 0
+        fi
+        [[ -z "$named" ]] || { fv_python_problem="$candidate: ${output:-did not start}"; return 2; }
+    done
+    return 1
+}
+# freevideo-python-probe: end
+
+# The Python that setup installed itself is checked the same way.
 fv_python_ok() {
-    [[ -n "$1" ]] && command -v -- "$1" >/dev/null 2>&1 &&
-        "$1" -I -B -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1
+    fv_select_python "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/freevideo_engine/python_probe.py" '' "$1"
 }
 
 fv_find_python() {
-    local candidate
-    if [[ -n "${FREEVIDEO_PYTHON:-}" ]]; then
-        fv_python_ok "$FREEVIDEO_PYTHON" || { fv_fail 'FREEVIDEO_PYTHON must point to a working Python 3.9+ executable.'; return 2; }
-        FREEVIDEO_BOOTSTRAP_PYTHON="$FREEVIDEO_PYTHON"
-        return 0
-    fi
-    for candidate in "$fv_root/envs/unified/bin/python" "$fv_root/envs/engine/bin/python" \
+    local rc=0
+    fv_select_python "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/freevideo_engine/python_probe.py" "${FREEVIDEO_PYTHON:-}" \
+        "$fv_root/envs/unified/bin/python" "$fv_root/envs/engine/bin/python" \
         "$FREEVIDEO_BOOTSTRAP_ROOT/python/cpython-$FV_PYTHON_VERSION-linux-$FV_ARCH-gnu/bin/python3.12" \
-        python3 python3.12 python; do
-        if fv_python_ok "$candidate"; then
-            FREEVIDEO_BOOTSTRAP_PYTHON="$(command -v -- "$candidate")"
-            return 0
-        fi
-    done
-    return 1
+        python3 python3.12 python || rc=$?
+    if (( rc == 2 )); then
+        fv_fail "FREEVIDEO_PYTHON must point to a working Python 3.9+ executable. $fv_python_problem"
+        return 2
+    fi
+    (( rc == 0 )) || return 1
+    # A named Python is kept as it was written; a candidate becomes its full path.
+    FREEVIDEO_BOOTSTRAP_PYTHON="${FREEVIDEO_PYTHON:-$fv_selected_python}"
 }
 
 fv_help() {

@@ -133,6 +133,7 @@ LABEL_KEYS = frozenset((
     'Decoding video and audio',
     'Decoding audio',
     'Decoding video tiles',
+    'Downloading a missing model file',
     'Downloading extra model weights (one-time download)',
     'Drawing lines from the reference video',
     'Extracting depth from the reference video',
