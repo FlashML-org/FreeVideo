@@ -107,8 +107,11 @@ H3_INFERENCE_TIMEOUT = 1800.
 MOSS_INFERENCE_TIMEOUT = 1800.
 QUEUE_TIMEOUT = 600.
 QUEUE_POLL = .1
-# Pictures that may wait behind the running one; a further request is turned away with 'busy'.
-QUEUE_LIMIT = 8
+# Any number of pictures may wait behind the running one: a batch of a hundred is a hundred waiting requests.
+# A picture batch is named by the page (an id, the picture's place in it, the size of the batch).
+BATCH_ID = re.compile(r'[A-Za-z0-9_-]{8,64}')
+# The first pictures of a batch that fail for one reason stop the rest: the reason is not going to change.
+BATCH_PROBE = 2
 INVALID_ERRORS = frozenset(('invalid_request', 'invalid_prompt', 'invalid_dimensions', 'invalid_seed',
                             'invalid_media', 'invalid_points', 'too_many_images',
                             'invalid_layout')) | LORA_ERRORS
@@ -458,6 +461,8 @@ class Service:
         self.queue_thread = None
         self.queue_wake = threading.Event()
         self.finished = OrderedDict()
+        self.batch_of = {}
+        self.batches = {}
         self.pack_installer = None
         self.h3_installer = None
         self.moss_installer = None
@@ -1695,6 +1700,7 @@ class Service:
     def admit(self, action, value):
         if action not in ('generate', 'compose'):
             raise ValueError('invalid_request')
+        batch = self.batch_value(value)
         context = Context(action, value)
         context.work_record = (self.work_record(value, PURPOSE_ORIGIN.get(value.get('purpose'), 'generate'))
                                if isinstance(value, dict) else None)
@@ -1703,8 +1709,6 @@ class Service:
             if self.closed:
                 raise ValueError('closed')
             if self.segmenting:
-                raise ValueError('busy')
-            if len(self.pending) >= QUEUE_LIMIT:
                 raise ValueError('busy')
             if self.yielding:
                 context.set_machine(self.last_machine)
@@ -1719,10 +1723,9 @@ class Service:
                 image_model.remember(machine['model_root'], raw.get('model'))
             key = secrets.token_urlsafe(24)
             self.uploads[key] = [name for name in [*(raw.get('images') or []), raw.get('mask')] if isinstance(name, str)]
-            while len(self.uploads) > REPORT_LIMIT:
-                # Only a job that ended keeps an entry this old: its pictures go with it.
-                _, names = self.uploads.popitem(last=False)
-                self.remove_uploads(names)
+            if batch is not None:
+                self.batch_of[key] = batch
+            self.trim_uploads(keep=key)
             if waiting:
                 self.pending.append(dict(key=key, action=action, value=raw, context=context,
                                          state=dict(phase='queued', queued_behind='video' if video else 'image',
@@ -1735,6 +1738,80 @@ class Service:
             else:
                 self.begin(key, root, machine, prepared, context)
             return dict(job=key)
+
+    @staticmethod
+    def batch_value(value):
+        """The batch a picture belongs to, as (id, place, size); none when the request names none."""
+        batch = value.get('batch') if isinstance(value, dict) else None
+        if batch is None:
+            return None
+        if (not isinstance(batch, dict) or set(batch) != {'id', 'index', 'total'}
+                or not isinstance(batch['id'], str) or not BATCH_ID.fullmatch(batch['id'])
+                or any(type(batch[name]) is not int for name in ('index', 'total'))
+                or batch['total'] < 2 or not 0 <= batch['index'] < batch['total']):
+            raise ValueError('invalid_request')
+        return (batch['id'], batch['index'], batch['total'])
+
+    def batch_status(self, name):
+        """Where a batch is, in one answer: the place being made, the next two waiting, and how many have ended each way.
+        The page asks this instead of asking about every picture that waits (a batch has no size limit)."""
+        if not isinstance(name, str) or not BATCH_ID.fullmatch(name):
+            raise ValueError('invalid_request')
+        with self.mutex:
+            members = {key: info for key, info in self.batch_of.items() if info[0] == name}
+            if not members:
+                raise ValueError('unknown_job')
+            row = dict(total=next(iter(members.values()))[2], queued=0, running=None, next=[], made=0, failed=0, cancelled=0, halted=None)
+            for key, info in members.items():
+                state = self.finished.get(key) or (self.state if key == self.key else None)
+                phase = state.get('phase') if isinstance(state, dict) else None
+                if phase == 'complete':
+                    row['made'] += 1
+                elif phase == 'failed':
+                    row['failed'] += 1
+                elif phase == 'cancelled':
+                    row['cancelled'] += 1
+                elif phase is not None:
+                    row['running'] = info[1]
+            for waiting in self.pending:
+                info = members.get(waiting['key'])
+                if info is not None:
+                    row['queued'] += 1
+                    if len(row['next']) < 2:
+                        row['next'].append(info[1])
+            record = self.batches.get(name, {})
+            if record.get('halted'):
+                row['halted'] = record.get(0)
+            return row
+
+    def waiting_keys(self):
+        return {waiting['key'] for waiting in self.pending} | ({self.key} if self.key is not None else set())
+
+    def trim_uploads(self, keep=None):
+        """Hold the page uploads of at most REPORT_LIMIT jobs that ended; a job still waiting or running keeps its own."""
+        active = self.waiting_keys() | {keep}
+        for old in [name for name in self.uploads if name not in active]:
+            if len(self.uploads) <= REPORT_LIMIT:
+                break
+            # Only a job that ended keeps an entry this old: its pictures go with it.
+            self.remove_uploads(self.uploads.pop(old))
+
+    def batch_ended(self, key, state):
+        """One picture of a batch ended. When the first two failed for the same reason the rest of the batch
+        is not run: the page shows the reason once, not for every picture. Called with the lock held."""
+        info = self.batch_of.get(key)
+        if info is None or not isinstance(state, dict) or state.get('phase') != 'failed':
+            return
+        name, index, _ = info
+        record = self.batches.setdefault(name, {})
+        if index < BATCH_PROBE:
+            record[index] = state.get('error')
+        code = record.get(0)
+        if code is None or any(record.get(place) != code for place in range(BATCH_PROBE)) or record.get('halted'):
+            return
+        record['halted'] = True
+        for waiting in [w for w in self.pending if self.batch_of.get(w['key'], (None,))[0] == name]:
+            self.discard_queued(dict(phase='cancelled', halted=code), waiting)
 
     def prepare(self, action, value, context, *, waiting=False):
         """Validate at admission and again at dispatch, against the original request."""
@@ -1991,8 +2068,20 @@ class Service:
 
     def remember(self, key, state):
         self.finished[key] = deepcopy(state)
-        while len(self.finished) > REPORT_LIMIT:
-            self.finished.popitem(last=False)
+        # What the page may still ask about is kept: every picture of a batch that is not over, however many.
+        running = {self.batch_of[name][0] for name in self.waiting_keys() if name in self.batch_of}
+        # The batch that ended last is kept whole, for a page that was closed and comes back to read it; older ones go as before.
+        newest = next((self.batch_of[name][0] for name in reversed(self.finished) if name in self.batch_of), None)
+        kept = sum(1 for name in self.finished if self.batch_of.get(name, (None,))[0] == newest) if newest else 0
+        while len(self.finished) - kept > REPORT_LIMIT:
+            old = next((name for name in self.finished
+                        if self.batch_of.get(name, (None,))[0] not in running and (newest is None or self.batch_of.get(name, (None,))[0] != newest)), None)
+            if old is None:
+                break
+            del self.finished[old]
+            info = self.batch_of.pop(old, None)
+            if info is not None and not any(other[0] == info[0] for other in self.batch_of.values()):
+                self.batches.pop(info[0], None)
 
     def begin(self, key, root, machine, value, context):
         if self.key is not None:
@@ -2028,6 +2117,7 @@ class Service:
         self.pending.remove(pending)
         for place, other in enumerate(self.pending, 1):
             other['state']['queue_position'] = place
+        self.batch_ended(pending['key'], state)
         self.queue_wake.set()
 
     def wait_queued(self):
@@ -2339,6 +2429,14 @@ class Service:
         return None
 
     def status(self, key):
+        with self.mutex:
+            row = self.status_row(key)
+            info = self.batch_of.get(key)
+            if info is not None:
+                row['batch'] = dict(id=info[0], index=info[1], total=info[2])
+            return row
+
+    def status_row(self, key):
         with self.mutex:
             if isinstance(key, str):
                 def matches(candidate):
@@ -2841,6 +2939,7 @@ class Service:
                     job_record.image(self.key, self.state, started_at=getattr(self, 'started_at', None))
                     # The worker is gone, so nothing reads the job's pictures any more.
                     self.drop_uploads(self.key)
+                    self.batch_ended(self.key, self.state)
                 elif failure_error is not None:
                     # Without a job (a warm-up for the page) nothing shows on the page; the run log keeps why.
                     logging.warning('[FreeVideo] Picture worker stopped without a job (%s): %s', failure, failure_error)
@@ -3141,6 +3240,7 @@ class Service:
                     self._busy = False
                     from .. import job_record
                     job_record.image(self.key, result, started_at=getattr(self, 'started_at', None))
+                    self.batch_ended(self.key, result)
                     self.context = None
                     # Remove the job's uploads now, not when the page next asks: a page that was stopped,
                     # closed or reloaded never asks again.
@@ -3349,6 +3449,8 @@ def register():
                     return web.json_response(dict(error='no_preview'), status=404, headers={'Cache-Control': 'no-store'})
                 return web.Response(body=found[1], content_type='image/jpeg',
                                     headers={'Cache-Control': 'no-store', 'X-FreeVideo-Preview-Serial': str(found[0])})
+            elif name == 'batch-status':
+                result = service.batch_status(value.get('batch'))
             elif name == 'cancel':
                 result = service.cancel(value.get('job'))
             elif name == 'warm':

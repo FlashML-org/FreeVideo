@@ -113,11 +113,12 @@ export function createImageGenClient(fetchImpl = globalThis.fetch.bind(globalThi
     return {
         info, offers,
         // purpose: what the picture is for (for example 'cast-draft'), passed through as given.
-        async generate({prompt, width, height, images = [], mask, seed, loras, cast_view, model, remember, purpose, layout}) {
+        async generate({prompt, width, height, images = [], mask, seed, loras, cast_view, model, remember, purpose, layout, batch}) {
             const value = await post('generate', {...(model ? {model} : {}), [p.prompt]: prompt, [p.width]: width, [p.height]: height,
                 [p.images]: images, ...(mask ? {[p.mask]: mask} : {}), ...(seed === undefined ? {} : {[p.seed]: seed}),
                 ...(loras === undefined ? {} : {[p.loras]: loras}), ...(cast_view === 'back' ? {cast_view} : {}), ...(remember === true ? {remember} : {}),
-                ...(typeof purpose === 'string' && purpose ? {purpose} : {}), ...(Array.isArray(layout) && layout.length ? {layout} : {})});
+                ...(typeof purpose === 'string' && purpose ? {purpose} : {}), ...(Array.isArray(layout) && layout.length ? {layout} : {}),
+                ...(batch && typeof batch === 'object' ? {batch} : {})});
             return {...value, job: value[p.job]};
         },
         async status(job, model) {
@@ -130,6 +131,8 @@ export function createImageGenClient(fetchImpl = globalThis.fetch.bind(globalThi
                 ...(phase === 'cancelled' ? {error: 'cancelled'} : {})};
         },
         cancel: job => post('cancel', {[p.job]: job}),
+        // Where a batch is, in one answer (the place being made, the next two waiting, the counts): asked instead of every picture's status.
+        batchStatus: batch => post('batch-status', {batch}),
         // Pictures this page uploaded for a request that never became a job, or for an editor left without saving;
         // the service removes only its own temporary names (an engine without it answers with an error, ignored).
         discardUploads: images => post('discard-uploads', {images}),

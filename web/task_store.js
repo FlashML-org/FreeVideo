@@ -208,6 +208,51 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
     const clients = new Map(), clientOf = id => clients.get(id) || client;
     const save = () => writeJSON(storage, IMAGE_KEY, keys);
     const forget = id => { delete keys[id]; save(); };
+    // A batch of any size is watched by one ask a round (the engine's batch status), not one ask for every picture waiting:
+    // a picture asks about itself while it is at work (once its own ask has said so) or among the next two, or when it is told to (stopped, or the rest of
+    // the batch was halted). An engine with no batch status is asked about every picture, as before.
+    const lines = new Map();
+    const lineOf = (batch, id) => {
+        let line = lines.get(batch.id);
+        if (!line) { line = {id: batch.id, byIndex: new Map(), listeners: new Map(), window: new Set(), forced: new Set(), unsupported: false, watching: false, client: clientOf(id), sweep: 0}; lines.set(batch.id, line); }
+        line.byIndex.set(batch.index, id);
+        return line;
+    };
+    const wake = (line, id) => { const listener = line.listeners.get(id); if (listener) { line.listeners.delete(id); listener(); } };
+    const force = (line, id) => { line.forced.add(id); wake(line, id); };
+    const polls = (line, id, index) => {
+        if (line.unsupported || line.window.has(index) || line.forced.has(id)) { line.forced.delete(id); return true; }
+        return false;
+    };
+    const SWEEP = 2;   // a picture taken out by someone else (another tab) is found by asking after a few of the waiting ones each round
+    async function watch(line) {
+        if (line.watching) return; line.watching = true;
+        let halted = null;
+        try {
+            while (line.byIndex.size) {
+                if (typeof line.client.batchStatus !== 'function') { line.unsupported = true; for (const id of line.byIndex.values()) wake(line, id); return; }
+                let sum;
+                try { sum = await line.client.batchStatus(line.id); }
+                catch (error) {
+                    if (GONE.has(error?.code)) { line.window.clear(); for (const id of line.byIndex.values()) force(line, id); return; }
+                    if (['connection_lost', 'engine_error', 'reload'].includes(error?.code)) { await nap(Math.min(4000, poll * 4)); continue; }
+                    line.unsupported = true; for (const id of line.byIndex.values()) wake(line, id); return;   // an engine that does not know the ask
+                }
+                const window = new Set([...(Number.isInteger(sum.running) ? [sum.running] : []), ...(Array.isArray(sum.next) ? sum.next : [])]);
+                const entered = [...window].filter(index => !line.window.has(index));
+                line.window = window;
+                for (const index of entered) { const id = line.byIndex.get(index); if (id) wake(line, id); }
+                // The rest of the batch was halted: each picture taken out asks once to learn it.
+                if (sum.halted && sum.halted !== halted) { halted = sum.halted; for (const id of line.byIndex.values()) force(line, id); }
+                else if (Number(sum.cancelled) > 0) {
+                    const ids = [...line.byIndex.values()];
+                    for (let k = 0; k < Math.min(SWEEP, ids.length); k++) force(line, ids[line.sweep++ % ids.length]);
+                }
+                if (!sum.queued && !Number.isInteger(sum.running)) { for (const id of line.byIndex.values()) force(line, id); return; }
+                await nap(poll);
+            }
+        } finally { line.watching = false; }
+    }
     // Why FreeVideo went away, as the launcher saw it end (engine_exit.js exitCause): asked once the page can reach it.
     const causeOf = async () => { try { return await lastExit(); } catch { return null; } };
 
@@ -215,12 +260,18 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
         if (tracking.has(id)) return; tracking.add(id);
         // misses: the kind of the last failed asks (connection_lost, engine_error, http_502...); lostSince: when the page
         // began to wait for FreeVideo to come back (so an engine_closed can say why).
-        let serial = 0, outages = 0, preview = store.get(id)?.meta?.preview || '', misses = [], lostSince = null;
+        let serial = 0, outages = 0, running = false, preview = store.get(id)?.meta?.preview || '', misses = [], lostSince = null;
+        const batch = keys[id]?.batch ? {line: lineOf(keys[id].batch, id), index: keys[id].batch.index} : null;
+        if (batch) void watch(batch.line);
+        let told = false;
         try {
             for (;;) {
                 const entry = keys[id], row = store.get(id);
                 if (!entry || !row || FINAL.has(row.status)) return;
-                if (!outages) await nap(poll);   // during an outage the backoff below is the wait
+                // A picture of a batch that is not at work and not next in line waits to be told; it asks no one meanwhile.
+                if (batch && !outages && !running && !polls(batch.line, id, batch.index)) { await new Promise(done => batch.line.listeners.set(id, done)); told = true; continue; }
+                if (!outages && !told) await nap(poll);   // during an outage the backoff below is the wait
+                told = false;
                 let status;
                 try { status = await clientOf(id).status(entry.job, entry.model); outages = 0; }
                 catch (error) {
@@ -250,7 +301,7 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
                 const percent = state === 'done' ? 1 : progress(status.stage, status.fraction, entry.withImages, status.overall);
                 const patch = {id, status: status.phase === 'cancelling' ? 'cancelling' : state, phase: status.stage || (state === 'queued' ? 'waiting' : ''),
                     percent, eta_seconds: finite(status.remaining_seconds) ? status.remaining_seconds : undefined,
-                    position: state === 'queued' ? 1 : 0, meta: {report_id: status.report_id || row.meta?.report_id || null}};
+                    position: state === 'queued' ? 1 : 0, meta: {report_id: status.report_id || row.meta?.report_id || null, ...(status.halted ? {halted: status.halted} : {})}};
                 const next = status.state === 'running' ? status.preview?.serial : undefined;
                 if (Number.isInteger(next) && next > serial && clientOf(id).previewImage) {
                     serial = next;
@@ -266,9 +317,13 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
                     ...(status.error ? {} : {step: 'status'}),
                     fitted: status.fitted || null, memory: status.memory, need: status.need || null, other_usage: status.other_usage, message_zh: status.message_zh};
                 store.upsert(patch);
+                running = state === 'running';   // the one at work keeps asking about itself, even if the batch ask has moved its window on
                 if (FINAL.has(state)) { forget(id); clients.delete(id); return; }
             }
-        } finally { tracking.delete(id); }
+        } finally {
+            tracking.delete(id);
+            if (batch) { batch.line.listeners.delete(id); batch.line.forced.delete(id); batch.line.byIndex.delete(batch.index); if (!batch.line.byIndex.size) lines.delete(batch.line.id); }
+        }
     }
 
     const source = {
@@ -294,7 +349,8 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
             try { reply = await mine.generate(request); }
             catch (error) { throw refuse(error?.code || 'generation_failed', stepped(error, error?.code)); }
             if (!reply?.job) throw refuse(reply?.error || 'generation_failed', stepped(reply, reply?.error));
-            keys[id] = {job: reply.job, model: request.model || null, withImages: Boolean(meta.withImages), created_at: store.get(id)?.created_at || now(), view};
+            keys[id] = {job: reply.job, model: request.model || null, withImages: Boolean(meta.withImages), created_at: store.get(id)?.created_at || now(), view,
+                ...(request.batch?.id && Number.isInteger(request.batch.index) ? {batch: {id: request.batch.id, index: request.batch.index, total: request.batch.total}} : {})};
             save();
             // Stopped while the request was on its way: the engine gets the cancel now that the job has a key.
             if (store.get(id)?.status === 'cancelling') { await source.cancel(store.get(id)).catch(() => {}); }
@@ -314,6 +370,8 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
             const entry = keys[row.id];
             if (!entry) return; // Not sent yet: submit sends the cancel once it has the key.
             await clientOf(row.id).cancel(entry.job);
+            const line = entry.batch && lines.get(entry.batch.id);
+            if (line) force(line, row.id);   // a waiting picture is not asked about otherwise: it hears of its end now
             void track(row.id);
         },
         // After a reload: every job this browser started and has not seen end is asked about again.
@@ -321,7 +379,7 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
             for (const [id, entry] of Object.entries(keys)) {
                 if (!entry?.job) { forget(id); continue; }
                 if (!store.get(id)) store.upsert({id, kind: 'image', source: 'image', status: 'running', prompt: '', model: entry.model,
-                    created_at: entry.created_at, started_at: entry.created_at, view: entry.view || 'image'}, {revive: true});
+                    created_at: entry.created_at, started_at: entry.created_at, view: entry.view || 'image', ...(entry.batch ? {meta: {batch: entry.batch}} : {})}, {revive: true});
                 void track(id);
             }
         },
