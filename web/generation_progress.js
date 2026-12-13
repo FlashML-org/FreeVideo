@@ -555,7 +555,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
     // The picture and its hint share one block, so a short stage can put the text on one line above it.
     const pictureBox = el('div', 'fv-generation-picture'); pictureBox.append(frames);
     element.append(heading, track, label, mini, pictureBox, times, late, compatibilityNote, status, live);
-    let recovery = '', lowMemory = false, routeNote = '', compatibility = null, samplingPlan = {}, secondPass = false, references = false, splitFailed = null;
+    let recovery = '', lowMemory = false, routeNote = '', compatibility = null, samplingPlan = {}, secondPass = false, references = false, splitFailed = null, splitNote = null;
     let hasHeartbeat = false;
     // Mac: the unified-memory notice of this request, and whether its first pass has ended.
     let memoryTight = null, firstPassOver = false;
@@ -1021,7 +1021,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         const level = ended ? (routeNote && overall.status === 'complete' ? 'route' : '') : recovery ? 'retry' : paused ? 'pause'
             : lowMemory ? 'memory' : memoryTight ? 'unified-memory' : automatic ? 'automatic'
                 : compatibility && compatibility.level > 0 ? 'compatibility' : trims.size ? 'notice'
-                    : splitFailed && !progressText ? 'split' : routeNote ? 'route' : '';
+                    : (splitFailed || splitNote) && !progressText ? 'split' : routeNote ? 'route' : '';
         const explanation = {retry: recovery,
             pause: progressText,
             memory: t('This video\'s size and length do not fit in GPU memory, so some data is kept in RAM. It will take longer than usual, but it will finish.',
@@ -1041,8 +1041,11 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
             // The reason and the long decode's time left are both said; the reason never pushes the time out.
             route: routeNote ? [t(...ROUTE_NOTES[routeNote]), decodeEta && decodeEta + t('.', '。')].filter(Boolean).join(t(' ', '')) : '',
             // A long video whose part descriptions could not be written: the server's own words stay in the report.
-            split: splitFailed === 'model_missing' ? t('Prompt model not installed. The prompt is split across the parts by sentence.', '未安装提示词模型，提示词按句子顺序分到各段')
-                : t('The prompt is split across the parts by sentence.', '提示词按句子顺序分到各段')}[level] || (!ended ? progressText : '');
+            split: splitNote === 'too_long' ? t('The prompt is too long for the prompt model to plan, so it is split across the parts by sentence. With a shorter prompt, the model can plan each part.', '提示词超出提示词模型能处理的长度，已按句子顺序分到各段。缩短提示词后，模型可以为每段安排内容。')
+                : splitFailed === 'model_missing' ? t('Prompt model not installed. The prompt is split across the parts by sentence.', '未安装提示词模型，提示词按句子顺序分到各段')
+                    : splitFailed ? t('The prompt is split across the parts by sentence.', '提示词按句子顺序分到各段')
+                        // Said only when the story was really spread: the server sets the note then.
+                        : t('The prompt describes fewer events than there are parts, so some parts continue the one before. To give every part something new, describe more events.', '提示词描述的事件少于段数，部分段落会延续前一段。如需每段都有新内容，请多描述几个事件。')}[level] || (!ended ? progressText : '');
         if (status.textContent !== explanation) status.textContent = explanation;
         status.hidden = !explanation; status.dataset.level = level;
         const announcements = [];
@@ -1186,7 +1189,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
             pauseAnnounced = false; lastExplanation = ''; announcedMessages.clear();
             live.textContent = ''; status.textContent = ''; resetRemaining(); lastActivity = null; resetMini();
             stopCount(); countShown = null;
-            recovery = ''; lowMemory = false; routeNote = ''; compatibility = null; references = false; trims.clear(); splitFailed = null;
+            recovery = ''; lowMemory = false; routeNote = ''; compatibility = null; references = false; trims.clear(); splitFailed = null; splitNote = null;
             memoryTight = null; firstPassOver = false;
             samplingPlan = {}; secondPass = false; hasHeartbeat = false;
             detail = null; localShare = null; workShares.clear(); decodeMinutes = null; decodeMinutesAt = -Infinity;
@@ -1232,7 +1235,10 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         if (message.low_memory && typeof message.low_memory === 'object') lowMemory = true;
         if (Object.hasOwn(ROUTE_NOTES, message.route_note)) routeNote = message.route_note;
         if (message.compatibility && typeof message.compatibility === 'object') compatibility = message.compatibility;
-        if (message.chain && typeof message.chain === 'object') splitFailed = typeof message.chain.split_failed === 'string' ? message.chain.split_failed : null;
+        if (message.chain && typeof message.chain === 'object') {
+            splitFailed = typeof message.chain.split_failed === 'string' ? message.chain.split_failed : null;
+            splitNote = ['spread', 'too_long'].includes(message.chain.split_note) ? message.chain.split_note : null;
+        }
         // Whether the request has reference media (first or last frame, references).
         if (typeof message.references === 'boolean') references = message.references;
         if (message.reference_trimmed || REFERENCE_WORK.has(message.label)) references = true;
@@ -1324,7 +1330,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
     }
     function hide() {
         clearFrames();
-        element.hidden = true; status.hidden = true; recovery = ''; placeholder = false; elapsedLead = 0; trims.clear(); lowMemory = false; routeNote = ''; compatibility = null; references = false; hasHeartbeat = false; splitFailed = null;
+        element.hidden = true; status.hidden = true; recovery = ''; placeholder = false; elapsedLead = 0; trims.clear(); lowMemory = false; routeNote = ''; compatibility = null; references = false; hasHeartbeat = false; splitFailed = null; splitNote = null;
         compatibilityNote.hidden = true; compatibilityNote.textContent = '';
         memoryTight = null; firstPassOver = false;
         elapsedShown = 0;

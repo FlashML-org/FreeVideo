@@ -1170,6 +1170,7 @@ class ChainRunner:
                 logging.exception('[FreeVideo] Splitting the description failed')
                 parts, reason = None, 'failed'
         with self.lock:
+            record['split'].pop('note', None)
             if parts is None and cancelled():
                 record['split']['state'] = 'pending'  # Split again when resumed.
             elif parts is not None and len(parts) == len(record['blocks']) and all(
@@ -1180,6 +1181,8 @@ class ChainRunner:
                     from .lora_triggers import apply_chain_triggers
                     apply_chain_triggers(record)
                     record['split'].update(state='done', reason=None)
+                    if reason == 'spread':
+                        record['split']['note'] = 'spread'
                 except Exception:
                     for row in record['blocks']:
                         row['inputs']['text'] = value['text']
@@ -1193,6 +1196,8 @@ class ChainRunner:
                 for row, text in zip(record['blocks'], texts or [value['text']] * len(record['blocks'])):
                     row['inputs']['text'] = text
                 record['split'].update(state='failed', reason=reason if reason in store.SPLIT_REASONS else 'failed')
+                if reason == 'too_long':
+                    record['split']['note'] = 'too_long'
             self._save(record)
 
     def _join(self, identity, snapshot):

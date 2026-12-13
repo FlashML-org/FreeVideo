@@ -27,6 +27,12 @@ SPLIT_REASONS = {
     'unavailable': 'Splitting is not available here, so the parts took the sentences of the description in order.',
     'failed': 'Splitting the description failed, so the parts took the sentences of the description in order.',
 }
+# What the page adds about a split (record['split']['note']; a version without it ignores the key): the story was spread
+# over more parts than it fills, or the description was too long for the prompt model (reason 'failed').
+SPLIT_NOTES = {
+    'spread': 'The description has fewer events than parts, so some parts let the scene go on.',
+    'too_long': 'The description is too long for the prompt model, so the parts took the sentences of the description in order.',
+}
 # Parts one video may be continued through: the first part and seven continuations (fewer with a short part).
 MAX_PARTS = chain_plan.MAX_PARTS
 
@@ -385,6 +391,8 @@ def load_all(directory, limit=200, *, identity=None, visitor=None):
                                       or split['state'] not in SPLIT_STATES
                                       or split['reason'] is not None and split['reason'] not in SPLIT_REASONS):
                 raise ValueError('Invalid chain split')
+            if split is not None and split.get('note') not in (None, *SPLIT_NOTES):
+                split.pop('note')  # Only words for the page: an unknown one is dropped, not the chain.
             if split is not None and split['state'] == 'running':
                 split['state'] = 'pending'  # Stopped while splitting: split again when resumed.
             seams = record.get('output_seams')

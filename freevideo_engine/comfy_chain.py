@@ -12,6 +12,7 @@ from urllib import error, request
 
 from .chain_runner import ChainBusy, ChainPartTooShort, ChainRunner, ChainTooLong, RedoRequestChanged
 from . import chain_plan, chain_store
+from .prompt_vlm.rules import PROMPT_CHARS
 from .chain_errors import host_unavailable_body, route_body, storage_code
 
 RUNNER = None
@@ -216,7 +217,8 @@ class ComfyHost:
                             **shown, **kept)
 
     def split_texts(self, value, cancelled):
-        """One description per part from the local prompt model: (parts, None) or (None, reason)."""
+        """One description per part from the local prompt model: (parts, None), (parts, 'spread') when the story was
+        spread over more parts than it fills, or (None, reason)."""
         service = getattr(self.server, '_freevideo_prompt_vlm', None)
         if service is None:
             return None, 'unavailable'
@@ -229,7 +231,9 @@ class ComfyHost:
                 job = service.start('split', value)['job']
             except ValueError as failure:
                 if str(failure) != 'busy' or time.monotonic() > waiting or cancelled():
-                    return None, {'model_missing': 'model_missing', 'busy': 'busy'}.get(str(failure), 'failed')
+                    too_long = str(failure) == 'invalid_prompt' and len(value.get('text') or '') > PROMPT_CHARS
+                    return None, 'too_long' if too_long else {'model_missing': 'model_missing', 'busy': 'busy',
+                                                              'context_length': 'too_long'}.get(str(failure), 'failed')
                 time.sleep(2)
                 continue
             parts, reason = self._split_job(service, job, cancelled)
@@ -246,11 +250,12 @@ class ComfyHost:
                 return None, 'failed'
             phase = row.get('phase')
             if phase == 'complete':
-                return row.get('parts'), None
+                return row.get('parts'), 'spread' if row.get('spread') is True else None
             if phase in ('failed', 'cancelled'):
                 error = row.get('error')
                 return None, ('memory' if error in ('ram_space', 'disk_space') else 'busy' if error == 'busy'
-                              else 'unusable' if error == 'split_failed' else 'failed')
+                              else 'unusable' if error == 'split_failed' else 'too_long' if error == 'context_length'
+                              else 'failed')
             if cancelled() or time.monotonic() > deadline:
                 service.cancel(job)
                 stopping = time.monotonic() + 30

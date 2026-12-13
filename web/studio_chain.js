@@ -51,6 +51,13 @@ export function chainSplit(chain) {
     const split = chain?.split;
     return {writing: ['pending', 'running'].includes(split?.state), reason: split?.state === 'failed' ? split.reason || 'failed' : null};
 }
+// What the page adds about a written split: 'spread' (a story shorter than the video was spread over its parts, on a
+// done split) or 'too_long' (the description was too long for the prompt model, on a failed one); otherwise null.
+const SPLIT_NOTES = {spread: 'done', too_long: 'failed'};
+export function chainSplitNote(chain) {
+    const split = chain?.split;
+    return Object.hasOwn(SPLIT_NOTES, split?.note ?? '') && SPLIT_NOTES[split.note] === split.state ? split.note : null;
+}
 // A split part lists only its own events: the continuation sentence and the shared description the server
 // repeats in every part stay as they are around an edit (part_words: [start, end] of the part's own words).
 function ownWords(chain, index, text) {
@@ -160,7 +167,7 @@ export function createStudioChain({api, node, onState = () => {}, onProgress = (
         const phase = readChainResult(chain).joining ? 'save' : chain.split?.state === 'running' ? 'describe'
             : ['complete', 'failed', 'cancelled'].includes(lastMessage.phase) ? 'prepare' : lastMessage.phase || 'prepare';
         onProgress({...lastMessage, phase, result: null, reset: false, new_request: fresh,
-            chain: {id: chain.id, ...position, split_failed: chainSplit(chain).reason}, overall}, chain);
+            chain: {id: chain.id, ...position, split_failed: chainSplit(chain).reason, split_note: chainSplitNote(chain)}, overall}, chain);
     }
     function deliver(value, fresh = false) {
         if (disposed) return false;
