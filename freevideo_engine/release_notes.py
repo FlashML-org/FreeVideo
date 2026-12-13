@@ -137,6 +137,29 @@ def optional_fields(value):
     return result
 
 
+# A FreeVideo version named in the notes: "FreeVideo 1.2", "v0.8.0" or a bare 0.x. A bare 0.x with a unit behind it is
+# an amount ("0.8 seconds", "0.8 GB", "0.8x"), and one behind a name or a letter belongs to that name ("LTX-2.3").
+_NAMED_VERSION = re.compile(r'(?:FreeVideo\s+v?(\d+\.\d+(?:\.\d+)?)|(?<![A-Za-z0-9_.\-])v?(0\.\d+(?:\.\d+)?))(?![\d]|\.\d)'
+                            r'(?!\s*(?:%|×|x\b|s\b|ms\b|sec|min|hour|[KMGT]i?B\b|fps\b|times\b|megapixel|MP\b|秒|分|小时|倍|帧))', re.I)
+
+
+def later_versions(value):
+    """What the notes say about a version later than the one they ship with, earlier versions' notes included:
+    ["0.6.26 en change 12: 0.7", ...]. Nobody reading them has that version."""
+    current, found = version_key(value['product_version']), []
+    for row in [value, *(value.get('history') or [])]:
+        for language in ('en', 'zh'):
+            lines = [('summary', row[language]['summary'])]
+            lines += [('change %d' % number, item) for number, item in enumerate(row[language]['changes'], 1)]
+            for where, line in lines:
+                for match in _NAMED_VERSION.finditer(line):
+                    named = match.group(1) or match.group(2)
+                    key = version_key(named)
+                    if key > current[:len(key)]:
+                        found.append('%s %s %s: %s' % (row['product_version'], language, where, named))
+    return found
+
+
 @plain_errors
 def catalog(package=None):
     """Builds must fail on incomplete translations, before uploading anything."""
@@ -150,6 +173,9 @@ def catalog(package=None):
     earlier = history(value.get('history'), before=version)
     if len(earlier) != len(value.get('history') or []):
         raise ValueError('Every earlier version in release_notes.json needs complete English/Chinese text')
+    later = later_versions(value)
+    if later:
+        raise ValueError('release_notes.json names a version later than %s: %s' % (version, '; '.join(later)))
     # Optional: absent unless this version has a picture or video above its notes.
     media = {}
     if 'media' in value:

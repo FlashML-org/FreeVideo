@@ -2,7 +2,7 @@
   "schema": 1,
   "product_version": "0.6.26",
   "en": {
-    "summary": "0.6.26 removes limits the models do not need, so long prompts, all characters and props, every subtitle line and all reference pictures of a continued part are kept. It plans videos with many reference pictures to fit RTX 50-series cards on the first attempt, keeps a long video's subject in every part, names videos by what you typed, and fixes redubbing, linked creations and going back from 0.7.",
+    "summary": "0.6.26 removes limits the models do not need, so long prompts, all characters and props, every subtitle line and all reference pictures of a continued part are kept. It plans videos with many reference pictures to fit RTX 50-series cards on the first attempt, keeps a long video's subject in every part, names videos by what you typed, and fixes redubbing and linked creations.",
     "changes": [
       "Limits: Prompts, part prompts, project names and other text you write are kept whole, with no length limit. Image prompts of any length are accepted; when a model reads only part of a long description or layout, the page says so on the picture. Layout boxes, box words and LoRA trigger words have no count limit.",
       "Characters and props: Every character and prop mentioned with @ is written into the request. A request carries up to three character voices, the most the model accepts; the prompt box names any character whose voice is left out.",
@@ -15,11 +15,11 @@
       "Create panel: Before splitting a video into parts, Generate waits until this computer's longest single part is known, and says so while it waits. The prompt box grows with its text again, and a size you typed on one side is kept while the other side is empty. A stopped text-only video that continues from its first pass now says so on the page.",
       "Pictures: Loading the picture model and its text encoder is shown as the loading stage. Qwen-Image 2.1 installs its license text beside its weights.",
       "Reports: Export report lists every file before it is saved and can add recent generation records when you choose. Long lines no longer slow down the error panel or report redaction, and logs that contain unusual characters are displayed. When Windows setup fails, it saves a copy of the setup log with the FreeVideo folder, your user folder, and the account and computer names replaced by placeholders, and asks you to look it over before attaching it to a report.",
-      "Launcher and setup: The launcher counts a video made in parts as running from start to finish, so closing, restarting or updating asks first. Paired choices that do not fit side by side are stacked instead of breaking a word. Windows setup waits longer while another program holds the new environment's Python file. After going back from 0.7, 0.6 no longer offers 0.7 again on its own, and its cleanup keeps 0.7's environment."
+      "Launcher and setup: The launcher counts a video made in parts as running from start to finish, so closing, restarting or updating asks first. Paired choices that do not fit side by side are stacked instead of breaking a word. Windows setup waits longer while another program holds the new environment's Python file."
     ]
   },
   "zh": {
-    "summary": "0.6.26 去掉了模型并不需要的长度和数量上限，长提示词、所有角色和道具、全部字幕、接续段的全部参考图都会保留。同时，在 RTX 50 系显卡上，带多张参考图的视频第一次就能放下；长视频的每一段都保留主体；作品按输入的文字命名；并修复了重新配音、删除链接作品和从 0.7 退回的问题。",
+    "summary": "0.6.26 去掉了模型并不需要的长度和数量上限，长提示词、所有角色和道具、全部字幕、接续段的全部参考图都会保留。同时，在 RTX 50 系显卡上，带多张参考图的视频第一次就能放下；长视频的每一段都保留主体；作品按输入的文字命名；并修复了重新配音和删除链接作品的问题。",
     "changes": [
       "上限：提示词、分段提示词、项目名等文字全部保留，不限长度。图片提示词长度不限；模型只读了长描述或布局的一部分时，页面会在图片上注明。布局框、框内文字和 LoRA 触发词不限个数。",
       "角色和道具：所有用 @ 提到的角色和道具都会写进请求。一次请求最多带 3 个角色的声音，这是模型能接受的上限；没带上声音的角色会在输入框里写明。",
@@ -32,7 +32,7 @@
       "创作面板：分段之前，“生成”会等读出本机单段最长时长，等待时有提示。提示词框重新随文字增高；尺寸只填了一边时，填的值会保留。纯文字视频从第一遍接着做时，页面上会写明。",
       "图片：图片模型和文字编码器的加载显示为“加载”阶段。Qwen-Image 2.1 安装时会在权重旁写入它的许可原文。",
       "报告：导出报告在保存前列出全部文件，需要时可以加上最近的生成记录。超长文字不再拖慢错误面板和报告脱敏，含特殊字符的日志也能正常显示。Windows 安装失败时，会另存一份安装日志副本，把 FreeVideo 文件夹、用户文件夹、账号名和计算机名换成占位符，并提示附到报告之前先看一遍。",
-      "启动器和安装：分段生成的视频从开始到拼完都算在运行，关窗口、重启或更新前会先询问。成对的选项并排放不下时上下排列，不再从单词中间断开。Windows 安装时，若新环境的 Python 文件被其他程序占用，会等得更久。从 0.7 退回后，0.6 不再主动提示升级到 0.7，清理时也保留 0.7 的环境。"
+      "启动器和安装：分段生成的视频从开始到拼完都算在运行，关窗口、重启或更新前会先询问。成对的选项并排放不下时上下排列，不再从单词中间断开。Windows 安装时，若新环境的 Python 文件被其他程序占用，会等得更久。"
     ]
   },
   "history": [
