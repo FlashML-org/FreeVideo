@@ -15,6 +15,7 @@ import traceback
 import logging
 
 from .monitoring import save
+from .log_tail import tail as log_tail
 from .portable import ENCODER_LIBRARY, bundle_name, inside, listing
 from .comfy_launcher_runtime import OlderLauncher, check_source_release
 from . import disk_space, model_repair
@@ -1225,7 +1226,7 @@ def download(runtime, source, sampling_caches, progress=lambda **kw: None, cance
         try:
             for line in child.stdout:
                 stream.write(plain_text(line)); stream.flush()
-                tail = (tail + line)[-4000:]
+                tail = log_tail(tail + line, 4000)
                 if cancelled():
                     processes.stop(child)
                     raise InterruptedError('已暂停下载，已下载的文件保留，再次开始会接着下载。')
@@ -1245,7 +1246,7 @@ def download(runtime, source, sampling_caches, progress=lambda **kw: None, cance
                 processes.stop(child)
             child.stdout.close()
     if child.wait() != 0 or not out.is_file():
-        raise RuntimeError('模型下载未完成，已下载的文件保留，可以重试。日志：%s\n%s' % (plain(log), plain_text(tail[-1500:])))
+        raise RuntimeError('模型下载未完成，已下载的文件保留，可以重试。日志：%s\n%s' % (plain(log), plain_text(log_tail(tail, 1500))))
     model = json.loads(out.read_text(encoding='utf-8'))
     inventory(model['files'])
     return finish(runtime, config, model, source)

@@ -13,6 +13,7 @@ import platform
 import subprocess
 import time
 
+from .log_tail import tail as log_tail
 from .paths import data_root
 
 
@@ -20,7 +21,7 @@ class WorkerExit(RuntimeError):
     def __init__(self, code, log):
         self.returncode, self.log = code, Path(log)
         super().__init__('Worker exited %s; see %s\n%s' %
-                         (code, log, self.log.read_text(encoding='utf-8', errors='replace')[-4000:]))
+                         (code, log, log_tail(self.log.read_text(encoding='utf-8', errors='replace'), 4000)))
 
 
 def cuda_runtime_error(error):

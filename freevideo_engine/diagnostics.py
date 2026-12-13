@@ -24,6 +24,7 @@ from . import host_arch
 from . import engine_text
 from .long_paths import io_path, resolved, plain, plain_text, AUTHORIZATION, EMAIL
 from . import report_addresses
+from . import log_tail
 from . import __version__
 from .bootstrap import DEFAULT_ROOT
 from .system import windows, venv_python, system_memory, nvidia_smi, bootstrap_root
@@ -283,7 +284,8 @@ class Redactor:
     def text(self, value, engine=False):
         """The text with what must not leave removed. `engine`: the text is a section the engine wrote (a log, a diagnostic
         field), where its own sentences keep a name's word (engine_text); any other text hides a name wherever it stands."""
-        value = plain_text(value)
+        # A log end taken by log_tail has its home folder hidden as <HOME>; the rules below know it as a path.
+        value = log_tail.restore_home(plain_text(value))
         for name, label in sorted(self.loras, key=lambda pair: len(pair[0]), reverse=True):
             value = value.replace(name, label)
         value = LORA_IN_FOLDER.sub(r'\1<LoRA>\2', value)
@@ -400,9 +402,13 @@ def read_bounded(path, limit=FILE_LIMIT):
         if info.st_size <= limit:
             return stream.read(limit), False
         # Logs/telemetry retain both startup and the final failure, with a visible gap.
-        head = stream.read(limit // 2)
-        stream.seek(max(limit // 2, info.st_size - limit // 2))
-        return head + b'\n<TRUNCATED: middle omitted>\n' + stream.read(limit // 2), True
+        # The home folder is hidden in what is read, a window beyond each cut, before the cut is made: a cut inside
+        # a path would leave a part of it that nothing recognizes afterwards.
+        half = limit // 2
+        head = log_tail.head_of(stream.read(half + log_tail.WINDOW), half)
+        start = max(half, info.st_size - half)
+        stream.seek(max(half, start - log_tail.WINDOW))
+        return head + b'\n<TRUNCATED: middle omitted>\n' + log_tail.end_of(stream.read(half + 2 * log_tail.WINDOW), half), True
 
 
 def read_complete(path):
@@ -703,8 +709,8 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
                     for card in GPU_UUID.findall(result.stdout or ''):
                         redactor.structured({'gpu_uuid': card})
                 value = {'returncode': result.returncode,
-                         'stdout': result.stdout if complete else result.stdout[-FILE_LIMIT:],
-                         'stderr': result.stderr if complete else result.stderr[-FILE_LIMIT:]}
+                         'stdout': result.stdout if complete else log_tail.tail(result.stdout, FILE_LIMIT),
+                         'stderr': result.stderr if complete else log_tail.tail(result.stderr, FILE_LIMIT)}
                 if result.returncode:
                     manifest['errors'].append({'command': name, 'returncode': result.returncode})
             except (OSError, subprocess.TimeoutExpired) as error:

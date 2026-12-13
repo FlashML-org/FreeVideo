@@ -4,6 +4,7 @@ import os
 import subprocess
 from contextlib import nullcontext
 from .hardware import detect, installed_backends
+from .log_tail import tail as log_tail
 from .paths import vdn_root, base_path, checkpoint_path, comfy_root
 from .locking import LOCK_ENV, runtime_lock
 from .kernel_capabilities import identity, package_versions, readiness, receipt_path, view_root, temp_root
@@ -59,12 +60,12 @@ def doctor(*, probe=False, hardware=None, backends=None, progress=None, lease=No
                         row = {'backend': backend, 'status': 'error', 'error': 'Kernel probe produced no valid result'}
                     if child.returncode or row.get('status') != 'complete':
                         row.update(status='error', returncode=child.returncode,
-                                   stdout_tail=child.stdout[-4000:], stderr_tail=child.stderr[-8000:])
+                                   stdout_tail=log_tail(child.stdout, 4000), stderr_tail=log_tail(child.stderr, 8000))
                     elif child.stderr:
-                        row['warnings'] = child.stderr[-8000:]
+                        row['warnings'] = log_tail(child.stderr, 8000)
                 except subprocess.TimeoutExpired as error:
                     def tail(value):
-                        return (subprocess_output.decode_output(value, 'utf-8') or '')[-8000:]
+                        return log_tail(subprocess_output.decode_output(value, 'utf-8') or '', 8000)
                     row = {'backend': backend, 'status': 'error', 'error': 'Kernel probe exceeded 180 seconds',
                            'stdout_tail': tail(error.stdout), 'stderr_tail': tail(error.stderr)}
                 except OSError as error:

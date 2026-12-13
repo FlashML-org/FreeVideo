@@ -15,6 +15,8 @@ import threading
 import time
 from pathlib import Path
 
+from .log_tail import tail as log_tail
+
 LEVELS = ('light', 'full')
 MODES = ('eager', 'conservative')
 # A video waits for a preload of its own video model under way while the preload moves: the worker's memory, the bytes
@@ -377,7 +379,7 @@ class VideoWarmer:
             result.update(state='cancelled', reason=str(error))
         except Exception as error:
             result.update(state='cancelled' if halt.is_set() else 'failed', error_type=type(error).__name__,
-                          reason=str(error)[-300:])
+                          reason=log_tail(str(error), 300))
         result.pop('success', None)
         geometry = value.get('geometry') or {}
         logging.info('[FreeVideo] Video model preload with the last video settings (%sx%s, %s s): %s%s',

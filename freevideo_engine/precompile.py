@@ -33,6 +33,7 @@ import time
 
 from .execution_paths import execution_environment
 from .monitoring import save
+from .log_tail import tail as log_tail
 
 # The node's default request: 1344x768, 10 s, two passes of 8 + 3 steps. The
 # default prompt encodes to 460 tokens.
@@ -385,7 +386,7 @@ def check_kernels(hardware, machine, environment, room):
                                    'doctor', '--probe'], environment, None, log, TIMEOUT_SECONDS, room)
         if returncode:
             raise RuntimeError('Kernel checks exited with %d: %s' % (
-                returncode, log.read_bytes()[-2000:].decode('utf-8', errors='replace')))
+                returncode, log_tail(log.read_bytes().decode('utf-8', errors='replace'), 2000)))
 
 
 def compile_shapes(machine, shapes, history, identity, receipt, environment, timeout, room):
@@ -479,7 +480,7 @@ def compile_plan(receipt, shape, request, profile, index, folder, environment, d
         except (OSError, ValueError):
             pass
         if returncode:
-            row['stderr_tail'] = log.read_bytes()[-4000:].decode('utf-8', errors='replace')
+            row['stderr_tail'] = log_tail(log.read_bytes().decode('utf-8', errors='replace'), 4000)
     except BlockingIOError:
         raise
     except Exception as error:

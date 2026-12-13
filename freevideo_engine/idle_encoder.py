@@ -16,6 +16,7 @@ import time
 
 from . import processes
 from .monitoring import save
+from .log_tail import tail as log_tail
 
 
 def gpu_preload_budget(previous, limits, *, free, total, reserved):
@@ -341,7 +342,7 @@ def place_now(endpoint, encoding, *, descriptor, environment, directory, gpu_bud
                 held[0].stop_request(grace=.5)
             except BaseException:
                 pass
-        result.update(state='failed', reason=str(error)[-500:], error_type=type(error).__name__)
+        result.update(state='failed', reason=log_tail(str(error), 500), error_type=type(error).__name__)
         if not isinstance(error, Exception):
             raise
     return result

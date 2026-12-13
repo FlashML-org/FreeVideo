@@ -8,6 +8,7 @@ import time
 from . import component_licenses, launch_view, portable, processes
 from .comfy_launcher_runtime import Controller, local_url, loopback_url, matches_listener, matches_server, server_info
 from .monitoring import save
+from .log_tail import tail as log_tail
 from .long_paths import io_path, resolved, plain, plain_text
 
 UNREADABLE = 'FreeVideo cannot read its program files'
@@ -211,7 +212,7 @@ class PortableController(Controller):
                 for line in self.child.stdout:
                     line = launch_view.line_back(line, view)
                     log.write(plain_text(line)); log.flush()
-                    tail = (tail + line)[-12000:]
+                    tail = log_tail(tail + line, 12000)
                     try:
                         row = json.loads(line)
                         if isinstance(row, dict) and row.get('stage'):

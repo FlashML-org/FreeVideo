@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .long_paths import io_path, resolved, plain, plain_errors
 from . import network, windows_names
+from .log_tail import tail as log_tail
 from .monitoring import save
 
 RECEIPT = '.freevideo-comfy-source.json'
@@ -125,7 +126,7 @@ def restore_untouched(target, commit, *, plan, env, run):
             result = network.subprocess_output.run_external(list(map(str, command)), env=env, stdout=subprocess.PIPE,
                                                             stderr=subprocess.STDOUT, **network.hidden_console())
             if result.returncode:
-                raise RuntimeError(result.stdout[-2500:])
+                raise RuntimeError(log_tail(result.stdout, 2500))
     try:
         if output('status', '--porcelain', '--untracked-files=no').strip():
             # The file system cannot hold permissions; Git is told to stop comparing them.

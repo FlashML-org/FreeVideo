@@ -24,6 +24,7 @@ import zipfile
 from urllib.parse import unquote, urlsplit
 
 from . import execution_paths
+from .log_tail import tail as log_tail
 from .hardware import Hardware, GiB, cgroup_capacity
 from . import __version__, subprocess_output
 from .policy import resource_budget
@@ -257,7 +258,7 @@ def dependency_status(root, layout='unified', system=None):
                     'print(json.dumps({d.metadata["Name"].lower().replace("_","-"):d.version for d in m.distributions()}))')
             check = subprocess_output.run_python([str(python), '-B', '-c', code], capture_output=True)
             if check.returncode:
-                row['error'] = check.stderr[-1000:]
+                row['error'] = log_tail(check.stderr, 1000)
             else:
                 installed = json.loads(check.stdout)
                 row['installed'] = {p: installed.get(p) for p in sorted(set(names))}
@@ -2378,7 +2379,7 @@ class Installer:
         except (OSError, subprocess.SubprocessError) as error:
             output, conflict = str(error), False
         save(self.run_dir / 'sage-host-headers.json', {'conflict': conflict, 'compiler': env.get('CC', 'g++'), 'glibc': list(platform.libc_ver()),
-                                                      'output': output[-4000:]})
+                                                      'output': log_tail(output, 4000)})
         return conflict
 
     def host_compiler(self, cuda):

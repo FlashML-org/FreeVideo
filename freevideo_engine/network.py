@@ -26,6 +26,7 @@ from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit
 from . import proxy
 from .long_paths import io_path, is_windows, path_chars, plain, plain_errors, ABSOLUTE_PATH, AUTHORIZATION, EMAIL, path_match
 from . import report_addresses
+from .log_tail import tail as log_tail
 from .system import curl_executable, curl_ca_arguments, missing_curl_message, windows
 
 
@@ -2400,7 +2401,7 @@ def clone(target, url, commit, *, sparse=None, partial=False, run=None, network=
             return run(label, command, env=env)
         result = subprocess_output.run_external(list(map(str, command)), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **hidden_console())
         if result.returncode:
-            failure = RuntimeError(result.stdout[-2500:])
+            failure = RuntimeError(log_tail(result.stdout, 2500))
             failure.returncode = result.returncode
             raise failure
     io_path(target.parent).mkdir(parents=True, exist_ok=True)

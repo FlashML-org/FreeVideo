@@ -15,6 +15,7 @@ import traceback
 from urllib.parse import quote
 
 from . import execution_paths
+from .log_tail import tail as log_tail
 from .bootstrap import inventory, digest, GiB, PACKAGE, DEFAULT_ROOT, existing_parent
 from .geometry import geometry
 from .locking import runtime_lock, LOCK_ENV
@@ -464,7 +465,7 @@ def run_suite(args, machine, cases, destination, ui, env, fd):
                 except Exception as error:
                     row.update(status='validation_failed', error=repr(error))
             elif not row.get('error'):
-                row['error'] = row.get('request', {}).get('error') or (directory / 'run.log').read_text(errors='replace', encoding='utf-8')[-2500:]
+                row['error'] = row.get('request', {}).get('error') or log_tail((directory / 'run.log').read_text(errors='replace', encoding='utf-8'), 2500)
             if row['status'] != 'complete' and row.get('request', {}).get('tuning', {}).get('profile_id'):
                 from .tuning import disable_profile
                 # The child may have been killed before its own finally block.

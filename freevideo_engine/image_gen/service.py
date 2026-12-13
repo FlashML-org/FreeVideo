@@ -22,6 +22,7 @@ import uuid
 
 from . import LINE_LIMIT, image_model, image_pack, keep, progress_model
 from .. import model_repair, server_mode
+from ..log_tail import tail as log_tail
 from .loras import ERRORS as LORA_ERRORS, resolve_selection
 from ..disk_space import ran_out
 
@@ -184,7 +185,7 @@ class Worker:
     def read_errors(self):
         # Only the last words are kept, for the report of a worker that ended abnormally.
         for chunk in iter(lambda: self.process.stderr.read(1024), ''):
-            self.tail = (self.tail + chunk)[-1500:]
+            self.tail = log_tail(self.tail + chunk, 1500)
 
     def send(self, **row):
         with self.writer_mutex:

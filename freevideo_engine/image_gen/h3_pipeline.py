@@ -19,6 +19,7 @@ from pathlib import Path
 import torch
 
 from . import h3_dit
+from ..log_tail import tail as log_tail
 from .h3_weights import load_h3_dit
 
 MAX_REFERENCES = 16
@@ -443,7 +444,7 @@ def _encode(prompt, *, encoder, comfy_root, comfy_python, model_paths, vram_gib,
                                 release_gpu=release_gpu, **watched)
     except BaseException as error:
         # The caller's classifier keeps only a code; the text of the failure goes to the worker's log.
-        print('H3 encode failed: %s: %s' % (type(error).__name__, str(error)[-2000:]), file=sys.stderr, flush=True)
+        print('H3 encode failed: %s: %s' % (type(error).__name__, log_tail(str(error), 2000)), file=sys.stderr, flush=True)
         raise
     finally:
         if resident_endpoint:
