@@ -9,6 +9,33 @@ foreach ($name in @('PYTHONPATH', 'PYTHONUTF8', 'PYTHONIOENCODING', 'UV_PYTHON_I
                     'FREEVIDEO_HOME', 'FREEVIDEO_BOOTSTRAP_ROOT', 'FREEVIDEO_PROXY_MODE')) {
     $freevideoSavedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
+# freevideo-python-probe: begin
+# Select-FreeVideoPython -Probe PYTHON_PROBE_PY -Named PATH_OR_EMPTY -Candidates @(,@(path, prefix...)...)
+# Returns @{Path; Prefix; Problem}. Path is the first candidate that is a Python 3.9 or later loading every module the
+# setup program imports at start (python_probe.py names the one that fails); Path is empty when none is, and Problem then
+# holds the reason of a named Python, which is the only candidate when it is given and is never passed over. Needs nothing else.
+function Select-FreeVideoPython {
+    param([string]$Probe, [string]$Named, $Candidates)
+    $modules = @('ssl', 'hashlib', 'ctypes', 'zlib', 'lzma', 'bz2', 'socket', 'select', 'unicodedata', 'binascii', 'math', 'array', 'json', 'csv', 'struct', 'datetime', 'random', 'heapq', 'queue', 'tarfile', 'zipfile', 'http.client', 'urllib.request', 'subprocess', 'shutil', 'pathlib')
+    # No ``$x = if``: that would unroll the list of candidates into their parts.
+    $list = @($Candidates)
+    if ($Named) { $list = @(,@($Named)) }
+    foreach ($candidate in $list) {
+        $problem = ''
+        if (-not (Test-Path -LiteralPath $candidate[0] -PathType Leaf)) {
+            if ($Named) { return @{Path = ''; Prefix = @(); Problem = "$($candidate[0]): not found"} }
+            continue
+        }
+        $prefix = @($candidate | Select-Object -Skip 1)
+        try {
+            $problem = (& $candidate[0] @prefix -I -B -X utf8 $Probe @modules 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0) { return @{Path = $candidate[0]; Prefix = $prefix; Problem = ''} }
+        } catch { $problem = "it did not start: $($_.Exception.Message)" }
+        if ($Named) { return @{Path = ''; Prefix = @(); Problem = "$($candidate[0]): $problem"} }
+    }
+    return @{Path = ''; Prefix = @(); Problem = ''}
+}
+# freevideo-python-probe: end
 try {
     # Windows is asked through .NET: the OS environment variable can be changed on a computer, and PowerShell 7 on
     # Linux or macOS reports Unix here.
@@ -58,18 +85,12 @@ try {
         }
     }
     if ($env:FREEVIDEO_FORCE_BOOTSTRAP -ne '1') {
-        foreach ($candidate in $freevideoCandidates) {
-            if (-not (Test-Path -LiteralPath $candidate[0] -PathType Leaf)) { continue }
-            $prefix = @($candidate | Select-Object -Skip 1)
-            try {
-                & $candidate[0] @prefix -B -X utf8 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' 2>$null
-                if ($LASTEXITCODE -eq 0) {
-                    $freevideoPython = $candidate[0]
-                    $freevideoPythonPrefix = $prefix
-                    break
-                }
-            } catch { continue }
-        }
+        # A Python on this computer is used only when it can load what setup imports first; one that cannot is passed over
+        # for the next candidate, and when none can the isolated Python below is installed. A Python the user named
+        # with FREEVIDEO_PYTHON is never passed over.
+        $selected = Select-FreeVideoPython -Probe (Join-Path $PSScriptRoot 'freevideo_engine\python_probe.py') -Named $env:FREEVIDEO_PYTHON -Candidates $freevideoCandidates
+        if ($env:FREEVIDEO_PYTHON -and -not $selected.Path) { throw "FREEVIDEO_PYTHON must point to a working Python 3.9 or later: $($selected.Problem)" }
+        if ($selected.Path) { $freevideoPython = $selected.Path; $freevideoPythonPrefix = $selected.Prefix }
     }
     if (-not $freevideoPython) {
         # Keep the bootstrap inside the selected installation, including source clones.
