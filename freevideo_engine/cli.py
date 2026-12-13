@@ -197,11 +197,6 @@ def main():
     if sys.platform == 'darwin' and args.command == 'generate' and args.upscale_from is not None:
         raise ValueError('Upscaling a finished video is not available on Mac yet')
     if sys.platform == 'darwin' and args.command in ('plan', 'generate', 'encode', 'doctor'):
-        if args.command == 'generate':
-            from .media_request import read
-            from .original_audio import original, AudioUseError
-            if args.audio is not None or args.audio_use == 'original' or original(read(args.media)) is not None:
-                raise AudioUseError('audio_original_backend')
         from .macos_generate import dispatch
         return dispatch(args)
     if args.command == 'plan':

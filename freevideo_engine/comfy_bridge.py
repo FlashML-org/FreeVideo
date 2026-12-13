@@ -1911,7 +1911,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         from .original_audio import prepare_request
         from copy import deepcopy
         original_audio, audio_canvas = prepare_request(deepcopy(extra.get('media') or {}), width, height,
-            continuation=continue_from is not None, backend=machine.get('device_backend', 'cuda'))
+            continuation=continue_from is not None)
         if original_audio is not None:
             canvas = audio_canvas
             state['geometry'] = canvas

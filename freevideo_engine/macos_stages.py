@@ -300,7 +300,8 @@ def run(value):
                 elif stage == 'upscale':
                     result['latent_upscale'] = observed['upscale']
                 else:
-                    for key in ('continuation', 'continuation_store', 'first_frame_kept', 'first_sound_kept'):
+                    for key in ('continuation', 'continuation_store', 'first_frame_kept', 'first_sound_kept',
+                                'original_audio'):
                         if key in observed:
                             result[key] = observed[key]
                     result['decode'] = observed['decode']
@@ -448,16 +449,27 @@ def worker(value):
         from . import continuation as chain
         from .macos_continuation import storage_failure
         hidden = chain.validate_hide_tail(value.get('hide_tail_frames', 0))
+        original_audio = value.get('original_audio')
+        if original_audio is not None:
+            from .original_audio import verify, AudioUseError
+            verify(original_audio)
+            # A clip used as is continues only as a part of its own chain, and its samples set the part's length.
+            if hidden or value.get('continuation') is not None and 'segment' not in original_audio:
+                raise AudioUseError('audio_original_route')
+            if value.get('task') not in ('ref2va_audio', 'ref2va_av'):
+                raise ValueError('Original audio requires a clean audio reference layout')
+            result['original_audio'] = original_audio
         continuation = value.get('continuation')
         if continuation is not None:
             chain.validate_route(task=value.get('task', 't2va'), backend='mps',
                 anchor=bool(continuation.get('anchor')),
                 sound=bool(continuation.get('sound')),
-                media=dict(references=[
+                # The clip used as is is not a reference, so there is no reference list to check beside it.
+                media=None if original_audio is not None else dict(references=[
                     *([dict(kind='image')] if continuation.get('anchor') else []),
                     *([continuation['sound']] if continuation.get('sound') else [])]),
                 two_pass=bool(sampling.get('requested')), preview=value.get('preview', False),
-                refine_from=value.get('refine_from'))
+                refine_from=value.get('refine_from'), original_audio=original_audio is not None)
             continuation = dict(continuation, audio_context=chain.validate_audio_context(
                 continuation.get('audio_context', chain.AUDIO_CONTEXT_DEFAULT)))
             if 'tail' in continuation:
@@ -480,7 +492,8 @@ def worker(value):
                     raise ValueError('Continuation encoding did not complete before this stage')
             result['continuation'] = chain.summary(continuation, hide_tail_frames=hidden)
             result['audio_context'] = continuation['audio_context']
-        continuable = bool(sampling.get('enabled') or sampling.get('requested')) and not value.get('preview')
+        continuable = (bool(sampling.get('enabled') or sampling.get('requested')) and not value.get('preview')
+                       and (original_audio is None or 'segment' in original_audio))
         first_tail = None
         def capture_first(video):
             nonlocal first_tail
@@ -527,7 +540,8 @@ def worker(value):
                         task=value.get('task', 't2va'), canvas=value['canvas'],
                         step_cache=None if refining else value.get('step_cache'),
                         **(dict(fast_tier=value['fast_tier']) if value.get('fast_tier') is not None else {}),
-                        **(dict(adaln_task=chain.ANCHOR_ADALN_TASK if continuation.get('anchor') else chain.ADALN_TASK)
+                        **(dict(adaln_task=value['task'] if original_audio is not None
+                                else chain.ANCHOR_ADALN_TASK if continuation.get('anchor') else chain.ADALN_TASK)
                            if continuation is not None else {})) as engine:
                 result['load_seconds'] = engine.load_seconds
                 tick = time.monotonic()
@@ -645,9 +659,15 @@ def worker(value):
                 base=value['base'], artifacts_dir=artifacts,
                 budget_bytes=resource['allocator_capacity_bytes'], reserve_bytes=resource['reserve_bytes'],
                 output_size=value.get('output_size'),
-                **(dict(continuation=continuation, audio_lead_in_callback=keep_audio_lead_in)
-                   if continuation is not None else {}),
+                **(dict(continuation=continuation) if continuation is not None else {}),
+                # With a clip used as is the model's sound is never decoded, so there is no lead-in to keep.
+                **(dict(audio_lead_in_callback=keep_audio_lead_in)
+                   if continuation is not None and original_audio is None else {}),
+                **(dict(original_audio=original_audio) if original_audio is not None else {}),
                 **(dict(hide_tail_frames=hidden) if hidden else {}))
+            if original_audio is not None:
+                # What was written into the file replaces what was asked for, as on CUDA.
+                result['original_audio'] = result['decode']['original_audio']
             if continuable and data is not None:
                 from .macos_continuation import store
                 store(value['output'], data, continuation, result)

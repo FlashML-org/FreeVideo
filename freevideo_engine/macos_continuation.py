@@ -5,7 +5,7 @@ from . import continuation as chain
 from . import continuation_tail as encoded
 
 
-def prepare(args, canvas, media, artifacts):
+def prepare(args, canvas, media, artifacts, original_audio=None):
     """Admit source context and optional film-wide references before encoding."""
     source = getattr(args, 'continue_from', None)
     anchor = getattr(args, 'continue_anchor', None)
@@ -15,12 +15,17 @@ def prepare(args, canvas, media, artifacts):
         return None, media, {}
     if anchor is not None:
         media = chain.anchor_media(media, anchor)
-    pictures = chain.continuation_pictures(media) if anchor is None else []
+    own_sound = original_audio is not None
+    # A clip used as is is the part's sound, not one of its pictures.
+    others = (dict(media, references=[row for row in media.get('references') or [] if row.get('use') != 'original'])
+              if own_sound else media)
+    pictures = chain.continuation_pictures(others) if anchor is None else []
     anchored = anchor is not None or bool(pictures)
     def validate():
         chain.validate_route(task=args.task or ('ref2va' if anchored else 't2va'), backend='mps',
             anchor=anchored, two_pass=args.two_pass, preview=getattr(args, 'preview', False),
-            refine_from=getattr(args, 'refine_from', None), media=media)
+            refine_from=getattr(args, 'refine_from', None), media=media,
+            original_audio=own_sound and 'segment' in original_audio)
     validate()
     if getattr(args, 'continuation_snapshot', None):
         request = chain.restore_snapshot(args.continuation_snapshot,
@@ -33,12 +38,19 @@ def prepare(args, canvas, media, artifacts):
                 raise
             request = encoded.pending(source, canvas)
     request = dict(request, audio_context=chain.audio_context(), source_video=str(source))
+    if own_sound:
+        from .original_audio_chain import validate_continuation
+        validate_continuation(original_audio, request)
+        request.update(video_only=True, audio_context='clean')
     details = {}
     if getattr(args, 'first_frame_reference', False):
         if anchor is not None:
             raise ValueError('Choose --first-frame-reference or --continue-anchor, not both')
         first = details['first_frame_reference'] = dict(requested=True, used=False)
-        if pictures:
+        if own_sound:
+            # The clip used as is is the part's only audio row; no first-frame picture is added beside it.
+            first['reason'] = 'original_audio'
+        elif pictures:
             first['reason'] = 'pictures'
         else:
             try:
@@ -65,7 +77,8 @@ def prepare(args, canvas, media, artifacts):
         details['continue_anchor'] = request['anchor']
     if getattr(args, 'voice_reference', False):
         from .generate import dialogue_reason
-        reason = ('first_frame' if 'first_frame_reference' in details and not pictures else
+        reason = ('original_audio' if own_sound else
+                  'first_frame' if 'first_frame_reference' in details and not pictures else
                   'anchor' if anchor is not None else 'conditioning' if args.conditioning else
                   dialogue_reason(Path(args.prompt_file).read_text(encoding='utf-8') if args.prompt_file else None))
         details['voice_reference'] = dict(requested=True, used=False, reason=reason)
@@ -85,7 +98,8 @@ def freeze(request, canvas, sampling, cache, base, artifacts):
             if str(error) != chain.MISSING:
                 raise
             request = dict(encoded.pending(request['source_video'], canvas),
-                **{key: request[key] for key in ('audio_context', 'source_video', 'anchor', 'pictures', 'sound') if key in request})
+                **{key: request[key] for key in ('audio_context', 'source_video', 'anchor', 'pictures', 'sound', 'video_only')
+                   if key in request})
     if 'tail' in request:
         return encoded.freeze(request, canvas, sampling['first'], artifacts, base)
     if 'snapshot' not in request:

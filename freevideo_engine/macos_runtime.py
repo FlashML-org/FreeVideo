@@ -177,7 +177,8 @@ def conditioning_tokens(task, canvas, conditions):
         return dict(reference_video_tokens=sum(math.prod(row['latent'].shape[2:]) // 4
                     for row in conditions if row['kind'] in ('image', 'video')),
                     reference_audio_tokens=sum(row['audio_latent'].shape[0]
-                    for row in conditions if row.get('audio_latent') is not None))
+                    # A clip used as is fills the generated sound rows; it adds none of its own.
+                    for row in conditions if row.get('audio_latent') is not None and row.get('use') != 'original'))
     return dict(reference_video_tokens=len(conditions[0]) * (canvas['width'] // 32)
                 * (canvas['height'] // 32))
 
@@ -671,13 +672,24 @@ class Engine:
                 if continuation is not None:
                     from .continuation import validate_route, encoded_references, UNSUPPORTED_MEDIA, LATENT_FRAMES
                     anchor = bool(continuation.get('anchor'))
-                    sound = False
+                    sound, video_only = False, bool(continuation.get('video_only'))
+                    references, fixed = conditions, None
                     if self.task.startswith('ref2va'):
-                        sound = encoded_references(conditions, self.task, anchor)
+                        from .fixed_track import split
+                        # A clip used as is fills the part's own sound; only the other rows are references.
+                        references, fixed = split(conditions or [], canvas['frames'], self.backend.device)
                     elif conditions:
                         raise ValueError(UNSUPPORTED_MEDIA)
-                    validate_route(task=self.task, backend='mps', anchor=anchor, sound=sound,
-                                   media=dict(references=[dict(kind=row['kind']) for row in conditions]) if conditions else None)
+                    if (fixed is None) == video_only:
+                        raise ValueError(UNSUPPORTED_MEDIA)
+                    del fixed
+                    if self.task.startswith('ref2va') and (not video_only or references):
+                        sound = encoded_references(references, self.task, anchor)
+                        if sound and video_only:
+                            raise ValueError(UNSUPPORTED_MEDIA)
+                    validate_route(task=self.task, backend='mps', anchor=anchor, sound=sound, original_audio=video_only,
+                                   media=dict(references=[dict(kind=row['kind']) for row in references])
+                                   if references and not video_only else None)
                     canvas['continuation_tokens'] = (LATENT_FRAMES * (width // 32) * (height // 32)
                                                      + 2 * continuation['audio'].shape[2])
                 self._plan_compute(canvas, prompt.shape[0])
