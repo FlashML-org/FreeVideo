@@ -1256,6 +1256,10 @@ def progress_message(event):
                     timing_phase='load', phase='load', stage='reference_download' if reference else 'preset_download',
                     done=event.get('done_bytes'), total=event.get('total_bytes'),
                     bytes_per_second=event.get('bytes_per_second'), unit='bytes')
+    if name == 'model_file_restore':
+        return dict(label='Downloading a missing model file', timing_phase='load', phase='load', stage='sources_download',
+                    done=event.get('done_bytes'), total=event.get('total_bytes'),
+                    bytes_per_second=event.get('bytes_per_second'), unit='bytes')
     if name == 'adaln_sources_download':
         # A step count without published tables, or an FP8 LoRA that changes
         # modulation: the original modulation weights, downloaded once.

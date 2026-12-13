@@ -2244,6 +2244,12 @@ def generation_failure(run, exit_code=None, *, repair=None, own_holders=()):
     encoder_missing = missing_encoder('\n'.join(lines))
     if encoder_missing:
         lines.insert(1, 'ENCODER_MODEL_MISSING: The encoder model file is missing. ' + REPAIR_MARK)
+    manifest_missing = 'MODEL_MANIFEST_MISSING:' in '\n'.join(lines)
+    if manifest_missing:
+        # A portable installation has no Repair; its package is extracted again.
+        lines.insert(1, 'The model is not fully installed. ' + (
+            'Extract the package again into a new folder and start FreeVideo from there.'
+            if _portable_installation() else REPAIR_MARK))
     if len(lines) == 1:
         lines.append('The worker ended without a readable error report.')
     summary = _mac_run(report, run, redactor)
@@ -2262,7 +2268,7 @@ def generation_failure(run, exit_code=None, *, repair=None, own_holders=()):
         card = sampling_table_failure(marker)
         first, _, rest = value.partition('\n')
         value = '\n'.join((first, marker, card['title'], card['detail'], rest))
-    if explained or encoder_missing:
+    if explained or encoder_missing or manifest_missing:
         from .runtime_libraries import REINSTALL
         value = value.replace(REPAIR_MARK, repair or REINSTALL)
     value = re.sub(r'\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))', '', value)

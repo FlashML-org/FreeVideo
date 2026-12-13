@@ -243,8 +243,10 @@ def run(args):
         base = str(Path(args.base or base_path()).resolve())
         adapters = [row for row in media.get('loras', []) if row['strength'] != 0]
         prepared_cache = Path(args.cache).resolve()
+        from .model_manifest import ensure as ensure_manifest, read as read_manifest
+        ensure_manifest(prepared_cache)
         if fast_spec is not None:
-            if json.loads((prepared_cache / 'manifest.json').read_text(encoding='utf-8')).get('precision') != 'int8':
+            if read_manifest(prepared_cache).get('precision') != 'int8':
                 raise ValueError('The fastest mode needs the int8 model')
             # First, so its branch order does not depend on which user LoRAs are on.
             adapters = [fast_tier.adapter_row(fast_spec), *adapters]
