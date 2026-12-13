@@ -2,37 +2,37 @@
   "schema": 1,
   "product_version": "0.6.27",
   "en": {
-    "summary": "0.6.27 makes several pictures with one press on the Picture page, lets a Studio batch hold any number of videos, keeps the scene, shot and sound in every part of a long video, tags spoken lines with their language in more scripts, and fixes setup, model files, reports and the Mac use of a clip's own sound.",
+    "summary": "0.6.27 makes several pictures with one press on the Picture page, lets a Studio batch hold any number of videos, keeps the scene, shot and sound in every part of a long video, tags spoken lines with their language in more scripts, and fixes setup, model files, reports and using a clip's own sound on Mac.",
     "changes": [
-      "Picture page: A Generation mode chooses Single or Batch. In Batch, one press of Generate makes several pictures; Stop ends the picture at work and cancels the rest. When the batch ends, the page lists which pictures finished and why any did not, and the batch is added to history once.",
-      "Studio batches: A batch can hold any number of videos, also more than 100, and every result is kept. Stop adding ends a batch while it is being added, and the stopped line counts the videos.",
-      "Long videos in parts: The scene, the shot and the sound written in the description stay in every part, including a scene written after the shot and sound. A story with fewer events than parts is spread over the whole video, a story left in one part after Part 1 is shared out, and the whole story is kept when the split answer stops early.",
-      "Spoken lines in long videos: A spoken line the split leaves out goes back after its own sentence, in order. A quotation right after the speaker's sentence goes on with that speaker, while a sign or a name after it is not read as speech.",
-      "Spoken-line language: Lines in Latin and Arabic script are tagged with their language, and a Japanese quotation without its own full stop is carried on correctly. A sound beside a word counts only for that word's language.",
-      "Mac: A clip whose own sound is chosen as is keeps that sound, from the command line too, and with two-pass sampling.",
-      "Model files: When a prepared model is missing its manifest, FreeVideo fetches it instead of stopping, also on Mac and through long Windows paths.",
-      "Windows setup: Setup chooses a Python that can load everything it imports, so a Python whose ssl module cannot load is passed over. A Python named in the settings that cannot be used is reported with the reason.",
-      "Installation folders: When a folder of the installation cannot be read during a run, the page says so in plain words and gives the repair step.",
-      "Going back to this version: After going back from a later version, the pages no longer offer that version on their own; Settings still offers it. Cleanup keeps the later version's environment and launcher copy.",
-      "Long videos with their own sound: A part that ends on the nearest audio sample past its last picture is no longer refused after it was made.",
-      "Reports: The home folder is hidden before the end of a log or program output is put in a report."
+      "Picture page: A new Generation mode offers Single or Batch. In Batch, one press of Generate makes several pictures; Stop ends the current picture and cancels the rest. When the batch ends, the page lists which pictures finished and why any did not, and the batch appears in history once.",
+      "Studio batches: A batch can hold any number of videos, including more than 100, and every result is kept. While a batch is being added, Stop adding ends it, and the message then says how many videos were added.",
+      "Long videos in parts: The scene, the shot and the sound written in the description stay in every part, including a scene written after the shot and sound. A story with fewer events than parts is spread over the whole video, a story crowded into one part after Part 1 is shared across the parts, and the whole story is kept when the split stops early.",
+      "Spoken lines in long videos: A spoken line the split leaves out goes back after its own sentence, in order. A quotation right after the speaker's sentence stays with that speaker, while a sign or a name after it is not read as speech.",
+      "Spoken-line language: Lines in Latin and Arabic script are tagged with their language, and a Japanese quotation without its own full stop now continues correctly.",
+      "Mac: When a clip's own sound is set to be used as is, that sound is kept, also from the command line and with two-pass sampling.",
+      "Model files: When a prepared model is missing its manifest, FreeVideo fetches it instead of stopping, also on Mac and with long Windows paths.",
+      "Windows setup: Setup picks a Python that can load every module FreeVideo needs, so a Python whose ssl module cannot load is skipped. If the Python named in Settings cannot be used, setup says why.",
+      "Installation folders: When a folder in the installation cannot be read during a run, the page says so in plain words and gives the repair step.",
+      "Going back to this version: After going back from a later version, the app no longer prompts you to update to it; Settings still offers it. Cleanup keeps the later version's environment and launcher copy.",
+      "Long videos with their own sound: A part whose sound ends at the nearest audio sample after its last frame is no longer rejected after it is made.",
+      "Reports: The path of your home folder is hidden before the end of a log or program output goes into a report."
     ]
   },
   "zh": {
     "summary": "0.6.27 让图片页按一次“生成”就能出多张图，创作室的批量不再限个数，长视频的每一段都保留场景、镜头和声音，台词能识别更多文字的语言，并修复了安装、模型文件、报告，以及 Mac 上直接使用视频原声的问题。",
     "changes": [
-      "图片页：新增“生成方式”，可选“单张”或“批量”。批量时按一次“生成”会出多张图；“停止”会结束正在生成的这一张，并取消其余几张。批量结束后，页面会列出哪些已完成、未完成的原因，历史记录里这一批只记一次。",
+      "图片页：新增“生成方式”，可选“单张”或“批量”。批量时按一次“生成”会出多张图；“停止”会结束正在生成的这一张，并取消其余几张。批量结束后，页面会列出哪些图已完成，以及未完成的原因；历史记录里这一批只记一次。",
       "创作室批量：一批可以放任意多个视频，超过 100 个也可以，每个结果都会保留。批量正在加入时可以点“停止加入”，停止后的提示会写明已加入几个视频。",
       "分段生成的长视频：描述里写的场景、镜头和声音会保留在每一段，写在镜头和声音之后的场景也一样。事件比段数少的故事会分布到整个视频；第 1 段之后堆在一段里的故事会分到各段；分段结果中途截断时，故事也会完整保留。",
       "长视频里的台词：分段时漏掉的台词会按顺序放回它自己那句之后。紧跟在说话人句子后面的引语，仍算这个人的台词；句子后面的招牌或名字不会被当成台词。",
-      "台词语言：拉丁字母和阿拉伯字母写的台词会标上对应的语言；没有句号的日文引语也能正确接续。词旁的音效只算作这个词的语言。",
-      "Mac：选择直接使用视频原声时，会保留这段原声，命令行和两遍采样下也一样。",
+      "台词语言：拉丁字母和阿拉伯字母写的台词会标上对应的语言；没有句号的日文引语也能正确接续。",
+      "Mac：选择直接使用视频原声时，会保留这段原声，用命令行或两遍采样时也一样。",
       "模型文件：准备好的模型缺少清单文件时，FreeVideo 会去获取它，不再停下；Mac 上和 Windows 长路径下也一样。",
       "Windows 安装：安装程序会挑选能加载全部所需模块的 Python，ssl 等模块加载不了的会被跳过。设置里指定的 Python 用不了时，会写明原因。",
       "安装文件夹：运行时如果安装里的某个文件夹读不了，页面会用直白的话说明，并给出修复步骤。",
-      "退回到这一版：从更新的版本退回后，页面不再主动提示那个版本，设置里仍可选择。清理时会保留更新版本的运行环境和启动器副本。",
+      "退回到这一版：从更新的版本退回后，页面不再主动提示更新到那个版本，设置里仍可选择。清理时会保留更新版本的运行环境和启动器副本。",
       "带原声的长视频：某一段结束在最后一帧之后最近的音频采样点上时，生成后不会再被拒收。",
-      "报告：在把日志或程序输出的末尾放进报告之前，会先隐去用户主文件夹。"
+      "报告：在把日志或程序输出的末尾放进报告之前，会先隐去用户主文件夹的路径。"
     ]
   },
   "history": [
