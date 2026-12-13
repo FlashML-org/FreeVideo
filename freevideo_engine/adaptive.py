@@ -14,7 +14,7 @@ import subprocess
 import time
 
 from .log_tail import tail as log_tail
-from .paths import data_root
+from .paths import INSTALL_UNREADABLE, data_root
 
 
 class WorkerExit(RuntimeError):
@@ -145,6 +145,9 @@ def classify_failure(error, metrics=None):
         kind, outcome, retry = 'gpu_oom', 'resource_failure', True
     elif isinstance(error, MemoryError) or details.get('kind') == 'ram_pressure' or commit_exhausted(error):
         kind, outcome, retry = 'ram_pressure', 'resource_failure', True
+    elif INSTALL_UNREADABLE.lower() in text:
+        # The same files are there for the next try: only repairing the installation changes this.
+        kind, outcome, retry = 'install_unreadable', 'discarded', False
     elif isinstance(error, WorkerExit) and not (metrics or {}).get('error'):
         kind, outcome, retry = 'unknown_worker_exit', 'discarded', False
     else:

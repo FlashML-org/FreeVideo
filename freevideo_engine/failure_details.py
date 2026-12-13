@@ -8,6 +8,7 @@ import sys
 import zipfile
 
 from .long_paths import io_path, plain_text
+from .paths import INSTALL_UNREADABLE
 from .locking import ENGINE_BUSY, OWN_HOLDER, OWN_TASKS
 from .diagnostics import Redactor
 from .i18n import fill
@@ -2250,11 +2251,16 @@ def generation_failure(run, exit_code=None, *, repair=None, own_holders=()):
         lines.insert(1, 'The model is not fully installed. ' + (
             'Extract the package again into a new folder and start FreeVideo from there.'
             if _portable_installation() else REPAIR_MARK))
+    unreadable = INSTALL_UNREADABLE in '\n'.join(lines)
+    if unreadable:
+        lines.insert(1, 'A folder in the installation cannot be read. ' + (
+            'Extract the package again into a new folder and start FreeVideo from there.'
+            if _portable_installation() else REPAIR_MARK))
     if len(lines) == 1:
         lines.append('The worker ended without a readable error report.')
     summary = _mac_run(report, run, redactor)
     if summary:
-        lines.insert(1 + bool(promoted) + bool(encoder_missing), summary)
+        lines.insert(1 + bool(promoted) + bool(encoder_missing) + unreadable, summary)
     if isinstance(report.get('fast_tier'), dict) and not busy:
         lines.append(FAST_MODE_FAILED)
     lines.append('\nRetained outputs: ' + str(run))
@@ -2268,7 +2274,7 @@ def generation_failure(run, exit_code=None, *, repair=None, own_holders=()):
         card = sampling_table_failure(marker)
         first, _, rest = value.partition('\n')
         value = '\n'.join((first, marker, card['title'], card['detail'], rest))
-    if explained or encoder_missing or manifest_missing:
+    if explained or encoder_missing or manifest_missing or unreadable:
         from .runtime_libraries import REINSTALL
         value = value.replace(REPAIR_MARK, repair or REINSTALL)
     value = re.sub(r'\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))', '', value)
