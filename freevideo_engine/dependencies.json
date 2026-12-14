@@ -43,6 +43,12 @@
       "file": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
       "probe_file": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
     },
+    "latent_upscaler_modelscope": {
+      "repo": "LBH-123-AI/Minimax_h3_latent_Upscaler",
+      "revision": "b04d484cfcd97fa0cea9887f922fd6196564b54d",
+      "hf_revision": "3f941d5d182014dd5c0a5e16330420ee2d4aa0c6",
+      "file": "minimax_h3_latent_upscaler_3d_conv_v1/minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors"
+    },
     "edge_modelscope": {
       "repo": "OpenVDN/vdn-minimax-h3-edge",
       "revision": "c247caf6f9f54fab9240e78fc7e0ec233016e47a",
@@ -91,7 +97,7 @@
       "bytes": 690592672,
       "sha256": "043e5a48e161610ef6c3ea974645220354d06fa618abca15f76d084812eb55c2",
       "role": "latent_upscaler",
-      "license": "MIT"
+      "license": "Apache-2.0"
     }
   },
   "tested": {

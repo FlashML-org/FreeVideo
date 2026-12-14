@@ -35,6 +35,9 @@ ENCODER = row('encoder', ('H3 text encoder', 'H3 文本编码器'),
               ('MiniMax H3 Community License Agreement, with the Qwen3-VL Apache License 2.0 notice',
                'MiniMax H3 社区许可协议，附 Qwen3-VL 的 Apache 2.0 声明'),
               'https://huggingface.co/t8star/Vdn-Minimax-H3-Comfy/blob/main/LICENSE')
+QWEN_IMAGE_URL = 'https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE'
+QWEN_IMAGE = row('qwen-image', ('Qwen-Image 2.1 models', 'Qwen-Image 2.1 模型'),
+                 ('Qwen Research License Agreement', 'Qwen 研究许可协议'), QWEN_IMAGE_URL)
 DEPTH = row('depth-reference', ('Depth Anything V2 Small code and weights', 'Depth Anything V2 Small 代码和权重'),
             ('Apache License 2.0', 'Apache 许可证 2.0'),
             'https://github.com/DepthAnything/Depth-Anything-V2/blob/a561b849ebae10a6f5ef49e26c83cbbcd36c71bf/LICENSE')
@@ -154,10 +157,13 @@ def named(url):
     if url.startswith('https://huggingface.co/depth-anything/Depth-Anything-V2-Small/'):
         return depth_license()
     prefixes = ((MODEL, 'https://huggingface.co/OpenVDN/'), (ENCODER, 'https://huggingface.co/t8star/'),
+                (QWEN_IMAGE, 'https://huggingface.co/Qwen/Qwen-Image-2.1/'),
                 *((value, value['link'].rsplit('/', 1)[0] + '/') for value, _ in RUNTIME))
     known = next((value for value, prefix in prefixes if url.startswith(prefix)), None)
     if known:
-        return dict(known, link=url)
+        value = dict(known, link=url)
+        # The Qwen agreement opens from the copy FreeVideo ships; its publisher's page only when that is gone.
+        return local(value, HERE / 'licenses/Qwen-Research-License.txt') if known is QWEN_IMAGE else value
     site = urlsplit(url).hostname or url
     return row('link', (site, site), (url, url), url)
 

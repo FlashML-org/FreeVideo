@@ -906,17 +906,33 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         FChoice {
                             objectName: "installVideoModel"; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1; Layout.fillHeight: true
-                            text: "MiniMax H3\u00a0Video"
-                            detail: checked ? t("Makes videos.", "生成视频。") : t("Makes videos. Can be added later in the app.", "生成视频。以后可在应用内添加。")
+                            text: t("Video generation", "视频生成")
+                            detail: "MiniMax H3\u00a0Video" + (checked ? "" : "\n" + t("Can be added later in the app.", "以后可在应用内添加。"))
                             checked: !s.image_only; enabled: !s.busy
                             onClicked: backend.edit("install_model", "video")
                         }
                         FChoice {
                             objectName: "installImageModel"; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1; Layout.fillHeight: true
-                            text: "MiniMax H3\u00a0Image"
-                            detail: s.image_installed ? t("Installed.", "已安装。") : checked ? t("Makes images.", "生成图片。") : t("Makes images. Can be added later in the app.", "生成图片。以后可在应用内添加。")
+                            text: t("Image generation", "图像生成")
+                            detail: t("MiniMax H3\u00a0Image or Qwen-Image\u00a02.1", "MiniMax H3\u00a0Image 或 Qwen-Image\u00a02.1") + (s.image_installed ? "\n" + t("Installed.", "已安装。") : checked ? "" : "\n" + t("Can be added later in the app.", "以后可在应用内添加。"))
                             checked: !!s.image_only; enabled: !s.busy
                             onClicked: backend.edit("install_model", "image")
+                        }
+                    }
+                    // The image model: one of the two; the other can be added later in the app.
+                    FText { objectName: "installImageHeading"; visible: !!s.model_choice && !!s.image_only; text: t("Image model", "图像模型"); font.pixelSize: theme.strong; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                    FChoiceRow {
+                        objectName: "installImageChoice"; visible: !!s.model_choice && !!s.image_only
+                        Layout.fillWidth: true
+                        Repeater {
+                            model: [{ key: "h3", name: "MiniMax H3\u00a0Image" }, { key: "qwen", name: "Qwen-Image\u00a02.1" }]
+                            FChoice {
+                                objectName: "installImage_" + modelData.key; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1; Layout.fillHeight: true
+                                text: modelData.name
+                                detail: (s.image_models_installed || {})[modelData.key] ? t("Installed.", "已安装。") : checked ? "" : t("Can be added later in the app.", "以后可在应用内添加。")
+                                checked: s.form.install_image === modelData.key; enabled: !s.busy
+                                onClicked: backend.edit("install_image", modelData.key)
+                            }
                         }
                     }
                     FCard {
@@ -2283,8 +2299,8 @@ ApplicationWindow {
                                 }
                                 FButton {
                                     objectName: "licenseLink"; link: true; flat: true
-                                    text: row.file ? t("Open ↗", "打开 ↗") : t("View ↗", "查看 ↗")
-                                    Accessible.name: (row.file ? t("Open ", "打开 ") : t("View ", "查看 ")) + (row.name || "")
+                                    text: t("View ↗", "查看 ↗")
+                                    Accessible.name: t("View ", "查看 ") + (row.name || "")
                                     implicitHeight: theme.heightSm - 2; leftPadding: 8; rightPadding: 8
                                     implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding; Layout.rightMargin: -8
                                     // Level with the component's name, however many lines follow it.

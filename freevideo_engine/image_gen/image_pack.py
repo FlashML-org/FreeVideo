@@ -225,6 +225,19 @@ def default_tier(vram_gib=None):
     return 'int8'
 
 
+# The image models a first installation can choose from, one of them: its choice, the files and the name shown.
+FIRST_CHOICES = {'h3': 'MiniMax H3 Image', 'qwen': 'Qwen-Image 2.1'}
+
+
+def first_group(choice):
+    return 'image' if choice == 'qwen' else 'h3-image:' + default_tier()
+
+
+def first_choice(group):
+    """The choice behind the image_group that setup recorded; H3 for installations from before there was a choice."""
+    return 'qwen' if group == 'image' else 'h3'
+
+
 def rows(spec=None, *, group='image'):
     spec = spec if spec is not None else catalog()
     validate_catalog(spec)

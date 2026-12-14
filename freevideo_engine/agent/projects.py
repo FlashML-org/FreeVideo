@@ -509,7 +509,7 @@ class Projects:
                 from . import voice
                 if not value.get('recognition'):
                     raise _invalid('/recognition', 'the recognition voice_lines gave for these lines; run voice_lines first')
-                wrong = voice.check(value['recognition'], identity, selection['clip_id'], value['lines'])
+                wrong = voice.check(value['recognition'], identity, selection['clip_id'], value['lines'], stored)
                 if wrong:
                     raise _invalid(*wrong)
                 reference = (value.get('voice') or {}).get('reference')

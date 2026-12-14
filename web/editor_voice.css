@@ -41,6 +41,8 @@
 .fv-ed-voice-placeholder{height:36px;border-radius:var(--fv-r-sm);background:var(--fv-border);opacity:.4}
 .fv-ed-voice-note{font-size:13px;color:var(--fv-muted)}
 .fv-ed-voice-note[hidden]{display:none}
+.fv-ed-voice-moved,.fv-ed-voice-lost{font-size:13px;color:var(--fv-warn,#e0a84a)}
+.fv-ed-voice-moved[hidden],.fv-ed-voice-lost[hidden]{display:none}
 @media (max-width:640px){
  .fv-editor .fv-ed-voice textarea.fv-ed-voice-text{font-size:16px}
  .fv-ed-voice-extra{padding-left:60px;flex-wrap:wrap}

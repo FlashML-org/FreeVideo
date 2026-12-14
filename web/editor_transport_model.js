@@ -6,7 +6,7 @@ export function markerFields(record) {
     const rows = new Map();
     for (const marker of record.markers) {
         if (!marker || !validFrame(marker.frame) || typeof marker.name !== 'string'
-            || Array.from(marker.name).length > 8000 || /[\uD800-\uDFFF]/u.test(marker.name)) throw new Error('Invalid marker');
+            || /[\uD800-\uDFFF]/u.test(marker.name)) throw new Error('Invalid marker');
         rows.set(marker.frame, {frame: marker.frame, name: marker.name});
     }
     return {markers: [...rows.values()].sort((a, b) => a.frame - b.frame)};

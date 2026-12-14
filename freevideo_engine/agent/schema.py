@@ -1154,7 +1154,7 @@ def project_schema(name):
                 ('start', 'frames'), description='Fill a timeline range, continuing from the picture before it.')]}
         settings = obj({k: job[k] for k in ('seed', 'quality', 'sampling', 'loras', 'force_regenerate')},
                        description='Generation settings; part i uses seed + i.')
-        return obj(dict(revision=revision, text=dict(type='string', maxLength=8000), target=target,
+        return obj(dict(revision=revision, text=dict(type='string'), target=target,
                         settings=settings, ref=REF), ('revision', 'target'))
     if name == 'export':
         return obj(dict(revision=revision, ref=REF), ('revision',))
@@ -1187,7 +1187,7 @@ def project_schema(name):
         'duplicate': (dict(clip_ids=ids), ('clip_ids',), 'Duplicate selected clips after themselves. Use clip IDs from this revision.'),
         'copy': (dict(clip_ids=ids, at=EDITOR_FRAME), ('clip_ids', 'at'), 'Copy selected clips to a timeline frame. Use clip IDs from this revision.'),
         'move': (dict(clip_ids=ids, frames=number(-10**7, 10**7, integer=True)), ('clip_ids', 'frames'), 'Move selected clips by a signed relative frame offset. Use clip IDs from this revision; linked partners move together.'),
-        'describe': (dict(clip_ids=ids, text=dict(type='string', maxLength=8000)), ('clip_ids', 'text'), 'Set the description of selected clips. Use clip IDs from this revision and one paragraph of text.'),
+        'describe': (dict(clip_ids=ids, text=dict(type='string')), ('clip_ids', 'text'), 'Set the description of selected clips. Use clip IDs from this revision and one paragraph of text.'),
         'set_ref': (dict(clip_ids=ids, ref=dict(type='string', maxLength=128, pattern=r'^[A-Za-z0-9_-]{0,128}$')), ('clip_ids', 'ref'), 'Set an outside shot reference on selected clips. Use clip IDs from this revision; an empty ref removes it.'),
         'note': (dict(clip_ids=ids, text=dict(type='string', maxLength=400)), ('clip_ids', 'text'), 'Write the one line the user sees under selected picture clips; without it they see the start of the generation text. Do it after you add, generate or change a clip: in the user\'s language, what is in the picture, subject first ("Train through morning mist"); a short clip shows only the first few characters. Not the clip\'s position (opening, part 2) and not its progress. Up to 120 characters on one line; an empty text removes it. It never changes the description used for generation.'),
         'use_version': (dict(clip_id=CLIP, index=number(0, 49, integer=True)), ('clip_id', 'index'), 'Restore a stored clip version. First get the clip ID and its versions array; index is zero based.'),

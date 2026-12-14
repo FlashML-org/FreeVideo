@@ -106,7 +106,7 @@ def estimate(lines, limit=None):
 
 # ---------------------------------------------------------------------------------------------- what was recognised
 
-_RECOGNIZED = OrderedDict()     # token -> dict(project, clip, lines={id: (start, end, text)}, about, language, at)
+_RECOGNIZED = OrderedDict()     # token -> dict(project, clip, source, lines={id: (start, end, text)}, about, language, at)
 _RECOGNIZED_LOCK = threading.Lock()
 RECOGNIZED_KEEP = 64
 RECOGNIZED_SECONDS = 3600
@@ -126,17 +126,43 @@ def remember(spec, ctx, language, lines, about=None, spoken=None):
     token = hashlib.sha256(text.encode()).hexdigest()[:16]
     with _RECOGNIZED_LOCK:
         _RECOGNIZED[token] = dict(project=spec['editor_project'], clip=ctx['clip']['id'], lines=rows, about=about or {},
-                                  language=spoken, at=time.monotonic())
+                                  source='%s:%s' % (source['kind'], source['id']), language=spoken, at=time.monotonic())
         _RECOGNIZED.move_to_end(token)
         while len(_RECOGNIZED) > RECOGNIZED_KEEP:
             _RECOGNIZED.popitem(last=False)
     return token
 
 
-def check(token, project, clip_id, lines):
+def _dialogue_of(found, track, clip):
+    """The clip that carries the voice of `clip`: itself, or the voice part split from it; None when there is none.
+    `found` is {id: (track, clip)}."""
+    if track.get('stem') == 'dialogue' or track.get('id') == 'a3':
+        return clip
+    return next((candidate for other, candidate in found.values()
+                 if other.get('stem') == 'dialogue' and candidate.get('stem_of') == clip['id']
+                 and candidate['start'] <= clip['start']
+                 and candidate['start'] + candidate['frames'] >= clip['start'] + clip['frames']), None)
+
+
+def _voice_now(project, clip_id):
+    """'kind:id' of the sound the voice of a clip is read from as the project is now; None when it cannot be told."""
+    found = {clip['id']: (track, clip) for track in _tracks(project) for clip in track['clips']}
+    if clip_id not in found:
+        return None
+    source = (_dialogue_of(found, *found[clip_id]) or found[clip_id][1]).get('source')
+    return '%s:%s' % (source['kind'], source['id']) if source else None
+
+
+def _dubbed(key):
+    return key.startswith('generated:%s/' % FOLDER)
+
+
+def check(token, project, clip_id, lines, stored=None):
     """None when the lines agree with the recognition behind the token, else (path, expected, received) of the first
     disagreement: a token that is unknown or too old (the service restarted, or other recognitions pushed it out), an id the
-    recognition never had, a line of the recognition that is not sent, another start or end, or another original text. Edited text may be anything; punctuation and width changes count as edits."""
+    recognition never had, a line of the recognition that is not sent, another start or end, or another original text. Edited text may be anything; punctuation and width changes count as edits.
+    With the `stored` project, also a recognition of another voice than the clip has now, when one of the two is a changed
+    voice: their words differ (undo or redo came between). Separating the sound changes no words, so it is not one."""
     with _RECOGNIZED_LOCK:
         found = _RECOGNIZED.get(token)
         if found is not None and time.monotonic() - found['at'] > RECOGNIZED_SECONDS:
@@ -146,6 +172,9 @@ def check(token, project, clip_id, lines):
         return '/recognition', 'a recognition that is still kept; run voice_lines again for this clip', token
     if found['project'] != project or found['clip'] != clip_id:
         return '/recognition', 'a recognition of this clip', token
+    now = _voice_now(stored, clip_id) if stored is not None else None
+    if now is not None and now != found['source'] and (_dubbed(now) or _dubbed(found['source'])):
+        return '/recognition', 'a recognition of the voice the clip has now; run voice_lines again for this clip', token
     for index, line in enumerate(lines):
         known = found['lines'].get(line['id'])
         if known is None:
@@ -182,18 +211,24 @@ SLACK = .05
 
 
 def _kept_words(ctx):
-    """The note beside a changed voice: dict(stretches, lines, language), in seconds of the file; None when there is none."""
+    """The note beside a changed voice: dict(stretches, lines, views, language), in seconds of the file; None when there
+    is none. `lines` is what the file says; `views` are the lines of each stretch changed, as they were held then."""
     try:
         if not ctx['separated'] or ctx['source']['kind'] != 'generated':
             return None
         note = json.loads((ctx['path'].parent / 'voice.json').read_text(encoding='utf-8'))
         if 'spoken' in note:
             spoken = note['spoken']
+
+            def rows(values):
+                return [dict(row, start=float(row['start']), end=float(row['end']), text=str(row['text']),
+                             source=str(row['source'])) for row in values]
             return dict(language=spoken.get('language'), stretches=[[float(a), float(b)] for a, b in spoken['stretches']],
-                        lines=[dict(row, start=float(row['start']), end=float(row['end']), text=str(row['text']),
-                                    source=str(row['source'])) for row in spoken['lines']])
+                        lines=rows(spoken['lines']),
+                        views=[dict(first=float(view['first']), last=float(view['last']), lines=rows(view['lines']))
+                               for view in spoken.get('views', [])])
         # changed before the words were kept: only the words written then are known, and the original voice does not say them
-        return dict(language=None, stretches=[],
+        return dict(language=None, stretches=[], views=[],
                     lines=[dict(start=note['base'] + row['start'], end=note['base'] + row['end'], text=str(row['text']),
                                 source='', silent=False)
                            for row in note['lines'] if row.get('replaced') and not row.get('silent')])
@@ -219,10 +254,22 @@ def _source(kept, start, end, heard):
     return '' if rewritten else heard
 
 
+def _overlap(one, other):
+    return min(one['end'], other['end']) - max(one['start'], other['start'])
+
+
+def _same_stretch(view, first, last):
+    return abs(view['first'] - first) <= SLACK and abs(view['last'] - last) <= SLACK
+
+
 def _recorded(kept, language, first, last):
     """The recorded lines of the stretch [first, last) when the note has all of it, else None."""
     if not kept or language not in ('auto', kept['language']):
         return None
+    # a stretch changed before is told as it was held then, also where it starts or ends inside a longer line
+    for view in kept['views']:
+        if _same_stretch(view, first, last) and view['lines']:
+            return view['lines']
     if not any(a - SLACK <= first and last <= b + SLACK for a, b in kept['stretches']):
         return None
     rows = [row for row in kept['lines'] if row['end'] > first + SLACK and row['start'] < last - SLACK]
@@ -231,19 +278,47 @@ def _recorded(kept, language, first, last):
     return rows
 
 
-def _record(kept, first, last, rows, whole, language):
-    """The note after a change of the stretch [first, last), whose lines are `rows` (all of them when `whole`)."""
-    before = kept or dict(stretches=[], lines=[], language=None)
+def _record(kept, first, last, rows, whole, language, changed=()):
+    """The note after a change of the stretch [first, last), whose lines are `rows` (all of them when `whole`); `changed`
+    are the ones of them that now sound different."""
+    before = kept or dict(stretches=[], lines=[], views=[], language=None)
 
     def inside(row):
         return first <= (row['start'] + row['end']) / 2 <= last
+    outside = [row for row in before['lines'] if not inside(row)]
+    # a longer line mostly outside the stretch was heard here only in part: it still says that part, unless it was changed
+    added, broken = [], []
+    for row in rows:
+        if row in changed:
+            broken += [old for old in outside if _overlap(old, row) > SLACK]
+        elif any(old['start'] - SLACK <= row['start'] and row['end'] <= old['end'] + SLACK for old in outside):
+            continue
+        added.append(row)
     cut = any(inside(row) and (row['start'] < first - SLACK or row['end'] > last + SLACK) for row in before['lines'])
     stretches = [[a, b] for a, b in before['stretches']
-                 if b <= first + SLACK or a >= last - SLACK or (not cut and a - SLACK <= first and last <= b + SLACK)]
+                 if (b <= first + SLACK or a >= last - SLACK or (not cut and a - SLACK <= first and last <= b + SLACK))
+                 and not any(_overlap(old, dict(start=a, end=b)) > SLACK for old in broken)]
     if whole and not any(a - SLACK <= first and last <= b + SLACK for a, b in stretches):
         stretches.append([first, last])
-    return dict(language=language or before['language'], stretches=stretches,
-                lines=sorted([row for row in before['lines'] if not inside(row)] + rows, key=lambda row: row['start']))
+    views = []
+    for view in before['views']:
+        if _same_stretch(view, first, last):
+            continue
+        held = []
+        for row in view['lines']:
+            now = _same(rows, row['start'], row['end'])
+            if now is not None:
+                held.append(dict(now, start=row['start'], end=row['end']))
+            elif any(_overlap(row, new) > SLACK for new in changed):
+                break           # a line of it sounds different in part: listen to that stretch again
+            else:
+                held.append(row)
+        else:
+            views.append(dict(view, lines=held))
+    if whole:
+        views.append(dict(first=first, last=last, lines=rows))
+    return dict(language=language or before['language'], stretches=stretches, views=views,
+                lines=sorted([row for row in outside if row not in broken] + added, key=lambda row: row['start']))
 
 
 def signature(clip):
@@ -284,9 +359,8 @@ def context(jobs, spec):
         raise JobError('invalid_request', SELECTION_MESSAGE)
     if clip['source']['kind'] == 'generated' and str(clip['source']['id']).startswith('freevideo-dubbing/'):
         raise JobError('invalid_request', 'A written line is dubbed again from its text, not by changing its voice')
-    parent, dialogue = clip, None
+    parent, dialogue = clip, _dialogue_of(found, track, clip)
     if track.get('stem') == 'dialogue' or track.get('id') == 'a3':
-        dialogue = clip
         if clip.get('stem_of') is None:
             # a line said on the voice track by itself (voice_say), or anything on the recording track, is a voice of
             # its own, split from nothing
@@ -295,12 +369,6 @@ def context(jobs, spec):
             raise JobError('invalid_request', 'The voice part has lost the clip it was split from')
         else:
             parent = found[clip['stem_of']][1]
-    else:
-        for other, candidate in found.values():
-            if (other.get('stem') == 'dialogue' and candidate.get('stem_of') == clip['id']
-                    and candidate['start'] <= clip['start'] and candidate['start'] + candidate['frames'] >= clip['start'] + clip['frames']):
-                dialogue = candidate
-                break
     length = clip['frames'] / FPS
     start = float(selection.get('start', 0.))
     end = float(selection.get('end', length))
@@ -1000,7 +1068,7 @@ def run_voice_replace(jobs, row, *, poll=.25):
         new_source = 'generated:%s/dialogue.mp4' % folder
         # what the new file says line by line (the note), and what the page holds after this change (the next recognition)
         by_id = {item['id']: item for item in results}
-        noted, held, notes = [], [], {}
+        noted, held, notes, altered = [], [], {}, []
         for line in every:
             done = by_id.get(line['id'])
             known = about.get(line['id']) or {}
@@ -1018,10 +1086,12 @@ def run_voice_replace(jobs, row, *, poll=.25):
                           speaker=old.get('speaker') if old and old.get('speaker') is not None else known.get('speaker'),
                           rate=(old or {}).get('rate') or known.get('rate') or line.get('rate'))
             noted.append(dict(detail, start=base + line['start'], end=base + line['end'], text=words))
+            if done and done['replaced']:
+                altered.append(noted[-1])
             held.append(dict(id=line['id'], start=line['start'], end=line['end'], text=said))
             notes[line['id']] = detail
         record = _record(kept, base, ctx['base'] + ctx['end'], noted, set(about) == {line['id'] for line in every},
-                         language)
+                         language, altered)
         (out / 'voice.json').write_text(json.dumps(dict(version=1, original=original_source, base=base, seed=seed,
                                                        lines=results, spoken=record), ensure_ascii=False), encoding='utf-8')
         recognition = remember(spec, dict(ctx, source=dict(kind='generated', id=new_source.split(':', 1)[1])),

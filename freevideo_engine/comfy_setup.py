@@ -353,6 +353,8 @@ class Setup:
             arguments.append('--download-list')
         if value.get('only') == 'image':
             arguments += ['--only', 'image']
+            if value.get('image_choice') in ('h3', 'qwen'):
+                arguments += ['--image-choice', value['image_choice']]
         self.selection = dict(root=str(root), arguments=arguments)
         self.plan = None
         self.state = dict(status='running', action='plan', libraries=libraries)

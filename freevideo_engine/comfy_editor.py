@@ -168,7 +168,7 @@ def _made(raw, out):
             raise ValueError('Invalid version number')
         out['take'] = int(raw['take'])
     if 'made_text' in raw:
-        if not _text(raw['made_text'], 8000):
+        if not _text(raw['made_text']):
             raise ValueError('Invalid version description')
         out['made_text'] = raw['made_text']
 
@@ -310,7 +310,7 @@ def validate(record):
             for key in ('part', 'job'):
                 if raw.get(key) is not None and (not isinstance(raw[key], str) or not (_CLIP if key == 'part' else _TOKEN).fullmatch(raw[key])):
                     raise ValueError('Invalid clip ' + key)
-            if not _text(raw.get('text', ''), 8000) or type(raw.get('extend')) is not bool:
+            if not _text(raw.get('text', '')) or type(raw.get('extend')) is not bool:
                 raise ValueError('Invalid clip description or extension')
             link = raw.get('link')
             if link is not None and (not isinstance(link, str) or not _CLIP.fullmatch(link) or link == identity):
@@ -504,7 +504,7 @@ def _read_project(root, identity):
 def _write(path, record, *, limit=None):
     data = (json.dumps(record, ensure_ascii=True, allow_nan=False) + '\n').encode('utf-8')
     if limit is not None and len(data) > limit:
-        raise ValueError('Project is too large')
+        raise TooLarge('Project is too large')
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode='wb',
@@ -1131,16 +1131,15 @@ def _work_text(root, relative):
     try:
         path = _safe(root, (PurePosixPath(relative).parent / 'prompt.txt').as_posix())
         with path.open('rb') as stream:
-            data = stream.read(4 * 8000 + 1)
-        if len(data) > 4 * 8000:
-            # Longer than any description a block keeps; its beginning alone is not the description.
+            data = stream.read(PROJECT_BYTES + 1)
+        if len(data) > PROJECT_BYTES:
+            # No project file could hold it; its beginning alone is not the description.
             return ''
         text = data.decode('utf-8').strip()
     except (OSError, ValueError):
         # Optional: an old, joined or hand-copied video has none.
         return ''
-    # The same limit as a block's own description, so the project it lands in still saves.
-    return text if _text(text, 8000) else ''
+    return text if _text(text) else ''
 
 
 def _read_import(root, identity):

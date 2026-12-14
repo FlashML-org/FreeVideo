@@ -12,7 +12,7 @@ annotated-types==0.8.0
 antlr4-python3-runtime==4.9.3
 anyio==4.15.1
 attrs==26.1.0
-av==18.1.0
+av==18.1.1
 blake3==1.0.11
 certifi==2026.7.22
 cffi==2.1.1

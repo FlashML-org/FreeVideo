@@ -807,7 +807,9 @@ def plan(args, *, local_progress=None, stage=None):
     image_group = image_download = None
     if only_image:
         from .image_gen import image_pack
-        image_group = 'h3-image:' + image_pack.default_tier()
+        # Without a choice, a setup run again keeps the image model it installed before.
+        image_group = image_pack.first_group(getattr(args, 'image_choice', None)
+                                             or image_pack.first_choice(saved.get('image_group')))
         found = image_pack.status(model_dir, group=image_group)
         image_download = found['total_bytes'] - found['verified_bytes']
     files = [] if only_image else installation_model_files(prepared, reuse_cache, sampling_caches)
@@ -1091,6 +1093,10 @@ def plan(args, *, local_progress=None, stage=None):
             'licenses': ['https://huggingface.co/OpenVDN/vdn-minimax-h3/blob/751739ee5b9e3ac802dca5d5111075fdaeb47885/LICENSE',
                          'https://huggingface.co/t8star/Vdn-Minimax-H3-Comfy',
                          'https://docs.nvidia.com/cuda/eula/index.html']}
+    if only_image and image_group == 'image':
+        # Nothing of MiniMax is downloaded: the consent lists the license of what is.
+        from .component_licenses import QWEN_IMAGE_URL
+        value['licenses'] = [QWEN_IMAGE_URL, value['licenses'][-1]]
     from .model_guidance import download_files
     value['download_files'] = download_files(model_entries)
     value['download_files_verified'] = all(status != 'found' for _, status in model_entries)
@@ -1184,7 +1190,9 @@ def display(value, ui=None, *, verbose=False):
                  + (' · compare proxy / direct' if networking.get('proxy_configured') or networking.get('git_proxy_configured') else '')))
     ui.panel('FreeVideo / ' + h['system'] + ' setup', rows)
     ui.write('Space and memory are estimates. Setup checks your GPU before marking it ready.\n')
-    ui.write('Model licenses: MiniMax H3, H3 text encoder.\n' if value.get('device_backend') == 'mps' else
+    ui.write('Model / toolkit licenses: Qwen-Image 2.1 (Qwen Research License), NVIDIA CUDA.\n'
+             if value.get('only') == 'image' and value.get('image_group') == 'image' else
+             'Model licenses: MiniMax H3, H3 text encoder.\n' if value.get('device_backend') == 'mps' else
              'Model / toolkit licenses: MiniMax H3, H3 text encoder, NVIDIA CUDA.\n')
     ui.write('Use --verbose for full details and license links, or enter d at confirmation.\n')
     for error in value['errors']:
@@ -2013,15 +2021,16 @@ class Installer:
         return tasks, pythons, comfy
 
     def install_image_only(self):
-        """The MiniMax H3 Image weights of a first installation that skips the video model."""
+        """The chosen image model's weights, for a first installation that skips the video model."""
         from .image_gen import image_pack
         key = 'image-model'
-        self.ui.begin(key, 'Download MiniMax H3 Image', detail='Download and verify the image model files')
+        name = image_pack.FIRST_CHOICES[image_pack.first_choice(self.plan['image_group'])]
+        self.ui.begin(key, 'Download ' + name, detail='Download and verify the image model files')
         def progress(value):
             if self.cancel.is_set():
                 raise RuntimeError('Installation cancelled; partial download retained.')
             done, total = value.get('done') or 0, value.get('total') or 0
-            self.ui.update(key, done=done, total=total, unit='bytes', activity='download', name='MiniMax H3 Image',
+            self.ui.update(key, done=done, total=total, unit='bytes', activity='download', name=name,
                            detail='%.1f GiB / %.1f GiB' % (done / 2**30, total / 2**30))
         try:
             # The reviewed and confirmed shared files may be replaced; without any, a file that differs stops the install.
@@ -2905,7 +2914,9 @@ def run_main(argv, shown):
                         help='Install every quality level in advance (default for new installations; existing ones keep '
                              'their choice). The default 8 + 3 refinement tables are always installed.')
     parser.add_argument('--only', choices=('all', 'image'), default='all',
-                        help='image: install only the MiniMax H3 Image model, without the video model; the video model can be added later')
+                        help='image: install only an image model, without the video model; the video model can be added later')
+    parser.add_argument('--image-choice', choices=('h3', 'qwen'),
+                        help='with --only image: MiniMax H3 Image (the first choice) or Qwen-Image 2.1')
     parser.add_argument('--image-model', action='store_true',
                         help='After setup, also download the optional image generation model (about 16 GiB). '
                              'A failure here does not fail setup; the launcher can download it later')

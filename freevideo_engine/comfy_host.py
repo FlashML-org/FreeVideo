@@ -27,7 +27,7 @@ from .terminal_ui import LogProgress, TerminalUI
 def node_packages(arm64):
     """The QuickJS binding publishes no win_arm64 wheel and would have to be compiled on the computer:
     on Windows on Arm the editing tools say they are not available (editor_runtime.available) instead."""
-    return ('av==18.1.0',) if arm64 else ('quickjs==1.19.4', 'av==18.1.0')
+    return ('av==18.1.1',) if arm64 else ('quickjs==1.19.4', 'av==18.1.1')
 
 
 NODE_PACKAGES = node_packages(windows_arm64())
