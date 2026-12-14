@@ -1360,6 +1360,15 @@ class Controller:
                 # An installation without the video model sets up again when the video model is asked for.
                 if machine.get('video_model') is False and values.get('only') != 'image':
                     ready = False
+                # The same when the other image model is chosen and its files are not here yet.
+                choice = values.get('install_image')
+                if ready and machine.get('video_model') is False and choice:
+                    from .image_gen import image_pack
+                    if choice != image_pack.first_choice(machine.get('image_group')):
+                        try:
+                            ready = bool(image_pack.ready(machine['model_root'], group=image_pack.first_group(choice)))
+                        except image_pack.PackError:
+                            ready = False
             except (OSError, ValueError, KeyError):
                 pass
         self.selection = dict(descriptor, engine=str(engine), source=str(source), url=url, ready=ready,
@@ -1381,7 +1390,7 @@ class Controller:
             self.setup.inspect(dict(root=str(engine), extra_libraries=extra, copy=False,
                 skip_libraries=[p for p in values.get('skip_libraries') or [] if isinstance(p, str)],
                 sampling_caches=bool(values.get('sampling_caches')), prepared_format=values.get('prepared_format'),
-                **({'download_list': True} if checked else {}), **({'only': 'image'} if values.get('only') == 'image' else {}),
+                **({'download_list': True} if checked else {}), **(dict(only='image', image_choice=values.get('install_image')) if values.get('only') == 'image' else {}),
                 frontend=dict(root=descriptor['root'], separate=descriptor['separate'], download=fresh,
                               repair_python=host['python'] if repair_comfy else None)))
             row = self._wait_setup()

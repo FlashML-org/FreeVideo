@@ -219,7 +219,7 @@ class Session:
                          separate=False, repair=False, new_comfy=True, offline_runtime='', offline_models=[],
                          imported_archives=[], kept_archives=[], sampling_caches=not saved.get('installation'),
                          image_model=False, prompt_model=False, prompt_hint_dismissed=False,
-                         install_model='video')
+                         install_model='video', install_image='h3')
         self.form['lan_access'] = False
         self.form.update({k: v for k, v in saved.items() if k in self.form})
         if 'environment_method' not in saved and self.form['offline_runtime']:
@@ -498,6 +498,8 @@ class Session:
             raise ValueError('Unknown model download method')
         if key == 'install_model' and value not in ('video', 'image'):
             raise ValueError('Unknown model to install')
+        if key == 'install_image' and value not in ('h3', 'qwen'):
+            raise ValueError('Unknown image model to install')
         if self.form[key] == value:
             return
         if self.importer.state.get('status') == 'review':
@@ -744,8 +746,28 @@ class Session:
         return (self.page == 'models' and self.form.get('install_model') == 'video'
                 and self.installed_machine().get('video_model') is False)
 
+    def adding_image(self):
+        """The same for the other image model: chosen on the model step of an image-only installation while its
+        files are not here. With the files here there is nothing to plan, and the open page is just shown."""
+        if self.page != 'models' or not self.image_only_choice() or self.installed_machine().get('video_model') is not False:
+            return False
+        from .image_gen import image_pack
+        choice = self.form.get('install_image')
+        return (choice != image_pack.first_choice(self.installed_machine().get('image_group'))
+                and not self.image_models_installed().get(choice))
+
+    def installed_form(self, form):
+        """The form for work on what is installed (repair, update): an image-only installation keeps its own image
+        model, whatever the model step says now (it defaults to the video model, and a card can be clicked without
+        going on)."""
+        machine = self.installed_machine()
+        if machine.get('video_model') is not False:
+            return form
+        from .image_gen import image_pack
+        return dict(form, install_model='image', install_image=image_pack.first_choice(machine.get('image_group')))
+
     def model_choice(self, form=None):
-        """Whether this setup can install MiniMax H3 Image instead of the video model.
+        """Whether this setup can install an image model instead of the video model.
 
         Only a first installation (or one that already has no video model) offers it, on the
         systems that carry MiniMax H3 Image, with the automatic environment.
@@ -760,6 +782,19 @@ class Session:
         form = self.form if form is None else form
         return form.get('install_model') == 'image' and self.model_choice(form)
 
+    def image_models_installed(self):
+        """Which of the two image models the model step can mark as installed: only an image-only installation asks."""
+        if self.page != 'models' or self.installed_machine().get('video_model') is not False:
+            return {}
+        from .image_gen import image_pack
+        found = {}
+        for choice in image_pack.FIRST_CHOICES:
+            try:
+                found[choice] = bool(image_pack.ready(self._image_location()[0], group=image_pack.first_group(choice)))
+            except (OSError, ValueError, image_pack.PackError):
+                found[choice] = False
+        return found
+
     def setup_values(self, form=None, **extra):
         """Only the visible automatic-setup option can request every quality level."""
         form = self.form if form is None else form
@@ -767,7 +802,7 @@ class Session:
         if self.skipped_model_folders:
             values['skip_libraries'] = list(self.skipped_model_folders)
         if self.image_only_choice(form):
-            # MiniMax H3 Image alone: an automatic download of the engine and the image model, nothing of the video model.
+            # An image model alone: an automatic download of the engine and the image model, nothing of the video model.
             values.update(only='image', model_method='auto', offline_models=[], sampling_caches=False,
                           image_model=False, prompt_model=False)
             return values
@@ -873,11 +908,7 @@ class Session:
             # Restore the selected target before freezing this session's repair;
             # the editable setup form may currently describe another installation.
             self.remember(self.selected, persist=False)
-            self.repair_request = dict(self.form, repair=True)
-            if self.installed_machine().get('video_model') is False:
-                # Set up with MiniMax H3 Image alone: repair that, whatever the model step's form says now
-                # (it defaults to the video model, and "Add the video model" sets it to the video model).
-                self.repair_request['install_model'] = 'image'
+            self.repair_request = self.installed_form(dict(self.form, repair=True))
             self.persist()
             self.controller.run('inspect', self.setup_values(self.repair_request))
             self.page = 'progress'
@@ -998,7 +1029,7 @@ class Session:
             if not accepted or self.controller.state.get('errors'):
                 raise ValueError(self.t('Accept the reviewed installation plan to continue.', '请先同意本次安装计划及许可证。'))
             self.controller.run('install', True)
-        elif state in ('open', 'restart-required') and not self.adding_video():
+        elif state in ('open', 'restart-required') and not (self.adding_video() or self.adding_image()):
             self.controller.run('connect')
         else:
             self.persist()
@@ -1543,7 +1574,7 @@ class Session:
             self.model_switch = 'inspect'
             self.repair_request = None
             upgrade.switching()
-            self.controller.run('inspect', self.setup_values(repair=True, prepared_format='int8'))
+            self.controller.run('inspect', self.setup_values(self.installed_form(self.form), repair=True, prepared_format='int8'))
             self.page = 'progress'
             self.model_groups = []
             self.started = time.monotonic()
@@ -2237,7 +2268,7 @@ class Session:
         self.port_notice_url = None
         self.browser_wait = None
         self.persist()
-        self.controller.run('inspect', self.setup_values())
+        self.controller.run('inspect', self.setup_values(self.installed_form(self.form)))
         self.page = 'progress'
         self.model_groups = []
         self.started = time.monotonic()
@@ -3180,8 +3211,8 @@ class Session:
                 rate='%.1f MiB/s' % (item['bytes_per_second']/2**20) if item.get('bytes_per_second') else ''))
         image_pack = self.image_pack_view()
         image_pack['enough_disk'] = self.image_disk_fits(image_pack['total_bytes'])
-        if self.video_missing():
-            # Set up with MiniMax H3 Image alone: the older image models are not offered beside it.
+        if self.video_missing() and image_pack['state'] == 'missing':
+            # Set up with an image model alone: Qwen-Image is shown only when its files are here (or on their way).
             image_pack['visible'] = False
         prompt_model = self.prompt_model_view()
         try:
@@ -3394,6 +3425,7 @@ class Session:
             form=dict(self.form),
             model_choice=self.model_choice(), image_only=self.image_only_choice(),
             image_installed=self.installed_machine().get('video_model') is False,
+            image_models_installed=self.image_models_installed(),
             video_missing=self.page == 'launcher' and self.video_missing(), can_add_video=self.can_repair(),
             page=self.page, status=('review' if offline_review else self.importer.state['status'] if offline_progress
                                     else row.get('status', 'idle')), busy=busy, working=working,

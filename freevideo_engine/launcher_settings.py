@@ -78,6 +78,8 @@ def sanitize(value):
         result['environment_method'] = value['environment_method']
     if value.get('install_model') in ('video', 'image'):
         result['install_model'] = value['install_model']
+    if value.get('install_image') in ('h3', 'qwen'):
+        result['install_image'] = value['install_image']
     folders = value.get('model_dirs')
     if isinstance(folders, list) and all(isinstance(p, str) for p in folders):
         result['model_dirs'] = list(dict.fromkeys(folders))
