@@ -162,7 +162,7 @@ def check_cues(cues, measure, width, *, total_frames=None):
         if total_frames is not None and end > total_frames:
             problems.append(dict(index=index, reason='after_end'))
         text = cue.get('text')
-        if not isinstance(text, str) or not text.strip() or len(text) > 8000:
+        if not isinstance(text, str) or not text.strip():
             problems.append(dict(index=index, reason='text'))
             continue
         lines = text.split('\n')

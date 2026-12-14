@@ -1,7 +1,6 @@
 // Text records use the ordinary clip envelope so timeline gestures/history stay shared.
 // Media lanes keep their on-disk order; displayTracks puts overlays above them.
 import * as model from './editor_model.js';
-export const TEXT_LIMIT = 8000;
 export const TEXT_DEFAULTS = Object.freeze({font: 'sans', size: 64 / 1080, color: '#ffffff', backing: 'outline', bold: true, align: 'center', x: .5, y: .5, fade: false});
 export const SUBTITLE_DEFAULTS = Object.freeze({font: 'sans', size: 44 / 1080, color: '#ffffff', backing: 'outline', position: 'bottom', margin: .08});
 export const isText = clip => ['text', 'subtitle'].includes(clip?.text_kind);
@@ -47,7 +46,7 @@ export function readTextProject(raw, parseMedia) {
             check(object(c) && typeof c.id === 'string' && /^c[1-9]\d{0,8}$/.test(c.id) && !ids.has(c.id) && Number(c.id.slice(1)) <= raw.serial, 'id'); ids.add(c.id);
             check(whole(c.start) && whole(c.frames, 1) && whole(c.start + c.frames), 'range'); check(c.start >= end, 'overlap'); end = c.start + c.frames;
             check(c.text_kind === undefined || c.text_kind === track.kind);
-            check(typeof c.text === 'string' && Array.from(c.text).length <= TEXT_LIMIT && !/[\u0000-\u0008\u000b-\u001f\u007f\ud800-\udfff]/u.test(c.text));
+            check(typeof c.text === 'string' && !/[\u0000-\u0008\u000b-\u001f\u007f\ud800-\udfff]/u.test(c.text));
             check(['source','pending','link','part','job','reason'].every(k => c[k] == null) && (c.extend === undefined || c.extend === false) && (c.versions === undefined || (Array.isArray(c.versions) && c.versions.length === 0)));
             check((c.in === undefined || c.in === 0) && (c.length === undefined || c.length === c.frames));
             check(!['volume', 'fit', 'splice', 'target_frames', 'text_by', 'ref', 'note', 'take', 'made_text'].some(k => c[k] !== undefined));
@@ -122,7 +121,7 @@ export function parseSRT(text, result = {}) {
             const match = /^(\d{2,3}):([0-5]\d):([0-5]\d)[,.](\d{3}) --> (\d{2,3}):([0-5]\d):([0-5]\d)[,.](\d{3})$/.exec(lines.shift()); check(match && lines.length, 'srt');
             const time = i => Math.round((Number(match[i])*3600+Number(match[i+1])*60+Number(match[i+2])+Number(match[i+3])/1000)*24);
             const start = time(1), stop = time(5), content = lines.join('\n');
-            check(stop > start && stop <= 1e7 && Array.from(content).length <= TEXT_LIMIT && !/[\u0000-\u0008\u000b-\u001f\u007f\ud800-\udfff]/u.test(content), 'srt');
+            check(stop > start && stop <= 1e7 && !/[\u0000-\u0008\u000b-\u001f\u007f\ud800-\udfff]/u.test(content), 'srt');
             entry = {at:start, frames:stop-start, text:content, kind:'subtitle'};
         } catch { skipped++; continue; }
         // Keep readable cues in file order, shortening or removing earlier overlaps.

@@ -74,7 +74,9 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 // A half of a surrogate pair left by a cut or a paste is dropped; the description limit counts characters, not code units.
 export const wellFormed = text => typeof text === 'string' ? text.replace(/[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g, pair => pair.length === 2 ? pair : '') : text;
 export const characters = text => Array.from(text).length;
-export const textLongText = (t, limit) => t('The prompt is too long. Shorten it to %d characters or fewer.', '提示词过长，请缩短到 %d 字以内。').replace('%d', limit);
+export const projectFullText = t => t('This edit is too large to save. Delete some clips or shorten some prompts.', '这个剪辑内容过多，无法保存。请删除一些片段，或缩短一些提示词。');
+// A limit of 0 means the edit has no room left even without the new text.
+export const textLongText = (t, limit) => limit === 0 ? projectFullText(t) : t('The prompt is too long. Shorten it to %d characters or fewer.', '提示词过长，请缩短到 %d 字以内。').replace('%d', limit);
 // The engine's limits on continuing parts, refused before a generation starts; the engine says the same.
 export const PARTS_LIMIT_CODES = ['chain_too_long', 'chain_part_too_short', 'chain_short_parts', 'chain_source_full'];
 export function partsLimitText(code, t = translatorFor(null, false), limit = null) {
@@ -752,7 +754,9 @@ export function openEditor({api, app, from = null, panel = {}, components: given
         if (!queue.dirty) { discardOnSwitch = false; leaveTo = null; saveWarning.hidden = true; saveFailureShown = false; }
         updateSaveState();
     }, onFailed: error => {
-        // An unexpected engine error says so once, with the way to report it; retries after it stay quiet.
+        // An edit too large to save says what to do about it; an unexpected engine error says so once, with the way
+        // to report it. Retries after either stay quiet.
+        if (error?.status === 413 && !saveFailureShown) { saveFailureShown = true; notify(projectFullText(t)); }
         if (!isReportableSaveFailure(error) || saveFailureShown) return;
         saveFailureShown = true;
         notify(t('Saving changes failed because of an unexpected error. Your changes stay in this page and are saved again automatically.', '保存改动时出现意外错误。改动仍在这个页面里，会自动再次保存。'),
@@ -907,6 +911,16 @@ export function openEditor({api, app, from = null, panel = {}, components: given
         progress.set(id, value); tracks?.setProgress(id, value);
     } };
     const queuedReady = () => t('Queued. It starts once generation is ready.', '已排队，准备好后自动开始。');
+    // The only prompt that is too long is one the saved project cannot hold. Tried on the record without
+    // applying it, so that is said before anything is sent; every other problem is reported where it happens.
+    function tooLong(text, selection) {
+        try {
+            const clips = selectionClips(selection), range = selectionRange(selection);
+            if (clips.length && clips.every(clip => !clip.source && clip.pending && !generating(clip))) model.startAttempt(state.record, clips.map(clip => clip.id), text);
+            else if (range) model.planRange(state.record, {...range, target: 'both', text, maxSeconds: capability.maxSeconds, maxFollowSeconds: capability.maxFollowSeconds});
+        } catch (value) { if (value.code === 'text_long') return value; }
+        return null;
+    }
     function hold(selection, text, job = null, {texts = null, shown = selection === state.selection, allowEmpty = false} = {}) {
         const range = selectionRange(selection), selectedIds = selectionClips(selection).map(clip => clip.id);
         let ids = [];
@@ -1311,6 +1325,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
         projectEpoch++; held.length = 0;
         player.pause(); for (const stop of jobWatchers.values()) stop(); jobWatchers.clear(); jobStatuses.clear(); progress.clear(); runProgress.clear(); failures.clear(); progressConnection?.reset();
         mostRecentJob = null; submissionFailure = null; music.reset(); narration.reset(); genbar?.update(null); queue.reset(record); stopExport?.(); stopExport = null; exportStatus = exportSnapshot = null; exportButton.textContent = t('Export', '导出');
+        genbar?.forget(); // part numbers restart in every edit: what the box held for the last one is not for this one
         suppressSave = true; try { state.replace(record); savedContent = content(record); } finally { suppressSave = false; }
         panel.onProjectLoaded?.(record);
         const width = tracks?.timeWidth?.() || 0; if (width > 0) state.setZoom(model.openingZoom(width, record));
@@ -1602,7 +1617,10 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             if (ids.length === 1 && narration.target({kind: 'clip', ids})) return narration.describe(ids[0], text);
             if (!ids.every(id => editablePart(model.find(state.record, id)))) return false;
             try { state.apply(t('Edit prompt', '修改提示词'), record => model.describePlanned(record, ids, text)); return true; }
-            catch (value) { if (value instanceof model.EditError) return false; throw value; }
+            catch (value) {
+                if (value.code === 'text_long') return {say: textLongText(t, value.limit)};
+                if (value instanceof model.EditError) return false; throw value;
+            }
         },
         needsText(selection = state.selection) {
             const range = selectionRange(selection); if (!range) return true;
@@ -1725,11 +1743,12 @@ export function openEditor({api, app, from = null, panel = {}, components: given
         // secondPass: the preview video whose second pass replaces it; the engine continues that preview's own request.
         async generate({target = 'both', text = '', texts = null, label = t('Generate', '生成'), selection = state.selection, shown = selection === state.selection, allowEmpty = false, secondPass = null} = {}) {
             if (target !== 'both' || !actions.supportedSelection(selection)) throw new model.EditError('unsupported');
-            // A half of a pair left by a cut or a paste is dropped; a description over the limit is said before anything is sent.
+            // A half of a pair left by a cut or a paste is dropped.
             text = wellFormed(text);
             // Only the user's own choice to go on without a description lets an empty one through.
             if (!(allowEmpty === true && !text.trim() && store.generationAvailable && actions.needsText(selection)) && !actions.canGenerate(text, selection)) throw new model.EditError('text');
-            if (characters(text) > model.RULES.maxText) throw Object.assign(new model.EditError('text_long'), {limit: model.RULES.maxText});
+            const over = tooLong(text, selection);
+            if (over) throw over;
             const previewing = !secondPass && actions.previewFirst(selection);
             submissionFailure = null; genbar?.update(null);
             const chosen = state.selection;
@@ -1875,7 +1894,8 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             }
             if (disposed || closing || epoch !== projectEpoch) return;
             if (!selectionRange(selection)) return {say: t('Drag on the timeline to choose a part first.', '先在时间线上拖出一段。')};
-            if (characters(text) > model.RULES.maxText) return {say: textLongText(t, model.RULES.maxText), focus: true};
+            const over = tooLong(text, selection);
+            if (over) return {say: textLongText(t, over.limit), focus: true};
             if (actions.selectionHeld()) return {say: t('Queued', '排队中')};
             if (busySelection(selection)) return {say: t('This part is generating.', '这一段正在生成。')};
             const flush = flushSpot(selection);
@@ -1892,7 +1912,12 @@ export function openEditor({api, app, from = null, panel = {}, components: given
                 // What is in the box is the chosen parts' description; each part goes with its own, and one with
                 // none uses the one before it.
                 const chosen = selectionClips(selection).sort((a, b) => a.start - b.start);
-                if (text.trim() && text.trim() !== chosen[0].text && actions.describeParts(chosen.map(clip => clip.id), text)) run = partRun(selection);
+                if (text.trim() && text.trim() !== chosen[0].text) {
+                    const kept = actions.describeParts(chosen.map(clip => clip.id), text);
+                    // Text that cannot be kept stays in the box; nothing is generated from the old one.
+                    if (kept?.say) return {say: kept.say, focus: true};
+                    if (kept) run = partRun(selection);
+                }
                 texts = {};
                 for (const [i, clip] of run.entries()) {
                     let value = clip.text.trim();
@@ -1967,8 +1992,8 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             state.select({kind: 'clip', ids: [id]}); const clip = model.find(state.record, id); if (!clip) return;
             if (clip.job) { mostRecentJob = clip.job; await actions.resume(); }
             else if (!store.generationAvailable) {
-                const text = wellFormed(clip.text || panel.text || '');
-                if (characters(text) > model.RULES.maxText) { error(Object.assign(new model.EditError('text_long'), {limit: model.RULES.maxText}), 'generate'); return; }
+                const text = wellFormed(clip.text || panel.text || ''), over = tooLong(text, state.selection);
+                if (over) { error(over, 'generate'); return; }
                 if (!actions.selectionHeld()) hold(state.selection, text);
                 genbar?.say(queuedReady()); if (genHost.hidden) notify(queuedReady()); void startHeld();
             } else await actions.generate({text: clip.text || panel.text || ''});

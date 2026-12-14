@@ -76,7 +76,7 @@ def validate_text_project(raw, validate_media):
             _check(c['start'] >= end and c['start']+c['frames'] <= 10**7); end=c['start']+c['frames']
             _check(c.get('text_kind',kind) == kind)
             text = c.get('text')
-            _check(isinstance(text,str) and len(text) <= 8000 and not re.search(r'[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]',text))
+            _check(isinstance(text,str) and not re.search(r'[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]',text))
             _check(all(c.get(k) is None for k in ('source','pending','link','part','job','reason')) and c.get('extend',False) is False
                    and ('versions' not in c or isinstance(c['versions'],list) and not c['versions']))
             _check(type(c.get('in',0)) is int and c.get('in',0) == 0 and type(c.get('length',c['frames'])) is int and c.get('length',c['frames']) == c['frames'])

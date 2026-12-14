@@ -5912,6 +5912,7 @@
  "This edit could not be opened. Try again; if it still fails, choose \"Report a problem\".": "Не удалось открыть этот монтаж. Повторите попытку; если ошибка сохраняется, выберите «Сообщить о проблеме».",
  "This edit is open in another window. Close it there first.": "Этот монтаж открыт в другом окне. Сначала закройте его там.",
  "This edit is still generating. You can delete it when it finishes.": "Для этого монтажа еще идет генерация. Удалить его можно после завершения.",
+ "This edit is too large to save. Delete some clips or shorten some prompts.": "Монтаж слишком большой, чтобы его сохранить. Удалите часть клипов или сократите некоторые запросы.",
  "This edit was changed elsewhere, so your changes here were saved as a copy.": "Этот монтаж был изменен в другом месте, поэтому изменения, внесенные здесь, сохранены как копия.",
  "This edit was saved elsewhere with newer changes, so the newer version is shown. Earlier undo steps are cleared.": "Этот монтаж был сохранен в другом месте с более новыми изменениями, поэтому показана более новая версия. Прежняя история отмены очищена.",
  "This example is not available yet.": "Этот пример пока недоступен.",

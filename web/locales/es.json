@@ -5879,6 +5879,7 @@
  "This edit could not be opened. Try again; if it still fails, choose \"Report a problem\".": "No se pudo abrir esta edición. Vuelva a intentarlo; si sigue fallando, elija \"Informar de un problema\".",
  "This edit is open in another window. Close it there first.": "Esta edición está abierta en otra ventana. Ciérrela allí primero.",
  "This edit is still generating. You can delete it when it finishes.": "Esta edición todavía se está generando. Puede eliminarla cuando termine.",
+ "This edit is too large to save. Delete some clips or shorten some prompts.": "Esta edición es demasiado grande para guardarla. Elimine algunos clips o acorte algunos prompts.",
  "This edit was changed elsewhere, so your changes here were saved as a copy.": "Esta edición se modificó en otro lugar, por lo que sus cambios aquí se guardaron como una copia.",
  "This edit was saved elsewhere with newer changes, so the newer version is shown. Earlier undo steps are cleared.": "Esta edición se guardó en otro lugar con cambios más recientes, por lo que se muestra la versión más reciente. Se han borrado los pasos anteriores de deshacer.",
  "This example is not available yet.": "Este ejemplo aún no está disponible.",

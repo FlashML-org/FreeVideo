@@ -13,7 +13,7 @@ def marker_fields(record):
             raise ValueError('Invalid marker')
         frame, name = marker.get('frame'), marker.get('name')
         if (type(frame) is not int or not 0 <= frame <= 10**7 or not isinstance(name, str)
-                or len(name) > 8000 or any(0xd800 <= ord(c) <= 0xdfff for c in name)):
+                or any(0xd800 <= ord(c) <= 0xdfff for c in name)):
             raise ValueError('Invalid marker')
         rows[frame] = dict(frame=frame, name=name)
     return dict(markers=[rows[frame] for frame in sorted(rows)])

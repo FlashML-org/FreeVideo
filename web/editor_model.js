@@ -15,14 +15,15 @@ export const RULES = Object.freeze({maxSeconds: 15, singleSeconds: 30, minSecond
     followSeconds: CHAIN_RULES.min_part_seconds, fullSeconds: CHAIN_RULES.full_part_seconds,
     continueSeconds: CHAIN_RULES.continue_seconds, shortContinueSeconds: CHAIN_RULES.short_continue_seconds,
     step: 17, first: 5, overlap: 22,
-    maxTracks: 7, maxClips: 500, maxText: 8000, maxParts: CHAIN_RULES.max_parts, shortMaxParts: CHAIN_RULES.short_max_parts});
+    maxTracks: 7, maxClips: 500, maxParts: CHAIN_RULES.max_parts, shortMaxParts: CHAIN_RULES.short_max_parts});
 // Slice and bound user text by Unicode code points, never UTF-16 halves.
 export const truncateText = (text, limit) => Array.from(text).slice(0, limit).join('');
 // A copy is always told apart from its original; a project name has no length limit.
 export const copyName = (name, suffix) => name + suffix;
 const validName = text => typeof text === 'string'
     && !Array.from(text).some(c => c.length === 1 && c.charCodeAt(0) >= 0xd800 && c.charCodeAt(0) <= 0xdfff);
-const validText = text => validName(text) && Array.from(text).length <= RULES.maxText;
+// A description or a title is as long as the user writes it; withRoom() holds it to what the saved file can take.
+const validText = validName;
 export class EditError extends Error {
     constructor(code, message = code) { super(message); this.name = 'EditError'; this.code = code; }
 }
@@ -385,7 +386,7 @@ function clearPlan(clip) { delete clip.target_frames; }
 // A linked pair shares it; a part being generated keeps the one it was started with.
 export function describe(record, ids, text, {by = 'user'} = {}) {
     check(typeof text === 'string' && validText(text.trim()) && TEXT_BY.includes(by), 'text');
-    return onBlocks(record, ids, clip => written(clip, text.trim(), by), true);
+    return withRoom(record, onBlocks(record, ids, clip => written(clip, text.trim(), by), true));
 }
 // An outside reference kept with the block (for example a shot id); an empty value removes it.
 export function setRef(record, ids, ref) {
@@ -499,10 +500,49 @@ function sourceAudioTrack(record, start, frames, allowRoom = false) {
 }
 // A saved project file holds 8 MiB; every character outside plain ASCII is written there as six.
 const STORED_ROOM = 8 * 1024 * 1024 - 64 * 1024;
+// The size of the file the engine writes: it also puts a space after every comma and colon between values.
 function storedSize(record) {
-    const written = JSON.stringify(record); let size = written.length;
-    for (let i = 0; i < written.length; i++) { const code = written.charCodeAt(i); size += code > 126 ? 5 : code === 44 || code === 58 ? 1 : 0; }
+    // Each non-ASCII UTF-16 unit is six bytes there (\uXXXX), and every , and : between values gains a space. The
+    // second copy has its strings emptied, so only those separators are left to count. Native matching, not a loop
+    // over the characters: a very long text is measured on every try to keep it.
+    const written = JSON.stringify(record), bare = JSON.stringify(record, (key, value) => typeof value === 'string' ? '' : value);
+    let size = written.length + (bare.match(/[,:]/g)?.length || 0);
+    for (const run of written.match(/[\u007f-￿]+/g) || []) size += run.length * 5;
     return size;
+}
+const storedChar = char => {
+    const code = char.charCodeAt(0);
+    if (code > 126) return char.length * 6;
+    return code >= 32 && code !== 34 && code !== 92 ? 1 : JSON.stringify(char).length - 2;
+};
+// Passes an edit when the project can still be saved after it; otherwise says how many characters of what it wrote
+// would fit (0: the project has no room even without them).
+function withRoom(before, next) {
+    const old = new Map(all(before).map(clip => [clip.id, clip]));
+    const changed = all(next).filter(clip => { const was = old.get(clip.id); return !was || was.text !== clip.text || (clip.pending && !was.pending); });
+    const texts = [...new Set(changed.map(clip => clip.text).filter(Boolean))];
+    // An edit that writes no text is never refused for the room text takes.
+    if (!texts.length) return next;
+    const written = new Set(changed.map(clip => clip.id));
+    // A block that gets its video keeps a second copy of its text (made_text), so room is counted for that copy on
+    // the blocks still to be generated and the ones this edit wrote.
+    const filled = (record, blank = false) => storedSize({...record, tracks: record.tracks.map(track => ({...track, clips: track.clips.map(clip => {
+        if (blank && written.has(clip.id)) return {...clip, text: '', made_text: ''};
+        return clip.text && (!clip.source || clip.pending || written.has(clip.id)) ? {...clip, made_text: clip.text} : clip;
+    })}))});
+    const size = filled(next);
+    if (size <= STORED_ROOM || size <= filled(before)) return next;
+    const empty = filled(next, true);
+    const typed = texts.join('');
+    let bytes = 0;
+    for (const char of typed) bytes += storedChar(char);
+    const copies = (size - empty) / bytes;
+    let room = STORED_ROOM - empty, limit = 0;
+    for (const char of typed) {
+        if ((room -= storedChar(char) * copies) < 0) break;
+        limit++;
+    }
+    throw Object.assign(new EditError('text_long'), {limit});
 }
 // A saved video brings the description it was generated from; one that cannot be kept is left out.
 // Empties [start, start + frames) on one track by cutting the clips that cross its edges and removing what lies inside; the rest stays.
@@ -1160,7 +1200,7 @@ export function planRange(record, {start, frames, parts, target = 'both', text =
         const clips = next.tracks.slice(0, 2).map(t => ({...t, clips: t.clips.filter(c => c.part === part)}));
         next.replacements = [...(next.replacements || []), {part, originals: structuredClone(originals), clips: structuredClone(clips), rolledBack: false}];
     }
-    return finish(next);
+    return withRoom(record, finish(next));
 }
 export function extendClip(record, id, frames, {maxSeconds = RULES.maxSeconds, maxFollowSeconds = maxSeconds} = {}) {
     if (speedEdited(find(record, id))) { check(whole(frames, 1), 'range'); return trim(record, id, 'end', end(find(record, id)) + frames); }
@@ -1379,7 +1419,7 @@ export function startAttempt(record, ids, text, {by = 'user'} = {}) {
     }
     const other = () => part ??= freshId(next);
     for (const clip of all(next)) if (selected.has(clip.id)) { written(clip, textOf(clip), by); clip.part = parts.get(clip.id) ?? other(); clip.pending = 'draft'; clip.reason = clip.job = null; }
-    return finish(next);
+    return withRoom(record, finish(next));
 }
 export function assignJob(record, ids, job, {prepared = record} = {}) {
     check(typeof job === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(job), 'job');

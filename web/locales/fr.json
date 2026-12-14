@@ -5955,6 +5955,7 @@
  "This edit could not be opened. Try again; if it still fails, choose \"Report a problem\".": "Ce montage n’a pas pu être ouvert. Réessayez ; si l’échec persiste, choisissez « Signaler un problème ».",
  "This edit is open in another window. Close it there first.": "Ce montage est ouvert dans une autre fenêtre. Fermez-le d’abord là-bas.",
  "This edit is still generating. You can delete it when it finishes.": "Ce montage est encore en cours de génération. Vous pourrez le supprimer une fois la génération terminée.",
+ "This edit is too large to save. Delete some clips or shorten some prompts.": "Ce montage est trop volumineux pour être enregistré. Supprimez des clips ou raccourcissez des prompts.",
  "This edit was changed elsewhere, so your changes here were saved as a copy.": "Ce montage a été modifié ailleurs, vos modifications ici ont donc été enregistrées sous forme de copie.",
  "This edit was saved elsewhere with newer changes, so the newer version is shown. Earlier undo steps are cleared.": "Ce montage a été enregistré ailleurs avec des modifications plus récentes ; la version la plus récente est affichée. Les étapes d’annulation précédentes sont effacées.",
  "This example is not available yet.": "Cet exemple n’est pas encore disponible.",
