@@ -31,15 +31,58 @@ export function createEditorVoice({state, store, t, onChange = () => {}, place =
     const keyOf = found => `${found.clipId}:${found.start}:${found.end}`;
     const session = (found = target()) => found ? sessions.get(keyOf(found)) || null : null;
     const emit = () => { if (!disposed) onChange(); };
+    // The sound the voice of a stretch is read from: the clip's own, or the voice split from it.
+    const voiceNow = found => {
+        const tracks = state.record.tracks, own = tracks.find(track => track.clips.some(value => value.id === found.clipId));
+        const clip = own?.clips.find(value => value.id === found.clipId);
+        if (!clip) return null;
+        const part = own.stem === 'dialogue' || own.id === 'a3' ? null : tracks.filter(track => track.stem === 'dialogue').flatMap(track => track.clips)
+            .find(value => value.stem_of === clip.id && value.start <= clip.start && value.start + value.frames >= clip.start + clip.frames);
+        const source = (part || clip).source;
+        return source ? `${source.kind}:${source.id}` : null;
+    };
+    // Lines belong to the sound they were read from. Undo or redo can put another one there; when either of the two is a
+    // changed voice, their words differ. Separating the sound changes no words.
+    const dubbed = key => key.startsWith('generated:freevideo-voice/');
+    const stale = current => {
+        const now = voiceNow(current.found);
+        return !!now && !!current.heard && now !== current.heard && (dubbed(now) || dubbed(current.heard));
+    };
+
+    // Sessions dropped with words typed and not yet dubbed, until another reading of the stretch takes the words.
+    const carried = new Map();
+    function drop(current) {
+        clearCompare(current); sessions.delete(current.key);
+        if (changed(current).length) carried.set(current.key, current);
+    }
+    function carry(before, current, pressed) {
+        carried.delete(current.key);
+        const edits = changed(before).map(line => ({start: line.start, end: line.end, text: textOf(before, line), short: before.shortened.get(line.id)}));
+        const taken = current.phase === 'ready' ? voice.carryOver(edits, current.lines, pressed) : null;
+        if (!taken) {
+            // Some words have no line in this reading: the panel stays as it was, words and all. Redub asks again, and
+            // then has a line for them unless the reading has none, which it says.
+            Object.assign(before, {phase: 'ready', sources: null, tried: voiceNow(before.found), revision: state.record.revision, notice: pressed ? 'nolines' : null, lost: false});
+            sessions.set(current.key, before); return before;
+        }
+        if (taken.moved) current.notice = 'moved';
+        current.lost = taken.lost;
+        for (const [id, edit] of taken.placed) {
+            current.texts.set(id, edit.text);
+            if (current.lines.find(line => line.id === id).silent) current.silenced.add(id);
+            if (edit.short && !edit.short.busy) current.shortened.set(id, edit.short);
+        }
+        return current;
+    }
 
     // Recognition starts by itself when a stretch of speech is chosen.
-    async function open(found = target()) {
+    async function open(found = target(), pressed = false) {
         if (!found) return null;
         const key = keyOf(found);
         let current = sessions.get(key);
         if (current && current.phase !== 'error') return current;
         current = {key, found, phase: 'finding', lines: [], texts: new Map(), results: new Map(), shortened: new Map(), silenced: new Set(), compare: 'new',
-            active: null, index: 0, count: 0, remaining: null, failed: 0, revision: state.record.revision};
+            active: null, index: 0, count: 0, remaining: null, failed: 0, revision: state.record.revision, heard: voiceNow(found)};
         sessions.set(key, current); emit();
         try {
             const result = await store.lines({found, revision: current.revision});
@@ -47,6 +90,7 @@ export function createEditorVoice({state, store, t, onChange = () => {}, place =
             current.phase = result.speech && result.lines.length ? 'ready' : 'none';
             current.lines = result.lines; current.separated = result.separated; current.recognition = result.recognition;
             current.rate = new Map(result.lines.map(line => [line.id, line.rate]));
+            if (carried.has(key)) current = carry(carried.get(key), current, pressed);
         } catch (value) {
             // A failed recognition says why in the panel; choosing the stretch again asks again.
             // A model that went missing after the check: the download row comes back and recognition starts again once it is there.
@@ -73,8 +117,17 @@ export function createEditorVoice({state, store, t, onChange = () => {}, place =
     }
     async function redub(current = session()) {
         if (!current || current.phase === 'dubbing' || current.phase === 'finding') return null;
+        // The sound is another one now (it changed during the last run, or another stretch of the clip was dubbed since):
+        // the lines are read again. Words that all found their own line are dubbed by this same press; moved ones, and
+        // an emptied line that is not there to silence, wait to be checked.
+        if (stale(current)) {
+            drop(current);
+            const next = await open(current.found, true);
+            if (disposed || next === current || next?.phase !== 'ready' || next.notice === 'moved' || next.lost || !changed(next).length) return null;
+            return redub(next);
+        }
         const lines = changed(current);
-        current.phase = 'dubbing'; current.index = 0; current.count = lines.length; current.remaining = null; current.failed = 0; current.results = new Map(); current.notice = null; current.failure = null; emit();
+        current.phase = 'dubbing'; current.index = 0; current.count = lines.length; current.remaining = null; current.failed = 0; current.results = new Map(); current.notice = null; current.lost = false; current.failure = null; emit();
         try {
             const send = () => store.replace({found: current.found, revision: current.revision, recognition: current.recognition,
                 lines: current.lines.map(line => ({id: line.id, start: line.start, end: line.end, original_text: line.text,
@@ -101,6 +154,7 @@ export function createEditorVoice({state, store, t, onChange = () => {}, place =
             current.notice = null; current.failure = null;
             placing = true;
             try { current.voiceClip = (await place(result))?.voiceClip || current.found.clipId; } finally { placing = false; }
+            current.heard = voiceNow(current.found);
             current.results = voice.lineResults(result); current.failed = result.failed || 0; current.sources = result.sources;
             // The next change is of the new sound, whose lines the service knows under a recognition of their own.
             current.recognition = result.recognition || current.recognition;
@@ -148,14 +202,17 @@ export function createEditorVoice({state, store, t, onChange = () => {}, place =
         const here = target() ? keyOf(target()) : null;
         for (const [key, current] of [...sessions]) {
             if (key !== here) clearCompare(current);
-            if (type === 'record' && !placing && current.phase === 'done' && !stillPlaced(current)) { clearCompare(current); sessions.delete(key); }
+            if (type !== 'record' || placing) continue;
+            const now = voiceNow(current.found);
+            if (now === current.heard) { current.tried = null; if (current.notice === 'nolines') current.notice = null; }
+            if ((current.phase === 'done' && !stillPlaced(current)) || (current.phase !== 'dubbing' && stale(current) && now !== current.tried)) drop(current);
         }
         if (type === 'selection' || type === 'record') { const found = target(); if (found) open(found); emit(); }
     });
     // The entry appears once the engine says it can dub; a stretch already chosen is looked at then.
     function refresh() { const found = target(); if (found) open(found); emit(); }
     return {refresh, target, session, open, edit, redub, cancel, setCompare, shorten, restore, playLine, shown,
-        dispose() { for (const current of sessions.values()) clearCompare(current); disposed = true; unsubscribe(); sessions.clear(); }, changed};
+        dispose() { for (const current of sessions.values()) clearCompare(current); disposed = true; unsubscribe(); sessions.clear(); carried.clear(); }, changed};
 }
 
 // The lines in the bar: a row each, time on the left, the words themselves to edit.
@@ -168,7 +225,10 @@ export function createVoicePanel(host, controller, {t}) {
         button.onclick = () => controller.setCompare(value); compare.append(button); return button;
     });
     const list = el('div', 'fv-ed-voice-lines'), note = el('div', 'fv-ed-voice-note'); note.setAttribute('role', 'status');
-    top.append(voiceName, compare); element.append(top, list, note); element.hidden = true; host.append(element);
+    // Above the lines: it asks for them to be read before the next run.
+    const moved = el('div', 'fv-ed-voice-moved', t('Some edited words were moved to the nearest line. Check them, then redub.', '部分改过的文字已移到时间最近的台词行，请核对后重新配音。')); moved.setAttribute('role', 'status'); moved.hidden = true;
+    const lost = el('div', 'fv-ed-voice-lost', t('An emptied line was not found in this reading, so that part will not be silenced.', '清空的台词行在这次识别中未找到，该处不会静音。')); lost.setAttribute('role', 'status'); lost.hidden = true;
+    top.append(voiceName, compare); element.append(top, moved, lost, list, note); element.hidden = true; host.append(element);
     const rows = new Map();
     function row(line) {
         let entry = rows.get(line.id); if (entry) return entry;
@@ -196,6 +256,8 @@ export function createVoicePanel(host, controller, {t}) {
         compare.hidden = !current.sources;
         for (const button of choices) button.setAttribute('aria-pressed', String(button.dataset.value === current.compare));
         voiceName.hidden = !ready; top.hidden = !ready && compare.hidden;
+        moved.hidden = current.notice !== 'moved' || current.phase !== 'ready';
+        lost.hidden = !current.lost || current.phase !== 'ready';
         const failure = current.failure && failureCopy(current.failure, t, current.phase === 'error');
         note.replaceChildren();
         if (failure) {
@@ -203,7 +265,7 @@ export function createVoicePanel(host, controller, {t}) {
             // A hint that names the page settings opens them; the button looks like the report button beside notes.
             if (pageRepair(failure.text)) { issueButtonStyle(); note.append(repairButton(t, {className: 'fv-issue-button'})); }
             if (failure.report) note.append(issueButton(t, () => ({where: ['Editor generation', '剪辑器生成'], message: failure.text + (current.failure?.detail ? `\n${current.failure.detail}` : ''), kind: current.failure?.code || null})));
-        } else note.textContent = current.notice === 'changed' ? t('This part changed during dubbing, so the new voice was not placed. Redub it.', '这一段在配音期间有改动，新声未放入。请重新配音。') : current.phase === 'none' ? t('No lines were found in this part.', '这一段没有识别到台词。') : current.phase === 'done' && current.failed ? voice.failedText(current.failed, t) : '';
+        } else note.textContent = current.notice === 'changed' ? t('This part changed during dubbing, so the new voice was not placed. Redub it.', '这一段在配音期间有改动，新声未放入。请重新配音。') : current.phase === 'none' || current.notice === 'nolines' ? t('No lines were found in this part.', '这一段没有识别到台词。') : current.phase === 'done' && current.failed ? voice.failedText(current.failed, t) : '';
         note.hidden = !note.textContent;
         if (current.phase === 'finding') {
             list.replaceChildren(...[0, 1, 2].map(() => el('div', 'fv-ed-voice-placeholder'))); rows.clear(); return;
