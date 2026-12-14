@@ -1,41 +1,64 @@
 {
   "schema": 1,
-  "product_version": "0.6.27",
+  "product_version": "0.6.28",
   "en": {
-    "summary": "0.6.27 makes several pictures with one press on the Picture page, lets a Studio batch hold any number of videos, keeps the scene, shot and sound in every part of a long video, tags spoken lines with their language in more scripts, and fixes setup, model files, reports and using a clip's own sound on Mac.",
+    "summary": "This version lets a picture-only installation choose its image model, keeps long editor prompts, and fixes redubbing an emptied line, reading audio with unusual channel layouts, and downloading the latent upscaler when Hugging Face cannot be reached.",
     "changes": [
-      "Picture page: A new Generation mode offers Single or Batch. In Batch, one press of Generate makes several pictures; Stop ends the current picture and cancels the rest. When the batch ends, the page lists which pictures finished and why any did not, and the batch appears in history once.",
-      "Studio batches: A batch can hold any number of videos, including more than 100, and every result is kept. While a batch is being added, Stop adding ends it, and the message then says how many videos were added.",
-      "Long videos in parts: The scene, the shot and the sound written in the description stay in every part, including a scene written after the shot and sound. A story with fewer events than parts is spread over the whole video, a story crowded into one part after Part 1 is shared across the parts, and the whole story is kept when the split stops early.",
-      "Spoken lines in long videos: A spoken line the split leaves out goes back after its own sentence, in order. A quotation right after the speaker's sentence stays with that speaker, while a sign or a name after it is not read as speech.",
-      "Spoken-line language: Lines in Latin and Arabic script are tagged with their language, and a Japanese quotation without its own full stop now continues correctly.",
-      "Mac: When a clip's own sound is set to be used as is, that sound is kept, also from the command line and with two-pass sampling.",
-      "Model files: When a prepared model is missing its manifest, FreeVideo fetches it instead of stopping, also on Mac and with long Windows paths.",
-      "Windows setup: Setup picks a Python that can load every module FreeVideo needs, so a Python whose ssl module cannot load is skipped. If the Python named in Settings cannot be used, setup says why.",
-      "Installation folders: When a folder in the installation cannot be read during a run, the page says so in plain words and gives the repair step.",
-      "Going back to this version: After going back from a later version, the app no longer prompts you to update to it; Settings still offers it. Cleanup keeps the later version's environment and launcher copy.",
-      "Long videos with their own sound: A part whose sound ends at the nearest audio sample after its last frame is no longer rejected after it is made.",
-      "Reports: The path of your home folder is hidden before the end of a log or program output goes into a report."
+      "Picture-only setup: When you install for pictures only, you can choose MiniMax H3 Image or Qwen-Image 2.1. Updates keep the image model you installed.",
+      "Editor prompts: A description in the editor can be as long as the project can hold. A prompt that is too long stays in the box, and the editor says how much fits or that the edit is full.",
+      "Redub: When a line you emptied is not found in the new reading, Redub says so and waits for a second press before dubbing.",
+      "Audio and video library: The media library is updated, which fixes a crash when reading audio with an unusual channel layout. Existing installations receive the update when FreeVideo starts, without a full setup.",
+      "Latent upscaler download: When Hugging Face cannot be reached, the latent upscaler model is downloaded from ModelScope instead."
     ]
   },
   "zh": {
-    "summary": "0.6.27 让图片页按一次“生成”就能出多张图，创作室的批量不再限个数，长视频的每一段都保留场景、镜头和声音，台词能识别更多文字的语言，并修复了安装、模型文件、报告，以及 Mac 上直接使用视频原声的问题。",
+    "summary": "这一版让只装图片的安装可以选择图片模型，编辑器能保留很长的提示词，并修复了清空台词后重新配音、读取特殊声道布局的音频，以及连不上 Hugging Face 时下载 latent upscaler 的问题。",
     "changes": [
-      "图片页：新增“生成方式”，可选“单张”或“批量”。批量时按一次“生成”会出多张图；“停止”会结束正在生成的这一张，并取消其余几张。批量结束后，页面会列出哪些图已完成，以及未完成的原因；历史记录里这一批只记一次。",
-      "创作室批量：一批可以放任意多个视频，超过 100 个也可以，每个结果都会保留。批量正在加入时可以点“停止加入”，停止后的提示会写明已加入几个视频。",
-      "分段生成的长视频：描述里写的场景、镜头和声音会保留在每一段，写在镜头和声音之后的场景也一样。事件比段数少的故事会分布到整个视频；第 1 段之后堆在一段里的故事会分到各段；分段结果中途截断时，故事也会完整保留。",
-      "长视频里的台词：分段时漏掉的台词会按顺序放回它自己那句之后。紧跟在说话人句子后面的引语，仍算这个人的台词；句子后面的招牌或名字不会被当成台词。",
-      "台词语言：拉丁字母和阿拉伯字母写的台词会标上对应的语言；没有句号的日文引语也能正确接续。",
-      "Mac：选择直接使用视频原声时，会保留这段原声，用命令行或两遍采样时也一样。",
-      "模型文件：准备好的模型缺少清单文件时，FreeVideo 会去获取它，不再停下；Mac 上和 Windows 长路径下也一样。",
-      "Windows 安装：安装程序会挑选能加载全部所需模块的 Python，ssl 等模块加载不了的会被跳过。设置里指定的 Python 用不了时，会写明原因。",
-      "安装文件夹：运行时如果安装里的某个文件夹读不了，页面会用直白的话说明，并给出修复步骤。",
-      "退回到这一版：从更新的版本退回后，页面不再主动提示更新到那个版本，设置里仍可选择。清理时会保留更新版本的运行环境和启动器副本。",
-      "带原声的长视频：某一段结束在最后一帧之后最近的音频采样点上时，生成后不会再被拒收。",
-      "报告：在把日志或程序输出的末尾放进报告之前，会先隐去用户主文件夹的路径。"
+      "只装图片：安装时只选图片的，可以选择 MiniMax H3 Image 或 Qwen-Image 2.1。更新时会保留你装的图片模型。",
+      "编辑器提示词：编辑器里的描述可以写到项目能容纳的长度。过长的提示词会留在输入框里，编辑器会说明还能写多少，或者这个剪辑已经满了。",
+      "重新配音：清空的台词行在新的识别结果里找不到时，“重新配音”会说明这一点，再按一次才会配音。",
+      "音视频读写库：更新了媒体库，修复了读取特殊声道布局的音频时崩溃的问题。已安装的用户在启动 FreeVideo 时就会更新，不需要重新安装。",
+      "latent upscaler 下载：连不上 Hugging Face 时，latent upscaler 模型改从魔搭下载。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.6.27",
+      "en": {
+        "summary": "0.6.27 makes several pictures with one press on the Picture page, lets a Studio batch hold any number of videos, keeps the scene, shot and sound in every part of a long video, tags spoken lines with their language in more scripts, and fixes setup, model files, reports and using a clip's own sound on Mac.",
+        "changes": [
+          "Picture page: A new Generation mode offers Single or Batch. In Batch, one press of Generate makes several pictures; Stop ends the current picture and cancels the rest. When the batch ends, the page lists which pictures finished and why any did not, and the batch appears in history once.",
+          "Studio batches: A batch can hold any number of videos, including more than 100, and every result is kept. While a batch is being added, Stop adding ends it, and the message then says how many videos were added.",
+          "Long videos in parts: The scene, the shot and the sound written in the description stay in every part, including a scene written after the shot and sound. A story with fewer events than parts is spread over the whole video, a story crowded into one part after Part 1 is shared across the parts, and the whole story is kept when the split stops early.",
+          "Spoken lines in long videos: A spoken line the split leaves out goes back after its own sentence, in order. A quotation right after the speaker's sentence stays with that speaker, while a sign or a name after it is not read as speech.",
+          "Spoken-line language: Lines in Latin and Arabic script are tagged with their language, and a Japanese quotation without its own full stop now continues correctly.",
+          "Mac: When a clip's own sound is set to be used as is, that sound is kept, also from the command line and with two-pass sampling.",
+          "Model files: When a prepared model is missing its manifest, FreeVideo fetches it instead of stopping, also on Mac and with long Windows paths.",
+          "Windows setup: Setup picks a Python that can load every module FreeVideo needs, so a Python whose ssl module cannot load is skipped. If the Python named in Settings cannot be used, setup says why.",
+          "Installation folders: When a folder in the installation cannot be read during a run, the page says so in plain words and gives the repair step.",
+          "Going back to this version: After going back from a later version, the app no longer prompts you to update to it; Settings still offers it. Cleanup keeps the later version's environment and launcher copy.",
+          "Long videos with their own sound: A part whose sound ends at the nearest audio sample after its last frame is no longer rejected after it is made.",
+          "Reports: The path of your home folder is hidden before the end of a log or program output goes into a report."
+        ]
+      },
+      "zh": {
+        "summary": "0.6.27 让图片页按一次“生成”就能出多张图，创作室的批量不再限个数，长视频的每一段都保留场景、镜头和声音，台词能识别更多文字的语言，并修复了安装、模型文件、报告，以及 Mac 上直接使用视频原声的问题。",
+        "changes": [
+          "图片页：新增“生成方式”，可选“单张”或“批量”。批量时按一次“生成”会出多张图；“停止”会结束正在生成的这一张，并取消其余几张。批量结束后，页面会列出哪些图已完成，以及未完成的原因；历史记录里这一批只记一次。",
+          "创作室批量：一批可以放任意多个视频，超过 100 个也可以，每个结果都会保留。批量正在加入时可以点“停止加入”，停止后的提示会写明已加入几个视频。",
+          "分段生成的长视频：描述里写的场景、镜头和声音会保留在每一段，写在镜头和声音之后的场景也一样。事件比段数少的故事会分布到整个视频；第 1 段之后堆在一段里的故事会分到各段；分段结果中途截断时，故事也会完整保留。",
+          "长视频里的台词：分段时漏掉的台词会按顺序放回它自己那句之后。紧跟在说话人句子后面的引语，仍算这个人的台词；句子后面的招牌或名字不会被当成台词。",
+          "台词语言：拉丁字母和阿拉伯字母写的台词会标上对应的语言；没有句号的日文引语也能正确接续。",
+          "Mac：选择直接使用视频原声时，会保留这段原声，用命令行或两遍采样时也一样。",
+          "模型文件：准备好的模型缺少清单文件时，FreeVideo 会去获取它，不再停下；Mac 上和 Windows 长路径下也一样。",
+          "Windows 安装：安装程序会挑选能加载全部所需模块的 Python，ssl 等模块加载不了的会被跳过。设置里指定的 Python 用不了时，会写明原因。",
+          "安装文件夹：运行时如果安装里的某个文件夹读不了，页面会用直白的话说明，并给出修复步骤。",
+          "退回到这一版：从更新的版本退回后，页面不再主动提示更新到那个版本，设置里仍可选择。清理时会保留更新版本的运行环境和启动器副本。",
+          "带原声的长视频：某一段结束在最后一帧之后最近的音频采样点上时，生成后不会再被拒收。",
+          "报告：在把日志或程序输出的末尾放进报告之前，会先隐去用户主文件夹的路径。"
+        ]
+      }
+    },
     {
       "product_version": "0.6.26",
       "en": {
@@ -422,43 +445,6 @@
           "启动器：模型升级卡片的标题改用书面语，删除旧模型失败时只提示一次；窗口较窄时，主按钮排在最前。",
           "离线安装：启动器中离线安装用的「运行环境」包改为从魔搭（ModelScope）下载，与当前版本配套；模型包仍从夸克网盘下载。各下载按钮会写明下载的是哪些包。",
           "易读性：分享页的保存按钮在不可用时外观有明显区别；深色主题下，主按钮在悬停时也保持足够的对比度。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.15",
-      "en": {
-        "summary": "0.6.15 adds a quick 1.5x upscale with how long it takes on this computer, keeps the workflow across the reload after an update, lets you delete image models in Settings and save an image as a character, counts prompt rewriting in the time beside Generate, makes Windows setup recover from a broken Python and from some download failures, and fixes many editor and interface details.",
-        "changes": [
-          "Upscaling: the Creations upscale menu offers a quick 1.5x upscale by the small frame-wise model next to the detailed one, and says about how long each takes on this computer. Finished 4K and quick upscales, including those made with earlier versions, are listed in Creations and the Edit view again.",
-          "Time estimates: the time beside Generate now counts prompt rewriting when enhancement is on (only for the first task of a queued batch), estimates the second pass of a 1.5x plan from its own size, and corrects the decoding part from this computer's earlier runs at the same frame size.",
-          "Prompt enhancement: while a task runs, the Rewrite key waits and says which task it waits for and about when; a queued video that asked for a rewrite is rewritten when its turn comes.",
-          "Create panel: while a video is being made, a creation picked in the right column stays on the stage with its actions, so several previews can be sent to the second pass one after another; the Generating item at the top of the column returns to the progress. With the assistant interface on, an image in the image view or Creations can be saved as a character and then mentioned with @ in the prompt.",
-          "Updates and Settings: after an update reloads the page, the workflow in front and a prompt not yet sent are kept (held briefly in the local FreeVideo service's memory only). Image models can be deleted in Settings without closing FreeVideo; a model that is in use or queued cannot be deleted, and the files a stopped download left behind can be.",
-          "Creations and the editor: deleting a creation that an edit uses names the edit and offers to open it at that part. In the editor, Escape belongs to the text on the picture and the delete-import question, coming back from another view shows the edit as it was left, the library is read again on return, and the opening zoom fits the time area beside the track heads.",
-          "Windows setup: when the isolated Python's python.exe is missing or does not answer, it is installed again once; on some networks where Windows cannot check a certificate's revocation, downloads and Git downloads try again automatically and still verify the certificate; FreeVideo's own Git downloads are no longer sent to an unreachable mirror by this computer's Git address rewrite rules; when a dependency folder was not downloaded by FreeVideo, the error says so and names the folder; on Windows on Arm, installing and repairing no longer stop at the Visual C++ runtime check.",
-          "Launcher: on a computer FreeVideo cannot run on, the card no longer offers \"Report a problem\"; the setup step names say what each step does, and the step names, the status title and the address fit a narrow window. When a download through the proxy set on this computer fails, the message says where that proxy setting comes from; when that proxy does not respond, the card first asks you to start the program that provides it and then retry.",
-          "Mac: a second pass that hits the GPU watchdog is tried again instead of failing, and the prompt model runs on the Apple GPU when its memory fits.",
-          "Memory: when FreeVideo already holds the text encoder on the graphics card, generating an image with reference images counts that memory, so on cards with less memory it is no longer refused before it starts.",
-          "Interface text: names in quotes and level names are kept on one line where they are shown; more Chinese messages use formal written wording; several English sentences were made consistent; failure messages without a \"Report a problem\" button name the next step; the image view shows the whole message of a failed model download, and layout limits no longer offer a report.",
-          "Other fixes: the compare divider in the Create panel follows the drag instead of staying in the middle; the compatibility notice says plainly when a reply cannot be read and keeps only the latest failure line; a Windows crash card names the module Windows recorded; the offline package guide names each package by its file name in every language."
-        ]
-      },
-      "zh": {
-        "summary": "0.6.15 新增快速 1.5 倍放大并写明在这台电脑上大约要多久；更新后页面重新加载时保留当前工作流；可以在设置里删除图片模型，也可以把图片存为角色；生成键旁的预计用时会算进提示词改写；Windows 安装在 Python 文件丢失或无响应、部分下载失败时能自动恢复；并修复了剪辑页和界面的多处细节。",
-        "changes": [
-          "放大：作品库的放大菜单在精细放大之外提供快速 1.5 倍放大（小模型逐帧），并写明这台电脑上大约各要多久。完成的 4K 放大和快速放大（包括旧版本做的）会重新出现在作品库和剪辑视图里。",
-          "预计用时：打开增强时，生成键旁的预计用时会算进改写提示词的时间（排队时只算在一批的第一个任务上）；1.5 倍方案的第二遍按自身尺寸估算；解码那一段按这台电脑同画幅的历史实测校正。",
-          "提示词增强：有任务在运行时，“改写”键会等待，并说明在等哪个任务；排队的视频如果要求改写，轮到它时再改写。",
-          "创作面板：有视频在生成时，在右栏点开的作品会停在画面上，并保留操作按钮，可以接连把多个预览加入第二遍；点击右栏最前面的“正在生成”项可回到进度。助手接口打开时，在图像视图或作品库里可以把图片存为角色，之后在提示词里用 @名字 引用。",
-          "更新与设置：更新后页面重新加载时，当前的工作流和尚未发出的提示词会保留（只在本机 FreeVideo 服务的内存里短暂存放）。可以在设置里删除图片模型，不用关闭 FreeVideo；正在使用或排队的模型不能删除，停止的下载留下的文件也可以删除。",
-          "作品库与剪辑页：删除被剪辑使用的作品时，会写明是哪个剪辑，并可以打开并定位到那一段。剪辑页里，画面上的文字和“删除导入”的询问会正确响应 Esc；从其他视图回来时保持离开时的样子；回来时重新读取素材库；打开时的缩放按轨道头旁的时间区计算。",
-          "Windows 安装：独立 Python 的 python.exe 不见了或运行无响应时，会重新安装一次；部分网络下 Windows 查不到证书吊销状态时，下载和 Git 下载会自动重试，证书照样校验；FreeVideo 下载自己的 Git 源时，不再被这台电脑的地址改写规则带到连不上的镜像；依赖文件夹不是 FreeVideo 下载的时，报错会写明这一点和文件夹位置；在 Windows on Arm 上，安装和修复不再停在 Visual C++ 运行库检查。",
-          "启动器：FreeVideo 无法运行的电脑上，提示卡不再提供“提交问题”；安装步骤名写明这一步在做什么；步骤名、状态标题和地址在窄窗口里也能完整显示。经本机设置的代理下载失败时，提示会说明代理设置来自哪里；本机代理没有响应时，提示卡会先请你启动提供代理的程序，再重试。",
-          "Mac：第二遍碰到 GPU 看门狗时会再试一次，不再直接失败；提示词模型在内存足够时使用 Apple GPU。",
-          "显存：显存较小的显卡带参考图生成图片时，不再因为未计入已在显卡上的文本编码器而在开始前被拒绝。",
-          "界面文字：引号里的名称和档位名在显示时不再被拆到两行；更多中文提示改用书面用语；统一了几处英文说法；没有“提交问题”键的失败提示会写明下一步；图像视图里模型下载失败的提示会完整显示，布局限制类的报错不再提供报告。",
-          "其他修复：创作面板里对比的分界线会跟着拖动，不再停在中间；兼容性提示在收到无法读取的回复时会直接说明，连续失败只保留最新一行；Windows 崩溃时的提示卡会写出 Windows 记录的模块；离线安装包说明在各语言中都使用下载页上的文件名。"
         ]
       }
     }
