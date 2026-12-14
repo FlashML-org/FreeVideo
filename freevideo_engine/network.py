@@ -109,6 +109,10 @@ def modelscope_mapping(row, spec=None):
             row['revision'] == settings.get('encoder_revision') == encoder.get('hf_revision') and
             row.get('file') == settings.get('encoder_file')):
         return dict(encoder, family='encoder-models')
+    upscaler = settings.get('latent_upscaler_modelscope', {})
+    if (upscaler and row['repo'] == upscaler['repo'] and row['revision'] == upscaler['hf_revision'] and
+            row.get('file') == upscaler['file']):
+        return dict(upscaler, family='encoder-models')
     for prefix in ('vdn', 'edge'):
         mirror = settings.get(prefix + '_modelscope', {})
         if (mirror and row['repo'] == settings.get(prefix + '_repo', mirror['repo']) and

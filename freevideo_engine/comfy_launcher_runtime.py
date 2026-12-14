@@ -1428,18 +1428,29 @@ class Controller:
         # The engine's Python imports the source its editable install names (commands, direct runs):
         # move it to this source too. Only a real switch stops our idle ComfyUI first.
         machine = json.loads((io_path(selected['engine']) / 'machine.json').read_text(encoding='utf-8'))
-        if engine_binding.pending(machine, selected['source']):
+        running_job = None
+        def job_running():
+            nonlocal running_job
+            if running_job is None:
+                running_job = queue_busy(loopback_url(self.server_address or self.selection['url']))
+            return running_job
+        switching = bool(engine_binding.pending(machine, selected['source']))
+        av_only = not switching and bool(engine_binding.av_pending(selected['engine'], machine))
+        if switching or av_only:
             # Whoever started it (another launcher, the freevideo command), a ComfyUI of this installation
-            # that is generating keeps its packages: the switch waits for the job.
-            if queue_busy(loopback_url(self.server_address or self.selection['url'])):
+            # that is generating keeps its packages: the switch waits for the job. A newer media library
+            # alone is not worth stopping it: it is added at a later start.
+            if job_running() and switching:
                 raise RuntimeError(ENGINE_UPDATE_WAITS + '. Try again after it finishes; the job is left running.')
-            self._stop_server_for_setup(selected['url'])
+            if not job_running():
+                self._stop_server_for_setup(selected['url'])
         self.stage('nodes', label='Connecting workflow nodes')
         def stopped():
             if self.cancelled.is_set():
                 raise RuntimeError('Stopped; files retained')
         # A uv that security software removed is downloaded again, as the installer does.
-        engine_binding.rebind(selected['engine'], machine, selected['source'],
+        engine_binding.rebind(selected['engine'], machine, selected['source'], av=not (switching or av_only) or not job_running(),
+                              out=lambda text: self.stage('nodes', label=text), cancelled=self.cancelled.is_set,
                               restore=lambda root, system: uv_restore.restore(root, system, cancelled=stopped))
         self.stage('nodes', label='Install FreeVideo workflow')
         deployed = deploy(selected['root'], selected['source'], selected['engine'])
@@ -1639,6 +1650,12 @@ class Controller:
                 if self.cancelled.is_set():
                     raise
                 node_packages_failed(Path(selected['engine']))
+        if engine_binding.av_pending_at(selected['engine']) and not server_info(url):
+            # PyAV of the engine's environments follows the pinned one at an ordinary start too (an update that
+            # was offline, or stopped midway): nothing of ours is running, and a failure never stops the start.
+            self.sections = [('comfy', 5), ('open', 1)]
+            self.stage('comfy', label=engine_binding.AV_LABEL)
+            engine_binding.update_idle_av(selected['engine'], cancelled=self.cancelled.is_set)
         self.stage('open', label='Open ComfyUI')
         info = server_info(url)
         matched = matches_server(info, selected['root'], selected['engine'], selected['source'])

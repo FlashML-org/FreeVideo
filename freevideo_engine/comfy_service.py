@@ -672,6 +672,8 @@ def ensure_installed(root, port, out=say):
     else:
         from .comfy_launcher_runtime import deploy
         add_node_packages(root, source, machine, record['root'], out)
+        if not running(root):
+            engine_binding.update_idle_av(root, out=out, restore=uv_restore.restore)
         deploy(record['root'], source, root)
         if port and port_of(record['url']) != port:
             record = dict(record, url='http://127.0.0.1:%d' % port)

@@ -204,7 +204,16 @@ EARLIER_RUNTIMES = dict.fromkeys((
     'ea87a269c0fafa5446d9d1c501c5accc3f1f1f6970ad6fa5d6d725fde33a9593',
     # The ModelScope mapping of the tables for other step counts (a model row).
     'c5275824a6b316e95e30f0c9438ee080352122460a94124f2f1660480131cfea',
+    # The ModelScope mapping of the latent upscaler (a model row).
+    '8649c3d196e782f888ecaaa034b3e4a6a34c697b02eda15aec227b8d6c710b47',
 ), '5237c88452f01b060b664dde4ac237329e28314c3f5a82fe4d1a01c9612543cb')
+# Runtimes an earlier version made that the current one still runs, by the current runtime id: only PyAV
+# differs (18.1.0 in them). Their files are verified one by one at every start, so the package keeps its PyAV
+# and the update leaves such an installation's packages alone. A later change of the runtime drops the entry.
+ACCEPTED_RUNTIMES = {
+    '34a7b2acf0bc507e073dbc7f3ded5e82d7046aaf62e41c595e67eac65fdcd72b':
+        ('5237c88452f01b060b664dde4ac237329e28314c3f5a82fe4d1a01c9612543cb',),
+}
 SKIPPED_RUNTIME = '运行环境包与这个版本不配套，已跳过；运行环境改为自动安装，其余离线包照常使用。'
 
 
@@ -229,7 +238,7 @@ def runtime_fits(value):
     if windows_arm64():
         return False  # The package holds an x64 Python and x64 wheels.
     found = value.get('runtime_id') or EARLIER_RUNTIMES.get(value.get('dependency_id'))
-    return value.get('schema_version') == 2 and found == runtime_id()
+    return value.get('schema_version') == 2 and found in (runtime_id(), *ACCEPTED_RUNTIMES.get(runtime_id(), ()))
 
 
 def inventory(rows):

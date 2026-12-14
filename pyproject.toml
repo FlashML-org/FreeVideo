@@ -9,7 +9,7 @@ description = "FreeVideo video and audio generation with automatic GPU and memor
 requires-python = ">=3.12,<3.13"
 readme = "README.md"
 license = "Apache-2.0"
-dependencies = ["psutil>=6", "safetensors>=0.8.0", "numpy>=2", "pillow>=11", "av>=14"]
+dependencies = ["psutil>=6", "safetensors>=0.8.0", "numpy>=2", "pillow>=11", "av>=14,!=18.1.0"]
 
 [project.optional-dependencies]
 launcher = ["PySide6-Essentials==6.11.2"]
@@ -20,7 +20,7 @@ runtime = [
   "transformers==5.15.0", "accelerate==1.14.0", "peft==0.20.0",
   "safetensors==0.8.0", "huggingface_hub==1.30.0", "hf-xet==1.6.1a0",
   "omegaconf==2.3.1", "pyyaml==6.0.3", "einops==0.8.2",
-  "numpy==2.5.2", "pillow==12.3.0", "av==18.1.0", "tqdm",
+  "numpy==2.5.2", "pillow==12.3.0", "av==18.1.1", "tqdm",
   "importlib_metadata>=8", "requests[socks]>=2.32", "httpx[socks]>=0.28",
   "modelscope-hub==0.4.2"
 ]
