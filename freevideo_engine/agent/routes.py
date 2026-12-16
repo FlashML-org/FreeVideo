@@ -240,9 +240,7 @@ def features(continuation, vlm, stems=False, voice=True, voice_install=False, fp
 
 
 def whitebox_support(jobs):
-    """White-model guidance needs the user's open page to render, and the Mac engine cannot use it yet."""
-    if quality_tiers.on_mac():
-        return dict(available=False, needs_page=True, note='Mac 暂不支持白模。')
+    """White-model guidance is drawn by the user's open page, then enters the request as ordinary reference clips."""
     return dict(available=True, needs_page=True, page_open=jobs.whitebox.page_open(), note='白模预览在 FreeVideo 页面中显示，需保持页面打开。')
 
 

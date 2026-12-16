@@ -120,8 +120,12 @@ def kept_bytes():
     return sum(storages.values())
 
 
-def load_conditioning(path, device, *, task, canvas, target=None, keep=False):
-    """Validate H3 inputs; resize keyframes and retain complete reference rows."""
+def load_conditioning(path, device, *, task, canvas, target=None, keep=False, refining=False, early=None):
+    """Validate H3 inputs; resize keyframes and retain complete reference rows.
+
+    Saved conditioning with an early-reference schedule is read as the CUDA engine reads it: the first pass starts from the
+    full condition and the second pass from the last one. A dict passed as `early` receives the schedule's receipt and, for the
+    first pass, the stages to switch at."""
     import torch
     from .conditioning import to_cache
     from .keyframes import first_pass_conditions, validate_conditioning
@@ -145,6 +149,24 @@ def load_conditioning(path, device, *, task, canvas, target=None, keep=False):
     info = describe(value, source['width'], source['height'], source['frames'])
     if info['task'] != task:
         raise ValueError('Saved conditioning does not match the native request task')
+    if 'early_reference' in info and reference:
+        from .media_conditioning import condition_at
+        stages = value['early_reference']['conditions']
+        if early is not None:
+            early.update(receipt=dict(info['early_reference'], steps=[]), timestep=bool(stages),
+                         schedule=[] if refining else [dict(stage) for stage in stages])
+        if refining:
+            # The second pass runs on the last condition: whatever references remain after the final boundary.
+            value = dict(condition_at(value))
+            prompt = value['prompt_embeds']
+            checked = to_cache([[prompt.unsqueeze(0), {'minimax_token_tags': value['text_token_tags']}]],
+                               task=value.get('task', 't2va'))
+            reference = bool(value.get('references'))
+            if not reference:
+                return checked['prompt_embeds'].to(device), checked['text_token_tags'], None
+    if 'early_reference' in info and not reference and early is not None:
+        # Every reference was for zero steps: a text-only request that still reports the cutoff, as on CUDA.
+        early.update(receipt=dict(info['early_reference'], steps=[]), timestep=False, schedule=[])
     if reference:
         references = [{name: (item.to(device=device, dtype=torch.float32)
                        if isinstance(item, torch.Tensor) else item) for name, item in row.items()}
@@ -565,18 +587,27 @@ class Engine:
             self._shared_residency.reconfigure(resident_bytes=self.resident_bytes,
                                                working_reserve_bytes=self.reserve_bytes)
 
-    def _refine_prompt(self, prompt):
+    def _refine_prompt(self, prompt, schedule=()):
         """Release one-use prompt weights before the repeating sampling cycle.
 
         The refined tensor lives for this sample call. Keeping its refiner
         weights consumes the layer cache without another forward, and including
         them in the prefetch cycle reads them again after the last video block.
+        So every early-reference stage this pass switches to gets its own text
+        here, kept on the host until the sampler reaches its step: the stage
+        prompt has fewer reference rows than the first one.
         """
         specs = [row for row in self.specs if row[2].startswith('token_refiner.refiner_blocks.')]
         try:
             with self.backend.make_offloader(specs, linears=self.linears,
                                              decoder=self.weight_decoder) as residency:
                 self.residency = residency
+                for stage in schedule:
+                    if stage['start_step'] >= self.steps:
+                        continue
+                    embeds = stage['value']['prompt_embeds'].to(prompt.device, prompt.dtype)
+                    stage['refined_text'] = self.model.token_refiner(
+                        self.model.context_embedder(embeds.unsqueeze(0))).cpu()
                 text = self.model.context_embedder(prompt.unsqueeze(0))
                 self.model._freevideo_refined_text = self.model.token_refiner(text)
                 return residency.stats()
@@ -666,8 +697,10 @@ class Engine:
         guards = [module.register_forward_pre_hook(host_guard, prepend=True) for module, _, _, _ in self.specs]
         try:
             with torch.no_grad():
+                early = {}
                 prompt, tags, conditions = load_conditioning(conditioning, self.backend.device, task=self.task,
-                    canvas=canvas, target=self.canvas)
+                    canvas=canvas, target=self.canvas, refining=refining, early=early)
+                early_trace = []
                 canvas.update(conditioning_tokens(self.task, canvas, conditions))
                 if continuation is not None:
                     from .continuation import validate_route, encoded_references, UNSUPPORTED_MEDIA, LATENT_FRAMES
@@ -706,7 +739,7 @@ class Engine:
                     # release, reading the next streamed layer during this one.
                     retention.update(synchronize_layers=False, release_cache_every_layer=False,
                                      prefetch=True, prefetch_bytes=PREFETCH_BYTES)
-                text_residency = self._refine_prompt(prompt)
+                text_residency = self._refine_prompt(prompt, early.get('schedule') or ())
                 sampling_specs = [row for row in self.specs
                                   if not row[2].startswith('token_refiner.refiner_blocks.')]
                 from .continuation import sampling
@@ -730,6 +763,10 @@ class Engine:
                         video, audio = sampler(self.model, prompt, tags, canvas['frames'], self.steps,
                                               seed, self.backend.device, step_seconds=durations,
                                               **(dict(conditions=conditions) if conditions else {}),
+                                              **(dict(condition_schedule=early['schedule'], condition_trace=early_trace)
+                                                 if early.get('receipt') is not None and not refining
+                                                 and self.task.startswith('ref2va') else {}),
+                                              **(dict(timestep_task=self.task) if early.get('timestep') else {}),
                                               **(dict(initial_latents=initial_latents, refine_steps=refine_steps, refine_schedule=refine_schedule)
                                                  if refining else {}))
                     finally:
@@ -741,7 +778,16 @@ class Engine:
                     self.backend.synchronize()
                     if not bool(video.isfinite().all()) or not bool(audio.isfinite().all()):
                         raise ValueError('MPS sampling produced nonfinite video or audio latents')
+                    if early.get('receipt') is not None:
+                        # The second pass, and a request whose references were all for zero steps, runs on one condition.
+                        last = early['receipt']['conditions'][-1]
+                        early['receipt']['steps'] = early_trace if not refining and self.task.startswith('ref2va') else [
+                            dict(step=i, condition='base', condition_start_step=last['start_step'],
+                                 reference_video_rows=last['reference_video_tokens'],
+                                 reference_audio_rows=last['reference_audio_tokens'], text_rows=last['text_tokens'])
+                            for i in range(active_steps)]
                     return video.cpu(), audio.cpu(), dict(device_backend='mps', canvas=canvas,
+                        **(dict(early_reference=early['receipt']) if early.get('receipt') is not None else {}),
                         steps=active_steps, seed=seed, task=self.task, linear_compute=self.linear_compute,
                         refinement=(dict(base_steps=self.steps, steps=refine_steps,
                             start_index=1 if refine_schedule else self.steps - refine_steps, restart_seed=seed,

@@ -134,10 +134,16 @@ def encode(prompt, output, *, root, budget_bytes=3 * 2**30, reserve_bytes=2 * 2*
         raise ValueError('A nonempty prompt is required')
     if media_budget_bytes is not None and (type(media_budget_bytes) is not int or media_budget_bytes <= 0):
         raise ValueError('Native media encoding requires a positive byte allowance')
-    from .media_request import task_for, TASKS
+    from .media_request import task_for, TASKS, reference_stages
     if (media or {}).get('conditioning_info'):
         raise ValueError('Native encoding expects raw media, not preencoded conditioning information')
-    task = task_for(media or {})
+    # Same schedule as the CUDA encoder: references that stop guiding after some steps need the prompt encoded again
+    # without them, one condition per boundary.
+    stages = reference_stages(media) if media else []
+    early = [dict(reference_index=i, early_steps=row['early_steps'])
+             for i, row in enumerate((media or {}).get('references', [])) if 'early_steps' in row]
+    early_reference = dict(version=1, early_steps=early, conditions=[]) if early else None
+    task = task_for(stages[0][1] if early_reference else media or {})
     if task not in TASKS:
         raise ValueError('Unsupported native conditioning task')
     if task != 't2va' and (canvas is None or base is None):
@@ -194,7 +200,8 @@ def encode(prompt, output, *, root, budget_bytes=3 * 2**30, reserve_bytes=2 * 2*
             normalized, vision_kwargs = None, {}
             if task != 't2va':
                 from .media_encoding import prepare
-                normalized, vision_kwargs = prepare(media, canvas, output.parent / 'media')
+                normalized, vision_kwargs = prepare(stages[0][1] if early_reference else media, canvas,
+                                                    output.parent / 'media')
             print(json.dumps(dict(event='encoder_phase', stage='encoder_load')), flush=True)
             clip = load_clip([checkpoint], clip_type=comfy.sd.CLIPType.MINIMAX,
                 model_options=dict(initial_device=torch.device('cpu'), load_device=torch.device('mps'),
@@ -217,6 +224,25 @@ def encode(prompt, output, *, root, budget_bytes=3 * 2**30, reserve_bytes=2 * 2*
             backend.synchronize()
             value = to_cache(encoded, prompt, task=task)
             media_metrics = {}
+            if early_reference is not None:
+                # The loaded encoder and its weight reader are reused; tokens are made again because removing visual rows
+                # alone would leave their features in the text.
+                from .media_encoding import reference_options
+                extra_started = time.monotonic()
+                for step, stage_media in stages[1:]:
+                    stage_options = reference_options(normalized, vision_kwargs, step)
+                    stage_tokens = clip.tokenize(engine_audio_tags(prompt, stage_options.get('minimax_ref_items')), **stage_options)
+                    release_mapped_pages([checkpoint])
+                    print(json.dumps(dict(event='encoder_phase', stage='encoder_compute_reference')), flush=True)
+                    stage_encoded = clip.encode_from_tokens_scheduled(stage_tokens, show_pbar=False)
+                    backend.synchronize()
+                    stage_task = task_for(stage_media)
+                    stage_value = to_cache(stage_encoded, prompt, task=stage_task)
+                    stage_value['task'] = stage_task
+                    early_reference['conditions'].append(dict(start_step=step, value=stage_value))
+                    del stage_encoded, stage_tokens, stage_options
+                value['early_reference'] = early_reference
+                media_metrics['early_reference_extra_encode_seconds'] = time.monotonic() - extra_started
             if normalized is not None:
                 # Keep the same native vision/text contract, then release every
                 # encoder reference before the independent input VAE is loaded.
