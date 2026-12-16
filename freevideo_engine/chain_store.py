@@ -238,8 +238,9 @@ def detail(record):
     value = dict(summary(record), blocks=deepcopy(record['blocks']), plan=deepcopy(record['plan']),
                  generation_size={key: record['snapshot']['prompt'][record['node']]['inputs'].get(key)
                                   for key in ('width', 'height')})
-    if (record.get('split') or {}).get('state') == 'done':
-        # Split parts repeat words put there by code; the page lists and edits only each part's own.
+    if (record.get('split') or {}).get('state') in ('done', 'failed'):
+        # Split parts repeat words put there by code; the page lists and edits only each part's own. A failed
+        # split's blocks hold the sentence fallback, which repeats the opening sentence the same way.
         from .prompt_vlm.rules import own_words
         value['part_words'] = own_words([str(row['inputs'].get('text', '')) for row in record['blocks']])
     if record.get('original_audio') is not None:

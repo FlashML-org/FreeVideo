@@ -1762,7 +1762,11 @@ def own_words(texts):
     common = known[0]
     for words in known[1:]:
         common = common[:next((i for i, (a, b) in enumerate(zip(common, words)) if a != b), min(len(common), len(words)))]
-    shared = next((k for k in range(len(common), 19, -1) if common[k - 1] in SENTENCE_END
+    def whole_sentence(words):
+        # A whole sentence, not one word: at least two words, where each CJK character is a word of its own.
+        return len(re.findall(r'[぀-ヿ㐀-鿿가-힯]|[^\W\d_]+', words, re.UNICODE)) >= 2
+    shared = next((k for k in range(len(common), 0, -1) if common[k - 1] in SENTENCE_END
+                   and whole_sentence(common[:k])
                    and all(len(words) == k or words[k] == ' ' for words in known)), None)
     if shared is None:
         return [None] * len(texts)
