@@ -863,10 +863,36 @@ class ModelBank:
         if observed is not None:
             need = observed
             if options.get('offload'):
+                if self.engine_on_gpu() and not self.engine_kept_after_request():
+                    # The decoder would give up resident blocks so that the engine stays on the card, and the
+                    # host then releases the engine after this request anyway: a slower decode for nothing.
+                    # Without a measured peak (the first decode of a session) the engine is released here too.
+                    self.drop('engine', 'Host memory will not keep the engine for the next request; the decoder takes its room')
                 options, need = self.fit_observed_decoder(options, observed)
         self.make_room('video_vae', min(self.gpu_budget, need),
                        model=self.entries.get('video_vae', {}).get('model'), ram_need=2*GiB)
         return options
+
+    def engine_kept_after_request(self):
+        """Whether settle() would keep the engine for the next request with host memory as it is now.
+
+        The same order and need as settle(): lower-priority models go first, and each one that holds host memory
+        returns it; the engine stays if the next request's start fits before the engine's turn comes, or if it holds
+        no host memory at all (settle() keeps such a model on the card).
+        """
+        order = eviction_order(self.habit())
+        freed = 0
+        for role in (*order, *(role for role in self.entries if role not in order)):
+            if self.ram_fits(max(0, 8*GiB - freed)):
+                return True
+            if role == 'engine':
+                # settle() keeps a model wholly on the card: dropping it frees no host memory.
+                entry = self.entries.get(role)
+                return entry is not None and gpu_only(entry['model'])
+            entry = self.entries.get(role)
+            if entry is not None and not gpu_only(entry['model']):
+                freed += sum(pinned_cpu_storages(entry['model']).values()) + parked_bytes(entry['model'])
+        return self.ram_fits(max(0, 8*GiB - freed))
 
     def fit_observed_decoder(self, options, observed):
         """Options and peak for a decoder that has run before, with the allocator's slack.
@@ -901,8 +927,15 @@ class ModelBank:
             committed.update(pinned_cpu_storages(entry['model'], committed=True))
         # Parked engine weights: private host copies, freed with the model.
         parked = sum(parked_bytes(entry['model']) for entry in self.entries.values())
-        memory, gpu_capacity = None, None
+        memory, gpu_capacity, idle_working = None, None, None
         from .system import windows
+        if not windows():
+            from .ram import ProcessMemory
+            from .system import inference_memory_sample
+            import os
+            # What the RAM guard charges a request for this worker before the request adds anything (see credit()).
+            own = inference_memory_sample(ProcessMemory().sample(os.getpid()))
+            idle_working = int(own) if isinstance(own, (int, float)) and own > 0 else None
         if windows():
             from .ram import ProcessMemory
             import os
@@ -918,7 +951,7 @@ class ModelBank:
                     reclaimable_commit_bytes=(sum(committed.values()) if can_release_host else 0) + parked,
                     retained_pinned_ram_bytes=sum(host.values()), parked_ram_bytes=parked,
                     host_cache_release_supported=can_release_host,
-                    memory=memory, gpu_capacity=gpu_capacity,
+                    memory=memory, gpu_capacity=gpu_capacity, idle_working_ram_bytes=idle_working,
                     ram_credit_scope='Owned pinned model storage and parked engine weights; deduplicated, reclaimable on eviction. No mapped-page or swap credit; commit only for private storage.',
                     gpu_uuid=uuid, models=[dict(role=role, gpu_bytes=gpu_bytes(entry['model']))
                                            for role, entry in self.entries.items()], decisions=self.decisions,
