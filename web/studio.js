@@ -35,7 +35,7 @@ import { castInRows, castLeftOut, expandCast, mentionHandle, mentionState, menti
 import { attachMentionOverlay } from './cast_overlay.js';
 import { openCastLibrary } from './cast_source.js';
 import { uploadMedia } from './media_upload.js';
-import { reconcileLoraTriggers, promptLines } from './lora_triggers.js';
+import { reconcileLoraTriggers, promptLines, lineSeconds } from './lora_triggers.js';
 import { batchMedia, AT_WORD } from './batch_line_media.js';
 import { createVerdicts, describeVerdict, feedbackDraft, identify } from './lora_check.js';
 import { FAST_EFFORT, FAST_OPTION_TEXT, continuationUpscale, createSamplingEffort, effortFor, effortsFrom, fastAnswered, fastOfferOf, fastUnavailableText, passSwitch, stepCacheOf, upscaleOf, withFastLevel } from './sampling_effort.js';
@@ -67,7 +67,7 @@ const studioShapes = t => [...frameShapes(t), ...[[4, 3], [3, 4], [3, 2], [2, 3]
 import { createFirstRunGuide, createFirstStart } from './first_run_guide.js';
 import { SHOWCASE_SCENE } from './entry_showcase.js';
 import { registerTourWorkspace, triggerFeatureTour, offerVersionTour } from './feature_tour.js';
-import { createStudioLength, savedSeconds } from './studio_length.js?v=20261208-limit2';
+import { createStudioLength, savedSeconds, tenthUp } from './studio_length.js?v=20261208-limit2';
 import { firstFrameRow } from './first_frame_row.js';
 import { createReplacePerson, swapMissingText } from './replace_person.js';
 import { swapState, swapMissing, effectiveRows, prepareSwapLora, releaseSwapLora, peopleOf } from './replace_state.js';
@@ -852,7 +852,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const shown = text => starter && text === starter ? '' : String(text || '');
     const prompt = el('textarea'); prompt.value = shown(value(node, 'text')); prompt.setAttribute('aria-label', t('Prompt', '提示词'));
     prompt.dataset.fvGuide = 'describe'; prompt.dataset.tourId = 'prompt-box';
-    const placeholder = () => { prompt.placeholder = extension.source ? extendText(t, 'prompt') : untouched() ? starterShown : t('Describe the scene… Type @ to reference media', '描述画面… 输入 @ 引用素材'); };
+    let lineBox = () => false;
+    const placeholder = () => { const next = extension.source ? extendText(t, 'prompt') : lineBox() ? t('Each line of the prompt is one video. End a line with [8s] to set its length; other lines use the current length setting.', '提示词的每一行生成一个视频。在行尾写 [8s] 可单独设定该行时长；未写的行使用当前时长设置。') : untouched() ? starterShown : t('Describe the scene… Type @ to reference media', '描述画面… 输入 @ 引用素材'); if (prompt.placeholder !== next) prompt.placeholder = next; };
     placeholder();
     prompt.disabled = linked(node, 'text'); prompt.oninput = () => { set(node, 'text', prompt.value); placeholder(); };
     const promptEditor = el('div', null, 'fv-prompt-editor'); promptEditor.append(prompt);
@@ -2708,6 +2709,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     perLineField.append(el('span', t('One prompt per line', '每行一条提示词')), perLine); optionsPanel.append(perLineField);
     const linesUsable = () => !linked(node, 'text') && !linked(node, 'conditioning');
     const byLine = () => runMode === 'batch' && perLine.checked && linesUsable();
+    lineBox = () => byLine() && !prompt.disabled;
     const lineTexts = () => promptLines(shown(value(node, 'text')), (node.properties?.[LORA_TRIGGERS] || []).map(row => row?.words));
     // One prompt per line: a line that names media with @ takes only that media (batch_line_media.js). References from
     // connected nodes travel outside the media list, so then every line takes all of them.
@@ -3004,6 +3006,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         return !n ? t('Add videos', '添加视频') : n === 1 ? t('Add 1 video', '添加 1 个视频') : t('Add {n} videos', '添加 {n} 个视频', { n });
     }
     function updateRunButton() {
+        placeholder();
         const submitting = capturing || queueState?.submitting;
         updateFirstFrame();
         const multiple = lengthControl.plan?.count > 1;
@@ -3346,7 +3349,11 @@ export function openStudio(node, {extendFrom = null} = {}) {
         }
         const timedNote = !prompt.disabled && timedRun() ? timedProblem(prompt.value, Number(value(node, 'seconds')), t) : '';
         if (timedNote) { status.dataset.error = 'true'; status.textContent = timedNote; prompt.focus(); return; }
-        const chosenMode = runMode, texts = byLine() ? lineTexts() : null;
+        const chosenMode = runMode, writtenLines = byLine() ? lineTexts() : null;
+        // A line may end with its own length, [8s]: the text sent is without it, the box and the saved work keep it.
+        const lineParts = writtenLines?.map(line => { const part = lineSeconds(line); return part.text ? part : {text: line, seconds: null}; });
+        const texts = lineParts ? lineParts.map(part => part.text) : null;
+        const lineSecs = lineParts ? lineParts.map(part => part.seconds === null ? null : part.seconds > 30 ? Math.round(part.seconds) : part.seconds) : null;
         const batchCount = texts ? texts.length : chosenMode === 'batch' ? Number(count.value) : 1;
         if (texts && !texts.length) { status.dataset.error = 'true'; status.textContent = t('Write one prompt per line, then add them.', '每行写一条提示词后再添加。'); prompt.focus(); return; }
         if (texts && timedParse(texts.join('\n'))[1].length) { status.dataset.error = 'true'; status.textContent = t('Timed lines cannot be split into separate videos. Turn off One prompt per line.', '带时间的台词不能拆成多个视频，请关闭“每行一条提示词”。'); return; }
@@ -3385,6 +3392,17 @@ export function openStudio(node, {extendFrom = null} = {}) {
             if (lengthControl.absent && !durationNote.settle()) return;
             if (originalOn && lengthPlan?.count > 1 && !twoPass.checked) { status.dataset.error = 'true'; status.textContent = partsNeedTwoPassText(t); return; }
             if (lengthPlan?.count > 1 && chosenMode !== 'single') { status.textContent = t('Videos made in parts cannot use batch or loop.', '分段视频不能批量或循环生成。'); return; }
+            if (texts && lineSecs.some(own => own !== null)) {
+                const least = Number(seconds.min), most = lengthControl.singleMost();
+                const bad = lineSecs.findIndex(own => own !== null && (own < least || own > most));
+                if (bad >= 0) {
+                    status.dataset.error = 'true';
+                    status.textContent = lineSecs[bad] > most
+                        ? t('The length on line {line} is out of range. The longest is {most} seconds.', '第 {line} 行的时长超出范围，最长 {most} 秒。', {line: bad + 1, most: tenthUp(most)})
+                        : t('The length on line {line} is out of range. The shortest is {least} seconds.', '第 {line} 行的时长超出范围，最短 {least} 秒。', {line: bad + 1, least: tenthUp(least)});
+                    return;
+                }
+            }
             const lengthOptions = lengthControl.options();
             const usageContext = capabilityContext(node, {custom: true});
             const usageQuery = usageContext && !extension.source && !seconds.disabled ? new URLSearchParams(usageContext) : null;
@@ -3437,10 +3455,11 @@ export function openStudio(node, {extendFrom = null} = {}) {
             } else {
                 const lines = texts ? lineRequests(snapshot, texts) : null;
                 if (lines?.problem) { status.dataset.error = 'true'; status.textContent = lines.problem; prompt.focus(); return; }
+                if (lines?.saved) lines.saved = lines.saved.map((line, i) => line + writtenLines[i].slice(texts[i].length));
                 if (lines?.note) lineNote = t('Some reference images come from connected nodes, so every line uses all reference images in this batch; @ does not choose images.',
                     '部分参考图来自连接的节点，这一批每行都会使用全部参考图，@ 不会按行挑选图片。');
                 stopped = await queueController.start(snapshot, {count: batchCount, repeat: chosenMode === 'loop', seedIndex, onAccepted,
-                    ...(lines ? {texts: lines.texts, textIndex: node.widgets.findIndex(w => w.name === 'text'), media: lines.media, saved: lines.saved} : {})});
+                    ...(lines ? {texts: lines.texts, textIndex: node.widgets.findIndex(w => w.name === 'text'), media: lines.media, saved: lines.saved, seconds: lineSecs} : {})});
             }
             if (queuedEnhance && accepted) enhancer.noteQueued();
             // Preserve draft changes made while the POST was in flight.

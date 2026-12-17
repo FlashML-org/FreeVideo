@@ -69,3 +69,13 @@ export function promptLines(text, phrases = []) {
         return [...missing, line].join(', ');
     });
 }
+
+// A line's own length, written at its end in square brackets: [8s], [8 s], [8秒], 【8秒】, [6.5s]. Only a marker at the
+// line's end counts, so "the 90s" or "1990s" in the text is left alone. Returns the line without the marker, and the
+// seconds (null when the line has none).
+const LINE_SECONDS = /\s*[\[【]\s*(\d+(?:\.\d+)?)\s*(?:s|sec|秒)\s*[\]】]\s*$/i;
+export function lineSeconds(line) {
+    const text = String(line ?? '');
+    const found = LINE_SECONDS.exec(text);
+    return found ? {text: text.slice(0, found.index).trim(), seconds: Number(found[1])} : {text: text.trim(), seconds: null};
+}

@@ -245,6 +245,12 @@ export function createStudioLength({api, node, seconds, advanced, fields, t, fie
             if (!block.validity.valueMissing) { blockNote.settle(); return; }
             error = 'block_missing'; paint(); onChange();
         },
+        // The longest length one part (one run) can have on this request.
+        singleMost() {
+            if (absent) return Number(seconds.max) || 60;
+            if (forced || node.properties?.[LENGTH_PROPERTIES.single] === true) return planLimits?.singleMaximum ?? 15;
+            return Object.hasOwn(node.properties || {}, LENGTH_PROPERTIES.block) ? storedBlock() : singleLimitSeconds(planLimits?.maximum);
+        },
         get needsPlan() { return !absent && !effectiveSingle() && (total() > singleLimitSeconds(planLimits?.maximum)
             || Object.hasOwn(node.properties || {}, LENGTH_PROPERTIES.block)); },
         get estimate() { return limits?.estimate || null; }, get preparing() { return preparing; },
