@@ -1,21 +1,54 @@
 {
   "schema": 1,
-  "product_version": "0.6.29",
+  "product_version": "0.6.30",
   "en": {
-    "summary": "This version brings white-model guidance and reference clips that guide only the first steps to Mac, and fixes the text shown for each part of a long video that is split by sentences.",
+    "summary": "This version lets each line of a batch prompt set its own video length, ends every failure message with a way to send us the report, retries a video once after a graphics memory failure, and fixes several update, memory and node view problems.",
     "changes": [
-      "Mac: White-model guidance can be used on Mac, and reference clips that guide only the first steps of generation are followed there as on Windows and Linux.",
-      "Long videos in parts: When the prompt model cannot split the description and it is split by sentences instead, each part shows only its own sentences."
+      "Batch prompts: With one prompt per line, a line can end with its own length, such as [8s]. Lines without a length use the current length setting, and a length outside the allowed range is named by its line before anything is queued.",
+      "Failure messages: Every failure message ends with a sentence inviting you to send the report, beside Report a problem. Messages for failures to start, stop, save or create subtitles now name the cause.",
+      "Graphics memory failures: When a video runs out of graphics memory, it is retried once with a placement that keeps less on the card, and upscaling retries with smaller tiles.",
+      "Damaged decoder files: When decoding produces an unusable result, FreeVideo first checks the decoder's model files and says where to repair or extract them again, then decodes again without the compiled blocks.",
+      "Updates: On Windows, errors while cleaning up temporary build folders no longer stop an update. If an update fails, the previous version is checked and restored without being built again; when it cannot be confirmed, a card explains how to repair the installation.",
+      "Videos one after another: After the prompt is encoded, the same worker stays and makes the video instead of being started again, unless the video still needs its memory.",
+      "Large videos: Fixed a failure when the size of the locked memory used for reading back results changed between passes.",
+      "Node view: An image connected directly to First frame, Last frame or Conditioning no longer stops the run.",
+      "Speed on Linux: On measured RTX 50 series cards under Linux, parts of each step of the standard video model run faster. The output is unchanged.",
+      "Getting started settings: The notes under the three options use formal wording."
     ]
   },
   "zh": {
-    "summary": "这一版让 Mac 也能使用白模引导和只引导前几步的参考片段，并修复了长视频按句子分段时每一段显示的文字。",
+    "summary": "这一版让批量提示词的每一行可以单独设定视频时长，每条失败提示末尾都给出发送报告的途径，视频在显存不足时会自动重试一次，并修复了更新、内存和节点视图中的几个问题。",
     "changes": [
-      "Mac：Mac 上可以使用白模引导；只引导生成前几步的参考片段，在 Mac 上也和 Windows、Linux 一样生效。",
-      "分段生成的长视频：提示词模型无法分段、改按句子分段时，每一段只显示它自己的句子。"
+      "批量提示词：每行一条提示词时，可以在行尾单独写时长，例如 [8s]。没有写时长的行使用当前的时长设置；时长超出范围时，会在加入队列前指出是第几行。",
+      "失败提示：每条失败提示末尾都有一句邀请发送报告的话，旁边是“提交问题”键。无法开始、无法停止、无法保存和无法生成字幕的提示会写明原因。",
+      "显存不足：视频生成时显存不足，会改用占用显存更少的放置方式自动重试一次；放大时会改用更小的分块重试。",
+      "解码器文件损坏：解码得到不可用的结果时，FreeVideo 先检查解码器的模型文件，并说明到哪里修复或重新解压，然后不使用编译模块再解码一次。",
+      "更新：在 Windows 上，清理临时构建文件夹时出现的错误不再中断更新。更新失败时，会先校验旧版本再还原，不再重新构建；无法确认旧版本已还原时，会有卡片说明如何修复安装。",
+      "连续生成视频：提示词编码完成后，同一个工作进程会留下来继续生成视频，不再重新启动；只有视频仍需要它占用的内存时才会停止它。",
+      "大尺寸视频：修复了不同阶段读回结果所用的锁页内存大小变化时生成失败的问题。",
+      "节点视图：图片直接连到首帧、尾帧或条件输入时，不再导致运行中断。",
+      "Linux 上的速度：在已实测的 RTX 50 系列显卡和 Linux 上，标准视频模型每一步的部分计算更快，生成结果不变。",
+      "入门设置：三个选项下方的说明改为书面用语。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.6.29",
+      "en": {
+        "summary": "This version brings white-model guidance and reference clips that guide only the first steps to Mac, and fixes the text shown for each part of a long video that is split by sentences.",
+        "changes": [
+          "Mac: White-model guidance can be used on Mac, and reference clips that guide only the first steps of generation are followed there as on Windows and Linux.",
+          "Long videos in parts: When the prompt model cannot split the description and it is split by sentences instead, each part shows only its own sentences."
+        ]
+      },
+      "zh": {
+        "summary": "这一版让 Mac 也能使用白模引导和只引导前几步的参考片段，并修复了长视频按句子分段时每一段显示的文字。",
+        "changes": [
+          "Mac：Mac 上可以使用白模引导；只引导生成前几步的参考片段，在 Mac 上也和 Windows、Linux 一样生效。",
+          "分段生成的长视频：提示词模型无法分段、改按句子分段时，每一段只显示它自己的句子。"
+        ]
+      }
+    },
     {
       "product_version": "0.6.28",
       "en": {
@@ -390,43 +423,6 @@
           "LoRA 检查：只针对其他模型音频部分的 LoRA（例如为 LTX-2.3 音频层训练的），在各种精度下都会提示“这是为其他模型制作的 LoRA”，不再在 int8 下报无法合并，也不会在 fp8、bf16 下被放行。",
           "已连接的助手：通过 HTTP、MCP 和命令行规划并生成项目的各段，又能正常使用。规划报告里写的第一遍、第二遍与实际生成时一致，各档位和预览都是如此。读取排队中的任务时，不再因为另一个任务正在启动而等待。",
           "下载和离线包：极速档下载失败留下的残片按其他下载同样的规则清理，下载源无法续传时不再越积越多；检查传输大小时，失败后保留的副本不再计入。离线包所在文件夹的名称大小写或前缀和文件不同时也能认出；包文件夹不在文件上方时会立即报错，不再一直等待。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.17",
-      "en": {
-        "summary": "0.6.17 shows the settings each video was made with, completes prompt enhancement when the rewrite leaves out a reference, explains graphics driver, installation and update problems more clearly, fits narrow phone screens, and fixes several messages, layouts and keyboard behaviours.",
-        "changes": [
-          "Prompts: When the rewrite still leaves out a reference after its correction, the missing label is added at the end of the scene and a note says so, instead of the enhancement failing; an incomplete rewrite now suggests using the original or editing the prompt instead of trying again. When a prompt asks someone to speak but does not include the words, a line under the prompt suggests putting the exact words in quotation marks.",
-          "Run settings: The Info tab in Create and Run details in Creations now show the quality level, seed and LoRAs a video was made with, and the sampling steps when they differ from the level's own; a video made with \"Preview first\" shows \"Light (Preview first)\". Compare shows the quality level and seed of both videos. On a phone, each item's label sits above its two values, and the Compare buttons move to a second row instead of being squeezed.",
-          "Image editing: An edit that needs only slightly more graphics memory than is free now starts, instead of being refused before it begins. When an image still cannot start, the message says how much graphics memory it needs and how much is free, and suggests closing other apps that use the graphics card or using fewer reference images, instead of mentioning the smallest size. On a Mac, the message does not give figures.",
-          "Image models: On a computer without an NVIDIA graphics card, the Models page in Settings and the image view's model picker now say \"Needs an NVIDIA graphics card\" instead of \"Not available on this computer\", and a failed generation suggests using Qwen-Image 2.1 instead.",
-          "Graphics driver cards: When the graphics card check stops without a reason and the NVIDIA driver is older than 580, the launcher asks you to update it and names the card and the driver version. An offline package checks the driver before it verifies its files. When the driver is installed but not running, the card says whether the card is disabled, its driver did not start, or Windows does not detect it, with the step for each. When FreeVideo is starting, the driver cards name the \"Retry launch\" button, and all their text appears in the interface language.",
-          "Setup and updates: On Linux, if the disk of the chosen installation folder cannot keep the files the FreeVideo environment needs, setup says so before anything is downloaded and suggests a folder in your home folder. The video model's code is downloaded in about 1 MB instead of about 56 MB. With an offline package, an engine update whose code is already in place returns to the start page instead of failing, and unreadable engine files no longer bring an update offer.",
-          "Multiple graphics cards: When FreeVideo is using one card because not every card was detected at startup, the Run status panel now says so and suggests restarting FreeVideo.",
-          "Assistant: When an assistant plans a film whose continued shots are too long for one video, the plan is refused at once with the shot named, instead of failing partway through filming; films started earlier can still reshoot their other shots, and the director in Autopilot reshoots such a shot as a new shot that starts from the last frame of the previous shot. In Autopilot, a task without a name is called \"Video\" or \"Image\" and shows its own prompt, instead of an earlier chat message.",
-          "Edit view: In the panel opened from \"Adjust\", the volume and text size sliders now have their own tips, instead of the tip for zooming. Esc closes the pop-up you are using first, such as prompt history, the @ reference list or the menu beside Generate, then the tour card, and only then clears the timeline selection.",
-          "Phone screens: At widths down to 320 px, the top bar shows the FreeVideo icon instead of the full logo so the view names fit, the buttons of Edit image move under the title instead of covering it, and a long hint in its prompt box shows on two lines. In the image view, the Generate area at the foot of the panel has a solid background and no longer covers the last settings. In the edit view, the player bar and the timeline tools take a second row instead of covering each other, and the prompt beside Generate shows whole lines.",
-          "Keyboard focus: Text boxes, menu items and options show one focus ring inside their edge, instead of a ring that was partly hidden or drawn twice, and the image view's prompt box shows its focus clearly in the light theme. Folding or opening the side panels of the image view, or the creations column, from the keyboard keeps the focus on the same control instead of sending it to the top of the page.",
-          "Layout: In the image view, when a download fails, \"Report a problem\" moves under the message when the two do not fit side by side, and words are no longer split. In the three-column layout, \"Video model not installed.\" above the Generate button is left-aligned like the line under it. Model names such as Qwen-Image 2.1 no longer break across lines, and they copy and search as written."
-        ]
-      },
-      "zh": {
-        "summary": "0.6.17 写出每个视频所用的生成设置；提示词增强在改写漏掉素材引用时自动补全；显卡驱动、安装和更新的问题说明得更清楚；窄屏手机上也能完整显示；多处提示、排版和键盘操作得到修正。",
-        "changes": [
-          "提示词：改写纠正后仍漏掉素材引用时，漏掉的标签会补在场景末尾并提示已补上，不再报错；改写结果不完整时，提示改为建议使用原文或修改提示词，不再让人重试。提示词要人说话却没有写出要说的话时，提示词下方会显示一行，建议用引号写出原话。",
-          "生成设置：创作面板的“信息”页和作品库的“运行详情”会写出视频所用的质量档位、种子和 LoRA，采样步数与档位默认不同时也会写出；用“先出预览”生成的视频写作“轻量（先出预览）”。“对比”会列出两个视频的质量档位和种子。在手机上，每一项的名称在上、两个值在下，对比工具栏的按钮放不下时换到第二排，不再被挤压。",
-          "图片编辑：所需显存只比可用显存多一点的编辑，现在可以开始生成，不再在开始前被拒绝。仍然无法开始时，提示会写明需要多少显存、当前可用多少，并建议关闭其他占用显卡的程序或减少参考图，不再提“最小尺寸”。在 Mac 上提示不写数字。",
-          "图像模型：在没有 NVIDIA 显卡的电脑上，设置的“模型”页和图片视图的模型选择器现在写“需要 NVIDIA 显卡”，不再写“这台电脑不支持”；生成失败时会建议改用 Qwen-Image 2.1。",
-          "显卡驱动提示：显卡检测没有给出原因就停止、而 NVIDIA 显卡驱动早于 580 时，启动器会显示要求更新驱动的卡片，并写明显卡型号和驱动版本；离线包会先检查驱动再校验文件。驱动已安装但未运行时，卡片会按 Windows 的设备状态说明是显卡被禁用、驱动未正常工作，还是 Windows 当前检测不到显卡，并给出对应的办法。启动 FreeVideo 时，驱动卡片中的按钮名为页面上实际的“重试启动”；卡片的全部文字（包括“检测到”一行）按界面语言显示。",
-          "安装与更新：在 Linux 上，所选安装位置所在的磁盘无法保存运行环境需要的文件时，安装程序会在下载之前说明，并建议改选主文件夹中的文件夹。下载视频模型代码时只需约 1 MB，不再是约 56 MB。使用离线包时，引擎代码已是最新的更新会回到启动页，不再显示失败；读不出引擎文件时，不再提示更新引擎。",
-          "多张显卡：启动时未能识别全部显卡、只使用一张显卡时，“运行状态”面板会写明这一点，并建议重启 FreeVideo。",
-          "助手：助手规划短片时，如果连续续接的镜头超过一个视频能容纳的长度，规划时就会拒绝并指出是哪个镜头，不再拍到中途才失败；之前已开拍的短片，其他镜头仍可重拍；AI 全自动里的导演遇到这种镜头，会改为从上一镜的最后一帧开始，作为新镜头重拍。AI 全自动中没有名称的任务显示为“视频”或“图片”，并显示任务自己的提示词，不再借用对话里较早的一条消息。",
-          "剪辑页：从“调整”打开的面板中，音量和文字大小滑块现在有各自的悬停提示，不再显示缩放的提示。按 Esc 时先关闭正在使用的弹出层（例如提示词历史、@ 引用列表或生成按钮旁的菜单），再关闭导览卡片，最后才清除时间线上的选区。",
-          "窄屏手机：窗口窄到 320 像素时，顶栏改为只显示 FreeVideo 图标，视图名称能完整显示；编辑图片的按钮移到标题下方，不再盖住标题，提示词框中较长的提示文字分两行显示。图片视图中，面板底部的生成区改为不透明底色，不再盖住最后几项设置。剪辑页的播放条和时间线工具放不下时换到第二行，不再互相遮挡；生成按钮旁的提示词按整行显示。",
-          "键盘焦点：文字输入框、菜单项和选项的焦点框改为画在框内的一圈，不再被遮住一部分或出现两层；图片视图的提示词框在浅色主题下获得焦点时也能看清。用键盘折叠或展开图片视图的侧栏或作品栏时，焦点留在原来的控件上，不再跳回页面最前面。",
-          "排版：图片视图中下载失败时，如果提示和“提交问题”放不下一行，“提交问题”会换到提示下面，单词不再从中间断开。三栏布局中，生成按钮上方的“视频模型未安装。”改为左对齐，与下面一行对齐。Qwen-Image 2.1 等模型名不再在中间折行，复制和查找时与原名一致。"
         ]
       }
     }
