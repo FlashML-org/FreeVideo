@@ -912,6 +912,8 @@ def generate(request, resident=None):
         from .app_control import annotate
         annotate(error)
         metrics['error'] = repr(error)
+        if getattr(error, 'report', None) and type(error).__name__ in ('InvalidPixels', 'DecoderFilesDamaged'):
+            metrics['decode_invalid'] = error.report
         from .adaptive import classify_failure
         metrics['failure'] = classify_failure(error)
         from .runtime_libraries import mismatch, diagnose

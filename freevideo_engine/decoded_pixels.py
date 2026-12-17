@@ -6,7 +6,10 @@ FRAME_SHARE = .01
 
 
 class InvalidPixels(RuntimeError):
-    pass
+    """`share` is the largest invalid share of one frame when the error names it; `report` holds what the decode
+    knew when it failed (compiled blocks, chunk records), filled in by the decode that raised it."""
+    share = None
+    report = None
 
 
 def count_invalid(pixels, frame_dim, first_frame):
@@ -24,6 +27,8 @@ def count_invalid(pixels, frame_dim, first_frame):
     broken = (share > FRAME_SHARE).nonzero()
     if len(broken):
         index = int(broken[0])
-        raise InvalidPixels('The video decoder produced invalid pixels, so no video was saved: %.0f%% of frame %d '
-                            'is not a number.' % (100 * float(share[index]), first_frame + index + 1))
+        error = InvalidPixels('The video decoder produced invalid pixels, so no video was saved: %.0f%% of frame %d '
+                              'is not a number.' % (100 * float(share[index]), first_frame + index + 1))
+        error.share = float(share[index])
+        raise error
     return int(per_frame.sum())

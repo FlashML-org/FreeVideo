@@ -29,7 +29,8 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                    preload=False, pin_weights=False, artifacts_dir=None, phase_callback=None,
                    stream_output=False, stream_weights=False, resident_blocks=0, model_cache=None,
                    linear_compute_cache=False, continuation=None, audio_lead_in_callback=None, output_size=None,
-                   hide_tail_frames=0, ram_budget_bytes=None, original_audio=None, output_10bit=None, wide_numbers=False):
+                   hide_tail_frames=0, ram_budget_bytes=None, original_audio=None, output_10bit=None, wide_numbers=False,
+                   compile_decoder=True):
     from .continuation import validate_hide_tail
     validate_hide_tail(hide_tail_frames)
     def phase(name):
@@ -150,7 +151,7 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                     pass
         del buffer
         preload_seconds = time.perf_counter() - read_started
-    compiled_blocks = compile_blocks(vae.decoder)
+    compiled_blocks = compile_blocks(vae.decoder) if compile_decoder else False
     mean = torch.tensor(vae.config.latents_mean, device='cuda').view(1, -1, 1, 1, 1)
     std = torch.tensor(vae.config.latents_std, device='cuda').view(1, -1, 1, 1, 1)
     torch.cuda.synchronize()
@@ -186,10 +187,13 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                 video = video.cpu()
         if offloader is not None:
             offload_stats = offloader.stats()
-    except BaseException:
+    except BaseException as error:
         if wide_path is not None:
             from .video_10bit import discard_store
             discard_store(None, wide_path)
+        if isinstance(error, InvalidPixels):
+            error.report = dict(vae_compiled_blocks=compiled_blocks, wide_numbers=wide_numbers,
+                                invalid_share=error.share, decode_chunks=chunks[-CHUNK_RECORDS // 2:])
         raise
     finally:
         chunk_reader.close()
@@ -383,12 +387,15 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
 
 
 def decode_again_when_invalid(decode):
-    """A decode that returns non-numbers is run once more with a wider number format.
+    """A decode that returns non-numbers is checked, then run once more without compiled blocks.
 
-    The second decode keeps full-precision weights, computes in bfloat16 (the same activation size as float16, with the
-    range of float32) and holds no decoder block resident, so it asks the card for little more than the first. A sound
-    decode is not affected. When the second one is invalid too, nothing is saved and the first error is what is
-    reported; any other failure of the second one is raised as it is. Latents that are not numbers are not decoded again.
+    The decoder's weight files are hashed first: a file that differs from the tested one is named and no second decode
+    runs (the launcher's repair then hashes and downloads it again). Otherwise the second decode keeps full-precision
+    weights, computes in bfloat16 (the same activation size as float16, with the range of float32), compiles no
+    decoder block and holds none resident, so it asks the card for little more than the first. A sound decode is not
+    affected. When the second one is invalid too, nothing is saved and the first error is what is reported, with what
+    both decodes knew; any other failure of the second one is raised as it is. Latents that are not numbers are not
+    decoded again.
     """
     @functools.wraps(decode)
     def run(latents, audio_latents, out_path, **options):
@@ -396,6 +403,7 @@ def decode_again_when_invalid(decode):
             return decode(latents, audio_latents, out_path, **options)
         except InvalidPixels as error:
             first = str(error)
+            first_error = error
         if latents is not None and not bool(torch.isfinite(latents).all()):
             raise InvalidPixels(first)
         # Outside the handler: the failed decode's frames, and the weights they hold, are released before loading again.
@@ -403,16 +411,24 @@ def decode_again_when_invalid(decode):
         cache = options.get('model_cache')
         if cache is not None:
             for role in ('video_vae', 'audio_vae'):
-                cache.drop(role, 'Decoding again with a wider number format')
+                cache.drop(role, 'Decoding again without compiled blocks')
         gc.collect()
         torch.cuda.empty_cache()
+        from . import decoder_files
+        damaged = decoder_files.damaged(options.get('base'))
+        if damaged:
+            decoder_files.forget(options.get('base'), damaged)
+            raise decoder_files.DecoderFilesDamaged(damaged, first_error.report)
         again = dict(options, offload=True, resident_blocks=0, pin_weights=False, preload=False, stream_weights=True,
-                     linear_compute_cache=False, model_cache=None, wide_numbers=True)
+                     linear_compute_cache=False, model_cache=None, wide_numbers=True, compile_decoder=False)
         try:
             result = decode(latents, audio_latents, out_path, **again)
         except InvalidPixels as error:
-            raise InvalidPixels(first) from error
-        return dict(result, decode_retried=True, decode_retry_reason=first)
+            raised = InvalidPixels(first)
+            raised.share = first_error.share
+            raised.report = dict(first=first_error.report, second=error.report, decoder_files_verified=damaged is not None)
+            raise raised from error
+        return dict(result, decode_retried=True, decode_retry_reason=first, decoder_files_verified=damaged is not None)
     return run
 
 

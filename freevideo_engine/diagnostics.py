@@ -527,6 +527,13 @@ def _generation_outputs(root, comfy):
     return folders
 
 
+def _invalid_pixels(report, message):
+    """A decode that returned non-numbers: by what the engine recorded, not by the wording shown to the user."""
+    return bool((report.get('engine') or {}).get('decode_invalid')
+                or str(message).startswith(('InvalidPixels(', 'DecoderFilesDamaged('))
+                or 'video decoder produced invalid pixels' in str(message))
+
+
 def recent_generations(root, comfy=None):
     """The newest generations' technical record, newest first. Each row is built field by field from numbers and
     fixed labels (diagnostic_summary.summary_report); no text of a request, error or file name is carried over."""
@@ -557,8 +564,7 @@ def recent_generations(root, comfy=None):
                 row['version'] = version
             message = ((report.get('engine') or {}).get('error') or (report.get('bridge') or {}).get('error'))
             if message:
-                row['error_kind'] = ('invalid_pixels' if 'video decoder produced invalid pixels' in str(message)
-                                     else _failure_kind(message))
+                row['error_kind'] = ('invalid_pixels' if _invalid_pixels(report, message) else _failure_kind(message))
         except Exception:
             # A damaged or unfamiliar report is left out; the export itself must not fail over one.
             continue
