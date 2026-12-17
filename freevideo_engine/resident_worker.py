@@ -13,6 +13,24 @@ import types
 from .resident_process import serve
 
 
+def _rss_bytes():
+    """Anonymous memory of this process (Linux): resident pages minus file-backed ones, which free memory already counts.
+    None where /proc is absent."""
+    try:
+        with open('/proc/self/statm') as handle:
+            fields = handle.read().split()
+        return max(0, int(fields[1]) - int(fields[2])) * os.sysconf('SC_PAGE_SIZE')
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def worker_snapshot(bank, allocator):
+    """What the planner may credit: the bank's idle models plus this process's own memory."""
+    result = bank.snapshot() if bank is not None else dict(reclaimable_gpu_bytes=0, reclaimable_ram_bytes=0, gpu_uuid=None, models=[])
+    return dict(result, allocator_config=allocator, process_rss_bytes=_rss_bytes(),
+                capabilities=['encoder-weight-preload', 'engine-preload'])
+
+
 def preload(request, bank, torch):
     """A warm-up's video model with the last video's settings (see engine_preload); nothing is sampled."""
     from . import engine_preload
@@ -65,8 +83,7 @@ def main():
     allocator = None
 
     def snapshot():
-        result = bank.snapshot() if bank is not None else dict(reclaimable_gpu_bytes=0, reclaimable_ram_bytes=0, gpu_uuid=None, models=[])
-        return dict(result, allocator_config=allocator, capabilities=['encoder-weight-preload', 'engine-preload'])
+        return worker_snapshot(bank, allocator)
 
     def run(message):
         nonlocal bank, allocator
@@ -258,6 +275,12 @@ def main():
             torch = sys.modules.get('torch')
             if torch is not None and torch.cuda.is_initialized():
                 torch.cuda.empty_cache()
+            # Freed host memory goes back to the system: glibc keeps it, and an idle worker would hold gigabytes.
+            try:
+                import ctypes
+                ctypes.CDLL('libc.so.6').malloc_trim(0)
+            except (OSError, AttributeError):
+                pass
         return 0
     serve(args.endpoint, run, snapshot, trim)
 
