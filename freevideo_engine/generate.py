@@ -106,6 +106,11 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
             process = processes.popen(command, env=env, stdout=stream, stderr=subprocess.STDOUT,
                                        pass_fds=(descriptor,), start_new_session=True)
         pending_error = None
+        try:
+            from .engine_exit import oom_baseline
+            oom_before = oom_baseline(process.pid)
+        except Exception:
+            oom_before = None
         receipt = FailureReceipt(command)
         failed_since = None
         try:
@@ -160,7 +165,15 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
             code = process.returncode
             if code:
                 telemetry['worker_exit'] = dict(exit_reading(code), memory=memory_sample())
-                raise WorkerExit(code, log)
+                kills = None
+                try:
+                    from .engine_exit import oom_since
+                    kills, scope = oom_since(oom_before)
+                    if kills is not None:
+                        telemetry['worker_exit'].update(oom_kills_since_start=kills, oom_scope=scope)
+                except Exception:
+                    pass
+                raise WorkerExit(code, log, oom_kills=kills)
         except BaseException as error:
             pending_error = error
             try:
@@ -823,6 +836,8 @@ def _run(args):
             if continuation is not None:
                 from .continuation import OVERLAP_FRAMES
                 continuation = dict(continuation, new_frames=canvas['frames'] - OVERLAP_FRAMES)
+    from . import oom_guard
+    oom_guard.STREAM = True
     print(json.dumps(dict(event='compute_device', backend='CUDA', name=getattr(hardware, 'gpu_name', None),
                           uuid=getattr(hardware, 'gpu_uuid', None), vram_total_bytes=getattr(hardware, 'vram_total', None),
                           vram_free_bytes=getattr(hardware, 'vram_free', None))), flush=True)

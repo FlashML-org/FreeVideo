@@ -628,6 +628,14 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
         if host:
             payload['comfy_host'] = host
         try:
+            from .oom_guard import recovered
+            rescued = (engine or {}).get('oom_recovered') if isinstance(engine, dict) else None
+            rows = list(rescued or []) + recovered()
+        except Exception:
+            rows = []
+        if rows:
+            payload['oom_recovered'] = rows[-8:]
+        try:
             if preview:
                 previous, previous_engine, previous_encoding = preview
                 previous_summary = summarize(previous, previous_engine, previous_encoding)

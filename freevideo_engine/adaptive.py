@@ -18,10 +18,28 @@ from .paths import INSTALL_UNREADABLE, data_root
 
 
 class WorkerExit(RuntimeError):
-    def __init__(self, code, log):
-        self.returncode, self.log = code, Path(log)
+    def __init__(self, code, log, oom_kills=None):
+        self.returncode, self.log, self.oom_kills = code, Path(log), oom_kills
         super().__init__('Worker exited %s; see %s\n%s' %
                          (code, log, log_tail(self.log.read_text(encoding='utf-8', errors='replace'), 4000)))
+
+    @property
+    def oom_killed(self):
+        return worker_exit_oom_killed(self)
+
+
+def worker_exit_oom_killed(error):
+    """Whether the system ended this worker for want of memory, by the kernel's count of such kills since the worker
+    started (or the Windows memory status) and not by what its log says."""
+    try:
+        from .engine_exit import code_text, out_of_memory
+        from .exit_diagnostics import exit_reading
+        reading = dict(exit_reading(error.returncode), code_text=code_text(error.returncode))
+        if error.oom_kills is not None:
+            reading['oom_kills_since_start'] = error.oom_kills
+        return out_of_memory(reading)
+    except Exception:
+        return False
 
 
 def cuda_runtime_error(error):
@@ -143,7 +161,8 @@ def classify_failure(error, metrics=None):
         kind, outcome, retry = 'timeout', 'cancelled', False
     elif details.get('kind') == 'gpu_oom' or 'cuda out of memory' in text or 'cuda error: out of memory' in text:
         kind, outcome, retry = 'gpu_oom', 'resource_failure', True
-    elif isinstance(error, MemoryError) or details.get('kind') == 'ram_pressure' or commit_exhausted(error):
+    elif (isinstance(error, MemoryError) or details.get('kind') == 'ram_pressure' or commit_exhausted(error)
+          or (isinstance(error, WorkerExit) and error.oom_killed)):
         kind, outcome, retry = 'ram_pressure', 'resource_failure', True
     elif INSTALL_UNREADABLE.lower() in text:
         # The same files are there for the next try: only repairing the installation changes this.
@@ -714,6 +733,32 @@ def next_placement(profile, failure, phase, canvas=None, *, previous_ram_retries
                        measurement=failure, ram_recovery=ram_recovery)
 
 
+def floor_placement(profile, kind='gpu_oom'):
+    """The profile with every memory-saving setting that leaves the arithmetic as it is, or None when it already has them.
+
+    The last try after the ladder is used up. For a card that ran out (gpu_oom): no resident blocks, nothing read
+    ahead, one head group at a time, the decoder streamed. For host memory (ram_pressure) the resident blocks stay on
+    the card, since taking them off would leave more of the weights in host memory: nothing pinned or preloaded, the
+    weights streamed, nothing read ahead. Chunk sizes stay as they are, so the numbers do not change."""
+    updated = copy.deepcopy(profile)
+    engine, decoder = updated.get('engine', {}), updated.get('decoder', {})
+    if kind == 'ram_pressure':
+        wanted = (('engine', engine, dict(pin_host_gb=0., pin_host_weights=False, preload_host=False,
+                                          prefetch=False, stream_weights=True)),
+                  ('decoder', decoder, dict(stream_weights=True, pin_weights=False, preload=False, prefetch=False,
+                                            stream_output=True)))
+    else:
+        wanted = (('engine', engine, dict(resident_blocks=0, prefetch=False, head_parallelism=1)),
+                  ('decoder', decoder, dict(offload=True, stream_output=True, resident_blocks=0, prefetch=False)))
+    changed = False
+    for _, section, values in wanted:
+        for name, new in values.items():
+            if name in section and section[name] != new:
+                section[name] = new
+                changed = True
+    return updated if changed else None
+
+
 def execute_attempts(history, identity, profile, canvas, launch, *,
                      validate, archive, report, persist, max_retries=2, automatic=True,
                      prepare=None, on_retry=None):
@@ -729,7 +774,12 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
         raise ValueError('Resource retries must be an integer between zero and two.')
     report.setdefault('resource_attempts', [])
     evidence = {'reason': 'Initial automatic placement' if automatic else 'Explicit reproducible profile'}
-    for index in range(max_retries + 1):
+    rescue, failure_kind = False, None
+    index = -1
+    while True:
+        index += 1
+        if index > max_retries + rescue:
+            break
         if prepare is not None:
             prepare(current)
         evidence['request_artifacts'] = report.get('artifacts')
@@ -771,7 +821,22 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                              and decode_resumable(error, failure, metrics, report['resource_attempts']))
             resume = decode_resume or (automatic and index < max_retries and not failure['retryable']
                                        and second_pass_resumable(error, failure, metrics, report['resource_attempts']))
-            if not automatic or not (failure['retryable'] or resume) or index == max_retries:
+            last = index >= max_retries + rescue
+            if (last and automatic and max_retries and not rescue and failure['kind'] in ('gpu_oom', 'ram_pressure')
+                    and failure['retryable'] and not resume):
+                # The ladder is used up: one more try with the card to this request alone and the floor settings.
+                floor = floor_placement(current, failure['kind'])
+                if floor is not None:
+                    rescue, last, failure_kind = True, False, failure['kind']
+                    row['recovery_note'] = 'Last try with the memory-saving settings at their floor.'
+                    row['retained'] = archive(index, row)
+                    current, evidence = floor, dict(reason=row['recovery_note'], numerical_class='unchanged',
+                                                    oom_rescue=True)
+                    persist()
+                    if on_retry is not None:
+                        on_retry(index, row, current, evidence)
+                    continue
+            if not automatic or not (failure['retryable'] or resume) or last:
                 raise
             previous_ram_retries = sum(r.get('failure', {}).get('kind') == 'ram_pressure'
                                        for r in report['resource_attempts'][:-1])
@@ -819,6 +884,9 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
             report.setdefault('compatibility', {}).update(settlement['compatibility'])
         if 'compatibility_error' in settlement:
             row['compatibility_error'] = settlement['compatibility_error']
+        if rescue:
+            from .oom_guard import record
+            report.setdefault('oom_recovered', []).append(record('video', 'request', failure_kind, attempts=index + 1))
         row.update(state='success', phase='complete', observation=observation, resources=telemetry,
                    seconds=time.perf_counter() - started, metrics=attempt_metrics(metrics))
         report['profile'] = current
