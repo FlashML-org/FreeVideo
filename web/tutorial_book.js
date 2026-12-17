@@ -19,7 +19,7 @@ const COPY = {
         stepOf: '第 {step} / {total} 步', done: '全部完成', doneNext: '已完成。下一篇：', stepDone: '这步做好了', stepBack: '上一步', expand: '展开教程',
         noView: '无法打开剪辑视图，请点顶部的“剪辑视图”。', noTarget: '当前界面中找不到这一项，请按上面的步骤操作。', noHidden: '时间线上尚无带声音的片段，请先导入或生成一段。',
         showcaseLine: '用白模定动作和镜头，生成写实视频。',
-        tips: {close: '收起教程，回到刚才的界面', chapters: '按步骤学每个功能', examples: '看成品，一键填入示例', toc: '看全部章节', chapter: '打开这一章',
+        tips: {close: '收起教程，回到刚才的界面', chapters: '按步骤学每个功能', examples: '查看成品，可一键填入', toc: '看全部章节', chapter: '打开这一章',
             follow: '教程收成小卡片，边看边操作', tryIt: '把示例的描述和素材填进去', walk: '在真实界面上一步步走一遍', goto: '收起教程，标出界面上的位置',
             again: '在当前界面重放三步指引', search: '按标题、说明和步骤找', prev: '打开上一篇', next: '打开下一篇', example: '看这个示例', back: '回到全部示例',
             read: '打开讲这个功能的那一章', getStarted: '在 AI 全自动里填好这个示例', expand: '回到教程这一章', followClose: '收起，不影响当前操作',
