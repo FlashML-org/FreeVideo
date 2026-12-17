@@ -132,7 +132,9 @@ def uv_build_environment(command, root, environ):
                 return environ  # No short entry: keep the old behaviour; packages without source builds still install.
     if path_chars(launch_view.value(root, view)) + 1 + UV_BUILD_PATH_CHARS > WINDOWS_PATH_LIMIT:
         return environ
-    temporary = Path(launch_view.value(root / 'tmp' / 'uv', view))
+    # A retry of a build whose temporary folder could not be removed names a new one (build_temp.fresh).
+    name = environ.get('FREEVIDEO_BUILD_TEMP', '')
+    temporary = Path(launch_view.value(root / 'tmp' / (name if re.fullmatch(r'uv-[0-9]+-[0-9]+', name) else 'uv'), view))
     try:
         for path in (temporary.parent, temporary):
             folder = io_path(path)

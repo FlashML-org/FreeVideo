@@ -695,6 +695,8 @@ def _model_unchanged(tail):
     return _joined(MODEL_UNCHANGED, tail)
 
 
+
+
 # Failures the launcher's Repair button fixes, and what to do where it has none, by
 # why it has none (Session.repair_unavailable): a task still running ('busy'), an
 # offline package ('bundled') or imported offline environment ('offline') it never
@@ -710,6 +712,11 @@ _IMPORT = ('On the Installation page in the sidebar, select New installation, ch
            'The models and videos in the current folder are not deleted.',
            '请在左侧“安装”页选择“全新安装”，把“安装位置”改为一个新文件夹，然后在“导入运行环境包”中点击“更换环境包…”'
            '并选择下载的运行环境包；能联网时，也可以在那里把安装方式改为“自动安装”。原文件夹里的模型和作品不会被删除。')
+RESTORE_UNCONFIRMED = ('The previous version could not be confirmed as restored, so FreeVideo may not start.',
+                       '未能确认原来的版本已经恢复，FreeVideo 可能无法启动。')
+_BUNDLED_TAIL = ('The portable package cannot be repaired in one step. ' + _EXTRACT[0], '整合包版不能一键修复。' + _EXTRACT[1])
+_OFFLINE_TAIL = ('An imported offline environment cannot be repaired in one step. ' + _IMPORT[0],
+                 '离线导入的运行环境不能一键修复。' + _IMPORT[1])
 WITHOUT_REPAIR = {
     # A model file that differs from the tested one; FreeVideo leaves it in place.
     'model-mismatch': dict(
@@ -740,6 +747,16 @@ WITHOUT_REPAIR = {
         none=WITHOUT_REPAIR_NONE),
     # An engine update moved the editable install back after a failure (engine_binding).
     # Offline and portable installations never reach it; their lines only say where things stand.
+    # The update failed and the previous version could not be confirmed either: never promise that it works.
+    'update-restore-failed': dict(
+        busy=('The previous version could not be confirmed as restored, so FreeVideo may not start again. When the current task ends, a Repair button appears here; '
+              'it reinstalls the engine environment and keeps your models and videos. The details give the reason.',
+              '未能确认原来的版本已经恢复，FreeVideo 下次可能无法启动。当前任务结束后，这里会出现“修复”按钮，点击后会重新安装运行环境，模型和视频都会保留；原因在详情里。'),
+        bundled=_joined(RESTORE_UNCONFIRMED, (_BUNDLED_TAIL)),
+        offline=_joined(RESTORE_UNCONFIRMED, (_OFFLINE_TAIL)),
+        none=('The previous version could not be confirmed as restored, so FreeVideo may not start. To repair it, open Installation in the sidebar, keep the same folder, '
+              'click Continue and then Check & continue, and finally click Install & launch on the confirmation page; the details give the reason.',
+              '未能确认原来的版本已经恢复，FreeVideo 可能无法启动。要修复，请在“安装”页保持同一个安装目录，依次点“继续”“检查并继续”和“安装并启动”；原因在详情里。')),
     'update-unfinished': dict(
         busy=('FreeVideo is back on the previous version and works as before. When the current task ends, a Repair button appears here; '
               'clicking it reinstalls the engine environment and updates again. The details give the reason.',
@@ -751,6 +768,7 @@ WITHOUT_REPAIR = {
               'click Continue and then Check & continue, and finally click Install & launch on the confirmation page; the details give the reason.',
               'FreeVideo 已退回原来的版本，可以照常使用。要再次更新，请在“安装”页保持同一个安装目录，依次点“继续”“检查并继续”和“安装并启动”。')),
 }
+
 
 
 # The failures whose card offers Repair (when the launcher can repair this installation).
@@ -1496,6 +1514,11 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
          ('Setup stopped so that the video being generated is not interrupted. When it has finished, click "Retry installation" and confirm the installation again. Completed steps are kept.',
           '安装已停止，以免打断正在生成的视频。视频生成完成后，请点击“重试安装”，并再次确认安装。已完成的步骤会保留。')),
         # Moving the engine's editable install to the new source failed and was undone (engine_binding).
+        (r'Cannot restore \S.*: ', 'update-restore-failed',
+         ('The update did not finish', '这次更新未完成'),
+         ('The previous version could not be confirmed as restored, so FreeVideo may not start. Click Repair to reinstall the engine environment; '
+          'your models and videos are kept. The details give the reason.',
+          '未能确认原来的版本已经恢复，FreeVideo 可能无法启动。点“修复”会重新安装运行环境，模型和视频都会保留；原因在详情里。')),
         (r'Editable install failed for|Editable verification failed for|The engine.s uv is missing', 'update-unfinished',
          ('The update did not finish', '这次更新未完成'),
          ('FreeVideo is back on the previous version and works as before. Click Repair to reinstall the engine environment and update again; the details give the reason.',

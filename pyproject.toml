@@ -1,6 +1,7 @@
 [build-system]
 requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"
+build-backend = "freevideo_build_backend"
+backend-path = ["freevideo_engine/build_backend"]
 
 [project]
 name = "freevideo-engine"

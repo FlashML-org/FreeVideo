@@ -1659,6 +1659,12 @@ class Controller:
                 if self.cancelled.is_set():
                     raise
                 node_packages_failed(Path(selected['engine']))
+        if engine_binding.binding_unfinished(selected['engine']) and not server_info(url):
+            # A power loss or crash in the middle of an update: put back what is not intact before starting.
+            try:
+                engine_binding.recover_binding(selected['engine'])
+            except Exception:
+                pass
         if engine_binding.av_pending_at(selected['engine']) and not server_info(url):
             # PyAV of the engine's environments follows the pinned one at an ordinary start too (an update that
             # was offline, or stopped midway): nothing of ours is running, and a failure never stops the start.

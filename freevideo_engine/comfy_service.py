@@ -666,6 +666,12 @@ def ensure_installed(root, port, out=say):
         # ./setup.sh also installs the system tools it needs, then continues here.
         raise RuntimeError('FreeVideo is not set up in %s yet. Run ./setup.sh: it installs FreeVideo and ComfyUI, '
                            'then opens FreeVideo.' % root)
+    if engine_binding.binding_unfinished(root) and not running(root):
+        # A power loss or crash in the middle of an engine update: finish putting things back before starting.
+        try:
+            engine_binding.recover_binding(root)
+        except Exception:
+            pass
     record = installed(root)
     if record is None or Path(record['source']).resolve() != source or not Path(record['python']).is_file():
         record = install(root, source, machine, port or (port_of(record['url']) if record else first_free_port()), out=out)
