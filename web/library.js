@@ -7,7 +7,7 @@ import { videoUnavailableText, canExtend } from './studio_extend.js';
 import { savedSettings } from './result_reuse.js';
 import { listenDialogKey, topDialog } from './dialog_keys.js';
 import { isNetworkTypeError, connectionLostText } from './browser_extension.js';
-import { issueButton } from './issue_button.js';
+import { issueWithAsk } from './issue_button.js';
 import { downloadSavedReport, reportToken, REPORT_GONE } from './report_issue.js';
 import { fileFailureText, responseFileReason } from './file_failure.js';
 import { userMessage } from './user_message.js';
@@ -473,7 +473,7 @@ export function openLibrary(t, options = {}) {
     // `error`, when given, is what the report sends instead of the plain sentence shown.
     const fault = (target, text, where = ['Creations', '作品库'], kind = null, error = null) => {
         target.textContent = text;
-        target.append(issueButton(t, () => ({where, message: error?.message || text, kind: typeof kind === 'function' ? kind() : kind})));
+        target.append(issueWithAsk(t, () => ({where, message: error?.message || text, kind: typeof kind === 'function' ? kind() : kind})));
     };
     dialog.setAttribute('aria-label', t('Creations', '作品库'));
     const header = el('header', null, 'fv-library-header');
@@ -487,7 +487,8 @@ export function openLibrary(t, options = {}) {
     // The recovery sits before the report button, in the same bordered style.
     const retryRead = target => {
         const retry = button(t('Retry', '重试'), () => load(false), 'fv-library-message-retry');
-        const report = target.querySelector(':scope > .fv-issue-button');
+        // The report key stands in the ask line's wrapper (issueWithAsk): Retry goes just before the key, after the line.
+        const report = target.querySelector(':scope > .fv-issue-button, :scope > .fv-issue-ask-wrap > .fv-issue-button');
         if (report) report.before(retry); else target.append(retry);
     };
     const choose = button(t('Select', '选择'), () => setSelecting(!selecting), 'fv-quiet fv-library-choose');
@@ -1858,12 +1859,12 @@ export function openLibrary(t, options = {}) {
             const target = keptOpen.open, open = button(t('Open edit', '打开剪辑'), () => openEdit(target), 'fv-quiet fv-library-open-edit');
             notes.splice(1, 0, open);
         }
-        if (undoFailure) notes.push(issueButton(t, () => ({where: ['Delete or restore creations', '删除或恢复作品'], message: undoFailure})));
+        if (undoFailure) notes.push(issueWithAsk(t, () => ({where: ['Delete or restore creations', '删除或恢复作品'], message: undoFailure})));
         else if (undoNote && keptReport?.text === undoNote) {
             const {text, reasons} = keptReport;
             // The reasons travel as fixed codes in the report's summary: one per creation kept for a reason the user
             // cannot settle (those kept because they are in use are not reported).
-            notes.push(issueButton(t, () => ({where: ['Delete or restore creations', '删除或恢复作品'], message: text, facts: {kept_reasons: reasons.join(',')}})));
+            notes.push(issueWithAsk(t, () => ({where: ['Delete or restore creations', '删除或恢复作品'], message: text, facts: {kept_reasons: reasons.join(',')}})));
         }
         const settle = () => { if (undoRows().length || pictureBin.list().length) { showUndo(); return; } undoNote = null; undoFailure = ''; undoBar.replaceChildren(); undoBar.classList.remove(NOTED); undoBar.hidden = true; };
         // A line that can run to a second line (why some were kept) gets the selection bar's corners (library.css).
@@ -1915,7 +1916,7 @@ export function openLibrary(t, options = {}) {
             : lost ? t('Restored, but {lost} could not be brought back.', '已恢复，其中 {lost} 个未能恢复。', { lost }) : t('Restored.', '已恢复。')));
         if (lost && !expired) {
             const text = undoBar.firstElementChild.textContent;
-            undoBar.append(issueButton(t, () => ({where: ['Restore creations', '恢复作品'], message: text})));
+            undoBar.append(issueWithAsk(t, () => ({where: ['Restore creations', '恢复作品'], message: text})));
         }
         undoTimer = setTimeout(() => { if (!undoRows().length && !pictureBin.list().length) { undoBar.replaceChildren(); undoBar.classList.remove(NOTED); undoBar.hidden = true; } else showUndo(); }, 4000);
         if (trash) drawTrash();

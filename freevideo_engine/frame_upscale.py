@@ -325,6 +325,27 @@ def load(weights, device):
     return model.half() if device != 'cpu' else model
 
 
+SMALLEST_TILE = 64
+
+
+def enlarge_alone(model, picture):
+    """enlarge() with the usual tile; when this one frame runs out of memory, the same frame again with tiles half the
+    size (down to SMALLEST_TILE), the next frame starts at the usual size again. Only the cut changes, not the model:
+    the tiles overlap by the network's reach, so every pixel has the same inputs."""
+    import torch
+    tile = TILE
+    while True:
+        try:
+            return enlarge(model, picture, tile=tile)
+        except torch.OutOfMemoryError:
+            if tile <= SMALLEST_TILE:
+                raise
+        # The failed try's tensors are released with its traceback, which ends with the handler above.
+        tile //= 2
+        if picture.is_cuda:
+            torch.cuda.empty_cache()
+
+
 def enlarge(model, picture, scale=SCALE, tile=TILE, pad=PAD):
     """picture: 1x3xHxW in [0, 1]; tiles of tile x tile with pad pixels of overlap, joined without seams."""
     import torch
@@ -439,7 +460,7 @@ def model_frame(weights, device):
     def frame(rgb, width, height):
         try:
             picture = torch.from_numpy(rgb).to(device).permute(2, 0, 1)[None].to(dtype).div_(255)
-            larger = enlarge(model, picture)
+            larger = enlarge_alone(model, picture)
             fitted = functional.interpolate(larger.float(), size=(height, width), mode='bicubic', antialias=True,
                                             align_corners=False)
             return fitted.clamp_(0, 1).mul_(255).round_().to(torch.uint8)[0].permute(1, 2, 0).contiguous().cpu().numpy()

@@ -2,6 +2,8 @@
 // shows one. A click opens the GitHub feedback form with the error sentence already in it; the report
 // and typed text never travel (the message goes through the same redaction as the failure card's report).
 import {createErrorReport} from './error_panel.js';
+import {REPORT_ASK, reportAskElement, reportAskLine} from './report_ask.js';
+export {REPORT_ASK, reportAskElement, reportAskLine};
 import {focusReportTip, reportIssue, showReportTip} from './report_issue.js';
 import { translatorFor, plainText } from './i18n.js';
 
@@ -76,7 +78,7 @@ export function style() {
     sheet.textContent = `.fv-issue-button{display:inline-flex;align-items:center;gap:6px;min-height:var(--fv-h-sm,32px);box-sizing:border-box;border:1px solid var(--fv-border,#45454a);border-radius:var(--fv-r-sm,8px);background:transparent;color:var(--fv-muted,#bbb);padding:4px 11px;font:inherit;font-size:13px;cursor:pointer}
 .fv-issue-button:hover{color:var(--fv-ink,#eee);border-color:var(--fv-ink,#eee)}.fv-issue-button svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round}
 .fv-issue-button[hidden]{display:none!important}
-.fv-issue-again{display:block;margin-top:6px;font-size:12px;color:var(--fv-muted,#bbb)}.fv-issue-again:hover{color:var(--fv-ink,#eee)}`;
+.fv-issue-again,.fv-issue-ask{display:block;margin-top:6px;font-size:12px;color:var(--fv-muted,#bbb)}.fv-issue-ask-wrap{display:contents}.fv-issue-ask-wrap[hidden]{display:none!important}.fv-issue-again:hover{color:var(--fv-ink,#eee)}`;
     document.head.append(sheet);
 }
 
@@ -102,9 +104,11 @@ export function issueButton(t, source, {className = '', route = null, open = (ur
         const value = typeof source === 'function' ? source() : source;
         if (!value) return;
         if (route?.has()) {
-            if (focusReportTip(button.parentElement)) return;
+            // Inside issueWithAsk the line holding the button is the wrapper's parent.
+            const bar = button.parentElement?.classList.contains('fv-issue-ask-wrap') ? button.parentElement.parentElement : button.parentElement;
+            if (focusReportTip(bar)) return;
             try { await route.download(); } catch { return; }
-            showReportTip(button.parentElement, button, t, {mode: 'downloaded', submit: () => reportIssue(route.fetch, route.version(), {save: false})});
+            showReportTip(bar, button, t, {mode: 'downloaded', submit: () => reportIssue(route.fetch, route.version(), {save: false})});
             return;
         }
         if (await openIssue(t, value, open)) {
@@ -118,4 +122,20 @@ export function issueButton(t, source, {className = '', route = null, open = (ur
         }
     };
     return button;
+}
+
+/**
+ * The button beside a failure, with the line every failure message ends with ("Send us the report…") just before it.
+ * Same arguments as issueButton. The wrapper takes no box of its own (display: contents), so the line and the button sit
+ * where the button alone would; hiding or removing the wrapper hides or removes both. `wrapper.button` is the button.
+ */
+export function issueWithAsk(t, source, options = {}) {
+    const button = issueButton(t, source, options);
+    const wrapper = document.createElement('span'); wrapper.className = 'fv-issue-ask-wrap';
+    wrapper.append(reportAskElement(t, 'span'), button);
+    wrapper.button = button;
+    // Hidden or shown as one: the button follows the wrapper, so code that reads the button's own `hidden` stays right.
+    Object.defineProperty(wrapper, 'hidden', {configurable: true, get: () => button.hidden,
+        set: value => { button.hidden = Boolean(value); wrapper.toggleAttribute?.('hidden', Boolean(value)); }});
+    return wrapper;
 }

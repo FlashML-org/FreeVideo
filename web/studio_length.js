@@ -1,5 +1,5 @@
 import {capabilityPoints, interpolate} from './chain_support.js';
-import {issueButton} from './issue_button.js';
+import {issueWithAsk} from './issue_button.js';
 import {fieldNote} from './field_note.js';
 import {buildPlanRequest, readLengthPlan, classifyPlanError, singleLimitSeconds, defaultBlockSeconds} from './length_plan.js?v=20261027-length';
 
@@ -154,7 +154,7 @@ export function createStudioLength({api, node, seconds, advanced, fields, t, fie
         if (note.dataset.fvLengthError !== (error || undefined)) { if (error) note.dataset.fvLengthError = error; else delete note.dataset.fvLengthError; }
         if (error === 'too_long') note.replaceChildren(TOO_LONG(), ...storyboard());
         else put(note, 'textContent', error ? errorMessage(error) : '');
-        if (error === 'other') note.append(issueButton(t, () => ({where: ['Video length planning', '视频分段规划'], message: errorMessage('other')})));
+        if (error === 'other') note.append(issueWithAsk(t, () => ({where: ['Video length planning', '视频分段规划'], message: errorMessage('other')})));
         paintModel();
         put(note.style, 'margin', noParts && error === 'continuation_unavailable' ? '12px 0' : ''); // as spaced as the line it replaces
     }
@@ -244,6 +244,12 @@ export function createStudioLength({api, node, seconds, advanced, fields, t, fie
         reportBlock() {
             if (!block.validity.valueMissing) { blockNote.settle(); return; }
             error = 'block_missing'; paint(); onChange();
+        },
+        // The longest length one part (one run) can have on this request.
+        singleMost() {
+            if (absent) return Number(seconds.max) || 60;
+            if (forced || node.properties?.[LENGTH_PROPERTIES.single] === true) return planLimits?.singleMaximum ?? 15;
+            return Object.hasOwn(node.properties || {}, LENGTH_PROPERTIES.block) ? storedBlock() : singleLimitSeconds(planLimits?.maximum);
         },
         get needsPlan() { return !absent && !effectiveSingle() && (total() > singleLimitSeconds(planLimits?.maximum)
             || Object.hasOwn(node.properties || {}, LENGTH_PROPERTIES.block)); },

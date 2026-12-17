@@ -14,7 +14,7 @@ import { compatibilityCard } from './compatibility.js';
 import { listenDialogKey } from './dialog_keys.js';
 import { animateDetails } from './motion.js';
 import { createGuideReplayEntry } from './first_run_guide.js';
-import { issueButton } from './issue_button.js';
+import { issueWithAsk } from './issue_button.js';
 import { agentConfirmSettings } from './agent_confirm_settings.js';
 import { privacySettings } from './private_settings.js';
 import { previewStyle, loadPreviewStyle, applyPreviewStyle, onPreviewStyle } from './preview_style.js';
@@ -193,7 +193,7 @@ export async function openSetup(options) {
     const fault = (target, message, error, fallback) => {
         const known = failureText(message), text = error && known === String(message || '') ? userMessage(error, t, fallback) : known;
         target.textContent = text;
-        if (text && reportable(message)) target.append(reportTip(issueButton(t, () => ({where: ['Settings / installation', '设置／安装'], message: reportText(known, message)}))));
+        if (text && reportable(message)) target.append(reportTip(issueWithAsk(t, () => ({where: ['Settings / installation', '设置／安装'], message: reportText(known, message)}))));
     };
 
     // ════════════ Models ════════════
@@ -662,7 +662,7 @@ export async function openSetup(options) {
         healthRow.sub.className = 'is-warn';
         healthRow.sub.textContent = t('{count} files could not be loaded. Reload the page; if it stays, report it.', '{count} 个文件无法载入。请刷新页面；仍然出现时请提交问题。', { count: failed.length });
         const list = el('pre', 'st-pre fv-copyable', failed.join('\n'));
-        const report = reportTip(issueButton(t, () => ({where: ['Page check', '页面检查'], message: failed.join('\n')})));
+        const report = reportTip(issueWithAsk(t, () => ({where: ['Page check', '页面检查'], message: failed.join('\n')})));
         healthList.replaceChildren(list, report); healthList.hidden = false;
     };
 

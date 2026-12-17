@@ -118,11 +118,33 @@ def _tail(result):
 
 
 @plain_errors
+def _retrying(run, engine_root):
+    """The runner for uv's editable builds: when the build's own temporary folder cannot be removed afterwards
+    (Windows holds a file it has just written), the same command runs again in a new folder. Other failures pass."""
+    from . import build_temp
+
+    def call(command, **kwargs):
+        for attempt in range(build_temp.TRIES):
+            result = run(command, **kwargs)
+            text = ''.join(part.decode('utf-8', 'replace') if isinstance(part, bytes) else str(part or '')
+                           for part in (getattr(result, 'stdout', None), getattr(result, 'stderr', None)))
+            if not result.returncode or attempt + 1 == build_temp.TRIES or not build_temp.cleanup_failure(text):
+                return result
+            time.sleep(2 * (attempt + 1))
+            build_temp.sweep(engine_root)
+            environment, _ = build_temp.fresh(engine_root, kwargs.get('env'))
+            kwargs = dict(kwargs, env=environment)
+        return result
+    return call
+
+
+@plain_errors
 def _bind(uv, python, source, run):
     command = [str(uv), 'pip', 'install', '--python', str(python), '--no-deps', '--no-build-isolation',
                '--reinstall-package', 'freevideo-engine', '-e', str(source)]
     try:
-        result = subprocess_output.run_external(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=180, runner=run)
+        result = subprocess_output.run_external(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=180,
+                                                runner=run)
     except (OSError, subprocess.SubprocessError) as error:
         raise RuntimeError('Editable install failed for %s: %s\n%s' % (python, error, _tail(error))) from error
     if result.returncode:
@@ -368,6 +390,133 @@ def update_idle_av(engine_root, *, out=None, cancelled=None, restore=None, budge
     return None
 
 
+BACKUP = 'launcher/binding-backup'
+
+
+def _environment_folder(python):
+    python = io_path(python).absolute()
+    return python.parent.parent if python.parent.name in ('bin', 'Scripts') else python.parent
+
+
+def _binding_files(python):
+    """What an editable install of the engine puts in an environment: metadata, finder or .pth, console script."""
+    environment = _environment_folder(python)
+    found = []
+    for pattern in ('Lib/site-packages/freevideo_engine-*.dist-info', 'lib/python3*/site-packages/freevideo_engine-*.dist-info',
+                    'Lib/site-packages/__editable__*freevideo_engine*', 'lib/python3*/site-packages/__editable__*freevideo_engine*',
+                    'bin/freevideo', 'Scripts/freevideo.exe', 'Scripts/freevideo-script.py'):
+        found.extend(environment.glob(pattern))
+    return found
+
+
+def _copy(source, target):
+    """A file or a folder, by content (shutil compares file identities first, which long-path views do not answer)."""
+    if source.is_dir():
+        target.mkdir(parents=True, exist_ok=True)
+        for child in source.iterdir():
+            _copy(child, target / child.name)
+    else:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source.read_bytes())
+        try:
+            os.chmod(target, source.stat().st_mode & 0o777)
+        except OSError:
+            pass
+
+
+def _snapshot(engine_root, python, index):
+    """Copy those files aside before the install changes them; the folder it returns, or None."""
+    import shutil
+    try:
+        environment = _environment_folder(python)
+        folder = io_path(engine_root) / BACKUP / str(index)
+        if folder.exists():
+            shutil.rmtree(folder)
+        for item in _binding_files(python):
+            target = folder / item.relative_to(environment)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _copy(item, target)
+        return folder
+    except Exception:  # The copy only helps a later restore; an update never stops because it could not be made.
+        return None
+
+
+def _intact(python, old, run, backup=None):
+    """The environment still runs the previous source: its metadata names it, an isolated import comes from it, and
+    the console script is there. A failed uv build normally stops before it removes anything."""
+    try:
+        if old is None or not io_path(old).is_dir() or not _same_source(bound_source(python), old):
+            return False
+        result = subprocess_output.run_python([str(python), '-I', '-B', '-c',
+                      'import freevideo_engine,sys;print(freevideo_engine.__file__)'],
+                     stdin=subprocess.DEVNULL, capture_output=True, timeout=30, runner=run)
+        lines = (result.stdout or '').strip().splitlines()
+        imported = Path(lines[-1]) if lines else None
+        environment = _environment_folder(python)
+        scripts = ('bin/freevideo', 'Scripts/freevideo.exe')
+        # The console script must be there when the copy made before the update had one.
+        needed = backup is not None and any((io_path(backup) / name).is_file() for name in scripts)
+        return bool(not result.returncode and imported is not None and imported.is_absolute()
+                    and resolved(imported).is_relative_to(resolved(old))
+                    and (not needed or any((environment / name).is_file() for name in scripts)))
+    except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
+        return False
+
+
+def _put_back(python, old, backup, run):
+    """Replace what the install left with the copies made before it, then check the environment again."""
+    import shutil
+    if backup is None or not io_path(backup).is_dir():
+        raise RuntimeError('there is no copy of the previous installation files')
+    environment = _environment_folder(python)
+    for item in _binding_files(python):
+        shutil.rmtree(item) if item.is_dir() else item.unlink()
+    for item in sorted(io_path(backup).iterdir()):
+        _copy(item, environment / item.relative_to(io_path(backup)))
+    if not _intact(python, old, run, backup):
+        raise RuntimeError('the previous installation files were put back but it still does not start')
+
+
+def _finish(engine_root):
+    import shutil
+    shutil.rmtree(io_path(engine_root) / BACKUP, ignore_errors=True)
+
+
+def recover_binding(engine_root, run=subprocess.run):
+    """A power loss or a crash in the middle of an update left the journal behind: put back what is not intact.
+
+    Returns the descriptions of environments that could not be put back (empty when all is well or nothing was left)."""
+    journal = io_path(engine_root) / BACKUP / 'journal.json'
+    try:
+        rows = json.loads(journal.read_text(encoding='utf-8'))['environments']
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    try:
+        current = Path(json.loads((io_path(engine_root) / 'machine.json').read_text(encoding='utf-8'))['source'])
+    except (OSError, ValueError, KeyError, TypeError):
+        current = None
+    failed = []
+    for row in rows:
+        python, old = Path(row['python']), Path(row['old']) if row.get('old') else None
+        # The update itself was finished (machine.json names the source this environment is bound to: the power went
+        # before the journal was cleared, or a repair bound it since): nothing is put back.
+        if current is not None and not _same_source(old, current) and _same_source(bound_source(python), current):
+            continue
+        if _intact(python, old, run, row.get('backup')):
+            continue
+        try:
+            _put_back(python, old, row.get('backup'), run)
+        except Exception as error:
+            failed.append('%s: %s' % (python, error))
+    if not failed:
+        _finish(engine_root)
+    return failed
+
+
+def binding_unfinished(engine_root):
+    return (io_path(engine_root) / BACKUP / 'journal.json').is_file()
+
+
 @plain_errors
 def rebind(engine_root, machine, source, *, uv=None, run=subprocess.run, restore=None, av=True, out=None,
            cancelled=None, av_run=None):
@@ -413,25 +562,47 @@ def rebind(engine_root, machine, source, *, uv=None, run=subprocess.run, restore
     run = prepared_run
     updated = dict(machine, source=str(source), engine_version=version)
     attempted = []
+    backups = {}
+    if environments:
+        recover_binding(engine_root, run)
+        rows = []
+        for index, (python, old) in enumerate(environments):
+            backups[str(python)] = _snapshot(engine_root, python, index)
+            rows.append(dict(python=str(python), old=str(old) if old else None, new=str(source),
+                             backup=str(backups[str(python)]) if backups[str(python)] else None))
+        try:
+            journal = io_path(engine_root) / BACKUP / 'journal.json'
+            journal.parent.mkdir(parents=True, exist_ok=True)
+            temporary = journal.with_suffix('.tmp')
+            temporary.write_text(json.dumps(dict(environments=rows)), encoding='utf-8')
+            os.replace(temporary, journal)
+        except OSError:
+            pass
+    bind_run = _retrying(run, engine_root)
     try:
         for python, old in environments:
             attempted.append((python, old))
-            _bind(uv, python, source, run)
+            _bind(uv, python, source, bind_run)
         if updated != machine:
             save(engine_root / 'machine.json', updated)
     except Exception as error:
         rollback = []
         for python, old in reversed(attempted):
-            # Even unchanged direct_url metadata cannot prove an interrupted uv
-            # install left the finder and console scripts intact.
+            # A failed build usually stops before uv removes anything: look first, and put the copies made before the
+            # install back if it did. The previous version is never built again here (that is what failed).
             if old is None or not io_path(old).is_dir():
                 rollback.append('Cannot restore %s: previous source is missing or unknown (%s).' % (python, old))
                 continue
+            if _intact(python, old, run, backups.get(str(python))):
+                continue
             try:
-                _bind(uv, python, Path(plain(resolved(old))), run)
+                _put_back(python, old, backups.get(str(python)), run)
             except Exception as restore_error:
                 rollback.append('Cannot restore %s: %s' % (python, restore_error))
+        if not rollback:
+            _finish(engine_root)
         raise RuntimeError(shown(str(error) + ('\n' + '\n'.join(rollback) if rollback else ''))) from error
+    _finish(engine_root)
     pythons = av_pending(engine_root, updated) if av else []
     if pythons:
         # After the source is bound: a failure here (offline, say) leaves a working installation and is tried again.

@@ -65,14 +65,18 @@ def release_readouts(policy):
     if any(value is not None for value in held):
         del held
         gc.collect()
-        # Copies into blocks the host allocator is about to free can still be
-        # in flight at a pass's first layer (residual staging, the previous
-        # pass's last tiles). Returning them then broke the next copy on
-        # Windows with cudaErrorInvalidValue; wait for the device first.
-        if torch.cuda.is_initialized():
-            torch.cuda.synchronize()
-        from .torch_compat import empty_host_cache
-        empty_host_cache(torch)
+    # Copies into blocks the host allocator is about to free can still be
+    # in flight at a pass's first layer (residual staging, the previous
+    # pass's last tiles). Returning them then broke the next copy on
+    # Windows with cudaErrorInvalidValue; wait for the device first.
+    # Also when nothing was held: the allocator may still cache the previous
+    # pass's residual buffer, and it hands any cached block of the same power
+    # of two to the next larger request (see residual.py), which would be
+    # these readouts.
+    if torch.cuda.is_initialized():
+        torch.cuda.synchronize()
+    from .torch_compat import empty_host_cache
+    empty_host_cache(torch)
 
 
 def install_head_chunks(transformer, policy, chunk, cpu_outputs=False, projection_chunk=1024, grouped_outputs=False,

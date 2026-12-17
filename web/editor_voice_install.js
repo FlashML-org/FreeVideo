@@ -2,7 +2,7 @@
 // speech is chosen, the model is not there, the bar offers "Download" and then shows the progress. The engine does the
 // download (resumable, cancellable); this keeps the page's side of it: what to say, the progress and the one job.
 // The first half is pure (sentences, percent); the second half talks to the engine's /freevideo/dubbing routes.
-import {issueButton} from './issue_button.js';
+import {issueWithAsk} from './issue_button.js';
 import {tip} from './editor_tips.js';
 
 const ROOT = '/freevideo/dubbing';
@@ -185,7 +185,7 @@ export function createInstallPanel(host, install, {t, selection}) {
         const text = state === 'later' ? laterText(t) : state === 'downloading' ? progressText(view.percent, t) : failure ? failure.text : offerText(view.bytes, t);
         if (shownText !== text) {
             note.replaceChildren(text); shownText = text;
-            if (failure?.report) note.append(issueButton(t, () => ({where: ['Dubbing model download', '配音模型下载'], message: failure.text, kind: view.error || null})));
+            if (failure?.report) note.append(issueWithAsk(t, () => ({where: ['Dubbing model download', '配音模型下载'], message: failure.text, kind: view.error || null})));
         }
         bar.hidden = state !== 'downloading';
         if (state === 'downloading') {

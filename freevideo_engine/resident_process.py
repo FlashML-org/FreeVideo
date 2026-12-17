@@ -181,7 +181,7 @@ def status(environment=None):
         return None
 
 
-def credit(hardware, environment=None, *, reuse_encoder=False):
+def credit(hardware, environment=None, *, reuse_encoder=False, keep_worker=False):
     """Plan whole-worker budgets using only authenticated idle allocations."""
     state = status(environment)
     if not state or not hardware.gpu_uuid or state.get('gpu_uuid') != hardware.gpu_uuid or not state.get('idle'):
@@ -193,7 +193,7 @@ def credit(hardware, environment=None, *, reuse_encoder=False):
     # Nominal or explicit user capacities still cap choose(). Active allocations
     # from ComfyUI or unrelated applications are never included in this credit.
     available = min(hardware.ram_total, hardware.ram_available + ram)
-    owned_encoding_ram = 0
+    owned_encoding_ram = owned_idle_ram = 0
     memory = state.get('memory') or {}
     if hardware.system == 'Windows':
         # Windows global availability excludes our resident mapped weights.
@@ -228,13 +228,35 @@ def credit(hardware, environment=None, *, reuse_encoder=False):
                     memory['system_physical_available_bytes'] + memory['reclaimable_mapped_bytes'] + owned_encoding_ram)
         else:
             available = hardware.ram_available  # Unknown commit/mapped accounting earns no RAM credit.
+    else:
+        # The RAM guard charges the request with this worker's whole working set, the part it held while idle
+        # included, and that part is already missing from available RAM: counted twice, a second request in
+        # the same session planned about 2.4 GiB less than the first (fewer pinned layers, a streamed decoder)
+        # and a session restart gave it back. Credit the idle working set once; pinned model storage that it
+        # may contain is not added again.
+        own = state.get('idle_working_ram_bytes')
+        if type(own) is int and own > ram:
+            owned_idle_ram = own
+            available = min(hardware.ram_total, hardware.ram_available + own)
+    base = state.get('process_rss_bytes')
+    if keep_worker and hardware.system == 'Linux' and type(base) is int and base > 0:
+        # The emptied worker stays and runs the video itself: the anonymous memory its process holds is the video's own,
+        # not new load. A restarted worker would be planned from a reading without it (file pages are free memory already).
+        # The idle working set credited above is this same memory: only what the process holds beyond it is added.
+        available = min(hardware.ram_total, available + max(0, base - owned_idle_ram))
     state = dict(state, ram_accounting=dict(raw_available_bytes=hardware.ram_available,
         credited_available_bytes=available, pinned_model_bytes=ram,
-        reused_encoder_working_bytes=owned_encoding_ram,
+        reused_encoder_working_bytes=owned_encoding_ram, idle_working_bytes=owned_idle_ram,
         scope=('Windows whole-worker encoding allowance: effective physical/commit headroom plus '
                'already resident private working set, counted once; no new system capacity'
                if owned_encoding_ram else
                'Windows worker effective physical availability bounded by commit; Linux available RAM plus owned pins')))
+    if keep_worker and hardware.system == 'Linux':
+        # What the stayed process still has allocated is not returned as an exit would return it; only its cached,
+        # unallocated reserve is room. Without the figure nothing of the reserve is counted. Its CUDA context stays
+        # too, so the plan gets no more card than the process can still allocate.
+        allocated = state.get('allocated_gpu_bytes')
+        gpu = max(0, gpu - allocated) if type(allocated) is int and allocated >= 0 else 0
     gpu_available = min(hardware.vram_total, hardware.vram_free + gpu)
     capacity = state.get('gpu_capacity')
     if hardware.system == 'Windows' and isinstance(capacity, dict):
@@ -378,11 +400,12 @@ class RemoteProcess:
         self.connection.close()
 
 
-def release_idle_cache(environment, descriptor, keep=()):
+def release_idle_cache(environment, descriptor, keep=(), trim=False):
     """Release only our authenticated idle process, under the runtime lease.
 
     With ``keep`` (model roles such as ``'encoder'``) the process stays and gives back every other
-    cached model, so a picture request can take the card's memory without losing the text encoder.
+    cached model, so a picture request can take the card's memory without losing the text encoder. With ``trim``
+    alone the process stays and gives back every cached model.
 
     Used once when cached models prevent admitting the next stage. Exiting the
     process releases encoder mappings, CUDA allocations and WDDM commit together.
@@ -390,7 +413,7 @@ def release_idle_cache(environment, descriptor, keep=()):
     """
     endpoint = environment[ENV]
     log = Path(endpoint).with_name('release-%d.log' % time.time_ns())
-    if keep:
+    if keep or trim:
         keep = sorted(set(keep))
         try:
             worker = RemoteProcess(endpoint, ['trim-idle-cache', '--keep', *keep], environment,

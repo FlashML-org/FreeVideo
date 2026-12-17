@@ -104,3 +104,5 @@ def install():
         setattr(factor_apply, _TAG, True)
         VdnDelta._freevideo_upstream_factor_apply = VdnDelta.factor_apply
         VdnDelta.factor_apply = factor_apply
+    from .dit_fast import install as install_dit_fast
+    install_dit_fast()

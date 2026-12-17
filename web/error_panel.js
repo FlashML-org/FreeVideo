@@ -10,6 +10,7 @@ import {BUSY_TASKS, ownBusyTask} from './busy_tasks.js';
 import {focusReportTip, hideReportTip, reportIssue, showReportTip, reportFetchError, saveReport, REPORT_GONE} from './report_issue.js';
 import { skin } from './glass/library.js';
 import {MEDIA_ROW_OPTIONS, NODE_OPTIONS} from './node_options.js';
+import {reportAskElement} from './report_ask.js';
 const reports = new WeakSet();
 const captured = new WeakMap();
 const diagnosticReports = new WeakSet();
@@ -997,7 +998,7 @@ export function showCutOffVideo(t, {report, fetchApi}) {
     // Chinese lines break between phrases, not inside a word (see the CSS).
     card.lang = pageLanguage();
     const status = document.createElement('p'); status.setAttribute('role', 'status'); status.hidden = true;
-    card.append(head, explanation, status);
+    card.append(head, explanation, reportAskElement(t), status);
     const footer = document.createElement('div'); footer.className = 'fv-failure-footer';
     const actions = document.createElement('div'); actions.className = 'fv-failure-actions fv-failure-buttons';
     const download = document.createElement('button'); download.type = 'button'; download.textContent = t('Export report', '导出报告');
@@ -1092,7 +1093,7 @@ function ensureFailureStyle() {
 .fv-failure[hidden],.fv-failure button[hidden]{display:none!important}.fv-failure-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:8px}.fv-failure-actions{display:flex;flex-wrap:wrap;gap:8px}
 .fv-failure textarea{box-sizing:border-box;width:100%;height:180px;min-height:100px;resize:vertical;border:1px solid var(--fv-border,#45454a);border-radius:var(--fv-r-sm,8px);background:var(--fv-bg,#202126);color:var(--fv-ink,#eee);font:12px/1.5 monospace;padding:9px;white-space:pre-wrap}
 .fv-failure button,.fv-failure-dialog>button{min-height:var(--fv-h-sm,32px);border:1px solid var(--fv-border,#45454a);border-radius:var(--fv-r-sm,8px);background:var(--fv-raised,#303138);color:var(--fv-ink,#eee);padding:5px 12px;font:inherit;font-weight:var(--fv-medium,500);cursor:pointer}
-.fv-failure p{font-size:14px;line-height:1.6;margin:8px 0}.fv-failure summary{cursor:pointer;margin-top:12px}.fv-failure .fv-failure-cause{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}.fv-failure .fv-failure-privacy{font-size:12px;color:var(--fv-muted,#bbb)}
+.fv-failure p{font-size:14px;line-height:1.6;margin:8px 0}.fv-failure summary{cursor:pointer;margin-top:12px}.fv-failure .fv-failure-cause{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}.fv-failure .fv-failure-privacy,.fv-failure .fv-issue-ask{font-size:12px;color:var(--fv-muted,#bbb)}
 .fv-failure code{display:inline-block;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:inherit;white-space:nowrap;background:var(--fv-raised);border-radius:var(--fv-r-xs,3px);padding:0 3px}
 .fv-failure-dialog{box-sizing:border-box;font-size:14px;width:min(560px,94vw);max-height:88vh;overflow:auto;padding:22px 24px;border:1px solid var(--fv-border,#45454a);border-radius:var(--fv-r-lg,16px);background:var(--fv-bg,#202126);color:var(--fv-ink,#eee);box-shadow:0 24px 80px #0008}
 .fv-failure-dialog::backdrop{background:#070a0db8;backdrop-filter:blur(6px)}.fv-failure-dialog>.fv-failure{border:0;margin:0 0 16px;padding:0}.fv-failure-dialog>button,.fv-failure-dialog .fv-failure-primary{display:block;margin-left:auto;background:var(--fv-accent,#6db8fa);border-color:var(--fv-accent,#6db8fa);color:var(--fv-bg,#111720);font-weight:var(--fv-semibold,600)}
@@ -1227,7 +1228,9 @@ export function createErrorPanel(t, route = null) {
     };
     disclosure.append(summary, detailLocation, detailCause, details, copyInside, privacyInside);
     const occupancy = document.createElement('p'); occupancy.className = 'fv-muted fv-other-usage-failure'; occupancy.hidden = true;
-    head.append(title, actions); element.append(head, explanation, location, cause, action, occupancy, disclosure, privacy, downloadStatus);
+    // A failure that offers "Report a problem" ends with the ask to send it (after the cause and advice).
+    const ask = reportAskElement(t); ask.hidden = true;
+    head.append(title, actions); element.append(head, explanation, location, cause, action, ask, occupancy, disclosure, privacy, downloadStatus);
     return {element, show(value, popup = true, context = {}) {
         const report = createErrorReport(value, context); currentReport = report;
         const {advice, generated} = adviceFor(report, t, value);
@@ -1314,6 +1317,8 @@ export function createErrorPanel(t, route = null) {
                 : t('Try again. If it still fails, choose "Report a problem" to send us the report.', '请重试。仍然失败时，请点击“提交问题”发送报告。');
             action.hidden = false;
         }
+        // Only a fault: a LoRA judgement ("Report a mistake"), another task holding the engine and a rejected input do not ask.
+        ask.hidden = github.hidden || lora || advice.kind === 'engine-busy' || [explanation, action].some(node => node.textContent.includes(ask.textContent));
         if (generated && typeof window !== 'undefined') loadIssueModules();
         if (popup) showFailureDialog(report, t);
         return report;

@@ -349,7 +349,8 @@ class FreeVideoGenerate(io.ComfyNode):
         # builds its engine with an adapter and no video decoder, never the model a plain preload holds: it does not wait.
         # Total frames alone (the creation panel and the Agent API send it with every video) still makes a plain request;
         # continuing another video does not.
-        plain = not any((first, last, references, loras, conditioning, media, refine_from, upscale_from,
+        plain = not any((first is not None, last is not None, references, loras, conditioning is not None, media,
+                         refine_from, upscale_from,
                          any(value for name, value in options.items() if name != 'frames'),
                          chain is not None and chain.get('count', 1) > 1, preview, hide_tail, frames_upscale,
                          first_frame_reference, voice_reference, fast_mode_option(fast_mode)))
@@ -381,7 +382,8 @@ class FreeVideoGenerate(io.ComfyNode):
                 from .image_gen.service import stop_prestart_for_generation as stop_image_for_generation
                 # An idle picture model stays when the planner places this video the same beside it; only a plain
                 # text-to-video request is planned here, anything with media or a continuation stops it as before.
-                plain = not any((first, last, references, loras, conditioning, media, refine_from, upscale_from,
+                plain = not any((first is not None, last is not None, references, loras, conditioning is not None, media,
+                                 refine_from, upscale_from,
                                  options.get('continue_from'), chain is not None and chain.get('count', 1) > 1))
                 video = dict(width=width, height=height, seconds=seconds, steps=base_steps, two_pass=two_pass,
                              refine=refine_steps, step_cache=step_cache_option(step_cache).get('step_cache'),

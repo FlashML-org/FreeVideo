@@ -23,7 +23,7 @@ import urllib.request
 import zipfile
 from urllib.parse import unquote, urlsplit
 
-from . import execution_paths
+from . import build_temp, execution_paths
 from .log_tail import tail as log_tail
 from .hardware import Hardware, GiB, cgroup_capacity
 from . import __version__, subprocess_output
@@ -2141,16 +2141,29 @@ class Installer:
     def packages(self, label, args, family='pypi', *, wait_busy=True):
         from .failure_details import file_in_use
         from . import windows_blocked
-        tries = 0
+        tries, builds, fresh = 0, 0, {}
         while True:
             try:
                 with self.download_notice('download-patient-' + label) as notice:
                     return network.package_command(self.network, family,
-                        lambda env, source: self.command(label if source == 'official' else label + '-' + source, args, env=env),
+                        lambda env, source: self.command(label if source == 'official' else label + '-' + source, args,
+                                                         env=dict(env if env is not None else os.environ, **fresh) if fresh else env),
                         self.env, notice=notice)
             except RuntimeError as error:
                 if not wait_busy:
                     raise
+                # The wheel is built but the build's own temporary folder cannot be deleted (Windows holds a file just
+                # written): the step runs again in a new folder a few times; any other failure is reported at once.
+                if self.system == 'Windows' and build_temp.cleanup_failure(error) and builds + 1 < build_temp.TRIES:
+                    builds += 1
+                    self.ui.write('The package build could not remove its temporary folder; building again in a new one.\n')
+                    if self.cancel.wait(2 * builds):
+                        raise
+                    build_temp.sweep(self.root)
+                    fresh, _ = build_temp.fresh(self.root)
+                    fresh = {key: value for key, value in fresh.items()
+                             if key in ('TMPDIR', 'TEMP', 'TMP', 'FREEVIDEO_BUILD_TEMP')}
+                    continue
                 # Security software or an indexer can hold a file uv has just
                 # written or is about to run (the build environment's Python),
                 # or still be examining a file it refused uv.

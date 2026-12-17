@@ -789,6 +789,12 @@ def generate(request, resident=None):
             fit_decoder()
             if resident is not None:
                 room_decoder()
+                # A kept transformer is not closed, so the sampling passes' freed locked blocks (the residual
+                # buffer, the readouts) would still sit in the allocator's cache, in the buckets the decoder's
+                # own locked buffers are asked from.
+                from .torch_compat import empty_host_cache
+                torch.cuda.synchronize()
+                empty_host_cache(torch)
             else:
                 engine.close()
             metrics['transformer_released_before_decode'] = released(engine)
@@ -912,6 +918,8 @@ def generate(request, resident=None):
         from .app_control import annotate
         annotate(error)
         metrics['error'] = repr(error)
+        if getattr(error, 'report', None) and type(error).__name__ in ('InvalidPixels', 'DecoderFilesDamaged'):
+            metrics['decode_invalid'] = error.report
         from .adaptive import classify_failure
         metrics['failure'] = classify_failure(error)
         from .runtime_libraries import mismatch, diagnose

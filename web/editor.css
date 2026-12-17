@@ -699,3 +699,20 @@
    a part generates) would show only their edge: they keep their place, unseen, until the part is done. */
 @media(min-width:681px){.fv-ed-genbar-borrowed[data-mode=running][data-voice=false] .fv-prompt-tools{visibility:hidden}}
 [data-fv-locked]{opacity:.5}
+/* Report line (a failure's last sentence + 提交问题). Bar row: inline after the message, one row while it all fits.
+   Own row / phone / floating card: the message, then the sentence and the key as one group; the key drops under the sentence when there is no room. */
+.fv-ed-genbar>.fv-ed-gen-note .fv-issue-ask{margin:0;flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fv-ed-genbar[data-note-row]>.fv-ed-gen-note{flex-wrap:wrap;gap:6px 12px}
+.fv-ed-genbar[data-note-row]>.fv-ed-gen-note .fv-issue-ask{flex:0 0 auto;max-width:100%;white-space:normal}
+.fv-ed-genbar[data-note-row]>.fv-ed-gen-note>.fv-issue-ask-wrap{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;flex:0 1 auto;min-width:0;max-width:100%}
+@media(max-width:680px){.fv-ed-genbar>.fv-ed-gen-note{flex-wrap:wrap;gap:6px 12px}
+  .fv-ed-genbar>.fv-ed-gen-note .fv-issue-ask{flex:0 0 auto;max-width:100%;white-space:normal}
+  .fv-ed-genbar>.fv-ed-gen-note>.fv-issue-ask-wrap{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;flex:0 1 auto;min-width:0;max-width:100%}}
+.fv-ed-notice-text>.fv-issue-ask-wrap{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin-top:6px}
+.fv-ed-notice-text>.fv-issue-ask-wrap>.fv-issue-ask{margin:0;flex:0 0 auto;max-width:100%}
+.fv-ed-notice .fv-ed-notice-text>.fv-issue-ask-wrap>.fv-issue-button{margin:0}
+.fv-ed-project-row>.fv-ed-notice-stack .fv-ed-notice-text[data-fv-ask]{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;row-gap:0;align-items:center}
+.fv-ed-project-row>.fv-ed-notice-stack .fv-ed-notice-text>.fv-issue-ask-wrap{display:contents}
+.fv-ed-project-row>.fv-ed-notice-stack .fv-ed-notice-text[data-fv-ask]>.fv-ed-notice-line{grid-area:1/1;-webkit-line-clamp:1}
+.fv-ed-project-row>.fv-ed-notice-stack .fv-ed-notice-text>.fv-issue-ask-wrap>.fv-issue-ask{grid-area:2/1;min-width:0;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fv-ed-project-row>.fv-ed-notice-stack .fv-ed-notice-text>.fv-issue-ask-wrap>.fv-issue-button{grid-area:1/2/3/3}

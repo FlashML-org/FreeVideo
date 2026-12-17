@@ -238,10 +238,10 @@ export function createGuideReplayEntry({dialog, cn, api, openWorkspace, replay =
     };
     const cardsLabel = el('label', null, 'fv-guide-switch'); cardsLabel.append(cards);
     rows.append(line('flag', text('title'), t('Three steps around Create or Edit', '三步认识创作面板或剪辑视图'), button),
-        line('play', text('manual'), t('Pick one to see it on the real screen', '选一项，在真实界面上演示'), manual),
-        line('img', t('Feature examples', '功能示例'), t('See results; fill one in', '看成品，一键填入'), examples));
+        line('play', text('manual'), t('Pick one to see it on the real screen', '选择一项，在真实界面中演示'), manual),
+        line('img', t('Feature examples', '功能示例'), t('See results; fill one in', '查看成品，可一键填入'), examples));
     const hints = el('div', null, 'fv-guide-rows');
-    hints.append(line('info', t('Show feature hints', '自动显示功能说明'), t('Explain a feature once, beside it, the first time', '第一次用到某个功能时，在它旁边说明一次'), cardsLabel));
+    hints.append(line('info', t('Show feature hints', '自动显示功能说明'), t('Explain a feature once, beside it, the first time', '首次使用某项功能时，在旁边显示说明'), cardsLabel));
     row.append(el('h3', text('title')), rows, menu, el('h4', t('Hints', '提示'), 'fv-guide-sub'), hints); section.append(row, status);
     button.onclick = async () => {
         button.disabled = true;

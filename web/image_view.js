@@ -6,6 +6,7 @@
 // a running picture belongs to the page-wide job store (task_store.js), so leaving the page never stops it.
 import { api } from '../../scripts/api.js';
 import { isNetworkTypeError, connectionLostText } from './browser_extension.js';
+import { causeSentence, stopFailedText } from './user_message.js';
 import { closeDialog } from './motion.js';
 import { tabbables } from './a11y.js';
 import { holdNames, holdNamesIn } from './i18n.js';
@@ -15,7 +16,7 @@ import { openSetup } from './setup.js';
 import { feedbackButton, guideButton } from './feedback.js';
 import { createPromptEnhancer, imageBusyWhy } from './prompt_enhance.js';
 import { createExpandButton } from './editor_expand.js';
-import { issueButton } from './issue_button.js';
+import { issueWithAsk } from './issue_button.js';
 import { openStudio, showNodes } from './studio.js';
 import { openAutopilot, viewChanged, viewSwitch } from './view_navigation.js';
 import { wordmark } from './wordmark.js';
@@ -294,7 +295,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     const imageWhy = (line = false) => running ? imageBusyWhy(t, running.size, line) : '';
     // render() may run while the helper below is still being made.
     let refreshEnhancer = () => {};
-    const enhancer = createPromptEnhancer({node: enhancerNode, input: prompt, api, t, context: enhanceScene, setText: () => { render(); paintMentions(); }, issueButton, busyReason: imageWhy,
+    const enhancer = createPromptEnhancer({node: enhancerNode, input: prompt, api, t, context: enhanceScene, setText: () => { render(); paintMentions(); }, issueButton: issueWithAsk, busyReason: imageWhy,
         resolve: async ({references: ids, ...scene}) => {
             const media = [];
             for (const id of ids) {
@@ -763,6 +764,8 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     // above Generate says so as a plain note and gives the folder on a line of its own, so the click is never silent;
     // opening it later clears that line. (The wording is the one the image history used before 0.6.0.)
     let folderNote = null;
+    // A failure said in the line above Generate that carries "Report a problem" (while the line still says it).
+    let reportNote = '', reportError = null;
     async function openFolder() {
         let answer;
         try { answer = await client.historyOpen?.(); } catch { answer = {opened: false}; }
@@ -1078,6 +1081,13 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         const s = modelState(info, model.id), tooMany = over() > 0;
         let kind = '', parts = [], whole = false;
         if (note.textContent && folderNote && note.textContent === folderNote.text) { kind = 'note'; parts = folderParts(); }
+        else if (note.textContent && reportNote && note.textContent === reportNote) {
+            const said = reportNote, error = reportError;
+            kind = 'warn'; whole = true;
+            const body = el('div', 'fv-iv-slot-body');
+            body.append(el('span', 'fv-iv-slot-tx', said), issueWithAsk(t, () => ({where: ['Use as reference', '用作参考图'], message: error?.message ? `${said}\n${error.message}` : said}), {className: 'fv-iv-slot-report'}));
+            parts = [icon('warn'), body];
+        }
         else if (note.textContent && note.dataset.kind?.startsWith('batch')) {
             // What a finished batch says; with failures, the key that lists why.
             const bad = note.dataset.kind === 'batch-warn';
@@ -1105,7 +1115,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             kind = 'warn'; whole = true;
             // The sentence has the whole line and its button sits under it, in either language (image_view.css .fv-iv-slot-body).
             const body = el('div', 'fv-iv-slot-body');
-            body.append(el('span', 'fv-iv-slot-tx', said), issueButton(t, () => ({where: ['Image model download', '图像模型下载'], message: said}), {className: 'fv-iv-slot-report'}));
+            body.append(el('span', 'fv-iv-slot-tx', said), issueWithAsk(t, () => ({where: ['Image model download', '图像模型下载'], message: said}), {className: 'fv-iv-slot-report'}));
             parts = [icon('warn'), body];
         } else if (s.state === 'downloading' && s.paused) {
             // What the download waits for, and that the model row's Continue download runs it now.
@@ -1728,7 +1738,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             try {
                 if (run.controller) await run.controller.stop();
                 else { stopGuard.mark(); await Promise.all(run.open().map(row => jobs.cancel(row.id))); }
-            } catch (error) { say(isNetworkTypeError(error) ? connectionLostText(t) : t('Could not stop. Try again; if it keeps failing, report the problem.', '没有停止成功。请重试；仍然失败时，请提交问题。')); }
+            } catch (error) { say(isNetworkTypeError(error) ? connectionLostText(t) : stopFailedText(error, t)); }
             render(); drawWorks();
             return;
         }
@@ -1737,7 +1747,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             if (!await confirmStop(go, {kind: 'image', queued: jobs.get(mine.id)?.status === 'queued'})) return;
             if (running !== mine) return;
             mine.cancelled = true;
-            if (mine.id) { try { await jobs.cancel(mine.id); } catch (error) { say(isNetworkTypeError(error) ? connectionLostText(t) : t('Could not stop. Try again; if it keeps failing, report the problem.', '没有停止成功。请重试；仍然失败时，请提交问题。')); } return; }
+            if (mine.id) { try { await jobs.cancel(mine.id); } catch (error) { say(isNetworkTypeError(error) ? connectionLostText(t) : stopFailedText(error, t)); } return; }
             running = null; level.hidden = true; render(); drawWorks();
         }
     // ── end run ──
@@ -1806,7 +1816,14 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             const record = {file: edited, url: URL.createObjectURL(edited), width: outcome.width, height: outcome.height};
             if (references.length >= most()) URL.revokeObjectURL(record.url); else { changeRefs(() => references.unshift(record)); promptGroup.open(true); }
             render();
-        } catch (error) { say(isNetworkTypeError(error) ? connectionLostText(t) : t('The edited image could not be saved. Try again; if it keeps failing, report the problem.', '编辑后的图片未能保存。请重试；仍然失败时，请提交问题。')); }
+        } catch (error) {
+            if (isNetworkTypeError(error)) { say(connectionLostText(t)); return; }
+            // The cause the upload gave (its HTTP status, or FreeVideo's own words), and the report button under the sentence.
+            const cause = causeSentence(error, t);
+            reportNote = cause ? t('The edited image could not be saved: {cause} Try again; if it keeps failing, report the problem.', '编辑后的图片未能保存：{cause}请重试；仍然失败时，请提交问题。', { cause })
+                : t('The edited image could not be saved. Try again; if it keeps failing, report the problem.', '编辑后的图片未能保存。请重试；仍然失败时，请提交问题。');
+            reportError = error; say(reportNote);
+        }
     }
     asReference.addEventListener('click', () => void useAsReference(shownFile, false));
     // Opens downward when it fits inside the stage, otherwise upward over the picture.

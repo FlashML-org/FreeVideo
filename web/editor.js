@@ -8,7 +8,7 @@ import {viewSwitch, viewChanged} from './view_navigation.js';
 import {wordmark} from './wordmark.js';
 import {openSetup} from './setup.js';
 import {feedbackButton, guideButton} from './feedback.js';
-import {issueButton} from './issue_button.js';
+import {issueWithAsk} from './issue_button.js';
 import * as model from './editor_model.js';
 import {discardEmptyEdit, hiddenEmptyEdit, deleteEditText, stemsHeldText} from './editor_lifecycle.js';
 import {createEditorState} from './editor_state.js';
@@ -606,7 +606,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
         const words = el('span', 'fv-ed-notice-text'); words.append(el('span', 'fv-ed-notice-line', text));
         // Its hover says it whole wherever it stands.
         words.setAttribute('data-fv-tip-name', where ? t('Problem', '问题') : t('Notice', '提示')); words.setAttribute('data-fv-tip-use', text);
-        if (where && report) { words.classList.add('fv-copyable'); words.append(issueButton(t, () => ({where, message: text, kind, ...(facts ? {facts} : {})}))); }
+        if (where && report) { words.classList.add('fv-copyable'); words.setAttribute('data-fv-ask', ''); words.append(issueWithAsk(t, () => ({where, message: text, kind, ...(facts ? {facts} : {})}))); }
         const close = button('', () => { clearTimeout(timer); noticeTimers.delete(timer); card.remove(); }, 'fv-ed-notice-close');
         close.append(icon('m4 4 8 8M12 4l-8 8')); close.setAttribute('aria-label', t('Close', '关闭'));
         tip(close, {name: t('Close', '关闭'), use: t('Dismiss this notice', '关掉这条提示')});
@@ -2267,7 +2267,10 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             const squeezed = line && line.scrollHeight > line.clientHeight + 1 && line.clientWidth < 96;
             // A sentence that carries the next step takes the line of its own when two lines in the row would cut it.
             const cut = card?.dataset.whole === 'true' && line && line.scrollHeight > line.clientHeight + 1;
-            if (keysOut || squeezed || cut) { notices.dataset.hxSpill = 'true'; element.append(notices); }
+            // With the report line under it, the sentence has one line in the row; either cut, both take the line of their own.
+            const ask = card?.querySelector('.fv-issue-ask');
+            const askCut = ask && (ask.scrollWidth > ask.clientWidth + 1 || (line && line.scrollHeight > line.clientHeight + 1));
+            if (keysOut || squeezed || cut || askCut) { notices.dataset.hxSpill = 'true'; element.append(notices); }
         }
         if (typeof MutationObserver === 'function') {
             const changed = new MutationObserver(fitNotices);

@@ -298,7 +298,7 @@ export function createStudioQueue(api, nodeId, {random = randomSeed, pollMs = 20
         }).finally(() => { refreshing = null; schedule(); });
         return refreshing;
     }
-    async function start(snapshot, {count = 1, repeat = false, seedIndex = -1, onAccepted = null, texts = null, textIndex = -1, media = null, saved = null} = {}) {
+    async function start(snapshot, {count = 1, repeat = false, seedIndex = -1, onAccepted = null, texts = null, textIndex = -1, media = null, saved = null, seconds = null} = {}) {
         if (submitting) throw new Error('submitting');
         // One prompt per line: one request for each line, each with its own text.
         if (texts) {
@@ -309,6 +309,7 @@ export function createStudioQueue(api, nodeId, {random = randomSeed, pollMs = 20
             // request's own list for every line. `saved`: each line as the box shows it, kept in the saved workflow (the
             // request's text may be expanded); null keeps the request's text.
             if (media && (!Array.isArray(media) || media.length !== texts.length)) throw new Error('invalid_media');
+            if (seconds && (!Array.isArray(seconds) || seconds.length !== texts.length)) throw new Error('invalid_texts');
             if (saved && (!Array.isArray(saved) || saved.length !== texts.length)) throw new Error('invalid_texts');
         }
         // A batch has no number of its own: every line, or every count, is one request made as it is added.
@@ -317,7 +318,7 @@ export function createStudioQueue(api, nodeId, {random = randomSeed, pollMs = 20
         if (!snapshot.output?.[nodeId]) throw new Error('missing_node');
         if ((repeat || count > 1) && !Number.isSafeInteger(snapshot.output[nodeId].inputs.seed)) throw new Error('linked_seed');
         const session = {snapshot: clone(snapshot), seedIndex, repeat, active: repeat, completed: 0, waiting: null, sending: true, onAccepted};
-        const savedLines = saved;
+        const savedLines = saved, ownSeconds = snapshot.output[nodeId].inputs.seconds;
         if (repeat) loop = session;
         adding = session; let added = 0;
         submitting = true; lastError = null; publish();
@@ -327,6 +328,9 @@ export function createStudioQueue(api, nodeId, {random = randomSeed, pollMs = 20
             for (let i = 0; i < (repeat ? 1 : count) && !session.stopped; i++) {
                 if (texts) {
                     session.snapshot.output[nodeId].inputs.text = texts[i];
+                    if (seconds) {
+                        session.snapshot.output[nodeId].inputs.seconds = typeof seconds[i] === 'number' ? seconds[i] : ownSeconds;
+                    }
                     // The saved workflow keeps the line it was made from, so reopening the work shows that text.
                     const saved = session.snapshot.workflow?.nodes?.find(row => String(row.id) === nodeId), lines = savedLines;
                     if (saved && textIndex >= 0 && Array.isArray(saved.widgets_values)) saved.widgets_values[textIndex] = lines?.[i] ?? texts[i];

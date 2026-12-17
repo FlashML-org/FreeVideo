@@ -106,6 +106,11 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
             process = processes.popen(command, env=env, stdout=stream, stderr=subprocess.STDOUT,
                                        pass_fds=(descriptor,), start_new_session=True)
         pending_error = None
+        try:
+            from .engine_exit import oom_baseline
+            oom_before = oom_baseline(process.pid)
+        except Exception:
+            oom_before = None
         receipt = FailureReceipt(command)
         failed_since = None
         try:
@@ -160,7 +165,15 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
             code = process.returncode
             if code:
                 telemetry['worker_exit'] = dict(exit_reading(code), memory=memory_sample())
-                raise WorkerExit(code, log)
+                kills = None
+                try:
+                    from .engine_exit import oom_since
+                    kills, scope = oom_since(oom_before)
+                    if kills is not None:
+                        telemetry['worker_exit'].update(oom_kills_since_start=kills, oom_scope=scope)
+                except Exception:
+                    pass
+                raise WorkerExit(code, log, oom_kills=kills)
         except BaseException as error:
             pending_error = error
             try:
@@ -264,13 +277,16 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
     from .resident_process import credit, release_idle_cache, ENV, SessionRestarted
     environment = os.environ if environment is None else environment
     released = None
-    for attempt in range(2):
+    # A kept worker is first emptied and stays (Linux); the next pass measures again and only a worker that is still
+    # in the way is stopped, as before. A pass for each: the first after nothing, one after the trim, one after the exit.
+    trimmed = False
+    for attempt in range(3):
         raw = detect()
         if released is not None:
             released_row, expected_free = released
             raw, released_row['recovery']['gpu_return'] = await_released_gpu(raw, expected_free, detect)
         encoding_stage = stage == 'before-encoding' and bool(getattr(args, 'prompt_file', None))
-        hardware, state = credit(raw, environment, reuse_encoder=encoding_stage)
+        hardware, state = credit(raw, environment, reuse_encoder=encoding_stage, keep_worker=trimmed)
         row = dict(stage=stage, raw=raw.to_dict(), adjusted=hardware.to_dict(), idle_cache=state)
         from .system import system_memory
         try:
@@ -397,16 +413,23 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
                 encoder = sum(m.get('gpu_bytes', 0) for m in models
                               if m.get('role') == 'encoder' and type(m.get('gpu_bytes')) is int)
                 bank_only = encoder < 256 * 2**20 and allocated - owned < 256 * 2**20
+                held = allocated - owned
             else:
                 bank_only = False
+                held = 0
             gpu_starved = (type(idle_gpu) is int and idle_gpu >= 256 * 2**20
                            and engine.get('resident_blocks', 0) == 0 and not bank_only)
             working_set_short = type(used) is int and used >= 0 and used + 2*2**30 > row['budget_bytes']['ram']
-            reclaim = (stage == 'after-encoding' and not attempt and encoder_idle and environment.get(ENV)
-                       and (working_set_short or mapped_commit_pressure or retention_starved or gpu_starved))
+            # An emptied worker that stays holds nothing the bank accounts for; if card memory is still allocated, only
+            # an exit is sure to return it, so the trim was not enough.
+            still_held = trimmed and held >= 256 * 2**20
+            reclaim = (stage == 'after-encoding' and environment.get(ENV)
+                       and (still_held or (not attempt and encoder_idle
+                            and (working_set_short or mapped_commit_pressure or retention_starved or gpu_starved))))
             if not reclaim:
                 return hardware, state, profile
-            reason = ('Idle encoder working set leaves insufficient model-loading room' if working_set_short
+            reason = ('Emptied worker still holds GPU memory the model bank does not account for' if still_held
+                      else 'Idle encoder working set leaves insufficient model-loading room' if working_set_short
                       else 'Idle encoder mapping leaves insufficient Windows Commit headroom' if mapped_commit_pressure
                       else 'Idle encoder GPU memory leaves the transformer no spare VRAM' if gpu_starved
                       else 'Idle encoder memory leaves the transformer rereading every weight from disk')
@@ -427,18 +450,24 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
             error.resource_planning = evidence
             impossible_capacity = any(error.details[name+'_capacity_bytes'] - error.details[name+'_reserve_bytes']
                                       < error.details[name+'_minimum_bytes'] for name in error.details['insufficient'])
-            if attempt or impossible_capacity or not state or not environment.get(ENV):
+            if (attempt and not trimmed) or impossible_capacity or not state or not environment.get(ENV):
                 suggest_alternatives(error, hardware, options)
                 raise
-        print(json.dumps(dict(event='release_idle_cache', stage=stage,
+        keep_worker = hardware.system == 'Linux' and not trimmed
+        print(json.dumps(dict(event='release_idle_cache', stage=stage, trim=keep_worker,
             reason='Cached models prevent next-stage loading; releasing them and measuring again',
             resources=row.get('resource_error', row.get('budget_bytes')))), flush=True)
         lease_scope = runtime_lock() if descriptor is None else nullcontext(descriptor)
         with lease_scope as lease:
             try:
-                row['recovery'] = release_idle_cache(environment, lease)
+                row['recovery'] = release_idle_cache(environment, lease, trim=keep_worker)
             except SessionRestarted:
                 row['recovery'] = dict(released=True, reason='Old worker already confirmed stopped')
+        if row['recovery'].get('released') is False and keep_worker:
+            # Emptied, not stopped: the worker keeps its process and CUDA context, which the video shares.
+            trimmed = True
+            continue
+        trimmed = False
         idle_gpu = (state or {}).get('reclaimable_gpu_bytes')
         if type(idle_gpu) is int and idle_gpu > 0 and row['recovery'].get('released'):
             released = (row, min(raw.vram_total, raw.vram_free + idle_gpu))
@@ -807,6 +836,8 @@ def _run(args):
             if continuation is not None:
                 from .continuation import OVERLAP_FRAMES
                 continuation = dict(continuation, new_frames=canvas['frames'] - OVERLAP_FRAMES)
+    from . import oom_guard
+    oom_guard.STREAM = True
     print(json.dumps(dict(event='compute_device', backend='CUDA', name=getattr(hardware, 'gpu_name', None),
                           uuid=getattr(hardware, 'gpu_uuid', None), vram_total_bytes=getattr(hardware, 'vram_total', None),
                           vram_free_bytes=getattr(hardware, 'vram_free', None))), flush=True)

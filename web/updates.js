@@ -1,6 +1,6 @@
 import { api } from '../../scripts/api.js';
 import { setLauncherPresent, setOfflineInstall } from './repair_hint.js';
-import { issueButton } from './issue_button.js';
+import { issueWithAsk } from './issue_button.js';
 import { userMessage } from './user_message.js';
 import './glass/library.js';
 import { hasWhatsNew } from './whatsnew_pages.js';
@@ -346,13 +346,16 @@ export function createUpdateNotice(cn, {asked = false} = {}) {
         const failed = failure === 'cancel' || failure === 'launcher' && !busy && phase !== 'review'
             || actions && launcher?.status === 'error' && !!launcher.error;
         if (failed) {
-            problem ||= issueButton(t, () => {
+            problem ||= issueWithAsk(t, () => {
                 const launcher = value?.launcher;
                 return {where: ['Update FreeVideo', '更新 FreeVideo'], message: issueText || label.textContent,
                     facts: launcher?.error ? {launcher_error: String(launcher.error), launcher_status: launcher.status, launcher_phase: launcher.phase || ''} : null};
             });
-            element.append(problem);
+            // Right after the words it is about; × stays last.
+            if (label.nextSibling !== problem) label.after(problem);
         } else problem?.remove();
+        // The bar marks the report line it holds (data-fv-ask): updates.css lays the words out around it (no :has()).
+        if (failed) element.setAttribute('data-fv-ask', ''); else element.removeAttribute('data-fv-ask');
         details.hidden = !actions;
         const media = actions && !failure && candidate ? releaseMedia(candidate) : null;
         const cover = media ? mediaAddress('available', 'poster', media) : '';
@@ -419,7 +422,7 @@ function emptyNotes(body, t) {
     // Keep what the last check returned; a failed retry then leaves the update bar as it was.
     retry.onclick = () => { retrying = true; offline = false; lastCheck = -Infinity; publish(); void checkUpdates(); };
     const row = document.createElement('div'); row.className = 'fv-release-empty-actions';
-    row.append(retry, issueButton(t, () => ({where: ['Version information', '版本信息'], message})));
+    row.append(retry, issueWithAsk(t, () => ({where: ['Version information', '版本信息'], message})));
     body.append(empty, row);
 }
 export function releaseNotesInto(body, cn, {onNews = () => {}} = {}) {
