@@ -131,3 +131,5 @@ def install_streamed_forward(model, chunk=1024, residual_offload=False):
         return MiniMaxH3TransformerOutput(sample=video, audio_sample=audio) if return_dict else (video, audio)
 
     model.forward = types.MethodType(forward, model)
+    from .dit_fast import wrap_forward
+    wrap_forward(model)
