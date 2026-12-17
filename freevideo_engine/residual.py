@@ -4,6 +4,7 @@ The container transfers ownership: passing a GPU Tensor directly to Module
 would leave it alive in Module's argument tuple throughout both sublayers.
 Copies retain dtype and shape; normalization and residual kernels are unchanged.
 """
+import threading
 import time
 import torch
 
@@ -12,6 +13,39 @@ import torch
 # a whole-stream normalization output or restored copy next to the stream
 # itself doubles the largest activation. Tiles keep one stream-sized buffer.
 ROW_TILE = 8192
+
+# The host allocator files a freed locked block under the power of two above its size and hands any block of that
+# bucket to the next request in it without comparing sizes (CachingHostAllocator get_free_block, torch 2.13): above
+# the rounding threshold a smaller block comes back for a larger request, and copies into its end are refused with
+# "invalid argument" or land outside it. The residual's size changes only between passes, so the first buffer of a
+# new size is allocated after the device has finished with the old one and the allocator's cache has been emptied.
+# Same size: nothing is touched. Smaller blocks are rounded up to their bucket and cannot come back too small.
+LOCKED_RENEW_BYTES = 1 << 20
+_last_locked_bytes = 0
+_last_locked_lock = threading.Lock()
+
+
+def _locked_block_may_be_small(nbytes, device):
+    """True when a locked buffer of `nbytes` must be left pageable: the allocator's cache could not be emptied for it.
+
+    Called before every locked residual allocation. A size other than the one the cache was last emptied for waits for
+    the device, which may still be copying into an old buffer, and empties the allocator's cache; the allocation then
+    gets a block of its own. The size is remembered only when the cache was emptied, so without the hook every
+    allocation of that size stays pageable. The same size again, or one up to LOCKED_RENEW_BYTES, touches nothing.
+    """
+    global _last_locked_bytes
+    if nbytes <= LOCKED_RENEW_BYTES:
+        return False
+    with _last_locked_lock:
+        if nbytes == _last_locked_bytes:
+            return False
+        from .torch_compat import empty_host_cache
+        if device.type == 'cuda':
+            torch.cuda.synchronize(device)
+        if not empty_host_cache(torch):
+            return True
+        _last_locked_bytes = nbytes
+        return False
 
 
 class ResidualState:
@@ -75,7 +109,7 @@ class ResidualState:
         # RTX 4070 capped at 8 GiB, 1344x768x243, second-pass steps measured
         # 108 -> 96 s with native FP8 and 99 -> 87 s with int8 projections.
         # Pageable storage remains the fallback when pages cannot be locked.
-        if self.device.type == 'cuda':
+        if self.device.type == 'cuda' and not _locked_block_may_be_small(self._nbytes(), self.device):
             try:
                 host = torch.empty(self.shape, dtype=self.dtype, device='cpu', pin_memory=True)
             except RuntimeError:
@@ -85,19 +119,29 @@ class ResidualState:
                 return host
         return torch.empty(self.shape, dtype=self.dtype, device='cpu')
 
-    def _leave_locked_pages(self, keep, error, copy=None):
+    def _nbytes(self):
+        count = 1
+        for size in self.shape:
+            count *= size
+        return count * self.dtype.itemsize
+
+    def _leave_locked_pages(self, keep, error, copy=None, rows=None):
         # A copy through the locked buffer was refused (Windows can fail a
         # queued copy with "invalid argument" when the system takes pages back).
         # Finish the queued work first, so a sticky error is raised as itself
         # rather than hidden by the retry, then continue in pageable memory,
-        # which holds the same bytes and is read back unchanged.
+        # which holds the same bytes and is read back unchanged. `rows` is how many leading rows hold staged
+        # values (None: all); only those are read back. The rest of the buffer is not read, because a locked
+        # block can be smaller than its shape says and reading its end faults the process.
         from .activation_staging import record_refusal
         record_refusal('residual', copy or ('to_device' if keep else 'to_host'), error)
         if self.device.type == 'cuda':
             torch.cuda.synchronize(self.device)
         host = torch.empty(self.shape, dtype=self.dtype, device='cpu')
-        if keep:
+        if keep and rows is None:
             host.copy_(self.host)
+        elif keep and rows:
+            host[..., :rows, :].copy_(self.host[..., :rows, :])
         self.host, self.pinned = host, False
         self.pinned_fallbacks += 1
 
@@ -134,7 +178,7 @@ class ResidualState:
         except RuntimeError as error:
             if not self.pinned:
                 raise
-            self._leave_locked_pages(keep=True, error=error, copy='to_host')
+            self._leave_locked_pages(keep=True, error=error, copy='to_host', rows=start)
             self.host[..., start:stop, :].copy_(rows)
 
     def _tile_to_device(self, start, stop):
