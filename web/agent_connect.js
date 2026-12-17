@@ -1,5 +1,5 @@
 import { plainText } from './i18n.js';
-import {issueButton} from './issue_button.js';
+import {issueWithAsk} from './issue_button.js';
 import {LANGUAGE} from './i18n.js';
 import {tip} from './autopilot_tips.js';
 // The connection method changed: an assistant connected before has to connect again once. The note shows where an
@@ -154,7 +154,7 @@ export function agentLinkMenu(t, host, anchor, {disconnect: send, steps = () => 
     host.append(menu);
     anchor.setAttribute('aria-haspopup', 'dialog'); anchor.setAttribute('aria-controls', menu.id); anchor.setAttribute('aria-expanded', 'false');
     let agent = {}, issue = null, issueText = '', failure = null, busy = false;
-    const report = message => issueButton(t, () => ({where: ['Assistant connection', '助手连接'], message, kind: failure?.code || agent?.reason || null}));
+    const report = message => issueWithAsk(t, () => ({where: ['Assistant connection', '助手连接'], message, kind: failure?.code || agent?.reason || null}));
     function render() {
         const connected = agent?.connected === true, reason = linkReason(agent, t);
         why.hidden = next.hidden = connected; why.textContent = reason?.text || ''; next.textContent = reason?.next || '';
@@ -268,7 +268,7 @@ export function agentConnectCard(t, api, shown = () => true, changed = () => {})
         const picture = pictures[!text && failures >= 3 ? 'retry' : 'copy'];
         if (button.firstChild !== picture) button.firstChild.replaceWith(picture);
         if (!text && failures >= 3) {
-            if (!issue) { issue = issueButton(t, () => ({where: ['Assistant connection', '助手连接'], message: refusal ? `${label.textContent} (HTTP ${refusal.status}${refusal.code ? ' ' + refusal.code : ''}${refusal.reason ? ' ' + refusal.reason : ''}${opened ? ', opened by ' + opened : ''})` : label.textContent, kind: refusal?.code || noAnswer})); button.after(issue); }
+            if (!issue) { issue = issueWithAsk(t, () => ({where: ['Assistant connection', '助手连接'], message: refusal ? `${label.textContent} (HTTP ${refusal.status}${refusal.code ? ' ' + refusal.code : ''}${refusal.reason ? ' ' + refusal.reason : ''}${opened ? ', opened by ' + opened : ''})` : label.textContent, kind: refusal?.code || noAnswer})); button.after(issue); }
         } else if (issue) { issue.remove(); issue = null; }
         next.hidden = !!issue;
         // Not ready does not mend by retrying: only the sentence (restart) and Report a problem stay.

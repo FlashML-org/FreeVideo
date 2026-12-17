@@ -3,6 +3,7 @@ import {phoneText, phoneFailure, jobGroups, mergePhoneJobs, retryWords, queueWor
 import {wordmark} from './wordmark.js';
 import {applyPreviewStyle, previewStyle, hintWanted, markHintSeen, onPreviewStyle} from './preview_style.js';
 import { skin } from './glass/library.js';
+import {feedbackFormURL, reportAskElement} from './report_ask.js';
 
 export function mountPhone(root) {
 const t = phoneText(navigator.language);
@@ -28,7 +29,7 @@ function renderSheet() {
     const fresh = button('phone-sheet-new', t('New chat', '新对话'), async () => {
         fresh.disabled = true;
         try { const data = await json(await dataLayer.create()); if (!data.session) throw new Error(); closeSheet(); choose(data.session); }
-        catch (error) { closeSheet(); notice(phoneFailure(error, t, ['start a new chat', '新建对话'])); }
+        catch (error) { closeSheet(); notice(phoneFailure(error, t, ['start a new chat', '新建对话']), true); }
     });
     const list = el('ul', 'phone-sheet-list');
     for (const row of convRows.some(row => row.id === convCurrent) || !convCurrent ? convRows : [{id: convCurrent}, ...convRows]) {
@@ -66,7 +67,10 @@ eye.append(icon('M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zm10 3a3 3 0 1 0 0-6
 const enter = button('phone-primary', t('Open', '进入'), () => pw.requestSubmit()); enter.disabled = true;
 field.append(password, eye); pwError.hidden = true; pwError.setAttribute('role', 'alert'); pw.append(wordmark(), el('h1', '', t('Enter password', '输入密码')), field, pwError, enter); pw.hidden = true;
 root.append(top, offline, main, warning, compose, viewer, toast, tabs, pw, sheet);
-function notice(text = '') { warning.textContent = text; warning.hidden = !text; }
+// A failed request (`report`: true) ends with the ask to send the report and "Report a problem".
+function notice(text = '', report = false) { warning.textContent = text; warning.hidden = !text; if (text && report) warning.append(...reportEntry(text)); }
+// The ask line and "Report a problem" (it opens the feedback form with the sentence in it) under a failed request.
+const reportEntry = message => [Object.assign(reportAskElement(t, 'span'), {className: 'fv-issue-ask phone-caption'}), button('phone-quiet', t('Report a problem', '提交问题'), () => globalThis.open?.(feedbackFormURL({where: 'Phone', message}), '_blank', 'noopener'))];
 function connection(ok) { offline.hidden = ok || locked; }
 function requirePassword() { if (locked) return; locked = true; document.querySelectorAll('dialog.phone-confirm').forEach(dialog => dialog.close()); viewer.querySelector('video')?.pause(); renderShell(); password.focus(); }
 // AbortSignal.any and .timeout are missing before iOS Safari 17.4 / 16 and Firefox 124 / 100, so the signals are joined by hand.
@@ -140,7 +144,7 @@ compose.onsubmit = async event => {
         if (!response.ok) throw Object.assign(new Error(), {status: response.status, data: await response.json().catch(() => null)});
         if (version === revision && input.value.trim() === text) { input.value = ''; lastSend = null; }
         await poller.poll();
-    } catch (error) { notice(phoneFailure(error, t, ['send', '发送'])); }
+    } catch (error) { notice(phoneFailure(error, t, ['send', '发送']), true); }
     finally { sending = false; grow(); }
 };
 // Large previews play their strip forward as a loop, 4 to 8 frames a second over the video's length. The position
@@ -208,7 +212,7 @@ function renderChat() {
                 const b = button('phone-quiet', approve ? t('Start', '开始') : t('Cancel', '取消'), async () => {
                     const version = revision, session = chat.session; row.querySelectorAll('button').forEach(e => e.disabled = true);
                     try { const answer = await json(await dataLayer.confirm({id: entry.id, approve, ...(session ? {session} : {})})); if (revision === version) { chat.confirms[entry.id] = answer.state; renderChat(); } await poller.poll(); }
-                    catch (error) { row.querySelectorAll('button').forEach(e => e.disabled = false); notice(phoneFailure(error, t, approve ? ['start', '开始'] : ['cancel', '取消'])); }
+                    catch (error) { row.querySelectorAll('button').forEach(e => e.disabled = false); notice(phoneFailure(error, t, approve ? ['start', '开始'] : ['cancel', '取消']), true); }
                 }); row.append(b);
             }
         } else continue;
@@ -279,7 +283,7 @@ function openResult(job) {
     const download = button('phone-primary', t('Download', '下载'), async () => {
         download.disabled = true; error.hidden = true;
         try { await saveVideo(job, {fetch: api.fetchApi, download(path, filename) { const a = el('a'); a.href = path; a.download = filename; document.body.append(a); a.click(); a.remove(); }}); }
-        catch (failure) { error.textContent = phoneFailure(failure, t, ['download', '下载']); error.hidden = false; }
+        catch (failure) { const said = phoneFailure(failure, t, ['download', '下载']); error.textContent = said; error.append(...reportEntry(said)); error.hidden = false; }
         finally { download.disabled = false; }
     });
     actions.append(el('p', 'phone-prompt', job.label), download, error); viewer.append(stage, actions); renderShell();

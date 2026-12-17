@@ -47,7 +47,7 @@ import { mediaName, uploadMedia } from './media_upload.js';
 import { MAX_MIDDLE, secondsOf, defaultTime, timeProblems, timeRange, problemText, middleNotice, middleInfo, labels as middleLabels, shown as shownTime } from './middle_frames.js';
 import { swapState, requestRows, swapMissing, withPrefix, peopleOf } from './replace_state.js';
 import { swapMissingText } from './replace_person.js';
-import { issueButton } from './issue_button.js';
+import { issueWithAsk } from './issue_button.js';
 import { attach as attachPlayer } from './glass/player_bar.js';
 import { enlarged, toggleEnlarge } from './video_enlarge.js';
 import { userMessage } from './user_message.js';
@@ -1185,7 +1185,7 @@ app.registerExtension({
                     if (status) {
                         const message = text('Could not complete. Try again.', '未完成，请重试');
                         status.dataset.error = 'true'; status.textContent = message;
-                        status.append(issueButton(text, () => ({where: ['Open editor', '打开剪辑'], message})));
+                        status.append(issueWithAsk(text, () => ({where: ['Open editor', '打开剪辑'], message})));
                     }
                 }
             } finally { if (epoch === configuration) opening.finish(); }

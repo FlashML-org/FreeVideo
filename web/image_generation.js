@@ -5,7 +5,7 @@ import {IMAGE_MODELS} from './image_view_models.js';
 import * as commands from './image_commands.js';
 import {blankDocument, orientMatrix, rasterKinds, scaleSelection} from './image_editor_engine.js';
 import {saveReport, reportIssue, showReportTip, focusReportTip, REPORT_GONE, reportFetchError} from './report_issue.js';
-import {issueButton} from './issue_button.js';
+import {issueButton, issueWithAsk} from './issue_button.js';
 import {skinSelect} from './fv_select.js';
 import {about} from './request_assets.js';
 import {createImageLoras} from './image_lora.js';
@@ -551,7 +551,7 @@ export function renderImageFailure(host, {error, report_id, stage, step, fitted,
         else { bar = doc.createElement('div'); bar.className = 'fv-actions'; }
         // Drawn as the card's other actions (Retry, Download report): their border, focus ring and press.
         if (reportable)
-            bar.append(issueButton(t, () => ({where: ['Image generation', '图像生成'], message: facts.map(([[en, zh], v]) => t(en, zh) + t(': ', '：') + v).join('\n')}), {className: 'fv-action'}));
+            bar.append(issueWithAsk(t, () => ({where: ['Image generation', '图像生成'], message: facts.map(([[en, zh], v]) => t(en, zh) + t(': ', '：') + v).join('\n')}), {className: 'fv-action'}));
         if (again) bar.prepend(again);
         // The row is shown when it holds Retry or the report button (decided from them, not by counting its children).
         if (again || reportable) card.append(bar);

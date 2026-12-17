@@ -6,7 +6,8 @@ import {createDurationField} from './editor_duration.js';
 import {createEditorReferences} from './editor_references.js';
 import {createExpandButton} from './editor_expand.js';
 import {createRequestAssets} from './request_assets.js';
-import {issueButton} from './issue_button.js';
+import {issueWithAsk} from './issue_button.js';
+import {causeSentence} from './user_message.js';
 import {pageRepair, repairButton} from './repair_hint.js';
 import {waitingText} from './chain_support.js';
 import {showEmptyPrompt} from './empty_prompt_notice.js';
@@ -278,7 +279,7 @@ export function createEditorGenbar(host, {state, t, actions, text = ''}) {
         const words = el('span', 'fv-ed-gen-note-text', text || '');
         if (text) { words.setAttribute('data-fv-tip-name', t('Message', '提示')); words.setAttribute('data-fv-tip-use', text); }
         note.replaceChildren(words);
-        if (text && where) note.append(issueButton(t, () => ({where, message: text})));
+        if (text && where) note.append(issueWithAsk(t, () => ({where, message: text})));
         if (text && !held) noteTimer = setTimeout(() => { note.hidden = true; showService(); }, where ? 20000 : 6000);
         else if (!text) showService();
     }
@@ -493,7 +494,8 @@ export function createEditorGenbar(host, {state, t, actions, text = ''}) {
         host.removeAttribute('data-note-row');
         if (!phone?.matches && !note.hidden) {
             const words = note.querySelector('.fv-ed-gen-note-text');
-            if ((words && words.scrollWidth > words.clientWidth) || input.getBoundingClientRect().width < 140) host.setAttribute('data-note-row', 'true');
+            const ask = note.querySelector('.fv-issue-ask');
+            if ((words && words.scrollWidth > words.clientWidth) || (ask && ask.scrollWidth > ask.clientWidth + 1) || input.getBoundingClientRect().width < 140) host.setAttribute('data-note-row', 'true');
         }
         const line = (phone?.matches || host.hasAttribute('data-note-row')) && !note.hidden ? Math.ceil(note.getBoundingClientRect().height) + 8 : 0;
         host.closest('.fv-editor')?.style.setProperty('--fv-ed-note-growth', `${line}px`);
@@ -613,7 +615,12 @@ export function createEditorGenbar(host, {state, t, actions, text = ''}) {
         // A specific reason is said once; the planning limits are already shown above.
         catch (error) { const result = actions.error(error, 'generate'); reason = result?.say || '';
             if (result?.say && !['chain_too_long', 'chain_part_too_short', 'chain_short_parts', 'chain_source_full', 'timed_text', 'middle_frames'].includes(result.reason)) say(result.say, false, ['Editor generation', '剪辑器生成']);
-            else if (!result && !note.textContent) { reason = t('Generation could not start. Try again; if it keeps failing, report the problem.', '生成未能开始。请重试；仍然失败时，请提交问题。'); say(reason, false, ['Editor generation', '剪辑器生成']); } }
+            else if (!result && !note.textContent) {
+                // The caught error's own cause, when it says one, goes into the sentence.
+                const cause = causeSentence(error, t);
+                reason = cause ? t('Generation could not start: {cause} Try again; if it keeps failing, report the problem.', '生成未能开始：{cause}请重试；仍然失败时，请提交问题。', { cause })
+                    : t('Generation could not start. Try again; if it keeps failing, report the problem.', '生成未能开始。请重试；仍然失败时，请提交问题。');
+                say(reason, false, ['Editor generation', '剪辑器生成']); } }
         finally { pressing.delete(key); render(); }
         return reason;
     };

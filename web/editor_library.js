@@ -1,6 +1,6 @@
 import {editorIcon} from './editor_icons.js';
 import {sourceKey} from './editor_store.js';
-import {issueButton} from './issue_button.js';
+import {issueWithAsk} from './issue_button.js';
 import {connectionLostText} from './browser_extension.js';
 import {tip} from './editor_tips.js';
 import {setAttr, setData, setHidden} from './dom_quiet.js';
@@ -179,7 +179,7 @@ export function createEditorLibrary(host, {store, t, actions, state}) {
             const asking = removal.get(row.id);
             if (asking) { container.dataset.asking = 'true'; container.append(removeStrip(row, asking)); }
         }
-        if (kind !== 'work' && row.state === 'failed' && row.reason !== 'disk_full') container.append(issueButton(t, () => ({where: LIBRARY_ISSUE, message: t('Cannot open', '无法打开'), kind: row.detail || null})));
+        if (kind !== 'work' && row.state === 'failed' && row.reason !== 'disk_full') container.append(issueWithAsk(t, () => ({where: LIBRARY_ISSUE, message: t('Cannot open', '无法打开'), kind: row.detail || null})));
         return container;
     }
     // Asked inside the card, so a list that redraws keeps the question. Only FreeVideo's copy goes; the original file stays where it is.
@@ -278,7 +278,7 @@ export function createEditorLibrary(host, {store, t, actions, state}) {
         const failed = shown.findLast(row => row.state === 'failed');
         if (failed) {
             const [text, where] = importFailure(failed.reason); message.textContent = text;
-            if (where) message.append(issueButton(t, () => ({where, message: text})));
+            if (where) message.append(issueWithAsk(t, () => ({where, message: text})));
         }
         const unread = tab === 'import' ? importUnread : 0;
         unreadable.textContent = !unread ? '' : unread === 1 ? t('1 imported file could not be read', '另有 1 个导入的文件无法读取')

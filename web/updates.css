@@ -141,3 +141,11 @@ dialog.fv-set .st-notes h4 .fv-release-fold{display:inline-flex;align-items:cent
   dialog.fv-set .st-notes .fv-release-tag{display:inline-block;max-width:none;margin:0 var(--fv-sp-8,8px) var(--fv-sp-2,2px) 0;vertical-align:1px}
 }
 .fv-release-empty-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--fv-sp-8,8px);margin-top:var(--fv-sp-8,8px)}
+/* A failed update: the words, then the report line and 提交问题 together, then the update keys; × last. Narrow: their own row. */
+.fv-update-bar[data-fv-ask]>span:first-of-type{flex:0 1 auto}
+.fv-update-bar>.fv-issue-ask-wrap{display:flex;align-items:center;gap:8px 12px;flex:0 1 auto;min-width:0;margin-right:auto;overflow:visible}
+.fv-update-bar>.fv-issue-ask-wrap>.fv-issue-ask{margin:0;min-width:0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fv-update-bar>.fv-issue-ask-wrap>.fv-issue-button{flex:none}
+@media(max-width:680px){.fv-update-bar[data-fv-ask]>span:first-of-type{flex:1 0 100%}.fv-update-bar>.fv-issue-ask-wrap{flex:1 0 100%;flex-wrap:wrap;margin-right:0}.fv-update-bar>.fv-issue-ask-wrap>.fv-issue-ask{flex:0 0 auto;max-width:100%;white-space:normal}}
+/* 0.7 shell: the navigation has no side padding, so the bar fills it without the floating panel's negative margins. */
+html[data-fv-shell=nodes] .fv-view-navigation .fv-update-bar.fv-update-bar{margin:0}

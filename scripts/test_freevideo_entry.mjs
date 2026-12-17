@@ -431,7 +431,10 @@ test('main browser entry registers both views and preserves node hooks', async t
         extension.afterConfigureGraph(); for (let i = 0; i < 10; i++) await Promise.resolve();
         assert.ok(window.__freevideoHealth.some(row => row.where === 'editor'));
         assert.equal(opened.at(-1), node, 'editor failure leaves the restored studio available');
-        const editorIssue = studioStatus.children.find(child => child.className?.includes('fv-issue-button'));
+        // The button comes with the line asking for the report (issue_button.js issueWithAsk).
+        const editorAsk = studioStatus.children.find(child => child.className?.includes('fv-issue-ask-wrap'));
+        assert.ok(editorAsk); assert.equal(editorAsk.children[0].className, 'fv-issue-ask');
+        const editorIssue = editorAsk.children.find(child => child.className?.includes('fv-issue-button'));
         assert.ok(editorIssue); assert.notEqual(editorIssue.hidden, true);
         await editorIssue.onclick();
         assert.match(issueURLs.at(-1).searchParams.get('feedback'), /Where: Open editor\nError: Could not complete\. Try again\./);

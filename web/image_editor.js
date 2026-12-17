@@ -16,7 +16,7 @@ import {jobs, ACTIVE} from './task_store.js';
 import {confirmStop, startJobSources} from './task_float.js';
 import {saveToWorks} from './image_works.js';
 import {listenDialogKey} from './dialog_keys.js';
-import {issueButton} from './issue_button.js';
+import {issueWithAsk} from './issue_button.js';
 import {userMessage} from './user_message.js';
 import {skinSelect} from './fv_select.js';
 
@@ -1915,7 +1915,7 @@ async function openImageEditorNow({source = null, name = source || '', target = 
     function message(text, where = null, error = null) {
         clearInterval(workingTimer); workingTimer = null;
         status.textContent = text;
-        if (text && where) status.append(issueButton(t, () => ({where, message: error?.message || text})));
+        if (text && where) status.append(issueWithAsk(t, () => ({where, message: error?.message || text})));
         clearTimeout(messageTimer);
         if (text) messageTimer = setTimeout(() => { status.textContent = ''; }, where ? 20000 : 5000);
     }

@@ -2,7 +2,7 @@ import { api } from '../../scripts/api.js';
 import { outputDownloadURL, checkedDownload, anchoredNotice, unreadableVideoText } from './output_download.js';
 import { shareButton } from './share.js';
 import { canExtend, extendText, extendSourceProblem, extendSourceState } from './studio_extend.js';
-import { issueButton } from './issue_button.js';
+import { issueWithAsk } from './issue_button.js';
 import { savedSettings, differs } from './result_reuse.js';
 import { filledReceipt, undoable } from './reuse_media.js';
 import { REPORT_GONE } from './report_issue.js';
@@ -130,7 +130,7 @@ export function secondPassAction(t, run) {
             // The caller has shown the cause; the tooltip and the report carry the error itself.
             const said = error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? '');
             button.title = said ? `${label.textContent}\n${said}` : label.textContent;
-            problem = issueButton(t, () => ({where: ['Second pass', '二采'], message: said || label.textContent}));
+            problem = issueWithAsk(t, () => ({where: ['Second pass', '二采'], message: said || label.textContent}));
             button.after(problem);
         } finally { button.removeAttribute('aria-busy'); }
     };
@@ -161,7 +161,7 @@ function deleteAction(t, remove) {
         catch (error) {
             problem.textContent = userMessage(error, t, t('Could not delete. Try again.', '未能删除，请重试。')); problem.hidden = false;
             if (error.reportable !== false) {
-                problemIssue = issueButton(t, () => ({where: ['Delete creation', '删除作品'], message: error?.message || problem.textContent}));
+                problemIssue = issueWithAsk(t, () => ({where: ['Delete creation', '删除作品'], message: error?.message || problem.textContent}));
                 problem.after(problemIssue);
             }
         }
@@ -395,7 +395,7 @@ export function resultActions(record, t, {diagnostic = null, secondPass = null, 
         let problem;
         const fault = () => {
             problem?.remove();
-            problem = issueButton(t, () => ({where: ['Extend video', '延长视频'], message: label.textContent}));
+            problem = issueWithAsk(t, () => ({where: ['Extend video', '延长视频'], message: label.textContent}));
             button.after(problem);
         };
         // Only a video the server says is gone keeps the issue button; a check that could not finish just retries.
@@ -445,7 +445,7 @@ export function resultActions(record, t, {diagnostic = null, secondPass = null, 
                 gone = Boolean(error?.gone); report.dataset.state = 'error';
                 text.textContent = gone ? t(...REPORT_GONE) : t('Report unavailable · retry', '报告暂不可用 · 重试');
                 if (!gone) {
-                    problem = issueButton(t, () => ({where: ['Diagnostic report', '诊断报告'], message: text.textContent}));
+                    problem = issueWithAsk(t, () => ({where: ['Diagnostic report', '诊断报告'], message: text.textContent}));
                     report.after(problem);
                 }
             }

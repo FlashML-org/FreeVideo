@@ -3,6 +3,7 @@
 // Every view is a modal <dialog> today, and everything outside the topmost modal is inert, so the window is a
 // manual popover that lives inside the topmost open modal dialog (or the body) and moves along as views change.
 import { isNetworkTypeError, connectionLostText } from './browser_extension.js';
+import { stopFailedText } from './user_message.js';
 import { api } from '../../scripts/api.js';
 import { app } from '../../scripts/app.js';
 import { jobs, imageSource, progressSource, chainSource, queueSource, journalSource, ACTIVE, FINAL, queuedRewriteWords } from './task_store.js';
@@ -885,7 +886,7 @@ export function installTaskFloat() {
         if (k === 'keep') { ask = null; drawSheet(); card.focus({preventScroll: true}); }
         else if (k === 'stop') {
             const id = ask; ask = null; drawSheet();
-            try { await jobs.cancel(id); } catch (error) { ask = id; stopError = isNetworkTypeError(error) ? connectionLostText(t) : t('Could not stop. Try again; if it keeps failing, report the problem.', '没有停止成功。请重试；仍然失败时，请提交问题。'); draw(); }
+            try { await jobs.cancel(id); } catch (error) { ask = id; stopError = isNetworkTypeError(error) ? connectionLostText(t) : stopFailedText(error, t); draw(); }
         } else if (k === 'dismiss') { const id = failCard; failCard = null; if (id) jobs.dismiss(id); draw(); }
         else if (k === 'go') { const target = rows.find(r => r.id === button.dataset.id); if (target) { const visit = failCard === target.id; failCard = null; await expandTo(target, {visit}); } }
     });

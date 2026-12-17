@@ -18,7 +18,7 @@ import { createUpdateNotice, createVersionInfo, productVersion } from './updates
 import { createPortNotice } from './port_notice.js';
 import { downloadSavedReport, focusReportTip, hideReportTip, reportIssue, reportTipClosed, showReportTip } from './report_issue.js';
 import { reportSource } from './report_source.js';
-import { issueButton } from './issue_button.js';
+import { issueWithAsk } from './issue_button.js';
 import { skinSelect } from './fv_select.js';
 import { loraMenu } from './lora_menu.js';
 import { createPreviewScene } from './preview_scene.js?v=20261115-still';
@@ -1045,7 +1045,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     let enhanceBusy = () => '';
     // Whether this video's voice comes from the prompt: not while a sound file is used as is (set once that state exists).
     let voiceFromPrompt = () => true;
-    const enhancer = createPromptEnhancer({node, input: prompt, editor: promptEditor, api, t, starter, issueButton, busyReason: line => enhanceBusy(line),
+    const enhancer = createPromptEnhancer({node, input: prompt, editor: promptEditor, api, t, starter, issueButton: issueWithAsk, busyReason: line => enhanceBusy(line),
         speech: () => voiceFromPrompt(),
         // One rewrite runs at a time, so the subjects of the text it was given are the ones its numbers refer to.
         // Placeholders of media taken out or turned off name nothing the model is given: left out, as in the request.
@@ -2206,7 +2206,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         for (const node of status.childNodes) { if (node.nodeType === 3 || node.matches?.('.fv-keep, .fv-keep-run')) words += node.textContent; else break; }
         return words;
     };
-    const statusIssue = issueButton(t, () => ({where: ['Generate', '生成'], message: statusWords()}), {className: 'fv-status-issue', route: reportRoute});
+    const statusIssue = issueWithAsk(t, () => ({where: ['Generate', '生成'], message: statusWords()}), {className: 'fv-status-issue', route: reportRoute});
     function fault(text) { status.dataset.error = 'true'; status.textContent = text; status.append(statusIssue); }
     // Russian and Ukrainian: whatever writes the status line, its short words are held to the next word (holdShortWordsIn).
     // Only this line is watched; holding again finds nothing new, so the watch settles after one pass.

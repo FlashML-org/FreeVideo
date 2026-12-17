@@ -2,7 +2,7 @@
 import { pageLanguage } from './i18n.js';
 import { BUSY_TASKS } from './busy_tasks.js';
 import { saveReport, reportIssue, showReportTip, focusReportTip, REPORT_GONE, reportFetchError } from './report_issue.js';
-import { issueButton } from './issue_button.js';
+import { issueWithAsk } from './issue_button.js';
 import { previewStyle, loadPreviewStyle, onPreviewStyle, hintWanted, markHintSeen, sheetLayout } from './preview_style.js';
 const css = document.createElement('link');
 css.rel = 'stylesheet'; css.href = new URL('./generation_progress.css', import.meta.url).href;
@@ -518,7 +518,7 @@ export function createDiagnosticReportControl(t, {api = null, fallback = null, t
             if (current === revision && gone) report.textContent = t(...REPORT_GONE);
             else if (current === revision) {
                 report.textContent = t('Report unavailable · retry', '报告暂不可用 · 重试');
-                problem = issueButton(t, () => ({where: ['Diagnostic report', '诊断报告'], message: report.textContent}));
+                problem = issueWithAsk(t, () => ({where: ['Diagnostic report', '诊断报告'], message: report.textContent}));
                 report.after(problem);
             }
         } finally { if (current === revision) report.disabled = gone; }

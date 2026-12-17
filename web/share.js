@@ -4,7 +4,7 @@ import {effortName, resultEffort} from './sampling_effort.js';
 import {fontCSS as bundledFontCSS, fontLoaded, loadFont} from './fonts.js';
 import {shareLayout} from './share_layout.js';
 import {videoUnavailableText} from './studio_extend.js';
-import {issueButton} from './issue_button.js';
+import {issueWithAsk} from './issue_button.js';
 import {attach as attachPlayer} from './glass/player_bar.js';
 import {userMessage} from './user_message.js';
 import {exportKeepsWorkflow, workflowToggle} from './output_download.js';
@@ -120,7 +120,7 @@ export async function openShare(record,t){
     preview.append(player,canvas);const playBar=attachPlayer(player,preview,{t,click:true,volume:true});playBar.element.classList.add('fv-player-over','fv-player-on-dark');playBar.element.hidden=true;
     panel.append(preview);
     const footer=el('footer','fv-share-footer'),message=el('span','fv-share-status');message.setAttribute('role','status');
-    const problem=issueButton(t,()=>({where:['Share','分享'],message:message.textContent}));problem.hidden=true;
+    const problem=issueWithAsk(t,()=>({where:['Share','分享'],message:message.textContent}));problem.hidden=true;
     const say=(text,fault=false)=>{message.textContent=text;problem.hidden=!fault||!text;if(fault&&text)dialog.dataset.error='true';else delete dialog.dataset.error;};
     const save=button(t('Save image','保存分享图'),download,'fv-primary');save.disabled=true;
     const cancel=button(t('Cancel','取消'),()=>exportRequest?.abort());cancel.hidden=true;
