@@ -2,37 +2,37 @@
   "schema": 1,
   "product_version": "0.7.0",
   "en": {
-    "summary": "This version replaces the node view with FreeVideo's own page and an infinite canvas, continues videos after a restart, adds an automatic-update switch and model reuse in Settings, and no longer installs ComfyUI.",
+    "summary": "Infinite canvas, a newly optimized standalone FreeVideo model scheduler, and improvements to interaction and experience throughout.",
     "changes": [
-      "New page: FreeVideo opens its own page with five tabs: Create, Images, Canvas, Edit and Autopilot. ComfyUI is no longer started.",
-      "Infinite canvas: Each creation is a card that can be moved, zoomed and connected. A connection between cards sets a reference and states what it is used for; it can be switched off. On a narrow window the cards are shown as a list. Several canvases can be created, renamed, copied and deleted; deleted canvases stay in Recently deleted. Earlier videos and pictures dropped on a canvas become cards with their original settings.",
-      "Running on the canvas: Generate one card, the selected cards or all of them, with progress and previews on each card. Several video cards can form a sequence; after one is changed, only it and the cards after it run again. Each run adds a version that can be compared and chosen, and a sequence can be sent to Edit.",
-      "Failures: Every failure message ends by inviting you to send a diagnostic report, with a Report a problem key. When a video runs out of graphics memory, it is retried once with a placement that keeps less on the card. When decoding produces an unusable result, the decoder's model files are checked and the decode runs again without compilation.",
-      "Continuing after a restart: Videos being made or waiting when FreeVideo closes continue when it starts again, from the steps already saved. Music, voice separation and voice changes that were running are queued again.",
-      "Create panel and Images: In a batch with one prompt per line, a line can end with its own length, such as [8s]; each line shows its length, and a line outside the allowed range is named before anything is queued. LoRA rows show the name, strength and trigger words. Picture generation accepts up to 32 LoRAs with strengths from −100 to 100, as video does, and any number of waiting pictures.",
-      "Speed: While FreeVideo stays open, later videos are planned with the same memory as the first and run as fast. Videos made one after another with the Fast quality or a LoRA no longer load the video model again each time. On Linux with RTX 50 series cards, each video generation step runs faster; the output is unchanged.",
-      "Autopilot and characters: With Auto canvas on, Autopilot shows a film's canvas cards in the conversation and names the canvas after the film. A character picture is one 1×4 sheet: close-up, front, side and back.",
-      "Installation and models: New installations no longer include ComfyUI. The first installation sets up only the environment and opens FreeVideo; the video model downloads from the creation panel the first time it is needed, or from the launcher's Models page, where Offline install or Use existing models can also be chosen. Existing installations keep their folders, creations, settings, models and LoRAs where they are. Settings · Models can reuse model files already on this computer, add an existing model folder, and move models to another location with its free space shown.",
-      "Updates: A new Automatic updates switch, asked once. On Windows, errors while cleaning up temporary build folders no longer stop an update. Going back to an earlier version keeps up to four versions, and the version left is not installed again automatically. An update waits while models download.",
-      "Same seed: A video made with the same seed and settings differs slightly from the one made with 0.6.",
-      "Node view: The node view is replaced by the infinite canvas. Creations can be opened on a canvas, and canvases can be saved and opened. Using FreeVideo as a ComfyUI custom node and running your own ComfyUI workflows are no longer available."
+      "New page: The five tabs Create, Images, Canvas, Edit and Autopilot are all in FreeVideo's own page, and ComfyUI is no longer started.",
+      "Infinite canvas: Each creation is a card that can be moved, zoomed and connected. A connection sets a reference and states what it is used for, and it can be switched off on its own. Canvases can be created, renamed, copied and deleted; deleted canvases stay in Recently deleted. Earlier videos or pictures dropped on a canvas become cards with their original settings. On a narrow window the cards are shown as a list. Text, pictures and LoRAs can also be placed on the canvas as cards and connected to video cards.",
+      "Running on the canvas: Generate one card, the selected cards or all of them, with progress and previews shown on the cards. Several video cards can form a sequence; after one of them is changed, only it and the cards after it run again. Each run keeps a version that can be compared and chosen, and a sequence can be sent to Edit.",
+      "Continuing after a restart: Videos being made or waiting when FreeVideo closes continue from the steps already saved when it starts again. Music, voice separation and voice changes that were running are queued again.",
+      "Create panel and Images: In Batch · one prompt per line, a line can end with [8s] to set its own length, and a line outside the allowed range is named before anything is added. LoRA rows show the name, strength and trigger words. Picture generation accepts up to 32 LoRAs with strengths from −100 to 100, as video does, and the number of waiting pictures is no longer limited.",
+      "Autopilot and characters: With Auto canvas on, a film's canvas cards appear in the conversation, and the canvas is named after the film. A character picture is now one 1×4 sheet: close-up, front, side and back.",
+      "Model scheduling and speed: On Linux, while FreeVideo stays open, later videos no longer get slower one after another. Videos made one after another with the Fast quality or a LoRA no longer load the video model again each time.",
+      "Installation and models: The first installation sets up only the environment and then opens FreeVideo. The video model downloads the first time it is needed; it can also be installed on the launcher's Models page, where Offline install or Use existing models can be chosen. Existing installations keep their folders, creations, settings, models and LoRAs as they are. Settings → Models can reuse model files already on this computer and move models to another location. The launcher's Models page lists each model's install location and license.",
+      "Failures: When a video runs out of graphics memory, it is retried once automatically in a way that uses less of it. When a decode result is unusable, the decoder's files are checked and the decode runs once more. Every failure message has a Report a problem key for sending a diagnostic report.",
+      "Updates: A new Update automatically switch, asked about the first time. While models download, an update waits until they finish. On Windows, errors while cleaning up temporary folders no longer stop an update. Going back to an earlier version keeps up to four versions, and the version just left is not installed again automatically.",
+      "Same seed: A video made with the same seed and settings differs slightly from one made with 0.6.",
+      "Node view: The node view is replaced by the infinite canvas, and canvases can be saved and opened. FreeVideo can no longer be used as a ComfyUI custom node, and your own ComfyUI workflows no longer run in it."
     ]
   },
   "zh": {
-    "summary": "这一版用 FreeVideo 自己的页面和无限画布取代了节点视图，重启后会接着生成未完成的视频，设置里新增自动更新开关和模型复用，新安装不再包含 ComfyUI。",
+    "summary": "无限画布功能，全新优化的 FreeVideo 独立模型调度，全方位优化用户交互与体验。",
     "changes": [
-      "新页面：FreeVideo 打开自己的页面，有创作、图像、无限画布、剪辑和 AI 全自动五个页签，不再启动 ComfyUI。",
-      "无限画布：每个作品是一张卡片，可以拖动、缩放和连线。卡片之间的连线用来指定参考并写明用途，可以单独关闭。窗口较窄时，卡片以列表显示。可以新建、改名、复制和删除画布，删除的画布保留在“最近删除”里。把以前的视频或图片拖到画布上，会变成带原设置的卡片。",
-      "画布上生成：可以生成一张、选中的几张或全部卡片，进度和预览显示在卡片上。几张视频卡可以编成片段，改了其中一张后，只重新生成它和它之后的卡片。每次生成都会增加一个版本，可以比较和挑选，片段可以送到剪辑。",
-      "失败处理：每条失败提示末尾都会邀请发送诊断报告，并附“提交问题”键。视频生成时显存不足，会改用占用显存更少的放置方式自动重试一次。解码得到不可用的结果时，会先检查解码器的模型文件，再改用不经编译的方式重新解码一次。",
+      "全新页面：创作面板、图像视图、无限画布、剪辑视图和 AI 全自动五个页签，都在 FreeVideo 自己的页面里，不再启动 ComfyUI。",
+      "无限画布：每个作品是一张卡片，可以拖动、缩放和连线；连线用来指定参考并写明用途，也可以单独关闭。可以新建、改名、复制和删除画布，删除的画布保留在“最近删除”里。以前的视频或图片拖到画布上，会变成带原设置的卡片。窗口较窄时，卡片以列表显示。文字、图片和 LoRA 也可以作为卡片放在画布上，连到视频卡使用。",
+      "画布上生成：可以生成一张、选中的几张或全部卡片，进度和预览显示在卡片上。几张视频卡可以编成片段，改了其中一张，只重新生成它和它之后的卡片。每次生成都保留一个版本，可以比较和挑选；片段可以送到剪辑。",
       "重启后接着生成：FreeVideo 关闭时正在生成或排队的视频，再次启动后从已保存的步数接着生成；正在进行的配乐、人声分离和换声会重新排队。",
-      "创作面板与图像：批量“每行一条提示词”时，可以在行尾写 [8s] 单独设定该行时长，每行都会显示时长；有行超出范围时，会在添加前指出是第几行。LoRA 每行显示名称、强度和触发词。生成图片可以使用最多 32 个 LoRA，强度范围为 −100 到 100，与视频相同；等待中的图片数量不再受限。",
-      "速度：FreeVideo 不关闭时，之后的视频按与第一个相同的内存规划，速度不再变慢；连续用“极速”档或 LoRA 生成视频，不再每次重新加载视频模型。在 Linux 上使用 RTX 50 系列显卡时，视频生成的每一步更快，生成结果不变。",
-      "AI 全自动与角色：打开“自动画布”后，一部片子的画布卡片会显示在对话里，画布以片名命名。角色图改为一张 1×4 的图：脸部特写、正面、侧面和背面。",
-      "安装与模型：新安装不再包含 ComfyUI。首次安装只准备运行环境并打开 FreeVideo；视频模型在第一次需要时从创作面板下载，也可以在启动器的“模型”页安装，该页也可以选择“离线包安装”或“使用已有模型文件夹”。已有的安装保留原来的文件夹、作品、设置、模型和 LoRA。设置 → 模型可以复用这台电脑上已有的模型文件、添加已有的模型文件夹，并把模型移到其他位置，同时显示该位置的剩余空间。",
-      "更新：新增“自动更新”开关，首次会询问。在 Windows 上，清理临时构建文件夹时出现的错误不再中断更新。退回旧版本时最多保留四个版本，退回后不会自动重新安装刚离开的版本。模型下载期间，更新会等待下载完成。",
+      "创作面板与图像：批量“每行一条提示词”时，可以在行尾写 [8s] 单独设定该行时长，超出范围的行会在添加前指出。LoRA 每行显示名称、强度和触发词。生成图片最多可用 32 个 LoRA，强度范围 −100 到 100，与视频相同；等待中的图片数量不再受限。",
+      "AI 全自动与角色：打开“自动画布”后，一部片子的画布卡片显示在对话里，画布以片名命名。角色图改为一张 1×4 的图：脸部特写、正面、侧面和背面。",
+      "模型调度与速度：在 Linux 上，FreeVideo 不关闭时，之后的视频不再一个比一个慢；连续用“极速”档或 LoRA 生成，不再每次重新加载视频模型。",
+      "安装与模型：首次安装只准备运行环境，装完直接进入 FreeVideo。视频模型在第一次需要时下载，也可以在启动器的“模型”页安装，或选择离线包、已有模型文件夹。已有安装的文件夹、作品、设置、模型和 LoRA 原样保留。设置 → 模型可以复用这台电脑上已有的模型文件，也可以把模型移到其他位置。启动器的“模型”页列出各模型的安装位置和许可证。",
+      "失败处理：视频生成时显存不足，会改用占用显存更少的方式自动重试一次；解码结果不可用时，会检查解码器文件后重新解码一次。每条失败提示都附“提交问题”键，可以发送诊断报告。",
+      "更新：新增“自动更新”开关，首次会询问。模型下载期间，更新会等下载完成。在 Windows 上，清理临时文件夹出错不再中断更新。退回旧版本时最多保留四个版本，退回后不会自动重新装回刚离开的版本。",
       "同一种子：使用同一种子和设置生成的视频，与 0.6 生成的会略有不同。",
-      "节点视图：节点视图由无限画布取代。作品可以在画布中打开，画布本身可以保存和打开。不再提供把 FreeVideo 作为 ComfyUI 自定义节点使用，以及运行自己的 ComfyUI 工作流。"
+      "节点视图：节点视图由无限画布取代，画布可以保存和打开。不再支持把 FreeVideo 作为 ComfyUI 自定义节点使用，也不再运行自己的 ComfyUI 工作流。"
     ]
   },
   "history": [

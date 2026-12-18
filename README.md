@@ -19,6 +19,7 @@ https://github.com/user-attachments/assets/ecda7d0d-7fbe-4e0c-8c29-8f3315bafc15
 
 ## News
 
+- **2026-12-18** · **[v0.7.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.0): Infinite canvas and a newly optimized standalone FreeVideo model scheduler.**
 - **2026-11-16** · **[v0.6.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.6.0): a new interface.** The interface was redesigned, every running and queued video and picture can be managed from any page, and privacy protection is stronger.
 - **2026-11-10** · **[v0.5.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.5.0): H3 Image.** Pictures up to 16 MP locally, from 8 GB of VRAM.
 - **2026-10-13** · **[v0.4.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.4.0): AI agents, minute-long videos and an editing view.** An AI agent such as Claude Code or Codex can make videos on its own, videos can run over a minute, and they can be edited on a timeline.

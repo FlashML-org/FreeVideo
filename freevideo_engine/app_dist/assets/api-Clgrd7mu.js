@@ -1,1 +1,0 @@
-export{Wa as openProduction}from"./opening-CfcxVSCd.js";

@@ -19,6 +19,7 @@ https://github.com/user-attachments/assets/ecda7d0d-7fbe-4e0c-8c29-8f3315bafc15
 
 ## 更新动态
 
+- **2026-12-18** · **[v0.7.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.0)：无限画布，全新优化的 FreeVideo 独立模型调度。**
 - **2026-11-16** · **[v0.6.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.6.0)：全新界面。** 界面重新设计，正在生成和排队的视频与图片在任何页面都可以查看和管理，隐私保护进一步加强。
 - **2026-11-10** · **[v0.5.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.5.0)：H3 Image 生图。** 8GB 显存起，可在本机生成最高 16 MP 的图片。
 - **2026-10-13** · **[v0.4.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.4.0)：AI Agent、分钟级长视频和剪辑视图。** Claude Code、Codex 等 AI Agent 可以自行生成视频，视频长度可超过一分钟，并可在时间线上剪辑。

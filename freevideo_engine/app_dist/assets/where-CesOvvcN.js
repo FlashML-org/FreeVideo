@@ -1,0 +1,1 @@
+export{Vi as goTo,Hi as placeOf,Ui as placeWord}from"./opening-DYJ1vTUG.js";
