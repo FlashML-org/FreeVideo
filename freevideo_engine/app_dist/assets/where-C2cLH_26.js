@@ -1,1 +1,0 @@
-export{Bi as goTo,Vi as placeOf,Hi as placeWord}from"./opening-CMB63CKY.js";
