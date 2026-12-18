@@ -6,6 +6,9 @@ def get_backend(name='cuda', *, torch_module=None):
     if name == 'cuda':
         from .cuda import CUDABackend
         return CUDABackend(torch_module=torch_module)
+    if name == 'rocm':
+        from .rocm import ROCmBackend
+        return ROCmBackend(torch_module=torch_module)
     if name == 'mps':
         from .mps import MPSBackend
         return MPSBackend(torch_module=torch_module)

@@ -36,7 +36,7 @@ def identity(hardware, versions=None):
     return dict(schema_version=1,
                 hardware={k: v for k, v in hardware.to_dict().items() if k in (
                     'gpu_name', 'capability', 'vram_total', 'system', 'torch_version',
-                    'cuda_version', 'gpu_uuid', 'driver_version')},
+                    'cuda_version', 'gpu_uuid', 'driver_version', 'hip_version', 'gpu_arch')},
                 python=str(Path(sys.executable).resolve()),
                 fa4_overlay_sha256=hashlib.sha256(overlay.read_bytes()).hexdigest() if overlay.is_file() else None,
                 packages=versions if versions is not None else package_versions(),
