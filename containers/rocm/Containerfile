@@ -32,6 +32,8 @@ RUN sed -E '/^(torch|torchvision|torchaudio)$/d; /^comfyui-workflow-templates/d'
     && python -m pip check \
     && python -m pip freeze --all > /opt/environment.txt
 COPY . /opt/freevideo
+ARG SOURCE_FINGERPRINT=unknown
+LABEL org.freevideo.source-fingerprint=$SOURCE_FINGERPRINT
 ENV PYTHONPATH=/opt/freevideo FREEVIDEO_VDN_ROOT=/opt/vdn \
     FREEVIDEO_COMFY_ROOT=/opt/h3-text-encoder FREEVIDEO_HOME=/state/home \
     FREEVIDEO_MODEL_ROOT=/models HOME=/state/home TRITON_CACHE_DIR=/state/triton \

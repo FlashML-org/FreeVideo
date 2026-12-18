@@ -1,0 +1,1958 @@
+{
+  "total_bytes": 49637108694,
+  "files": [
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/00.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "77c9428a717dbdbbae446862f2722baf1f198a1d",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/00.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/00.safetensors",
+      "bytes": 4456040,
+      "sha256": "5f8393a55e4508b4f03a2325848cf74fa854dfdf84a0d949e9614079acd2bf80",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/00.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/01.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "dfd480bdf8041f8ba74465d32f104f9685763f9c",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/01.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/01.safetensors",
+      "bytes": 4456040,
+      "sha256": "77bb900f64a824f59337498db5734c60f5c63517dca576c1b41a08db81cdc122",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/01.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/02.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "1c730fe64d2b7fb0512b67c2f70771af3968df27",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/02.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/02.safetensors",
+      "bytes": 4456040,
+      "sha256": "14e9486da0c80467e24aeb11ac95c0cef3c8de3ce6726d65c4568ab5a50c1011",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/02.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/03.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "11480db17c315d45914dacc27dd5715a1dd4a9b5",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/03.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/03.safetensors",
+      "bytes": 4456040,
+      "sha256": "4d3bad61fc4cb241a4c4ffca7be68fdcf6d39df2d92696ee509a84f35cb2d7fa",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/03.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/04.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "131065d5fd05caea94203056f678b224a1b935f0",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/04.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/04.safetensors",
+      "bytes": 4456040,
+      "sha256": "6d70b16a07e8567cb46662515d50ace7cadda46a1e261d209a6c87fad9fe7526",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/04.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/05.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "1f11a7f14703fdda5555152d548e7b2abf017a94",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/05.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/05.safetensors",
+      "bytes": 4456040,
+      "sha256": "9a24951daec182dddb6ce26bd6d126f61dc6d2bf18b8b79d4a70acf58a4170e9",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/05.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/06.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "f76af5c9527b8eaa1aea94508638445000b9dfb7",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/06.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/06.safetensors",
+      "bytes": 4456040,
+      "sha256": "85914eb7fce42adcd50099cea5b94ce2bad2b5cb79801a35ee50a9937adc2417",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/06.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/07.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "232ad658aeb9645c19a126b5979c72749e29960b",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/07.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/07.safetensors",
+      "bytes": 4456040,
+      "sha256": "70c91870a43f75433a138d1b25512101411d9be9b8cb0ea698c80d608fdf35ce",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/07.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/08.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "4ef456d6c0336ec3e5bcc6078e4f84e7c60ae746",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/08.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/08.safetensors",
+      "bytes": 4456040,
+      "sha256": "6ea4f9049e4d122f4b2a3605693303a4d641eee51761a40c2051cbe55e4a272e",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/08.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/09.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "a27fee68b93961115039e97598f9d3720fb01b2b",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/09.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/09.safetensors",
+      "bytes": 4456040,
+      "sha256": "27cf9a8e782978097d4f2f03dd1850c7fab6ca5fd26b07c862ff0ea2ca38f434",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/09.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/10.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "18ffb0b6c9ad19368932db072ffb41e7c22a4998",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/10.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/10.safetensors",
+      "bytes": 4456040,
+      "sha256": "c1ec60a934fc204428cd9024055d00f7fa47d3559df59d2d7027ebf7ccb7701e",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/10.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/11.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "85c75c960fa9c721eb3581a2f589cecb983505bc",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/11.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/11.safetensors",
+      "bytes": 4456040,
+      "sha256": "b8e355d21647fa4e469751adaea39f06d62ed199a2992ac72ac5c90770d1d568",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/11.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/12.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "05c718b945cae1f8c0ba2697eb2bfacb706f4eef",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/12.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/12.safetensors",
+      "bytes": 4456040,
+      "sha256": "a5d354c48003a089291691bf56d4331706a472f648bb62912cc8af409c25578e",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/12.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/13.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "3c8e96af93458073b955309c41832b6126f883a0",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/13.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/13.safetensors",
+      "bytes": 4456040,
+      "sha256": "4122d04f791a8016ff49dfd231882f74687b82b1c9a06a10a880ef59bf2a7d69",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/13.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/14.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "75595e21257872108e97627e1ab25dca3dd9e52e",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/14.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/14.safetensors",
+      "bytes": 4456040,
+      "sha256": "ee95aa1af4119eae75a1a0ccfd2025e027c86d8b7d2b3df3250c25a8bd138b74",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/14.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/15.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "793ce59c774a86244aca253579593074993442a6",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/15.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/15.safetensors",
+      "bytes": 4456040,
+      "sha256": "b89596e56262b0df121edb2326a28686440648ddcc1127412338a0d55d98899d",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/15.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/16.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "64498d2a9e2fe63ad1828037c2e0a2da80f97293",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/16.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/16.safetensors",
+      "bytes": 4456040,
+      "sha256": "1e7be09355ee83361a728cd36c8afb8ab8ab37ebe4b51b52f8229a4cb3d1f1ed",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/16.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/17.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "451895180b7ee2cd32aef1c116361ed7b58947d6",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/17.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/17.safetensors",
+      "bytes": 4456040,
+      "sha256": "78244289bb051cceb4dace8bce6e067142084cee5e8d553a762295d5cb9f334f",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/17.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/18.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "37abc6ecbc1ccf4b6c035042e23b69c75f84bcd4",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/18.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/18.safetensors",
+      "bytes": 4456040,
+      "sha256": "59ca9c3c668d2e9ed20604795a174ae6ddee215fee748e487dc82ee23b534ad2",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/18.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/19.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "c81e4320d0f86b7b54c2580e4a0a990ca88c7414",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/19.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/19.safetensors",
+      "bytes": 4456040,
+      "sha256": "d0a9deb167d4ac5d7f411a5dd14909138b09c8061755f84e5e3f1378b9dcf894",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/19.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/20.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "f17d747543ec43f77c0b6553322754e44f41322b",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/20.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/20.safetensors",
+      "bytes": 4456040,
+      "sha256": "40feb488ac29ba6e99cf1fff1b9d4b9078a422449e648f24553d3ec93fee6530",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/20.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/21.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "ee22b9f41f011b395c0df07fc4185cff09c87c49",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/21.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/21.safetensors",
+      "bytes": 4456040,
+      "sha256": "cd1a3c5737e3a82f15d79d3f37ba3df3c0430c3a6df832752826e786b6893b59",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/21.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/22.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "ce2d885cb03cbeda3f0bafa35d4e33a1239a1dd0",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/22.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/22.safetensors",
+      "bytes": 4456040,
+      "sha256": "935c5019a9862e16f94920090040d7b09ba7ef786678ca453aacc91bd7e2d67e",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/22.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/23.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "c0e405d383e66b54f05f72de81595a6129fe551c",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/23.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/23.safetensors",
+      "bytes": 4456040,
+      "sha256": "5215c662929c9a036155a21726d9b6775644bccd0cefaca79477b4c65fadf3b6",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/23.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/24.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "3103dc4fbbe670dc497eaf418428844a4ef04ce4",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/24.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/24.safetensors",
+      "bytes": 4456040,
+      "sha256": "8c651e18158f3c70e9e335b18962ee0a1f1843b6d040630dceb3e979440c657c",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/24.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/25.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "fa1601ef5d80b5a9501587e69bf2ae196889993b",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/25.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/25.safetensors",
+      "bytes": 4456040,
+      "sha256": "530db57adcf090f8fe18e282373fca02fa3ad13820a2075c804344d6bad732ed",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/25.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/26.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "6678f58644a702da505bcec32bbcdc0425e280be",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/26.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/26.safetensors",
+      "bytes": 4456040,
+      "sha256": "de0e8a74e0b02a9d2122f0d461311b0f6b8645aef362ff37aab529ef92c3070a",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/26.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/27.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "d11debce7659020fb384b0c07d6e4711c9f01649",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/27.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/27.safetensors",
+      "bytes": 4456040,
+      "sha256": "51b073c5b5c60fa7154c94ac5e7e1c52fbdb9b1078c889d9a73654dbf6973141",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/27.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/28.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "ca2375b8d7c4e819fd763b2bd197239b13e9af3d",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/28.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/28.safetensors",
+      "bytes": 4456040,
+      "sha256": "6ea5a5e0449409acc444a0913d563118da5ead01020a89ad125b98f9bebacfdd",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/28.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/29.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "a8c70a5e3237c86037037537a2e3ceec5f05552c",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/29.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/29.safetensors",
+      "bytes": 4456040,
+      "sha256": "a0c4032012c322636c3eb6b7450e54b9533aa2ed068f5508d39eb43ae85d5b9e",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/29.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/30.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "e80dde2a6cbaf87c91a9a6aa3b0eae5040e205c6",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/30.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/30.safetensors",
+      "bytes": 4456040,
+      "sha256": "97ca1ccf7058ffa78e9c1e189dd15be748b642f3a27a719d646a2c24d2c7a441",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/30.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/31.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "3097d8fdaeeb5f245127f5307c6e34e1da16342b",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/31.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/31.safetensors",
+      "bytes": 4456040,
+      "sha256": "3ed5af4d246b86a3476d5fc2c26f8d62a0d3b656e912842a5dfa062b4d9c8110",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/31.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/32.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "05f173e6e3de3d5aa1f1892d6109e2f792248a92",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/32.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/32.safetensors",
+      "bytes": 4456040,
+      "sha256": "a3ca9911208514fdffc270d697fd9b83fc9cc16acdbeac52cfe632eddbb399b5",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/32.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/33.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "68b4f0ea5059304cc5752e4570fc2c29f239530e",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/33.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/33.safetensors",
+      "bytes": 4456040,
+      "sha256": "bb2206782ec88c8ec191f269ed39053c80199b4ca16397a036166b30998c6c00",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/33.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/34.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "9c175a9626e860629f9d7e048ea69751d621ab83",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/34.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/34.safetensors",
+      "bytes": 4456040,
+      "sha256": "50b7ed03cdf37d7fcf504c5fa8cf04155d2c1d2e196f55b74eeec081cdf3a183",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/34.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/35.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "ad19caf7ef9b2a9a7c3a1acfe19d60a59af5cac6",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/35.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/35.safetensors",
+      "bytes": 4456040,
+      "sha256": "b9b4716db16d3c7e9cc858336c78035f9f768ffac8e65edbd1694769077f0940",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/35.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/36.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "132359404db147dc57bbc7e6f3003b9fc12acd82",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/36.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/36.safetensors",
+      "bytes": 4456040,
+      "sha256": "4c273b5502e98cd1cc9450b95b6c5dc51ab3fe280458bc330fec629ea1a73119",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/36.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/37.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "0419587bf48750c43037850eb8a388e59054b0ca",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/37.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/37.safetensors",
+      "bytes": 4456040,
+      "sha256": "f360e96b1e937c01890be5920e759ee1247b61c064bccd29788e17af8fbab8b5",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/37.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/38.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "1c7499e8e6aea7a4fc59cd7d20fd94875c1a2dd4",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/38.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/38.safetensors",
+      "bytes": 4456040,
+      "sha256": "f0e9d4f1beb3630b929b21cd42bbc034d3ac511a6d043d211932fb3dc0ef11d7",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/38.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/39.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "cb273d1b75e6be30986380f040185c3977395da4",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/39.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/39.safetensors",
+      "bytes": 4456040,
+      "sha256": "594aa08ea6e0bef7e8a2796de5bac73c37995bdffc7606ad8dd4a291c77fbf2d",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/39.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/40.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "8c1d4fd0aac10062967e3551711a8015ee37fd1c",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/40.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/40.safetensors",
+      "bytes": 4456040,
+      "sha256": "cde25e4972edab376eb033fd5dbe5426fb0e6e53c428f4b1055e4a8ad6426b83",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/40.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/41.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "84ea9e01028c5e2b2f3ff226e3372262881a6b66",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/41.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/41.safetensors",
+      "bytes": 4456040,
+      "sha256": "dca8e3a48637bc8325b0ea9443640c9e0274be695da6ab6da0a956b87f76e548",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/41.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/42.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "89a470a2688b9b2b42491ae711d79095929b69ca",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/42.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/42.safetensors",
+      "bytes": 4456040,
+      "sha256": "7ac8988dfbcab4ca00327f57d465d42b8d46731100d9a134e0f8df821692df6a",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/42.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/43.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "0df4c047f49269bb7d9da0fe5e73c001c3542421",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/43.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/43.safetensors",
+      "bytes": 4456040,
+      "sha256": "812e95c1bcbabc5de610263565ac6f2c2b58dfa0914f40185e23d220db8d7804",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/43.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/44.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "38aba3458efe847207961bc45aacfb9842736163",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/44.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/44.safetensors",
+      "bytes": 4456040,
+      "sha256": "0f9e2d100da4f13603d0c039e06c4b6e7cb7a5bd60c96d686eb0f38af47d4702",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/44.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/45.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "1a216004d2736b50b630914955746a4e68dfab68",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/45.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/45.safetensors",
+      "bytes": 4456040,
+      "sha256": "6d3135c8ed28bae050426ed074e86ad2a5a3352f43a2156dc4fd22992a5d7f8c",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/45.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/46.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "8bc420d44083550653549f79bc65717f4526a76e",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/46.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/46.safetensors",
+      "bytes": 4456040,
+      "sha256": "fc2f7f62f2b1d170bb39fdf79d915286a6df287f387bc3608efa7c2d35240728",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/46.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/47.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "89fdd65e0c6eede1baa2656959aa25bf03ad124b",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/47.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/47.safetensors",
+      "bytes": 4456040,
+      "sha256": "fc7a88951bf1957030413bb74a646f9b90b9b278486321eccc20b223d0216137",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/47.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/48.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "d625c28e3ba288e9871fb33d25374686465f33c2",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/48.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/48.safetensors",
+      "bytes": 4456040,
+      "sha256": "059fdd282e83c3ddff605d1b4ad3df1bac9711a02eed0c4a61dc1d86200fe0c2",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/48.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/49.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "7841f20fc71ded1385d424d95030d27aee855ada",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/49.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/49.safetensors",
+      "bytes": 4456040,
+      "sha256": "ab8a45b126e168cc7ae3ba863a68419a9ca874ffedee961260a27722d162f616",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/49.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/identity.json",
+      "bytes": 931,
+      "sha256": null,
+      "git_blob": "4129856bdc0cac47ad9c334f481f807da78a565b",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/identity.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/producer.json",
+      "bytes": 673,
+      "sha256": null,
+      "git_blob": "f181900583f11ab42542a3b60a2dfba91df49f63",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-222c457ff086c1fbf4b633e1/producer.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/00.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "5e99626d871f8bd5dc50611ca8f7253dc6e1d3e1",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/00.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/00.safetensors",
+      "bytes": 2907752,
+      "sha256": "504965de57302f0b18a5ea0b01d021635f26d47feac6e07d72ef7225657893e3",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/00.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/01.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "4b1103fba8bc4a41efd7443a7624915461b8eda7",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/01.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/01.safetensors",
+      "bytes": 2907752,
+      "sha256": "3933338a466004538a5279fb32b1ee92c7694bb45a5d8e442ec9988a89ff50bf",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/01.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/02.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "3beafe7639bb316af1672ca32eca6c456cdb9cba",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/02.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/02.safetensors",
+      "bytes": 2907752,
+      "sha256": "76e929aa66455d87b31db7352892b0bdd3b7b0827d7359796b67915ab168cbac",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/02.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/03.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "4c0b67a27ff413a659812ada551e0a54e03c3e8f",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/03.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/03.safetensors",
+      "bytes": 2907752,
+      "sha256": "e46b70ffbd459f848e056e1f0cfa9bdc6787f1096628baefa04bbcb5a2c7e496",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/03.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/04.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "f797a65ea02f4743d17c04f9a537876242de4b7a",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/04.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/04.safetensors",
+      "bytes": 2907752,
+      "sha256": "cca36815e9a66e63b9ef0cbdcf3ad27b0013d858cd8077b7aee8fdff349074cb",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/04.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/05.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "41c2f22afa06ddae8da039d6c5442f234eee56f1",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/05.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/05.safetensors",
+      "bytes": 2907752,
+      "sha256": "91a93b8ebd7efb2b313cccdaadca4334c851cf91fde9ef15be7a2c2bd30fcaab",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/05.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/06.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "205ee2a15004d4348dda24b3596e01fbc4d6a49e",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/06.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/06.safetensors",
+      "bytes": 2907752,
+      "sha256": "c0cdf2f5afdc975ea53e5bb519ced8796e91c1fcdc0ea95142e5075134e727a2",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/06.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/07.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "d98c0503edbe64222c5ccb7d4f97d3e1de9a6786",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/07.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/07.safetensors",
+      "bytes": 2907752,
+      "sha256": "056e7f109ab6affd7d970d3b41288cef1648c68b2d4626c208b554b7cbb9c5c1",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/07.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/08.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "72d7beacf22ec7e97c6b297e2d6eb85e0a2cf907",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/08.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/08.safetensors",
+      "bytes": 2907752,
+      "sha256": "616d1c9354fd077aee1b650ccadbb8646eca871bd023b20c313a96b4af21d175",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/08.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/09.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "d85c77c25805437952af47dbc763e84b43cbbd50",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/09.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/09.safetensors",
+      "bytes": 2907752,
+      "sha256": "7ef4add104c271dd30c7330573ed239648190d47fcec80a0dc5a892a9912ac45",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/09.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/10.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "ee8176052e6768793be3126bf000e5e09f64f5dd",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/10.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/10.safetensors",
+      "bytes": 2907752,
+      "sha256": "3dd6c92a39d73f3c6e20c62ce472b0ef13a78d39495a1434e19464e9ce8c26bb",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/10.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/11.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "3f223a251f20a90f2b2233248c9da5c1886ee04a",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/11.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/11.safetensors",
+      "bytes": 2907752,
+      "sha256": "6e9cb9bd31dcfff944232584a170fe69ee7976dee3b08ec8d96ecfca76d5dae3",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/11.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/12.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "3b9b8a4ea588ced7bdffa03d0eecb7fd6cd36334",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/12.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/12.safetensors",
+      "bytes": 2907752,
+      "sha256": "3259bb9332233444035ad0d7d638ec1b545970e61c75423ad03f80f8e0144930",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/12.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/13.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "976de6d218f43772bdb90f7287c0cdf5572618aa",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/13.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/13.safetensors",
+      "bytes": 2907752,
+      "sha256": "3a37bf16fea5f480c76aef7d40a9fa81060315277e5fd4f4665f2b0a6873f665",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/13.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/14.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "7f1316aa80f732484592391d45b0f6f99930f100",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/14.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/14.safetensors",
+      "bytes": 2907752,
+      "sha256": "2c73459bb7162d80fbf26c8dd9b8ec86e70f738ab16b9af3c32271ae4906b4c6",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/14.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/15.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "f8eab15121a509c4c7d8ad7d1aafa781b98a209c",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/15.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/15.safetensors",
+      "bytes": 2907752,
+      "sha256": "2ccd0199c9a4fbae4e2de5310458eeb82499d4af08bbed855e1b49c15976376c",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/15.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/16.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "ec60df72a71d5f6326ecc2f2ed8709bc24fbcc27",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/16.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/16.safetensors",
+      "bytes": 2907752,
+      "sha256": "2fc98d5537b68b075f03b08ad0672c761a8704fa9d6396274223ec8af5678c37",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/16.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/17.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "8f3db4d1207d7adf344b7682a21e9a4d681fd108",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/17.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/17.safetensors",
+      "bytes": 2907752,
+      "sha256": "1192769428faf5d9825387c74beba5382bdde6beb8954801eecc0edec64f999d",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/17.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/18.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "58a48b936bf6112b0d93edb64437b440308b8790",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/18.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/18.safetensors",
+      "bytes": 2907752,
+      "sha256": "456f5adeb6dd619eed554fe5a875cd1cdcbeaad326284a403eede95ae51c477a",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/18.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/19.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "ea10a6b0f6802b5789023d27418c8d12b8013775",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/19.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/19.safetensors",
+      "bytes": 2907752,
+      "sha256": "9dedbc8647b730c39625ed3d5fa2a77748415fbeb1870cd91428522ed3bd6f53",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/19.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/20.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "adc13fe524033f9c0ebc1aa5c28bc2bd5b993b23",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/20.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/20.safetensors",
+      "bytes": 2907752,
+      "sha256": "298dd809a0f26089cf8d6ea1a6f140e343fa9d923c55a89842efe97f51d717b5",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/20.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/21.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "e9c942989d3941dbdff1b338a0f01c64d858d713",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/21.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/21.safetensors",
+      "bytes": 2907752,
+      "sha256": "17d9e0e93144063e28d77b4ec937c088a2657918e55dd8c2c5f382475d1a3d7e",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/21.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/22.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "279736d9943e713b339f79298972a6b9e0e74e2f",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/22.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/22.safetensors",
+      "bytes": 2907752,
+      "sha256": "89d6a15a3e9fca27681133ce2cf7d4f831aa0c53ace7923a8fcf2e0cf1d1809f",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/22.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/23.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "c24534cf3eb0dc07debbde195a82741c7a3259a0",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/23.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/23.safetensors",
+      "bytes": 2907752,
+      "sha256": "c1e77d41f521abbe35c124b46fb0636a3ef8c7ad4197bbfb95feaa00020ca6d3",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/23.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/24.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "98c0b5adba10c0e6a6ea9a47ecf2579e02a05640",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/24.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/24.safetensors",
+      "bytes": 2907752,
+      "sha256": "7c591cbafc2d41483bb6f9decd773ed274c5b4032a89888d600bcf1a46829a3b",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/24.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/25.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "c58f4a19eddae8483a6be4db5ac4e04fece2ec80",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/25.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/25.safetensors",
+      "bytes": 2907752,
+      "sha256": "3e03ae0f82c3b2b7e4fe146bfbaa6605bc636823fcc5e282ffcb9abf7216deec",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/25.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/26.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "fffc6356fef7c887c9a79b7fedd61409a600798a",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/26.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/26.safetensors",
+      "bytes": 2907752,
+      "sha256": "7ab35cc41e65d0431db53a06f4884c97eeb3f688ed841105b8dba4d58106f287",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/26.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/27.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "e87bc71a2de6712d9cca01d907e31c9f55ff0e60",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/27.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/27.safetensors",
+      "bytes": 2907752,
+      "sha256": "990084df00fc135b5456873456b7d6c2b31a389bec157cddfbfaff0dd5624e57",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/27.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/28.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "c9f5befe37578638426a1667696dfd8448ecad8d",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/28.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/28.safetensors",
+      "bytes": 2907752,
+      "sha256": "3e7bf8dcdf9b98af8dee62e742ec02071e79c6fa6abe717767155fecf40dcae0",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/28.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/29.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "44f33e3df6ee55fdd282a2cb2092a239a2d50ffb",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/29.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/29.safetensors",
+      "bytes": 2907752,
+      "sha256": "348a7edf18bb195f0972abde268560f6b6d90acd0872dc1808650a2c5ed82b5b",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/29.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/30.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "3a2fb11f1e57a4417a3fce7e1e606de22c8d8dd5",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/30.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/30.safetensors",
+      "bytes": 2907752,
+      "sha256": "f7dc17603c0b257e480479fcb45b35dc261099cbf9f1c08e5c72f83b82f1328c",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/30.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/31.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "db16b8f230ed0e5c24c79338e1932e16f9a71c30",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/31.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/31.safetensors",
+      "bytes": 2907752,
+      "sha256": "9af528ffbd8e1ea01a7f183cce0a30c561add5bca4d095e1826a1ffff935cf51",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/31.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/32.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "20eb6cb51cdef9e71f9831b1b2a35472dda3834e",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/32.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/32.safetensors",
+      "bytes": 2907752,
+      "sha256": "2b49977f572aa9b4efcd2f6da30d8125ddfc2f84604a821283791790856bfebd",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/32.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/33.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "69683c36c550dbd3d44eed9482c3a0219fdd3b66",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/33.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/33.safetensors",
+      "bytes": 2907752,
+      "sha256": "0d842ee71fd2ae4d911a09aacdf5984fe6ac8665ebc4f0b77b867abf39e9ec08",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/33.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/34.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "68d7ccad045f3d9cf4716a911fae2f24e400aa43",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/34.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/34.safetensors",
+      "bytes": 2907752,
+      "sha256": "763c6e88f93285283f4f7d7aa60ac9c5863d3436080404384599f4a5eb051e8b",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/34.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/35.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "e7d443f06901589fa4ce0ed968b0b8bb62a3540d",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/35.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/35.safetensors",
+      "bytes": 2907752,
+      "sha256": "a3addbac96f3444e752ce21e8279deff0806633ae08e4a7c676b40c876bc366a",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/35.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/36.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "9aac5e169a6264b7444d31684676a34fda3cea71",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/36.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/36.safetensors",
+      "bytes": 2907752,
+      "sha256": "006c53def3a3af3b6cfdc5e4c3a98d122a5af2b8f88601ab9de804a38c559b84",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/36.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/37.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "7009ef5ec354a3d862927b5d9c485b781bfa681d",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/37.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/37.safetensors",
+      "bytes": 2907752,
+      "sha256": "5a5a07ca72d25c3304df588aeb24e5ed81ca9ff029e398f3965e14e53ff5dc4f",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/37.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/38.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "b69f1b1641cded8be10670121c8879c2d4bb92e2",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/38.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/38.safetensors",
+      "bytes": 2907752,
+      "sha256": "52d97b816432d3036f44f551532ca3e1703c3d00a57a23b42e1bcb3f3992790d",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/38.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/39.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "5c2e9594b74ce914cb23a7b82be3b1456428e620",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/39.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/39.safetensors",
+      "bytes": 2907752,
+      "sha256": "fce501da767380acdcdc207a57e4fd320424b89593ae4f2a6dabfa21aa3de778",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/39.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/40.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "1b5c9ade8767dd823a60f1eef3b1fd947a7f7645",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/40.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/40.safetensors",
+      "bytes": 2907752,
+      "sha256": "99943d87d442079dcd0188c125ee625923d126ed2170a798ca79224dd13fc6bc",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/40.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/41.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "0a732329418a646497907f68e3f0b5e8a6a3581d",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/41.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/41.safetensors",
+      "bytes": 2907752,
+      "sha256": "f9cd78e7d7eb32236cc9d23136298e7957aedb7b86d54725f953fb4998a7b696",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/41.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/42.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "6186fcb420a02e4bfd6d9ddbd2c12cecb767c056",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/42.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/42.safetensors",
+      "bytes": 2907752,
+      "sha256": "4e40a578184f9f5eb20698ed5e21dcf9245cf8e5bf519bd1457059facb59f780",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/42.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/43.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "5b07327073791957dadaef11b8d9f348c53c8714",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/43.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/43.safetensors",
+      "bytes": 2907752,
+      "sha256": "fc6928999a88ca8e7e952bd3156971ff83515332b77beb6a32219c14e218d455",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/43.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/44.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "223e3b4548023a79e975b581ff6f145f282fbc29",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/44.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/44.safetensors",
+      "bytes": 2907752,
+      "sha256": "f530a54d19af7d107d51753a6b7a5a421ddc5886a37adfaae18ea50c189d0675",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/44.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/45.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "ab08d87d60ed8fcce4e35d67e2358f9a856cf11c",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/45.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/45.safetensors",
+      "bytes": 2907752,
+      "sha256": "c7684401bf33f5ae9014126848148c1864c7003a191c93f1ca4ed5d4cb13b429",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/45.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/46.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "e815f2bed32721a6749fa9be6e8d61a2b9b9d21a",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/46.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/46.safetensors",
+      "bytes": 2907752,
+      "sha256": "b71a67fd54a45ee9d74c808940cb99aa8b9f4a0253220e03e0ff2bd0095df33f",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/46.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/47.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "3e7347b352ddc9645395cc7c24d322ce433cba1e",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/47.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/47.safetensors",
+      "bytes": 2907752,
+      "sha256": "c242a36f612c5bc688eb77b3cdcaf44e6cf0f739234e1358c4a7c1747b85e2d3",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/47.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/48.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "ef983e9b581f06b5b6b23dfb426eba8a24f3bea6",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/48.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/48.safetensors",
+      "bytes": 2907752,
+      "sha256": "59ca5ce7c1b6814df2c2cdf68117b670231c07c6ff9a4ff5dfd5d235acdade24",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/48.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/49.json",
+      "bytes": 103,
+      "sha256": null,
+      "git_blob": "15c920e1f73bc43d6515c282456872622ddf7e84",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/49.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/49.safetensors",
+      "bytes": 2907752,
+      "sha256": "842557f5218c789c35c186a42ba718e82dc2bad0c36edc1b4c8e4fc4a3ea75a8",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/49.safetensors"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/identity.json",
+      "bytes": 723,
+      "sha256": null,
+      "git_blob": "9a46b16b6d5376409e48d4a8a6969c265050224a",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/identity.json"
+    },
+    {
+      "path": "rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/producer.json",
+      "bytes": 642,
+      "sha256": null,
+      "git_blob": "91587bb726c9ff5b44f9bacf3f5177d7c4780aa0",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/adaln-tables-v2-bb59bb4aa370f50c71ca925e/producer.json"
+    },
+    {
+      "path": "rowwise/cache/blocks/00.safetensors",
+      "bytes": 432694672,
+      "sha256": "4dd4655735d78520faf48fc401e0bb5759c79c4019a16d4d507e1f3552bb1a19",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/00.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/01.safetensors",
+      "bytes": 432694672,
+      "sha256": "4a65a2603f567d3ac398e6656a8020aceb563f0153fe14fe6eeb9e4264b09026",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/01.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/02.safetensors",
+      "bytes": 432694672,
+      "sha256": "a4283fc720605e0d7bb464b544b1496c5204b0d7e4fbb76a3046f9f808d683f2",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/02.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/03.safetensors",
+      "bytes": 432694672,
+      "sha256": "149a59d1dfed69d329ae7e700edc74ebc2b717c2533cd8db0f8964215de99b4a",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/03.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/04.safetensors",
+      "bytes": 432694672,
+      "sha256": "66f4a71d99edfdc213b2666dd5d4b0c0f4fe10cd92e95f0d38668ea3e864464c",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/04.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/05.safetensors",
+      "bytes": 432694672,
+      "sha256": "bd78d359afa95b138be09e8266b2afccf88c91cef804ac64015035a57cc7c2d8",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/05.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/06.safetensors",
+      "bytes": 432694672,
+      "sha256": "17a54d22bb2b4d4be4b8d83dedb5bbdfbee5a1423a9572a87b41980be7d1567a",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/06.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/07.safetensors",
+      "bytes": 432694672,
+      "sha256": "3cd8af15fb82666ec888872330ec19f7eed828018b8d74412998f14760ce5831",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/07.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/08.safetensors",
+      "bytes": 432694672,
+      "sha256": "73a2999bd0d94f3a87a0fa75bfc5f2cc04ddb8413dfef3e74d1c0cd33bc0a76e",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/08.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/09.safetensors",
+      "bytes": 432694672,
+      "sha256": "8f9fd582e533514a38fb1446b9d43f9544e5ff8b061f7bde5a70093e1abf7755",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/09.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/10.safetensors",
+      "bytes": 432694704,
+      "sha256": "716b685e07060ec733ef0a4d79046aaa22b634bc3ecbb2e68e3af026e87c9bda",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/10.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/11.safetensors",
+      "bytes": 432694704,
+      "sha256": "be952b75d69aeb1c4cca5f415481e053fca2c8fd5b398c49dca6d5f471734aac",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/11.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/12.safetensors",
+      "bytes": 432694704,
+      "sha256": "0cefb869446e229664e5dddd2b8f82d3caa0ad04b53a8b3efe9347864f01e409",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/12.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/13.safetensors",
+      "bytes": 432694704,
+      "sha256": "916dc3799b233bff218407105766d266b939fb9506cc91794bc2cc6b04c2f818",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/13.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/14.safetensors",
+      "bytes": 432694704,
+      "sha256": "f78106d8511b6683ea17abb7a4a7f88abbe88ecfac765cc6689b033bd6c9b4a6",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/14.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/15.safetensors",
+      "bytes": 432694704,
+      "sha256": "393c065b002b3542e9f12ad92f2a545842137ddc87c1ce9eb73daeccd82c6c38",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/15.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/16.safetensors",
+      "bytes": 432694704,
+      "sha256": "38c1d3bea4137fc28d03c51230d39bd1107f05d4e61080d316d5ff8a70a6eafd",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/16.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/17.safetensors",
+      "bytes": 432694704,
+      "sha256": "37363d37ed4a79b0087a4f6ca4b98713f4f2515a688b2254aff18340c80ce76c",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/17.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/18.safetensors",
+      "bytes": 432694704,
+      "sha256": "c27e4afc545491dfc18d3ac24c38c5b539be4230f3695900a9ad008572a585d6",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/18.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/19.safetensors",
+      "bytes": 432694704,
+      "sha256": "10de99a01ac6056ddf6821e13e15848db9032843ca21c05f63cd6f0b80e71466",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/19.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/20.safetensors",
+      "bytes": 432694704,
+      "sha256": "e02a9f828e72ff8b3b3074b9c5902405ac9788d4a9167f4cc502f359a18a4790",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/20.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/21.safetensors",
+      "bytes": 432694704,
+      "sha256": "9d44a40610ca8401c54408e70b92facaba035048bd98b69a8a839c13c7a4ba48",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/21.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/22.safetensors",
+      "bytes": 432694704,
+      "sha256": "fe6f3f6452f0f9d6b3dc57c2db3f3bfa774aced6bd5c494007c1baa8634aabb6",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/22.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/23.safetensors",
+      "bytes": 432694704,
+      "sha256": "06d99e3fb00aca1d9441e73df05d01468c39276c8e12559f15b760bbdf8ec5b3",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/23.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/24.safetensors",
+      "bytes": 432694704,
+      "sha256": "ba90af1becf12bd884a5ac63b16d10c442e980e08b2c901e7f49be5e55c4de58",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/24.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/25.safetensors",
+      "bytes": 432694704,
+      "sha256": "dbd79cbe5ff8049b3e47293793356f91df71d3328e9cd802c814732a0250041b",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/25.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/26.safetensors",
+      "bytes": 432694704,
+      "sha256": "cc80d0b4b1a52b48d5b8f4d5a86dda8e1a3d1c7653088dfb580e00f9e13e83bd",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/26.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/27.safetensors",
+      "bytes": 432694704,
+      "sha256": "9c8ce34d9e787d13367f3f017c7e9af19f659b6608567911cb4f8754d2b6ecb2",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/27.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/28.safetensors",
+      "bytes": 432694704,
+      "sha256": "891c91c4c66261ba9a38243338493bff6c76435d128373521344e2319a50a9ba",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/28.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/29.safetensors",
+      "bytes": 432694704,
+      "sha256": "07bbb44ebc8629c403632e1c07b393776ab1e63bbbda649aa14ba5400601447f",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/29.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/30.safetensors",
+      "bytes": 432694704,
+      "sha256": "02e9ec9a78de498de5b3f263655e9e853d9510bc5a096dadee33e88736e91969",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/30.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/31.safetensors",
+      "bytes": 432694704,
+      "sha256": "4d93a27aaf9db6741e63e29bf2b7ea4aac833cd7e4cae095c9d41cc0fa90377c",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/31.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/32.safetensors",
+      "bytes": 432694704,
+      "sha256": "fcb888ba7d9868d03a67027d60cf43b077a4b6e24811bbbc1f1069c00e739019",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/32.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/33.safetensors",
+      "bytes": 432694704,
+      "sha256": "64428a23ef170a85d2706c10db642af7b96dcc79c29f50a2812cda831b4839a4",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/33.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/34.safetensors",
+      "bytes": 432694704,
+      "sha256": "fb5c1dc4e8d61a176c20b3c0829db95b53a45a6e12567f101d87aadf0b697ad3",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/34.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/35.safetensors",
+      "bytes": 432694704,
+      "sha256": "da6f0fa66e51cf8f0491201c1cdf54694d4516fc0effec6bcdcd3da5956e3ed6",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/35.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/36.safetensors",
+      "bytes": 432694704,
+      "sha256": "cf4407e539ac5b5f318c76c31ccb343f82a8e6551b0f8d7348c2ea7927e9b53e",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/36.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/37.safetensors",
+      "bytes": 432694704,
+      "sha256": "cc4fedb5cc61505d5ab1296fc7787336d144c4f72d878d14c13601acca7944c3",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/37.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/38.safetensors",
+      "bytes": 432694704,
+      "sha256": "1c0c016b2912dff697fc117d29454142ec0f376da5bb600521c4e6e41dd24420",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/38.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/39.safetensors",
+      "bytes": 432694704,
+      "sha256": "7bc95b2afc86ea1bcf6618233957af05026798f12850cfe2b73f802526bccf78",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/39.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/40.safetensors",
+      "bytes": 432694704,
+      "sha256": "bf2656dfc0b7479a0cbca0f8c40c8178dc12166fa2bb81c339ce7c76e351789c",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/40.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/41.safetensors",
+      "bytes": 432694704,
+      "sha256": "8299b7034719542d65db1300c1766e81edc8bb911e8c754154e4ded2b821178a",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/41.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/42.safetensors",
+      "bytes": 432694704,
+      "sha256": "9143574ebc0ca736ab021b60c33bcf3c3c4db22df071a1c0f38b8896256c97fb",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/42.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/43.safetensors",
+      "bytes": 432694704,
+      "sha256": "1e34eb6516511999c304c4e28eac8d9f33483cd058bf48fe4a7da86b2253a296",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/43.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/44.safetensors",
+      "bytes": 432694704,
+      "sha256": "84c65263cc389306334fdcb6555f74a11ed34ee1669524570367a59e9d78c021",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/44.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/45.safetensors",
+      "bytes": 432694704,
+      "sha256": "91e83b97ea6771686a14f72df0137e9752c3e27fe8e83ee74f5c6fbe76286845",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/45.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/46.safetensors",
+      "bytes": 432694704,
+      "sha256": "c27c828411fe1191aaf0f7eef1a3544ea6886ead0b11132a322f1db0276312e7",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/46.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/47.safetensors",
+      "bytes": 432694704,
+      "sha256": "821b268c44a6e339ab62112411cd581fcad74ddef061969e172f4008cfdaf49d",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/47.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/48.safetensors",
+      "bytes": 432694704,
+      "sha256": "b06e956cc2b4bdfffe4fd33aca934fe7cb80da5cb2aba336d5e276190c0ed5fe",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/48.safetensors"
+    },
+    {
+      "path": "rowwise/cache/blocks/49.safetensors",
+      "bytes": 432694704,
+      "sha256": "8f636375920b59734f0732f55177ce082e05ad8053185ecc0294e4b49a557506",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/blocks/49.safetensors"
+    },
+    {
+      "path": "rowwise/cache/manifest.json",
+      "bytes": 215862,
+      "sha256": null,
+      "git_blob": "41e2d3b06bedc4a76af846a1ab002e8875d3c079",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/manifest.json"
+    },
+    {
+      "path": "rowwise/cache/publication.json",
+      "bytes": 18985,
+      "sha256": null,
+      "git_blob": "796c6be20ec61db002b5d3fdc1e2dd6ace0a4a8d",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/publication.json"
+    },
+    {
+      "path": "rowwise/cache/root.safetensors",
+      "bytes": 925532800,
+      "sha256": "0a47d21f4ba8079a3cfd4fdc6f60d2779f2d2c76dc38fe3ad4bc6f539f33eba1",
+      "git_blob": null,
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/ae041e5aec51f8516a3416bd86d579cb29c4c796/rowwise/cache/root.safetensors"
+    },
+    {
+      "path": "LICENSE",
+      "bytes": 17604,
+      "sha256": "59b99642b95ea21630e311198ddbfffbfe05aadba0c2f5d884cbdf4efcc90f44",
+      "git_blob": "c389b45855337ccec8ddeb389f4fe902abcd0b19",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/LICENSE"
+    },
+    {
+      "path": "h3-base/LICENSE",
+      "bytes": 17604,
+      "sha256": "59b99642b95ea21630e311198ddbfffbfe05aadba0c2f5d884cbdf4efcc90f44",
+      "git_blob": "c389b45855337ccec8ddeb389f4fe902abcd0b19",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/h3-base/LICENSE"
+    },
+    {
+      "path": "h3-base/README.md",
+      "bytes": 38391,
+      "sha256": "89a98af9e91fcb54c46cbcb88f8b8aa7aaf3a461714dbf21d2d3ef4b39312ee3",
+      "git_blob": "aa9bba6233ed8d0b486fb43e1a35b4fb5ede2a60",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/h3-base/README.md"
+    },
+    {
+      "path": "h3-base/audio_scheduler/scheduler_config.json",
+      "bytes": 96,
+      "sha256": "804780f7133477067bd6bbfbc02dc8b3cf9feeb400f97c08f5b1d5f6cbab3840",
+      "git_blob": "28a3d4ed602d925031c7e5d6eeb07df8958ff0f1",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/h3-base/audio_scheduler/scheduler_config.json"
+    },
+    {
+      "path": "h3-base/audio_vae/config.json",
+      "bytes": 2271,
+      "sha256": "9a3c645ff892b376c6f5f4c8685964cd75474731af594ff058492a0000caabb6",
+      "git_blob": "15df6fe0b288b260dca0f2aebf1cd81334d77e96",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/h3-base/audio_vae/config.json"
+    },
+    {
+      "path": "h3-base/audio_vae/diffusion_pytorch_model.safetensors",
+      "bytes": 605429340,
+      "sha256": "52c59e67ba8de5477c81bfbced0327aabf500f1bfdeefd5ee754529241cb26cb",
+      "git_blob": "4a381c6f4b9a67db97c25d250f9d00942d17a49e",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/h3-base/audio_vae/diffusion_pytorch_model.safetensors"
+    },
+    {
+      "path": "h3-base/model_index.json",
+      "bytes": 2936,
+      "sha256": "5a587fe13b2371427415ac892463142683aefcd8d322e274a3a095eac37ac7d2",
+      "git_blob": "454be19164878173a962c39c81633e4377880fca",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/h3-base/model_index.json"
+    },
+    {
+      "path": "h3-base/modular_model_index.json",
+      "bytes": 2935,
+      "sha256": "a2b6a210e482ffb78e613b553f570c44e101afce6741bd4ed91429d0559af031",
+      "git_blob": "5b69f1e801bd0a7e9733c48704c732339f2002fe",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/h3-base/modular_model_index.json"
+    },
+    {
+      "path": "h3-base/scheduler/scheduler_config.json",
+      "bytes": 97,
+      "sha256": "8fa6c3aa70dc9e691e1a6df899fd1b6f75f70481a27cee6e18a303817075c304",
+      "git_blob": "1d44f95b955a648ad4fab455e4fe11053888c30b",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/h3-base/scheduler/scheduler_config.json"
+    },
+    {
+      "path": "h3-base/transformer/config.json",
+      "bytes": 546,
+      "sha256": "74c11bff524336576096993cbfcdcdc2ef4fa2fa4409df693bdcbc6c666282ae",
+      "git_blob": "c251a4133c81852a150c6668a570e142dc776b6e",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/h3-base/transformer/config.json"
+    },
+    {
+      "path": "h3-base/transformer/diffusion_pytorch_model.safetensors.index.json",
+      "bytes": 64488,
+      "sha256": "ac30a3b58963f2e735d493475fbb81853a5735ec947619648b3e045acda6783e",
+      "git_blob": "da038def25abb5a5e4be509816ee55a0b7105e09",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/h3-base/transformer/diffusion_pytorch_model.safetensors.index.json"
+    },
+    {
+      "path": "h3-base/vae/config.json",
+      "bytes": 2011,
+      "sha256": "78f67deec3d63aae807f2bfe7154bc1e26f6372cb20b63265fcbae1b62bb5745",
+      "git_blob": "ed4874a5886972f4029fcd99cbbe72de0177b2c9",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/h3-base/vae/config.json"
+    },
+    {
+      "path": "h3-base/vae/diffusion_pytorch_model-00001-of-00003.safetensors",
+      "bytes": 5061033024,
+      "sha256": "72f4c6be84ac0674f27398cde991dd9d719762f3952c4921aa66b2ce542f6374",
+      "git_blob": "73f63f98715bce2897a36685ee6e3338f1a43416",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/h3-base/vae/diffusion_pytorch_model-00001-of-00003.safetensors"
+    },
+    {
+      "path": "h3-base/vae/diffusion_pytorch_model-00002-of-00003.safetensors",
+      "bytes": 4955986528,
+      "sha256": "2e05e8bc23fa4071043e17fd242be8acd0685e781a43987432b2eae925be4198",
+      "git_blob": "d8083e40d1b26ed6ed02afd3bd4390fff32f6af5",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/h3-base/vae/diffusion_pytorch_model-00002-of-00003.safetensors"
+    },
+    {
+      "path": "h3-base/vae/diffusion_pytorch_model-00003-of-00003.safetensors",
+      "bytes": 398539336,
+      "sha256": "c05d6ac4b1a33de372799d708531da6320f6a3ce6d1ce6d895e770988e004a39",
+      "git_blob": "1c31fd275aa880a3fb6ac88ae62ac02e79d9a61f",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/h3-base/vae/diffusion_pytorch_model-00003-of-00003.safetensors"
+    },
+    {
+      "path": "h3-base/vae/diffusion_pytorch_model.safetensors.index.json",
+      "bytes": 74228,
+      "sha256": "15f6d44553c3c616b0dc999920aa784f92ecee7e4201f1f99ac405cfbf3061ca",
+      "git_blob": "05dfb255c44daa4f1ac487f57f18210fa5c19439",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/h3-base/vae/diffusion_pytorch_model.safetensors.index.json"
+    },
+    {
+      "path": "stage-dmd-step-250/adapters/default/adapter_config.json",
+      "bytes": 415,
+      "sha256": "89e0ff8920b9629b826eb99ab6150cce6924a53aa445186d1b493225fd091b96",
+      "git_blob": "ef3c876ab5a596a1b6b4b28f3443bbe30c5455d8",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/stage-dmd-step-250/adapters/default/adapter_config.json"
+    },
+    {
+      "path": "stage-dmd-step-250/adapters/turbo/adapter_config.json",
+      "bytes": 22264,
+      "sha256": "627968f670747c29cd7a0d3f8c75166e501d70f9e829b5cd3242a8f14cefbc18",
+      "git_blob": "dbd7be544c9f3092b229f5cb6487f8da2f4ccc05",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/stage-dmd-step-250/adapters/turbo/adapter_config.json"
+    },
+    {
+      "path": "stage-dmd-step-250/linear_branch/config.json",
+      "bytes": 465,
+      "sha256": "decb06ac7e664610f677fb445318502b3c51f9c1b8603a2cdd00b16042be5bc8",
+      "git_blob": "314502a7c9d403f28493ac1cb5054032c8c7b545",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/stage-dmd-step-250/linear_branch/config.json"
+    },
+    {
+      "path": "stage-dmd-step-250/metadata.json",
+      "bytes": 463,
+      "sha256": "54054ceb1c91b3fdf7fa0278e4a8841c127e8cf666b5e240d69613661f9d3e9e",
+      "git_blob": "27ec152079222e3f2a83b8ee0bc634a77da0df01",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/stage-dmd-step-250/metadata.json"
+    },
+    {
+      "path": "stage-dmd-step-250/model_spec.json",
+      "bytes": 25705,
+      "sha256": "4171f4384e952f1f73467981a893440c03298af4956b947e2c8a857ba9f5a62b",
+      "git_blob": "e039c13987797f91e11a3477c38fa8fd1f6a506f",
+      "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3/resolve/751739ee5b9e3ac802dca5d5111075fdaeb47885/stage-dmd-step-250/model_spec.json"
+    },
+    {
+      "path": "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "bytes": 15687142551,
+      "sha256": "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6",
+      "git_blob": null,
+      "url": "https://huggingface.co/t8star/Vdn-Minimax-H3-Comfy/resolve/d6aa5dfc669a749dc9364a36f3b6d4d1545a53e8/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+    }
+  ]
+}
