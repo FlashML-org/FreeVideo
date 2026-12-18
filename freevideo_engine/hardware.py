@@ -28,8 +28,13 @@ class Hardware:
     ram_physical_available: int | None = None
     ram_commit_available: int | None = None
 
+    hip_version: str = ''
+    gpu_arch: str = ''
+
     @property
     def architecture(self):
+        if self.hip_version:
+            return self.gpu_arch.split(':', 1)[0] or 'rocm'
         if len(self.capability) != 2 or any(type(v) is not int for v in self.capability):
             return 'other'
         if (8, 0) <= self.capability < (8, 9):
@@ -55,6 +60,13 @@ class Hardware:
         attention kernels must still execute successfully on the selected GPU.
         CPU architecture/platform and driver requirements are checked separately.
         """
+        if self.hip_version:
+            return dict(status='ROCM_ENGINE_UNSUPPORTED', admitted=False,
+                        gpu_name=self.gpu_name, capability=list(self.capability),
+                        minimum_capability=[8, 0], driver_version=self.driver_version,
+                        architecture=self.architecture, linear_compute=None,
+                        validation='ROCm device services are experimental; Engine execution is not admitted.',
+                        error='ROCm is not CUDA; NVIDIA compute capability and FP8 policies do not apply.')
         capability = self.capability
         known = (len(capability) == 2 and all(type(v) is int for v in capability)
                  and capability[0] > 0 and 0 <= capability[1] <= 9)
@@ -426,18 +438,21 @@ def _detect_local():
     uuid = str(getattr(torch.cuda.get_device_properties(index), 'uuid', ''))
     if uuid and not uuid.startswith(('GPU-', 'MIG-')):
         uuid = 'GPU-' + uuid
+    hip = str(getattr(torch.version, 'hip', None) or '')
     driver = ''
-    try:
-        query = [nvidia_smi(), '--query-gpu=driver_version', '--format=csv,noheader']
-        if uuid:
-            query += ['--id=' + uuid]
-        driver = subprocess_output.output_external(query, stderr=subprocess.DEVNULL, timeout=5).strip().splitlines()[0]
-    except (OSError, RuntimeError, subprocess.SubprocessError, IndexError):
-        pass
+    if not hip:
+        try:
+            query = [nvidia_smi(), '--query-gpu=driver_version', '--format=csv,noheader']
+            if uuid:
+                query += ['--id=' + uuid]
+            driver = subprocess_output.output_external(query, stderr=subprocess.DEVNULL, timeout=5).strip().splitlines()[0]
+        except (OSError, RuntimeError, subprocess.SubprocessError, IndexError):
+            pass
     return Hardware(torch.cuda.get_device_name(index), torch.cuda.get_device_capability(index),
                     total, free, ram['total_bytes'], min(ram['available_bytes'], available) if available is not None else ram['available_bytes'],
                     platform.system(), str(torch.__version__), str(torch.version.cuda), cap, uuid, driver,
-                    ram.get('physical_available_bytes'), ram.get('commit_available_bytes'))
+                    ram.get('physical_available_bytes'), ram.get('commit_available_bytes'),
+                    hip, str(getattr(torch.cuda.get_device_properties(index), 'gcnArchName', '')) if hip else '')
 
 
 def installed_backends():
