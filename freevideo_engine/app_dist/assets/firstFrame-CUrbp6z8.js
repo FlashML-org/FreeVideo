@@ -1,1 +1,0 @@
-export{i as videoFromPicture}from"./firstFrame-DR8gJ3_d.js";
