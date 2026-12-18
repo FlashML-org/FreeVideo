@@ -377,7 +377,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     advGroup.body.append(loraRow.element, seedField);
 
     // Prompt history and presets.
-    const libGroup = section('library', {title: t('History and presets', '提示词与预设'), iconName: 'history', fixed: true});
+    const libGroup = section('library', {title: t('Prompts and presets', '提示词与预设'), iconName: 'history', fixed: true});
     const library = promptLibrary({onUsePrompt: text => { prompt.value = text; prompt.dispatchEvent(new Event('input', {bubbles: true})); promptGroup.open(true); prompt.focus(); },
         onApplyPreset: preset => applyPreset(preset), currentSettings: () => ({model: model.id, ratio, area, seed: seedInput.value || '', prompt: prompt.value}),
         describe: p => [holdNames(IMAGE_MODELS.find(m => m.id === p.model)?.short), p.ratio && p.ratio !== 'same' && RATIOS.includes(p.ratio) ? p.ratio : p.ratio && p.ratio !== 'same' ? t('Custom', '自定') : '', p.area ? `${megapixels(p.area)} MP` : '', p.prompt ? t('with prompt', '含提示词') : ''].filter(Boolean).join(' · ')});

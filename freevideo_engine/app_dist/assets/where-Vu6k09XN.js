@@ -1,1 +1,0 @@
-export{Bi as goTo,Vi as placeOf,Hi as placeWord}from"./opening-BnqPvcu0.js";
