@@ -21,8 +21,15 @@ from .client import ApiError, Client, DONE
 
 JOB_WAIT = 45.  # freevideo_wait only; the other waits keep 25 s. Fewer empty turns, each of which carries the whole context again.
 PROTOCOLS = ('2025-06-18', '2025-03-26', '2024-11-05')
+# What session and ref mean, said once for every tool: in the MCP instructions and in the /connect text (guide.py) that
+# an HTTP agent reads. Each tool's schema keeps only a short line (schema.REF).
+ARGUMENTS = ('Every call takes an optional session, the work session (left out: your latest; HTTP: the X-FreeVideo-Session '
+             'header). ref is an idempotency key (HTTP: or the Idempotency-Key header): reuse one only with the same '
+             'request content.')
+ARGUMENTS_ZH = ('每个调用都可以带 session，即工作会话（不传就是你最近的会话；HTTP 用 X-FreeVideo-Session 请求头）。'
+                'ref 是幂等键（HTTP 也可以用 Idempotency-Key 请求头）：只有请求内容完全相同时才能重复使用同一个。')
 INSTRUCTIONS = """FreeVideo generates videos (MiniMax H3) and pictures on this computer's GPU. A request for a picture alone is one freevideo_generate_image call: no video prompt guide, no plan, no video job.
-Start with freevideo_status and freevideo_capabilities. Picture editing, storyboards (submit_batch), editor operations and plan are not listed in full: freevideo_tool_help {name} gives the schema, freevideo_call runs them. If a parameter is unclear, read the schema or check with freevideo_plan; do not submit a test job. Write prompts as the guide says (freevideo_prompt_guide): English sections
+Start with freevideo_status and freevideo_capabilities. """ + ARGUMENTS + """ Picture editing, storyboards (submit_batch), editor operations and plan are not listed in full: freevideo_tool_help {name} gives the schema, freevideo_call runs them. If a parameter is unclear, read the schema or check with freevideo_plan; do not submit a test job. Write prompts as the guide says (freevideo_prompt_guide): English sections
 integrated_multimodal_description / overall_soundscape / non_diegetic_music, [Shot N] cuts, (S1) <d>[Language] ...</d>
 dialogue. Generation uses continuous chains and takes minutes: submit, then call freevideo_wait (up to 45 seconds; it returns as soon as the job ends)
 or freevideo_job. Interrupted/failed/cancelled generation can continue with freevideo_resume; completed blocks stay.
@@ -35,7 +42,25 @@ Bring your own footage: render complete video clips on your computer with ffmpeg
 freevideo_import_media reads your local file and uploads content (up to 2 GiB); reuse ref for safe retries.
 Poll freevideo_imports about every two seconds until state=ready (failed is terminal), then insert its source=import:<id>
 at an integer frame in a 24 fps project, add subtitles/audio, and export. GET /guide bring_your_own_footage explains
-authenticated source downloads, dimensions and audio. No second video track or blend mode is needed."""
+authenticated source downloads, dimensions and audio. No second video track or blend mode is needed.
+The canvas is where the user lays out shots, pictures, cast and text as linked cards and watches you work: freevideo_canvases,
+then freevideo_canvas_read for the cards and the revision. Send that revision with every change (add_card, link, update_card, run).
+On canvas_changed nothing was written: read the cards in error.changed again, keep what the user changed, then decide again."""
+
+
+def place_text(place):
+    """Where a waiting job stands in the queue, for a progress message ('' when it is not waiting)."""
+    if not isinstance(place, dict) or place.get('state') not in ('waiting', 'queued'):
+        return ''
+    if place.get('paused'):
+        return ' · the queue is paused'
+    if place.get('held'):
+        return ' · set aside by the user'
+    text = ' · %d ahead' % place['position'] if type(place.get('position')) is int and place['position'] else ' · next'
+    wait = place.get('wait_seconds')
+    if type(wait) in (int, float) and wait >= 1:
+        text += ', starts in about %d s' % wait
+    return text
 
 
 def tool_list():
@@ -48,7 +73,7 @@ def tool_list():
         dict(name='freevideo_prompt_guide', title='H3 prompt guide', description='How to write prompts: sections, shots and cuts, camera motion, dialogue, references, short-drama tips, and a full example.', annotations=read),
         dict(name='freevideo_schema', title='Job JSON Schemas', description='JSON Schemas of every job kind and of image edit recipes.', annotations=read),
         dict(name='freevideo_plan', title='Plan a job', description="Validate a job without running it: actual frames/seconds, sampling passes, warnings and a time estimate from this computer's history. Same fields as freevideo_generate.", annotations=read),
-        dict(name='freevideo_generate', title='Generate a video', description='Generate one video from an H3 prompt, up to 60 seconds. Under 30 s defaults to one generation if the device supports this size and quality; unknown limits use 15 s. Otherwise the video is cut into as few parts as possible, each continuing part 10 s or longer where the length allows and never under 5 s, and how many parts depends on how long this computer can generate in one run; the parts continue and join automatically. Prefer a new shot with its reference pictures wherever the film can cut; continue only a take, action or sound that must stay unbroken. Use this for any single video, also after freevideo_enhance_prompt (pass its job id as prompt, {from_job: id}); the drama tools are only for a film of several separately chosen shots. Optionally from first/last frames or references (files, local paths, or frames of earlier jobs). Returns the job; with wait, its result (video path and URL).', annotations=write),
+        dict(name='freevideo_generate', title='Generate a video', description='Generate one video from an H3 prompt, in up to 8 parts. Under 30 s defaults to one generation if the device supports this size and quality; unknown limits use 15 s. Otherwise the video is cut into as few parts as possible, each continuing part 10 s or longer where the length allows and never under 5 s, and how many parts depends on how long this computer can generate in one run; the parts continue and join automatically. Prefer a new shot with its reference pictures wherever the film can cut; continue only a take, action or sound that must stay unbroken. Use this for any single video, also after freevideo_enhance_prompt (pass its job id as prompt, {from_job: id}); the drama tools are only for a film of several separately chosen shots. Optionally from first/last frames or references (files, local paths, or frames of earlier jobs). Returns the job; with wait, its result (video path and URL).', annotations=write),
         dict(name='freevideo_generate_image', title='Generate a picture', description='Generate a picture from a prompt, on its own or as a first frame, with the installed picture model (MiniMax H3 Image, or Qwen-Image 2.1; the one chosen on the picture page when both are installed; model names one). With aspect, H3 Image makes about 4 MP, or about 16 MP with tier high; a smaller width and height gives the same shape at 4 MP, not scaled back (the result states the real width and height; make it smaller with the picture editing tool). With images, change or combine input pictures; with people, make a first frame with them near the places you say, in the scene from scene_image or the prompt. The result is an input file to use as a first frame, as a reference, or in images again.', annotations=write),
         dict(name='freevideo_submit_batch', title='Submit a storyboard', description='Submit several jobs at once. Each row is a job object with "kind" (generate default, assemble, vlm, enhance, image) and an optional "ref"; later rows use "@ref" wherever a job id is expected (from_job, after, clips, refine_from). FreeVideo runs them in dependency order.', annotations=write),
         dict(name='freevideo_job', title='Job status', description='Status, progress, result or error of a job.', annotations=read),
@@ -78,6 +103,10 @@ def tool_list():
     rows.extend(dict(name=PROJECT_TOOLS[name], title='Editing project: ' + name, description=summary,
                      annotations=read if method == 'GET' else write)
                 for name, (method, _, summary) in PROJECT_OPERATIONS.items())
+    from .schema import CANVAS_OPERATIONS, CANVAS_TOOLS
+    rows.extend(dict(name=CANVAS_TOOLS[name], title='Canvas: ' + name.replace('_', ' '), description=summary,
+                     annotations=read if method == 'GET' or name == 'plan' else write)
+                for name, (method, _, summary) in CANVAS_OPERATIONS.items())
     from .schema import WHITEBOX_OPERATIONS, WHITEBOX_TOOLS
     rows.extend(dict(name=WHITEBOX_TOOLS[name], title='White model: ' + name, description=summary,
                      annotations=read if method == 'GET' else write)
@@ -102,7 +131,8 @@ def hidden_tools():
     """Tools whose full schemas stay out of tools/list: every client sends the whole list with every request,
     and these are the largest and the least often used. They are described by name and listed in the help tool."""
     from .schema import IMAGE_TOOLS
-    return frozenset(IMAGE_TOOLS.values()) | {'freevideo_submit_batch', 'freevideo_edit_image', 'freevideo_editor_operations', 'freevideo_plan'}
+    from .canvas import CANVAS_HIDDEN
+    return frozenset(IMAGE_TOOLS.values()) | frozenset(CANVAS_HIDDEN) | {'freevideo_submit_batch', 'freevideo_edit_image', 'freevideo_editor_operations', 'freevideo_plan'}
 
 
 def listed_tools(rows=None):
@@ -368,7 +398,7 @@ class Server:
                     images.append(dict(type='image', **value['previous']))
                     value['previous'] = True
             return value, images
-        from .schema import IMAGE_TOOLS, PROJECT_TOOLS, TOOL_ENDPOINTS, WHITEBOX_TOOLS
+        from .schema import CANVAS_TOOLS, IMAGE_TOOLS, PROJECT_TOOLS, TOOL_ENDPOINTS, WHITEBOX_TOOLS
         from .schema import SESSION_OPERATIONS, SESSION_TOOLS
         if name in SESSION_TOOLS.values():
             operation = next(op for op, tool in SESSION_TOOLS.items() if tool == name)
@@ -378,7 +408,10 @@ class Server:
             if method == 'GET' and wait is not None:
                 args['wait'] = wait
             return (c.get(path, **args) if method == 'GET' else c.post(path, args)), []
-        if name in PROJECT_TOOLS.values() or name in IMAGE_TOOLS.values() or name in WHITEBOX_TOOLS.values():
+        if name in CANVAS_TOOLS.values() and wait is not None:
+            args['wait'] = wait
+        if (name in PROJECT_TOOLS.values() or name in IMAGE_TOOLS.values() or name in WHITEBOX_TOOLS.values()
+                or name in CANVAS_TOOLS.values()):
             method, path = TOOL_ENDPOINTS[name]
             if '{id}' in path:
                 path = path.replace('{id}', args.pop('id'))
@@ -434,6 +467,7 @@ class Server:
                 message = progress.get('label') or view['status']
                 if progress.get('remaining_seconds'):
                     message += ' · about %d s left' % progress['remaining_seconds']
+                message += place_text(view.get('place'))
                 key = (round(fraction or 0, 3), message)
                 if key != last:
                     last = key
@@ -559,7 +593,7 @@ def print_config(root):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='freevideo mcp', description='FreeVideo MCP server (stdio)')
     parser.add_argument('--root', type=Path, help='FreeVideo installation folder')
-    parser.add_argument('--url', help='ComfyUI address (default: from the installation, else http://127.0.0.1:8188)')
+    parser.add_argument('--url', help='FreeVideo address (default: from the installation, else http://127.0.0.1:8188)')
     parser.add_argument('--print-config', action='store_true', help='Print client configuration and exit')
     args = parser.parse_args(argv)
     client = Client(args.url, root=args.root, name='freevideo-mcp')

@@ -1,34 +1,38 @@
 {
   "schema": 1,
-  "product_version": "0.6.30",
+  "product_version": "0.7.0",
   "en": {
-    "summary": "This version lets each line of a batch prompt set its own video length, keeps videos made one after another as fast as the first, ends every failure message with a way to send us the report, retries a video once after a graphics memory failure, and fixes several update, memory and node view problems.",
+    "summary": "This version replaces the node view with FreeVideo's own page and an infinite canvas, continues videos after a restart, adds an automatic-update switch and model reuse in Settings, and no longer installs ComfyUI.",
     "changes": [
-      "Batch prompts: With one prompt per line, a line can end with its own length, such as [8s]. Lines without a length use the current length setting, and a length outside the allowed range is named by its line before anything is queued.",
-      "Failure messages: Every failure message ends with a sentence inviting you to send the report, beside Report a problem. Messages for failures to start, stop, save or create subtitles now name the cause.",
-      "Graphics memory failures: When a video runs out of graphics memory, it is retried once with a placement that keeps less on the card, and upscaling retries with smaller tiles.",
-      "Damaged decoder files: When decoding produces an unusable result, FreeVideo first checks the decoder's model files and says where to repair or extract them again, then decodes again without the compiled blocks.",
-      "Updates: On Windows, errors while cleaning up temporary build folders no longer stop an update. If an update fails, the previous version is checked and restored without being built again; when it cannot be confirmed, a card explains how to repair the installation.",
-      "Videos one after another: A later video in the same session is planned with the same memory as the first and runs as fast. After the prompt is encoded, the same worker stays and makes the video instead of being started again, unless the video still needs its memory.",
-      "Large videos: Fixed a failure when the size of the locked memory used for reading back results changed between passes.",
-      "Node view: An image connected directly to First frame, Last frame or Conditioning no longer stops the run.",
-      "Speed on Linux: On measured RTX 50 series cards under Linux, parts of each step of the standard video model run faster. The output is unchanged.",
-      "Getting started settings: The notes under the three options use formal wording."
+      "New page: FreeVideo opens its own page with five tabs: Create, Images, Canvas, Edit and Autopilot. ComfyUI is no longer started.",
+      "Infinite canvas: Each creation is a card that can be moved, zoomed and connected. A connection between cards sets a reference and states what it is used for; it can be switched off. On a narrow window the cards are shown as a list. Several canvases can be created, renamed, copied and deleted; deleted canvases stay in Recently deleted. Earlier videos and pictures dropped on a canvas become cards with their original settings.",
+      "Running on the canvas: Generate one card, the selected cards or all of them, with progress and previews on each card. Several video cards can form a sequence; after one is changed, only it and the cards after it run again. Each run adds a version that can be compared and chosen, and a sequence can be sent to Edit.",
+      "Failures: Every failure message ends by inviting you to send a diagnostic report, with a Report a problem key. When a video runs out of graphics memory, it is retried once with a placement that keeps less on the card. When decoding produces an unusable result, the decoder's model files are checked and the decode runs again without compilation.",
+      "Continuing after a restart: Videos being made or waiting when FreeVideo closes continue when it starts again, from the steps already saved. Music, voice separation and voice changes that were running are queued again.",
+      "Create panel and Images: In a batch with one prompt per line, a line can end with its own length, such as [8s]; each line shows its length, and a line outside the allowed range is named before anything is queued. LoRA rows show the name, strength and trigger words. Picture generation accepts up to 32 LoRAs with strengths from −100 to 100, as video does, and any number of waiting pictures.",
+      "Speed: While FreeVideo stays open, later videos are planned with the same memory as the first and run as fast. Videos made one after another with the Fast quality or a LoRA no longer load the video model again each time. On Linux with RTX 50 series cards, each video generation step runs faster; the output is unchanged.",
+      "Autopilot and characters: With Auto canvas on, Autopilot shows a film's canvas cards in the conversation and names the canvas after the film. A character picture is one 1×4 sheet: close-up, front, side and back.",
+      "Installation and models: New installations no longer include ComfyUI. The first installation sets up only the environment and opens FreeVideo; the video model downloads from the creation panel the first time it is needed, or from the launcher's Models page, where Offline install or Use existing models can also be chosen. Existing installations keep their folders, creations, settings, models and LoRAs where they are. Settings · Models can reuse model files already on this computer, add an existing model folder, and move models to another location with its free space shown.",
+      "Updates: A new Automatic updates switch, asked once. On Windows, errors while cleaning up temporary build folders no longer stop an update. Going back to an earlier version keeps up to four versions, and the version left is not installed again automatically. An update waits while models download.",
+      "Same seed: A video made with the same seed and settings differs slightly from the one made with 0.6.",
+      "Node view: The node view is replaced by the infinite canvas. Creations can be opened on a canvas, and canvases can be saved and opened. Using FreeVideo as a ComfyUI custom node and running your own ComfyUI workflows are no longer available."
     ]
   },
   "zh": {
-    "summary": "这一版让批量提示词的每一行可以单独设定视频时长，连续生成的视频保持与第一个相同的速度，每条失败提示末尾都给出发送报告的途径，视频在显存不足时会自动重试一次，并修复了更新、内存和节点视图中的几个问题。",
+    "summary": "这一版用 FreeVideo 自己的页面和无限画布取代了节点视图，重启后会接着生成未完成的视频，设置里新增自动更新开关和模型复用，新安装不再包含 ComfyUI。",
     "changes": [
-      "批量提示词：每行一条提示词时，可以在行尾单独写时长，例如 [8s]。没有写时长的行使用当前的时长设置；时长超出范围时，会在加入队列前指出是第几行。",
-      "失败提示：每条失败提示末尾都有一句邀请发送报告的话，旁边是“提交问题”键。无法开始、无法停止、无法保存和无法生成字幕的提示会写明原因。",
-      "显存不足：视频生成时显存不足，会改用占用显存更少的放置方式自动重试一次；放大时会改用更小的分块重试。",
-      "解码器文件损坏：解码得到不可用的结果时，FreeVideo 先检查解码器的模型文件，并说明到哪里修复或重新解压，然后不使用编译模块再解码一次。",
-      "更新：在 Windows 上，清理临时构建文件夹时出现的错误不再中断更新。更新失败时，会先校验旧版本再还原，不再重新构建；无法确认旧版本已还原时，会有卡片说明如何修复安装。",
-      "连续生成视频：同一会话里之后的视频按与第一个相同的内存规划，速度不再变慢。提示词编码完成后，同一个工作进程会留下来继续生成视频，不再重新启动；只有视频仍需要它占用的内存时才会停止它。",
-      "大尺寸视频：修复了不同阶段读回结果所用的锁页内存大小变化时生成失败的问题。",
-      "节点视图：图片直接连到首帧、尾帧或条件输入时，不再导致运行中断。",
-      "Linux 上的速度：在已实测的 RTX 50 系列显卡和 Linux 上，标准视频模型每一步的部分计算更快，生成结果不变。",
-      "入门设置：三个选项下方的说明改为书面用语。"
+      "新页面：FreeVideo 打开自己的页面，有创作、图像、无限画布、剪辑和 AI 全自动五个页签，不再启动 ComfyUI。",
+      "无限画布：每个作品是一张卡片，可以拖动、缩放和连线。卡片之间的连线用来指定参考并写明用途，可以单独关闭。窗口较窄时，卡片以列表显示。可以新建、改名、复制和删除画布，删除的画布保留在“最近删除”里。把以前的视频或图片拖到画布上，会变成带原设置的卡片。",
+      "画布上生成：可以生成一张、选中的几张或全部卡片，进度和预览显示在卡片上。几张视频卡可以编成片段，改了其中一张后，只重新生成它和它之后的卡片。每次生成都会增加一个版本，可以比较和挑选，片段可以送到剪辑。",
+      "失败处理：每条失败提示末尾都会邀请发送诊断报告，并附“提交问题”键。视频生成时显存不足，会改用占用显存更少的放置方式自动重试一次。解码得到不可用的结果时，会先检查解码器的模型文件，再改用不经编译的方式重新解码一次。",
+      "重启后接着生成：FreeVideo 关闭时正在生成或排队的视频，再次启动后从已保存的步数接着生成；正在进行的配乐、人声分离和换声会重新排队。",
+      "创作面板与图像：批量“每行一条提示词”时，可以在行尾写 [8s] 单独设定该行时长，每行都会显示时长；有行超出范围时，会在添加前指出是第几行。LoRA 每行显示名称、强度和触发词。生成图片可以使用最多 32 个 LoRA，强度范围为 −100 到 100，与视频相同；等待中的图片数量不再受限。",
+      "速度：FreeVideo 不关闭时，之后的视频按与第一个相同的内存规划，速度不再变慢；连续用“极速”档或 LoRA 生成视频，不再每次重新加载视频模型。在 Linux 上使用 RTX 50 系列显卡时，视频生成的每一步更快，生成结果不变。",
+      "AI 全自动与角色：打开“自动画布”后，一部片子的画布卡片会显示在对话里，画布以片名命名。角色图改为一张 1×4 的图：脸部特写、正面、侧面和背面。",
+      "安装与模型：新安装不再包含 ComfyUI。首次安装只准备运行环境并打开 FreeVideo；视频模型在第一次需要时从创作面板下载，也可以在启动器的“模型”页安装，该页也可以选择“离线包安装”或“使用已有模型文件夹”。已有的安装保留原来的文件夹、作品、设置、模型和 LoRA。设置 → 模型可以复用这台电脑上已有的模型文件、添加已有的模型文件夹，并把模型移到其他位置，同时显示该位置的剩余空间。",
+      "更新：新增“自动更新”开关，首次会询问。在 Windows 上，清理临时构建文件夹时出现的错误不再中断更新。退回旧版本时最多保留四个版本，退回后不会自动重新安装刚离开的版本。模型下载期间，更新会等待下载完成。",
+      "同一种子：使用同一种子和设置生成的视频，与 0.6 生成的会略有不同。",
+      "节点视图：节点视图由无限画布取代。作品可以在画布中打开，画布本身可以保存和打开。不再提供把 FreeVideo 作为 ComfyUI 自定义节点使用，以及运行自己的 ComfyUI 工作流。"
     ]
   },
   "history": [

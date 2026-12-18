@@ -1,10 +1,35 @@
 """Peer and browser-origin policy, independent of bearer authentication."""
 import ipaddress
+import re
 from urllib.parse import urlsplit
 
 from .jobs import JobError
 from .. import proxy_identity
 from ..origin_scheme import effective_scheme
+
+
+RESERVED_CLIENT = 'task:'
+# The client field of the tasks FreeVideo itself asks for: the page and the remote devices (task:page, page:<tab>, page),
+# a canvas's cards, a cast member's pictures, a film's shots.
+OWN_CLIENT = re.compile(r'(task|page|canvas|cast|production)(:|$)', re.I)
+
+
+def client_name(request, default=None):
+    """The X-FreeVideo-Client name an Agent sends, at most 80 characters, or default.
+
+    A name in the task interface's own namespace (task:page, task:remote:<device>) is read as agent:<name>:
+    an Agent never owns, replays or restarts a task as the page or a remote device."""
+    name = request.headers.get('X-FreeVideo-Client', '')[:80]
+    if not name:
+        return default
+    if name.casefold().startswith(RESERVED_CLIENT):
+        name = ('agent:' + name)[:80]
+    return name
+
+
+def is_agent(name):
+    """Whether a task's client is an Agent's name, not one of FreeVideo's own."""
+    return bool(name) and not OWN_CLIENT.match(name)
 
 
 def peer_address(request):

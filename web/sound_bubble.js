@@ -11,7 +11,7 @@ const read = () => { try { return JSON.parse(localStorage.getItem(KEY) || '{}') 
 const write = value => { try { localStorage.setItem(KEY, JSON.stringify(value)); } catch { /* The bubble then shows again next time. */ } };
 export const soundBubbleSeen = () => read().seen === true;
 export function markSoundBubbleSeen() { write({seen: true}); globalThis.document?.querySelector('.fv-sound-bubble')?.remove(); }
-const TEXT = {line: ['Splits dialogue, music and ambience.', '分离出人声、音乐和环境声。'], view: ['Read the tutorial', '看教程'], close: ['Close', '关闭']};
+const TEXT = {line: ['Splits dialogue, music and ambience.', '分离出人声、音乐和环境声。'], view: ['Read the tutorial', '查看教程'], close: ['Close', '关闭']};
 const NO_BUBBLE = () => {};
 /** Show the bubble under `button` when it is due. Returns a function that removes it. */
 export const isBubbleRemover = remove => remove !== NO_BUBBLE;

@@ -118,6 +118,12 @@ export function noteFromJob(row, previous, now = Date.now()) {
         prompt: clean(row.meta?.text ?? row.prompt ?? '').slice(0, 400), file: row.result?.file || null, work: row.result?.id || row.result?.work || null, video: row.result?.video || null,
         reason: reasonOf(row.failure), at: row.finished_at || now};
 }
+// The notes one telling of the job list brings: its one change, each of those made together, or (told with none, at the
+// start) whatever in the list ended lately.
+export function jobNotes(list, change, now = Date.now()) {
+    const changed = change ? change.changes || [change] : list.map(row => ({row, previous: null}));
+    return changed.map(one => noteFromJob(one.row, one.previous, now)).filter(Boolean);
+}
 // The image models' install, between two reads of the image worker's info: a note when one finishes or fails.
 // A failed assistant task: one note with the task's name and its cause; it opens the failure card in the conversation.
 export function noteFromAgent(job, {title: name = '', reason = ''} = {}, now = Date.now()) {
@@ -261,7 +267,7 @@ function liveItems() {
         fraction: Number.isFinite(row.percent) ? row.percent : null, state: row.status === 'queued' ? t('Waiting', '排队中') : row.status === 'cancelling' ? t('Stopping', '正在停止') : t('Generating', '生成中')}));
     for (const [id, item] of Object.entries(installs)) {
         if (item.state !== 'running') continue;
-        const gb = bytes => (bytes / 1e9).toFixed(1);
+        const gb = bytes => (bytes / 2 ** 30).toFixed(1);
         items.push({type: 'install', id, title: t('Installing {label}', '正在安装 {label}', { label: item.label }), fraction: item.total ? Math.min(1, item.done / item.total) : null,
             state: item.paused ? t('Paused while a video generates', '视频生成中，已暂停') : item.total ? `${gb(item.done)} / ${gb(item.total)} GB` : t('Downloading', '正在下载')});
     }
@@ -501,7 +507,7 @@ export function toastSpec(message, options = {}) {
         && options.quoted[1] && text.includes(options.quoted.join('')) ? [...options.quoted] : null;
     return {text, quoted, detail: words(options.detail || ''), tone, icon: options.icon || TONE_ICON[tone] || 'check', action,
         keep: options.keep && typeof options.keep === 'object' ? {id: String(options.keep.id || ''), setup: String(options.keep.setup || ''), title: String(options.keep.title || ''), sub: String(options.keep.sub || '')} : null,
-        sticky: false, ms: long ? Math.max(given, UNDO_LIFE) : given || (action ? UNDO_LIFE : TOAST_LIFE)};
+        wrap: options.wrap === true, sticky: false, ms: long ? Math.max(given, UNDO_LIFE) : given || (action ? UNDO_LIFE : TOAST_LIFE)};
 }
 // The queue, apart from the page: show(next) when the visible one goes; "+N" is the waiting count.
 export function createToastQueue({show = () => {}, hide = () => {}} = {}) {
@@ -549,6 +555,7 @@ function buildToast(item, more) {
     const box = document.createElement('div'); box.className = 'fv-toast fv-glass fv-g3';
     box.dataset.tone = spec.tone; box.setAttribute('role', spec.tone === 'fail' ? 'alert' : 'status');
     if (spec.tone === 'fail') box.classList.add('is-fail');
+    if (spec.wrap) box.dataset.wrap = 'true';
     const icon = document.createElement('span'); icon.className = 'fv-toast-ic'; icon.innerHTML = glyph(spec.icon); box.append(icon);
     const msg = document.createElement('span'); msg.className = 'fv-toast-msg'; msg.textContent = spec.text;
     if (spec.quoted) {
@@ -698,8 +705,7 @@ export function installNotifications() {
     if (!browser || globalThis.FreeVideoNotifications?.installed) return;
     store().subscribe(() => { syncBells(); if (notificationsOpen()) drawPanel(); refreshMounts(); });
     jobs.subscribe((list, change) => {
-        if (change?.row) { const note = noteFromJob(change.row, change.previous); if (note) store().add(note); }
-        else if (!change) for (const row of list) { const note = noteFromJob(row, null); if (note) store().add(note); }
+        for (const note of jobNotes(list, change)) store().add(note);
         refreshLive();
     });
     // The library and the image view say when creations are deleted (and when an undo brings them back).

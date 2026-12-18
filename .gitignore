@@ -7,12 +7,16 @@ ci-artifacts/
 *.egg-info/
 build/
 dist/
+# One shared node_modules, linked into each worktree.
+/app/node_modules
 .env
 .env.*
 !.env.example
 *.log
 *.partial
 models/
+# The settings view's Models section is code, not model files.
+!/app/src/settings/models/
 outputs/
 .cache/
 *.safetensors
@@ -44,6 +48,8 @@ web/vendor/three/*
 !web/vendor/three/LICENSE
 !web/vendor/three/TransformControls.js
 downloads/
+# The 0.7 page's Settings › Downloads section (source), not an engine downloads folder.
+!app/src/settings/downloads/
 prepared/
 kernel-cache/
 # Dedicated compiler scratch files, also under engine in portable installations.

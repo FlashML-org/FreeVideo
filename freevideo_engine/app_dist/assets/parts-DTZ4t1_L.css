@@ -1,0 +1,1 @@
+.fvsi-fact{color:var(--fv-muted);font-size:var(--fv-micro);line-height:var(--fv-lh-micro);font-variant-numeric:tabular-nums;white-space:nowrap;flex:none;padding-inline:8px}.fvsi-save[data-state=retrying]{color:var(--fv-warning)}.fv-canvas-strip:not([data-facts="2"]) .fvsi-finish{display:none}

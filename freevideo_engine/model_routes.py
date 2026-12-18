@@ -1,0 +1,139 @@
+"""GET /freevideo/models and the actions on it: one table of every model, one queue, one set of actions.
+
+The page service holds no download. It writes the queue (model_store) and makes sure the downloader process runs; a
+downloader that is already running is left alone, and one that was stopped is started again by the next action.
+"""
+import asyncio
+import logging
+
+from . import model_downloader, model_reuse, model_store
+from .model_providers import default_providers
+
+HEADERS = {'Cache-Control': 'no-store'}
+WAKE = ('install', 'resume')
+
+
+def build(folder=None, base=None, engine_root=None):
+    """(store, base): the table over the model folder, its queue kept in the installation folder."""
+    from .comfy_bridge import engine_model_root, installation_root
+    engine_root = engine_root or installation_root()
+    base = base or engine_model_root()
+    return model_store.Store(folder or engine_root, default_providers(base, engine_root)), base
+
+
+def snapshot(store, base):
+    from . import disk_space
+    from pathlib import Path
+    folder = Path(base)
+    while not folder.exists() and folder.parent != folder:
+        folder = folder.parent
+    table = store.table()
+    table.update(free_bytes=disk_space.free_bytes(folder), folder=str(base),
+                 downloader=dict(running=model_downloader.running(store.folder)))
+    return table
+
+
+def act(store, base, row_id, action):
+    state = store.act(row_id, action)
+    if action in WAKE and store.read()['queue']:
+        model_downloader.ensure_running(store.folder, base)
+    return state
+
+
+def register(store=None, base=None):
+    from aiohttp import web
+    from pathlib import Path
+    from . import host
+    server = host.server()
+    if server is None or getattr(server, '_freevideo_models', None) is not None:
+        return
+    if store is None:
+        store, base = build()
+    server._freevideo_models = store
+
+    def reply(value, status=200):
+        return web.json_response(value, status=status, headers=HEADERS)
+
+    @server.routes.get('/freevideo/models')
+    async def table(request):
+        return reply(await asyncio.to_thread(snapshot, store, base))
+
+    @server.routes.post('/freevideo/models/missing')
+    async def missing(request):
+        try:
+            body = await request.json()
+            kinds = body['kinds']
+            if not isinstance(body, dict) or not isinstance(kinds, list) or not all(isinstance(k, str) for k in kinds):
+                raise ValueError('Invalid request')
+        except (ValueError, TypeError, KeyError):
+            return reply({'reason': 'invalid_request'}, 400)
+        ids = await asyncio.to_thread(store.missing, dict(body, kinds=kinds))
+        rows = {row['id']: row for row in (await asyncio.to_thread(store.table))['models']}
+        return reply(dict(ids=ids, bytes=sum(max(0, rows[i]['bytes'] - rows[i]['have_bytes']) for i in ids)))
+
+    async def folders_of(request):
+        """The folders asked for, or the ones saved in settings when the request names none."""
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except ValueError:
+            body = {}
+        wanted = body.get('folders') if isinstance(body, dict) else None
+        if wanted is None:
+            from .launcher_settings import extra_model_directories
+            wanted = extra_model_directories()
+        if not isinstance(wanted, list) or not all(isinstance(f, str) for f in wanted):
+            raise ValueError('Invalid request')
+        return wanted
+
+    @server.routes.post('/freevideo/models/scan')
+    async def scan(request):
+        try:
+            folders = await folders_of(request)
+        except ValueError:
+            return reply({'reason': 'invalid_request'}, 400)
+        found = await asyncio.to_thread(model_reuse.scan, store, folders)
+        for entry in found:
+            entry.pop('_matches', None)
+        return reply(dict(folders=found))
+
+    @server.routes.post('/freevideo/models/reuse')
+    async def reuse(request):
+        try:
+            folders = await folders_of(request)
+        except ValueError:
+            return reply({'reason': 'invalid_request'}, 400)
+        return reply(await asyncio.to_thread(model_reuse.apply, store, folders))
+
+    @server.routes.post('/freevideo/models/place')
+    async def place(request):
+        """How much room a place has, for choosing where the models go."""
+        from . import disk_space
+        try:
+            path = (await request.json()).get('path')
+        except (ValueError, AttributeError):
+            path = None
+        if not isinstance(path, str) or not path.strip():
+            return reply({'reason': 'invalid_request'}, 400)
+        folder = Path(path)
+        while not folder.exists() and folder.parent != folder:
+            folder = folder.parent
+        try:
+            free = await asyncio.to_thread(disk_space.free_bytes, folder)
+        except OSError:
+            return reply({'reason': 'unreadable'}, 400)
+        return reply(dict(free_bytes=free))
+
+    @server.routes.post('/freevideo/models/move')
+    async def move(request):
+        return reply({'reason': 'unsupported'}, 409)
+
+    @server.routes.post('/freevideo/models/{id}/{action}')
+    async def action(request):
+        try:
+            state = await asyncio.to_thread(act, store, base, request.match_info['id'], request.match_info['action'])
+        except model_store.ModelError as error:
+            return reply({'reason': error.reason}, 404 if error.reason == 'unknown_model' else 409 if error.reason == 'not_now' else 400)
+        except Exception:
+            logging.warning('[FreeVideo] Model action failed', exc_info=True)
+            return reply({'reason': 'failed'}, 500)
+        return reply(dict(state=state))

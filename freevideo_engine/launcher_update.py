@@ -100,8 +100,9 @@ _api_retry_at = 0.
 
 
 class UpdateUnavailable(OSError):
-    def __init__(self, kind, retry_after=0):
-        self.kind, self.retry_after = kind, retry_after
+    def __init__(self, kind, retry_after=0, need=0):
+        # need: for 'disk', the bytes still to free (0 when not known).
+        self.kind, self.retry_after, self.need = kind, retry_after, int(need)
         super().__init__('Update service temporarily unavailable')
 
 
@@ -187,6 +188,12 @@ def error_text(row, zh=False):
                        ' FreeVideo will try again later. You can keep using the current version.')
     # The buttons beside the reason already offer retrying and the release page; only a full disk needs a step first.
     if row.get('error_code') == 'disk':
+        need = int(row.get('need_bytes') or 0)
+        if need > 0:
+            from .launcher_copy import size_text
+            amount = size_text(need + 2**20 - 1 - (need + 2**20 - 1) % 2**20)  # rounded up to whole MiB
+            return text + ('还需要释放约 %s，腾出后点击“重试更新”，下载会从中断处继续。',
+                           ' About %s more is needed. Free up that much, then retry; the download continues where it stopped.')[not zh] % amount
         return text + ('请清理磁盘空间后重试。' if zh else ' Free up disk space, then try again.')
     return text
 
@@ -804,8 +811,10 @@ def download(candidate, root, token='', *, progress=None, cancel=None, language=
     io_path(target).unlink(missing_ok=True)
     partial = io_path(str(target) + '.partial')
     retained = min(asset['bytes'], partial.stat().st_size) if partial.is_file() else 0
-    if disk_space.free_bytes(target.parent) < asset['bytes'] - retained + 16*2**20:
-        raise UpdateUnavailable('disk')
+    wanted = asset['bytes'] - retained + 16*2**20
+    free = disk_space.free_bytes(target.parent)
+    if free < wanted:
+        raise UpdateUnavailable('disk', need=wanted - free)
     def report(done, total, speed):
         cancelled()
         if progress:
@@ -820,7 +829,16 @@ def download(candidate, root, token='', *, progress=None, cancel=None, language=
             fallbacks=download_fallbacks(candidate, token))
     except network.DownloadError as error:
         log_source_failures(root, 'download', getattr(error, 'package_attempts', None))
-        raise UpdateUnavailable('invalid' if getattr(error, 'integrity', False) else 'connection') from error
+        if getattr(error, 'integrity', False):
+            raise UpdateUnavailable('invalid') from error
+        # A disk that filled up while writing stops the transfer like a lost connection, so say which it was: curl
+        # reports a failed write (23), and what is free now against what is still to come tells the same.
+        kept = min(asset['bytes'], partial.stat().st_size) if partial.is_file() else 0
+        short = asset['bytes'] - kept + 16*2**20 - disk_space.free_bytes(target.parent)
+        if (short > 0 or any(row.get('reason') == 'curl-23' for row in getattr(error, 'attempts', None) or ())
+                or any(row.get('error_class') in ('disk-full', 'write') for row in getattr(error, 'package_attempts', None) or ())):
+            raise UpdateUnavailable('disk', need=max(short, 0)) from error
+        raise UpdateUnavailable('connection') from error
     cancelled()
     if build_target(candidate) == 'linux-x86_64':
         io_path(target).chmod(0o755)
@@ -891,8 +909,24 @@ def launch_download(candidate, root, *, token='', popen=None):
     return process
 
 
-def forward_approved(current, root):
-    """Opening the original shortcut starts the last approved newer EXE."""
+OLDER_ASK = 'updates/older-ask.json'
+
+
+def _older_choice(root, current):
+    """What the user asked to be remembered for opening this older build: 'new', 'old' or None."""
+    try:
+        value = json.loads((io_path(root)/OLDER_ASK).read_text(encoding='utf-8'))
+        return value.get('choice') if value.get('revision') == current['revision'] and value.get('choice') in ('new', 'old') else None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def forward_approved(current, root, ask=None):
+    """Opening the original shortcut starts the last approved newer EXE.
+
+    An AppImage opened by hand, with the newer build approved in the receipt, asks first when `ask(old, new)` is given: it
+    answers 'new' (go on to the newer build), 'old' (stay) or 'cancel' (stay, nothing remembered), and a remembered answer
+    ("don't ask again": `ask` returns (answer, True)) is kept for that older build. A way back is never asked."""
     if current.get('packaging') in ('onedir', 'app'):
         return False  # Keep the user's folder distribution; do not switch to onefile.
     try:
@@ -900,10 +934,24 @@ def forward_approved(current, root):
         if receipt.get('approved') is not True:
             return False
         candidate = manifest(receipt.get('candidate'))
-        if not newer(candidate, current):
+        # A way back (update_rollback) names an older build on purpose.
+        if not newer(candidate, current) and not (receipt.get('rollback') is True and candidate['revision'] != current['revision']):
             return False
         if resolved(executable_path(root, candidate)) == resolved(sys.executable):
             return False  # A bad release identity must never recursively launch itself.
+        if ask is not None and current.get('packaging') == 'appimage' and receipt.get('rollback') is not True:
+            choice = _older_choice(root, current)
+            if choice is None:
+                try:
+                    answer = ask(current.get('product_version') or '', candidate.get('product_version') or '')
+                except Exception:  # noqa: BLE001 - a question that cannot be asked leaves the opened build running
+                    answer = 'old'
+                answer, keep = answer if isinstance(answer, tuple) else (answer, False)
+                choice = answer if answer in ('new', 'old') else 'old'
+                if keep and answer in ('new', 'old'):
+                    save(io_path(root)/OLDER_ASK, dict(revision=current['revision'], choice=answer, at=time.time()))
+            if choice == 'old':
+                return False
         launch_download(candidate, root)
         return True
     except (OSError, ValueError, TypeError, AttributeError, LauncherStartBlocked):
@@ -915,6 +963,45 @@ def handoff(candidate, root, source, *, pages=False):
     whether FreeVideo pages may be waiting to reconnect."""
     save(Path(root) / 'updates' / 'handoff.json',
          dict(revision=manifest(candidate)['revision'], source=source, pages=bool(pages), at=time.time()))
+
+
+NEXT_START = 'install-next.json'
+
+
+def remember_next_start(root, candidate):
+    """Note that a downloaded update was held: it is installed at the next launcher start."""
+    found = manifest(candidate)
+    save(Path(root) / 'updates' / NEXT_START, dict(revision=found['revision'], built_at=found['built_at'],
+                                                   product_version=found.get('product_version'), at=time.time()))
+
+
+def next_start_candidate(root, available):
+    """`available` when the held-update note names exactly it, else None."""
+    try:
+        note = json.loads((io_path(root) / 'updates' / NEXT_START).read_text(encoding='utf-8'))
+        found = manifest(available)
+        if note['revision'] == found['revision'] and note['built_at'] == found['built_at']:
+            return available
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None
+
+
+def forget_next_start(root):
+    try:
+        (io_path(root) / 'updates' / NEXT_START).unlink()
+    except OSError:
+        pass
+
+
+def handed_over(current, root, *, seconds=600):
+    """True when the launcher that was running just recorded a hand-over to this exact build. It is read-only (unlike
+    resumed_update) and needs no approved receipt: the old launcher writes the record before it starts this one."""
+    try:
+        record = json.loads((io_path(root) / 'updates' / 'handoff.json').read_text(encoding='utf-8'))
+        return record.get('revision') == current['revision'] and -60 <= time.time() - record.get('at', 0) <= seconds
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return False
 
 
 def resumed_update(current, root, *, seconds=600):
@@ -943,8 +1030,8 @@ def resumed_update(current, root, *, seconds=600):
     try:
         record = json.loads((updates / 'handoff.json').read_text(encoding='utf-8'))
         if record.get('revision') == current['revision'] and -60 <= time.time() - record.get('at', 0) <= seconds:
-            source = record.get('source') if record.get('source') in ('launcher', 'browser') else 'launcher'
-            result = dict(source=source, pages=record.get('pages') is True or source == 'browser')
+            source = record.get('source') if record.get('source') in ('launcher', 'browser', 'start') else 'launcher'
+            result = dict(source=source, pages=source != 'start' and (record.get('pages') is True or source == 'browser'))
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     save(updates / 'resumed.json', dict(revision=current['revision'], at=time.time()))
@@ -1084,6 +1171,8 @@ class UpdateClient:
                 row = dict(status='cancelled' if stopped else 'error', candidate=selected or self.available)
                 if not stopped:
                     row['error_code'] = failure_kind(error)
+                    if isinstance(error, UpdateUnavailable) and error.need > 0:
+                        row['need_bytes'] = error.need
                     if row['error_code'] == 'unexpected':
                         log.exception('Launcher update %s stopped unexpectedly', operation)
                 if (not stopped and row['error_code'] not in ('invalid', 'disk')

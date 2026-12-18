@@ -14,13 +14,13 @@ import { compatibilityCard } from './compatibility.js';
 import { listenDialogKey } from './dialog_keys.js';
 import { animateDetails } from './motion.js';
 import { createGuideReplayEntry } from './first_run_guide.js';
-import { issueWithAsk } from './issue_button.js';
+import { issueButton } from './issue_button.js';
 import { agentConfirmSettings } from './agent_confirm_settings.js';
 import { privacySettings } from './private_settings.js';
 import { previewStyle, loadPreviewStyle, applyPreviewStyle, onPreviewStyle } from './preview_style.js';
 import { setMonitorShown, onMonitorShown } from './monitor_panel.js';
 import { preloadMode, setPreloadMode, onPreload } from './preload_setting.js';
-import { createUpdateNotice, releaseNotesInto, productVersion } from './updates.js';
+import { createUpdateNotice, releaseNotesInto, productVersion, subscribeUpdates, rollbackInfo, changeVersion, autoUpdateInfo, setAutoUpdate, releaseList, updatesKnown } from './updates.js';
 import { createImageGenClient } from './image_generation.js';
 import { IMAGE_MODELS, modelState, pausedText, continueUse } from './image_view_models.js';
 import { swapLoraFailureText } from './swap_lora.js';
@@ -193,7 +193,7 @@ export async function openSetup(options) {
     const fault = (target, message, error, fallback) => {
         const known = failureText(message), text = error && known === String(message || '') ? userMessage(error, t, fallback) : known;
         target.textContent = text;
-        if (text && reportable(message)) target.append(reportTip(issueWithAsk(t, () => ({where: ['Settings / installation', '设置／安装'], message: reportText(known, message)}))));
+        if (text && reportable(message)) target.append(reportTip(issueButton(t, () => ({where: ['Settings / installation', '设置／安装'], message: reportText(known, message)}))));
     };
 
     // ════════════ Models ════════════
@@ -268,7 +268,7 @@ export async function openSetup(options) {
     // Add-on models: Replace person's model, and every quality level prepared ahead.
     const addCard = card();
     const swapRow = row({iconName: 'person', title: t('Replace person model', '替换人物模型'), sub: t('Downloaded when Replace person is first used', '打开“替换人物”时自动下载'), cls: 'st-mrow'});
-    const swapSize = el('span', 'st-sz', t('About 76 MiB', '约 76 MiB')); const swapChip = el('span', 'st-chip'); swapChip.hidden = true;
+    const swapSize = el('span', 'st-sz', t('About 76 MB', '约 76 MB')); const swapChip = el('span', 'st-chip'); swapChip.hidden = true;
     const swapAct = button(t('Install', '安装'), {iconName: 'down', kind: 'fill'}); swapAct.hidden = true;
     const swapMeter = bar('st-mbar'); swapMeter.hidden = true;
     tip(swapAct, t('Install', '安装'), t('Download the Replace person model now', '现在下载替换人物模型'));
@@ -355,7 +355,7 @@ export async function openSetup(options) {
         const sub = value === 'auto' && autoBest ? t('Recommended · now the {autoBest}', '推荐 · 当前用{autoBest}', { autoBest }) : SOURCES.find(s => s[0] === value)?.[2] || '';
         const rate = measuredRates[value];
         if (rate == null) return {sub};
-        const speedText = rate < 0 ? t('Unavailable', '未连通') : rate < .005 ? '<0.01 MiB/s' : `${rate.toFixed(rate < 1 ? 2 : 1)} MiB/s`;
+        const speedText = rate < 0 ? t('Unavailable', '未连通') : rate < .005 ? '<0.01 MB/s' : `${rate.toFixed(rate < 1 ? 2 : 1)} MB/s`;
         const line = el('span', rate < 0 ? 'off' : '', speedText);
         if (rate < 0) return {sub, end: [line]};
         const meter = bar(); meter.set(Math.min(1, rate / Math.max(...Object.values(measuredRates), .01)));
@@ -439,7 +439,7 @@ export async function openSetup(options) {
         loraVerdicts.clear(); loraCard.replaceChildren();
         loraHead.querySelector('.r').textContent = usable.length ? t('{count} files', '{count} 个文件', { count: usable.length }) : '';
         if (!usable.length) {
-            loraCard.append(row({iconName: 'layers', title: t('No LoRA files yet', '暂无 LoRA 文件'), sub: t('Put .safetensors files in models/loras, then check again', '把 .safetensors 文件放进 models/loras 文件夹，再点“重新检查”')}).element);
+            loraCard.append(row({iconName: 'layers', title: t('No LoRA files yet', '暂无 LoRA 文件'), sub: t('Put .safetensors files in models/loras, then check again', '将 .safetensors 文件放入 models/loras 文件夹，然后点“重新检查”')}).element);
             loraStatus.textContent = other ? t('{other} files of other formats are not read.', '另有 {other} 个其他格式的文件不会被读取。', { other }) : '';
             loraRescan.disabled = false; return;
         }
@@ -662,7 +662,7 @@ export async function openSetup(options) {
         healthRow.sub.className = 'is-warn';
         healthRow.sub.textContent = t('{count} files could not be loaded. Reload the page; if it stays, report it.', '{count} 个文件无法载入。请刷新页面；仍然出现时请提交问题。', { count: failed.length });
         const list = el('pre', 'st-pre fv-copyable', failed.join('\n'));
-        const report = reportTip(issueWithAsk(t, () => ({where: ['Page check', '页面检查'], message: failed.join('\n')})));
+        const report = reportTip(issueButton(t, () => ({where: ['Page check', '页面检查'], message: failed.join('\n')})));
         healthList.replaceChildren(list, report); healthList.hidden = false;
     };
 
@@ -679,7 +679,7 @@ export async function openSetup(options) {
     const autoRow = row({title: t('Automatic optimization', '自动优化'), sub: t('FreeVideo picks the amount for each generation', '每次生成由 FreeVideo 选择数值'), end: [reserveAuto]});
     const reserve = el('input'); reserve.type = 'number'; reserve.min = '0.2'; reserve.step = '0.1';
     reserve.value = '1.0'; reserve.disabled = true;
-    const reserveStep = stepper(reserve, 'GiB', {label: t('Reserved VRAM', '预留显存')});
+    const reserveStep = stepper(reserve, 'GB', {label: t('Reserved VRAM', '预留显存')});
     tip(reserve, t('Amount to keep free', '预留数值'), t('Type a number or use − and +', '输入数值，或用 − 和 + 调整'), {why: ''});
     const reserveRow = row({title: t('Amount to keep free', '预留数值'), sub: t('Extra VRAM to keep free. Applies from the next generation.', '额外保留的空闲显存，下次生成起生效。'), end: [reserveStep]});
     const reserveHelp = reserveRow.sub;
@@ -735,10 +735,159 @@ export async function openSetup(options) {
     const notice = createUpdateNotice(cn, {asked: true}); notice.element.classList.add('st-update');
     const noticeCard = card(notice.element); noticeCard.classList.add('st-update-card');
     later(notice.dispose);
+    // Versions: the one before this (or the one just left), and the version that was skipped. Creations and settings are
+    // not part of either, so the confirmation says so; an installation that cannot switch says that and links the list.
+    const versionCard = card(); versionCard.hidden = true;
+    const autoUpdSwitch = switchify(el('input')); autoUpdSwitch.type = 'checkbox'; autoUpdSwitch.setAttribute('aria-label', t('Update automatically', '自动更新'));
+    const autoUpdRow = row({iconName: 'update', title: t('Update automatically', '自动更新'), sub: t('Opens on the latest version; no update window', '打开时自动更新到最新版，不再弹出更新窗口'), end: [autoUpdSwitch]});
+    const autoCard = card(autoUpdRow.element); autoCard.hidden = true;
+    autoUpdSwitch.onchange = async () => { autoAnswered = autoUpdSwitch.checked; try { await setAutoUpdate({on: autoUpdSwitch.checked}); } catch { autoUpdSwitch.checked = !autoUpdSwitch.checked; autoAnswered = autoUpdSwitch.checked; } };
+    // The one question, the first time: until it is answered the launcher installs nothing by itself.
+    let autoAsking = false, autoAnswered = null;
+    const askAuto = () => { if (autoAsking) return; autoAsking = true;
+        const sheet = el('dialog', 'st-dlg st-ask fv-glass fv-g3'); sheet.setAttribute('aria-labelledby', 'fv-set-auto-title');
+        const head = el('header'), mark = el('span', 'st-hic is-accent'); mark.append(icon('update', 'fv-i'));
+        const text = el('div'), title = el('h2', '', t('Update automatically?', '自动更新？')); title.id = 'fv-set-auto-title';
+        text.append(title, el('p', '', t('FreeVideo opens on the latest version by itself, and no update window appears. You can change this in Settings › Versions.',
+            '打开 FreeVideo 时自动更新到最新版，不再弹出更新窗口。可以随时在“设置 › 版本与更新”里更改。')));
+        head.append(mark, text);
+        const foot = el('footer'), no = button(t('Not now', '暂不'), {}), yes = button(t('Update automatically', '自动更新'), {kind: 'primary'});
+        foot.append(slot('grow'), no, yes); sheet.append(head, foot);
+        const answer = on => { autoAnswered = on; autoUpdSwitch.checked = on; sheet.close(); setAutoUpdate({on, asked: true}).catch(() => {}); };
+        sheet.addEventListener('cancel', event => { event.preventDefault(); answer(false); });
+        sheet.addEventListener('close', () => { sheet.remove(); autoAsking = false; });
+        no.onclick = () => answer(false); yes.onclick = () => answer(true);
+        dialog.append(sheet); try { sheet.showModal(); } catch { sheet.remove(); autoAsking = false; } };
+    const showAuto = () => { const auto = autoUpdateInfo(); autoCard.hidden = !auto?.available; if (!auto) return;
+        if (autoAnswered !== null && auto.asked === true) autoAnswered = null;
+        autoUpdSwitch.checked = autoAnswered !== null ? autoAnswered : auto.on === true;
+        if (auto.available && auto.asked === false && autoAnswered === null) askAuto(); };
+    const versionHead = groupHead(t('Other versions', '其他版本')); versionHead.hidden = true;
+    let versionFailed = '';
+    const megabytes = bytes => Math.max(1, Math.round(bytes / 1048576));
+    const mb = bytes => t('about {size} MB', '约 {size} MB', { size: megabytes(bytes) });
+    // The amount and its unit stay on one line: held by a box around them in the page, not by a character in the text.
+    const holdAmounts = node => {
+        const text = node.textContent, parts = text.split(/(\d+ ?MB)/);
+        if (parts.length < 3) return node;
+        node.replaceChildren(...parts.filter(Boolean).map(part => /^\d+ ?MB$/.test(part) ? el('span', 'st-hold', part) : document.createTextNode(part)));
+        return node;
+    };
+    // The card is drawn again on every update check; a button that had the keyboard focus gets it back by its key,
+    // so a keyboard or screen-reader user is not thrown out of the row once a minute.
+    const keyed = (node, key) => { node.dataset.versionKey = key; return node; };
+    // Going back asks in a dialog (restart, nothing of the creations changes, the generation under way stops first).
+    const askSwitch = (version, download, size) => new Promise(resolve => {
+        const sheet = el('dialog', 'st-dlg st-ask fv-glass fv-g3'); sheet.setAttribute('aria-labelledby', 'fv-set-switch-title');
+        const head = el('header'), mark = el('span', 'st-hic is-accent'); mark.append(icon('undo', 'fv-i'));
+        const text = el('div'), title = el('h2', '', t('Go back to {version}?', '回到 {version}？', { version })); title.id = 'fv-set-switch-title';
+        const line = holdAmounts(el('p', '', (download ? (size ? t('FreeVideo downloads {version} (about {size} MB), then restarts and opens it; creations and settings are not affected. A generation under way stops first.',
+            'FreeVideo 会先下载 {version}（约 {size} MB），再重启并打开它，作品和设置不受影响。正在进行的生成会先停止。', { version, size })
+            : t('FreeVideo downloads {version}, then restarts and opens it; creations and settings are not affected. A generation under way stops first.',
+            'FreeVideo 会先下载 {version}，再重启并打开它，作品和设置不受影响。正在进行的生成会先停止。', { version }))
+            : t('FreeVideo restarts and opens {version}; creations and settings are not affected. A generation under way stops first.',
+            'FreeVideo 会重启并打开 {version}，作品和设置不受影响。正在进行的生成会先停止。', { version }))));
+        text.append(title, line);
+        const close = button('', {iconName: 'x', kind: 'icon'}); close.setAttribute('aria-label', t('Close', '关闭'));
+        head.append(mark, text, close);
+        const foot = el('footer'), grow = slot('grow');
+        const no = button(t('Cancel', '取消')), yes = button(t('Go back to {version}', '回到 {version}', { version }), {kind: 'primary'});
+        foot.append(grow, no, yes); sheet.append(head, foot);
+        let answer = false;
+        const finish = value => { answer = value; if (sheet.open) sheet.close(); };
+        sheet.addEventListener('cancel', event => { event.preventDefault(); finish(false); });
+        listenDialogKey(sheet, 'keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); finish(false); } });
+        sheet.addEventListener('close', () => { sheet.remove(); resolve(answer); });
+        close.onclick = no.onclick = () => finish(false);
+        yes.onclick = () => finish(true);
+        dialog.append(sheet);
+        try { sheet.showModal(); } catch { sheet.remove(); resolve(false); return; }
+        no.focus?.();
+    });
+    const sameWords = t('The FreeVideo launcher did not respond. Try again.', 'FreeVideo 启动器没有回应，请重试。');
+    const showVersion = () => {
+        const info = rollbackInfo();
+        const focused = versionCard.contains(document.activeElement) ? document.activeElement.dataset?.versionKey : '';
+        versionCard.replaceChildren();
+        const refocus = () => { if (focused) versionCard.querySelector(`[data-version-key="${focused}"]`)?.focus({preventScroll: true}); };
+        const supported = !!info;
+        versionCard.hidden = versionHead.hidden = !updatesKnown();
+        if (versionCard.hidden) return;
+        const switching = info?.switching || null;
+        const busy = !!switching && (switching.phase === 'working' || switching.phase === 'downloading');
+        if (!supported || !info.back && !info.forward && !info.skipped) {
+            const listed = keyed(button(t('Download older versions', '下载旧版本'), {kind: 'fill'}), 'older');
+            listed.onclick = () => window.open(releaseList, '_blank', 'noopener');
+            versionCard.append(row({iconName: 'undo', title: t('Previous version', '上一个版本'),
+                sub: supported ? t('No earlier version is kept yet.', '还没有保留的旧版本。') : t('This type of installation cannot switch to an earlier version yet', '这种安装方式还不能切换到旧版本'), end: [listed]}).element);
+            refocus();
+            return;
+        }
+        for (const [direction, target, title, label, iconName] of [
+                ['forward', info.forward, t('New version', '新版本'), t('Update to {version}', '更新到 {version}', { version: info.forward }), 'update'],
+                ['back', info.back, t('Previous version', '上一个版本'), t('Go back to this version', '回到此版本'), 'undo']]) {
+            if (!target) continue;
+            const mine = busy && switching.direction === direction;
+            const failed = !busy && switching?.phase === 'failed' && switching.direction === direction;
+            const go = keyed(button(failed ? t('Retry', '重试') : mine ? t('Downloading…', '下载中…') : label, {kind: 'fill'}), direction);
+            go.disabled = busy;
+            const ends = [go];
+            // info.bytes is the disk the kept versions use; the download size is info.back_download_bytes (0 when nothing is downloaded).
+            const dlBytes = Number(info.back_download_bytes) > 0 ? megabytes(info.back_download_bytes) : 0;
+            const needsDownload = direction === 'back' && info.back_download === true;
+            let sub = busy && !mine || !needsDownload ? '' : dlBytes ? t('Download about {size} MB', '需下载约 {size} MB', { size: dlBytes }) : t('Needs a download first', '需要先下载');
+            const r = row({iconName, title: `${title} · ${target}`, sub, end: ends});
+            holdAmounts(r.sub);
+            if (mine) {
+                const total = Number(switching.total) || 0, done = Math.min(Number(switching.done) || 0, total);
+                const meter = bar('thin'); meter.set(total ? done / total : 0);
+                r.sub.textContent = total ? t('Downloading {done} / {total} MB', '正在下载 {done} / {total} MB', { done: megabytes(done), total: megabytes(total) })
+                                          : t('Switching…', '正在切换…');
+                holdAmounts(r.sub); r.sub.hidden = false;
+                r.element.classList.add('has-bar'); r.element.querySelector('.st-rt')?.append(meter);
+            } else if (failed) {
+                // The launcher's own reason stays in its log (it is English and may name folders); the page words it.
+                r.sub.textContent = ''; r.sub.hidden = false;
+                const reasons = {network: t('the network was interrupted', '网络中断'), disk: t('there is not enough disk space', '磁盘空间不足'),
+                    invalid: t('the downloaded files did not pass the check', '下载的文件没有通过校验'), busy: t('FreeVideo is busy with a generation', 'FreeVideo 正在生成'),
+                    downloads_running: t('model downloads are still running', '模型还在下载')};
+                const cause = reasons[switching.reason];
+                const fwd = direction === 'forward';
+                const why = el('span', 'st-bad', cause ? (fwd ? t('Did not update to {version}: {cause}. Try again.', '没有更新到 {version}：{cause}，请重试。', { version: target, cause }) : t('Did not go back to {version}: {cause}. Try again.', '没有回到 {version}：{cause}，请重试。', { version: target, cause }))
+                                                       : (fwd ? t('Did not update to {version}. Try again.', '没有更新到 {version}，请重试。', { version: target }) : t('Did not go back to {version}. Try again.', '没有回到 {version}，请重试。', { version: target })));
+                const ask = el('span', '', t('Send us the report and we will optimise for your device.', '把报告发给我们，我们会针对你的设备专门优化。'));
+                r.sub.append(why, document.createElement('br'), ask);
+                r.element.classList.add('is-stack');
+                const report = keyed(button(t('Report a problem', '提交问题'), {kind: 'fill'}), 'report-' + direction);
+                report.onclick = () => window.open(feedbackIssueURL(t('The switch to {version} did not finish.', '切换到 {version} 没有完成。', { version: target }), productVersion(), '', '[Feedback]'), '_blank', 'noopener');
+                ends.push(report);
+                go.onclick = async () => { go.disabled = true; try { await changeVersion(direction); } catch { versionFailed = sameWords; } showVersion(); };
+            } else {
+                go.onclick = async () => {
+                    versionFailed = '';
+                    if (direction === 'back' && !await askSwitch(target, info.back_download === true, Number(info.back_download_bytes) > 0 ? megabytes(info.back_download_bytes) : 0)) return;
+                    go.disabled = true;
+                    try { await changeVersion(direction); } catch { versionFailed = sameWords; }
+                    showVersion();
+                };
+            }
+            r.end.replaceChildren(...ends);
+            versionCard.append(r.element);
+        }
+        if (info.skipped) {
+            const undo = keyed(button(t('Remind again', '恢复提醒'), {kind: 'fill'}), 'unskip');
+            undo.onclick = async () => { try { await changeVersion('unskip'); } catch { versionFailed = sameWords; } showVersion(); };
+            versionCard.append(row({iconName: 'undo', title: t('Skipped', '已跳过'), sub: info.skipped, end: [undo]}).element);
+        }
+        if (versionFailed) { const r = row({title: versionFailed, sub: '', end: []}); r.element.classList.add('is-warn'); versionCard.append(r.element); }
+        refocus();
+    };
+    later(subscribeUpdates(showVersion)); showVersion();
+    later(subscribeUpdates(showAuto)); showAuto();
     const notesBox = el('div', 'st-notes');
     const notesWatch = releaseNotesInto(notesBox, cn, {onNews: available => { news.hidden = !available; }});
     later(notesWatch.dispose);
-    about.append(noticeCard, groupHead(t('Release notes', '更新说明')), card(notesBox));
+    about.append(noticeCard, autoCard, versionHead, versionCard, groupHead(t('Release notes', '更新说明')), card(notesBox));
 
     // ════════════ Getting started ════════════
     const guide = pane('guide', t('Getting started', '新手指引'));
@@ -1023,8 +1172,8 @@ export async function openSetup(options) {
     const pv = productVersion(); versionLine.textContent = pv ? `FreeVideo ${pv}` : 'FreeVideo';
 
     // ── Storage ──
-    // One unit family across the room (GiB / MiB, like the plan and the machine panel).
-    const storageAmount = bytes => bytes > 0 ? bytesText(bytes) : '0 MiB';
+    // One unit family across the room (GB / MB, like the plan and the machine panel).
+    const storageAmount = bytes => bytes > 0 ? bytesText(bytes) : '0 MB';
     const storageSay = (text, again) => {
         storageSize.textContent = text; storageClear.disabled = !again;
         tip(storageClear, t('Clear up', '清理'), t('Delete temporary files of finished videos', '删除已完成视频的临时文件'), {why: again ? '' : t('Nothing to clear up now', '现在没有可清理的文件')});
@@ -1066,10 +1215,10 @@ export async function openSetup(options) {
             chip.hidden = act.hidden = meter.hidden = true; r.sub.className = '';
             r.sub.textContent = IMAGE_WORDS[id] || '';
             r.element.querySelector('.st-ic').classList.toggle('is-ok', s.state === 'ready');
-            size.textContent = s.total && s.state !== 'ready' ? t('About {total} GiB', '约 {total} GiB', { total: gb(s.total) }) : '';
+            size.textContent = s.total && s.state !== 'ready' ? t('About {total} GB', '约 {total} GB', { total: gb(s.total) }) : '';
             // Installed is the normal case and says nothing on the row; its size is on hover.
             const kept = s.row?.bytes_total || s.total || 0;
-            if (s.state === 'ready' && kept) tip(r.title, holdNames(item.model.short), t('Installed · {size} GiB', '已安装 · {size} GiB', { size: gb(kept) }));
+            if (s.state === 'ready' && kept) tip(r.title, holdNames(item.model.short), t('Installed · {size} GB', '已安装 · {size} GB', { size: gb(kept) }));
             else { delete r.title.dataset.fvTipName; delete r.title.dataset.fvTipUse; }
             if (s.state === 'ready') {
                 installedBytes += s.row?.bytes_total || s.total || 0;
@@ -1077,7 +1226,7 @@ export async function openSetup(options) {
                 meter.hidden = false; meter.set(s.fraction);
                 r.sub.className = 'is-accent';
                 r.sub.textContent = s.paused ? pausedText(s)
-                    : `${Math.floor(s.fraction * 100)}% · ${gb(s.done)} / ${gb(s.total)} GiB`;
+                    : `${Math.floor(s.fraction * 100)}% · ${gb(s.done)} / ${gb(s.total)} GB`;
                 act.hidden = !!s.locked;   // waiting for a setup, update or cleanup: nothing to press
                 if (s.paused) {
                     // Waiting for a video or a picture: the user may go on with the download now.
@@ -1098,7 +1247,7 @@ export async function openSetup(options) {
                 act.onclick = () => imageAction(id, 'install');
                 tip(act, t('Retry', '重试'), t('Download again; the part downloaded is kept', '重新下载，已下载的部分会保留'));
             } else if (s.state === 'missing') {
-                if (s.resume) { r.sub.className = 'is-caution'; r.sub.textContent = t('Stopped · {done} of {total} GiB kept', '已停止 · 已下载 {done} / {total} GiB', { done: gb(s.done), total: gb(s.total) }); }
+                if (s.resume) { r.sub.className = 'is-caution'; r.sub.textContent = t('Stopped · {done} of {total} GB kept', '已停止 · 已下载 {done} / {total} GB', { done: gb(s.done), total: gb(s.total) }); }
                 act.hidden = false; act.className = 'st-btn is-fill'; act.replaceChildren(icon('down', 'fv-i s'), el('span', 'st-btn-t', s.resume ? t('Resume', '继续') : t('Install', '安装')));
                 act.onclick = () => imageAction(id, 'install');
                 tip(act, s.resume ? t('Resume', '继续') : t('Install', '安装'), t('Download this image model', '下载这个图像模型'));
@@ -1125,17 +1274,17 @@ export async function openSetup(options) {
         if (!count) { delete node.dataset.fvTipName; delete node.dataset.fvTipUse; delete node.dataset.fvTipLines; node.removeAttribute('tabindex'); return; }
         node.dataset.fvTipName = name; node.dataset.fvTipUse = fileList(files, count); node.dataset.fvTipLines = '1'; node.tabIndex = 0;
     }
-    // How much a removal frees: "about 14.5 GiB", or "less than 0.1 GiB" (never "about 0.0 GiB").
+    // How much a removal frees: "about 14.5 GB", or "less than 0.1 GB" (never "about 0.0 GB").
     // The number and its unit stay on one line on screen (holdPhrase; the text copies plain).
-    const freesAbout = bytes => holdPhrase(bytes < 0.1 * 2 ** 30 ? t('less than 0.1 GiB', '不到 0.1 GiB') : t('about {size} GiB', '约 {size} GiB', { size: gb(bytes) }));
-    const freed = bytes => holdPhrase(bytes < 0.1 * 2 ** 30 ? t('less than 0.1 GiB', '不到 0.1 GiB') : t('{size} GiB', '{size} GiB', { size: gb(bytes) }));
+    const freesAbout = bytes => holdPhrase(bytes < 0.1 * 2 ** 30 ? t('less than 0.1 GB', '不到 0.1 GB') : t('about {size} GB', '约 {size} GB', { size: gb(bytes) }));
+    const freed = bytes => holdPhrase(bytes < 0.1 * 2 ** 30 ? t('less than 0.1 GB', '不到 0.1 GB') : t('{size} GB', '{size} GB', { size: gb(bytes) }));
     // Sentences follow one another with a space in English and none in Chinese.
     const sentences = parts => parts.filter(Boolean).join(isChinese() ? '' : ' ');
     // installed: the whole model is there; otherwise only what a stopped (or half-removed) download left.
     function removeQuestion(item, rm, installed) {
         const words = {model: item.model.short, amount: freesAbout(rm.bytes)};
-        const shared = item.shared ? t('The text encoder that video generation also uses ({shared} GiB) is kept.',
-            '视频生成也在用的文本编码器（{shared} GiB）会保留。', { shared: gb(item.shared) }) : '';
+        const shared = item.shared ? t('The text encoder that video generation also uses ({shared} GB) is kept.',
+            '视频生成也在用的文本编码器（{shared} GB）会保留。', { shared: gb(item.shared) }) : '';
         const kept = !rm.kept ? '' : rm.kept === 1
             ? t('1 file that FreeVideo did not download or that was changed is kept.', '有 1 个文件不是 FreeVideo 下载的或已被修改，会保留。')
             : t('{count} files that FreeVideo did not download or that were changed are kept.', '有 {count} 个文件不是 FreeVideo 下载的或已被修改，会保留。', { count: rm.kept });
@@ -1239,7 +1388,7 @@ export async function openSetup(options) {
     function paintSwap(value) {
         const install = value?.install || {state: 'idle'}, present = !!value?.present;
         swapChip.hidden = swapAct.hidden = swapMeter.hidden = true; swapRow.sub.className = ''; swapSize.hidden = present && install.state !== 'running';
-        if (swapSize.hidden) tip(swapRow.title, t('Replace person model', '替换人物模型'), t('Installed · about 76 MiB', '已安装 · 约 76 MiB'));
+        if (swapSize.hidden) tip(swapRow.title, t('Replace person model', '替换人物模型'), t('Installed · about 76 MB', '已安装 · 约 76 MB'));
         else { delete swapRow.title.dataset.fvTipName; delete swapRow.title.dataset.fvTipUse; }
         swapRow.sub.textContent = t('Downloaded when Replace person is first used', '打开“替换人物”时自动下载');
         swapRow.element.querySelector('.st-ic').classList.toggle('is-ok', present && install.state !== 'running');
@@ -1247,7 +1396,7 @@ export async function openSetup(options) {
             const total = install.total || 0;
             swapMeter.hidden = false; swapMeter.set(total ? (install.done || 0) / total : null);
             swapRow.sub.className = 'is-accent';
-            swapRow.sub.textContent = total ? `${Math.round((install.done || 0) / 2 ** 20)} / ${Math.round(total / 2 ** 20)} MiB` : t('Downloading…', '正在下载…');
+            swapRow.sub.textContent = total ? `${Math.round((install.done || 0) / 2 ** 20)} / ${Math.round(total / 2 ** 20)} MB` : t('Downloading…', '正在下载…');
             clearTimeout(swapTimer); swapTimer = setTimeout(readSwap, 500);
         } else if (present) {
             // Installed is the normal case: nothing on the row (the size is on hover).
@@ -1437,7 +1586,7 @@ export async function openSetup(options) {
             if (family.startsWith('torch-')) names[family] = t('GPU runtime', '显卡运行环境');
             const rate = r.bytes_per_second / 2 ** 20;
             const speed = !r.ok ? t('Unavailable', '未连通') : r.speed_measured === false || !Number.isFinite(rate) || rate <= 0 ?
-                t('Connected; speed not measured yet', '已连通，尚未测出速度') : rate < .005 ? '<0.01 MiB/s' : `${rate.toFixed(rate < 1 ? 2 : 1)} MiB/s`;
+                t('Connected; speed not measured yet', '已连通，尚未测出速度') : rate < .005 ? '<0.01 MB/s' : `${rate.toFixed(rate < 1 ? 2 : 1)} MB/s`;
             for (const text of [names[family] || family, `${SOURCE_NAMES[r.id] || r.id} · ${r.route === 'direct' ? t('Direct', '直连') : t('Current connection', '当前连接')}`, speed]) tr.append(el('td', '', text));
             if (!r.ok) tr.lastChild.className = 'off';
             table.append(tr);
@@ -1575,7 +1724,7 @@ export async function openSetup(options) {
             el('span', '', phases.total > 0 ? t("{done} / {total} stages complete", "{done} / {total} 阶段已完成", {done: phases.done, total: phases.total}) : ''));
         fileBar.hidden = !busy; fileBar.max = valid ? p.total : 1; fileBar.value = valid ? p.done : 0;
         if (busy && !valid) fileBar.set(null);
-        const amount = n => p.total >= 2 ** 30 ? gib(n) : `${(n / 2 ** 20).toFixed(1)} MiB`;
+        const amount = n => p.total >= 2 ** 30 ? gib(n) : `${(n / 2 ** 20).toFixed(1)} MB`;
         const count = valid ? `${Math.floor(100 * p.done / p.total)}% · ${p.unit === "bytes" ? `${amount(p.done)} / ${amount(p.total)}` : `${p.done} / ${p.total}`}` : t("Preparing…", "正在准备…");
         const eta = valid && Number.isFinite(p.remaining_seconds) && p.remaining_seconds > 0 ? `${p.unit === "bytes" ? t("File time left", "本文件预计剩余") : t("Time left", "预计剩余")} ~${Math.ceil(p.remaining_seconds)} s` : valid ? t("Estimating remaining time…", "正在估算剩余时间…") : `${t("Elapsed", "已用时")} ${Math.floor((Date.now() - (waitSince || Date.now())) / 1000)} s`;
         counters.textContent = busy ? `${count} · ${eta}` : "";

@@ -407,14 +407,14 @@ def disks():
 
 
 def size_text(n):
-    """Sizes as the system's file manager shows them: decimal GB on macOS, GiB elsewhere."""
+    """Sizes in decimal units on every platform, as Finder shows them: 1.26 TB, 64.4 GB, 7 MB."""
     n = max(0, int(n or 0))
-    if sys.platform != 'darwin':
-        return '%.1f GiB' % (n / 2**30)
-    for unit, scale, digits in (('TB', 1e12, 2), ('GB', 1e9, 2), ('MB', 1e6, 1)):
-        if n >= scale:
-            # Finder rounds to two decimals and drops trailing zeros: 1.26 TB, 64.4 GB.
-            return ('%.*f' % (digits, n / scale)).rstrip('0').rstrip('.') + ' ' + unit
+    if n >= 1e12:
+        return ('%.2f' % (n / 1e12)).rstrip('0').rstrip('.') + ' TB'
+    if n >= 1e9:
+        return '%.1f GB' % (n / 1e9)
+    if n >= 1e6:
+        return '%d MB' % round(n / 1e6)
     return '%d KB' % round(n / 1e3)
 
 

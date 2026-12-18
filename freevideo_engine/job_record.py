@@ -1,8 +1,7 @@
 """Where a generation ends, write its line in the finished-job record (jobs_journal.py).
 
 Three things run generations outside the Agent's job store, and each ends here once: a video the creation panel
-queued in ComfyUI (the FreeVideo node, or the multi-GPU front when the node runs in a worker), a long video's chain,
-and a picture. The Agent's own jobs keep their own durable records and are not written twice; a long video the Agent
+queued (engine_prompt.py), a long video's chain, and a picture. The Agent's own jobs keep their own durable records and are not written twice; a long video the Agent
 asked for is still recorded once, as its chain.
 
 While a creation-panel video runs, running() names it, and the run's own record keeps that name, so a run cut off
@@ -11,8 +10,8 @@ without an end can still be listed (interrupted_runs.py).
 Only ids, short codes, times and a saved video's library id are passed on, and jobs_journal drops anything else.
 Nothing here ever raises: a record that cannot be written never touches the job.
 """
+from contextlib import contextmanager
 import contextvars
-import functools
 import logging
 import re
 import time
@@ -24,16 +23,16 @@ _RUNNING = contextvars.ContextVar('freevideo_running_video', default=None)
 
 
 def running():
-    """The creation-panel video the FreeVideo node is making now, as dict(id, origin), or None: a long video's part,
-    a run outside ComfyUI, or no run."""
+    """The video a page queued that this thread is making now, as dict(id, origin), or None: a long video's part, a run
+    of the job store (which keeps its own record), or no run."""
     return _RUNNING.get()
 
 
 def output_root():
     """The output folder the /freevideo/jobs route reads the record from, or None outside ComfyUI."""
     try:
-        import folder_paths
-        return Path(folder_paths.get_output_directory())
+        from . import host
+        return Path(host.folders().get_output_directory())
     except Exception:
         return None
 
@@ -64,90 +63,14 @@ def ended(identity, kind, status, *, origin='page', created_at=None, started_at=
         _LOG.warning('A finished job could not be recorded.', exc_info=True)
 
 
-def failure_code(error):
-    """A short code for an exception: its class name, never its message (which may hold a prompt or a path)."""
-    name = type(error).__name__
-    return name if re.fullmatch(r'[A-Za-z0-9_]{1,64}', name) else 'error'
-
-
-def interrupted(error):
-    """ComfyUI's stop button raises this; it is a cancellation, not a failure."""
-    return type(error).__name__ in ('InterruptProcessingException', 'KeyboardInterrupt')
-
-
-def _summary_video(output):
-    """The saved video's path from the node's result, read defensively."""
+@contextmanager
+def naming(job):
+    """While the block runs, running() names `job` (dict(id, origin)), or nothing when it is None."""
+    named = _RUNNING.set(dict(id=str(job['id']), origin=job['origin']) if job else None)
     try:
-        ui = getattr(output, 'ui', None) or {}
-        summary = (ui.get('freevideo_summary') or [None])[0] or {}
-        return summary.get('video')
-    except (AttributeError, TypeError, IndexError):
-        return None
-
-
-def video_node(execute):
-    """Wrap the FreeVideo node's execute: one record per creation-panel video, written by the server process.
-
-    Not written: a part of a long video (its chain is recorded once), and a run in a multi-GPU worker (the front in
-    the control process records it)."""
-    @functools.wraps(execute)
-    def run(cls, *args, **kwargs):
-        context = _video_start(cls)
-        named = _RUNNING.set(dict(id=context['id'], origin=context['origin']) if context else _worker_video(cls))
-        try:
-            output = execute(cls, *args, **kwargs)
-        except BaseException as error:
-            if context is not None:
-                ended(context['id'], 'video', 'cancelled' if interrupted(error) else 'failed', origin=context['origin'],
-                      started_at=context['started_at'], failure=None if interrupted(error) else failure_code(error))
-            raise
-        finally:
-            _RUNNING.reset(named)
-        if context is not None:
-            ended(context['id'], 'video', 'done', origin=context['origin'], started_at=context['started_at'],
-                  result=library_id(_summary_video(output)))
-        return output
-    return run
-
-
-def _video_start(cls):
-    try:
-        from .comfy_environment import executor_device
-        if executor_device():
-            return None
-        from server import PromptServer
-        server = PromptServer.instance
-        prompt_id = getattr(server, 'last_prompt_id', None)
-        if not prompt_id:
-            return None
-        from .comfy_chain import block_context
-        if block_context(server, cls.hidden.unique_id) is not None:
-            return None
-        agent = str(getattr(server, 'client_id', '') or '').startswith('agent:')
-        return dict(id=str(prompt_id), origin='agent' if agent else 'page', started_at=time.time())
-    except Exception:
-        return None
-
-
-def _worker_video(cls):
-    """running() in a multi-GPU worker: the id the control process gave the request, and where it came from."""
-    try:
-        from .comfy_environment import executor_device
-        if not executor_device():
-            return None
-        from server import PromptServer
-        server = PromptServer.instance
-        from .comfy_chain import block_context
-        if block_context(server, cls.hidden.unique_id) is not None:
-            return None
-        queued, _ = server.prompt_queue.get_current_queue()
-        pool = next(row for row in queued if row[1] == server.last_prompt_id)[3].get('freevideo_pool') or {}
-        if not pool.get('task_id'):
-            return None
-        agent = str(pool.get('client_id') or '').startswith('agent:')
-        return dict(id=str(pool['task_id']), origin='agent' if agent else 'page')
-    except Exception:
-        return None
+        yield
+    finally:
+        _RUNNING.reset(named)
 
 
 CHAIN_STATUS = dict(done='done', failed='failed', cancelled='cancelled', interrupted='interrupted')

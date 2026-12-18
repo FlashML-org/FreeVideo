@@ -156,12 +156,21 @@ class _Background:
             self.stop.wait(GENERATION_POLL_SECONDS)
 
 
+# The catalog's text last found valid: the page's info reads the catalog about fifteen times, and checking it each
+# time took most of that answer. A catalog that changed on disk is checked again.
+_CHECKED_CATALOG = None
+
+
 def catalog():
+    global _CHECKED_CATALOG
     try:
-        spec = json.loads(Path(__file__).with_name('image_models.json').read_text(encoding='utf-8'))
+        text = Path(__file__).with_name('image_models.json').read_text(encoding='utf-8')
+        spec = json.loads(text)
     except (OSError, ValueError) as error:
         raise PackError('invalid_catalog') from error
-    validate_catalog(spec)
+    if text != _CHECKED_CATALOG:
+        validate_catalog(spec)
+        _CHECKED_CATALOG = text
     return spec
 
 
@@ -239,8 +248,10 @@ def first_choice(group):
 
 
 def rows(spec=None, *, group='image'):
-    spec = spec if spec is not None else catalog()
-    validate_catalog(spec)
+    if spec is None:
+        spec = catalog()                    # checked there
+    else:
+        validate_catalog(spec)
     groups = spec['groups'].values() if group is None else [spec['groups'][name] for name in group_names(group)]
     return [dict(row, family='image', model_id=row.get('model_id', spec['model_id']),
                  repo=row.get('repo', spec['repo']), revision=row.get('revision', spec['revision']))
@@ -591,7 +602,7 @@ def status(root=None, *, group='image'):
     """Missing files and unique retained bytes; no network and no weight reads on this thread."""
     folder = base(root)
     ledger = _read(folder, LEDGER)
-    files, missing, downloaded, verified_bytes = [], [], 0, 0
+    files, missing, downloaded, verified_bytes, own = [], [], 0, 0, 0
     stale = []
     for row in rows(group=group):
         path = target(row, root)
@@ -608,11 +619,13 @@ def status(root=None, *, group='image'):
         # A file the video install put there is not downloaded again; install() checks its hash.
         present = bool(row.get('shared')) and not intact and size == row['bytes']
         downloaded += retained
+        # Bytes of this pack's own download; a file the video install put there is not a download of this pack.
+        own += partial if row.get('shared') and not intact else retained if not row.get('shared') else 0
         verified_bytes += row['bytes'] if intact else 0
         if not intact:
             missing.append(row['file'])
         files.append(dict(file=row['file'], bytes=row['bytes'], ready=intact, downloaded_bytes=retained, stale=old,
-                          present=present))
+                          present=present, shared=bool(row.get('shared'))))
     checking = bool(stale) and _start_recheck(root, folder, stale)
     try:
         notice_ready = _notice_ready(_path(folder, NOTICES[_notice_key(group)][0]), group=group)
@@ -625,8 +638,9 @@ def status(root=None, *, group='image'):
                 downloaded_bytes=downloaded,
                 bytes=sum(r['bytes'] for r in files if not r['ready'] and not r['present'] and not (checking and r['stale'])),
                 remaining_bytes=sum(r['bytes'] - r['downloaded_bytes'] for r in files if not r['ready'] and not r['present']),
+                own_bytes=sum(r['downloaded_bytes'] for r in files if not r['shared']),
                 missing=missing, notice_ready=notice_ready, files=files, checking=checking,
-                state='ready' if available else 'partial' if downloaded else 'missing')
+                state='ready' if available else 'partial' if own else 'missing')
 
 
 def checking(root=None) -> bool:

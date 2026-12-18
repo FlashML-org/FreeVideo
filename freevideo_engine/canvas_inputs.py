@@ -1,0 +1,97 @@
+"""What each new version of a canvas card was made from, for "Upstream changed" (app/API.md, "Running").
+
+A run records, for each card it gives a new version, a mark of every card the new version takes something from (a
+link of a FOLLOWS use that is on): that card's current version, else the object it shows, else its text, as
+canvas_objects.input_mark makes it. The page reads the records of the cards' current versions and compares them with
+the marks of the canvas now (app/src/runs/inputs.ts): a mark that differs, or a link added or taken away since, means
+the version was made from something that has changed. A version made before this record existed has none, and the
+page says nothing about it.
+
+The records sit in a table of their own in the canvas store's file (canvas.db). They are small (one row per version, a
+mark per link into it); the rows of versions a canvas no longer has are dropped when that canvas's records are read.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+
+# A card takes things from at most this many cards in one record (the store's own link limits are far lower per card).
+MAX_SOURCES = 64
+
+
+class VersionInputs:
+    """The records of every canvas in one table. Safe to share between threads."""
+
+    def __init__(self, path, *, clock=time.time):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.db = sqlite3.connect(str(path), timeout=10, isolation_level=None, check_same_thread=False)
+        self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.execute('PRAGMA busy_timeout=10000')
+        self.db.execute('''CREATE TABLE IF NOT EXISTS canvas_version_inputs (
+            canvas TEXT NOT NULL, card TEXT NOT NULL, version TEXT NOT NULL, marks TEXT NOT NULL, at REAL NOT NULL,
+            PRIMARY KEY (canvas, card, version))''')
+
+    def close(self):
+        with self.lock:
+            self.db.close()
+
+    def record(self, canvas, card, version, marks):
+        """Keep what a new version is made from: {source card: mark or None}."""
+        if not all(isinstance(value, str) and value for value in (canvas, card, version)):
+            raise ValueError('canvas, card and version are ids')
+        if not isinstance(marks, dict) or len(marks) > MAX_SOURCES:
+            raise ValueError('marks are {card: mark} for up to %d cards' % MAX_SOURCES)
+        clean = {str(source): (mark if isinstance(mark, str) else None) for source, mark in marks.items()}
+        with self.lock:
+            self.db.execute('INSERT OR REPLACE INTO canvas_version_inputs VALUES (?, ?, ?, ?, ?)',
+                            (canvas, card, version, json.dumps(clean, sort_keys=True), self.clock()))
+
+    def read(self, canvas, document, *, before=None):
+        """{card: {version, marks}} for the cards of `document` whose current version has a record. Records of versions
+        the canvas holds nowhere (not on a card, not in its recently removed cards or versions) are dropped; with
+        `before` (the clock when `document` was read), only those recorded before it: a run may write its versions and
+        their records after the document was read, and those are not gone."""
+        cards = document.get('cards') or {}
+        cards = list(cards.values()) if isinstance(cards, dict) else list(cards)
+        current = {card['id']: card.get('current') for card in cards if isinstance(card, dict) and card.get('current')}
+        held = held_versions(document)
+        found, gone = {}, []
+        with self.lock:
+            rows = self.db.execute('SELECT card, version, marks, at FROM canvas_version_inputs WHERE canvas = ?', (canvas,)).fetchall()
+            for card, version, text, at in rows:
+                if (card, version) not in held:
+                    if before is None or at < before:
+                        gone.append((canvas, card, version))
+                    continue
+                if current.get(card) != version:
+                    continue
+                try:
+                    marks = json.loads(text)
+                except ValueError:
+                    continue
+                if isinstance(marks, dict):
+                    found[card] = dict(version=version, marks=marks)
+            if gone:
+                self.db.executemany('DELETE FROM canvas_version_inputs WHERE canvas = ? AND card = ? AND version = ?', gone)
+        return found
+
+
+def held_versions(document):
+    """(card, version) of every version a canvas can still show: on its cards, and in its recently removed cards and
+    versions (those can come back)."""
+    held = set()
+    cards = document.get('cards') or {}
+    for card in (cards.values() if isinstance(cards, dict) else cards):
+        if isinstance(card, dict):
+            held.update((card['id'], version.get('id')) for version in card.get('versions') or () if isinstance(version, dict))
+    for identity, kept in (document.get('trash') or {}).items():
+        for version in ((kept or {}).get('card') or {}).get('versions') or ():
+            if isinstance(version, dict):
+                held.add((identity, version.get('id')))
+    for kept in (document.get('trash_versions') or {}).values():
+        if isinstance(kept, dict) and isinstance(kept.get('card'), str) and isinstance((kept.get('version') or {}).get('id'), str):
+            held.add((kept['card'], kept['version']['id']))
+    return held

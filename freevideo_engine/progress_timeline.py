@@ -2,7 +2,7 @@
 
 The allowlists are deliberately checked in, rather than learned from messages.
 Sources: engine phase/stage/timing_phase literals; comfy_bridge encoder/event
-label tables and send_progress; comfy_nodes; sampling_progress; decode/media
+label tables and send_progress; generation; sampling_progress; decode/media
 phase labels; web/generation_progress.js encodingLabel/stageLabel translation
 keys. Retry kinds originate in adaptive.py and warnings in engine event codes.
 """
@@ -126,7 +126,6 @@ LABEL_KEYS = frozenset((
     'Checking completed sampling',
     'Checking saved video',
     'Checking text encoder cache',
-    'ComfyUI',
     'Compatibility level # · smaller work groups',
     'Continuing from the preview',
     'Copy local model',
@@ -155,8 +154,6 @@ LABEL_KEYS = frozenset((
     'HF Mirror',
     'Hugging Face',
     'Importing offline packages',
-    'Install FreeVideo workflow',
-    'Connecting workflow nodes',
     'Installing sampling cache',
     'Leaving more GPU memory for text encoding',
     'Load cached blocks and upload resident weights',
@@ -174,11 +171,9 @@ LABEL_KEYS = frozenset((
     'Loading video model · # / # blocks',
     'Low-memory mode for this GPU',
     'ModelScope',
-    'Open ComfyUI',
+    'Open FreeVideo',
     'Paused; existing data kept',
     'Peak disk space',
-    'Prepare ComfyUI',
-    'Prepare ComfyUI environment',
     'Prepare FreeVideo',
     'Prepare download tools',
     'Preparing installation',
@@ -207,7 +202,7 @@ LABEL_KEYS = frozenset((
     'Releasing encoder weights after insufficient GPU memory',
     'Releasing idle models and checking available memory again',
     'Releasing sampling buffers',
-    'Restart ComfyUI',
+    'Restart FreeVideo',
     'Restart explicitly allowed',
     'Resource forecast ready',
     'Resume unavailable; checking another source',
@@ -233,14 +228,13 @@ LABEL_KEYS = frozenset((
     'Saving decoded video',
     'Saving decoded audio',
     'Single-pass · # steps',
-    'Start ComfyUI',
-    'Starting ComfyUI',
+    'Start FreeVideo',
+    'Starting FreeVideo',
     'Starting text encoder',
     'System available minimum (GiB)',
     'Test GPU acceleration',
     'The preview no longer matches; sampling its first pass again',
     'Two-pass · # × # → # × # · # + # steps',
-    'Update ComfyUI packages',
     'Upscaling before the second pass',
     'Using text encoder already on GPU',
     'Verify / reuse local models',

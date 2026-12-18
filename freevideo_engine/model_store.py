@@ -1,0 +1,309 @@
+"""One table of every downloadable model, one queue, one set of actions.
+
+The installer, Settings > Models, the image and canvas model lists and the missing-model prompt all read and write
+this. The state lives in one file (`model-queue.json`, beside the installer's own files) so that whichever process
+starts a download, the others see the same progress, and a download carries on, or is picked up again, after the
+window that started it is closed. Standard library only: the installer and the page service import it before any
+engine environment exists.
+
+A *provider* knows one kind of model (video, image, fast, swap, subtitles, music, prompt, upscale): which rows it
+has, how big they are, whether they are on disk, and how to fetch or remove one. The store adds the queue state and
+the actions; it never downloads by itself. The downloader process (model_downloader.py) claims queued rows and runs
+their providers.
+"""
+import json
+import os
+from pathlib import Path
+import threading
+import time
+
+from .locking import runtime_lock
+
+VERSION = 1
+KINDS = ('video', 'image', 'fast', 'swap', 'subtitles', 'music', 'prompt', 'dubbing', 'upscale')
+# absent: never chosen. queued: waits for the downloader. downloading / paused / checking: in progress.
+# ready: on disk and verified. failed: stopped with a reason. unsupported: this machine cannot use it.
+STATES = ('absent', 'queued', 'downloading', 'paused', 'checking', 'ready', 'failed', 'unsupported')
+ACTIONS = ('install', 'pause', 'resume', 'cancel', 'delete')
+LIVE = ('queued', 'downloading', 'checking')
+
+# What each action may start from, and where it goes. A cancel of a row that is not live leaves it alone.
+TRANSITIONS = {
+    'install': {'absent': 'queued', 'failed': 'queued', 'paused': 'queued', 'queued': 'queued'},
+    'resume': {'paused': 'queued', 'failed': 'queued'},
+    'pause': {'queued': 'paused', 'downloading': 'paused', 'checking': 'paused'},
+    'cancel': {'queued': 'absent', 'downloading': 'absent', 'checking': 'absent', 'paused': 'absent', 'failed': 'absent'},
+    'delete': {'ready': 'absent', 'failed': 'absent', 'paused': 'absent', 'absent': 'absent'},
+}
+
+
+class ModelError(Exception):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class Provider:
+    """What a kind of model supplies. Rows are dicts: id, kind, bytes, have_bytes, needs=[ids], ready, unsupported
+    (a reason or None). `run` fetches one row: progress(done, total) is called as bytes arrive and check() raises
+    Paused / InterruptedError to stop; the files already written are kept. `remove` deletes its files."""
+    kind = None
+
+    def rows(self):
+        raise NotImplementedError
+
+    def run(self, row_id, progress, check):
+        raise NotImplementedError
+
+    def remove(self, row_id):
+        raise NotImplementedError
+
+    def files(self, row_id):
+        """What a row is made of for finding it in a folder the user already has: dicts with file, bytes, sha256 or
+        git_blob and `target` (where it goes). Empty when the files cannot be matched by content."""
+        return []
+
+    def ids_for(self, tier=None, options=None):
+        """The row ids a request for this kind needs (the one place that maps a purpose to files)."""
+        return [row['id'] for row in self.rows()]
+
+
+class Paused(Exception):
+    """Raised from check() to stop a download without losing what was written."""
+
+
+class Cancelled(InterruptedError):
+    """Raised from check() to stop a download that was cancelled."""
+
+
+class Store:
+    def __init__(self, folder, providers=()):
+        self.folder = Path(folder)
+        self.path = self.folder / 'model-queue.json'
+        self.providers = {}
+        for provider in providers:
+            self.add(provider)
+
+    def add(self, provider):
+        if provider.kind not in KINDS:
+            raise ValueError('Unknown model kind: ' + str(provider.kind))
+        self.providers[provider.kind] = provider
+
+    # --- the file -----------------------------------------------------------------------------------------------
+    def lock(self):
+        return runtime_lock(self.folder / 'model-queue.lock', inherit=False, wait_seconds=10)
+
+    def read(self):
+        try:
+            value = json.loads(self.path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            value = {}
+        if not isinstance(value, dict) or value.get('version') != VERSION:
+            value = {}
+        value.setdefault('version', VERSION)
+        value.setdefault('queue', [])
+        value.setdefault('rows', {})
+        return value
+
+    def _write(self, value):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        value['updated'] = time.time()
+        partial = self.path.with_name(self.path.name + '.%d.part' % os.getpid())
+        partial.write_text(json.dumps(value, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+        os.replace(partial, self.path)
+
+    def update(self, change):
+        """Read, change and write under the lock; `change(value)` returns what the caller wants back."""
+        with self.lock():
+            value = self.read()
+            answer = change(value)
+            self._write(value)
+            return answer
+
+    # --- the table ----------------------------------------------------------------------------------------------
+    def table(self):
+        """Every row as the page draws it: the provider's facts plus the queue's state."""
+        saved = self.read()
+        rows = []
+        for kind, provider in self.providers.items():
+            for row in provider.rows():
+                rows.append(self._row(row, saved['rows'].get(row['id'], {})))
+        return dict(models=rows, queue=[item for item in saved['queue'] if item in {row['id'] for row in rows}])
+
+    def _row(self, row, kept):
+        state = kept.get('state', 'absent')
+        if row.get('unsupported'):
+            state, kept = 'unsupported', dict(kept, reason=row['unsupported'])
+        elif row.get('ready') and state not in LIVE:
+            state = 'ready'
+        elif state == 'ready' and not row.get('ready'):
+            state = 'absent'                  # the files are gone: say so, do not keep claiming they are there
+        total = row.get('bytes', 0)
+        done = kept.get('done', 0) if state in ('queued', 'downloading', 'paused', 'checking', 'failed') else (
+            total if state == 'ready' else 0)
+        reused = bool(kept.get('reused')) and state == 'ready'
+        return dict(id=row['id'], kind=row['kind'], bytes=total, have_bytes=row.get('have_bytes', 0), state=state,
+                    done=done, total=kept.get('total', total) if state != 'ready' else total,
+                    speed=kept.get('speed', 0) if state == 'downloading' else 0, reason=kept.get('reason'),
+                    needs=list(row.get('needs', ())), can=self.can(state, reused), reused=reused)
+
+    @staticmethod
+    def can(state, reused=False):
+        """A model that came from the user's own folder is never deleted from here: it is not ours to remove."""
+        return [action for action, moves in TRANSITIONS.items() if state in moves and not (
+            action == 'install' and state == 'queued') and not (action == 'delete' and reused)]
+
+    # --- actions ------------------------------------------------------------------------------------------------
+    def act(self, row_id, action):
+        if action not in ACTIONS:
+            raise ModelError('unknown_action')
+        row = next((r for r in self.table()['models'] if r['id'] == row_id), None)
+        if row is None:
+            raise ModelError('unknown_model')
+        if action == 'delete' and row['reused']:
+            raise ModelError('reused')
+        if action == 'delete' and row['state'] == 'ready':
+            self.providers[row['kind']].remove(row_id)
+        wanted = TRANSITIONS[action].get(row['state'])
+        if wanted is None:
+            raise ModelError('not_now')
+        needs = [need for need in row['needs'] if action in ('install', 'resume')]
+
+        def change(value):
+            for item in needs + [row_id]:
+                self._move(value, item, wanted if item == row_id else 'queued', only_absent=item != row_id)
+            return wanted
+        return self.update(change)
+
+    def _move(self, value, row_id, state, only_absent=False):
+        kept = value['rows'].setdefault(row_id, {})
+        if only_absent and kept.get('state', 'absent') not in ('absent', 'failed'):
+            return
+        kept.update(state=state, reason=None)
+        if state == 'queued':
+            kept['asked'] = time.time()
+            if row_id not in value['queue']:
+                value['queue'].append(row_id)
+        else:
+            if state == 'absent':
+                kept.update(done=0, total=0, speed=0)
+                kept.pop('reused', None)
+            if row_id in value['queue']:
+                value['queue'].remove(row_id)
+
+    # --- what the downloader calls --------------------------------------------------------------------------------
+    def claim(self):
+        """The first queued row whose needs are ready, now marked downloading; None when nothing is waiting."""
+        ready = {row['id'] for row in self.table()['models'] if row['state'] == 'ready'}
+
+        def change(value):
+            for row_id in value['queue']:
+                kept = value['rows'].get(row_id, {})
+                needs = self._needs(row_id)
+                if kept.get('state') == 'queued' and set(needs) <= ready:
+                    kept.update(state='downloading', started=time.time(), done=0, speed=0)
+                    return row_id
+            return None
+        return self.update(change)
+
+    def mark_reused(self, row_id, sources):
+        """Say that a row's files came from folders the user keeps (their paths): such a row cannot be deleted here."""
+        def change(value):
+            value['rows'].setdefault(row_id, {})['reused'] = sorted(set(sources))
+        self.update(change)
+
+    def _needs(self, row_id):
+        for provider in self.providers.values():
+            for row in provider.rows():
+                if row['id'] == row_id:
+                    return list(row.get('needs', ()))
+        return []
+
+    def report(self, row_id, done, total, speed=0, reason=None):
+        """Progress of a running row. `reason` says why it stands still (a picture is being made), or None."""
+        def change(value):
+            kept = value['rows'].setdefault(row_id, {})
+            if kept.get('state') == 'downloading':
+                kept.update(done=done, total=total, speed=speed, reason=reason)
+            return kept.get('state')
+        return self.update(change)
+
+    def finish(self, row_id, state, reason=None):
+        if state not in ('ready', 'failed', 'paused', 'absent'):
+            raise ValueError(state)
+
+        def change(value):
+            kept = value['rows'].setdefault(row_id, {})
+            if kept.get('state') in ('paused', 'absent') and state in ('ready', 'failed'):
+                state_now = kept['state']             # the user paused or cancelled while it ran: that stays
+            else:
+                state_now = state
+            kept.update(state=state_now, reason=reason if state_now == 'failed' else None, speed=0)
+            if state_now != 'queued' and row_id in value['queue']:
+                value['queue'].remove(row_id)
+            return state_now
+        return self.update(change)
+
+    def stopped(self, row_id):
+        """What check() should raise for a running row: Paused, Cancelled or nothing."""
+        state = self.read()['rows'].get(row_id, {}).get('state')
+        return Paused() if state == 'paused' else Cancelled('cancelled') if state == 'absent' else None
+
+    def requeue(self, row_id):
+        """A row whose download was interrupted from outside (not by the user) waits in the queue again."""
+        def change(value):
+            kept = value['rows'].setdefault(row_id, {})
+            if kept.get('state') in ('downloading', 'checking'):
+                kept.update(state='queued', speed=0)
+                if row_id not in value['queue']:
+                    value['queue'].insert(0, row_id)
+            return kept.get('state')
+        return self.update(change)
+
+    def recover(self):
+        """A downloader that died leaves rows 'downloading'; the next one puts them back in the queue."""
+        def change(value):
+            for row_id, kept in value['rows'].items():
+                if kept.get('state') in ('downloading', 'checking'):
+                    kept['state'] = 'queued'
+                    if row_id not in value['queue']:
+                        value['queue'].insert(0, row_id)
+        self.update(change)
+
+    # --- what the page service and the task executor call ------------------------------------------------------
+    def missing(self, request):
+        """The row ids a request still needs. request: {kinds: [...], tier: str|None, options: {...}|None}."""
+        wanted = []
+        rows = {row['id']: row for row in self.table()['models']}
+        for kind in request.get('kinds', ()):
+            provider = self.providers.get(kind)
+            if provider is None:
+                continue
+            for row_id in provider.ids_for(request.get('tier'), request.get('options') or {}):
+                for item in [*rows.get(row_id, {}).get('needs', ()), row_id]:
+                    if item in rows and rows[item]['state'] not in ('ready', 'unsupported') and item not in wanted:
+                        wanted.append(item)
+        return wanted
+
+    def subscribe(self, callback, interval=2.0):
+        """Call callback(id, old_state, new_state) when a row changes; returns a stop() function. A change made by
+        another process is seen through the file's modification time."""
+        stop = threading.Event()
+        last = {row['id']: row['state'] for row in self.table()['models']}
+
+        def watch():
+            mark = None
+            while not stop.wait(interval):
+                try:
+                    stamp = self.path.stat().st_mtime_ns
+                except OSError:
+                    stamp = None
+                if stamp == mark:
+                    continue
+                mark = stamp
+                for row in self.table()['models']:
+                    if last.get(row['id']) != row['state']:
+                        old, last[row['id']] = last.get(row['id']), row['state']
+                        callback(row['id'], old, row['state'])
+        threading.Thread(target=watch, name='freevideo-model-watch', daemon=True).start()
+        return stop.set

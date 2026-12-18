@@ -17,7 +17,7 @@
 .fv-studio:not(.fv-editor,.fv-autopilot,.fv-share)[open]{display:flex;flex-direction:column}.fv-studio .fv-header{flex:none}
 .fv-studio .fv-body{display:grid;grid-template-columns:420px minmax(0,1fr);flex:1 1 auto;min-height:0}
 @media(max-width:680px){.fv-studio:not(.fv-editor,.fv-autopilot,.fv-share)[open]{display:block}}
-.fv-studio .fv-controls{min-height:0;overflow:auto;padding:25px 26px 0;border-right:1px solid var(--fv-border);scrollbar-width:thin;scrollbar-color:var(--fv-border) transparent}
+.fv-studio .fv-controls{min-height:0;overflow:auto;padding:25px 26px 0;border-right:1px solid var(--fv-border);scrollbar-width:thin;scrollbar-color:var(--fv-scroll) transparent}
 .fv-studio .fv-label{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;font-weight:var(--fv-semibold);color:var(--fv-ink);font-size:var(--fv-body)}
 .fv-studio .fv-muted{color:var(--fv-muted);font-size:var(--fv-micro);font-weight:var(--fv-regular)}
 .fv-studio .fv-section{margin-bottom:23px}.fv-studio .fv-section-title{font-size:var(--fv-body);font-weight:var(--fv-semibold);list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between}
@@ -193,7 +193,7 @@
 .fv-studio .fv-preview-tools .fv-recent-toggle{display:inline-flex;width:var(--fv-h-sm);padding:5px}
 .fv-studio .fv-recent-toggle:is([aria-pressed=true],[aria-expanded=true]){color:var(--fv-accent);border-color:var(--fv-accent);background:var(--fv-selected)}
 .fv-recent-head{min-height:32px;box-sizing:content-box;padding:26px 20px 12px;font-size:var(--fv-body);font-weight:var(--fv-medium);white-space:nowrap}
-.fv-recent-list{flex:1;min-height:0;overflow:auto;padding:0 10px 16px;display:flex;flex-direction:column;gap:2px;scrollbar-width:thin;scrollbar-color:var(--fv-border) transparent;overscroll-behavior:contain}
+.fv-recent-list{flex:1;min-height:0;overflow:auto;padding:0 10px 16px;display:flex;flex-direction:column;gap:2px;scrollbar-width:thin;scrollbar-color:var(--fv-scroll) transparent;overscroll-behavior:contain}
 .fv-studio .fv-recent-card{display:grid;grid-template-columns:112px minmax(0,1fr);grid-template-rows:auto auto;column-gap:12px;row-gap:2px;align-items:center;justify-content:stretch;flex:none;padding:6px;min-height:0;border:1px solid transparent;border-radius:var(--fv-r-md);background:transparent;text-align:left;font-weight:var(--fv-regular)}
 .fv-recent-card .fv-library-picture{grid-row:1/3;width:112px;aspect-ratio:16/10}
 .fv-recent-card>span{align-self:end;font-size:12px;color:var(--fv-ink)}

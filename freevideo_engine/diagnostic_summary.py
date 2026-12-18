@@ -33,6 +33,12 @@ def summary_report(report):
                   ('complete', 'reused', 'retrying', 'running') else 'incomplete',
                   version=__version__, hardware={}, config={}, geometry={}, memory={}, stages=[], steps=[], errors=[])
     result['precompile'] = diagnostic.precompile(summary.get('precompile'))
+    page = report.get('app_page')
+    if isinstance(page, dict) and page.get('state') == 'fallback':
+        # /app/ had no page to show and said so: one line, so a reader does not miss it.
+        from .app_serve import public
+        page = public(page)
+        result['app_page'] = 'fallback (%s%s)' % (page['reason'], ' ' + page['file'] if page['file'] else '')
     for k in ('gpu_name', 'system', 'architecture', 'driver_version', 'torch_version', 'cuda_version'):
         if _label(hardware.get(k)):
             result['hardware'][k] = hardware[k]

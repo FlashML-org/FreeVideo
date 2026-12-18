@@ -404,8 +404,8 @@ def appimage_target(engine, appimage):
 
 
 def desktop_entry(target, icon):
-    return ('[Desktop Entry]\nType=Application\nName=FreeVideo\nComment=Install and open FreeVideo in ComfyUI\n'
-            'Comment[zh_CN]=安装并在 ComfyUI 中打开 FreeVideo\nExec=%s\nIcon=%s\nTerminal=false\n'
+    return ('[Desktop Entry]\nType=Application\nName=FreeVideo\nComment=Install and open FreeVideo\n'
+            'Comment[zh_CN]=安装并打开 FreeVideo\nExec=%s\nIcon=%s\nTerminal=false\n'
             'Categories=AudioVideo;Video;Graphics;\nStartupWMClass=FreeVideo\n' % (desktop_quote(target), icon))
 
 

@@ -8,7 +8,6 @@ import logging
 from pathlib import Path
 import platform
 import re
-import sys
 import threading
 import time
 
@@ -53,12 +52,18 @@ def _machine_context():
     machine['hardware'] = observed
     # Receipt read only: tells the page the first run still compiles.
     machine['compile_owed'] = compile_owed(root)
+    try:
+        # Read only as well: whether the first Fast request still prepares the adapter (fast_mode.setup_owed).
+        from .fast_tier import setup_owed
+        machine['fast_setup_owed'] = setup_owed(machine.get('cache'))
+    except Exception:
+        logging.debug('[FreeVideo] The Fast level preparation could not be read for the capability grid.', exc_info=True)
     if machine.get('device_backend') != 'mps' and not str(machine.get('prepared_format', 'int8')).startswith('int8'):
         # An FP8 installation: whether the launcher offers the int8 model, and its download (the Fast level needs it).
         try:
             from .model_upgrade import offer
             offered = offer(root)
-            machine['model_switch'] = {k: offered.get(k) for k in ('status', 'purpose', 'download_bytes')}
+            machine['model_switch'] = {k: offered.get(k) for k in ('status', 'purpose', 'download_bytes', 'fast_bytes') if k != 'fast_bytes' or offered.get(k)}
         except Exception:
             logging.debug('[FreeVideo] The model switch could not be read for the capability grid.', exc_info=True)
     return machine
@@ -281,7 +286,7 @@ class CapabilityCache:
             return self.entries[key]
 
 
-# What the studio sends when Generate went on without the longest single run; nothing else is kept.
+# What the creation page sends when Generate went on without the longest single run; nothing else is kept.
 ASSUMED_INPUTS = (('width', 1, 16384), ('height', 1, 16384), ('requested_seconds', 0, 86400),
                   ('waited_seconds', 0, 600), ('jobs', 1, 1000))
 
@@ -341,8 +346,11 @@ def _usage_query(query):
         raise ValueError('Unsupported generation kind.')
     if kind == 'image':
         width, height = int(query.get('width', 1024)), int(query.get('height', 1024))
-        if not 256 <= width <= 2048 or not 256 <= height <= 2048:
-            raise ValueError('Use image dimensions from 256 to 2048.')
+        if width < 256 or height < 256:
+            raise ValueError('Use image dimensions of at least 256.')
+        # The estimate is for what would be made: a size past Qwen-Image's area is made smaller.
+        from .image_gen.image_model import QWEN, within_most
+        width, height = within_most(QWEN, width, height)
         count = int(query.get('image_references', '0'))
         if not 0 <= count <= 4:
             raise ValueError('Use at most four image references.')
@@ -388,16 +396,29 @@ def _other_usage(params, failure=False):
 UPSCALE_CONTEXT_SECONDS = 15.
 _upscale_contexts = {}
 _upscale_context_lock = threading.Lock()
+# One reading per output folder at a time: the menus of a page ask together, and the rest wait for that one answer
+# rather than each reading the same records again.
+_upscale_readings = {}
 
 
 def _upscale_context(output_directory, clock=None):
-    from .capabilities import _calibration, _forecast_hardware, _machine
     clock = clock or time.monotonic
     key = str(output_directory)
     with _upscale_context_lock:
         kept = _upscale_contexts.get(key)
         if kept and clock() - kept[0] < UPSCALE_CONTEXT_SECONDS:
             return kept[1]
+        reading = _upscale_readings.setdefault(key, threading.Lock())
+    with reading:
+        with _upscale_context_lock:
+            kept = _upscale_contexts.get(key)
+            if kept and clock() - kept[0] < UPSCALE_CONTEXT_SECONDS:
+                return kept[1]
+        return _read_upscale_context(output_directory, key, clock)
+
+
+def _read_upscale_context(output_directory, key, clock):
+    from .capabilities import _calibration, _forecast_hardware, _machine
     context, records = _context(output_directory)
     machine = _machine(context)
     value = None
@@ -413,7 +434,9 @@ def _upscale_context(output_directory, clock=None):
     with _upscale_context_lock:
         _upscale_contexts[key] = (clock(), value)
         while len(_upscale_contexts) > 8:
-            _upscale_contexts.pop(next(iter(_upscale_contexts)))
+            oldest = next(iter(_upscale_contexts))
+            _upscale_contexts.pop(oldest)
+            _upscale_readings.pop(oldest, None)
     return value
 
 
@@ -461,9 +484,9 @@ def _upscale_query(query):
 
 def register():
     from aiohttp import web
-    import folder_paths
-    from server import PromptServer
-    server = PromptServer.instance
+    from . import host
+    folder_paths = host.folders()
+    server = host.server()
     if server is None or getattr(server, '_freevideo_capabilities', False):
         return
     mac = _apple_silicon()
@@ -525,8 +548,8 @@ def register():
 def changed():
     """Notify only an already registered route, without affecting generation."""
     try:
-        module = sys.modules.get('server')
-        server = module.PromptServer.instance if module is not None else None
+        from . import host
+        server = host.server(load=False)
         cache = getattr(server, '_freevideo_capabilities', None)
         if isinstance(cache, CapabilityCache):
             cache.changed()

@@ -1,7 +1,7 @@
-"""Native Comfy H3 conditioning with bounded weight decoding for MPS.
+"""Native H3 conditioning with bounded weight decoding for MPS.
 
-The native tokenizer, layer-50 model, AWQ input smoothing and output contract
-remain authoritative. Quantized checkpoint storage stays on the host; MPS
+Runs the FreeVideo text encoder module (``text_encoder``: tokenizer, layer-50
+model, AWQ input smoothing and output contract, all authoritative). Quantized checkpoint storage stays on the host; MPS
 executes FP32 model operations, as the native H3 text forward requests. This
 entry point is isolated from the existing CUDA encoder worker.
 """
@@ -17,7 +17,7 @@ import types
 def nvfp4_weight(weight, dtype, device, *, rows=128, row_range=None):
     """Decode original E2M1 storage in bounded rows using FP32 scale arithmetic."""
     import torch
-    from comfy_kitchen.float_utils import from_blocked
+    from .text_encoder.formats import unswizzle_block_scales
     if rows < 1 or weight._qdata.device.type != 'cpu':
         raise ValueError('MPS NVFP4 reader requires host storage and a positive row chunk')
     params, packed = weight._params, weight._qdata
@@ -27,7 +27,7 @@ def nvfp4_weight(weight, dtype, device, *, rows=128, row_range=None):
     if columns % 16 or params.scale.numel() != 1:
         raise ValueError('Invalid NVFP4 scale geometry')
     if row_range is None:
-        scales = from_blocked(params.block_scale, num_rows=count, num_cols=columns // 16).float()
+        scales = unswizzle_block_scales(params.block_scale, count, columns // 16).float()
     else:
         from .backends.mps_nvfp4 import row_storage
         packed, scales = row_storage(weight, row_range)
@@ -38,17 +38,30 @@ def nvfp4_weight(weight, dtype, device, *, rows=128, row_range=None):
         part = packed[start:start + rows]
         indices = torch.stack((part >> 4, part & 15), dim=-1).long()
         decoded = lut[indices].reshape(len(part), -1, 16)
-        # CUDA's native dequantizer multiplies block scale before tensor scale.
+        # The reference decode multiplies block scale before tensor scale (formats.decode_nvfp4).
         decoded.mul_(scales[start:start + rows, :, None]).mul_(params.scale.float())
         result[start:start + rows].copy_(decoded.reshape(len(part), columns).to(dtype))
         del part, indices, decoded
     return result[:count if row_range is not None else params.orig_shape[0], :params.orig_shape[1]]
 
 
-def install_weight_reader(clip, backend, checkpoint, *, decoder=nvfp4_weight, pool_bytes=None):
-    """Adapt only this encoder instance; never patch the shared Comfy library."""
+class _Hosted:
+    """Marks parameters the layers read from host memory themselves, so streaming leaves them there."""
+    def __init__(self, parameters):
+        self.parameters = list(parameters)
+        for parameter in self.parameters:
+            parameter.stay_on_host = True
+
+    def remove(self):
+        for parameter in self.parameters:
+            parameter.__dict__.pop('stay_on_host', None)
+
+
+def install_weight_reader(encoder, backend, checkpoint, *, decoder=nvfp4_weight, pool_bytes=None):
+    """Adapt only this encoder instance; never patch shared encoder code."""
     import torch
-    from comfy.quant_ops import QuantizedTensor, get_layout_class
+    from .text_encoder.layers import DenseLinear, Embedding, NVFP4Linear
+    from .macos_encoder_linear import nvfp4_source, smooth
     from .encoder_checkpoint import release_mapped_pages
     from .system import system_memory
     handles, restores = [], []
@@ -63,14 +76,12 @@ def install_weight_reader(clip, backend, checkpoint, *, decoder=nvfp4_weight, po
             raise ValueError('Native H3 encoder must execute FP32 operations on MPS')
         guard()
         tick = time.monotonic()
-        source = module.weight
-        if isinstance(source, QuantizedTensor):
-            if module.quant_format != 'nvfp4':
-                raise NotImplementedError('Unsupported MPS encoder projection storage: ' + module.quant_format)
-            weight = decoder(source, input.dtype, input.device)
+        input = smooth(module, input)
+        if isinstance(module, NVFP4Linear):
+            weight = decoder(nvfp4_source(module), input.dtype, input.device)
         else:
-            weight = source.to(device=input.device, dtype=input.dtype)
-        bias = module.bias.to(device=input.device, dtype=input.dtype) if module.bias is not None else None
+            weight = module.weight.data.to(device=input.device, dtype=input.dtype)
+        bias = module.bias.data.to(device=input.device, dtype=input.dtype) if module.bias is not None else None
         stats['weight_decode_seconds'] += time.monotonic() - tick
         stats['largest_weight_bytes'] = max(stats['largest_weight_bytes'], weight.numel() * weight.element_size())
         try:
@@ -82,35 +93,38 @@ def install_weight_reader(clip, backend, checkpoint, *, decoder=nvfp4_weight, po
             del weight, bias
             backend.empty_cache()
             release_mapped_pages([checkpoint])
-    def embedding(module, input, out_dtype=None):
+    def embedding(module, ids, dtype=None):
         guard()
-        weight = module.weight
-        indices = input.cpu()
-        if isinstance(weight, QuantizedTensor):
-            if module.quant_format != 'int8_tensorwise':
-                raise NotImplementedError('Unsupported MPS encoder embedding storage')
-            value = get_layout_class(module.layout_type).dequantize_embedding(weight._qdata, weight._params, indices)
-        else:
-            value = torch.nn.functional.embedding(indices, weight)
         stats['embedding_calls'] += 1
-        return value.to(device=input.device, dtype=out_dtype or value.dtype)
-    model = clip.cond_stage_model.qwen3vl_32b.transformer.model
+        # The rows are looked up and decoded on the host (a few rows per prompt) in FP32.
+        return Embedding.forward(module, ids, dtype or torch.float32)
+    def patch_embedding(embed, pixels):
+        c = embed.cfg
+        x = pixels.view(-1, c.in_channels, c.temporal_patch_size, c.patch_size, c.patch_size).to(torch.float32)
+        projection = embed.proj
+        return torch.nn.functional.conv3d(
+            x, projection.weight.data.to(device=x.device, dtype=x.dtype),
+            projection.bias.data.to(device=x.device, dtype=x.dtype), stride=projection.kernel).view(-1, c.hidden_size)
+    model = encoder.module.model
     if len(model.layers) != 50:
         raise ValueError('Expected the native H3 encoder truncated to layer 50')
-    selected = []
-    for module in clip.cond_stage_model.modules():
-        if isinstance(module, torch.nn.Embedding):
+    selected, hosted = [], []
+    for module in encoder.module.modules():
+        if isinstance(module, Embedding):
             function = embedding
-        elif hasattr(module, 'forward_comfy_cast_weights') and hasattr(module, 'in_features'):
+        elif isinstance(module, (NVFP4Linear, DenseLinear)):
             function = linear
         else:
             continue
-        if getattr(module, 'weight_function', ()) or getattr(module, 'bias_function', ()):
-            raise ValueError('MPS encoder reader does not support patched weights')
         selected.append((module, function))
+        hosted.extend(module.parameters(recurse=False))
     for module, function in selected:
-        restores.append((module, module.__dict__.get('forward_comfy_cast_weights')))
-        module.forward_comfy_cast_weights = types.MethodType(function, module)
+        restores.append((module, module.__dict__.get('forward')))
+        module.forward = types.MethodType(function, module)
+    embed = encoder.module.visual.patch_embed
+    restores.append((embed, embed.__dict__.get('forward')))
+    embed.forward = types.MethodType(patch_embedding, embed)
+    handles.append(_Hosted(hosted))
     for index, layer in enumerate(model.layers):
         def progress(module, inputs, output, index=index):
             print(json.dumps(dict(event='encoder_layer', completed=index + 1, total=50)), flush=True)
@@ -118,7 +132,7 @@ def install_weight_reader(clip, backend, checkpoint, *, decoder=nvfp4_weight, po
     from .macos_encoder_linear import install
     stats['projection_slices'], slice_handles = install(
         [module for module, function in selected if function is linear], model.layers,
-        decoder=decoder, quantized_type=QuantizedTensor, backend=backend,
+        decoder=decoder, quantized_type=NVFP4Linear, backend=backend,
         guard=guard, release=lambda: release_mapped_pages([checkpoint]), reader_stats=stats,
         pool_bytes=pool_bytes)
     handles.extend(slice_handles)
@@ -155,38 +169,33 @@ def encode(prompt, output, *, root, budget_bytes=3 * 2**30, reserve_bytes=2 * 2*
     else:
         raise ValueError('Unknown native encoder weight decoder')
     root, output = Path(root), Path(output)
-    library = Path(library) if library else root / 'vendor/h3-text-encoder'
-    sys.path.insert(0, str(library))
     import torch
     torch.set_num_threads(2)
     from .backends import get_backend
     backend = get_backend('mps')
     policy = backend.configure_budget(budget_bytes, reserve_bytes=reserve_bytes)
-    import comfy.options
-    comfy.options.enable_args_parsing()
-    old_args = sys.argv
-    sys.argv = [str(library / 'main.py'), '--disable-all-custom-nodes', '--cache-none',
-                '--disable-dynamic-vram', '--disable-comfy-compiler', '--disable-cuda-graphs']
     started = time.monotonic()
-    clip = None
+    encoder = None
     handles, restores = [], []
     def release_encoder():
-        nonlocal clip
+        nonlocal encoder
         for handle in handles:
             handle.remove()
         for module, original in restores:
             if original is None:
-                module.__dict__.pop('forward_comfy_cast_weights', None)
+                module.__dict__.pop('forward', None)
             else:
-                module.forward_comfy_cast_weights = original
+                module.forward = original
         handles.clear()
         restores.clear()
-        clip = None
+        if encoder is not None:
+            text_encoder.release(encoder)
+        encoder = None
         gc.collect()
         backend.empty_cache()
     try:
-        import comfy.sd
-        from .encoder_checkpoint import load_clip, release_mapped_pages
+        from . import text_encoder
+        from .encoder_checkpoint import release_mapped_pages
         from .conditioning import to_cache
         if checkpoint is not None and not Path(checkpoint).is_file():
             raise FileNotFoundError('Selected encoder checkpoint is missing: ' + str(checkpoint))
@@ -203,24 +212,24 @@ def encode(prompt, output, *, root, budget_bytes=3 * 2**30, reserve_bytes=2 * 2*
                 normalized, vision_kwargs = prepare(stages[0][1] if early_reference else media, canvas,
                                                     output.parent / 'media')
             print(json.dumps(dict(event='encoder_phase', stage='encoder_load')), flush=True)
-            clip = load_clip([checkpoint], clip_type=comfy.sd.CLIPType.MINIMAX,
-                model_options=dict(initial_device=torch.device('cpu'), load_device=torch.device('mps'),
-                    offload_device=torch.device('cpu'), dtype=torch.bfloat16), disable_dynamic=True)
+            encoder = text_encoder.load(checkpoint)
+            encoder._device = 'mps'   # compute device; weights stay in host memory and are read by the layers
             pool_bytes = policy['effective_allocator_limit_bytes']
-            stats, restores, handles = install_weight_reader(clip, backend, checkpoint, decoder=decoder,
+            stats, restores, handles = install_weight_reader(encoder, backend, checkpoint, decoder=decoder,
                                                              pool_bytes=pool_bytes)
             from .macos_encoder_attention import install
-            stats['attention'], attention_handles = install(clip, pool_bytes)
+            stats['attention'], attention_handles = install(encoder, pool_bytes)
             handles.extend(attention_handles)
-            # Placement is handled by the instance reader; native tokenization,
-            # forward and output packing still execute through the CLIP API.
-            clip.load_model = lambda tokens: clip.patcher
+            # Placement is handled by the instance reader; tokenization, forward
+            # and output packing run through the text encoder module.
             print(json.dumps(dict(event='encoder_phase', stage='encoder_tokenize')), flush=True)
             from .media_encoding import engine_audio_tags
-            tokens = clip.tokenize(engine_audio_tags(prompt, vision_kwargs.get('minimax_ref_items')), **vision_kwargs)
+            tokens = text_encoder.tokenize(encoder, engine_audio_tags(prompt, vision_kwargs.get('minimax_ref_items')),
+                                           images=vision_kwargs.get('images'),
+                                           ref_items=vision_kwargs.get('minimax_ref_items'))
             release_mapped_pages([checkpoint])
             print(json.dumps(dict(event='encoder_phase', stage='encoder_compute')), flush=True)
-            encoded = clip.encode_from_tokens_scheduled(tokens, show_pbar=False)
+            encoded = text_encoder.encode(encoder, tokens)
             backend.synchronize()
             value = to_cache(encoded, prompt, task=task)
             media_metrics = {}
@@ -231,10 +240,11 @@ def encode(prompt, output, *, root, budget_bytes=3 * 2**30, reserve_bytes=2 * 2*
                 extra_started = time.monotonic()
                 for step, stage_media in stages[1:]:
                     stage_options = reference_options(normalized, vision_kwargs, step)
-                    stage_tokens = clip.tokenize(engine_audio_tags(prompt, stage_options.get('minimax_ref_items')), **stage_options)
+                    stage_tokens = text_encoder.tokenize(encoder, engine_audio_tags(prompt, stage_options.get('minimax_ref_items')),
+                                                         ref_items=stage_options.get('minimax_ref_items'))
                     release_mapped_pages([checkpoint])
                     print(json.dumps(dict(event='encoder_phase', stage='encoder_compute_reference')), flush=True)
-                    stage_encoded = clip.encode_from_tokens_scheduled(stage_tokens, show_pbar=False)
+                    stage_encoded = text_encoder.encode(encoder, stage_tokens)
                     backend.synchronize()
                     stage_task = task_for(stage_media)
                     stage_value = to_cache(stage_encoded, prompt, task=stage_task)
@@ -280,5 +290,4 @@ def encode(prompt, output, *, root, budget_bytes=3 * 2**30, reserve_bytes=2 * 2*
                           + ('; media normalization and native vision position preparation' if normalized is not None else '')),
                 cpu_operator_fallback=False)
     finally:
-        sys.argv = old_args
         release_encoder()

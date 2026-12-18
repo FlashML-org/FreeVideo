@@ -114,3 +114,129 @@ class Segmenter:
     def clear_image(self):
         self.key = None
         self.predictor.reset_predictor()
+
+
+def validate_prompts(prompts, num_frames, size):
+    """Return {frame: [(x, y, label), ...]}; size is (W, H). Raises ValueError."""
+    if not isinstance(prompts, (list, tuple)) or not prompts:
+        raise ValueError('invalid_prompts')
+    merged = {}
+    for prompt in prompts:
+        try:
+            frame, points, labels = prompt['frame'], list(prompt['points']), list(prompt['labels'])
+        except (TypeError, KeyError) as error:
+            raise ValueError('invalid_prompts') from error
+        if type(frame) is not int or not 0 <= frame < num_frames or len(points) != len(labels):
+            raise ValueError('invalid_prompts')
+        if any(not isinstance(p, (list, tuple)) or len(p) != 2 for p in points):
+            raise ValueError('invalid_prompts')
+        merged.setdefault(frame, []).extend((*p, l) for p, l in zip(points, labels))
+    for points in merged.values():
+        validate_points(points, size)
+    return merged
+
+
+class VideoTracker:
+    """Single-object SAM 2.1 video predictor (port of upstream sam2_video_predictor)."""
+    MEAN = (0.485, 0.456, 0.406)
+    STD = (0.229, 0.224, 0.225)
+
+    def __init__(self, checkpoint, device='cpu'):
+        self.device = device
+        self.model = build_model(checkpoint).to(device)
+        self.size = self.model.image_size
+
+    def _image(self, frame):
+        """Resize one RGB frame to the model size and normalise it (on the fly, CPU -> device)."""
+        import numpy as np
+        import torch
+        from PIL import Image
+        img = Image.fromarray(frame).resize((self.size, self.size))
+        x = torch.from_numpy(np.asarray(img, dtype=np.float32) / 255).permute(2, 0, 1)
+        mean = torch.tensor(self.MEAN).view(3, 1, 1)
+        std = torch.tensor(self.STD).view(3, 1, 1)
+        return ((x - mean) / std)[None].to(self.device)
+
+    def _run_frame(self, frames, idx, out_dict, points=None, reverse=False):
+        """One track_step; returns the output with tensors offloaded to CPU, and the mask logits."""
+        m = self.model
+        backbone = m.forward_image(self._image(frames[idx]))
+        _, feats, pos, sizes = m._prepare_backbone_features(backbone)
+        out = m.track_step(
+            frame_idx=idx, is_init_cond_frame=points is not None, current_vision_feats=feats,
+            current_vision_pos_embeds=pos, feat_sizes=sizes, point_inputs=points, mask_inputs=None,
+            output_dict=out_dict, num_frames=len(frames), track_in_reverse=reverse)
+        logits = out.pop('pred_masks_high_res')
+        for key in ('pred_masks', 'object_score_logits'):
+            out.pop(key, None)
+        out['maskmem_features'] = out['maskmem_features'].cpu()
+        out['maskmem_pos_enc'] = [p.cpu() for p in out['maskmem_pos_enc']]
+        return out, logits
+
+    def _mask(self, logits, hw):
+        import torch
+        up = torch.nn.functional.interpolate(logits.float(), size=hw, mode='bilinear', align_corners=False)
+        return (up[0, 0] > 0).cpu().numpy()
+
+    def track(self, frames, prompts):
+        import numpy as np
+        import torch
+        frames = [np.ascontiguousarray(f) for f in frames]
+        if not frames or any(f.dtype != np.uint8 or f.shape != frames[0].shape or f.ndim != 3
+                             or f.shape[2] != 3 for f in frames):
+            raise ValueError('invalid_media')
+        T, (H, W) = len(frames), frames[0].shape[:2]
+        merged = validate_prompts(prompts, T, (W, H))
+        result = np.zeros((T, H, W), bool)
+        cond = {}
+        with torch.inference_mode():
+            # add_new_points_or_box for every prompt frame
+            for idx, pts in sorted(merged.items()):
+                coords = torch.tensor([[p[0] * self.size / W, p[1] * self.size / H] for p in pts],
+                                      dtype=torch.float32, device=self.device)[None]
+                labels = torch.tensor([[p[2] for p in pts]], dtype=torch.int32, device=self.device)
+                out, logits = self._run_frame(frames, idx, {'cond_frame_outputs': cond,
+                                                            'non_cond_frame_outputs': {}},
+                                              {'point_coords': coords, 'point_labels': labels})
+                cond[idx] = out
+                result[idx] = self._mask(logits, (H, W))
+            # propagate_in_video: forward, then backward, from the first prompt frame
+            start = min(cond)
+            for reverse, order in ((False, range(start + 1, T)), (True, range(start - 1, -1, -1))):
+                non_cond = {}
+                out_dict = {'cond_frame_outputs': cond, 'non_cond_frame_outputs': non_cond}
+                for idx in order:
+                    if idx in cond:
+                        continue
+                    non_cond[idx], logits = self._run_frame(frames, idx, out_dict, reverse=reverse)
+                    result[idx] = self._mask(logits, (H, W))
+                    # only num_maskmem recent frames keep their memory features
+                    old = non_cond.get(idx + self.model.num_maskmem if reverse else idx - self.model.num_maskmem)
+                    if old is not None:
+                        old['maskmem_features'] = old['maskmem_pos_enc'] = None
+        return result
+
+
+def point_tracker(model_root=None):
+    """`tracker(pictures, prompts)` for region_video.frame_masks: follows the selected point(s) through a part.
+
+    The weights are the installed `segment` pack file. The model runs on the GPU when there is one and is
+    released (with its cached memory) as soon as the part is followed, so the sampler finds the card free.
+    """
+    def track(pictures, prompts):
+        import gc
+        import torch
+        from . import image_pack
+        from ..paths import installed_model_root
+        row = image_pack.rows(group='segment')[0]
+        checkpoint = image_pack.target(row, model_root or installed_model_root())
+        device = 'cuda' if torch.cuda.is_available() else 'cpu'
+        tracker = VideoTracker(checkpoint, device)
+        try:
+            return tracker.track(pictures, prompts)
+        finally:
+            del tracker
+            gc.collect()
+            if device == 'cuda':
+                torch.cuda.empty_cache()
+    return track

@@ -8,7 +8,7 @@ import {viewSwitch, viewChanged} from './view_navigation.js';
 import {wordmark} from './wordmark.js';
 import {openSetup} from './setup.js';
 import {feedbackButton, guideButton} from './feedback.js';
-import {issueWithAsk} from './issue_button.js';
+import {issueButton} from './issue_button.js';
 import * as model from './editor_model.js';
 import {discardEmptyEdit, hiddenEmptyEdit, deleteEditText, stemsHeldText} from './editor_lifecycle.js';
 import {createEditorState} from './editor_state.js';
@@ -58,7 +58,7 @@ import {openingChoice} from './editor_opening.js';
 import {CN} from './topbar_state.js';
 import {setDisabled} from './dom_quiet.js';
 import {randomUUID} from './random_id.js';
-import {translator, translatorFor} from './i18n.js';
+import {pageLanguage, translator, translatorFor} from './i18n.js';
 import {fileFailureText} from './file_failure.js';
 const editorStyles = Promise.all(['result_actions.css', 'editor.css', 'editor_expand.css', 'editor_tracks.css', 'editor_frame.css', 'editor_adjust.css', 'editor_adjust_picture.css', 'editor_preview_picture.css', 'editor_select.css', 'editor_menu.css', 'editor_text.css', 'editor_notes.css', 'editor_transport.css', 'glass/editor.css', 'editor_touch.css'].map(name => {
     const style = document.createElement('link'); style.rel = 'stylesheet'; style.href = new URL(name, import.meta.url).href;
@@ -606,7 +606,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
         const words = el('span', 'fv-ed-notice-text'); words.append(el('span', 'fv-ed-notice-line', text));
         // Its hover says it whole wherever it stands.
         words.setAttribute('data-fv-tip-name', where ? t('Problem', '问题') : t('Notice', '提示')); words.setAttribute('data-fv-tip-use', text);
-        if (where && report) { words.classList.add('fv-copyable'); words.setAttribute('data-fv-ask', ''); words.append(issueWithAsk(t, () => ({where, message: text, kind, ...(facts ? {facts} : {})}))); }
+        if (where && report) { words.classList.add('fv-copyable'); words.append(issueButton(t, () => ({where, message: text, kind, ...(facts ? {facts} : {})}))); }
         const close = button('', () => { clearTimeout(timer); noticeTimers.delete(timer); card.remove(); }, 'fv-ed-notice-close');
         close.append(icon('m4 4 8 8M12 4l-8 8')); close.setAttribute('aria-label', t('Close', '关闭'));
         tip(close, {name: t('Close', '关闭'), use: t('Dismiss this notice', '关掉这条提示')});
@@ -1073,7 +1073,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
     }
     function updateTop() {
         updateSaveState();
-        const name = state.record.name || new Date().toLocaleDateString();
+        const name = state.record.name || new Date().toLocaleDateString(pageLanguage());
         if (title.firstElementChild?.textContent !== name) { title.replaceChildren(el('span', '', name), icon('m4 6 4 4 4-4')); headerFit.check(); fitProjectRow(); }
         title.title = state.record.name;
         // The name may be cut short on a narrow window; its tip says it whole (the tip's own label is cut at 40 characters).
@@ -1484,7 +1484,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             const listed = await store.projects(), unread = listed.unreadable || 0;
             const rows = listed.filter(row => row.id !== state.record.id && !hiddenEmptyEdit(row, initial())); if (disposed || menu.hidden || !menu.contains(name)) return;
             if (rows.length || unread) { const line = el('div'); line.setAttribute('role', 'separator'); menu.append(line); }
-            for (const row of rows) { const item = button(row.name || new Date(row.updated_at).toLocaleDateString(), () => switchProject(row.id), 'fv-ed-project'); item.setAttribute('role', 'menuitem'); item.title = item.textContent; menu.append(item); }
+            for (const row of rows) { const item = button(row.name || new Date(row.updated_at).toLocaleDateString(pageLanguage()), () => switchProject(row.id), 'fv-ed-project'); item.setAttribute('role', 'menuitem'); item.title = item.textContent; menu.append(item); }
             if (unread) menu.append(el('p', 'fv-ed-unreadable', (unread === 1 ? t('1 edit could not be read', '另有 1 个剪辑无法读取') : t('{count} edits could not be read', '另有 {count} 个剪辑无法读取', { count: unread }))));
         } catch (value) { error(value, null, undefined, 'projects'); }
         name.focus(); name.select();
@@ -1718,7 +1718,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             const found = actions.secondPassTarget(selection); if (!found) return;
             const choice = clipChoice([found.clip]);
             await actions.generate({text: found.clip.text || '', selection: choice, shown: selection === state.selection,
-                label: t('Run second pass', '继续二采'), secondPass: found.path, allowEmpty: true});
+                label: t('Run second pass', '继续第二遍'), secondPass: found.path, allowEmpty: true});
         },
         // Pictures that guide a new part: the creative panel's media rows; a part that continues shows only its references.
         references: panel.references ? {source: panel.references, notify, seconds: () => { const range = selectionRange(); return range ? range.frames / model.FPS : null; }, size: () => capability.generationSize || generationSize(state.record),
@@ -2267,10 +2267,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             const squeezed = line && line.scrollHeight > line.clientHeight + 1 && line.clientWidth < 96;
             // A sentence that carries the next step takes the line of its own when two lines in the row would cut it.
             const cut = card?.dataset.whole === 'true' && line && line.scrollHeight > line.clientHeight + 1;
-            // With the report line under it, the sentence has one line in the row; either cut, both take the line of their own.
-            const ask = card?.querySelector('.fv-issue-ask');
-            const askCut = ask && (ask.scrollWidth > ask.clientWidth + 1 || (line && line.scrollHeight > line.clientHeight + 1));
-            if (keysOut || squeezed || cut || askCut) { notices.dataset.hxSpill = 'true'; element.append(notices); }
+            if (keysOut || squeezed || cut) { notices.dataset.hxSpill = 'true'; element.append(notices); }
         }
         if (typeof MutationObserver === 'function') {
             const changed = new MutationObserver(fitNotices);
@@ -2340,7 +2337,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
         return [...list.slice(0, at)].reverse().find(item => item.usable) || [...list.slice(at + 1)].reverse().find(item => item.usable) || null;
     }
     // A whole preview part continues to its full-resolution video in place; any other part shows nothing here.
-    const secondPassButton = toolButton(t('Run second pass', '继续二采'), 'M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9',
+    const secondPassButton = toolButton(t('Run second pass', '继续第二遍'), 'M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9',
         () => { void runSecondPass(); }, 'fv-ed-second-pass');
     const secondPassLabel = el('span', 'fv-ed-second-pass-label');
     secondPassButton.classList.remove('fv-ed-icon'); secondPassButton.append(secondPassLabel); secondPassButton.hidden = true;
@@ -2350,7 +2347,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
         secondPassButton.hidden = !found;
         if (!found) { secondPassFailed = null; return; }
         if (secondPassFailed !== found.clip.id) secondPassFailed = null;
-        const words = secondPassFailed ? t('Second pass did not start. Try again', '二采没有开始，请重试') : t('Run second pass', '继续二采');
+        const words = secondPassFailed ? t('Second pass did not start. Try again', '第二遍没有开始，请重试') : t('Run second pass', '继续第二遍');
         secondPassLabel.textContent = words; secondPassButton.setAttribute('aria-label', words);
         // Its own hover words (the shared table still names it with an internal word).
         tip(secondPassButton, {name: words, use: t('Turn this preview part into the full-resolution video, in place', '把这段预览原地做成全分辨率成片'),

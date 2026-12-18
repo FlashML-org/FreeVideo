@@ -40,10 +40,6 @@
 .fv-studio .fv-agent-foot :is(button,a):hover{background:var(--fv-hover)}
 .fv-studio .fv-agent-stop:hover{border-color:var(--fv-danger);color:var(--fv-danger)}
 .fv-agent-foot button:disabled{opacity:.5;cursor:default}
-/* A failed task: the line it said keeps the first row whole; the report ask line and the keys share the row under it. */
-.fv-agent-foot[data-fv-ask]{flex-wrap:wrap}
-.fv-agent-foot[data-fv-ask]>.fv-agent-meta{flex:1 0 100%}
-.fv-agent-foot>.fv-issue-ask-wrap>.fv-issue-ask{flex:1 1 0;min-width:0;margin:0}
 .fv-agent-divider{padding:12px 12px 4px;font-size:var(--fv-micro);color:var(--fv-disabled);letter-spacing:.02em}
 @media(max-width:680px){.fv-agent-pill{padding:0 8px 0 8px}.fv-agent-panel{right:16px;top:64px}}
 /* The pill sits among the header's entries beside the view switch's shared place (view_switch_place.js). Below

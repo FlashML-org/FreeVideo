@@ -1,0 +1,1 @@
+var e=e=>(!e.checkVisibility||e.checkVisibility())&&(e.getAttribute(`aria-modal`)===`true`||e.matches(`:modal`));export{e as t};

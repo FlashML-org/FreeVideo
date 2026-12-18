@@ -51,10 +51,10 @@ const HOWTOS = [
             {id: 'extend', anchor: '.fv-action-extend', image: 'extend-button',
                 en: 'Choose "Extend" below a finished video to add the next part. Each added part is at least 5 seconds, and the last one can be as short as 2 seconds. With a part shorter than 10 seconds, one video has at most 4 parts.',
                 zh: '在生成好的视频下方点“接着生成”，继续下一段。接着生成的每一段至少 5 秒，最后一段可短至 2 秒。有短于 10 秒的段时，一条视频最多 4 段。'},
-            {id: 'longer', anchor: '[data-view="editor"]', en: 'Parts can also be added one by one in "Edit".', zh: '也可在“剪辑视图”中逐段接续。'}]},
+            {id: 'longer', anchor: '[data-view="editor"]', en: 'Parts can also be added one by one in "Edit".', zh: '也可在“剪辑视图”中逐段接着生成。'}]},
     {id: 'editor-extend-refs', view: 'editor', title: ['Add reference images when extending in Edit', '在剪辑视图延长时加参考图'],
         steps: [
-            {id: 'editor-timeline', target: selectedPart, en: 'Select the part to extend.', zh: '选中要接续的一段。'},
+            {id: 'editor-timeline', target: selectedPart, en: 'Select the part to extend.', zh: '选中要接着生成的一段。'},
             {id: 'editor-refs', anchor: '[data-fv-guide="editor-refs"]', image: 'editor-refs', prefer: ['below', 'left', 'right', 'above'],
                 en: 'Choose "Media" to upload or generate images.', zh: '点“素材”，上传或生成图片。'},
             {id: 'editor-describe', anchor: '[data-fv-guide="editor-describe"]', en: 'Describe it, then choose "Generate".', zh: '填写描述，然后点“生成”。'}]},

@@ -55,9 +55,18 @@ export async function loadCatalog(tag, base = import.meta.url, fetcher = globalT
     try { return await Promise.race([read, late]); } finally { clearTimeout(timer); }
 }
 
+// Where the language files are read from: web/locales next to this file on the ComfyUI pages. A page that bundles this
+// file somewhere else (the standalone page in /app/) names the folder that holds locales/ in
+// <meta name="freevideo-locales" content="/app/">, so the file is not looked for beside the bundle.
+export function localesBase(doc = globalThis.document, here = globalThis.location?.href) {
+    const named = doc?.querySelector?.('meta[name="freevideo-locales"]')?.getAttribute?.('content');
+    if (!named) return import.meta.url;
+    try { return new URL(named, here).href; } catch { return import.meta.url; }
+}
+
 const wanted = fileLanguage();
 // The texts of the page's language when it is neither English nor Simplified Chinese, otherwise null.
-export const CATALOG = wanted && typeof globalThis.fetch === 'function' ? await loadCatalog(wanted) : null;
+export const CATALOG = wanted && typeof globalThis.fetch === 'function' ? await loadCatalog(wanted, localesBase()) : null;
 // The language the page shows, as a language file's tag.
 export const LANGUAGE = CATALOG ? wanted : isChinese() ? 'zh-Hans' : 'en';
 if (CATALOG && globalThis.document?.documentElement) globalThis.document.documentElement.dataset.fvLanguage = LANGUAGE;
@@ -260,10 +269,34 @@ if (typeof globalThis.document?.addEventListener === 'function' && !globalThis._
     });
 }
 
+// The app (a page that names its language folder) shows English with curly quotation marks and apostrophes: a pair of
+// single marks opens with ‘, every other ' is an apostrophe ’. Marks around a command, a path or code stay straight, as
+// they would be typed. Only the written sentence changes, never a value put into it.
+const STRAIGHT = /"([^"\n]*)"|(?<![\p{L}}])'((?:[^'\n]|(?<=\p{L})'(?=\p{L}))+)'(?!\p{L})|'/gu, TYPED = /--|(?<! )\/(?! )|\\|=|^freevideo/;
+// Read once, as the module loads (the app's page has the line before this file runs).
+const IN_APP = (() => { try { return !!globalThis.document?.querySelector?.('meta[name="freevideo-locales"]'); } catch { return false; } })();
+// A sentence that itself names a file (name.ext, not a bare ".ext") keeps its single marks straight: such a name may have
+// spaces and marks of its own, and it is searched for as it is on disk.
+const FILE_NAME = /[\p{L}\p{N}_)\]-]\.(?=[a-z0-9]*[a-z])[a-z0-9]{2,11}(?![\p{L}\p{N}_])/iu;
+const curly = (text, values) => {
+    const names = FILE_NAME.test(text);
+    return text.replace(STRAIGHT, (whole, double, single) => {
+        if (names && double === undefined) return whole;
+        const inner = double ?? single;
+        if (inner === undefined) return '\u2019';
+        if (TYPED.test(values ? fill(inner, values) : inner)) return whole;
+        const marked = names ? inner : inner.replace(/'/g, '\u2019');
+        return double === undefined ? '\u2018' + marked + '\u2019' : '\u201c' + marked + '\u201d';
+    });
+};
 // t(en, zh, values) for a catalog (null: the text written in the code) and the language the module read.
-export const translatorFor = (catalog, chinese) => catalog
-    ? (en, zh, values) => holdNames(lookup(catalog, en, zh, values))
-    : (en, zh, values) => holdNames(values ? fill(chinese ? zh : en, values) : chinese ? zh : en);
+export const translatorFor = (catalog, chinese) => {
+    if (catalog) return (en, zh, values) => holdNames(lookup(catalog, en, zh, values));
+    return (en, zh, values) => {
+        const text = chinese ? zh : IN_APP ? curly(en, values) : en;
+        return holdNames(values ? fill(text, values) : text);
+    };
+};
 
 // A module's t(en, zh) for the language it read.
 export const translator = chinese => translatorFor(CATALOG, chinese);

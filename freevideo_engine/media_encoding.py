@@ -4,8 +4,9 @@ Reference video pixels stay uint8 on disk; only the Qwen 2 fps sample and one
 VAE input are materialized. Neither ComfyUI nor a whole float RGB movie is kept
 in the generation process. A reference clip contributes as much as the video
 being generated, at most 15 s, as the official MiniMax H3 pipeline and ComfyUI's
-native H3 node truncate references to the generated length. A shortened clip is
-reported, never cut silently.
+native H3 node truncate references to the generated length. Which stretch that is
+begins at the reference's "start" second (its beginning when absent). A shortened
+clip is reported, never cut silently.
 """
 import json
 import math
@@ -29,6 +30,73 @@ def clip_seconds(container, stream):
     if stream.duration and stream.time_base:
         return float(stream.duration * stream.time_base)
     return container.duration / 1e6 if container.duration else None
+
+
+def clip_start(path, kind, start, seconds):
+    """Where reading begins: `start`, moved earlier when less than `seconds` of the clip would be left.
+
+    What is left comes from the packet times of the stream being read (no decoding), not from the header: a file is
+    as long as its longest track, and the 24 fps read needs a picture at `seconds - 1/24` or later, or it comes up
+    one frame short and loses a whole group of 17.
+    """
+    if not start:
+        return 0.
+    import av
+    with av.open(str(path)) as container:
+        streams = getattr(container.streams, kind)
+        if not streams:
+            return 0.
+        stream = streams[0]
+        header = clip_seconds(container, stream)
+        first = last = end = None
+        for packet in container.demux(stream):
+            if packet.pts is not None and not packet.is_discard:
+                first = packet.pts if first is None else min(first, packet.pts)
+                last = packet.pts if last is None else max(last, packet.pts)
+                end = max(packet.pts if end is None else end, packet.pts + (packet.duration or 0))
+        if first is None:
+            latest = (header or 0.) - seconds
+        elif kind == 'video':
+            latest = float((last - first) * stream.time_base) - (seconds - 1 / 24.)
+        else:
+            latest = float((end - first) * stream.time_base) - seconds
+    latest = math.floor(latest * 1000 + 1e-6) / 1000  # Rounded down: never past what is left.
+    return round(max(0., min(float(start), latest)), 3)
+
+
+def video_frames(path, start=0.):
+    """(seconds after the clip's first frame, frame) in order.
+
+    With `start`, decoding begins at the key frame before that second, so a long file is not decoded from its
+    beginning; a file that cannot be sought is.
+    """
+    import av
+    with av.open(str(path)) as container:
+        stream = container.streams.video[0]
+        fps = float(stream.average_rate or 24)
+        origin = None
+        if start:
+            first = next(container.decode(video=0), None)
+            if first is not None and first.time is not None:
+                try:
+                    container.seek(int((float(first.time) + start) / stream.time_base), stream=stream)
+                    sought = container.decode(video=0)
+                    landed = next(sought, None)
+                except av.error.FFmpegError:
+                    landed = None
+                if landed is not None and landed.time is not None and float(landed.time - first.time) <= start + 1e-6:
+                    yield float(landed.time) - float(first.time), landed
+                    for frame in sought:
+                        if frame.time is not None:
+                            yield float(frame.time) - float(first.time), frame
+                    return
+            yield from video_frames(path)
+            return
+        for index, frame in enumerate(container.decode(video=0)):
+            timestamp = float(frame.time) if frame.time is not None else index / fps
+            if origin is None:
+                origin = timestamp
+            yield timestamp - origin, frame
 
 
 def reference_size(width, height, canvas):
@@ -94,19 +162,28 @@ def _retry_in_host_memory(memory, encode):
     return encode()
 
 
-def _audio(path, destination, seconds):
-    """The clip's first `seconds` at 32 kHz stereo, as the official pipeline truncates reference audio.
+def _after(data, skip):
+    """`data` (channels, samples) without its first `skip` samples, and how many are still to be skipped."""
+    dropped = min(skip, data.shape[1])
+    return data[:, dropped:], skip - dropped
+
+
+def _audio(path, destination, seconds, start=0.):
+    """`seconds` of the clip from `start` at 32 kHz stereo; the official pipeline truncates reference audio.
 
     A mono clip has its channel repeated, as the official pipeline upmixes it;
     a stereo resampler would place it in both channels at -3 dB.
 
-    Returns the saved path (None without an audio stream), whether the clip ran
-    more than 50 ms longer, and its length from the file's metadata.
+    Returns the saved path (None without an audio stream, or none from `start`
+    on), whether the clip ran more than 50 ms longer, and its length from the
+    file's metadata.
     """
     import av
     import numpy as np
     chunks = []
     limit, count = int(seconds * 32000), 0
+    # Counted in resampled samples from the first one, so the chosen stretch is sample exact.
+    skip = int(round(start * 32000))
     with av.open(str(path)) as container:
         if not container.streams.audio:
             return None, False, None
@@ -116,16 +193,21 @@ def _audio(path, destination, seconds):
         resampler = av.AudioResampler(format='fltp', layout='mono' if mono else 'stereo', rate=32000)
         for frame in container.decode(audio=0):
             for item in resampler.resample(frame):
-                data = item.to_ndarray()
-                count += data.shape[1]
-                chunks.append(data)
+                data, skip = _after(item.to_ndarray(), skip)
+                if data.shape[1]:
+                    count += data.shape[1]
+                    chunks.append(data)
             if count > limit + 1600:
                 break
         else:
             for item in resampler.resample(None):
-                count += item.samples
-                chunks.append(item.to_ndarray())
+                data, skip = _after(item.to_ndarray(), skip)
+                if data.shape[1]:
+                    count += data.shape[1]
+                    chunks.append(data)
     if not chunks:
+        if start:
+            return None, False, length  # A video whose sound ends before the chosen stretch.
         raise ValueError('Reference audio is empty')
     data = np.concatenate(chunks, axis=1)[:, :limit]
     if data.shape[0] == 1:
@@ -226,6 +308,9 @@ def prepare(media, canvas, directory):
             ref['voice_only'] = True
         numbers[kind] += 1
         longer, length, used = False, None, limit / 24.
+        begin = 0. if kind == 'image' else clip_start(path, kind, row.get('start'), limit / 24.)
+        if begin:
+            ref['start'] = begin
         target = directory / ('reference-%02d.npy' % index)
         if kind == 'image' and row.get('guide'):
             # Cropped to the canvas like a keyframe; like a guide clip, not described to the vision-language encoder.
@@ -251,15 +336,14 @@ def prepare(media, canvas, directory):
                 width, height = reference_size(stream.width, stream.height, canvas)
                 length = clip_seconds(container, stream)
                 pixels = np.lib.format.open_memmap(target, mode='w+', dtype=np.uint8, shape=(limit, height, width, 3))
-                origin = None
                 count = 0
-                previous = None
+                previous = held = None
                 fps = float(stream.average_rate or 24)
-                for index_frame, frame in enumerate(container.decode(video=0)):
-                    timestamp = float(frame.time) if frame.time is not None else index_frame / fps
-                    if origin is None:
-                        origin = timestamp
-                    timestamp -= origin
+                for timestamp, frame in video_frames(path, begin):
+                    timestamp -= begin
+                    if begin and timestamp < -1e-6:
+                        held = frame  # The picture showing when the chosen stretch begins.
+                        continue
                     if count >= limit:
                         # Only the generated length is used; a frame 50 ms past it means the clip was longer.
                         if timestamp > limit / 24. + .05:
@@ -267,12 +351,14 @@ def prepare(media, canvas, directory):
                             break
                         continue
                     image = frame.reformat(width=width, height=height, format='rgb24').to_ndarray()
+                    if previous is None and held is not None:
+                        previous = held.reformat(width=width, height=height, format='rgb24').to_ndarray()
                     # Explicit 24 fps reference normalization, independent of output geometry.
                     while count / 24. <= timestamp + 1e-6 and count < limit:
                         pixels[count] = image if previous is None or abs(count / 24. - timestamp) < .5 / fps else previous
                         count += 1
                     previous = image
-                del previous
+                del previous, held
                 count = count - (count - 5) % 17
                 if count < 22:
                     raise ValueError('The reference video is too short; it needs to be at least about 1 s long.')
@@ -281,7 +367,7 @@ def prepare(media, canvas, directory):
                 used = count / 24.
                 # The clip's own sound is a reference too, unless the request turned it off.
                 soundtrack, longer_audio, _ = (None, False, None) if row.get('sound') is False or row.get('guide') else \
-                    _audio(path, directory / ('reference-%02d-audio.npy' % index), limit / 24.)
+                    _audio(path, directory / ('reference-%02d-audio.npy' % index), limit / 24., begin)
                 longer = longer or longer_audio
                 if soundtrack:
                     ref['audio'] = soundtrack
@@ -295,16 +381,17 @@ def prepare(media, canvas, directory):
                     ref_items.append({'type': 'video', 'data': sampled, 'timestamps': [i / 2. for i in range(len(selected))]})
                 del pixels
         else:
-            ref['audio'], longer, length = _audio(path, target, limit / 24.)
+            ref['audio'], longer, length = _audio(path, target, limit / 24., begin)
             if ref['audio'] is None:
                 raise ValueError('The voice-only reference video has no audio stream' if row['kind'] == 'video'
                                  else 'Reference audio file has no audio stream')
             ref.update(width=0, height=0, frames=0, crop_mode='audio_32khz')
             ref_items.append({'type': 'audio'})
-        if longer:
+        if longer or begin:
             # Numbered per kind like the prompt's <Video 1> and <Audio 1> tags.
             ref['trimmed'] = dict(kind=kind, number=numbers[kind], used_seconds=round(used, 2),
-                                  seconds=round(length, 2) if length and length > used else None)
+                                  seconds=round(length, 2) if length and length > used else None,
+                                  **({'start': round(begin, 2)} if begin else {}))
             print(json.dumps(dict(event='reference_trimmed', **ref['trimmed'])), flush=True)
         result.append(ref)
         prepared += 1
@@ -394,6 +481,7 @@ def make_latent_cache_key(
     dtype='float32',
     *,
     model_identity=None,
+    start=0,
     code_version=None,
     torch_version=None,
     compute_capability=None,
@@ -442,6 +530,8 @@ def make_latent_cache_key(
         'compute_capability': compute_capability,
         'dtype': dtype_str,
     }
+    if start:
+        key_dict['start'] = float(start)
 
     serialized = json.dumps(key_dict, sort_keys=True, separators=(',', ':'))
     key_string = 'latent-content-v1:' + hashlib.sha256(serialized.encode('utf-8')).hexdigest()
@@ -613,6 +703,7 @@ def encode_latents(normalized, value, base, canvas, *, resident=None, device='cu
                         height=row.get('height', canvas.get('height', 0)),
                         frames=row.get('frames', 1),
                         crop_mode=row.get('crop_mode', 'fit'),
+                        start=row.get('start', 0),
                         base=base,
                         device=device,
                         dtype='float32',

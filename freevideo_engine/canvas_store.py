@@ -1,0 +1,1623 @@
+"""Canvas documents: one SQLite file, changed only by operations against the revision the caller read.
+
+A canvas stores where cards sit and how they connect; what a card shows lives in the object it points to
+(a job and its versions, a cast card, a work). Every change is a list of operations sent with the revision it
+was based on and an idempotency key: all of them apply and the revision goes up by one, or nothing changes.
+A stale revision is refused with the current one, so the later writer redoes its change on the new state; the
+same key sent again returns the first answer. The page, the built-in director and agents use the same path.
+
+Each applied change keeps the values it replaced, which is what undo puts back. Snapshots of the whole
+document are kept every few minutes while it changes, plus one a day. Removed cards wait in the document's
+trash for 30 days. The file is opened in WAL mode: a process killed mid-write leaves the last committed
+revision intact.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+import re
+import os
+import secrets
+import sqlite3
+import threading
+import time
+
+SCHEMA_VERSION = 1
+CARD_TYPES = ('shot', 'image', 'cast', 'media', 'text', 'script', 'segment', 'lora', 'enhance')
+# Each use names the request field the link fills (schema.py): references, first, last, middle, continue_from,
+# prompt, the sound items of references, refine_from, and the clips of an assembly.
+# 'lora' brings a LoRA card's file, strength and trigger words into the card it enters (C20).
+# 'frame' only says where a picture came from (a frame kept from a video): it feeds nothing, so it is not GENERATING.
+LINK_USES = ('reference', 'first', 'last', 'middle', 'continue', 'prompt', 'sound', 'refine', 'clip', 'frame', 'lora')
+# Uses that make the target from the source: following them must never lead back to where it started.
+GENERATING = ('first', 'last', 'middle', 'continue', 'refine', 'reference', 'sound', 'prompt', 'lora')
+LINK_FIELDS = ('use', 'order', 'at', 'mode', 'voice_only', 'enabled', 'depth', 'lines', 'sound', 'range', 'mask', 'start',
+               'early_steps')
+# A refine link's mask: a PNG in ComfyUI's input folder (the name an upload answered), white where the picture is drawn
+# again. A relative name, never one that climbs out of the folder.
+MASK = re.compile(r'^(?!.*(?:^|/)\.\.?(?:/|$))[A-Za-z0-9_][A-Za-z0-9._ /-]{0,254}\.png$', re.IGNORECASE)
+MAX_SAMPLE = 2 ** 40
+# natural: an imported picture's or video's own width and height in pixels, for the size the page draws its card at
+# (core/cardBox); set when the card is added, never changed, never read by generation (settings are what a run sends).
+NATURAL_MAX = 65536                                      # a file's side in pixels, at most
+CARD_FIELDS = ('rect', 'z', 'title', 'text', 'locked', 'current', 'settings', 'ref', 'versions', 'legacy', 'natural')
+UPDATABLE = ('rect', 'z', 'title', 'text', 'locked', 'current', 'settings', 'ref', 'versions')
+# A version is {id, ref} and may carry a review mark: picked or rejected (no field = not marked).
+VERSION_FIELDS = ('id', 'ref', 'flag')
+VERSION_FLAGS = ('pick', 'reject')
+MAX_REF = 300
+ID = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+KEY = re.compile(r'^[A-Za-z0-9_.:-]{1,128}$')
+# A canvas holds any number of cards, links, groups and annotations, with text, titles and versions of any length. The
+# one bound is the database's own: the most bytes SQLite stores in one value (a canvas is one stored value).
+STORED_MOST = 1_000_000_000
+# Annotations: free text, shapes and arrows drawn on the canvas beside its cards. They are not cards: no ports, versions,
+# runs, groups or recently removed list. A text or a shape sits in a rect; an arrow runs between two points of the canvas.
+NOTE_KINDS = ('text', 'shape', 'arrow')
+NOTE_FIELDS = ('kind', 'rect', 'p1', 'p2', 'z', 'text', 'color', 'size', 'shape', 'locked')
+NOTE_UPDATABLE = ('rect', 'p1', 'p2', 'z', 'text', 'color', 'size', 'shape', 'locked')
+NOTE_COLORS = ('ink', 'red', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'gray')   # palette names: the page picks the tones
+NOTE_TEXT_MIN = (96, 48)         # a text's smallest width and height; a smaller rect is made this size
+NOTE_SIZES = ('s', 'm', 'l')
+NOTE_SHAPES = ('rect', 'ellipse')
+COORDINATE = 1e7
+KEEP_OPERATIONS = 2000          # per canvas; a client further behind than this reloads the whole document
+SNAPSHOT_EVERY = 300            # seconds between automatic snapshots while the canvas changes
+KEEP_AUTO_SNAPSHOTS = 48
+KEEP_DAILY_DAYS = 30
+TRASH_DAYS = 30
+TITLE_MOST = 60   # characters of a canvas's name
+OWN_NAME = ('showcase',)   # canvases the page names itself ("My works" in its language): no number for a default name
+UNDO_DEPTH = 200
+
+
+class CanvasError(Exception):
+    """code: not_found, stale_revision, invalid, idempotency_conflict, too_large, nothing_to_undo, undo_blocked,
+    link_refused (with reason unknown_card, self_link or cycle)."""
+
+    def __init__(self, code, message='', *, path=None, revision=None, reason=None, dropped=None):
+        super().__init__(message or code)
+        self.code, self.message, self.path, self.revision, self.reason = code, message or code, path, revision, reason
+        self.dropped = dropped
+
+    def view(self):
+        value = dict(error=self.code, message=self.message)
+        for name in ('reason', 'path', 'revision', 'dropped'):
+            if getattr(self, name) is not None:
+                value[name] = getattr(self, name)
+        return value
+
+
+def _refused(reason, path):
+    messages = dict(unknown_card='The link names a card that is not on this canvas.',
+                    self_link='A link joins two different cards.',
+                    cycle='This link would make a card depend on itself.')
+    return CanvasError('link_refused', messages[reason], path=path, reason=reason)
+
+
+def _invalid(path, message):
+    return CanvasError('invalid', message, path=path)
+
+
+def _gone(path, message):
+    """An invalid change because what it names is not there (removed elsewhere meanwhile): the page says so."""
+    return CanvasError('invalid', message, path=path, reason='gone')
+
+
+def _dumps(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+
+
+def _stored(document):
+    """The canvas as the database keeps it, refused whole when the database cannot hold it."""
+    text = _dumps(document)
+    # A character is at most four bytes, so only a canvas that could be too large is encoded a second time to count.
+    if len(text) > STORED_MOST // 4 and len(text.encode()) > STORED_MOST:
+        raise CanvasError('too_large', 'The canvas is larger than the database can store (1 GB).')
+    return text
+
+
+def _digest(value):
+    # The request as sent, NaN included: what it holds is checked afterwards, with the path of the bad value.
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, separators=(',', ':'), sort_keys=True).encode()).hexdigest()
+
+
+AREAS = ('cards', 'links', 'trash', 'trash_versions', 'notes')   # objects keyed by id; a patch replaces one entry
+WHOLE = ('segments', 'settings')                          # replaced as a whole by a patch (its id is null)
+SETTINGS = {'autonomy': 4096}                             # canvas settings and the most bytes each may hold
+
+
+def empty_document():
+    return dict(schema_version=SCHEMA_VERSION, cards={}, links={}, segments=[], trash={}, trash_versions={}, notes={}, settings={})
+
+
+def wire(document):
+    """The document as the page reads it: cards, links and recently removed cards and versions as lists, in the order
+    added. A removed version's key is '<card>/<version>'. Annotations (notes) are listed only when the canvas has some,
+    so a canvas without any reads exactly as it did before they existed."""
+    value = dict(schema_version=document['schema_version'], cards=list(document['cards'].values()),
+                 links=list(document['links'].values()), segments=document['segments'], settings=document['settings'],
+                 trash=[dict(id=identity, **kept) for identity, kept in document['trash'].items()],
+                 trash_versions=[dict(id=identity, **kept) for identity, kept in document['trash_versions'].items()])
+    if document.get('notes'):
+        value['notes'] = list(document['notes'].values())
+    return value
+
+
+def refs(document):
+    """Every object reference the document names, removed cards and versions included: what the object layer views."""
+    found = set()
+
+    def card(value):
+        if value.get('ref'):
+            found.add(value['ref'])
+        found.update(version['ref'] for version in value.get('versions', ()) if version.get('ref'))
+    for value in document['cards'].values():
+        card(value)
+    for kept in document['trash'].values():
+        card(kept['card'])
+    for kept in document['trash_versions'].values():
+        if kept['version'].get('ref'):
+            found.add(kept['version']['ref'])
+    return found
+
+
+def deleted(document):
+    """Recently removed cards and versions, newest first, with when each goes for good."""
+    items = [dict(kind='card', card=identity, ref=kept['card'].get('ref'), deleted_at=kept['at'],
+                  expires_at=kept['at'] + TRASH_DAYS * 86400) for identity, kept in document['trash'].items()]
+    items += [dict(kind='version', card=kept['card'], version=kept['version']['id'], ref=kept['version'].get('ref'),
+                   deleted_at=kept['at'], expires_at=kept['at'] + TRASH_DAYS * 86400) for kept in document['trash_versions'].values()]
+    return sorted(items, key=lambda item: -item['deleted_at'])
+
+
+# Fields a page or a test set builds for display (state, poster, summary); an import keeps only what a canvas stores.
+SHOWN_ONLY = {'status', 'summary', 'poster', 'state', 'refs', 'portrait'}
+
+
+def _stored_only(card):
+    if not isinstance(card, dict):
+        return card
+    card = {name: value for name, value in card.items() if name not in SHOWN_ONLY}
+    if isinstance(card.get('versions'), list):
+        card['versions'] = [{k: v for k, v in item.items() if k in VERSION_FIELDS} if isinstance(item, dict) else item
+                            for item in card['versions']]
+    return card
+
+
+# Validation -------------------------------------------------------------------------------------------------
+def _identity(value, path):
+    if not isinstance(value, str) or not ID.match(value):
+        raise _invalid(path, 'an id of 1-64 letters, digits, - or _')
+    return value
+
+
+def _number(value, path, low=-COORDINATE, high=COORDINATE):
+    # Every comparison with NaN is false, so the range check refuses NaN and both infinities too.
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+        raise _invalid(path, f'a number from {low:g} to {high:g}')
+    return value
+
+
+def _rect(value, path):
+    if not isinstance(value, dict) or set(value) != {'x', 'y', 'w', 'h'}:
+        raise _invalid(path, 'a rectangle {x, y, w, h}')
+    return dict(x=_number(value['x'], path + '/x'), y=_number(value['y'], path + '/y'),
+                w=_number(value['w'], path + '/w', 1, COORDINATE), h=_number(value['h'], path + '/h', 1, COORDINATE))
+
+
+def _field(name, value, path):
+    if name == 'rect':
+        return _rect(value, path)
+    if name == 'natural':
+        if (not isinstance(value, dict) or set(value) != {'width', 'height'}
+                or not all(type(value[k]) is int and 0 < value[k] <= NATURAL_MAX for k in ('width', 'height'))):
+            raise _invalid(path, f'{{width, height}}: whole numbers of pixels from 1 to {NATURAL_MAX}')
+        return dict(width=value['width'], height=value['height'])
+    if name == 'z':
+        return _number(value, path)
+    if name == 'title':
+        if value is not None and not isinstance(value, str):
+            raise _invalid(path, 'text, or null')
+        return value
+    if name == 'text':
+        if value is not None and not isinstance(value, str):
+            raise _invalid(path, 'text, or null')
+        return value
+    if name == 'locked':
+        if not isinstance(value, bool):
+            raise _invalid(path, 'true or false')
+        return value
+    if name == 'current':
+        if value is not None:
+            _identity(value, path)
+        return value
+    if name == 'ref':
+        if value is not None and (not isinstance(value, str) or not 0 < len(value) <= MAX_REF):
+            raise _invalid(path, f'an object reference such as job:<id> or work:<date>/<id> (up to {MAX_REF} characters), or null')
+        return value
+    if name == 'versions':
+        if not isinstance(value, list):
+            raise _invalid(path, 'a list of versions {id, ref, flag?}')
+        versions, seen = [], set()
+        for index, item in enumerate(value):
+            if not isinstance(item, dict) or not set(item) <= set(VERSION_FIELDS):
+                raise _invalid(f'{path}/{index}', 'a version {id, ref, flag?}')
+            identity = _identity(item.get('id'), f'{path}/{index}/id')
+            if identity in seen:
+                raise _invalid(f'{path}/{index}/id', 'a version id used once on this card')
+            seen.add(identity)
+            version = dict(id=identity, ref=_field('ref', item.get('ref'), f'{path}/{index}/ref'))
+            if 'flag' in item:
+                if item['flag'] not in VERSION_FLAGS:
+                    raise _invalid(f'{path}/{index}/flag', 'pick or reject (leave the field out for no mark)')
+                version['flag'] = item['flag']
+            versions.append(version)
+        return versions
+    if name in ('settings', 'legacy'):
+        if value is not None and not isinstance(value, dict):
+            raise _invalid(path, 'an object, or null')
+        try:
+            _dumps(value)
+        except (ValueError, TypeError, RecursionError):
+            raise _invalid(path, 'JSON values only: finite numbers, text, true, false, null, lists and objects') from None
+        return deepcopy(value)
+    raise _invalid(path, 'a card field: ' + ', '.join(UPDATABLE))
+
+
+def _card(value, path):
+    if not isinstance(value, dict):
+        raise _invalid(path, 'a card object')
+    unknown = set(value) - {'id', 'type', *CARD_FIELDS}
+    if unknown:
+        raise _invalid(path + '/' + sorted(unknown)[0], 'a card field: id, type, ' + ', '.join(CARD_FIELDS))
+    if value.get('type') not in CARD_TYPES:
+        raise _invalid(path + '/type', 'a card type: ' + ', '.join(CARD_TYPES))
+    if 'rect' not in value:
+        raise _invalid(path + '/rect', 'a rectangle {x, y, w, h}')
+    card = dict(id=_identity(value.get('id'), path + '/id'), type=value['type'])
+    for name in CARD_FIELDS:
+        if name in value:
+            card[name] = _field(name, value[name], f'{path}/{name}')
+    card.setdefault('locked', False)
+    card.setdefault('current', None)
+    card.setdefault('versions', [])
+    return card
+
+
+def _point(value, path):
+    if not isinstance(value, dict) or set(value) != {'x', 'y'}:
+        raise _invalid(path, 'a point {x, y}')
+    return dict(x=_number(value['x'], path + '/x'), y=_number(value['y'], path + '/y'))
+
+
+def _note_field(name, value, path):
+    if name == 'rect':
+        return _rect(value, path)
+    if name in ('p1', 'p2'):
+        return _point(value, path)
+    if name == 'z':
+        return _number(value, path)
+    if name == 'text':
+        if not isinstance(value, str):
+            raise _invalid(path, 'text')
+        return value
+    if name == 'locked':
+        if not isinstance(value, bool):
+            raise _invalid(path, 'true or false')
+        return value
+    for field, allowed in (('color', NOTE_COLORS), ('size', NOTE_SIZES), ('shape', NOTE_SHAPES)):
+        if name == field:
+            if value not in allowed:
+                raise _invalid(path, f'one of {", ".join(allowed)}')
+            return value
+    raise _invalid(path, 'an annotation field: ' + ', '.join(NOTE_UPDATABLE))
+
+
+def _note_shape(note, path):
+    """What each kind holds: a text or a shape a rect, an arrow its two points; a shape's form, only a shape."""
+    kind = note['kind']
+    want = {'arrow': ('p1', 'p2')}.get(kind, ('rect',))
+    for name in ('rect', 'p1', 'p2'):
+        if (name in want) != (name in note):
+            raise _invalid(f'{path}/{name}', ('an annotation of kind %s has %s' % (kind, ' and '.join(want))) if name in want
+                           else f'no {name} on an annotation of kind {kind}')
+    if 'shape' in note and kind != 'shape':
+        raise _invalid(path + '/shape', 'no shape form on an annotation of kind ' + kind)
+    if kind == 'text':
+        note['rect'] = dict(note['rect'], w=max(note['rect']['w'], NOTE_TEXT_MIN[0]), h=max(note['rect']['h'], NOTE_TEXT_MIN[1]))
+    return note
+
+
+# Arrows are drawn without text. A file written before this rule may hold an arrow with text: it is read, changed,
+# undone, restored and imported as it is; only a new write (add_note, or update_note setting text) is refused.
+ARROW_TEXT = 'no text on an annotation of kind arrow'
+
+
+def _note(value, path):
+    if not isinstance(value, dict):
+        raise _invalid(path, 'an annotation object')
+    unknown = set(value) - {'id', *NOTE_FIELDS}
+    if unknown:
+        raise _invalid(path + '/' + sorted(unknown)[0], 'an annotation field: id, ' + ', '.join(NOTE_FIELDS))
+    if value.get('kind') not in NOTE_KINDS:
+        raise _invalid(path + '/kind', 'an annotation kind: ' + ', '.join(NOTE_KINDS))
+    note = dict(id=_identity(value.get('id'), path + '/id'), kind=value['kind'])
+    for name in NOTE_UPDATABLE:
+        if name in value:
+            note[name] = _note_field(name, value[name], f'{path}/{name}')
+    note.setdefault('z', 0)
+    note.setdefault('color', 'yellow' if note['kind'] == 'text' else 'ink')
+    note.setdefault('size', 'm')
+    note.setdefault('locked', False)
+    if note['kind'] == 'shape':
+        note.setdefault('shape', 'rect')
+    if note['kind'] != 'arrow':
+        note.setdefault('text', '')
+    return _note_shape(note, path)
+
+
+def _end(value, path, document):
+    if not isinstance(value, dict) or not set(value) <= {'card', 'port'} or 'card' not in value:
+        raise _invalid(path, 'an end {card, port}')
+    card = _identity(value['card'], path + '/card')
+    if card not in document['cards']:
+        raise _refused('unknown_card', path + '/card')
+    port = value.get('port')
+    if port is not None and (not isinstance(port, str) or len(port) > 64):
+        raise _invalid(path + '/port', 'a port name of up to 64 characters')
+    return dict(card=card, port=port)
+
+
+def _link_fields(link, values, path):
+    """Set the optional fields in `values` on `link` (None removes one), then check them against its use: a time only
+    on a middle-frame link, mode and voice_only only on a sound link, a range only with mode original, depth or lines but not
+    both; a start is kept only on a reference or a sound used as one. Whether the link fits its target (media kind, how many) is for plan, not the store."""
+    for name, value in values.items():
+        if name not in LINK_FIELDS:
+            raise _invalid(f'{path}/{name}', 'a link field: ' + ', '.join(LINK_FIELDS))
+        if value is None:
+            if name in ('use', 'order'):
+                raise _invalid(f'{path}/{name}', 'a value: a link always has a use and an order')
+            link.pop(name, None)
+        elif name == 'use':
+            if value not in LINK_USES:
+                raise _invalid(f'{path}/use', 'a link use: ' + ', '.join(LINK_USES))
+            link['use'] = value
+        elif name == 'order':
+            link['order'] = _number(value, f'{path}/order')
+        elif name == 'at':
+            link['at'] = _number(value, f'{path}/at', 0, 3600)
+        elif name == 'mode':
+            if value not in ('reference', 'original'):
+                raise _invalid(f'{path}/mode', 'reference or original')
+            link['mode'] = value
+        elif name == 'early_steps':
+            # A reference video guides only this many first steps; absent, all of them.
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 32:
+                raise _invalid(f'{path}/early_steps', 'a whole number of steps from 1 to 32')
+            link['early_steps'] = value
+        elif name == 'start':
+            # Seconds into a longer reference where the part used begins; from the beginning is not stored.
+            if _number(value, f'{path}/start', 0):
+                link['start'] = value
+            else:
+                link.pop('start', None)
+        elif name == 'mask':
+            if not isinstance(value, str) or not MASK.match(value):
+                raise _invalid(f'{path}/mask', 'the input file of a PNG mask, as an upload names it')
+            link['mask'] = value
+        elif name == 'range':
+            if (not isinstance(value, dict) or set(value) != {'start_sample', 'end_sample'}
+                    or any(isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= MAX_SAMPLE for v in value.values())
+                    or value['end_sample'] <= value['start_sample']):
+                raise _invalid(f'{path}/range', 'a range {start_sample, end_sample} of whole samples, the end after the start')
+            link['range'] = dict(start_sample=value['start_sample'], end_sample=value['end_sample'])
+        else:
+            if not isinstance(value, bool):
+                raise _invalid(f'{path}/{name}', 'true or false')
+            link[name] = value
+    if 'at' in link and link['use'] != 'middle':
+        raise _invalid(f'{path}/at', 'no time: only a middle frame link has one')
+    for name in ('mode', 'voice_only'):
+        if name in link and link['use'] != 'sound':
+            raise _invalid(f'{path}/{name}', f'no {name}: only a sound link has one')
+    if 'mask' in link and link['use'] != 'refine':
+        raise _invalid(f'{path}/mask', 'no mask: only a refine link (the picture to change) has one')
+    if 'range' in link and link.get('mode') != 'original':
+        raise _invalid(f'{path}/range', 'no range: only a sound link used as is (mode original) has one')
+    # A start left on a link whose use now reads the whole file (or a sound's own range) is dropped, not refused.
+    if link['use'] not in ('reference', 'sound') or link.get('mode') == 'original':
+        link.pop('start', None)
+    # The same for the first steps a reference video guides.
+    if link['use'] != 'reference':
+        link.pop('early_steps', None)
+    if link.get('depth') and link.get('lines'):
+        raise _invalid(f'{path}/lines', 'depth or lines, not both')
+    return link
+
+
+def _onward(links):
+    """{card: {link id: the card it leads to}} for the generating links."""
+    onward = {}
+    for identity, link in links.items():
+        if link['use'] in GENERATING:
+            onward.setdefault(link['from']['card'], {})[identity] = link['to']['card']
+    return onward
+
+
+def _no_cycle(onward, link, path):
+    """Refuse `link` when following generating links from where it ends arrives where it starts (its own earlier
+    form left out)."""
+    if link['use'] not in GENERATING:
+        return
+    start, goal, skip = link['to']['card'], link['from']['card'], link['id']
+    seen, todo = {start}, [start]
+    while todo:
+        card = todo.pop()
+        if card == goal:
+            raise _refused('cycle', path)
+        for identity, following in onward.get(card, {}).items():
+            if identity != skip and following not in seen:
+                seen.add(following)
+                todo.append(following)
+
+
+def _acyclic(document):
+    """Whether no card depends on itself through generating links (checked after undo, redo and restoring)."""
+    onward = {}
+    for link in document['links'].values():
+        if link['use'] in GENERATING:
+            onward.setdefault(link['from']['card'], []).append(link['to']['card'])
+    state = {}
+    for root in onward:
+        if root in state:
+            continue
+        stack = [(root, iter(onward.get(root, ())))]
+        state[root] = 1
+        while stack:
+            card, following = stack[-1]
+            for nxt in following:
+                if state.get(nxt) == 1:
+                    return False
+                if nxt not in state:
+                    state[nxt] = 1
+                    stack.append((nxt, iter(onward.get(nxt, ()))))
+                    break
+            else:
+                state[card] = 2
+                stack.pop()
+    return True
+
+
+def _link(value, path, change):
+    document = change.document
+    if not isinstance(value, dict) or not set(value) <= {'id', 'from', 'to', *LINK_FIELDS}:
+        raise _invalid(path, 'a link {id, from, to, ' + ', '.join(LINK_FIELDS) + '}')
+    link = dict(id=_identity(value.get('id'), path + '/id'), **{'from': _end(value.get('from'), path + '/from', document)},
+                to=_end(value.get('to'), path + '/to', document))
+    if link['from']['card'] == link['to']['card']:
+        raise _refused('self_link', path + '/to')
+    if value.get('use') not in LINK_USES:
+        raise _invalid(path + '/use', 'a link use: ' + ', '.join(LINK_USES))
+    link['use'], link['order'] = value['use'], 0
+    _link_fields(link, {name: value[name] for name in LINK_FIELDS if name in value and name != 'use'}, path)
+    _no_cycle(change.onward(), link, path)
+    return link
+
+
+# Applying operations ------------------------------------------------------------------------------------------
+class _Change:
+    """Applies operations to a copy of the document and keeps each replaced top-level value for undo."""
+
+    def __init__(self, document, now):
+        self.document, self.now, self.before = document, now, {}
+        # Indexes of the links, built when first asked and then kept up, so a change of many operations does not
+        # read every link once for each of them.
+        self._links = None                               # _onward(document['links'])
+        self._ends = None                                # {card: {link id: None}}, the links that start or end there
+
+    def onward(self):
+        if self._links is None:
+            self._links = _onward(self.document['links'])
+        return self._links
+
+    def touching(self, card):
+        """The ids of the links that start or end at `card`."""
+        if self._ends is None:
+            self._ends = {}
+            for identity, link in self.document['links'].items():
+                self._index(identity, None, link)
+        return self._ends.get(card, ())
+
+    def _index(self, identity, old, new):
+        """Link `identity` goes from `old` to `new` (either may be None) in whichever indexes have been built."""
+        if old is not None:
+            if self._links is not None:
+                self._links.get(old['from']['card'], {}).pop(identity, None)
+            if self._ends is not None:
+                for end in ('from', 'to'):
+                    self._ends.get(old[end]['card'], {}).pop(identity, None)
+        if new is not None:
+            if self._links is not None and new['use'] in GENERATING:
+                self._links.setdefault(new['from']['card'], {})[identity] = new['to']['card']
+            if self._ends is not None:
+                for end in ('from', 'to'):
+                    self._ends.setdefault(new[end]['card'], {})[identity] = None
+
+    def _keep(self, area, identity):
+        key = (area, identity)
+        if key not in self.before:
+            self.before[key] = deepcopy(_value(self.document, area, identity))
+
+    def touched(self):
+        return [identity for area, identity in self.before if area == 'cards' and identity in self.document['cards']]
+
+    def put(self, area, identity, value):
+        self._keep(area, identity)
+        if area == 'links':
+            self._index(identity, self.document.get('links', {}).get(identity), value)
+        if value is None:
+            self.document.get(area, {}).pop(identity, None)
+        else:
+            self.document.setdefault(area, {})[identity] = value
+
+    def whole(self, area, value):
+        if area == 'links':
+            self._links = self._ends = None
+        self._keep(area, None)
+        self.document[area] = value
+
+    def segments(self, value):
+        self.whole('segments', value)
+
+    def patch(self, patch):
+        if patch['area'] in WHOLE:
+            self.whole(patch['area'], deepcopy(patch['value']))
+        else:
+            self.put(patch['area'], patch['id'], deepcopy(patch['value']))
+
+    def inverse(self):
+        return [dict(area=area, id=identity, value=value) for (area, identity), value in self.before.items()]
+
+    def after(self):
+        return [dict(area=area, id=identity, value=deepcopy(_value(self.document, area, identity))) for area, identity in self.before]
+
+
+def _value(document, area, identity):
+    return document[area] if area in WHOLE else document.get(area, {}).get(identity)
+
+
+def _apply(change, operation, path, *, imported=False):
+    """`imported`: the operation carries a file that already exists (_imported), not a new write."""
+    document = change.document
+    if not isinstance(operation, dict):
+        raise _invalid(path, 'an operation object')
+    kind = operation.get('op')
+    if kind == 'add':
+        card = _card(operation.get('card'), path + '/card')
+        if card['id'] in document['cards'] or card['id'] in document['trash']:
+            raise _invalid(path + '/card/id', 'an id no other card on this canvas uses')
+        change.put('cards', card['id'], card)
+    elif kind == 'update':
+        identity = _identity(operation.get('id'), path + '/id')
+        if identity not in document['cards']:
+            raise _gone(path + '/id', 'a card on this canvas')
+        values = operation.get('set')
+        if not isinstance(values, dict) or not values:
+            raise _invalid(path + '/set', 'the fields to change: ' + ', '.join(UPDATABLE))
+        card = deepcopy(document['cards'][identity])
+        for name, value in values.items():
+            if name not in UPDATABLE:
+                raise _invalid(f'{path}/set/{name}', 'a card field: ' + ', '.join(UPDATABLE))
+            card[name] = _field(name, value, f'{path}/set/{name}')
+        change.put('cards', identity, card)
+    elif kind == 'remove':
+        identity = _identity(operation.get('id'), path + '/id')
+        if identity not in document['cards']:
+            raise _gone(path + '/id', 'a card on this canvas')
+        links = {key: document['links'][key] for key in change.touching(identity)}
+        for key in links:
+            change.put('links', key, None)
+        segments = [dict(segment, cards=[c for c in segment['cards'] if c != identity]) for segment in document['segments']]
+        if segments != document['segments']:
+            change.segments(segments)
+        change.put('trash', identity, dict(card=document['cards'][identity], links=list(links.values()), at=change.now))
+        change.put('cards', identity, None)
+    elif kind == 'add_note':
+        note = _note(operation.get('note'), path + '/note')
+        # A new arrow holds no text (the page never writes one); an imported file's arrow keeps what it holds.
+        if note['kind'] == 'arrow' and 'text' in note and not imported:
+            raise _invalid(path + '/note/text', ARROW_TEXT)
+        notes = document.get('notes', {})
+        if note['id'] in notes:
+            raise _invalid(path + '/note/id', 'an id no other annotation on this canvas uses')
+        change.put('notes', note['id'], note)
+    elif kind == 'update_note':
+        identity = _identity(operation.get('id'), path + '/id')
+        if identity not in document.get('notes', {}):
+            raise _gone(path + '/id', 'an annotation on this canvas')
+        values = operation.get('set')
+        if not isinstance(values, dict) or not values:
+            raise _invalid(path + '/set', 'the fields to change: ' + ', '.join(NOTE_UPDATABLE))
+        note = deepcopy(document['notes'][identity])
+        for name, value in values.items():
+            if name not in NOTE_UPDATABLE:
+                raise _invalid(f'{path}/set/{name}', 'an annotation field: ' + ', '.join(NOTE_UPDATABLE))
+            # Only what this update sets: an arrow that already holds text keeps it and takes its other changes.
+            if name == 'text' and note['kind'] == 'arrow':
+                raise _invalid(f'{path}/set/text', ARROW_TEXT)
+            note[name] = _note_field(name, value, f'{path}/set/{name}')
+        change.put('notes', identity, _note_shape(note, path))
+    elif kind == 'remove_note':
+        identity = _identity(operation.get('id'), path + '/id')
+        if identity not in document.get('notes', {}):
+            raise _gone(path + '/id', 'an annotation on this canvas')
+        change.put('notes', identity, None)
+    elif kind == 'restore':
+        identity = _identity(operation.get('id'), path + '/id')
+        kept = document['trash'].get(identity)
+        if kept is None:
+            raise _gone(path + '/id', 'a card in this canvas\'s recently removed cards')
+        change.put('cards', identity, kept['card'])
+        change.put('trash', identity, None)
+        for link in kept['links']:
+            ends = (link['from']['card'], link['to']['card'])
+            if all(end in document['cards'] for end in ends) and link['id'] not in document['links']:
+                # Links added while the card was away may make one of its own links close a loop.
+                _no_cycle(change.onward(), link, path + '/id')
+                change.put('links', link['id'], link)
+    elif kind == 'link':
+        link = _link(operation.get('link'), path + '/link', change)
+        if link['id'] in document['links']:
+            raise _invalid(path + '/link/id', 'an id no other link on this canvas uses')
+        change.put('links', link['id'], link)
+    elif kind == 'update_link':
+        identity = _identity(operation.get('id'), path + '/id')
+        if identity not in document['links']:
+            raise _gone(path + '/id', 'a link on this canvas')
+        values = operation.get('set')
+        if not isinstance(values, dict) or not values:
+            raise _invalid(path + '/set', 'the link fields to change: ' + ', '.join(LINK_FIELDS))
+        link = _link_fields(deepcopy(document['links'][identity]), values, path + '/set')
+        _no_cycle(change.onward(), link, path)
+        change.put('links', identity, link)
+    elif kind == 'unlink':
+        identity = _identity(operation.get('id'), path + '/id')
+        if identity not in document['links']:
+            raise _gone(path + '/id', 'a link on this canvas')
+        change.put('links', identity, None)
+    elif kind == 'group':
+        segment = operation.get('segment')
+        if not isinstance(segment, dict) or not set(segment) <= {'id', 'title', 'cards', 'production'}:
+            raise _invalid(path + '/segment', 'a segment {id, title, cards}')
+        identity = _identity(segment.get('id'), path + '/segment/id')
+        if any(s['id'] == identity for s in document['segments']):
+            raise _invalid(path + '/segment/id', 'an id no other segment on this canvas uses')
+        cards = segment.get('cards', [])
+        if (not isinstance(cards, list) or len(set(map(str, cards))) != len(cards)
+                or any(not isinstance(c, str) or c not in document['cards'] for c in cards)):
+            raise _invalid(path + '/segment/cards', 'cards on this canvas, each once')
+        title = _field('title', segment.get('title'), path + '/segment/title')
+        production = segment.get('production')
+        if production is not None:
+            _identity(production, path + '/segment/production')
+        others = [dict(s, cards=[c for c in s['cards'] if c not in cards]) for s in document['segments']]
+        change.segments(others + [dict(id=identity, title=title, cards=list(cards), production=production)])
+    elif kind == 'join':
+        # Cards into a segment already there (a card made inside a group on the page): they leave any other segment
+        # and follow its own cards; one already in it stays where it is.
+        identity = _identity(operation.get('segment'), path + '/segment')
+        if not any(s['id'] == identity for s in document['segments']):
+            raise _gone(path + '/segment', 'a segment on this canvas')
+        cards = operation.get('cards')
+        if (not isinstance(cards, list) or not cards or len(set(map(str, cards))) != len(cards)
+                or any(not isinstance(c, str) or c not in document['cards'] for c in cards)):
+            raise _invalid(path + '/cards', 'cards on this canvas, each once')
+        change.segments([dict(s, cards=s['cards'] + [c for c in cards if c not in s['cards']]) if s['id'] == identity
+                         else dict(s, cards=[c for c in s['cards'] if c not in cards]) for s in document['segments']])
+    elif kind == 'leave':
+        # Cards out of whatever segment holds them (a card dragged out of its group). One in none, or not on the canvas,
+        # is passed over, so sending it again changes nothing; a segment left with no card stays, as with join.
+        cards = operation.get('cards')
+        if not isinstance(cards, list) or not cards or any(not isinstance(c, str) for c in cards):
+            raise _invalid(path + '/cards', 'the ids of the cards to take out of their segments')
+        left = [dict(s, cards=[c for c in s['cards'] if c not in cards]) for s in document['segments']]
+        if left != document['segments']:
+            change.segments(left)
+    elif kind == 'ungroup':
+        identity = _identity(operation.get('segment'), path + '/segment')
+        if not any(s['id'] == identity for s in document['segments']):
+            raise _gone(path + '/segment', 'a segment on this canvas')
+        change.segments([s for s in document['segments'] if s['id'] != identity])
+    elif kind == 'reorder':
+        identity = _identity(operation.get('segment'), path + '/segment')
+        found = [s for s in document['segments'] if s['id'] == identity]
+        if not found:
+            raise _gone(path + '/segment', 'a segment on this canvas')
+        cards = operation.get('cards')
+        if not isinstance(cards, list) or sorted(map(str, cards)) != sorted(found[0]['cards']):
+            raise _invalid(path + '/cards', 'the same cards the segment holds, in the new order')
+        change.segments([dict(s, cards=list(cards)) if s['id'] == identity else s for s in document['segments']])
+    elif kind == 'title':
+        segment = _identity(operation.get('segment'), path + '/segment')
+        if not any(s['id'] == segment for s in document['segments']):
+            raise _gone(path + '/segment', 'a segment on this canvas')
+        title = _field('title', operation.get('title'), path + '/title')
+        change.segments([dict(s, title=title) if s['id'] == segment else s for s in document['segments']])
+    elif kind == 'settings':
+        values = operation.get('set')
+        if not isinstance(values, dict) or not values:
+            raise _invalid(path + '/set', 'the canvas settings to change: ' + ', '.join(SETTINGS))
+        settings = dict(document['settings'])
+        for name, value in values.items():
+            if name not in SETTINGS:
+                raise _invalid(f'{path}/set/{name}', 'a canvas setting: ' + ', '.join(SETTINGS))
+            if value is None:
+                settings.pop(name, None)
+                continue
+            if not isinstance(value, dict):
+                raise _invalid(f'{path}/set/{name}', 'an object, or null to clear it')
+            try:
+                size = len(_dumps(value).encode())
+            except (ValueError, TypeError, RecursionError):
+                raise _invalid(f'{path}/set/{name}', 'JSON values only: finite numbers, text, true, false, null, lists and objects') from None
+            if size > SETTINGS[name]:
+                raise CanvasError('too_large', f'This setting holds at most {SETTINGS[name]} bytes.', path=f'{path}/set/{name}')
+            settings[name] = deepcopy(value)
+        change.whole('settings', settings)
+    elif kind in ('remove_version', 'restore_version', 'split'):
+        identity = _identity(operation.get('card'), path + '/card')
+        if identity not in document['cards']:
+            raise _gone(path + '/card', 'a card on this canvas')
+        source = document['cards'][identity]
+        version = _identity(operation.get('version'), path + '/version')
+        ids = [item['id'] for item in source['versions']]
+        slot = f'{identity}/{version}'
+        if kind == 'restore_version':
+            kept = document['trash_versions'].get(slot)
+            if kept is None or version in ids:
+                raise _gone(path + '/version', 'a version of this card among the recently removed ones')
+            versions = list(source['versions'])
+            versions.insert(min(kept['index'], len(versions)), kept['version'])
+            change.put('cards', identity, dict(source, versions=versions))
+            change.put('trash_versions', slot, None)
+            return
+        if version not in ids:
+            raise _gone(path + '/version', 'a version of this card')
+        index = ids.index(version)
+        if kind == 'remove_version':
+            change.put('trash_versions', slot, dict(card=identity, version=source['versions'][index], index=index, at=change.now))
+            change.put('cards', identity, dict(source, versions=[item for item in source['versions'] if item['id'] != version]))
+            return
+        new = _identity(operation.get('id'), path + '/id')
+        if new in document['cards'] or new in document['trash']:
+            raise _invalid(path + '/id', 'an id no other card on this canvas uses')
+        branch = dict(id=new, type=source['type'], rect=_rect(operation.get('rect'), path + '/rect'), z=source.get('z', 0),
+                      title=source.get('title'), locked=False, current=version, versions=[deepcopy(source['versions'][index])],
+                      settings=deepcopy(source.get('settings')))
+        change.put('cards', new, {name: value for name, value in branch.items() if value is not None or name == 'current'})
+    else:
+        raise _invalid(path + '/op', 'an operation: add, update, remove, restore, link, unlink, group, join, leave, ungroup, reorder, title, '
+                                     'remove_version, restore_version, split, settings, update_link, add_note, update_note, remove_note')
+
+
+def _operations(value):
+    """A change's operations: any number of them, applied together or not at all, and taken back by one undo."""
+    if not isinstance(value, list) or not value:
+        raise _invalid('/operations', 'a list of one or more operations')
+
+
+def dry_run(document, operations, now):
+    """What `operations` would do to `document` without storing anything: (new document, inverse, after), each a copy.
+    Raises CanvasError exactly as apply() would for the same operations on that document."""
+    _operations(operations)
+    change = _Change(deepcopy(document), now)
+    for index, operation in enumerate(operations):
+        _apply(change, operation, f'/operations/{index}')
+    _consistent(change)
+    return change.document, change.inverse(), change.after()
+
+
+def _consistent(change):
+    """After all of a change's operations: each card it touched shows one of its own versions, or none."""
+    for identity in change.touched():
+        card = change.document['cards'][identity]
+        if card['current'] is not None and card['current'] not in [item['id'] for item in card['versions']]:
+            raise _invalid(f'/cards/{identity}/current', 'the id of one of this card\'s versions, or null')
+
+
+def _loaded(text):
+    document = json.loads(text)
+    for area in AREAS:
+        document.setdefault(area, {})
+    document.setdefault('settings', {})
+    return document
+
+
+def _matches(document, patches):
+    return all(_value(document, patch['area'], patch['id']) == patch['value'] for patch in patches)
+
+
+SPENT = 'Later changes made everything this step changed different; it was dropped.'
+# A card's versions and the version it shows go back together: one without the other could show a version it lacks.
+TOGETHER = ('versions', 'current')
+
+
+def _step_back(document, start, end):
+    """The patches that take `document` from a change's `end` state back to its `start` (undo), or forward (redo, with the
+    two swapped), and what they leave as it is now: (patches, skipped). Nothing a later change made is erased.
+
+    A card both states hold goes back field by field, in the fields the change set: one that anyone changed since (the
+    server filling in a finished version, an agent renaming it) stays as it is now; its versions and the version it shows
+    count as one field. Any other entry goes back only while it is still as the change left it. A card and its entry in
+    the recently removed cards go back together or not at all, and so do a card's versions and the versions the change
+    put in or took out of the recently removed versions. A link goes back only to cards that are there afterwards, and
+    the segments only when every card they name is. `skipped` names each entry that stayed ({area, id}) or each field
+    of a card that stayed ({area: 'cards', id, field})."""
+    pairs = list(zip(start, end))
+    plans = []
+    for old, new in pairs:
+        area, identity = new['area'], new['id']
+        current = _value(document, area, identity)
+        if area == 'cards' and isinstance(old['value'], dict) and isinstance(new['value'], dict) and isinstance(current, dict):
+            fields = {name for name in set(old['value']) | set(new['value']) if old['value'].get(name) != new['value'].get(name)}
+            changed = {name for name in fields if current.get(name) != new['value'].get(name)}
+            if changed & set(TOGETHER):
+                changed |= fields & set(TOGETHER)
+            plans.append(dict(old=old, new=new, current=current, fields=fields, changed=changed, back=None))
+        else:
+            plans.append(dict(old=old, new=new, current=current, fields=None, back=current == new['value']))
+    cards = {plan['new']['id']: plan for plan in plans if plan['new']['area'] == 'cards'}
+    # The recently removed versions of a card that goes back field by field follow its versions, and its versions them.
+    for plan in plans:
+        if plan['new']['area'] != 'trash_versions':
+            continue
+        kept = plan['old']['value'] or plan['new']['value'] or {}
+        card = cards.get(kept.get('card'))
+        if card is None or card['fields'] is None:
+            continue
+        if not plan['back']:
+            card['changed'] |= card['fields'] & set(TOGETHER)
+    for plan in plans:
+        if plan['new']['area'] != 'trash_versions':
+            continue
+        kept = plan['old']['value'] or plan['new']['value'] or {}
+        card = cards.get(kept.get('card'))
+        if card is not None and card['fields'] is not None and card['changed'] & set(TOGETHER):
+            plan['back'] = False
+    # A card and its entry in the recently removed cards: both or neither.
+    removed = {plan['new']['id']: plan for plan in plans if plan['new']['area'] == 'trash'}
+    for plan in plans:
+        area, identity = plan['new']['area'], plan['new']['id']
+        if area in ('cards', 'trash'):
+            other = (removed if area == 'cards' else cards).get(identity)
+            if other is not None and other['fields'] is None and plan['fields'] is None and not (plan['back'] and other['back']):
+                plan['back'] = other['back'] = False
+    patches, skipped = [], []
+    for plan in plans:
+        old, new, current = plan['old'], plan['new'], plan['current']
+        if plan['fields'] is not None:
+            for name in sorted(plan['changed']):
+                skipped.append(dict(area='cards', id=new['id'], field=name))
+            going = plan['fields'] - plan['changed']
+            if not going:
+                continue
+            card = dict(current)
+            for name in going:
+                if name in old['value']:
+                    card[name] = old['value'][name]
+                else:
+                    card.pop(name, None)
+            patches.append(dict(new, value=card))
+        elif plan['back']:
+            patches.append(dict(new, value=old['value']))
+        else:
+            skipped.append(dict(area=new['area'], id=new['id']))
+    # Links and segments only between cards that are there once the step is made; and a card the step would take away
+    # stays while a link or a segment it does not change still needs it (one someone added to that card since).
+    noted = {(item['area'], item['id'], item.get('field')) for item in skipped}
+
+    def skip(area, identity):
+        if (area, identity, None) not in noted:
+            noted.add((area, identity, None))
+            skipped.append(dict(area=area, id=identity))
+    kept = list(patches)
+    while True:
+        there = set(document['cards'])
+        for patch in kept:
+            if patch['area'] == 'cards':
+                (there.add if patch['value'] is not None else there.discard)(patch['id'])
+        going = []
+        for patch in kept:
+            value = patch['value']
+            if patch['area'] == 'links' and value is not None and not {value['from']['card'], value['to']['card']} <= there:
+                skip('links', patch['id'])
+            elif patch['area'] == 'segments' and any(card not in there for segment in value or [] for card in segment['cards']):
+                skip('segments', None)
+            else:
+                going.append(patch)
+        kept = going
+        touched = {patch['id'] for patch in kept if patch['area'] == 'links'}
+        links = [link for key, link in document['links'].items() if key not in touched]
+        links += [patch['value'] for patch in kept if patch['area'] == 'links' and patch['value'] is not None]
+        segments = next((patch['value'] for patch in kept if patch['area'] == 'segments'), document['segments'])
+        needed = {end for link in links for end in (link['from']['card'], link['to']['card'])}
+        needed |= {card for segment in segments or [] for card in segment['cards']}
+        staying = {patch['id'] for patch in kept if patch['area'] == 'cards' and patch['value'] is None
+                   and patch['id'] in document['cards'] and patch['id'] in needed}
+        if not staying:
+            return kept, skipped
+        for identity in staying:
+            skip('cards', identity)
+            if any(patch['area'] == 'trash' and patch['id'] == identity for patch in kept):
+                skip('trash', identity)
+        kept = [patch for patch in kept if not (patch['area'] in ('cards', 'trash') and patch['id'] in staying)]
+
+
+def held_texts(path):
+    """The text of every stored document, snapshot and logged change in the canvas file, for the private-file cleanup:
+    a file a card names, now, in the recently removed cards, in a snapshot or in what undo can bring back, is in use.
+    A missing file holds nothing; one that cannot be read raises OSError, so the cleanup keeps everything."""
+    path = Path(path)
+    if not path.exists():
+        return []
+    try:
+        db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=10)
+        try:
+            return [row[0] for row in db.execute('SELECT document FROM canvases UNION ALL SELECT document FROM snapshots '
+                                                 'UNION ALL SELECT operations FROM operations UNION ALL SELECT inverse FROM operations '
+                                                 'UNION ALL SELECT after FROM operations')]
+        finally:
+            db.close()
+    except sqlite3.Error as error:
+        raise OSError('The canvas file could not be read.') from error
+
+
+# The store --------------------------------------------------------------------------------------------------
+class CanvasStore:
+    """All canvases of one installation in one SQLite file. Safe to share between threads of one process."""
+
+    def __init__(self, path, *, clock=time.time, held_dir=None):
+        self.path, self.clock = Path(path), clock
+        # Where each canvas lists the private files it names, as a plain record the cleanup of any version reads
+        # (output/FreeVideo/.canvas): after going back to a version that cannot read this file, those files stay.
+        self.held_dir = Path(held_dir) if held_dir is not None else None
+        self.held = {}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.RLock()
+        # The parsed document of each canvas this process last wrote, with its revision. Changes apply to it in place
+        # and a failed change drops it, so a change costs one serialisation rather than a parse as well.
+        self.parsed = {}
+        self.db = sqlite3.connect(str(self.path), timeout=10, isolation_level=None, check_same_thread=False)
+        self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.execute('PRAGMA synchronous=FULL')
+        self.db.execute('PRAGMA busy_timeout=10000')
+        self.db.executescript('''
+            CREATE TABLE IF NOT EXISTS canvases (
+                id TEXT PRIMARY KEY, project TEXT, episode TEXT, title TEXT, revision INTEGER NOT NULL,
+                document TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL, snapshot_at REAL NOT NULL,
+                snapshot_revision INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS operations (
+                canvas TEXT NOT NULL, revision INTEGER NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL,
+                kind TEXT NOT NULL, by TEXT, at REAL NOT NULL, operations TEXT NOT NULL, inverse TEXT NOT NULL,
+                after TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0, target INTEGER,
+                PRIMARY KEY (canvas, revision), UNIQUE (canvas, key));
+            CREATE TABLE IF NOT EXISTS snapshots (
+                canvas TEXT NOT NULL, revision INTEGER NOT NULL, kind TEXT NOT NULL, at REAL NOT NULL,
+                document TEXT NOT NULL, cards INTEGER NOT NULL, PRIMARY KEY (canvas, kind, revision));
+            -- Undo or redo steps found spent (nothing could go back), by the key they were asked with: the same key
+            -- again answers the same refusal instead of taking back the step before.
+            CREATE TABLE IF NOT EXISTS spent (
+                canvas TEXT NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, revision INTEGER NOT NULL,
+                target INTEGER NOT NULL, PRIMARY KEY (canvas, key));
+            -- What the page's canvas list needs beside the canvas itself (a table of its own: a version that does not
+            -- know it reads the same file as before). number: the N of the default name "Canvas N" of a canvas with no
+            -- title of its own (null: it has a title, or the page names it itself); deleted_at: when it went to Recently
+            -- deleted, null while it is in the list; cover: the reference of the picture that stands for it, worked out
+            -- for cover_revision.
+            CREATE TABLE IF NOT EXISTS canvas_meta (
+                canvas TEXT PRIMARY KEY, number INTEGER, deleted_at REAL, cover TEXT, cover_revision INTEGER);
+        ''')
+
+    def close(self):
+        with self.lock:
+            self.db.close()
+
+    def _record(self, write, named):
+        """Make `write` durable and claim the files `named` names as one step, so a private-file cleanup that read the
+        canvases before cannot remove one of them in between."""
+        from . import private_store
+        from .private_refs import uses
+        text = _dumps(named)
+        with private_store.LOCK:
+            write()
+            private_store.claim(uses(text))
+
+    # The record of held files -----------------------------------------------------------------------------
+    def _write_held(self, identity, texts):
+        path = self.held_dir / f'{identity}.json'
+        record = dict(canvas=identity, note='Files this canvas names (its cards, removed cards and versions, snapshots and '
+                                            'undo); FreeVideo keeps them while this record lists them.', held=sorted(texts))
+        self.held_dir.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f'.{identity}.{secrets.token_hex(4)}.tmp')
+        try:
+            temporary.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding='utf-8')
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        self.held[identity] = set(texts)
+
+    def _note_held(self, identity, result):
+        """After a commit: add what the change named to the canvas's record, rewriting it only when something is new.
+        The record only grows here; rebuild_held() makes it exact again."""
+        if self.held_dir is None:
+            return
+        from .private_refs import token_texts
+        try:
+            found = token_texts(_dumps(result['patches']))
+            if identity not in self.held:
+                self.held[identity] = self._read_held(identity)
+            if not found <= self.held[identity]:
+                self._write_held(identity, self.held[identity] | found)
+        except Exception:
+            # The change is saved either way; this version's cleanup reads the canvas file itself.
+            import logging
+            logging.getLogger(__name__).warning('[FreeVideo] The list of files a canvas uses could not be saved.', exc_info=True)
+
+    def _read_held(self, identity):
+        try:
+            return set(json.loads((self.held_dir / f'{identity}.json').read_text(encoding='utf-8'))['held'])
+        except (OSError, ValueError, KeyError, TypeError):
+            return set()
+
+    def rebuild_held(self):
+        """Make every canvas's record list exactly what it names now, in its trash, snapshots and undo."""
+        if self.held_dir is None:
+            return
+        from .private_refs import token_texts
+        with self.lock:
+            rows = self.db.execute('SELECT id, document FROM canvases UNION ALL SELECT canvas, document FROM snapshots '
+                                   'UNION ALL SELECT canvas, operations || inverse || after FROM operations').fetchall()
+        found = {}
+        for identity, text in rows:
+            found.setdefault(identity, set()).update(token_texts(text))
+        for identity, texts in found.items():
+            with self.lock:
+                self._write_held(identity, texts)
+
+    # Reads ------------------------------------------------------------------------------------------------
+    def list(self, project=None, *, deleted=False):
+        """The canvases in the list (newest change first), or with deleted=True those in Recently deleted (latest
+        deleted first). Each: id, project, episode, title (null: the page shows its default name from `number`),
+        number, revision, created_at, updated_at, bytes, deleted_at, cover (the reference of the picture that stands
+        for it, or null)."""
+        sql = ('SELECT c.id, c.project, c.episode, c.title, c.revision, c.created_at, c.updated_at, length(c.document), '
+               'm.number, m.deleted_at, m.cover, m.cover_revision FROM canvases c JOIN canvas_meta m ON m.canvas = c.id '
+               'WHERE m.deleted_at IS ' + ('NOT NULL' if deleted else 'NULL') + (' AND c.project = ?' if project else '') +
+               ' ORDER BY ' + ('m.deleted_at' if deleted else 'c.updated_at') + ' DESC')
+        # The connection is shared: without the lock this could read another thread's change before it commits.
+        with self.lock:
+            self._numbered()
+            self._expire()
+            rows = self.db.execute(sql, (project,) if project else ()).fetchall()
+            found = []
+            for r in rows:
+                cover = r[10] if r[11] == r[4] else self._cover(r[0], r[4])
+                found.append(dict(id=r[0], project=r[1], episode=r[2], title=r[3], revision=r[4], created_at=r[5],
+                                  updated_at=r[6], bytes=r[7], number=r[8], deleted_at=r[9], cover=cover or None))
+        return found
+
+    # Many canvases, each its own --------------------------------------------------------------------------
+    def _numbered(self):
+        """Give every canvas that has no record yet one (canvases made before this existed, or by an older version):
+        a canvas without a title of its own gets the smallest number no canvas in the list uses, oldest first, so the
+        ones the page used to call "Episode N" become Canvas 1, 2, ... in the order they were made."""
+        missing = self.db.execute('SELECT id, title FROM canvases WHERE id NOT IN (SELECT canvas FROM canvas_meta) '
+                                  'ORDER BY created_at, id').fetchall()
+        if not missing:
+            return
+        # One row at a time, each its own step: nothing here changes a document, and a row lost to a crash is made again
+        # the next time the list is read.
+        for identity, title in missing:
+            number = None if title or identity in OWN_NAME else self._free_number()
+            self.db.execute('INSERT OR IGNORE INTO canvas_meta (canvas, number) VALUES (?, ?)', (identity, number))
+
+    def _free_number(self):
+        """The smallest number no canvas in the list has (those in Recently deleted do not hold theirs)."""
+        used = {row[0] for row in self.db.execute('SELECT number FROM canvas_meta WHERE number IS NOT NULL AND deleted_at IS NULL')}
+        number = 1
+        while number in used:
+            number += 1
+        return number
+
+    def _cover(self, identity, revision):
+        """The picture that stands for a canvas: the first card in reading order that shows one (its current version's
+        object, else its own). Worked out once per revision and kept."""
+        revision_, text, *_ = self._row(identity)
+        cards = sorted(_loaded(text)['cards'].values(), key=lambda c: (c['rect']['y'], c['rect']['x'], c['id']))
+
+        def shown(card):
+            return next((v.get('ref') for v in card.get('versions', ()) if v['id'] == card.get('current')), None) or card.get('ref')
+        # What was made (a shot, a picture, a clip of the user's) before a character's face.
+        found = next((shown(c) for kinds in (('shot', 'image', 'media'), ('cast',)) for c in cards if c.get('type') in kinds and shown(c)), None)
+        self.db.execute('UPDATE canvas_meta SET cover = ?, cover_revision = ? WHERE canvas = ?', (found, revision_, identity))
+        return found
+
+    def _expire(self):
+        """Canvases that have been in Recently deleted for TRASH_DAYS go for good."""
+        cutoff = self.clock() - TRASH_DAYS * 86400
+        for (identity,) in self.db.execute('SELECT canvas FROM canvas_meta WHERE deleted_at IS NOT NULL AND deleted_at < ?',
+                                           (cutoff,)).fetchall():
+            self._erase(identity)
+
+    def _erase(self, identity):
+        with self.lock:
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                for table, column in (('canvases', 'id'), ('operations', 'canvas'), ('snapshots', 'canvas'),
+                                      ('spent', 'canvas'), ('canvas_meta', 'canvas')):
+                    self.db.execute(f'DELETE FROM {table} WHERE {column} = ?', (identity,))
+                self.db.execute('COMMIT')
+            except BaseException:
+                if self.db.in_transaction:
+                    self.db.execute('ROLLBACK')
+                raise
+            self.parsed.pop(identity, None)
+            self.held.pop(identity, None)
+            if self.held_dir is not None:
+                try:
+                    (self.held_dir / f'{identity}.json').unlink()
+                except OSError:
+                    pass
+
+    def _meta(self, identity):
+        """(number, deleted_at) of a canvas that exists."""
+        self._row(identity)
+        self._numbered()
+        return self.db.execute('SELECT number, deleted_at FROM canvas_meta WHERE canvas = ?', (identity,)).fetchone()
+
+    def rename(self, identity, title):
+        """Name a canvas (any name, the same as another's too); null or only spaces gives it back its default name "Canvas N".
+        Returns {id, title}. The canvas's change time stays: a name is not an edit of what is on it."""
+        if title is not None and not isinstance(title, str):
+            raise _invalid('/title', 'text, or null for the default name')
+        title = (title or '').strip() or None
+        if title is not None and len(title) > TITLE_MOST:
+            raise _invalid('/title', f'at most {TITLE_MOST} characters')
+        with self.lock:
+            number, _ = self._meta(identity)
+            self.db.execute('UPDATE canvases SET title = ? WHERE id = ?', (title, identity))
+            if title is None and number is None and identity not in OWN_NAME:
+                self.db.execute('UPDATE canvas_meta SET number = ? WHERE canvas = ?', (self._free_number(), identity))
+        return dict(id=identity, title=title)
+
+    def delete(self, identity):
+        """Move a canvas to Recently deleted (asked again: the first time stays); recover() puts it back. Its cards,
+        objects and works are not touched. When it was the last one in the list an empty canvas is made, so the page
+        always has one to open. Returns {id, deleted_at, created} (created: the new canvas's id or null)."""
+        with self.lock:
+            number, deleted_at = self._meta(identity)
+            if deleted_at is None:
+                deleted_at = self.clock()
+                self.db.execute('UPDATE canvas_meta SET deleted_at = ? WHERE canvas = ?', (deleted_at, identity))
+            left = self.db.execute('SELECT COUNT(*) FROM canvas_meta WHERE deleted_at IS NULL').fetchone()[0]
+            created = self.create()['id'] if left == 0 else None
+        return dict(id=identity, deleted_at=deleted_at, created=created)
+
+    def recover(self, identity):
+        """Put a canvas in Recently deleted back in the list (one that is in the list stays). Returns {id, number}."""
+        with self.lock:
+            self._expire()
+            number, deleted_at = self._meta(identity)
+            if deleted_at is not None:
+                # Its number may have been given away while it waited: then the smallest number the list does not use.
+                if number is not None and self.db.execute('SELECT 1 FROM canvas_meta WHERE number = ? AND deleted_at IS NULL',
+                                                          (number,)).fetchone():
+                    number = self._free_number()
+                    self.db.execute('UPDATE canvas_meta SET number = ? WHERE canvas = ?', (number, identity))
+                self.db.execute('UPDATE canvas_meta SET deleted_at = NULL WHERE canvas = ?', (identity,))
+        return dict(id=identity, number=number)
+
+    def erase(self, identity):
+        """Remove a canvas in Recently deleted for good. A canvas in the list is refused."""
+        with self.lock:
+            number, deleted_at = self._meta(identity)
+            if deleted_at is None:
+                raise CanvasError('invalid', 'Only a canvas in Recently deleted can be removed for good.', path='/id')
+            self._erase(identity)
+        return dict(id=identity)
+
+    def copy(self, identity, title=None, *, without=()):
+        """A second canvas with everything on this one: its cards, links, groups, notes and settings (the objects the
+        cards point to are shared, not copied); `without`: references a copy leaves out (the creations still being made).
+        Not in the project or episode of the first. Returns {id, revision}."""
+        found = self.get(identity)
+        title = _field('title', title, '/title')
+        document = json.loads(_dumps(found['document']))
+        left_out = set(without)
+        for card in document['cards'].values():
+            if card.get('ref') in left_out:
+                del card['ref']
+            versions = card.get('versions')
+            if versions and any(v.get('ref') in left_out for v in versions):
+                card['versions'] = [v for v in versions if v.get('ref') not in left_out]
+                if card.get('current') not in {v['id'] for v in card['versions']}:
+                    card.pop('current', None)
+                    if card['versions']:
+                        card['current'] = card['versions'][-1]['id']
+        made = self.create(title=title, document=document)
+        settings = found['document'].get('settings')
+        if settings:
+            result = self.apply(made['id'], made['revision'], 'copy.settings', [dict(op='settings', set=settings)], by='server')
+            return dict(id=made['id'], revision=result['revision'])
+        return made
+
+    def _document(self, identity):
+        """(revision, document) for a change: the kept copy while the file still has its revision."""
+        row = self.db.execute('SELECT revision FROM canvases WHERE id = ?', (identity,)).fetchone()
+        if row is None:
+            raise CanvasError('not_found', 'The canvas does not exist.')
+        kept = self.parsed.get(identity)
+        if kept is None or kept[0] != row[0]:
+            revision, text, *_ = self._row(identity)
+            kept = self.parsed[identity] = (revision, _loaded(text))
+        return kept
+
+    def _change(self, identity, change, work):
+        """Run `work` on the kept document; on any failure forget the copy, so the next change reads the file again."""
+        try:
+            return work()
+        except BaseException:
+            self.parsed.pop(identity, None)
+            raise
+
+    def _row(self, identity):
+        row = self.db.execute('SELECT revision, document, project, episode, title FROM canvases WHERE id = ?', (identity,)).fetchone()
+        if row is None:
+            raise CanvasError('not_found', 'The canvas does not exist.')
+        return row
+
+    def get(self, identity):
+        with self.lock:
+            revision, document, project, episode, title = self._row(identity)
+            meta = self.db.execute('SELECT number, deleted_at FROM canvas_meta WHERE canvas = ?', (identity,)).fetchone()
+        return dict(id=identity, project=project, episode=episode, title=title, revision=revision, document=_loaded(document),
+                    number=meta[0] if meta else None, deleted_at=meta[1] if meta else None)
+
+    def since(self, identity, cursor):
+        """Changes after `cursor`, or the whole document when the log no longer reaches back that far."""
+        with self.lock:
+            revision, document, *_ = self._row(identity)
+            if not isinstance(cursor, int) or cursor > revision or cursor < 0:
+                return dict(type='reset', revision=revision, document=_loaded(document))
+            rows = self.db.execute('SELECT revision, kind, key, by, after FROM operations WHERE canvas = ? AND revision > ? '
+                                   'ORDER BY revision', (identity, cursor)).fetchall()
+        if len(rows) != revision - cursor:
+            return dict(type='reset', revision=revision, document=_loaded(document))
+        return dict(type='changes', revision=revision,
+                    changes=[dict(revision=r[0], kind=r[1], key=r[2], by=r[3], patches=json.loads(r[4])) for r in rows])
+
+    def keyed(self, identity, prefix, *, limit=50):
+        """The changes still in the log whose key starts with `prefix`, oldest first: how a writer that adds its own
+        suffix to a key (a digest of what it asked) finds what it did before, whatever the revision since."""
+        if not isinstance(prefix, str) or not KEY.match(prefix):
+            raise _invalid('/prefix', 'the start of an idempotency key: 1-128 letters, digits, ., :, - or _')
+        with self.lock:
+            self._row(identity)
+            # Keys are ASCII letters, digits and . : - _, all below DEL: [prefix, prefix + DEL) is exactly that prefix.
+            rows = self.db.execute('SELECT key, revision, by, kind, after FROM operations WHERE canvas = ? AND key >= ? AND key < ? '
+                                   'ORDER BY revision LIMIT ?', (identity, prefix, prefix + '\x7f', limit)).fetchall()
+        return [dict(key=r[0], revision=r[1], by=r[2], kind=r[3], patches=json.loads(r[4])) for r in rows]
+
+    def history(self, identity):
+        """Snapshots newest first; `id` ('auto-120', 'daily-87') names one for snapshot() and restore_snapshot()."""
+        with self.lock:
+            self._row(identity)
+            rows = self.db.execute('SELECT revision, kind, at, cards, length(document) FROM snapshots WHERE canvas = ? '
+                                   'ORDER BY at DESC, revision DESC', (identity,)).fetchall()
+        return [dict(id=f'{r[1]}-{r[0]}', revision=r[0], kind=r[1], auto=r[1] == 'auto', at=r[2], cards=r[3], bytes=r[4]) for r in rows]
+
+    def snapshot(self, identity, snapshot):
+        kind, _, revision = snapshot.partition('-') if isinstance(snapshot, str) else ('', '', '')
+        if kind not in ('auto', 'daily') or not revision.isdigit() or len(revision) > 18:
+            raise _invalid('/snapshot', 'a snapshot id from the history, such as auto-120')
+        with self.lock:
+            self._row(identity)
+            row = self.db.execute('SELECT document FROM snapshots WHERE canvas = ? AND revision = ? AND kind = ?',
+                                  (identity, int(revision), kind)).fetchone()
+        if row is None:
+            raise CanvasError('not_found', 'The snapshot does not exist.')
+        document = json.loads(row[0])
+        for area in AREAS:
+            document.setdefault(area, {})
+        document.setdefault('settings', {})
+        return document
+
+    # Writes -----------------------------------------------------------------------------------------------
+    def create(self, *, project=None, episode=None, title=None, identity=None, document=None):
+        identity = _identity(identity, '/id') if identity is not None else 'c' + secrets.token_hex(8)
+        title = _field('title', title, '/title')
+        for name, value in (('project', project), ('episode', episode)):
+            if value is not None:
+                _identity(value, '/' + name)
+        initial = empty_document()
+        if document is not None:
+            initial = self._imported(document)
+        text = _stored(initial)
+        now = self.clock()
+        with self.lock:
+            try:
+                self._record(lambda: self.db.execute('INSERT INTO canvases VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, 0)',
+                                                     (identity, project, episode, title, text, now, now, now)), initial)
+            except sqlite3.IntegrityError:
+                raise _invalid('/id', 'an id no other canvas uses') from None
+            self._note_held(identity, dict(patches=initial))
+            self._numbered()
+        return dict(id=identity, revision=0)
+
+    def _imported(self, document):
+        """A whole document from an import, checked the same way operations check each piece."""
+        if not isinstance(document, dict):
+            raise _invalid('/document', 'a canvas document')
+        change = _Change(empty_document(), self.clock())
+        cards = document.get('cards', {})
+        cards = list(cards.values()) if isinstance(cards, dict) else cards
+        links = document.get('links', {})
+        links = list(links.values()) if isinstance(links, dict) else links
+        if not isinstance(cards, list) or not isinstance(links, list):
+            raise _invalid('/document', 'cards and links as lists or objects')
+        segments = document.get('segments') or []
+        if not isinstance(segments, list):
+            raise _invalid('/document/segments', 'a list of segments')
+        notes = document.get('notes') or []
+        notes = list(notes.values()) if isinstance(notes, dict) else notes
+        if not isinstance(notes, list):
+            raise _invalid('/document/notes', 'annotations as a list or an object')
+        for area, kind, field, items in (('cards', 'add', 'card', [_stored_only(c) for c in cards]), ('links', 'link', 'link', links),
+                                         ('segments', 'group', 'segment', segments), ('notes', 'add_note', 'note', notes)):
+            for index, item in enumerate(items):
+                path = f'/document/{area}/{index}'
+                try:
+                    _apply(change, {'op': kind, field: item}, path, imported=True)
+                except CanvasError as error:
+                    # The operation's own field name is not part of the document's path.
+                    if error.path and error.path.startswith(f'{path}/{field}'):
+                        error.path = path + error.path[len(f'{path}/{field}'):]
+                    raise
+        _consistent(change)
+        return change.document
+
+    def apply(self, identity, base_revision, key, operations, *, by=None):
+        """Apply all `operations` to `base_revision`, or none. Returns {revision, key, by, patches, replayed}.
+
+        base_revision None applies to whatever the canvas holds now: only for FreeVideo's own bookkeeping (by='server',
+        such as a finished job's version becoming its saved work), never for a change someone made looking at the canvas.
+        A key is remembered while its change is in the log (the newest KEEP_OPERATIONS changes): a page's retry also
+        names its revision, so an older key comes back as stale_revision, but a base_revision None change sent again
+        after that many later changes applies again; such keys name what they do (server.job.<id>), so applying one
+        again sets the same values."""
+        if not isinstance(key, str) or not KEY.match(key):
+            raise _invalid('/key', 'an idempotency key of 1-128 letters, digits, ., :, - or _')
+        _operations(operations)
+        if base_revision is not None and (isinstance(base_revision, bool) or not isinstance(base_revision, int)):
+            raise _invalid('/base_revision', 'the revision the change was based on')
+        digest = _digest(dict(base=base_revision, ops=operations))
+        with self.lock:
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                replay = self._replay(identity, key, digest)
+                if replay is not None:
+                    self.db.execute('ROLLBACK')
+                    return replay
+                revision, document = self._document(identity)
+                if base_revision is not None and base_revision != revision:
+                    raise CanvasError('stale_revision', 'The canvas changed since this change was made.', revision=revision)
+                now = self.clock()
+                change = _Change(document, now)
+
+                def work():
+                    for index, operation in enumerate(operations):
+                        _apply(change, operation, f'/operations/{index}')
+                    _consistent(change)
+                    try:
+                        _dumps(operations)  # the log keeps them as sent: a field no operation reads must be JSON too
+                    except (ValueError, TypeError, RecursionError):
+                        raise _invalid('/operations', 'JSON values only: finite numbers, text, true, false, null, lists and '
+                                                      'objects') from None
+                    result = self._commit(identity, revision, change, key, digest, 'change', by, operations, now)
+                    self._record(lambda: self.db.execute('COMMIT'), result['patches'])
+                    self._note_held(identity, result)
+                    return result
+                return self._change(identity, change, work)
+            except BaseException:
+                if self.db.in_transaction:
+                    self.db.execute('ROLLBACK')
+                raise
+
+    def set_place(self, identity, *, project, episode):
+        """Record which project and episode a canvas belongs to (a canvas made on its own, joining a project later)."""
+        for name, value in (('project', project), ('episode', episode)):
+            if value is not None:
+                _identity(value, '/' + name)
+        with self.lock:
+            self._row(identity)
+            self.db.execute('UPDATE canvases SET project = ?, episode = ? WHERE id = ?', (project, episode, identity))
+
+    def _replay(self, identity, key, digest):
+        spent = self.db.execute('SELECT digest, revision FROM spent WHERE canvas = ? AND key = ?', (identity, key)).fetchone()
+        if spent is not None:
+            if spent[0] != digest:
+                raise CanvasError('idempotency_conflict', 'This key was already used for a different change.')
+            raise CanvasError('undo_blocked', SPENT, revision=spent[1], dropped=True)
+        row = self.db.execute('SELECT digest, revision, by, after FROM operations WHERE canvas = ? AND key = ?',
+                              (identity, key)).fetchone()
+        if row is None:
+            return None
+        if row[0] != digest:
+            raise CanvasError('idempotency_conflict', 'This key was already used for a different change.')
+        return dict(revision=row[1], key=key, by=row[2], patches=json.loads(row[3]), replayed=True)
+
+    def _commit(self, identity, revision, change, key, digest, kind, by, operations, now, target=None):
+        document = change.document
+        cutoff = now - TRASH_DAYS * 86400
+        for area in ('trash', 'trash_versions'):
+            for name, kept in list(document[area].items()):
+                if kept['at'] < cutoff:
+                    change.put(area, name, None)
+        text = _stored(document)
+        after = change.after()
+        new = revision + 1
+        self.db.execute('UPDATE canvases SET revision = ?, document = ?, updated_at = ? WHERE id = ?', (new, text, now, identity))
+        self.db.execute('INSERT INTO operations (canvas, revision, key, digest, kind, by, at, operations, inverse, after, target) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        (identity, new, key, digest, kind, by, now, _dumps(operations), _dumps(change.inverse()), _dumps(after), target))
+        if kind == 'change':
+            # A new change ends what its author's redo could bring back.
+            self.db.execute("UPDATE operations SET undone = 2 WHERE canvas = ? AND kind = 'change' AND undone = 1 AND by IS ?",
+                            (identity, by))
+        self.db.execute('DELETE FROM operations WHERE canvas = ? AND revision <= ?', (identity, new - KEEP_OPERATIONS))
+        self.db.execute('DELETE FROM spent WHERE canvas = ? AND revision <= ?', (identity, new - KEEP_OPERATIONS))
+        self._snapshots(identity, new, text, now, len(document['cards']))
+        self.parsed[identity] = (new, document)
+        return dict(revision=new, key=key, by=by, patches=after, replayed=False)
+
+    def _auto_snapshot(self, identity, revision, text, now, cards):
+        self.db.execute('INSERT OR REPLACE INTO snapshots VALUES (?, ?, ?, ?, ?, ?)', (identity, revision, 'auto', now, text, cards))
+        self.db.execute('UPDATE canvases SET snapshot_at = ?, snapshot_revision = ? WHERE id = ?', (now, revision, identity))
+        self.db.execute("DELETE FROM snapshots WHERE canvas = ? AND kind = 'auto' AND revision NOT IN "
+                        "(SELECT revision FROM snapshots WHERE canvas = ? AND kind = 'auto' ORDER BY at DESC, revision DESC LIMIT ?)",
+                        (identity, identity, KEEP_AUTO_SNAPSHOTS))
+
+    def _snapshots(self, identity, revision, text, now, cards):
+        snapshot_at, = self.db.execute('SELECT snapshot_at FROM canvases WHERE id = ?', (identity,)).fetchone()
+        if now - snapshot_at >= SNAPSHOT_EVERY:
+            self._auto_snapshot(identity, revision, text, now, cards)
+        day = time.strftime('%Y-%m-%d', time.localtime(now))
+        last = self.db.execute("SELECT at FROM snapshots WHERE canvas = ? AND kind = 'daily' ORDER BY at DESC LIMIT 1",
+                               (identity,)).fetchone()
+        if last is None or time.strftime('%Y-%m-%d', time.localtime(last[0])) != day:
+            self.db.execute('INSERT OR REPLACE INTO snapshots VALUES (?, ?, ?, ?, ?, ?)', (identity, revision, 'daily', now, text, cards))
+        self.db.execute("DELETE FROM snapshots WHERE canvas = ? AND kind = 'daily' AND at < ?",
+                        (identity, now - KEEP_DAILY_DAYS * 86400))
+
+    def undo(self, identity, base_revision, key, *, by=None, revision=None):
+        """Take back the author's newest change, or (`revision`) that one of theirs, leaving their later ones."""
+        return self._step(identity, base_revision, key, by, redo=False, chosen=revision)
+
+    def redo(self, identity, base_revision, key, *, by=None):
+        return self._step(identity, base_revision, key, by, redo=True)
+
+    def _step(self, identity, base_revision, key, by, *, redo, chosen=None):
+        if not isinstance(key, str) or not KEY.match(key):
+            raise _invalid('/key', 'an idempotency key of 1-128 letters, digits, ., :, - or _')
+        if chosen is not None and (isinstance(chosen, bool) or not isinstance(chosen, int) or chosen < 1):
+            raise _invalid('/revision', 'the revision of one of your changes')
+        kind = 'redo' if redo else 'undo'
+        digest = _digest(dict(base=base_revision, step=kind) if chosen is None else dict(base=base_revision, step=kind, revision=chosen))
+        with self.lock:
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                replay = self._replay(identity, key, digest)
+                if replay is not None:
+                    self.db.execute('ROLLBACK')
+                    return replay
+                revision, document = self._document(identity)
+                if base_revision != revision:
+                    raise CanvasError('stale_revision', 'The canvas changed since this change was made.', revision=revision)
+                # Each author undoes their own changes: a person's undo never takes back what an agent did meanwhile.
+                if redo:
+                    # An author's undone changes are their newest (their next change ends redo), undone newest first:
+                    # the oldest of them is the one undone last.
+                    row = self.db.execute("SELECT revision, inverse, after FROM operations WHERE canvas = ? AND kind = 'change' "
+                                          'AND undone = 1 AND by IS ? ORDER BY revision LIMIT 1', (identity, by)).fetchone()
+                elif chosen is not None:
+                    row = self.db.execute("SELECT revision, inverse, after FROM operations WHERE canvas = ? AND kind = 'change' "
+                                          'AND undone = 0 AND by IS ? AND revision = ? AND revision > ?',
+                                          (identity, by, chosen, revision - UNDO_DEPTH)).fetchone()
+                    if row is None:
+                        raise CanvasError('nothing_to_undo', 'That change is not one of yours that can still be undone.',
+                                          path='/revision', revision=revision)
+                else:
+                    row = self.db.execute("SELECT revision, inverse, after FROM operations WHERE canvas = ? AND kind = 'change' "
+                                          'AND undone = 0 AND by IS ? AND revision > ? ORDER BY revision DESC LIMIT 1',
+                                          (identity, by, revision - UNDO_DEPTH)).fetchone()
+                if row is None:
+                    raise CanvasError('nothing_to_undo', 'There is nothing to redo.' if redo else 'There is nothing to undo.')
+                target, inverse, after = row[0], json.loads(row[1]), json.loads(row[2])
+                # Put back only what nothing else has changed since; otherwise undo would erase that.
+                patches, skipped = _step_back(document, after, inverse) if redo else _step_back(document, inverse, after)
+                if not patches:
+                    # Everything the step changed is different now: it is spent. It leaves its author's undo and redo,
+                    # so the next undo reaches the change before it. Not a stale page: re-reading changes nothing.
+                    self.db.execute('UPDATE operations SET undone = 3 WHERE canvas = ? AND revision = ?', (identity, target))
+                    self.db.execute('INSERT INTO spent (canvas, key, digest, revision, target) VALUES (?, ?, ?, ?, ?)',
+                                    (identity, key, digest, revision, target))
+                    self.db.execute('COMMIT')
+                    raise CanvasError('undo_blocked', SPENT, revision=revision, dropped=True)
+                now = self.clock()
+                change = _Change(document, now)
+
+                def work():
+                    for patch in patches:
+                        change.patch(patch)
+                    if any(patch['area'] == 'links' for patch in patches) and not _acyclic(change.document):
+                        raise CanvasError('undo_blocked', 'Later links would make a card depend on itself.', reason='cycle',
+                                          revision=revision)
+                    result = self._commit(identity, revision, change, key, digest, kind, by, [dict(op=kind, revision=target)], now,
+                                          target)
+                    self.db.execute('UPDATE operations SET undone = ? WHERE canvas = ? AND revision = ?',
+                                    (0 if redo else 1, identity, target))
+                    self._record(lambda: self.db.execute('COMMIT'), result['patches'])
+                    self._note_held(identity, result)
+                    return dict(result, skipped=skipped)
+                return self._change(identity, change, work)
+            except BaseException:
+                if self.db.in_transaction:
+                    self.db.execute('ROLLBACK')
+                raise
+
+    def restore_snapshot(self, identity, base_revision, key, snapshot, *, by=None):
+        """Make the canvas look like a snapshot again, as one change that undo can take back. The state it replaces is
+        kept as a snapshot first, so the history can bring it back too."""
+        if not isinstance(key, str) or not KEY.match(key):
+            raise _invalid('/key', 'an idempotency key of 1-128 letters, digits, ., :, - or _')
+        old = self.snapshot(identity, snapshot)
+        digest = _digest(dict(base=base_revision, restore=snapshot))
+        with self.lock:
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                replay = self._replay(identity, key, digest)
+                if replay is not None:
+                    self.db.execute('ROLLBACK')
+                    return replay
+                revision, document = self._document(identity)
+                if base_revision != revision:
+                    raise CanvasError('stale_revision', 'The canvas changed since this change was made.', revision=revision)
+                now = self.clock()
+                change = _Change(document, now)
+
+                def work():
+                    if revision:
+                        self._auto_snapshot(identity, revision, _dumps(document), now, len(document['cards']))
+                    for area in AREAS:
+                        for name in sorted(set(change.document[area]) | set(old[area])):
+                            if change.document[area].get(name) != old[area].get(name):
+                                change.put(area, name, deepcopy(old[area].get(name)))
+                    for area in WHOLE:
+                        if change.document[area] != old[area]:
+                            change.whole(area, deepcopy(old[area]))
+                    if not _acyclic(change.document):
+                        raise _refused('cycle', None)
+                    result = self._commit(identity, revision, change, key, digest, 'change', by,
+                                          [dict(op='restore_snapshot', snapshot=snapshot)], now)
+                    self._record(lambda: self.db.execute('COMMIT'), result['patches'])
+                    self._note_held(identity, result)
+                    return result
+                return self._change(identity, change, work)
+            except BaseException:
+                if self.db.in_transaction:
+                    self.db.execute('ROLLBACK')
+                raise

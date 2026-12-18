@@ -150,6 +150,7 @@ html body .fv-topbar.fv-topbar.fv-topbar .fv-tb-cap.is-warn,html body .fv-topbar
 html body .fv-topbar.fv-topbar.fv-topbar .fv-tb-cap .fv-tb-n,html body .fv-topbar.fv-topbar.fv-topbar .fv-tb-cap .fv-tb-n.is-warn{min-width:0;height:auto;margin:0;padding:0;background:transparent;color:var(--fv-fg2);font-size:var(--fv-fs-1);font-weight:500;font-variant-numeric:tabular-nums}
 html body .fv-topbar.fv-topbar.fv-topbar .fv-tb-dot{display:inline-block;flex:none;width:8px;height:8px;border-radius:var(--fv-r-pill);background:var(--fv-ok,var(--fv-success,#3fb950));box-shadow:0 0 0 3px var(--fv-ok-soft,color-mix(in srgb,var(--fv-success,#3fb950) 22%,transparent))}
 html body .fv-topbar.fv-topbar.fv-topbar .fv-tb-dot:is(.is-warn,.is-off){background:var(--fv-warn);box-shadow:0 0 0 3px var(--fv-warn-soft)}
+html body .fv-topbar.fv-topbar.fv-topbar .fv-tb-dot.is-idle{background:transparent;box-shadow:inset 0 0 0 1.5px var(--fv-fg3,#8b93a3)}
 html body .fv-topbar.fv-topbar.fv-topbar .fv-tb-dot[hidden]{display:none}
 html body .fv-topbar.fv-topbar.fv-topbar .fv-tb-ring{width:16px;height:16px;flex:none;rotate:-90deg}
 html body .fv-topbar.fv-topbar.fv-topbar .fv-tb-ring circle{fill:none;stroke-width:2.4}
@@ -193,8 +194,8 @@ html body .fv-topbar.fv-topbar.fv-topbar[data-fv-fit="3"] .fv-tb-cap.is-warn.has
 /* ── The status panel (work-stu NOTES "运行状态：唯一设计"): top right over every view, 16 from the right and under the
    bar, 320 wide, down to 16 above the bottom; g2 glass, radius 20, padding 16. Tasks → this computer → notices → foot. ── */
 .fv-tb-pop.fv-tb-act:focus{outline:none}
-.fv-tb-pop.fv-tb-act{position:fixed;width:var(--fv-panel-w,320px);max-width:calc(100vw - 24px);padding:0;gap:0;overflow:hidden;border-radius:var(--fv-rad-dock,20px);font-size:var(--fv-fs-2);
-  background:rgb(var(--fv-tint) / var(--fv-a2));-webkit-backdrop-filter:blur(var(--fv-glass-blur2)) saturate(165%);backdrop-filter:blur(var(--fv-glass-blur2)) saturate(165%)}
+.fv-tb-pop.fv-tb-act{position:fixed;width:var(--fv-panel-w,336px);max-width:calc(100vw - 24px);padding:0;gap:0;overflow:hidden;border-radius:var(--fv-rad-dock,20px);font-size:var(--fv-fs-2);
+  background:rgb(var(--fv-solid2,29 32 40));-webkit-backdrop-filter:none;backdrop-filter:none}
 .fv-tb-act-h{display:flex;align-items:flex-start;gap:var(--fv-sp-8);padding:var(--fv-sp-16) var(--fv-sp-8) var(--fv-sp-8) var(--fv-sp-16);flex:none}
 .fv-tb-act-titles{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:var(--fv-sp-2);padding-top:var(--fv-sp-4)}
 .fv-tb-act-titles h2{flex:none}
@@ -331,3 +332,68 @@ html body .fv-topbar.fv-topbar.fv-topbar.fv-tb-hinting>.fv-tb-right>:not(.fv-tb-
 @media(prefers-reduced-motion:reduce){
   html body .fv-topbar.fv-topbar.fv-topbar *,html body .fv-topbar.fv-topbar.fv-topbar>.fv-view-switch::before{transition:none!important}
   html body .fv-topbar.fv-topbar.fv-topbar :is(button,.fv-lan-trigger):active{scale:none}}
+
+/* Machines (Lane top-bar-design.md §1, §3): a row each, a state dot, a thin setup bar, a text link. The panel is opaque. */
+.fv-tb-act .fvm-row{position:relative;display:grid;grid-template-columns:8px minmax(0,1fr) auto;align-items:center;column-gap:var(--fv-sp-12);min-height:48px;padding:6px var(--fv-sp-8);box-sizing:border-box;border-radius:var(--fv-rad-ctl)}
+.fv-tb-act .fvm-row.has-readings{min-height:40px;padding-bottom:2px}
+.fv-tb-act .fvm-readings{display:flex;flex-wrap:wrap;padding:0 var(--fv-sp-8) var(--fv-sp-8) 28px;border-bottom:1px solid var(--fv-line);font-size:12px;line-height:16px;color:var(--fv-fg3);font-variant-numeric:tabular-nums}
+.fv-tb-act .fvm-reading{white-space:nowrap}
+.fv-tb-act .fvm-reading:not(:last-child)::after{content:" · ";white-space:pre;color:var(--fv-fg3)}
+.fv-tb-act .fvm-reading.is-warn{color:var(--fv-warn-ink,var(--fv-warn,#e5a03a))}
+.fv-tb-act .fvm-dot{width:8px;height:8px;border-radius:50%;background:var(--fv-fg3)}
+.fv-tb-act .fvm-dot.is-run{background:var(--fv-accent-ink)}
+.fv-tb-act .fvm-dot.is-busy{background:transparent;box-shadow:inset 0 0 0 2px var(--fv-accent-ink)}
+.fv-tb-act .fvm-dot.is-off{background:transparent;box-shadow:inset 0 0 0 1.5px var(--fv-fg3)}
+.fv-tb-act .fvm-dot.is-warn{background:var(--fv-warn,#e5a03a)}
+.fv-tb-act .fvm-tx{display:flex;flex-direction:column;min-width:0;gap:2px}
+.fv-tb-act .fvm-t1{font-size:var(--fv-fs-2);color:var(--fv-fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fv-tb-act .fvm-t2{font-size:var(--fv-fs-1);line-height:16px;color:var(--fv-fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.fv-tb-act .fvm-t2.has-card:not(.is-warn){display:flex;min-width:0}
+.fv-tb-act .fvm-t2.has-card:not(.is-warn) .fvm-card{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fv-tb-act .fvm-t2.has-card:not(.is-warn) .fvm-state{flex:none;white-space:pre}
+.fv-tb-act .fvm-t2.is-warn{color:var(--fv-warn-ink,var(--fv-warn,#e5a03a));white-space:normal}
+.fv-tb-act .fvm-btn{flex:none}
+.fv-tb-act .fvm-row.has-action{grid-template-columns:8px minmax(0,1fr)}
+.fv-tb-act .fvm-row.has-action>.fvm-btn{grid-column:2;justify-self:start;margin-top:8px}
+.fv-tb-act .fvm-row.has-action.has-bar{padding-bottom:12px}
+.fv-tb-act .fvm-btn.is-primary{background:var(--fv-accent);color:var(--fv-on-accent,#fff)}
+.fv-tb-act .fvm-bar{position:absolute;left:28px;right:var(--fv-sp-8);bottom:4px;height:2px;border-radius:var(--fv-r-pill);background:var(--fv-line)}
+.fv-tb-act .fvm-bar::after{content:"";position:absolute;inset:0 calc((1 - var(--p)) * 100%) 0 0;border-radius:var(--fv-r-pill);background:var(--fv-accent-ink)}
+.fv-tb-act .fvm-link{display:block;width:100%;height:36px;min-height:0;margin:0;padding:0 var(--fv-sp-8) 0 28px;border:0;box-shadow:none;background:transparent;color:var(--fv-accent-ink);font:500 var(--fv-fs-2)/36px var(--fv-font);text-align:left;cursor:pointer;border-radius:var(--fv-rad-ctl)}
+.fv-tb-act .fvm-link:hover{background:var(--fv-ctl-hover)}
+.fv-tb-act .is-plain .fvm-link{padding-left:var(--fv-sp-8)}
+.fv-tb-act .fvm-add.is-primary{display:block;margin:var(--fv-sp-4,4px) 0 0 28px}
+
+/* Run status, this computer alone (s1-03f r8 Y): the graphics card in one card — name, video memory in large figures with its bar,
+   then temperature and load side by side; "nothing is running" as one row with a check. */
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-gcard{border-radius:var(--fv-r-lg);background:var(--fv-ctl-bg);overflow:hidden}
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-gname{display:flex;align-items:center;gap:var(--fv-sp-8);padding:var(--fv-sp-12) var(--fv-sp-12) 0;font-size:var(--fv-fs-2);line-height:24px;font-weight:600;color:var(--fv-fg)}
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-gname>span:last-child{min-width:0;overflow-wrap:anywhere}
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-gchip{display:grid;place-items:center;flex:none;width:var(--fv-sp-24);height:var(--fv-sp-24);border-radius:var(--fv-rad-ctl);background:var(--fv-ctl-hover);color:var(--fv-fg2)}
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-gchip.is-ok{color:var(--fv-ok)}
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-gchip::before{display:block}
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-gcard .fv-tb-mem{align-items:baseline;gap:var(--fv-sp-4);padding:var(--fv-sp-12) var(--fv-sp-12) 0}
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-gcard .fv-tb-mem-v{font-size:var(--fv-fs-4);line-height:32px;font-weight:600}
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-gcard .fv-tb-mem-u{font-size:var(--fv-fs-1);line-height:16px;color:var(--fv-fg3)}
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-mem-n{margin-left:auto;font-size:var(--fv-fs-1);line-height:16px;color:var(--fv-fg3)}
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-gcard .fv-tb-bar{margin:var(--fv-sp-8) var(--fv-sp-12) var(--fv-sp-12)}
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-gcard .fv-tb-meters{flex-direction:row;margin:0;box-shadow:inset 0 1px 0 var(--fv-line)}
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-gcard .fv-tb-meter{flex:1 1 0;min-width:0;height:var(--fv-sp-40);padding:0 var(--fv-sp-12)}
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-gcard .fv-tb-meter+.fv-tb-meter{box-shadow:inset 1px 0 0 var(--fv-line)}
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-gcard .fv-tb-meter>b{font-size:var(--fv-fs-3);line-height:24px}
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-gcard .fv-tb-meter>b>small{margin-left:1px;font-size:var(--fv-fs-1);font-weight:400;color:var(--fv-fg3)}
+html:not([data-fv-polish="off"]) .fv-tb-pop.fv-tb-act .fv-tb-act-none{display:flex;align-items:center;gap:var(--fv-sp-8);padding:var(--fv-sp-4) var(--fv-sp-8);font-size:var(--fv-fs-2);line-height:24px;color:var(--fv-fg)}
+
+/* The video model's download as one task row (s1-03 / 03b / 03d): an icon tile, its name and bytes, percent and time on
+   the right, a thin bar under it; a failure turns the tile red and adds the report line with its button. */
+.fv-tb-setup{gap:var(--fv-sp-8);padding-right:var(--fv-sp-4)}
+.fv-tb-pop .fv-tb-setup-go{cursor:default}
+.fv-tb-setup-th{background:var(--fv-ctl-bg)}
+.fv-tb-setup-ic{display:block;width:16px;height:16px;color:var(--fv-accent-ink)}
+.fv-tb-setup.is-fail .fv-tb-setup-ic{color:var(--fv-warn)}
+.fv-tb-pop .fv-tb-setup-btn{flex:none}
+.fv-tb-pop .fv-tb-setup-btn:not(.is-primary){opacity:0}
+.fv-tb-setup:hover .fv-tb-setup-btn,.fv-tb-setup:focus-within .fv-tb-setup-btn{opacity:1}
+@media(hover:none){.fv-tb-pop .fv-tb-setup-btn{opacity:1}}
+.fv-tb-setup-report{display:flex;align-items:center;justify-content:space-between;gap:var(--fv-sp-12);padding:var(--fv-sp-8) var(--fv-sp-4) var(--fv-sp-4) var(--fv-sp-8)}
+.fv-tb-setup-report p{margin:0;font-size:var(--fv-fs-1);line-height:18px;color:var(--fv-fg2);text-wrap:pretty}

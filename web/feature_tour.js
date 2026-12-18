@@ -9,7 +9,7 @@ import { localized } from './i18n_tables.js';
 export const TOUR_TEXT = {
     en: {examples: 'Feature examples', use: 'Use example', next: 'Next', goto: 'Take me there', noView: 'Could not open the Edit view. Choose "Edit" at the top.', noTarget: 'This item is not available here. Follow the steps above.', noHidden: 'The timeline has no clip with sound yet. Import or generate one first.', book: 'Read the tutorial', done: 'Done', close: 'Close', gotIt: 'Got it',
         closeUse: 'Put this card away', nextUse: 'Show the next feature', useUse: 'Fill the creation panel with this example', gotoUse: 'Point at the control on screen', bookUse: 'Open the tutorial chapter', segmentUse: 'Play this version with sound', dotUse: 'Show this feature'},
-    zh: {examples: '功能示例', use: '填入示例', next: '下一张', goto: '带我去', noView: '无法打开剪辑视图，请点顶部的“剪辑视图”。', noTarget: '当前界面中找不到这一项，请按上面的步骤操作。', noHidden: '时间线上尚无带声音的片段，请先导入或生成一段。', book: '看教程', done: '完成', close: '关闭', gotIt: '知道了',
+    zh: {examples: '功能示例', use: '填入示例', next: '下一张', goto: '带我去', noView: '无法打开剪辑视图，请点顶部的“剪辑视图”。', noTarget: '当前界面中找不到这一项，请按上面的步骤操作。', noHidden: '时间线上尚无带声音的片段，请先导入或生成一段。', book: '查看教程', done: '完成', close: '关闭', gotIt: '知道了',
         closeUse: '收起这张卡片', nextUse: '看下一项功能', useUse: '把示例填进创作面板', gotoUse: '在界面上指出这个控件', bookUse: '打开教程里的这一章', segmentUse: '带声音播放这一版', dotUse: '看这一项功能'},
 };
 // The chapter of the tutorial book that teaches the same thing as the card.
@@ -109,10 +109,19 @@ export async function markTourSeen(api, cards) {
     if (loaded.ok) return saveGuideRecord(api, guideRecord(loaded.record, cards.map(tourKey)));
     return false;
 }
+// The tour's style sheets, added once; settled when they apply (or after 3 s), so no card is ever on screen unstyled
+// (with reduced motion a card appears at once, with no fade to hide a sheet that comes late).
 function styles() {
-    for (const name of ['theme', 'feature_tour']) if (!document.querySelector(`link[data-fv-tour-${name}]`)) {
-        const css = el('link'); css.rel = 'stylesheet'; css.setAttribute(`data-fv-tour-${name}`, ''); css.href = new URL(`./${name}.css`, import.meta.url).href; document.head.append(css);
-    }
+    return Promise.all(['theme', 'feature_tour'].map(name => {
+        let css = document.querySelector(`link[data-fv-tour-${name}]`);
+        if (!css) { css = el('link'); css.rel = 'stylesheet'; css.setAttribute(`data-fv-tour-${name}`, ''); css.href = new URL(`./${name}.css`, import.meta.url).href; document.head.append(css); }
+        if (css.sheet) return null;
+        return new Promise(resolve => {
+            const done = () => { clearTimeout(timer); resolve(); };
+            const timer = setTimeout(done, 3000);
+            css.addEventListener('load', done, {once: true}); css.addEventListener('error', done, {once: true});
+        });
+    }));
 }
 // The guide, its next-step hint and a how-to that is still opening its view all keep automatic tour cards closed.
 const GUIDE_ON_SCREEN = '.fv-guide-layer,.fv-first-start,.fv-next-step,body[data-fv-how-to]';
@@ -134,9 +143,13 @@ export async function openFeatureTour({api = contextFor()?.api, cn = contextFor(
         if (trigger && cards.length && !cardTarget(cards[0], owner?.isConnected ? owner : document)) return false;
         if (grid) cards = [...cards].sort((a, b) => Number(record.record?.seen.includes(tourKey(a))) - Number(record.record?.seen.includes(tourKey(b))));
         loaded = (await Promise.all(cards.map(c => loadTourCard(c)))).filter(Boolean);
-        if (!loaded.length || (owner && (!owner.open || !owner.isConnected || [...document.querySelectorAll('dialog[open]')].filter(d => d.matches(':modal')).at(-1) !== owner))
-            || ((trigger || version) && (isBusy?.() || document.querySelector(GUIDE_ON_SCREEN)))) { release(loaded); return false; }
-        styles();
+        // The card's place is still free: its view in front, nothing busy, no guide on screen. Asked again after the
+        // style sheets, which may take up to 3 s.
+        const free = () => loaded.length && !(owner && (!owner.open || !owner.isConnected || [...document.querySelectorAll('dialog[open]')].filter(d => d.matches(':modal')).at(-1) !== owner))
+            && !((trigger || version) && (isBusy?.() || document.querySelector(GUIDE_ON_SCREEN)));
+        if (!free()) { release(loaded); return false; }
+        await styles();
+        if (!free()) { release(loaded); return false; }
         // Cards that come by themselves (entering a view, after an update) never block the view: a small card beside
         // what it explains. The full sheet is only for the examples someone asked to see.
         if ((trigger || version) && !grid) {
@@ -207,7 +220,7 @@ const CARD_TEXT = {
     en: {gotIt: 'Got it', next: 'Next', close: 'Close', book: 'Read the tutorial', tryIt: 'Try it', play: 'Play with sound', pause: 'Pause', newIn: 'New in {version}',
         xUse: 'Hide this; nothing else changes', gotItUse: 'Hide it; it will not show again', bookUse: 'Open the chapter about this', nextUse: 'See the next one',
         tryUse: 'Fill in this example to generate', playUse: 'Play this example with sound', segUse: 'Play this version with sound', key: 'Space'},
-    zh: {gotIt: '知道了', next: '下一张', close: '关闭', book: '看教程', tryIt: '试一试', play: '播放声音', pause: '暂停', newIn: '{version} 新功能',
+    zh: {gotIt: '知道了', next: '下一张', close: '关闭', book: '查看教程', tryIt: '试一试', play: '播放声音', pause: '暂停', newIn: '{version} 新功能',
         xUse: '收起说明，不影响当前操作', gotItUse: '收起，下次不再出现', bookUse: '打开讲这个功能的那一章', nextUse: '看下一个功能',
         tryUse: '把示例的描述和素材填进去', playUse: '有声播放这段示例', segUse: '有声播放这一版', key: '空格'},
 };
@@ -339,7 +352,7 @@ export async function showFeatureCard(id, {owner = globalThis.FreeVideoShell?.vi
     if (active) await active.close();
     const loaded = await loadTourCard(card);
     if (!loaded) return false;
-    styles();
+    await styles();
     return openAnchorCard({api, cn, loaded: [loaded], owner, automatic: false});
 }
 // Wait until the view has drawn its content (the editor marks data-fv-loaded), then a little longer, so a card never

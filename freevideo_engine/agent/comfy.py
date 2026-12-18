@@ -9,6 +9,7 @@ import uuid
 
 from . import spec as specs
 from .jobs import JobError
+from .. import comfy_queue
 
 
 class Request:
@@ -24,9 +25,13 @@ class Request:
         return self.body
 
 
+BASE_VIDEO_ROW = 'video-base'     # the model-table row of the base video model (every video needs it)
+
+
 class ComfyPort:
     def __init__(self, server):
-        import folder_paths
+        from .. import host
+        folder_paths = host.folders()
         self.server = server
         self.folders = folder_paths
         self.handler = None
@@ -140,11 +145,12 @@ class ComfyPort:
                     walk(row, pointer + '/' + str(i))
             elif isinstance(value, dict):
                 source = None
-                for key in ('file', 'path', 'library'):
+                for key in ('file', 'path', 'library', 'output'):
                     if key in value:
                         try:
                             source = (self.input_path(value[key]) if key == 'file' else
-                                      self.library_video(value[key]) if key == 'library' else Path(value[key]).expanduser())
+                                      self.library_video(value[key]) if key == 'library' else
+                                      self.output_path(value[key]) if key == 'output' else Path(value[key]).expanduser())
                             if not source.is_file():
                                 raise ValueError
                         except (OSError, ValueError, JobError):
@@ -163,22 +169,16 @@ class ComfyPort:
                 for key, child in value.items():
                     if key not in ('metadata', 'edit'):
                         walk(child, pointer + '/' + key)
-        for key in ('media', 'clips', 'questions', 'refine_from'):
+        for key in ('media', 'clips', 'questions', 'refine_from', 'continue_from'):
             if key in spec:
                 walk(spec[key], '/' + key)
         if errors:
             raise specs.SpecError(errors)
 
     # Queue ---------------------------------------------------------------------------------------------
-    def scheduler(self):
-        return getattr(self.server, '_freevideo_front', None)
-
     def snapshot(self):
-        if self.scheduler() is not None:
-            running, pending = self.scheduler().current_queue()
-            return [row[1] for row in running], [row[1] for row in pending]
         running, pending = self.server.prompt_queue.get_current_queue()
-        return [row[1] for row in running], [row[1] for row in sorted(pending, key=lambda r: r[0])]
+        return comfy_queue.ids(running), comfy_queue.ids(sorted(pending, key=comfy_queue.number))
 
     def editor_exports(self):
         """The editor page's export queue (editor_export.register), shared so exports take turns."""
@@ -188,9 +188,14 @@ class ComfyPort:
         """The auto-subtitle ears queue (subtitle_ears.register): time lines against the sound or write down speech."""
         return getattr(self.server, '_freevideo_subtitle_ears', None)
 
+    def has_queue(self):
+        """Whether the host keeps a queue of its own to ask: never in FreeVideo's page service, whose generations wait in
+        the job store and run in the engine executor."""
+        return False
+
     def queue_busy(self):
-        running, pending = self.snapshot()
-        return bool(running or pending)
+        from ..gpu_probes import queue_busy
+        return queue_busy(self.server)
 
     def prompt_state(self, prompt_id):
         running, pending = self.snapshot()
@@ -201,14 +206,12 @@ class ComfyPort:
         return pending.index(prompt_id) + 1 if prompt_id in pending else None
 
     def history(self, prompt_id):
-        if self.scheduler() is not None:
-            return self.scheduler().history(prompt_id).get(prompt_id)
         return self.server.prompt_queue.get_history(prompt_id=prompt_id).get(prompt_id)
 
     def progress(self, node, prompt_id=None):
         from ..comfy_progress import STATE
         with STATE.lock:
-            key = (str(prompt_id), str(node)) if self.scheduler() is not None else str(node)
+            key = str(node)
             row = STATE.rows.get(key)
             if not row:
                 return None
@@ -216,16 +219,12 @@ class ComfyPort:
             return dict(json.loads(json.dumps(row['message'])), age_seconds=max(0., STATE.clock() - row['measured']))
 
     async def submit(self, graph, extra):
-        if self.scheduler() is not None:
-            reply = await self.scheduler().submit(dict(prompt=graph, extra_data=extra,
-                client_id=extra.get('client_id', '')))
-            return reply['prompt_id']
         if self.handler is None:
             for route in self.server.routes:
                 if getattr(route, 'method', None) == 'POST' and getattr(route, 'path', None) == '/prompt':
                     self.handler = route.handler
             if self.handler is None:
-                raise JobError('unsupported_comfyui', 'This ComfyUI has no POST /prompt route')
+                raise JobError('unsupported_comfyui', 'This FreeVideo has no POST /prompt route')
         prompt_id = str(uuid.uuid4())
         value = dict(prompt=graph, prompt_id=prompt_id, extra_data=extra)
         try:
@@ -238,7 +237,7 @@ class ComfyPort:
             error = body.get('error') or {}
             messages = [row.get('message') or row.get('details') for node in (body.get('node_errors') or {}).values()
                         for row in node.get('errors', [])]
-            message = '; '.join(m for m in messages if m) or error.get('message') or 'ComfyUI rejected the request'
+            message = '; '.join(m for m in messages if m) or error.get('message') or 'The request was refused'
             details = [row.get('details') for node in (body.get('node_errors') or {}).values()
                        for row in node.get('errors', []) if row.get('details')]
             not_ready = any('setup' in (m or '').lower() or 'install' in (m or '').lower() for m in messages + details)
@@ -248,7 +247,8 @@ class ComfyPort:
 
     async def post_prompt(self, value):
         import aiohttp
-        from comfy.cli_args import args
+        from .. import host as hosting
+        args = hosting.cli_args()
         host = (args.listen or '127.0.0.1').split(',')[0]
         host = '127.0.0.1' if host in ('0.0.0.0', '') else '::1' if host == '::' else host
         scheme = 'https' if getattr(args, 'tls_keyfile', None) else 'http'
@@ -258,11 +258,7 @@ class ComfyPort:
                 return response.status, await response.json(content_type=None)
 
     def cancel(self, prompt_id, node):
-        if self.scheduler() is not None:
-            return self.scheduler().cancel(prompt_id, node)
-        import nodes
-        from ..comfy_progress import cancel_request
-        return cancel_request(self.server.prompt_queue, prompt_id, node, nodes.interrupt_processing)
+        return self.server.prompt_queue.cancel(prompt_id, node)
 
     def generation_error(self, history, node):
         messages = (history.get('status') or {}).get('messages') or []
@@ -272,25 +268,7 @@ class ComfyPort:
                 return dict(code='cancelled', message='Cancelled')
             if kind == 'execution_error':
                 text = str(data.get('exception_message') or data.get('exception_type') or '').strip()
-        error = dict(code='generation_failed', message=(text or 'The generation did not finish')[:4000])
-        run = self.run_output(node)
-        if run is not None:
-            error['run'] = self.output_relative(run.parent)
-            report = _read(run.with_suffix('.request.json'))
-            engine = _read(run.with_suffix('.engine.json'))
-            if report.get('resource_error'):
-                details = report['resource_error'] if isinstance(report['resource_error'], dict) else {}
-                error.update(code='insufficient_memory', retryable=False,
-                             alternatives=(details.get('details') or details).get('alternatives') or [])
-            failure = engine.get('failure') or {}
-            if failure.get('kind') in ('gpu_oom', 'ram_pressure'):
-                error.update(code='out_of_memory', retryable=True)
-            elif failure.get('kind'):
-                error.setdefault('failure_kind', failure['kind'])
-            debug = run.with_suffix('.debug.json')
-            if debug.is_file():
-                error['report'] = self.file_view(self.output_relative(debug))
-        return error
+        return run_error(self, text, self.run_output(node))
 
     def run_output(self, node):
         from ..comfy_progress import REPORTS
@@ -343,6 +321,33 @@ class ComfyPort:
         if service is None:
             raise JobError('image_unavailable', 'The image service is not loaded')
         return service
+
+    def video_model_wait(self):
+        """The base video model while it is still on its way (queued, downloading, paused, checking), which every video needs:
+        {model_id, kind, state, done, total, speed, eta_s}, or None when it is ready or not in the table. Other video-kind
+        rows (optional models) never hold a video back. The table is read at most once every two seconds (the scheduler asks every tick)."""
+        import time
+        kept = getattr(self, '_video_wait_read', None)
+        if kept is not None and time.monotonic() - kept[0] < 2:
+            return dict(kept[1]) if kept[1] else None
+        info = self._read_video_wait()
+        self._video_wait_read = (time.monotonic(), info)
+        return dict(info) if info else None
+
+    def _read_video_wait(self):
+        try:
+            from .. import model_routes
+            store, _base = model_routes.build()
+            rows = [row for row in store.table()['models'] if row['kind'] == 'video' and row['id'] == BASE_VIDEO_ROW
+                    and row['state'] in ('queued', 'downloading', 'paused', 'checking')]
+        except Exception:  # noqa: BLE001 - an unreadable table never holds a video back
+            return None
+        if not rows:
+            return None
+        row = rows[0]
+        left, speed = max(0, row['total'] - row['done']), row['speed']
+        return dict(model_id=row['id'], kind=row['kind'], state=row['state'], done=row['done'], total=row['total'],
+                    speed=speed, eta_s=int(left / speed) if speed > 0 and row['state'] == 'downloading' else None)
 
     def image_busy(self):
         service = self._image()
@@ -441,3 +446,27 @@ def _read(path):
         return value if isinstance(value, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def run_error(port, text, run):
+    """The error of a generation that stopped with `text` (its exception), read from what its run left (run: the
+    run's video path, or None): out of memory and resource refusals get their own codes. Shared by every executor
+    that runs the engine on this computer."""
+    error = dict(code='generation_failed', message=(text or 'The generation did not finish')[:4000])
+    if run is not None:
+        error['run'] = port.output_relative(run.parent)
+        report = _read(run.with_suffix('.request.json'))
+        engine = _read(run.with_suffix('.engine.json'))
+        if report.get('resource_error'):
+            details = report['resource_error'] if isinstance(report['resource_error'], dict) else {}
+            error.update(code='insufficient_memory', retryable=False,
+                         alternatives=(details.get('details') or details).get('alternatives') or [])
+        failure = engine.get('failure') or {}
+        if failure.get('kind') in ('gpu_oom', 'ram_pressure'):
+            error.update(code='out_of_memory', retryable=True)
+        elif failure.get('kind'):
+            error.setdefault('failure_kind', failure['kind'])
+        debug = run.with_suffix('.debug.json')
+        if debug.is_file():
+            error['report'] = port.file_view(port.output_relative(debug))
+    return error

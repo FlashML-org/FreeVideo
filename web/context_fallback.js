@@ -78,10 +78,10 @@ function textItems(field) {
     const empty = plainField(field) ? !field.value : !field.textContent;
     const none = !kept.text;
     const why = {
-        locked: pair('This box cannot be changed', '这个框不能修改'),
-        none: pair('Select some text first', '先选中文字'),
+        locked: pair('This box cannot be changed', '此输入框不能修改'),
+        none: pair('Select some text first', '请先选中文字'),
         secret: pair('A password is not copied', '密码不能复制'),
-        empty: pair('The box is empty', '框里没有文字'),
+        empty: pair('The box is empty', '输入框中没有文字'),
         paste: [...pair('Press {key} to paste here', '请按 {key} 粘贴'), { key: keyName('Mod+V') }],
     };
     return [

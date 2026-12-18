@@ -167,6 +167,9 @@ _LOCK = threading.Lock()
 
 def probabilities(samples, model_path):
     """float32 mono samples at 16 kHz → one speech probability per 512 samples (32 ms)."""
+    from . import engine_helper
+    if engine_helper.needed():
+        return engine_helper.call('speech', np.asarray(samples, np.float32), str(model_path))
     import torch
     with _LOCK:
         key = str(model_path)

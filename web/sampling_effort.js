@@ -20,7 +20,7 @@ export const FAST_EFFORT = Object.freeze({name: 'Fast', zh: '极速', fast: true
 // Its name again as an [English, Chinese] pair, like the line below, so that the language files carry it (i18n_extract
 // collects pairs, not this object); scripts/test_effort_names_catalog.mjs holds the two the same.
 export const FAST_NAME = Object.freeze(['Fast', '极速']);
-export const FAST_OPTION_TEXT = Object.freeze(['Faster; fine detail may flicker', '更快，画面细节可能闪烁']);
+export const FAST_OPTION_TEXT = Object.freeze(['Faster; no second pass; fine detail may flicker', '更快，不做二采，画面细节可能闪烁']);
 // What a capability grid offers of it (capabilities.fast_mode, listed by the planner, a Mac included).
 export const fastOfferOf = grid => grid?.fast_mode?.listed === true ? grid.fast_mode : null;
 // The reason the Fast level is not offered here, in the page's words, or '' (it is simply not listed): an installation whose
@@ -40,14 +40,14 @@ function fastUnavailableWords(t, grid) {
     const fast = grid?.fast_mode;  // a Mac is never told to switch models: its listing carries no `needs`
     if (!fast || fast.listed || fast.needs !== 'int8_model') return '';
     // The launcher's own count and rounding (Main.qml bytes()), so the page and the launcher show the same number.
-    const size = Number.isFinite(fast.download_bytes) && fast.download_bytes > 0 ? `${(fast.download_bytes / 2 ** 30).toFixed(1)}\u00a0GiB` : '';
-    if (fast.int8_slower) return size
-        ? t('Needs the model that supports Fast: choose "Switch model" in the launcher (about {size} to download). On this GPU, the other levels are about 5% slower with it.',
-            '需要支持极速档的模型：请在启动器中点“更换模型”（下载约 {size}）。在这张显卡上，换用后其他档位约慢 5%。', { size })
-        : t('Needs the model that supports Fast: choose "Switch model" in the launcher. On this GPU, the other levels are about 5% slower with it.',
-            '需要支持极速档的模型：请在启动器中点“更换模型”。在这张显卡上，换用后其他档位约慢 5%。');
-    return size ? t('Needs the faster model: choose "Upgrade" in the launcher (about {size} to download).', '需要更快的模型：请在启动器中点“升级”（下载约 {size}）。', { size })
-        : t('Needs the faster model: choose "Upgrade" in the launcher.', '需要更快的模型：请在启动器中点“升级”。');
+    const size = Number.isFinite(fast.download_bytes) && fast.download_bytes > 0 ? `${(fast.download_bytes / 1e9).toFixed(1)}\u00a0GB` : '';
+    const extra = Number.isFinite(fast.fast_bytes) && fast.fast_bytes > 0 ? `${(fast.fast_bytes / 1e9).toFixed(1)}\u00a0GB` : '';
+    if (size && extra) return t('Fast needs the model that supports it (about {size} to download, plus about {fast} the first time you use Fast). Choose \u201cSwitch model\u201d on the launcher\u2019s launch page; right after a fresh install, it appears the next time you open the launcher.',
+        '极速档需要换用支持极速档的模型（下载约 {size}，首次使用极速档另需约 {fast}）。请在启动器的启动页选择\u201c更换模型\u201d；刚装好时，这个选项要到下次打开启动器才出现。', { size, fast: extra });
+    if (size) return t('Fast needs the model that supports it (about {size} to download). Choose \u201cSwitch model\u201d on the launcher\u2019s launch page; right after a fresh install, it appears the next time you open the launcher.',
+        '极速档需要换用支持极速档的模型（下载约 {size}）。请在启动器的启动页选择\u201c更换模型\u201d；刚装好时，这个选项要到下次打开启动器才出现。', { size });
+    return t('Fast needs the model that supports it. Choose \u201cSwitch model\u201d on the launcher\u2019s launch page; right after a fresh install, it appears the next time you open the launcher.',
+        '极速档需要换用支持极速档的模型。请在启动器的启动页选择\u201c更换模型\u201d；刚装好时，这个选项要到下次打开启动器才出现。');
 }
 // Whether a capabilities answer says anything about the Fast level: a ready grid, or a Mac's fast_only answer (no grid,
 // only the listing; its status stays unavailable for every other reader).
@@ -175,7 +175,7 @@ export function createSamplingEffort(t, {onChange, onPreview = () => {}, levels 
     knob.addEventListener('animationend', () => knob.classList.remove('fv-effort-pop'));
     const names = el('div', 'fv-effort-names');
     const nameUse = tier => tier.fast ? fastUse || t(...FAST_OPTION_TEXT) : tier.twoPass
-        ? (tier.upscale < 2 ? t('{steps} + 3 steps from a larger first pass: more detail', '两遍 {steps} + 3 步，一采更大、细节更多', { steps: tier.steps })
+        ? (tier.upscale < 2 ? t('{steps} + 3 steps from a larger first pass: more detail', '两遍 {steps} + 3 步，第一遍更大、细节更多', { steps: tier.steps })
             : efforts.some(level => level.fast) ? t('{steps} + 3 steps in two passes: quick', '两遍 {steps} + 3 步，速度较快', { steps: tier.steps })
             : t('{steps} + 3 steps in two passes: fastest', '两遍 {steps} + 3 步，最快', { steps: tier.steps }))
         : t('{steps} steps in one pass: finer, slower', '一遍 {steps} 步，更细也更慢', { steps: tier.steps });

@@ -289,17 +289,12 @@ def main():
     return 0
 
 
-def release_gpu(required=3 * 2 ** 30):
-    """Inside ComfyUI, let go of only as much video memory as the worker needs; other models stay loaded."""
+def release_gpu(required=None):
+    """Let go of the idle models that hold the card (the steward's upscale step) before the worker starts."""
     try:
-        import comfy.model_management as memory
-    except ImportError:
-        return
-    try:
-        device = memory.get_torch_device()
-        memory.free_memory(required, device)
-        memory.soft_empty_cache()
-    except Exception:
+        from .steward import STEWARD
+        STEWARD.make_room('upscale')
+    except Exception:  # noqa: BLE001 - only frees memory early
         pass
 
 
@@ -331,6 +326,9 @@ def convert(source, target, *, fps, video_options, cuts, root=None, python=None,
                        device='cuda', work=str(work))
         (work / 'request.json').write_text(json.dumps(request), encoding='utf-8')
         command = processes.module_command('freevideo_engine.frame_interp', '--request', work / 'request.json')
+        from . import engine_helper
+        if python is None and engine_helper.needed():
+            python = engine_helper.engine_python()
         if python is not None:
             command[0] = str(python)
         with (work / 'worker.log').open('wb') as log:

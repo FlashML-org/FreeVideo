@@ -44,8 +44,11 @@ def _guide_samples(path, rate, layout):
     return np.concatenate(blocks, axis=1) if blocks else np.zeros((channels, 0), np.float32)
 
 
-def replace_audio(video, guide, output, *, rate=48000, layout='stereo'):
-    """Write ``output``: ``video``'s picture untouched plus ``guide``'s audio fitted to its length."""
+def replace_audio(video, guide, output, *, rate=48000, layout='stereo', start=0., canvas=None):
+    """Write ``output``: ``video``'s picture untouched plus ``guide``'s audio fitted to its length.
+
+    ``start`` is the second the guide's pictures were read from; the sound begins there too.
+    """
     video, guide, output = Path(video), Path(guide), Path(output)
     if not has_audio(guide):
         raise ValueError('The guide clip has no audio stream')
@@ -53,7 +56,13 @@ def replace_audio(video, guide, output, *, rate=48000, layout='stereo'):
         picture = source.streams.video[0]
         seconds = _video_seconds(source, picture)
     wanted = round(seconds * rate)
-    samples = _guide_samples(guide, rate, layout)[:, :wanted]
+    skip = 0
+    if start:
+        from .media_encoding import REFERENCE_FRAMES, clip_start, reference_frames
+        # The pictures' window follows the frames made; the saved video is shorter when its tail is hidden.
+        window = reference_frames(canvas) / 24. if canvas else min(seconds, REFERENCE_FRAMES / 24.)
+        skip = round(clip_start(guide, 'video', start, window) * rate)
+    samples = _guide_samples(guide, rate, layout)[:, skip:skip + wanted]
     if samples.shape[1] < wanted:
         samples = np.pad(samples, ((0, 0), (0, wanted - samples.shape[1])))
     with av.open(str(video)) as source, av.open(str(output), 'w', format='mp4') as result:
@@ -85,7 +94,7 @@ def requested(media):
     return any(row.get('guide') and row.get('keep_source_audio') for row in media.get('references', []))
 
 
-def apply(video, media):
+def apply(video, media, canvas=None):
     """Replace ``video`` in place when the request's guide asks to keep its audio. Returns True if replaced."""
     guide = next((row for row in media.get('references', []) if row.get('guide') and row.get('keep_source_audio')), None)
     if guide is None:
@@ -93,21 +102,21 @@ def apply(video, media):
     video = Path(video)
     temporary = video.with_name(video.stem + '.remux.mp4')
     try:
-        replace_audio(video, guide['path'], temporary)
+        replace_audio(video, guide['path'], temporary, start=guide.get('start', 0.), canvas=canvas)
         temporary.replace(video)
     finally:
         temporary.unlink(missing_ok=True)
     return True
 
 
-def apply_to_report(video, media, report):
+def apply_to_report(video, media, report, canvas=None):
     """Run ``apply`` after a successful generation; a failed remux leaves the finished video as it is.
 
     The result is recorded in ``report``: ``keep_source_audio`` is True when the audio was replaced,
     and ``keep_source_audio_failed`` holds a short reason when it could not be.
     """
     try:
-        report['keep_source_audio'] = apply(video, media)
+        report['keep_source_audio'] = apply(video, media, canvas)
     except Exception as error:  # the video is already complete and valid; only the audio swap failed
         report['keep_source_audio'] = False
         report['keep_source_audio_failed'] = ('%s: %s' % (type(error).__name__, error))[:300]

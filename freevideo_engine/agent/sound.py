@@ -16,6 +16,7 @@ user will hear them. Without sound separation (Mac, AMD, small cards) steps 1, 2
 import copy
 import json
 import math
+import os
 import secrets
 import shutil
 from pathlib import Path
@@ -267,6 +268,105 @@ class _Renders:
         return samples.astype(np.float64) / 32768
 
 
+class _Journal:
+    """What this job did to the project while it runs: the project as it was before the job's first change and
+    every revision the job's own saves made. It goes when the job ends, so a later attempt finds it only when the
+    process stopped in the middle."""
+
+    def __init__(self, path, base):
+        self.path, self.value = path, dict(base=base, revisions=[base['revision']])
+        self._write()
+
+    @staticmethod
+    def read(path):
+        try:
+            value = json.loads(path.read_text(encoding='utf-8'))
+            if (isinstance(value, dict) and isinstance(value.get('base'), dict) and isinstance(value.get('revisions'), list)
+                    and value['revisions'] and all(type(item) is int for item in value['revisions'])):
+                return value
+        except (OSError, ValueError):
+            pass
+        return None
+
+    def saved(self, project):
+        # A stop between a save and this write leaves the journal one revision behind: the next attempt then
+        # refuses as project_changed. Safe (nothing is undone), only the reason given is wrong.
+        if isinstance(project, dict) and type(project.get('revision')) is int:
+            self.value['revisions'].append(project['revision'])
+            self._write()
+
+    def _write(self):
+        _write_json(self.path, self.value)
+
+    def close(self):
+        self.path.unlink(missing_ok=True)
+
+
+def _write_json(path, value):
+    temporary = path.with_name(path.name + '.partial')
+    temporary.write_text(json.dumps(value), encoding='utf-8')
+    os.replace(temporary, path)
+
+
+class _Recording:
+    """The project store as this job uses it: every save the job makes goes into its journal."""
+
+    def __init__(self, projects, journal):
+        self._projects, self._journal = projects, journal
+
+    def __getattr__(self, name):
+        return getattr(self._projects, name)
+
+    def lay_stems(self, *args, **kwargs):
+        saved, ids = self._projects.lay_stems(*args, **kwargs)
+        self._journal.saved(saved)
+        return saved, ids
+
+    def lay_music(self, *args, **kwargs):
+        saved, ids = self._projects.lay_music(*args, **kwargs)
+        self._journal.saved(saved)
+        return saved, ids
+
+    def replace_voice_source(self, *args, **kwargs):
+        saved = self._projects.replace_voice_source(*args, **kwargs)
+        self._journal.saved(saved)
+        return saved
+
+    def _update(self, *args, **kwargs):
+        saved = self._projects._update(*args, **kwargs)
+        self._journal.saved(saved)
+        return saved
+
+
+class _JobsView:
+    def __init__(self, jobs, projects):
+        self._jobs, self.projects = jobs, projects
+
+    def __getattr__(self, name):
+        return getattr(self._jobs, name)
+
+
+def _start_over(jobs, row, identity, earlier, path):
+    """An earlier attempt of this job stopped in the middle (the process went): put the project back as it was
+    before that attempt and remove what it made, so this one runs as the first would have. Only when nothing but
+    that attempt changed the project since: an edit made after it is never undone."""
+    current = jobs.projects.get(identity)['project']
+    if current['revision'] != earlier['revisions'][-1]:
+        raise JobError('project_changed', 'The cut was edited after the sound finishing stopped; finish the sound again '
+                                          'on the cut as it is now')
+    base = earlier['base']
+    restored = jobs.projects._update(identity, lambda project: dict(ok=True, project=dict(
+        copy.deepcopy(base), id=project['id'], revision=project['revision'])))
+    if restored is not None:
+        # Putting the cut back is a save of this job's too: a stop before the new journal is written finds it here.
+        earlier['revisions'].append(restored['revision'])
+        _write_json(path, earlier)
+    from . import restart
+    restored = jobs.projects.get(identity)['project']
+    for folder in (FOLDER, 'freevideo-stems', 'freevideo-music'):
+        restart.forget_unlaid(jobs.port, folder, row['id'], restored)
+
+
 def run_finish_sound(jobs, row, *, poll=.5):
     spec, port = row['spec'], jobs.port
     identity = spec['editor_project']
@@ -274,6 +374,15 @@ def run_finish_sound(jobs, row, *, poll=.5):
         project = jobs.projects.get(identity)['project']
     except FileNotFoundError as error:
         raise JobError('not_found', 'The project does not exist') from error
+    journal_path = port.output_path('%s/%s.journal.json' % (FOLDER, row['id']), create=True)
+    earlier = _Journal.read(journal_path)
+    if earlier is not None:
+        try:
+            _start_over(jobs, row, identity, earlier, journal_path)
+        except JobError:
+            journal_path.unlink(missing_ok=True)
+            raise
+        project = jobs.projects.get(identity)['project']
     if not any(found['sound'] for found in blocks(project)):
         raise JobError('invalid_request', 'The cut has no picture clips with sound')
     folder = '%s/%s-%s' % (FOLDER, row['id'], secrets.token_hex(4))
@@ -285,6 +394,9 @@ def run_finish_sound(jobs, row, *, poll=.5):
         row['_detail'] = json.dumps(dict(fraction=round(fraction, 3))) if fraction is not None else None
 
     result = dict(editor_project=identity, skipped={})
+    # From here the job changes the project; until it ends, the journal says how to undo that.
+    journal = _Journal(journal_path, copy.deepcopy(project))
+    jobs = _JobsView(jobs, _Recording(jobs.projects, journal))
     try:
         render = _Renders(jobs, row, work)
         # Run again on a finished cut (it carries the export ceiling), only the blocks split this time are judged and
@@ -330,6 +442,7 @@ def run_finish_sound(jobs, row, *, poll=.5):
         raise
     finally:
         shutil.rmtree(work, ignore_errors=True)
+        journal.close()
     result['revision'] = jobs.projects.get(identity)['project']['revision']
     return result
 

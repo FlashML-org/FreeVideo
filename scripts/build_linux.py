@@ -68,8 +68,8 @@ SYSTEM_LIBRARIES = ('libxcb-cursor.so.0', 'libxcb-icccm.so.4', 'libxcb-image.so.
 DESKTOP = '''[Desktop Entry]
 Type=Application
 Name=FreeVideo
-Comment=Install and open FreeVideo in ComfyUI
-Comment[zh_CN]=安装并在 ComfyUI 中打开 FreeVideo
+Comment=Install and open FreeVideo
+Comment[zh_CN]=安装并打开 FreeVideo
 Exec=FreeVideo
 Icon={app}
 Terminal=false
@@ -299,7 +299,7 @@ def main():
         '--add-data', str(fonts) + os.pathsep + 'freevideo_engine/assets/fonts',
         *bundle_data_args(ROOT),
         '--hidden-import', 'psutil',
-        # Run by name when the launcher supervises setup and ComfyUI (processes.module_command).
+        # Run by name when the launcher supervises setup and the FreeVideo service (processes.module_command).
         '--hidden-import', 'freevideo_engine.linux_process_host',
         '--exclude-module', 'torch', '--exclude-module', 'triton', '--exclude-module', 'numpy',
         '--exclude-module', 'transformers', '--exclude-module', 'tkinter',

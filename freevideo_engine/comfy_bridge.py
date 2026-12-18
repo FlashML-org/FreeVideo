@@ -9,6 +9,7 @@ import math
 import contextlib
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -21,13 +22,17 @@ from .geometry import geometry
 from .comfy_environment import isolated_environment
 from .monitoring import save
 from . import interrupted_runs
-from . import stopped_run
+from . import stopped_run as stopped_text
 
 
 # Longer than the longest yield window of a speculative placement (idle_encoder.KEPT_YIELD_SECONDS when the
 # worker keeps video models, plus its join slack), so a warm-up of the previous request on the same device
 # releases the lease before the wait runs out.
 DEVICE_LEASE_WAIT_SECONDS = 30.
+# For tests and the bit-for-bit gates only, never set in the product: with FREEVIDEO_KEEP_DECODED=1 a saved video keeps
+# the frames and audio it was encoded from (video.artifacts/rgb.npy, audio.npy), so two runs of one request can be
+# compared before the lossy encoding. They are removed at the next start like any other saved video's.
+KEEP_DECODED = 'FREEVIDEO_KEEP_DECODED'
 
 
 @contextlib.contextmanager
@@ -159,13 +164,35 @@ def _engine_version():
 # Names emitted by both decoders; forecast keys use the same suffixes.
 WORK_LABELS = {'encoding': 'Encoding text and images', 'load': 'Preparing offloaded weight storage',
                'decode': 'Decoding the video'}
+# Seconds of block loading before the blocks' pace says how long the load takes.
+LOAD_RATE_MIN_SECONDS = 5.
+LOAD_RATE_MIN_PART = 10
 WORK_UNITS = ('bytes', 'layers', 'files', 'frames', 'chunks')
 _DECODE_PARTS = {'Loading video VAE': 'vae_load', 'Decoding the video': 'video_decode',
                  'Loading and decoding audio': 'audio_load_decode', 'Saving MP4 and audio': 'encode'}
 
 
-# Acceptance M2: the most the bar rises in one second while it follows a time left measured on this run.
+# The video model settings of the last generation that finished (generate: engine_settings), the settings known at
+# its start (early_settings), and its sampling plan.
+_LAST_ENGINE = {}
+
+
+def _kept_so_far():
+    """The models the resident worker has kept since the last request, read without taking its decisions (the request
+    takes them just before the engine starts) and without waiting for a worker that is starting; None when there is no
+    resident worker to ask."""
+    try:
+        from .resident_process import OWNER
+        rows = OWNER.peek_decisions()
+    except Exception:
+        return None
+    return {role for row in rows if isinstance(row, dict) and row.get('action') == 'kept' and isinstance(row.get('held'), list)
+            for role in row['held'] if isinstance(role, str)}
+# Acceptance M2: the most the bar rises in one second while it follows a time left measured on this run: 8 points, or
+# twice this run's own average pace (the whole bar over its whole time as measured), whichever is more, so a run shorter
+# than 12.5 s still keeps up with itself.
 MEASURED_RISE = .08
+PACE_RISE = 2.
 
 
 class WholeVideoProgress:
@@ -179,7 +206,8 @@ class WholeVideoProgress:
 
     def __init__(self, clock=time.perf_counter, *, hardware=None, request=None,
                  cold_flags=None, records=(), rate=.005, smoothing='track',
-                 silence='stage', ceiling='stretch', tau=10., max_rise=.019, final=.98, slow_start=True, started=None):
+                 silence='stage', ceiling='stretch', tau=10., max_rise=.019, final=.98, slow_start=True, started=None,
+                 facts=None):
         from . import stage_estimate
         from .effort_forecast import stage_forecast
         if not math.isfinite(rate) or rate < 0:
@@ -209,6 +237,8 @@ class WholeVideoProgress:
         self.request.update({k: v for k, v in (request or {}).items() if v is not None})
         self.cold_flags = dict(cold_flags or {})
         self.records = records
+        # facts: the installation as the capability grid reads it, so that the first estimate is the key's.
+        self.facts = facts
         self.params = stage_estimate._params(None)
         self.prior = stage_estimate.predict_prior(self.hardware, self.request, self.cold_flags, self.params)
         self.weights = {k: self.prior['stages'][k]['seconds'] for k in stage_estimate.STAGES}
@@ -219,6 +249,8 @@ class WholeVideoProgress:
         self.weights.update(local.get('stages', {}))
         self.decode_scale = self._decode_scale(local)
         self.weights['decode_save'] *= self.decode_scale
+        self.key_factor = self._key_factor(local)
+        self.weights = {k: v * self.key_factor for k, v in self.weights.items()}
         self.completed = {k for k, v in self.weights.items() if v == 0}
         self.measured = {}
         self.spent = {}
@@ -244,7 +276,7 @@ class WholeVideoProgress:
         self.decode_part = None
         self.decode_rest = None
         self.decode_marks = []  # (frames decoded, seconds since the decode began) at each progress report
-        self.decode_tail = max(0., self.weights['decode_save'] - self.decode_scale * self.prior['stages']['video_decode']['seconds'])
+        self.decode_tail = self._history_tail(local)
         self.retry_decode_only = False
         self.retry_reuse_first = False
         self.history = None  # (output directory, machine, opened): read late by _late_history.
@@ -253,11 +285,12 @@ class WholeVideoProgress:
     @classmethod
     def for_request(cls, machine, canvas, output_directory, *, base_steps=8,
                     refine_steps=3, two_pass=True, preview=False, upscale=False,
-                    encoder_prewarm=None, options=None, step_cache=None, upscale_factor=2):
+                    encoder_prewarm=None, options=None, step_cache=None, upscale_factor=2, fast=None):
         import platform
         from .effort_forecast import start_context
         started, opened = time.perf_counter(), time.monotonic()
         observed, records = start_context(output_directory, machine)
+        observed_hardware = dict(observed)
         hardware = cls._hardware(observed, machine)
         # machine.vram_gib/ram_gib can be user policy caps, not physical totals.
         # A worker process being alive is not proof that a model is resident.
@@ -268,7 +301,8 @@ class WholeVideoProgress:
         tracker = cls(hardware=hardware, records=records, cold_flags=flags, started=started,
                       request=dict(canvas, base_steps=base_steps, refine_steps=refine_steps,
                                    two_pass=two_pass, flow='upscale' if upscale else 'preview' if preview else 'full',
-                                   step_cache=step_cache, upscale_factor=upscale_factor),
+                                   step_cache=step_cache, upscale_factor=upscale_factor, fast=fast),
+                      facts=dict(machine, hardware={**observed_hardware, **(machine.get('hardware') or {})}),
                       **(options or {}))
         tracker.history = (output_directory, machine, opened)
         return tracker
@@ -318,14 +352,20 @@ class WholeVideoProgress:
                   kept=None):
         """Use facts already obtained by the bridge; never inspect media/models."""
         self._late_history()
-        before = self._target(self.clock()) if kept else None
-        if kept:
+        before, flags = (self._target(self.clock()) if kept is not None else None), dict(self.cold_flags)
+        if kept is not None:
             # The models the resident worker kept from the last request (resident_process decisions): this one
-            # neither loads them nor prepares the video model's kernels again.
-            if 'engine' in kept:
-                self.cold_flags['model_cold'] = False
-            if 'video_vae' in kept:
-                self.cold_flags['decoder_cold'] = False
+            # neither loads them nor prepares the video model's kernels again. A model not kept is not known to be
+            # in memory, whatever an earlier reading of the decisions said.
+            # The fastest mode decodes with its pixel head, not the video decoder; its history counts the decoder in
+            # memory when the model was (effort_forecast.timing_record), so here too both must be kept.
+            fast = bool(self.request.get('fast'))
+            for role, flag in (('engine', 'model_cold'), ('video_vae', 'decoder_cold')):
+                if (role in kept if not (fast and flag == 'decoder_cold')
+                        else {'engine', 'pixel_head'} <= set(kept)):
+                    self.cold_flags[flag] = False
+                else:
+                    self.cold_flags.pop(flag, None)
         from .media_request import task_for
         if sampled:
             # The engine samples this canvas, which can differ from the requested size.
@@ -377,7 +417,7 @@ class WholeVideoProgress:
             if type(seconds) in (int, float) and math.isfinite(seconds) and seconds > 0:
                 self.request['reference_seconds'] = float(seconds)
         self._reforecast()
-        if before is not None:
+        if before is not None and self.cold_flags != flags:
             self._settle(before)
 
     def _settle(self, before):
@@ -399,13 +439,23 @@ class WholeVideoProgress:
         self.local = local
         self.decode_scale = self._decode_scale(local)
         weights['decode_save'] *= self.decode_scale
+        self.key_factor = self._key_factor(local)
+        weights = {k: v * self.key_factor for k, v in weights.items()}
         if reset_source or self.remaining_source != 'measured':
             self.remaining_source = 'local' if local.get('stages') else 'similar'
         for key, value in weights.items():
             if key not in self.completed:
                 self.weights[key] = value
                 self.forecasts[key] = value
-        self.decode_tail = max(0., self.weights['decode_save'] - self.decode_scale * self.prior['stages']['video_decode']['seconds'])
+        self.decode_tail = self._history_tail(local)
+
+    def _history_tail(self, local):
+        """Seconds after the last decoded frame (colour, audio, MP4, saving): this machine's runs at this size when it
+        has them; otherwise decode and save less the model's frame decode, which on a fast card leaves too little."""
+        if _timing_seconds(local.get('decode_tail')):
+            return self.key_factor * local['decode_tail']
+        return max(0., self.weights['decode_save']
+                   - self.key_factor * self.decode_scale * self.prior['stages']['video_decode']['seconds'])
 
     def _decode_scale(self, local):
         """This machine's decode-and-save time relative to the model at this frame size (effort_forecast.decode_scale);
@@ -416,6 +466,29 @@ class WholeVideoProgress:
         try:
             return decode_scale(self.records or [], self.request, self.hardware, self.params) or 1.
         except Exception:
+            return 1.
+
+    def _key_factor(self, local):
+        """Without local history of this request, what brings the model's stages to the time on Generate's key: the
+        planner's request and this machine's calibration (capabilities.request_seconds). 1 when history gives the
+        stages, for the other flows, and where the key has no figure."""
+        request = self.request
+        if self.facts is None or local.get('stages') or request['flow'] != 'full' or request.get('fast'):
+            return 1.
+        try:
+            from . import capabilities
+            from .stage_estimate import predict_prior, STAGES
+            key = capabilities.request_seconds(
+                self.facts, self.records or [], width=request['width'], height=request['height'],
+                frames=request['frames'], steps=request['base_steps'], two_pass=request['two_pass'],
+                adapters=bool(request.get('lora_count')), step_cache=request.get('step_cache'),
+                upscale=request.get('upscale_factor') or 2, version=_engine_version())
+            plain = {k: v for k, v in dict(request, task='t2va').items() if not k.startswith('reference_')}
+            typical = predict_prior(self.hardware, plain, capabilities.TYPICAL_FLAGS, self.params)['stages']
+            model = sum(typical[k]['seconds'] * (self.decode_scale if k == 'decode_save' else 1.) for k in STAGES)
+            return key / model if key and model > 0 else 1.
+        except Exception:
+            logging.debug('[FreeVideo] The key\'s estimate could not be worked out for the progress.', exc_info=True)
             return 1.
 
     def forecast(self, value):
@@ -599,6 +672,12 @@ class WholeVideoProgress:
             # LoRA groups describe a substage, not completion of the whole load.
             if type(done) is int and type(total) is int and total > 0 and message.get('unit') != 'bytes':
                 self._set_count(done, total)
+                # Blocks come from the drive at the drive's speed: once some are in, the rest is as long as they took
+                # (never shorter than the forecast, which a slow drive has already outrun). The first blocks start
+                # the drive's read-ahead and say little, so the pace counts from a tenth of the blocks.
+                spent = now - self.phase_started
+                if 0 < done < total and done * LOAD_RATE_MIN_PART >= total and spent >= LOAD_RATE_MIN_SECONDS:
+                    self.weights[phase] = max(self.weights.get(phase, 0.), spent + spent * (total - done) / done)
         elif phase == 'encode' and message.get('stage') == 'media':
             # Reference video encoding costs far more than the stage's fixed
             # estimate on a modest GPU; once a chunk is done its rate gives the
@@ -624,7 +703,10 @@ class WholeVideoProgress:
             if part in self.DECODE_PARTS and part != self.decode_part:
                 rest = self.DECODE_PARTS[self.DECODE_PARTS.index(part):]
                 self.decode_part = part
-                if all(k in self.decode_parts for k in rest):
+                # With the tail after the frames measured on this machine (_after_frames), the parts after the frames
+                # keep it: the worker's own forecast for audio and the MP4 was 35 s for 4.5 s in the fastest mode.
+                measured_tail = part in ('audio_load_decode', 'encode') and _timing_seconds(self.local.get('decode_tail'))
+                if all(k in self.decode_parts for k in rest) and not measured_tail:
                     self.decode_rest = sum(self.decode_parts[k] for k in rest[1:])
                     self.decode_remaining = self.decode_parts[part] + self.decode_rest
                     self.weights[phase] = now - self.phase_started + self.decode_remaining
@@ -674,7 +756,10 @@ class WholeVideoProgress:
                         self.weights[key] = now - self.phase_started + remaining
                 else:
                     self.weights[key] = remaining
-            self.decode_tail = self.decode_scale * max(0., live['stages']['decode_save']['seconds'] - live['stages']['video_decode']['seconds'])
+            # This machine's own tail at this size wins over the model's (decode and save less frame decode).
+            self.decode_tail = (self.key_factor * self.local['decode_tail'] if _timing_seconds(self.local.get('decode_tail'))
+                                else self.decode_scale * max(0., live['stages']['decode_save']['seconds']
+                                                             - live['stages']['video_decode']['seconds']))
             self.remaining_source = 'measured'
 
     def _decode_rate(self, done, elapsed):
@@ -691,6 +776,10 @@ class WholeVideoProgress:
         # Audio, MP4 and saving after the last decoded frame: about 2 s plus
         # 0.03 s per frame (measured, slightly below the median, so the bar
         # rarely jumps at saving), never more than the model's tail.
+        if _timing_seconds(self.local.get('decode_tail')):
+            # This machine measured the whole tail at this size (colour, saving the frames, audio, MP4): the worker's
+            # parts below leave out colour and saving the frames, and the formula is a guess.
+            return self.key_factor * self.local['decode_tail']
         if self.decode_rest is not None and self.decode_part == 'video_decode':
             return self.decode_rest
         return min(self.decode_tail, 2. + .03 * frames)
@@ -762,7 +851,12 @@ class WholeVideoProgress:
                 self.remaining_shown = min(target, shown + self.rate * shown * dt)
             else:
                 shown = max(target, shown - dt)
-                self.remaining_shown = max(0., shown - (shown - target) * (1. - math.exp(-dt / max(self.tau, .001))))
+                # With the time left measured on this run, the time constant fits the request: at most a tenth of
+                # its whole time, so a 15 s run's time left settles within it (a long run keeps tau; an estimate from
+                # other runs is still followed slowly).
+                tau = self.tau if self.remaining_source != 'measured' else min(
+                    self.tau, .1 * (max(0., self.clock() - self.started) + target))
+                self.remaining_shown = max(0., shown - (shown - target) * (1. - math.exp(-dt / max(tau, .001))))
             return
         # Hold suppresses countdown only for an upward target correction.
         # Both policies approach the target without crossing it by correction;
@@ -797,12 +891,22 @@ class WholeVideoProgress:
         if self.max_rise is not None:
             base = self.rise_window[0][1] if self.rise_window else self.fraction
             rise = self.max_rise
-            if self.remaining_source == 'measured':
-                # Acceptance M2: with the time left measured on this run, the bar moves evenly with it and reaches
-                # the end when the time left does, so it never waits there and jumps to 100%; it still never passes
-                # the time-left fraction or the ceiling below, and never rises more than MEASURED_RISE in a second
-                # (a measured time left that turns short while the bar is behind does not make it leap).
-                rise = max(rise, min(MEASURED_RISE, (1. - base) / max(self.remaining_shown, 1.)))
+            if self.remaining_source in ('measured', 'local'):
+                # Acceptance M2: with the time left measured on this run or read from this machine's own runs in this
+                # mode (CEO 12-18, 1% of the bar is 1% of the time: also runs in another state, whose stages are taken
+                # as this request will run them; M2 had held those to 2 points a second, 12 points behind on a second
+                # 30 s run), the bar moves evenly with it and reaches the end when the
+                # time left does, so it never waits there and jumps to 100%; it still never passes the time-left
+                # fraction or the ceiling below, and never rises in a second more than MEASURED_RISE or PACE_RISE times
+                # its average pace (a measured time left that turns short while the bar is behind does not make it
+                # leap).
+                pace = PACE_RISE / max(elapsed + self.remaining_shown, 1.)
+                # 1% of the bar is 1% of the time (CEO 12-18): a bar that fell behind (an estimate that came down)
+                # catches up at up to the same PACE_RISE times its average pace, not only evenly to the end, so it is
+                # back with the time within seconds instead of trailing it until the end. Not while decoding: a
+                # decode's time left is read from a few chunks and often turns short, and the bar would run ahead of it.
+                catch_up = pace if self.phase != 'decode_save' else 0.
+                rise = max(rise, catch_up, min(max(MEASURED_RISE, pace), (1. - base) / max(self.remaining_shown, 1.)))
             limit = min(limit, base + rise)
         self.fraction = max(self.fraction, min(limit, candidate, ceiling))
         if not self.rise_window or self.rise_window[-1][1] != self.fraction:
@@ -1240,7 +1344,8 @@ def progress_message(event):
         return result
     if name == 'reference_trimmed':
         return {'label': 'Preparing reference media', 'timing_phase': 'encoding',
-                'reference_trimmed': {key: event.get(key) for key in ('kind', 'number', 'seconds', 'used_seconds')}}
+                'reference_trimmed': {**{key: event.get(key) for key in ('kind', 'number', 'seconds', 'used_seconds')},
+                                      **({'start': event['start']} if event.get('start') else {})}}
     if name == 'prepared_blocks':
         # Old engine logs omitted the total for the pinned 50-block model.
         # Current workers report the actual model length, including the last
@@ -1275,9 +1380,11 @@ def progress_message(event):
     if name == 'model_load_phase':
         return {'label': str(event.get('phase', 'Loading the video model')), 'timing_phase': 'load',
                 **{key: event[key] for key in ('done', 'total') if key in event}}
+    if name == 'lora_prepare_start' and event.get('tier') == 'fast2':
+        return {'label': 'Loading LoRAs', 'timing_phase': 'load', 'tier': 'fast2'}
     if name == 'lora_prepare':
         return {'label': 'Loading LoRAs', 'timing_phase': 'load',
-                **{key: event[key] for key in ('done', 'total') if key in event}}
+                **{key: event[key] for key in ('done', 'total', 'fast') if key in event}}
     if name in labels:
         phase = ('encoding' if name.startswith('encoding') or name.startswith('encoder_')
                  or name in ('conditioning_cache_hit', 'release_idle_cache') else
@@ -1418,13 +1525,8 @@ def upscale_frames(upscale_from, output_directory, *, source=None, environ=None,
     fallback = pool_fallback()
     if fallback is not None:
         state['multi_gpu_fallback'] = fallback
-    try:
-        from server import PromptServer
-        prompt_id = getattr(PromptServer.instance, 'last_prompt_id', None)
-        if isinstance(prompt_id, str) and 0 < len(prompt_id) <= 128:
-            state['comfy_prompt_id'] = prompt_id
-    except (ImportError, AttributeError):
-        pass
+    if (prompt_id := _request_id()) is not None:
+        state['comfy_prompt_id'] = prompt_id
     save(run / 'comfy-request.json', state)
     from .comfy_progress import REPORTS
     report_id = REPORTS.register(output)
@@ -1512,14 +1614,18 @@ def engine_environment(root, source, environ=None):
     return dict(environment(root, isolated_environment(root, source, environ)), PYTHONSAFEPATH='1')
 
 
+def _request_id():
+    """The id /prompt gave the video being made here; None for a long video's part or a run of the job store."""
+    from .job_record import running
+    identity = (running() or {}).get('id')
+    return identity if isinstance(identity, str) and 0 < len(identity) <= 128 else None
+
+
 def pool_fallback():
-    """Why this ComfyUI generates on one card although the launcher started it for the multi-GPU queue: the fixed
-    reason, the cards the last read found and how many reads were made (comfy_pool._single_card); None otherwise."""
-    try:
-        from server import PromptServer
-        value = getattr(PromptServer.instance, '_freevideo_pool_fallback', None)
-    except ImportError:
-        return None
+    """Why FreeVideo generates on one card although the launcher started it for several: the fixed reason, the cards
+    the last read found and how many reads were made (engine_pool._single); None otherwise."""
+    from . import host
+    value = getattr(host.server(load=False), '_freevideo_pool_fallback', None)
     return dict(value) if isinstance(value, dict) else None
 
 
@@ -1530,11 +1636,59 @@ def request_level(fast_mode, base_steps, two_pass, refine_steps, step_cache, ups
                                                         mac=sys.platform == 'darwin', upscale=upscale_factor)
 
 
-def request_choice(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor, shown=None):
-    """The Quality level a request runs at, with the time the page showed beside Generate, for its report."""
+def asked_level(requested, fast_mode, base_steps, two_pass, refine_steps, step_cache, preview):
+    """The level a first-pass preview names for itself (generation.REQUESTED_LEVEL_KEY), when its settings are that
+    level's first pass; None otherwise. A preview samples at 2x whatever its level, so its own settings name Light."""
+    from . import tiers
+    if not preview or fast_mode is not None or requested not in tiers.TIERS:
+        return None
+    mac = sys.platform == 'darwin'
+    own = tiers.name_for(base_steps, two_pass, refine_steps, step_cache, mac=mac,
+                         upscale=tiers.upscale_factor(requested, mac))
+    return requested if own == requested else None
+
+
+def request_choice(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor, shown=None, level=None):
+    """The Quality level a request runs at (``level`` when the request named it), with the time the page showed
+    beside Generate, for its report."""
     from .diagnostic_resources import choice
-    level = request_level(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor)
+    level = level or request_level(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor)
     return choice(dict(shown if isinstance(shown, dict) else {}, level=level or 'custom'))
+
+
+RUN_FOLDER = re.compile(r'FreeVideo/\d{4}-\d\d-\d\d/[0-9a-f]{32}/video\.mp4')
+
+
+def stopped_run(output_directory, relative):
+    """The folder of a run of the same request that stopped, named by the run_folder it reported, or None when
+    there is nothing to continue (never started, removed, or not a run folder right under this output folder)."""
+    if not isinstance(relative, str) or not RUN_FOLDER.fullmatch(relative):
+        return None
+    root = Path(output_directory).resolve()
+    run = root / relative.rsplit('/', 1)[0]
+    if run.is_symlink() or not run.is_dir() or run.resolve() != run:
+        return None
+    return run
+
+
+def _same_request(run, prompt, seed, canvas):
+    """The stopped run was made from these words, this seed and this size and length (what the folder recorded
+    when it started)."""
+    try:
+        state = json.loads((run / 'comfy-request.json').read_text(encoding='utf-8'))
+        shape = lambda value: {key: value.get(key) for key in ('width', 'height', 'frames')} if isinstance(value, dict) else None
+        return (isinstance(state, dict) and state.get('seed') == seed and shape(state.get('geometry')) == shape(canvas)
+                and (run / 'prompt.txt').read_text(encoding='utf-8') == prompt)
+    except (OSError, ValueError):
+        return False
+
+
+def _finished(output):
+    try:
+        report = json.loads(output.with_suffix('.request.json').read_text(encoding='utf-8'))
+        return report.get('success') is True and output.is_file() and output.stat().st_size > 0
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 # What the node's Upscale size, a text input, may name; empty means an ordinary generation.
@@ -1548,7 +1702,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
              prompt_rewrite_report=None, preview=False, refine_from=None, report_extra=None,
              continue_from=None, frames=None, first_frame_reference=False, voice_reference=False, hide_tail=False,
              step_cache=None, upscale_factor=2, allow_empty_prompt=False, upscale_from=None, upscale_to=None,
-             fast_mode=None, shown_estimate=None):
+             fast_mode=None, shown_estimate=None, resume_run=None, requested_level=None, region_edit=None):
     from .comfy_environment import NOT_DISPATCHED, control_process
     # Not only under the first `continue_from` check: the second pass of a preview takes continue_from from the
     # preview's saved command further down, and the checks after that use this name too.
@@ -1591,6 +1745,10 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     # settings, before a preview holds the upscale at 2; a custom plan names none. A preview's second pass keeps the
     # level its preview was asked with.
     level = request_level(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor)
+    # A preview whose graph does not carry its level's factor (the Agent's, agent/spec.py) names that level itself;
+    # it is taken when these settings are that level's first pass. It changes no setting of the run.
+    asked = asked_level(requested_level, fast_mode, base_steps, two_pass, refine_steps, step_cache, preview)
+    level = asked or level
     upscale = None
     if refine_from:
         # An upscale continues the preview's own request: its prompt, seed,
@@ -1709,16 +1867,24 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             and (export_inputs is None or getattr(export_inputs, 'text_only', False) is True)):
         from .output_settings import command_option
         try:
-            request_identity = stopped_run.identity(source, prompt=prompt, width=width, height=height, seconds=seconds,
+            request_identity = stopped_text.identity(source, prompt=prompt, width=width, height=height, seconds=seconds,
                 frames=frames, seed=seed, base_steps=base_steps, refine_steps=refine_steps, step_cache=step_cache,
                 upscale_factor=upscale_factor, hide_tail=bool(hide_tail), allow_empty_prompt=allow_empty_prompt is True,
                 resources=resources, output=command_option(root), python=machine['python'], root=str(root))
         except OSError:
             pass
-    run = stopped_run.find(output_directory, request_identity) if request_identity else None
+    run = stopped_run(output_directory, resume_run) if resume_run else None
+    if run is not None and (_finished(run / 'video.mp4') or not _same_request(run, prompt, seed, canvas)):
+        # A finished work is never written into, nor handed back without the full request check (the saved-result
+        # lookup below does that); another request's folder (a new seed, other words or size) is not continued.
+        # A new folder then. What the engine continues from is checked again against the whole request.
+        run = None
+    if run is None and request_identity:
+        # No folder was named: a stopped run of this identical text-only request, if there is one.
+        run = stopped_text.find(output_directory, request_identity)
     resuming = run is not None
     if resuming:
-        stopped_run.set_aside(run)
+        stopped_text.set_aside(run)
     else:
         run = Path(output_directory).resolve() / 'FreeVideo' / time.strftime('%Y-%m-%d', time.gmtime()) / uuid.uuid4().hex
         run.mkdir(parents=True, exist_ok=False)
@@ -1747,6 +1913,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         command += ['--fast-mode', fast_mode]
     if two_pass and upscale_factor != 2:
         command += ['--upscale-factor', '%g' % upscale_factor]
+    if region_edit is not None:
+        command += ['--region-edit', json.dumps(region_edit)]
     if frames is not None:
         position = command.index('--seconds')
         command[position:position + 2] = ['--frames', str(frames)]
@@ -1757,7 +1925,10 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         if voice_reference:
             command.append('--voice-reference')
         if continuation is not None and not upscale:
-            from .continuation import persist_snapshot
+            from .continuation import persist_snapshot, remove_snapshot
+            if resuming:
+                # The stopped run's copy of the same request's ending; written again, read-only.
+                remove_snapshot(run / 'continuation-source.safetensors')
             continuation = persist_snapshot(continuation, run / 'continuation-source.safetensors')
             command += ['--continuation-snapshot', continuation['snapshot'],
                         '--continuation-snapshot-sha256', continuation['snapshot_sha256']]
@@ -1783,14 +1954,9 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     fallback = pool_fallback()
     if fallback is not None:
         state['multi_gpu_fallback'] = fallback
-    # ComfyUI's id of the request that made this work, so deleting the work also removes ComfyUI's record of it.
-    try:
-        from server import PromptServer
-        prompt_id = getattr(PromptServer.instance, 'last_prompt_id', None)
-        if isinstance(prompt_id, str) and 0 < len(prompt_id) <= 128:
-            state['comfy_prompt_id'] = prompt_id
-    except (ImportError, AttributeError):
-        pass
+    # The id of the request that made this work, so deleting the work also removes the history's record of it.
+    if (prompt_id := _request_id()) is not None:
+        state['comfy_prompt_id'] = prompt_id
     if preview:
         state['preview'] = True
     if upscale:
@@ -1799,7 +1965,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         state['upscaled_work'] = str(work[0])
     from .diagnostic_resources import encoder_prewarm as prewarm_summary
     state['encoder_prewarm'] = prewarm_summary(encoder_prewarm)
-    chosen = request_choice(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor, shown_estimate)
+    chosen = request_choice(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor, shown_estimate,
+                            level=asked)
     if chosen:
         state['choice'] = chosen
     save(run / 'comfy-request.json', state)
@@ -1808,7 +1975,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         whole_progress = WholeVideoProgress.for_request(machine, canvas, output_directory,
             base_steps=base_steps, refine_steps=refine_steps, two_pass=two_pass,
             preview=preview, upscale=bool(upscale), encoder_prewarm=state['encoder_prewarm'],
-            step_cache=None if upscale else step_cache, upscale_factor=upscale_factor)
+            step_cache=None if upscale else step_cache, upscale_factor=upscale_factor, fast=fast_mode)
     except Exception:
         # A progress estimate cannot prevent generation, even without its parameters.
         try:
@@ -1816,6 +1983,15 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         except Exception:
             whole_progress = _PlainProgress()
     whole_progress = _SafeProgress(whole_progress)
+    # The same request as the last one that finished (its size, length, steps and modes): that one's sampling plan and
+    # what the resident worker has kept since stand for this one from its first message, so a warm request is not first
+    # shown a cold one's time left (acceptance M2); the plan and the decisions read below confirm or correct them.
+    early_settings = json.dumps(dict(fast=fast_mode, canvas={key: canvas.get(key) for key in ('width', 'height', 'frames')},
+                                     steps=[base_steps, refine_steps, bool(two_pass)], step_cache=step_cache,
+                                     scale=upscale_factor, preview=bool(preview), upscale=bool(upscale)),
+                                sort_keys=True, default=str)
+    if fast_mode is None and _LAST_ENGINE.get('early') == early_settings:
+        whole_progress.configure(plan=_LAST_ENGINE.get('plan'), sampled=_LAST_ENGINE.get('sampled'), kept=_kept_so_far())
     from .comfy_progress import REPORTS
     report_id = REPORTS.register(output)
     if interrupted_runs.note(state, report_id):
@@ -1853,7 +2029,10 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         if progress and heartbeat:
             progress(heartbeat)
     try:
-        send_progress({'label': 'Preparing video'})
+        # The first message also names where this run keeps its work: a run started again after FreeVideo stopped
+        # names it as resume_run.
+        send_progress({'label': 'Preparing video', 'run_folder': output.relative_to(Path(output_directory).resolve()).as_posix(),
+                       **({'resumed': True} if resuming else {})})
         if interrupted:
             interrupted()
         extra = {}
@@ -1883,6 +2062,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                     from .encoder_prewarm import IDLE
                     from .resident_process import OWNER, ENV
                     IDLE.stop()
+                    from .steward import STEWARD
+                    STEWARD.make_room('upscale')
                     OWNER.release('depth_reference')
                     environment.pop(ENV, None)
                 extra = dict(extra, media=prepare_media(extra['media'], root=root, machine=machine,
@@ -2027,18 +2208,32 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             send_progress({'reset': True, 'label': 'Preparing video'})
         whole_progress.configure(plan=planned, media=extra.get('media', {}),
                                  conditioning=bool(extra.get('conditioning')), sampled=sampled)
-        send_progress({'label': 'Preparing %.3f s video + audio · %d × %d' %
-                       (canvas['seconds'], width, height)})
         if release_models:
             release_models()
         state['encoder_prewarm'] = prewarm_summary(encoder_prewarm)
-        if machine.get('device_backend') != 'mps' and (source/'freevideo_engine'/'resident_worker.py').is_file():
+        # What this request asks of the video model; the resident worker serves it with the engine it kept only when
+        # the last request asked the same (resident_models.engine_key: model, LoRAs, size and settings).
+        engine_settings = json.dumps(dict(fast=fast_mode, sampled=sampled, loras=(extra.get('media') or {}).get('loras'),
+                                          steps=[base_steps, refine_steps, bool(two_pass)], step_cache=step_cache,
+                                          scale=upscale_factor, preview=bool(preview), upscale=bool(upscale)),
+                                     sort_keys=True, default=str)
+        resident = machine.get('device_backend') != 'mps' and (source/'freevideo_engine'/'resident_worker.py').is_file()
+        if resident:
             from .resident_process import OWNER, ENV
             # Whether the models were kept for this request or released, and why.
             state['resident_since_last'] = OWNER.take_decisions()
-            whole_progress.configure(kept={role for row in state['resident_since_last'] if isinstance(row, dict)
-                                           and row.get('action') == 'kept' and isinstance(row.get('held'), list)
-                                           for role in row['held'] if isinstance(role, str)})
+            kept = {role for row in state['resident_since_last'] if isinstance(row, dict)
+                    and row.get('action') == 'kept' and isinstance(row.get('held'), list)
+                    for role in row['held'] if isinstance(role, str)}
+            if _LAST_ENGINE.get('settings') != engine_settings:
+                # A kept engine built for other settings is loaded again (the loaded event then says so). The fastest
+                # mode's engine is kept like the others now (its LoRA is part of the engine's key): two in a row on
+                # fv2 12-18 loaded in 0.1-0.3 s.
+                kept.discard('engine')
+            whole_progress.configure(kept=kept)
+        send_progress({'label': 'Preparing %.3f s video + audio · %d × %d' %
+                       (canvas['seconds'], width, height)})
+        if resident:
             if environment.get('FREEVIDEO_KEEP_MODELS', 'auto').lower() in ('0', 'off', 'false'):
                 OWNER.close()
                 environment.pop(ENV, None)
@@ -2073,6 +2268,13 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                     request_repair(changed)
                 from .locking import own_holders
                 raise RuntimeError(generation_failure(run, process.returncode, repair=hint, own_holders=own_holders()))
+        _LAST_ENGINE.update(settings=engine_settings, early=early_settings, plan=planned, sampled=sampled)
+        try:
+            # The next request's first estimate starts from this video's own times.
+            from .effort_forecast import refresh_context
+            refresh_context(output_directory, machine)
+        except Exception:
+            logging.debug('[FreeVideo] The progress history could not be read again.', exc_info=True)
         report = json.loads(output.with_suffix('.request.json').read_text(encoding='utf-8'))
         engine = json.loads(output.with_suffix('.engine.json').read_text(encoding='utf-8'))
         if hide_tail_frames and report.get('hide_tail') == dict(requested=True, used=False, reason='too_long'):
@@ -2112,6 +2314,10 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             # return earlier and retain their historical report byte for byte.
             report.update(report_extra)
             save(output.with_suffix('.request.json'), report)
+        # The video is made and checked (its metadata is written into it later by replacing the whole file): a restart
+        # from here on lists it as made, not as interrupted (interrupted_runs.sweep).
+        state['output_saved'] = True
+        save(run / 'comfy-request.json', state)
         if continue_from is not None:
             receipt = engine.get('continuation') or {}
             if continuation is None and receipt:
@@ -2136,7 +2342,10 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             state['workflow_in_video'] = embed_comfy_metadata(output, **comfy_metadata, **timing)
         # The MP4 is saved and checked; its uncompressed frames and audio are no longer read.
         from .comfy_library import release_decoded, release_later
-        state['decoded_release'] = release_decoded(run)
+        if os.environ.get(KEEP_DECODED) == '1':
+            state['decoded_release'] = dict(freed_bytes=0, left=[], skipped='kept_for_comparison')
+        else:
+            state['decoded_release'] = release_decoded(run)
         if state['decoded_release']['left']:
             try:
                 release_later(output_directory)

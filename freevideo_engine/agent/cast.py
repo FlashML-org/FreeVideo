@@ -29,7 +29,7 @@ LABELS = schema.LABELS
 EDITABLE = ('name', 'description', 'images', 'voice')
 MAX_IMAGES = 6
 MAX_CANDIDATES = 6
-MAX_LORAS = 8
+MAX_LORAS = 32
 MAX_RECEIPTS = 64
 # The FreeVideo input files that cards the user deleted named, by private_store token, with the time noted.
 RELEASED = 'released.json'
@@ -179,6 +179,22 @@ def thumbnail(card):
     images = card['images']
     # The close-up when the card has one, else the front picture; shown small, a full-length picture is only a coat.
     chosen = next((row for label in ('face', 'front') for row in images if row['label'] == label), images[0] if images else None)
+    return media_view(chosen['media']) if chosen else None
+
+
+def face_view(card):
+    """The card's close-up (the picture labelled face) as a media view, or None when it has none."""
+    chosen = next((row for row in card.get('images') or [] if row.get('label') == 'face'), None)
+    return media_view(chosen['media']) if chosen else None
+
+
+def full_view(card):
+    """The card's whole picture as a media view, or None without pictures: the front picture, else its first picture
+    that is not the close-up (face), else the close-up when it is the only kind there is. What a picture of the card
+    cropped from the top shows, where thumbnail() gives the close-up first."""
+    images = card.get('images') or []
+    whole = [row for row in images if row.get('label') != 'face']
+    chosen = next((row for row in images if row.get('label') == 'front'), (whole or images or [None])[0])
     return media_view(chosen['media']) if chosen else None
 
 
@@ -369,17 +385,17 @@ class Cast:
             # page) names them. The scan reads every record, so it runs beside the request.
             threading.Thread(target=self._release_now, args=(tokens, since), name='freevideo-card-files', daemon=True).start()
 
-    def _release_now(self, tokens, since):
+    def _release_now(self, tokens, since=None):
         try:
-            from ..private_refs import release_tokens, user_directory
+            from ..private_refs import canvas_path, release_tokens, user_directory
             try:
-                from server import PromptServer
-                queue = PromptServer.instance.prompt_queue
+                from .. import host
+                queue = host.server().prompt_queue
             except (ImportError, AttributeError):
                 queue = None
             port = self.jobs.port
             release_tokens(dict(input_root=port.input_root, output_root=port.output_root, user_root=user_directory(),
-                                queue=queue, roots=[self.jobs.directory]), tokens, since=since)
+                                queue=queue, roots=[self.jobs.directory], canvas=canvas_path()), tokens, since=since)
         except Exception:
             logging.getLogger(__name__).warning('Could not remove the files of a deleted card', exc_info=True)
 
@@ -590,6 +606,14 @@ class Cast:
             if sheet is not None:
                 card['_sheet'] = sheet
         return view(card)
+
+    def pictures(self, identities):
+        """{card id: {'full': full_view, 'face': face_view}} for those of `identities` the library holds, read under its
+        lock: what a list of cards shows beside its rows, without reading each card whole (get() also builds a
+        character's sheet of views)."""
+        with self.changed:
+            cards = [self.records[i]['card'] for i in identities if isinstance(i, str) and i in self.records]
+            return {card['id']: dict(full=full_view(card), face=face_view(card)) for card in cards}
 
     def list(self, *, q=None, kind=None, origin=None, production=None, limit=50):
         with self.changed:

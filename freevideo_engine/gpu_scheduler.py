@@ -104,7 +104,9 @@ class Scheduler:
                 raise ValueError('Reprioritization must name every pending task once')
             self._pending = {identity: self._pending[identity] for identity in order}
 
-    def dispatch(self) -> list[tuple[Task, Device]]:
+    def dispatch(self, skip=()) -> list[tuple[Task, Device]]:
+        """skip: waiting tasks left out of this pass (a paused queue's, tasks/queue_hold.py): they keep their place,
+        take no device and do not hold back the ones after them."""
         with self._lock:
             if any(task.envelope is None for task, _ in self._running.values()):
                 return []
@@ -115,6 +117,8 @@ class Scheduler:
             for task in list(self._pending.values()):
                 if not free:
                     break
+                if task.id in skip:
+                    continue
                 if not all(dependency in self._succeeded for dependency in task.depends_on):
                     continue
                 if task.chain_id is not None and task.chain_id in chains:

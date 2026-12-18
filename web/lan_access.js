@@ -4,7 +4,6 @@ import {qrcodegen} from './qrcodegen.js';
 import {listenDialogKey} from './dialog_keys.js';
 import { skin } from './glass/library.js';
 import {userMessage} from './user_message.js';
-import {issueWithAsk} from './issue_button.js';
 import {CATALOG} from './i18n.js';
 const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = new URL('./lan_access.css', import.meta.url).href; document.head.append(css);
 const seenKey = 'freevideo.phone.opened';
@@ -62,9 +61,7 @@ export function createLanAccess(t, api) {
     try { seen = localStorage.getItem(seenKey) === '1'; } catch {}
     const windows = /Win/i.test(globalThis.navigator?.platform || globalThis.navigator?.userAgent || '');
     // The panel's one error line: why the last step failed (a lost connection, or FreeVideo's HTTP status).
-    // Each failure ends with the ask to send the report and "Report a problem".
-    const LAN_ISSUE = ['Phone access', '手机连接'];
-    function fail(text) { error.textContent = text; error.append(issueWithAsk(t, () => ({where: LAN_ISSUE, message: text}))); error.hidden = false; }
+    function fail(text) { error.textContent = text; error.hidden = false; }
     // A toolbar with a transform or blur becomes the frame of fixed children; take its offset back out so they sit by the button.
     function place(node, top, left) {
         node.style.right = ''; node.style.top = `${top}px`; node.style.left = `${left}px`;
@@ -85,13 +82,7 @@ export function createLanAccess(t, api) {
         const late = waiting && Date.now() - since >= openWait, pending = waiting && !late, shown = reason || (late ? 'late' : '');
         toggleButton.setAttribute('aria-checked', String(!!on)); toggleButton.disabled = writing || desired != null || unavailable;
         content.hidden = !on || !linked; starting.hidden = !pending;
-        problem.hidden = !shown;
-        // Written again only when the reason changes, so the report button keeps its state between renders.
-        if (problemText.dataset.shown !== shown) {
-            problemText.dataset.shown = shown; problemText.textContent = shown ? reasons[shown] : '';
-            if (shown === 'failed') problemText.append(issueWithAsk(t, () => ({where: LAN_ISSUE, message: reasons.failed, kind: state.reason || null})));
-        }
-        retry.disabled = writing; retry.hidden = unavailable;
+        problem.hidden = !shown; problemText.textContent = shown ? reasons[shown] : ''; retry.disabled = writing; retry.hidden = unavailable;
         starting.replaceChildren();
         if (pending && windows) {
             if (t('en', 'zh') === 'zh' && !CATALOG) { starting.append(document.createTextNode('Windows 会弹出确认框，'), el('br'), el('span', '', '请勾选“专用网络”，再点“允许访问”。')); }

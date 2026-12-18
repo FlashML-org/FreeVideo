@@ -284,3 +284,9 @@ def convert(text, seconds, speakers=None, offset=0, cut_words=()):
         label = '[Shot 1]' if index == 1 else '[Shot %d] At %s,' % (index, clock(shot['ms']))
         out.append(' '.join(part for part in (label, shot['open'], *shot['parts']) if part))
     return {'text': ' '.join(out), 'errors': errors, 'timed': True}
+
+
+def timed_text(text, seconds, cut_words=()):
+    """The converted text, or the text as typed when a line could not be read (web/timed_prompt.js timedText)."""
+    done = convert(text, seconds, cut_words=cut_words)
+    return text if done['errors'] else done['text']

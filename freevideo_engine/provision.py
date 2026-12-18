@@ -62,6 +62,23 @@ def verified(path, row, stamps, *, mode='auto', hf_directory=None, producer_rece
 
 # The other files a failed step names after its first error; the rest are counted.
 LISTED_UNREACHABLE = 5
+# Hundreds of small files are tried one after another, each through every source: with the network gone that takes
+# many minutes. Once a file could not be fetched from any source and no byte has arrived for this long, the step stops
+# and reports the network, keeping what is downloaded.
+NETWORK_GIVE_UP_SECONDS = 120.
+# A file no source could give while the network was down is tried again at the end of the step, once bytes have
+# arrived since it failed (the network is back): up to this many more rounds, then the step fails naming it.
+UNREACHABLE_ROUNDS = 2
+# What a source says when the connection itself is gone (network.download's classes); an HTTP answer, a wrong size or
+# a damaged file is not tried again.
+CONNECTION_LOST = frozenset(('dns', 'connect', 'timeout', 'reset', 'no-progress', 'proxy'))
+
+
+def connection_lost(error):
+    """Every source of a file failed because the connection was gone, not because of what a source answered."""
+    rows = getattr(error, 'package_attempts', None) or []
+    return bool(rows) and not getattr(error, 'integrity', False) and all(
+        row.get('error_class') in CONNECTION_LOST for row in rows)
 
 
 def raise_unreachable(errors):
@@ -234,6 +251,12 @@ def _models(plan, retained):
     # naming it (and how many more). Any other error (no space, a stop, a damaged file) stops at once,
     # and still names the files no source could provide before it.
     unreachable = []
+    # Which file each of those errors is for and when it came, and when a byte last arrived (any file).
+    failed, failed_at, arrived = {}, {}, [0.]
+
+    def unreachable_file(error, entry):
+        unreachable.append(error)
+        failed[id(error)], failed_at[id(error)] = entry, time.monotonic()
 
     def download_missing():
         networking = dict(plan.get('network', {}))
@@ -270,6 +293,7 @@ def _models(plan, retained):
             last_progress = [0.]
             def progress(done, total, speed, **extra):
                 check()
+                arrived[0] = time.monotonic()
                 if time.monotonic() - last_progress[0] >= 1:
                     emit('download_progress', description=path.name, done_bytes=done,
                          name=NAMES[family(row)][0],
@@ -307,6 +331,7 @@ def _models(plan, retained):
             # with the request preflight's verified resumable transfers, instead
             # of one transfer process per file.
             from concurrent.futures import FIRST_EXCEPTION, wait
+            moved = [time.monotonic()]   # when a byte last arrived or a file last finished
             def fetch(entry):
                 row, path, hf_directory, _ = entry
                 check()
@@ -322,6 +347,7 @@ def _models(plan, retained):
                 last = [0.]
                 def progress(done, size, speed, **_):
                     check()
+                    moved[0] = arrived[0] = time.monotonic()
                     if time.monotonic() - last[0] >= .5:
                         model_progress.update(row, phase='downloading', done=done, rate=speed)
                         last[0] = time.monotonic()
@@ -338,22 +364,53 @@ def _models(plan, retained):
                     raise
                 complete(row, path, dict(file_identity(path, row), method='full_content_hash_resumable_download'),
                          'download', 'download')
+                moved[0] = time.monotonic()
+            gave_up = False
             with ThreadPoolExecutor(max_workers=min(6, len(entries)), thread_name_prefix='sampling-download') as small_pool:
                 started = [small_pool.submit(fetch, entry) for entry in entries]
                 pending = set(started)
                 while pending:
-                    done, pending = wait(pending, return_when=FIRST_EXCEPTION)
-                    failed = [future for future in started if future in done and future.exception() is not None]
-                    unreachable.extend(future.exception() for future in failed
-                                       if isinstance(future.exception(), network.DownloadError)
-                                       and future.exception() not in unreachable)
-                    stop = next((future for future in failed
+                    done, pending = wait(pending, timeout=5, return_when=FIRST_EXCEPTION)
+                    lost = [future for future in started if future in done and future.exception() is not None]
+                    for future in lost:
+                        if isinstance(future.exception(), network.DownloadError) and future.exception() not in unreachable:
+                            unreachable_file(future.exception(), entries[started.index(future)])
+                    stop = next((future for future in lost
                                  if not isinstance(future.exception(), network.DownloadError)), None)
                     if stop is not None:
                         stopped.set()
                         for future in started:
                             future.cancel()
                         raise stop.exception()
+                    if unreachable and pending and time.monotonic() - moved[0] >= NETWORK_GIVE_UP_SECONDS:
+                        gave_up = True
+                        stopped.set()
+                        for future in started:
+                            future.cancel()
+                        break
+            if gave_up:
+                raise_unreachable(unreachable)
+
+        def try_again():
+            # The network came back after these files failed (bytes have arrived since): fetch them again, the small
+            # tables together as before and the large files one after another, before the step names any of them.
+            for _ in range(UNREACHABLE_ROUNDS):
+                entries = [failed.get(id(error)) for error in unreachable]
+                if (not entries or None in entries or not all(map(connection_lost, unreachable))
+                        or arrived[0] <= min(failed_at[id(error)] for error in unreachable)):
+                    break
+                unreachable.clear()
+                emit('download_retry_unreachable', files=len(entries))
+                again = [entry for entry in entries if entry[0].get('sampling_file')]
+                if again:
+                    download_small(again)
+                for entry in entries:
+                    if not entry[0].get('sampling_file'):
+                        try:
+                            download_one(entry)
+                        except network.DownloadError as error:
+                            unreachable_file(error, entry)
+            raise_unreachable(unreachable)
         small = [entry for entry in missing if entry[0].get('sampling_file')]
         large = [entry for entry in missing if not entry[0].get('sampling_file')]
         if small:
@@ -369,15 +426,15 @@ def _models(plan, retained):
                 try:
                     download_one(entry)
                 except network.DownloadError as error:
-                    unreachable.append(error)
-            raise_unreachable(unreachable)
+                    unreachable_file(error, entry)
+            try_again()
             return
         # Do not turn this into an unbounded file pool: each transfer child
         # has its own native range buffers and process guard. Two slots are
         # enough to overlap network I/O with the previous file's final hash.
         condition = threading.Condition()
         entries = iter(large)
-        futures, state = set(), {'active': 0, 'finished': 0, 'error': None}
+        futures, state, owner = set(), {'active': 0, 'finished': 0, 'error': None}, {}
         pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='model-download')
 
         def submit_next():
@@ -393,6 +450,7 @@ def _models(plan, retained):
                 # its final integrity check is still running. It may submit
                 # the next file to the second slot.
                 future = pool.submit(download_one, entry, submit_next)
+                owner[future] = entry
                 futures.add(future)
                 future.add_done_callback(finished)
                 return True
@@ -410,7 +468,7 @@ def _models(plan, retained):
                 state['active'] -= 1
                 state['finished'] += 1
                 if isinstance(error, network.DownloadError) and state['error'] is None:
-                    unreachable.append(error)
+                    unreachable_file(error, owner.get(future))
                     error = None  # the next file goes on; the step fails once all are done
                 if error is not None and state['error'] is None:
                     state['error'] = error
@@ -429,13 +487,13 @@ def _models(plan, retained):
                     condition.wait(.2)
             if state['error'] is not None:
                 raise state['error']
-            raise_unreachable(unreachable)
         finally:
             if state['error'] is not None:
                 stopped.set()
             for future in futures:
                 future.cancel()
             pool.shutdown(wait=True, cancel_futures=True)
+        try_again()
     # One bounded disk verifier plus a bounded native multi-connection
     # downloader. Same-file SDK concurrency and its live RAM guard remain
     # unchanged; file_workers only overlaps separate files.

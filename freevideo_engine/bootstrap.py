@@ -168,39 +168,28 @@ def setup_memory_failure(pressure):
     return detail + ' Downloaded files are retained.'
 
 
-def reinstall_download_bytes(dependencies, system, *, root=None, frontend_python=None, disk_mode='normal'):
+def reinstall_download_bytes(dependencies, system, *, root=None, disk_mode='normal'):
     """Bytes setup downloads again to replace missing or changed files: the pinned
     Windows wheel (torch_download), elsewhere the package's installed size, an
     upper bound for its wheel. Marks each engine environment's damaged packages."""
     from .environments import ENVIRONMENTS, environment_spec
-    from .runtime_libraries import damaged, incomplete, installed_bytes, missing_packages
+    from .runtime_libraries import damaged, installed_bytes, missing_packages
     from .torch_download import select
     total = 0
     seen = set()
     environments = [] if system == 'Darwin' else [(name, row, False) for name, row in dependencies.items()]
-    if frontend_python:
-        # comfy_host matches the engine Python's packages after engine repair.
-        name = 'unified' if 'unified' in dependencies else 'engine'
-        environments.append((name, dict(python=str(frontend_python), exists=Path(frontend_python).is_file()), True))
-    for name, row, frontend in environments:
+    for name, row, _ in environments:
         if not row.get('exists'):
             continue
         row['damaged'] = broken = damaged(row['python'])
-        if frontend:
-            broken = sorted(set(broken + incomplete(row['python'])))
-        else:
-            # Setup puts back pinned packages whose files are gone (Setup.repairing).
-            broken = sorted(set(broken + missing_packages(row['python'], constraints_file(name, system))))
+        # Setup puts back pinned packages whose files are gone (Setup.repairing).
+        broken = sorted(set(broken + missing_packages(row['python'], constraints_file(name, system))))
         pins = (environment_spec(name, system) if name in ENVIRONMENTS else {}) if system == 'Windows' else ENVIRONMENTS.get(name, {})
         wheels = {w['package']: w for w in (select(pins['torch'], pins['cuda']) or [])} if system == 'Windows' and pins else {}
         for package in broken:
             wheel = wheels.get(package)
             if wheel is None:
                 total += installed_bytes(row['python'], package)
-                continue
-            if frontend and disk_mode == 'extreme':
-                # Engine setup clears these wheels before the launcher repairs ComfyUI.
-                total += wheel['bytes']
                 continue
             key = (wheel['package'], wheel['version'])
             if key in seen:
@@ -803,9 +792,18 @@ def plan(args, *, local_progress=None, stage=None):
     if sampling_caches is None:
         sampling_caches = prior['sampling_caches'] if isinstance(prior.get('sampling_caches'), bool) else not saved.get('ready')
     sampling_caches = bool(sampling_caches)
-    only_image = getattr(args, 'only', 'all') == 'image'
+    only = getattr(args, 'only', 'all')
+    # 'engine' is a first start: the packages and GPU kernel checks, no model file at all (the text encoder included); models come afterwards, one by one.
+    only_engine = only == 'engine'
+    only_image = only in ('image', 'engine')
+    if only_engine and saved.get('ready') and saved.get('video_model') is not False:
+        # The machine record would lose the video model's cache and say it is not installed (its files stay).
+        errors.append('The video model is installed in this folder; an engine-only setup would hide it. '
+                      'Run the full setup instead.')
     image_group = image_download = None
-    if only_image:
+    if only_engine:
+        image_download = 0
+    elif only_image:
         from .image_gen import image_pack
         # Without a choice, a setup run again keeps the image model it installed before.
         image_group = image_pack.first_group(getattr(args, 'image_choice', None)
@@ -908,7 +906,7 @@ def plan(args, *, local_progress=None, stage=None):
             mismatches.setdefault(key, record)
     replace_models = []
     reserved = set()
-    if only_image:
+    if image_group:
         # The shared text encoder (the video model's file too) that a picture-only setup would otherwise refuse to
         # touch: a file that differs is listed for the review like any model, and replaced only after it.
         for row in image_pack.rows(group=image_group):
@@ -973,33 +971,25 @@ def plan(args, *, local_progress=None, stage=None):
     environment_gib = environment_allowance_gib(dependencies, mac=mac_target, layout=layout, python_version=python_version,
                                                 linux=linux_target)
     extra = (0 if reuse_cache or prepared else 52) + environment_gib + (ENVIRONMENT_MARGIN_GIB if linux_target else 10)
-    frontend = None
-    if getattr(args, 'frontend_root', None):
-        frontend = dict(root=str(args.frontend_root.expanduser().resolve()),
-                        separate=args.frontend_separate, download=args.frontend_download)
-    from .install_disk import budget as disk_budget, frontend_gib as frontend_allowance_gib
+    from .install_disk import budget as disk_budget
     reviewed = (json.loads(Path(args.approved_plan).read_text(encoding='utf-8'))
                 if getattr(args, 'approved_plan', None) else saved)
     disk_plan = disk_budget(groups, root, extra,
         eligible=bool(windows_target and layout == 'unified' and (reuse_cache or prepared)
                       and getattr(args, 'model_downloader', 'auto') != 'xet'),
-        environments_ready=environments_ready, frontend=frontend,
+        environments_ready=environments_ready,
         keep_extreme=reviewed.get('disk_mode') == 'extreme',
-        frontend_gib=frontend_allowance_gib(root, frontend['root'], mac_target, linux_target) if frontend else disk_space.frontend_gib(mac_target, linux_target),
         cache=root / 'downloads' / 'uv-cache', cache_gib=environment_gib)
     extra = disk_plan['environment_cache_safety_gib']
     errors.extend(disk_plan['errors'])
-    # A repair also reinstalls what is damaged in the ComfyUI environment the launcher made.
-    frontend_python = getattr(args, 'frontend_repair_python', None)
     if stage:
         stage('Checking the environment')
     package_download_bytes = reinstall_download_bytes(dependencies, system, root=root,
-        frontend_python=str(frontend_python.expanduser().absolute()) if frontend_python else None,
         disk_mode=disk_plan['mode'])
     if mac_target:
-        errors.extend(disk_space.problem_messages([root, model_dir, encoder_dir] + ([frontend['root']] if frontend else [])))
+        errors.extend(disk_space.problem_messages([root, model_dir, encoder_dir]))
     elif not windows_target:
-        errors.extend(disk_space.problem_messages([root] + ([frontend['root']] if frontend else []), [model_dir, encoder_dir]))
+        errors.extend(disk_space.problem_messages([root], [model_dir, encoder_dir]))
     if reuse_cache and not cache_compatible(reuse_cache, **cache_format):
         errors.append('--cache must contain a prepared FP8 cache compatible with this GPU scale format.')
     from .download_settings import read as download_preferences
@@ -1036,7 +1026,7 @@ def plan(args, *, local_progress=None, stage=None):
     value = {'schema_version': 1, 'engine_version': __version__, 'root': str(root), 'inventory': snapshot, 'policy_estimate': None,
             'installation_resources': resources,
             'storage': storage,
-            'disk_mode': disk_plan['mode'], 'disk_policy': disk_plan, 'frontend': frontend,
+            'disk_mode': disk_plan['mode'], 'disk_policy': disk_plan,
             'storage_preparation': ('Download verified slim %s weights and fixed AdaLN tables; no original transformer or local conversion'
                                     % prepared_precision(prepared)
                                     if prepared else 'Stream CPU merge directly to FP8 groups; no complete BF16 intermediate cache'),
@@ -1073,7 +1063,7 @@ def plan(args, *, local_progress=None, stage=None):
                                 if snapshot.get('git_found') else '')),
             'wheel_cache': str(Path(getattr(args, 'wheel_cache', None) or saved.get('wheel_cache') or root / 'wheels').expanduser().resolve()),
             'rebuild_sage': getattr(args, 'rebuild_sage', False),
-            'only': 'image' if only_image else 'all', 'image_group': image_group,
+            'only': only if only_image else 'all', 'image_group': image_group,
             'model_download_bytes': (image_download if only_image else
                                      sum(r['bytes'] for r in files) - present - (local_reuse or {}).get('reused_bytes', 0)),
             'package_download_bytes': package_download_bytes,
@@ -1085,7 +1075,7 @@ def plan(args, *, local_progress=None, stage=None):
             'first_generation_note': 'Portable AdaLN tables follow model weights and the exact schedule, across GPUs and Torch/CUDA versions. New schedules or modulation-changing LoRAs require preparation. Existing environments stay on disk when switching.',
             'estimates_are_not_capacity_guarantees': True, 'errors': errors, 'warnings': warnings,
             'steps': ['Install isolated uv/Python and ' + ('one shared CUDA environment' if layout == 'unified' else 'two CUDA environments'),
-                      'Clone the tested versions of VDN, patched Diffusers and the native H3 text-encoder library',
+                      'Clone the tested versions of VDN and patched Diffusers',
                       'Install verified Windows Triton / Sage2 wheels' if windows_target else 'Install a local CUDA compiler and build Sage2 for the detected GPU only',
                       'Download and verify the tested base, eight-step checkpoint and encoder weights',
                       'Prepare or verify the architecture-compatible FP8 cache',
@@ -1276,7 +1266,7 @@ def confirmed(args, value, ask=input, ui=None):
         model_repair.reuse_names(value.get('replace_models', []), reviewed.get('replace_models', []))
         value['replace_models_text'] = {language: model_repair.review_lines(value.get('replace_models', []), zh=language == 'zh')
                                         for language in ('en', 'zh')}
-        keys = ('root', 'engine_version', 'environment_layout', 'model_dir', 'encoder_dir', 'vram_gib', 'ram_gib', 'reuse_cache', 'storage', 'storage_cleanup', 'model_downloader', 'prepared_model', 'prepared_format', 'model_source', 'disk_mode', 'frontend', 'sampling_caches')
+        keys = ('root', 'engine_version', 'environment_layout', 'model_dir', 'encoder_dir', 'vram_gib', 'ram_gib', 'reuse_cache', 'storage', 'storage_cleanup', 'model_downloader', 'prepared_model', 'prepared_format', 'model_source', 'disk_mode', 'sampling_caches')
         changed = any(reviewed.get(key) != value.get(key) for key in keys)
         changed |= reviewed.get('replace_models', []) != value.get('replace_models', [])
         changed |= reviewed.get('device_backend') != value.get('device_backend')
@@ -1423,7 +1413,6 @@ def setup_task(label):
             break
     tasks = {
         'release-package-cache': ('Release installation cache', 'Installed components and models are kept'),
-        'space-saving-comfy': ('Prepare ComfyUI', 'Finish the environment before downloading models'),
         'python': ('Install Python', 'Download and prepare the private Python runtime'),
         'python-bootstrap-reuse': ('Use existing Python', 'Check the Python already prepared by the launcher'),
         'venv': ('Create Python environment', 'Prepare an isolated environment for FreeVideo'),
@@ -1878,9 +1867,6 @@ class Installer:
         # It can fetch the exact source trees while large Torch wheels download.
         task('vdn-source', lambda: self.command('vdn-source', [sys.executable, '-c',
             INSTALLED_ONLY + 'from freevideo_engine.install import install; install()']), after=('git',))
-        task('encoder-source', lambda: self.clone('h3-text-encoder',
-            self.spec['encoder']['comfy_url'], self.spec['encoder']['comfy_commit'],
-            sparse=['/comfy/', '/utils/', '/folder_paths.py', '/node_helpers.py', '/LICENSE']), after=('git',))
         pythons = {}
         for name in environment_names(self.layout):
             spec = environment_spec(name, self.system)
@@ -1975,7 +1961,9 @@ class Installer:
              (name + '-torch',), ('environment:' + name,))
         # Enqueue downloads as soon as their SDKs exist, before waiting for
         # source setup, encoder checks or acceleration compilation.
-        if self.plan.get('only') == 'image':
+        if self.plan.get('only') == 'engine':
+            task('models', self.install_engine_only, ('runtime',))
+        elif self.plan.get('only') == 'image':
             task('models', self.install_image_only, ('runtime',))
         else:
             task('models', lambda: self.command('models', [python, '-m', 'freevideo_engine.provision',
@@ -1991,14 +1979,11 @@ class Installer:
                 self.packages('encoder-engine', [uv, 'pip', 'install', '--python', encoder_python, '--no-deps', '-e', SOURCE])
             task('encoder-runtime', encoder_packages, ('encoder-torch',), ('environment:encoder',))
             encoder_after = 'encoder-runtime'
-        comfy = self.root / 'vendor' / 'h3-text-encoder'
-        task('encoder-check', lambda: self.command('encoder-library-check', [encoder_python, '-m',
-            'freevideo_engine.encode_worker', '--comfy-root', comfy, '--check-library']),
-             (encoder_after, 'encoder-source'), ('environment:unified' if self.layout == 'unified' else 'environment:encoder',))
+        comfy = self.root / 'vendor' / 'h3-text-encoder'  # no longer installed; kept until the scheduler drops comfy_root
         if self.system == 'Windows':
             task('windows-check', lambda: self.command('windows-runtime-check', [python, '-c',
                 'from freevideo_engine.vc_runtime import require_in_child; require_in_child(); '
-                'import torch,triton,safetensors,comfy_kitchen,comfy_aimdo; '
+                'import torch,triton,safetensors; '
                 'assert torch.cuda.is_available(), "CUDA unavailable; check NVIDIA driver and Windows DLL errors above"; '
                 'print("Windows runtime imports passed; GPU kernel probes follow")']), ('runtime',), ('environment:' + name,))
         overlap = (self.plan.get('model_transfer') or {}).get('overlap_build', True)
@@ -2007,18 +1992,16 @@ class Installer:
              ('environment:' + name,))
         if self.plan.get('disk_mode') == 'extreme':
             # Finish all environments before models occupy most of the disk.
-            # In particular retain the uv cache until ComfyUI has reused it.
             tasks['sage']['after'] = ('runtime', 'git')
             prerequisites = tuple(key for key in tasks if key != 'models')
-            frontend = self.plan.get('frontend') or {}
-            if frontend.get('separate'):
-                task('frontend', lambda: self.command('space-saving-comfy',
-                    [python, '-m', 'freevideo_engine.comfy_host', '--root', self.root,
-                     '--comfy', frontend['root'], '--setup-plan', self.run_dir / 'plan.json']), prerequisites)
-                prerequisites = ('frontend',)
             task('package-cache', lambda: self.release_package_cache(uv), prerequisites)
             tasks['models']['after'] = ('package-cache',)
         return tasks, pythons, comfy
+
+    def install_engine_only(self):
+        """A first start installs no model: only the text-encoder folder map the shared encoder opens at start-up,
+        so a model added from the page afterwards is found."""
+        self.write_encoder_paths()
 
     def install_image_only(self):
         """The chosen image model's weights, for a first installation that skips the video model."""
@@ -2642,7 +2625,7 @@ class Installer:
             'encoder_model_root': self.plan['encoder_dir'], 'wheel_cache': self.plan['wheel_cache'],
             'base': str(Path(self.plan['model_dir']) / 'h3-base'),
             'checkpoint': str(Path(self.plan['model_dir']) / 'stage-dmd-step-250'),
-            **({'video_model': False, 'image_group': self.plan['image_group']} if self.plan.get('only') == 'image' else
+            **({'video_model': False, **({'engine_only': True} if self.plan.get('only') == 'engine' else {}), **({'image_group': self.plan['image_group']} if self.plan.get('image_group') else {})} if self.plan.get('only') in ('image', 'engine') else
                {'cache': json.loads(prepared.read_text(encoding='utf-8'))['cache']}),
             'encoder': self.spec['models']['encoder_file'].split('/')[-1],
             'model_paths': str(self.root / 'encoder-paths.yaml'),
@@ -2669,7 +2652,7 @@ class Installer:
         if receipt is None:
             self.command('kernels', [python, '-m', 'freevideo_engine', 'doctor', '--probe',
                                           *(['--require-paths'] if paths else []),
-                                          *(['--without-video-models'] if paths and self.plan.get('only') == 'image' else []), '--out', kernel_report])
+                                          *(['--without-video-models'] if paths and self.plan.get('only') in ('image', 'engine') else []), '--out', kernel_report])
         else:
             save(kernel_report, receipt)
             self.ui.event('setup_cache', key='kernels', detail='Reused matching GPU kernel checks')
@@ -2677,7 +2660,7 @@ class Installer:
                 # The receipt may come from the precheck, which does not look at the model folders.  Check only the
                 # folders now (no probe, so the receipt stays as it is); a missing one fails this step as a fresh run would.
                 self.command('kernels', [python, '-m', 'freevideo_engine', 'doctor', '--require-paths',
-                                              *(['--without-video-models'] if self.plan.get('only') == 'image' else []),
+                                              *(['--without-video-models'] if self.plan.get('only') in ('image', 'engine') else []),
                                               '--out', Path(kernel_report).with_name('kernel-paths.json')])
 
     def record_kernel_validation(self, results, kernel_report):
@@ -2746,7 +2729,7 @@ class Installer:
         python, encoder_python = self.pythons['engine'], self.pythons['encoder']
         prepared = self.run_dir / 'prepared.json'
         self.ui.phase('Optimize model storage', total - 3, total)
-        image_only = self.plan.get('only') == 'image'
+        image_only = self.plan.get('only') in ('image', 'engine')
         if not image_only:
             self.command('prepare', [python, '-m', 'freevideo_engine.provision', '--plan', self.run_dir / 'plan.json',
                                     '--prepare', '--out', prepared])
@@ -2884,18 +2867,67 @@ def main(argv=None):
             prepare_end(ui, False)
 
 
-def install_image_model(engine_root, model_root):
-    """The optional image model, after the video installation is complete; its failure never fails setup."""
+def reuse_image_model(model_root, group, library, *, copy=False):
+    """Bring the image model's files that an existing model library holds (--reuse-models) into place, as the video
+    model's are: verified against the pinned files, hard-linked where the disk allows, else copied; the source is never
+    changed. What is not found there is downloaded afterwards. Returns the bytes brought in."""
     from .image_gen import image_pack
+    from .local_models import can_link, import_file, key, scan
+    model_root = Path(model_root)
+    needed = [row for row in image_pack.rows(group=group) if not os.path.lexists(image_pack.target(row, model_root))]
+    if not library or not needed:
+        return 0
+    found = scan(library, needed)['matches']
+    brought = 0
+    for row in needed:
+        record = found.get(key(row))
+        if not record:
+            continue
+        path = image_pack.target(row, model_root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        record['method'] = 'hardlink' if not copy and can_link(record['source'], path.parent) else 'copy'
+        import_file(row, path, record)
+        brought += row['bytes']
+    return brought
+
+
+def image_left(model_root, group):
+    """Bytes of the image model still to download: the files not yet in place at their full size (reused or downloaded before)."""
+    from .image_gen import image_pack
+    left = 0
+    for row in image_pack.rows(group=group):
+        try:
+            if image_pack.target(row, model_root).stat().st_size == row['bytes']:
+                continue
+        except OSError:
+            pass
+        left += row['bytes']
+    return left
+
+
+def install_image_model(engine_root, model_root, *, choice=None, library=None, copy=False):
+    """The optional image model, after the video installation is complete; its failure never fails setup.
+    choice: 'h3' or 'qwen' (--image-choice), else the image model this option always installed (Qwen-Image);
+    library: an existing model library (--reuse-models) whose files are used instead of downloading them."""
+    from .image_gen import image_pack
+    group = image_pack.first_group(choice) if choice else 'image'
+    if library:
+        try:
+            brought = reuse_image_model(model_root, group, library, copy=copy)
+        except (OSError, ValueError) as error:
+            brought = 0
+            print('The image model files in %s could not be used (%s); downloading them.' % (library, str(error).strip() or type(error).__name__), flush=True)
+        if brought:
+            print('Image model: %.1f GiB taken from %s.' % (brought / 2**30, library), flush=True)
     last = [-1]
     def progress(value):
         total, done = value.get('total') or 0, value.get('done') or 0
         if total and done * 100 // total != last[0]:
             last[0] = done * 100 // total
             print('Image model: %d%%' % last[0], flush=True)
-    print('Downloading the image model (%.1f GiB)…' % (sum(r['bytes'] for r in image_pack.rows()) / 2**30), flush=True)
+    print('Downloading the image model (%.1f GiB)…' % (image_left(model_root, group) / 2**30), flush=True)
     try:
-        image_pack.install(Path(model_root), progress, engine_root=Path(engine_root))
+        image_pack.install(Path(model_root), progress, engine_root=Path(engine_root), group=group)
     except image_pack.PackError as error:
         from .failure_details import IMAGE_PACK_FAILURES
         reason = IMAGE_PACK_FAILURES.get(error.reason, IMAGE_PACK_FAILURES['failed'])[0]
@@ -2926,13 +2958,16 @@ def run_main(argv, shown):
     parser.add_argument('--sampling-caches', action=argparse.BooleanOptionalAction, default=None,
                         help='Install every quality level in advance (default for new installations; existing ones keep '
                              'their choice). The default 8 + 3 refinement tables are always installed.')
-    parser.add_argument('--only', choices=('all', 'image'), default='all',
-                        help='image: install only an image model, without the video model; the video model can be added later')
+    parser.add_argument('--only', choices=('all', 'image', 'engine'), default='all',
+                        help='image: install only an image model, without the video model; the video model can be added later. '
+                             'engine: install the engine only (packages, runtime, GPU kernel checks), no model files at all (the text encoder included); models are added afterwards')
     parser.add_argument('--image-choice', choices=('h3', 'qwen'),
-                        help='with --only image: MiniMax H3 Image (the first choice) or Qwen-Image 2.1')
+                        help='with --only image or --image-model: MiniMax H3 Image or Qwen-Image 2.1 (--image-model '
+                             'without it: Qwen-Image 2.1)')
     parser.add_argument('--image-model', action='store_true',
-                        help='After setup, also download the optional image generation model (about 16 GiB). '
-                             'A failure here does not fail setup; the launcher can download it later')
+                        help='After setup, also install the optional image generation model (about 16 GiB), from '
+                             '--reuse-models where that library holds it, else downloaded. A failure here does not fail '
+                             'setup; the launcher can download it later')
     parser.add_argument('--prepared-format', choices=('auto', 'int8', 'fp8'), default='auto',
                         help='auto: an installation keeps its recorded format and new installations use int8 on GeForce '
                              'and Ampere cards, FP8 elsewhere. int8/fp8 switch explicitly; files of the other format are kept')
@@ -2950,10 +2985,6 @@ def run_main(argv, shown):
     cache_options.add_argument('--cache', type=Path, help='Verify and reuse an existing FP8 cache')
     cache_options.add_argument('--rebuild-cache', action='store_true', help='Recreate FP8 from the tested source weights, downloading missing sources; preserve failed caches')
     parser.add_argument('--storage', choices=('compact', 'retain'), help='Default compact: stream FP8 and remove installer-owned conversion sources after verification; retain keeps sources for re-quantization')
-    parser.add_argument('--frontend-root', type=Path, help=argparse.SUPPRESS)
-    parser.add_argument('--frontend-separate', action='store_true', help=argparse.SUPPRESS)
-    parser.add_argument('--frontend-download', action='store_true', help=argparse.SUPPRESS)
-    parser.add_argument('--frontend-repair-python', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--verify', choices=('auto', 'full'), default='auto', help='auto reuses unchanged model receipts; full rereads every required tensor')
     parser.add_argument('--wheel-cache', type=Path, help='Reusable local Sage2 wheel cache, keyed by architecture and ABI')
     parser.add_argument('--rebuild-sage', action='store_true', help='Measure a fresh source build, retaining previous build artifacts')
@@ -2976,7 +3007,7 @@ def run_main(argv, shown):
     parser.add_argument('--yes', action='store_true')
     parser.add_argument('--accept-model-license', action='store_true')
     parser.add_argument('--no-launch', action='store_true',
-                        help='Linux: finish after the engine instead of installing ComfyUI and opening FreeVideo')
+                        help='Linux: finish after the engine instead of opening FreeVideo')
     parser.add_argument('--approved-plan', type=Path, help='GUI confirmation receipt; changed paths, models or larger disk/download requirements require a new review')
     args = parser.parse_args(argv)
     if not 1 <= args.network_timeout <= 30:
@@ -3092,7 +3123,8 @@ def run_main(argv, shown):
         if args.verbose:
             print('Configuration: %s' % (installer.root / 'machine.json'))
         if args.image_model and platform.system() != 'Darwin':
-            install_image_model(installer.root, value['model_dir'])
+            install_image_model(installer.root, value['model_dir'], choice=args.image_choice, library=args.reuse_models,
+                                copy=bool(args.copy_existing_models))
         from .comfy_service import after_setup, continues_after_setup
         if continues_after_setup(no_launch=args.no_launch, approved_plan=args.approved_plan):
             print('\nSetup complete.')

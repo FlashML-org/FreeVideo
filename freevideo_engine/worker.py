@@ -154,6 +154,16 @@ def generate(request, resident=None):
                     or request.get('sampling_plan', {}).get('enabled')):
                 raise ValueError('Making new sound for a video takes a single pass of its own')
             metrics['redo_audio'] = dict(frames=request['geometry']['frames'])
+        region = request.get('region_edit')
+        if region is not None:
+            # Redraw area: one full-size pass over one part, nothing continued, the part's own sound kept.
+            from .region_video import parse as parse_region
+            region = parse_region(region)
+            if (continuation is not None or original_audio is not None or redo_sound is not None or request.get('resume')
+                    or request.get('sampling_plan', {}).get('enabled') or hide_tail_frames):
+                raise ValueError('Redrawing an area takes a single pass of its own')
+            metrics['region_edit'] = dict(remove=region['remove'], frame=region['frame'],
+                                          shapes=[shape['kind'] for shape in region['shapes']])
         metrics['gpu_card'] = observed_card(torch)
         metrics['device_memory'] = device_memory_report(request['gpu_budget_bytes'], request.get('allocator_limit_bytes'),
             reserve_bytes=request.get('gpu_reserve_bytes', 0), capacity_trial=request.get('capacity_trial', False))
@@ -228,6 +238,37 @@ def generate(request, resident=None):
             redo_latents = redo_audio.encode(clip['clips'], redo_sound.get('base') or base_path())
             metrics['redo_audio'].update(frames=redo_frames, passes=len(redo_latents),
                                          encode_seconds=time.perf_counter() - tick, source=clip['source'])
+        region_data = region_clip = region_masks = region_kept = None
+        if region is not None:
+            from . import redo_audio, region_video
+            from .paths import base_path
+            tick = time.perf_counter()
+            region_clip = region_video.read(region, request['geometry'])
+            if region_clip['pictures'].shape[0] != request['geometry']['frames']:
+                raise ValueError('The video does not match the requested length')
+            from .image_gen.segment import point_tracker
+            region_masks = region_video.frame_masks(region, region_clip['pictures'].shape[0],
+                                                    (request['geometry']['width'], request['geometry']['height']),
+                                                    pictures=region_clip['pictures'], tracker=point_tracker())
+            region_kept = None
+            if region['remove']:
+                region_kept = region_video.kept_area(region, (request['geometry']['width'], request['geometry']['height']))
+                region_masks = region_video.removal_masks(region_masks, region_kept)   # the same area region_clean cleaned
+            clips = [region_clip['pictures']]
+            if region['remove'] and region['start'] > 0:
+                # Keyframes the image model cleaned in its own process before this worker started (region_clean).
+                from . import region_clean
+                clean, made = region_clean.load(request['region_clean'], region_clip['pictures'].shape)
+                metrics['region_edit'].update(keyframes=sorted(clean), keyframe_seconds=made['seconds'],
+                                              keyframe_peak_gpu_bytes=made['peak_gpu_bytes'])
+                clips.append(region_video.prefill(region_clip['pictures'], region_masks, clean=clean))
+            latents = redo_audio.encode(clips, base_path())
+            region_data, share = region_video.sampler_data(latents[0], region_masks, request['geometry']['width'],
+                                                           request['geometry']['height'],
+                                                           start=latents[1] if len(latents) > 1 else None,
+                                                           start_from=region['start'])
+            metrics['region_edit'].update(frames=region_clip['frames'], source=region_clip['source'],
+                                          redrawn_cells=round(share, 4), encode_seconds=time.perf_counter() - tick)
         if manifest.get('precision') not in ('fp8', 'int8', 'bf16'):
             raise ValueError('The Engine requires an official FP8 or int8 cache')
         options, decoder = request['engine_options'], request['decoder_options']
@@ -445,10 +486,27 @@ def generate(request, resident=None):
                                    **({'continuation_tail': continuation_data} if continuation_data is not None else {})}, artifacts, torch)
                     metrics.update(sampling_provenance=provenance, sampling_source_attempt=request.get('resource_attempt'),
                                    latent_save_seconds=time.perf_counter() - tick, sampling_checkpoint_complete=True)
-                    # The final latents supersede this attempt's retained first pass.
+                    # The final latents supersede this attempt's retained first pass and its saved steps.
                     (artifacts / 'refine-input.pt').unlink(missing_ok=True)
                     (artifacts / 'refine-progress.pt').unlink(missing_ok=True)
                 sample_finalize_phase('offload_release')
+                if artifacts:
+                    # After the receipt that names the final latents is written.
+                    from .step_resume import discard
+                    discard(artifacts)
+            def steps_saved(first_options):
+                # The plain first pass saves each completed step beside the request's other checkpoints, and a
+                # later attempt of this request (in this process's run or one started after it stopped) continues
+                # after the last one. A failed setup only loses that shortcut.
+                if not artifacts or request.get('capacity_trial', False):
+                    return {}
+                try:
+                    from .step_resume import StepState, step_path
+                    from .decode_resume import step_identity
+                    return dict(step_state=StepState(step_path(artifacts), step_identity(request, first_options), engine.steps))
+                except (OSError, KeyError, ValueError, TypeError) as error:
+                    metrics['step_resume_error'] = str(error)
+                    return {}
             try:
                 sampling_plan = request.get('sampling_plan', {})
                 resumed_progress = None
@@ -539,6 +597,7 @@ def generate(request, resident=None):
                                 first_context = load(continuation, 'first')
                             latents, audio, first = engine.sample(request['conditioning'], request['seed'],
                                 **({'continuation': first_context} if first_context is not None else {}),
+                                **steps_saved(first_options),
                                 **sampling_plan['first'], allow_smaller_canvas=True,
                                 pass_cache_budget_bytes=pass_budget, gpu_reserve_bytes=request.get('gpu_reserve_bytes', 0),
                                 compute_options=first_options,
@@ -661,6 +720,11 @@ def generate(request, resident=None):
                                                        **({'continuation_first': first_tail} if first_tail is not None else {})}, artifacts, torch)
                                     metrics.update(refine_checkpoint_complete=True, refine_provenance=provenance,
                                                    refine_source_attempt=request.get('resource_attempt'))
+                                    # The whole first pass is kept now, and the receipt says so before its saved
+                                    # steps go: a stop in between finds one or the other.
+                                    save(request['metrics'], metrics)
+                                    from .step_resume import discard
+                                    discard(artifacts)
                                 except (OSError, RuntimeError, ValueError) as error:
                                     metrics['refine_checkpoint_error'] = str(error)
                     if preview:
@@ -750,14 +814,17 @@ def generate(request, resident=None):
                     if continuation is not None:
                         from .continuation import load
                         single_context = load(continuation, 'final')
-                    single = dict(
+                    single = dict(**steps_saved(None),
                         **({'continuation': single_context} if single_context is not None else {}),
                         frames=canvas.get('frames', 243), width=canvas.get('width', 1344), height=canvas.get('height', 768),
                         final_step_callback=None if decoder_cached else read_decoder_ahead,
                         step_callback=memory_diagnostics.complete, sampling_complete_callback=sampling_complete,
                         gpu_reserve_bytes=request.get('gpu_reserve_bytes', 0),
                         budget_refresh=refresh_budget if live_budget is not None else None)
-                    if redo_latents is None:
+                    if region_data is not None:
+                        latents, audio, sampled = engine.sample(request['conditioning'], request['seed'],
+                                                                **dict(single, video_mask=region_data))
+                    elif redo_latents is None:
                         latents, audio, sampled = engine.sample(request['conditioning'], request['seed'], **single)
                     else:
                         from . import redo_audio
@@ -854,6 +921,19 @@ def generate(request, resident=None):
             decode_phase('mp4_save')
             seconds = redo_audio.mux(redo_sound['video'], sound, request['output'])
             metrics['redo_audio'].update(samples=int(sound.shape[1]), picture_seconds=round(seconds, 3))
+        elif region is not None:
+            from . import region_video
+            drawn = Path(request['output']).with_name(Path(request['output']).stem + '.region-drawn.mp4')
+            try:
+                metrics.update(decode_to_file(latents, audio, str(drawn), base=base, artifacts_dir=artifacts,
+                    model_cache=resident, phase_callback=decode_phase, ram_budget_bytes=request.get('ram_budget_bytes'),
+                    **decoder))
+                decode_phase('region_compose')
+                metrics['region_edit'].update(region_video.compose(drawn, region, region_clip['pictures'], region_masks,
+                                                                   region_clip['frames'], request['output'],
+                                                                   kept=region_kept))
+            finally:
+                drawn.unlink(missing_ok=True)
         else:
             metrics.update(decode_to_file(latents, audio, request['output'], base=base, artifacts_dir=artifacts,
                                        **({'hide_tail_frames': hide_tail_frames} if hide_tail_frames else {}),

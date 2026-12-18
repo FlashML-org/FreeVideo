@@ -28,14 +28,17 @@ LOW_MEMORY_CHUNK = 2048
 # From here the block-wise forward runs even when the whole sequence fits: the same
 # math without the dense causal mask, 15.7k tokens in 7.2 s instead of 9.9 s in BF16.
 WHOLE_BLOCK_TOKENS = 4096
-# Upper bounds of the measured working memory (allocator peak above the loaded
-# weights) of the 32B H3 encoder running in BF16, partially loaded as on a 16 GB
-# card, for text from 480 to 2880 tokens, one to eight reference images up to
-# 1920x1080 and reference videos up to two 15 s clips (34k tokens). Per sequence
-# token and per patch of the largest image or video block, which the vision
-# tower runs alone. Measured peaks: whole 0.49-15.17 GiB, blocks 0.76-8.11 GiB.
-FORMULA = {'whole': (1.5 * GiB, 0.45 * MiB, 0.30 * MiB),
-           'blocks': (1.5 * GiB, 0.20 * MiB, 0.30 * MiB)}
+# Upper bounds of the measured working memory (allocator reserved peak above the loaded
+# weights) of the 32B H3 encoder written in text_encoder (NVFP4 weights decoded per use,
+# BF16 activations), run whole-sequence and block-wise, placed on the device or fully
+# streamed (place(budget=0), the larger of the two, as it also holds the layer copies).
+# Text from 480 to 16384 tokens, 1 and 8 reference images of 1920x1080 (8160 patches
+# each, 19.4k tokens) and two 8-group videos (14.5k tokens, 28k patches). Measured peaks,
+# streamed: whole 1.78-9.34 GiB, blocks 1.90-5.77 GiB; placed 1.61-7.20 and 1.61-5.60.
+# Per sequence token and per patch of the largest image or video block, which the vision
+# tower runs alone.
+FORMULA = {'whole': (1.8 * GiB, 0.45 * MiB, 0.30 * MiB),
+           'blocks': (2.5 * GiB, 0.20 * MiB, 0.30 * MiB)}
 HEADROOM, MARGIN = 1.1, 256 * MiB
 SPILL_MARGIN = 256 * MiB
 HISTORY_NAME = 'encoder-workspace.json'

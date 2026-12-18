@@ -59,7 +59,7 @@ class EncoderTrace:
         initialized = bool(torch is not None and torch.cuda.is_initialized())
         self.data = dict(success=False, load_stages=[],
             runtime=dict(resident_worker=resident, torch_imported_at_start=torch is not None,
-                         cuda_initialized_at_start=initialized, native_imported_at_start='comfy.sd' in sys.modules),
+                         cuda_initialized_at_start=initialized, native_imported_at_start='freevideo_engine.text_encoder' in sys.modules),
             timing=dict(version=1, stage_seconds={}, diagnostic_seconds=0., complete=False))
 
     @staticmethod

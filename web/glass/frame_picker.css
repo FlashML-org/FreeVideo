@@ -225,3 +225,17 @@
 }
 /* A panel short of room scrolls inside (placePop sets its height). */
 .fvp.fvp-pop{overflow-y:auto;overscroll-behavior:contain}
+
+/* Custom size in the panel: width · lock · height. The names sit over their boxes and the lock is centred on the boxes. */
+.fvp-pop .fvp-size-row>.fvp-custom{display:grid!important;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);grid-template-rows:auto auto;column-gap:var(--fv-sp-8);row-gap:var(--fv-sp-4);align-items:center;width:100%;box-sizing:border-box;margin:0;padding:0;background:none}
+.fvp-pop .fvp-size-row>.fvp-custom>.fvp-field,.fvp-pop .fvp-size-row>.fvp-custom[data-on=true]>.fvp-field{display:contents!important}
+.fvp-pop .fvp-size-row>.fvp-custom>.fvp-times{display:none}
+.fvp-pop .fvp-size-row>.fvp-custom>label:nth-of-type(1)>.fvp-field-name{grid-area:1/1}
+.fvp-pop .fvp-size-row>.fvp-custom>label:nth-of-type(2)>.fvp-field-name{grid-area:1/3}
+.fvp-pop .fvp-size-row>.fvp-custom>label:nth-of-type(1)>input.fvp-dim{grid-area:2/1}
+.fvp-pop .fvp-size-row>.fvp-custom>label:nth-of-type(2)>input.fvp-dim{grid-area:2/3}
+.fvp-pop .fvp-size-row>.fvp-custom>button.fvp-lock{grid-area:2/2;align-self:center;justify-self:center}
+:root body .fvp-pop .fvp-size-row>.fvp-custom>label>input.fvp-dim.fvp-dim{box-sizing:border-box;width:100%!important;min-width:0;height:40px!important;padding:0 var(--fv-sp-12)!important;border:1px solid var(--fv-line)!important;border-radius:var(--fv-r-sm);background:var(--fv-ctl-bg)!important;text-align:start;font:inherit;color:var(--fv-fg)}
+:root body .fvp-pop .fvp-size-row>.fvp-custom[data-on=true]>label>input.fvp-dim.fvp-dim{border-color:var(--fv-accent-line)!important;background:var(--fv-accent-soft)!important}
+:root body .fvp-pop .fvp-size-row>.fvp-custom>label>input.fvp-dim.fvp-dim:focus{border-color:var(--fv-accent-line)!important}
+.fvp-pop .fvp-size-row>.fvp-custom>button.fvp-lock{width:40px!important;height:40px!important;min-height:40px!important}

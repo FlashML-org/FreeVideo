@@ -44,7 +44,7 @@ SMALLEST_SINGLE_SECONDS = ((541696, 15), (802816, 10), (1060864, 8), (1597440, 5
 def smallest_single_seconds(spec):
     """The length every supported machine makes in one run; 0 where that is not known for this kind of request."""
     media = spec.get('media') or {}
-    if spec.get('continue_from') or media.get('references') or media.get('middle'):
+    if spec.get('fast_mode') or spec.get('continue_from') or media.get('references') or media.get('middle'):
         return 0  # Their size on the card follows the material, so the machine's own limit is the only answer.
     pixels = spec['width'] * spec['height']
     return next((seconds for most, seconds in SMALLEST_SINGLE_SECONDS if pixels <= most), 0)
@@ -52,7 +52,8 @@ def smallest_single_seconds(spec):
 
 def limit_decides_parts(spec):
     """Whether some supported machine could need this request in more than one part."""
-    return spec['seconds'] > smallest_single_seconds(spec)
+    return (spec['seconds'] > smallest_single_seconds(spec)
+            or ('block_seconds' in spec and not spec.get('single')))
 
 
 def assumed_records(root):
@@ -93,7 +94,8 @@ def single_frame_limit(spec, *, port=None, table=None):
     if table.get('status') != 'ready':
         return None
     tiers = table.get('tiers', {})
-    tier = tiers.get(spec['quality'])
+    # The fastest level has its own rows; a machine it is not listed for has none (unknown limit).
+    tier = (table.get('fast_mode') or {}) if spec.get('fast_mode') else tiers.get(spec['quality'])
     if tier is None:
         # The same plan with the same step cache first. A cache keeps the length a
         # card fits (the planner drops a first-block cache that does not fit),

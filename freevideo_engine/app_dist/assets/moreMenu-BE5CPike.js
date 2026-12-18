@@ -1,0 +1,1 @@
+var e=[],t=new Set,n=0,r=()=>{n+=1,t.forEach(e=>e())};function i(t){let n=e.findIndex(e=>e.id===t.id);return n>=0&&e.splice(n,1),e.push(t),r(),()=>{let n=e.indexOf(t);n>=0&&(e.splice(n,1),r())}}export{i as t};

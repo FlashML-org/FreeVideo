@@ -121,7 +121,7 @@ class ImageRunner:
     full_card = False
     mapped = False
 
-    def __init__(self, pack_dir, *, device='cuda', gpu_budget_bytes=None, log=None, progress=None):
+    def __init__(self, pack_dir, *, device='cuda', gpu_budget_bytes=None, log=None, progress=None, mapped=None):
         from .qwen_pipeline import QwenImageGenerator
         from .qwen_te_weights import load_text_encoder
         from .qwen_weights import load_dit, load_vae
@@ -145,7 +145,9 @@ class ImageRunner:
         # The weights are read from read-only mappings of the files, not copied into private memory,
         # on a Mac and on a Windows machine whose commit cannot hold the copies. Such a machine pins
         # nothing: the commit left after the weights is what the card's own allocations are charged to.
-        low_commit = not self.mapped and self._copies_exceed_commit()
+        # mapped=True: the caller's RAM budget cannot hold private copies (a video removal's keyframes on a
+        # small-memory machine); None decides from the system's commit as before.
+        low_commit = not self.mapped and (bool(mapped) if mapped is not None else self._copies_exceed_commit())
         mapped_files = {'mapped': True} if self.mapped or low_commit else {}
         self.low_commit = low_commit
         self.transformer = load_dit(self.pack_dir / _DIT_FILE, device=self.device if self.full_card else 'cpu',

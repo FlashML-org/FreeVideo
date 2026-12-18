@@ -51,7 +51,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 :is(.fv-iv,.fv-work-column) .fv-iv-panel-head{flex:none;display:flex;align-items:center;gap:4px;height:52px;padding:0 8px 0 16px}
 :is(.fv-iv,.fv-work-column) .fv-iv-panel-title{margin:0;font-size:var(--fv-fs-3,16px);font-weight:600;color:var(--fv-fg);white-space:nowrap}
 :is(.fv-iv,.fv-work-column) .fv-iv-count{margin-left:8px;font-size:var(--fv-fs-1,12px);color:var(--fv-fg3)}
-.fv-iv .fv-iv-panel-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--fv-line2) transparent}
+.fv-iv .fv-iv-panel-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--fv-scroll) transparent}
 /* The create column never scrolls sideways: its rows shrink, wrap or keep icons only. */
 .fv-iv .fv-iv-left .fv-iv-panel-scroll{overflow-x:hidden}
 :is(.fv-iv,.fv-work-column) .fv-iv-panel-foot{flex:none;padding:8px 16px 16px;border-top:1px solid var(--fv-line)}
@@ -273,7 +273,6 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 :is(.fv-iv,.fv-work-column) .fv-iv-slot .fv-iv-icon{width:15px;height:15px}
 .fv-iv .fv-iv-slot-tx{flex:1;min-width:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:16px}
 .fv-iv .fv-iv-slot[data-whole]{height:auto;min-height:40px;padding-top:8px;padding-bottom:8px;align-items:flex-start}
-.fv-iv .fv-iv-slot-seg{display:inline-block;max-width:100%}
 .fv-iv .fv-iv-slot[data-whole] .fv-iv-slot-tx{display:block;text-wrap:pretty;-webkit-line-clamp:unset;-webkit-user-select:text;user-select:text}
 .fv-iv .fv-iv-slot[data-kind=note]{background:rgb(var(--fv-solid3))}
 .fv-iv .fv-iv-folder-say,.fv-iv .fv-iv-folder-path{display:block}
@@ -447,7 +446,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 :is(.fv-iv,.fv-work-column) .fv-iv-chips{flex:none;display:flex;flex-wrap:wrap;gap:4px 8px;padding:0 12px 8px}
 :is(.fv-iv,.fv-work-column) .fv-iv-chips::-webkit-scrollbar{display:none}
 :is(.fv-iv,.fv-work-column) .fv-iv-works>.fv-iv-menu{right:48px;top:92px}
-:is(.fv-iv,.fv-work-column) .fv-iv-works-body{flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain;padding:0 12px 12px;scrollbar-width:thin;scrollbar-color:var(--fv-line2) transparent}
+:is(.fv-iv,.fv-work-column) .fv-iv-works-body{flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain;padding:0 12px 12px;scrollbar-width:thin;scrollbar-color:var(--fv-scroll) transparent}
 :is(.fv-iv,.fv-work-column) .fv-iv-day{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:8px;height:32px;margin:0 -12px;padding:0 12px;font-size:var(--fv-fs-1,12px);font-weight:600;color:var(--fv-fg3);
   background:linear-gradient(rgb(var(--fv-tint) / .92) 70%,rgb(var(--fv-tint) / 0))}
 :root[data-glass=solid] .fv-iv .fv-iv-day,:root.lite .fv-iv-day{background:rgb(var(--fv-solid2))}
@@ -677,7 +676,12 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fv-image .fv-iv-mopt{position:relative;display:flex;align-items:center;gap:8px;min-height:48px;padding:4px 8px;border-radius:var(--fv-rad-ctl,12px);cursor:pointer;outline:none}
 .fv-image .fv-iv-mopt:hover,.fv-image .fv-iv-mopt:focus-visible,.fv-image .fv-iv-mopt:focus{background:var(--fv-ctl-hover)}
 .fv-image .fv-iv-mopt[aria-disabled=true]{opacity:.5;cursor:default}
-.fv-image .fv-iv-mopt-mark{width:16px;height:16px;flex:none;color:var(--fv-accent-ink);visibility:hidden}
+.fv-image .fv-iv-mopt-mark{width:16px;height:16px;flex:none;color:var(--fv-accent-ink);visibility:hidden;display:grid;place-items:center}
+.fv-image .fv-iv-mopt-state{width:16px;height:16px;flex:none;display:grid;place-items:center;color:var(--fv-fg3)}
+.fv-image .fv-iv-mopt-state>*{display:block;width:16px;height:16px}
+.fv-image .fv-iv-mopt[data-state=ready] .fv-iv-mopt-state{color:var(--fv-ok,#4fd39a)}
+.fv-image .fv-iv-mopt[data-state=failed] .fv-iv-mopt-state{color:var(--fv-warn)}
+.fv-image .fv-iv-mopt[data-state=downloading] .fv-iv-mopt-state{color:var(--fv-accent-ink)}
 .fv-image .fv-iv-mopt[aria-selected=true] .fv-iv-mopt-mark{visibility:visible}
 .fv-image .fv-iv-mopt-tx{flex:1;min-width:0;display:flex;flex-direction:column;gap:0}
 .fv-image .fv-iv-mopt-tx b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -687,7 +691,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fv-image .fv-iv-mlist .fv-iv-mopt-act{min-height:0;height:28px;padding:0 12px;border:0;border-radius:var(--fv-r-sm);background:var(--fv-accent-soft);color:var(--fv-accent-ink);font:600 var(--fv-fs-1,12px)/1 var(--fv-font,system-ui);cursor:pointer}
 .fv-image .fv-iv-mlist .fv-iv-mopt-act:hover{filter:brightness(1.15)}
 .fv-image .fv-iv-mlist .fv-iv-icon{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-.fv-image .fv-iv-mopt .fv-iv-mpick-bar{left:32px;right:12px;bottom:4px}
+.fv-image .fv-iv-mopt .fv-iv-mpick-bar{left:56px;right:12px;bottom:4px}
 @media(max-width:720px){.fv-iv .fv-iv-mpick{height:44px}.fv-iv .fv-iv-mpick-act{min-height:0;height:32px}.fv-image .fv-iv-mopt{min-height:52px}.fv-image .fv-iv-mlist .fv-iv-mopt-act{height:44px}}
 .fv-iv .fv-iv-mpick:is([data-state=missing],[data-state=failed]) .fv-iv-mpick-status span{display:none}
 /* visual alignment: one inner edge per column, boxed small tools, centred empty states, a ring that keeps the column */
@@ -823,10 +827,3 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fv-iv .fv-image-enhance .fv-enhance-install{background:color-mix(in srgb,var(--fv-fg) 6%,transparent);border-top:1px solid var(--fv-line);color:var(--fv-fg);opacity:1}
 .fv-iv .fv-image-enhance .fv-enhance-install .fv-quiet,.fv-iv .fv-image-enhance .fv-enhance-install a{color:var(--fv-fg2);opacity:1}
 .fv-iv .fv-image-enhance .fv-enhance-install button{border-radius:var(--fv-rad-ctl,12px)}
-
-/* Batch: the list behind "See why", and the line under the title of a batch that was cut short. */
-.fv-iv .fv-iv-why{display:flex;flex-direction:column;gap:2px;max-height:168px;overflow:auto;margin-bottom:8px;padding:4px;border:1px solid var(--fv-line);border-radius:var(--fv-rad-ctl,12px);background:rgb(var(--fv-solid3))}
-.fv-iv .fv-iv-why[hidden]{display:none}
-.fv-iv .fv-iv-why-row{display:block;width:100%;padding:6px 8px;border:0;border-radius:var(--fv-r-sm,8px);background:transparent;color:var(--fv-fg2);font:inherit;font-size:var(--fv-fs-1,12px);line-height:16px;text-align:start;cursor:pointer;overflow-wrap:anywhere}
-.fv-iv .fv-iv-why-row:hover{background:var(--fv-accent-soft);color:var(--fv-fg)}
-.fv-iv .fv-iv-fail-halt{margin:0;font-size:var(--fv-fs-1,12px);color:var(--fv-fg2)}

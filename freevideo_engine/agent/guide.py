@@ -78,7 +78,7 @@ GUIDE = {
         "A reference video's own sound has no <Audio N> tag: <Audio N> counts audio references and voice_only videos only.",
         'An audio reference with use "original" (and an optional range in samples) is used as the soundtrack as it is: the video is as long as the selected audio (seconds may be left out and is ignored; part_prompts and editor parts cannot be combined with it, and shot cuts are checked against the audio length), and only one audio file can be used this way. With continue_from the selected audio is the part that is added: the range must start at least 1 second into the file, because the first second of the part overlaps the saved video, and the audio is used as it is from the range start on; at most 3 pictures may accompany it. first_frame_reference is ignored with it (plan and submit say so). Without use it is a voice reference, as before.',
         'Name subjects <Subject 1>, <Subject 2> in subject_definitions and reuse those labels in every section.',
-        'Clips are cut to the generated length (at most 15 s); the job result lists any cut.',
+        'Clips are cut to the generated length (at most 15 s); a reference video or audio takes that stretch from its "start" second (0 when absent). The job result lists any cut.',
     ],
     'camera_draft': [
         'Optional, never the default. When the user asks for a specific camera path, placement or order of actions '
@@ -132,6 +132,8 @@ GUIDE = {
         'succeeded, failed, cancelled or interrupted; disconnecting a wait or SSE does not cancel generation.',
         'Jobs wait behind an active studio chain. GET /queue gives Agent/UI ownership and counts ahead, '
         'without studio prompts. POST /jobs/{id}/cancel cancels only this job.',
+        'While a job is in the queue its answer may carry place (position, wait_seconds, held, paused); a wait '
+        'answers early when that place changes. held or paused means the user is holding it back: keep waiting.',
         'POST /jobs/{id}/resume continues failed, interrupted or cancelled generation; successful blocks stay. '
         'refine_from is the separate preview second pass. Active or succeeded jobs cannot resume.',
         'After a video the model stays on the graphics card and in memory, so the next '
@@ -195,7 +197,7 @@ GUIDE = {
     'session_routes': [dict(operation=name, method=method, path=path, description=summary)
                        for name, (method, path, summary) in SESSION_OPERATIONS.items()],
     'filming': [
-        'Filming is for a film of several shots, each picked from takes. One video of up to 60 seconds is one generate '
+        'Filming is for a film of several shots, each picked from takes. One video, however many parts it takes, is one generate '
         'job (30 s or more, or beyond the device limit, continues and joins automatically); to polish an idea first, run enhance, then generate with "prompt": {"from_job": "<enhance id>"} rather than retyping the text. '
         'A film is cut into shots: see the rule "Cut by default" before making one long continued video.',
         'Use drama plan → start → get → sheet → choose/reshoot → finish; inspect todo after every change.',
@@ -481,7 +483,7 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False):
     """Public bootstrap text contains locations and commands, never credential values."""
     import json
     from pathlib import Path
-    from .mcp import client_config
+    from .mcp import ARGUMENTS, ARGUMENTS_ZH, client_config
     from .schema import PREFIX, contracts
     lang = lang or page_language() or installation_language(root)
     zh = lang == 'zh'
@@ -522,6 +524,7 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False):
                        '也不要写入其他文件。' if zh else
                        'Read the token file and put its contents in the Authorization: Bearer header. '
                        'Do not print it, show it to the user, or write it to another file.',
+        arguments=ARGUMENTS_ZH if zh else ARGUMENTS,
         session='新配置的工具通常要到下一个会话才能用；当前会话请直接使用本机 HTTP 接口。' if zh else
                 'Newly configured tools are usually unavailable in the current session. Use this local HTTP '
                 'API in this session; the tools will be available in your next session.',
@@ -606,7 +609,7 @@ def connection_text(value):
         ('令牌文件：' if zh else 'Token file: ') + value['token_file'], '', 'Claude Code:', value['claude_code'], '',
         'Codex:', value['codex'], '', '其他 MCP 客户端：' if zh else 'Other MCP clients:',
         json.dumps(value['mcp_json'], indent=2), '',
-        value['session'], '', '本机 HTTP（Python）：' if zh else 'Local HTTP (Python):', value['http_example'], '',
+        value['session'], '', value['arguments'], '', '本机 HTTP（Python）：' if zh else 'Local HTTP (Python):', value['http_example'], '',
         '当前版本可用的功能：' if zh else 'Available in this version:',
         *['- ' + row['description'] for row in value['capabilities']], '',
         '先介绍这几样：' if zh else 'Introduce these:', *['- ' + row for row in value['introduce']], '',
@@ -627,7 +630,7 @@ GUIDE['agent_jobs'] += [
     'before uploading. Unknown fields are rejected and every batch is validated before it is recorded.',
     'POST /plan gives the length supported for the current size and quality. Without continuation, only a '
     'single block can run; unknown device limits use 15 s. Multiple blocks return continuation_unavailable.',
-    'One video has at most 8 parts (60 s in one request), or 4 when a continued part is shorter than 10 s and '
+    'One video has at most 8 parts, or 4 when a continued part is shorter than 10 s and '
     'first_frame_reference is not true. continue_from counts the parts of the video it continues; plan and '
     'submit refuse a longer one and name the longest seconds that still fits.',
     'features in the status reply names what this installation offers; false means not usable now (for example '
@@ -642,6 +645,10 @@ GUIDE['errors'] = {code: dict(status=status, retryable=retryable, message=messag
 # Same operation descriptions as the guarded routes, MCP and CLI.
 GUIDE['filming_routes'] = [dict(operation=name, method=method, path=path, description=summary)
     for name, (method, path, summary) in DRAMA_OPERATIONS.items()]
+from . import canvas as _canvas  # noqa: E402
+CAPABILITIES_ZH.update(_canvas.CAPABILITIES_ZH)
+GUIDE['canvas'] = list(_canvas.GUIDE)
+GUIDE['canvas_routes'] = _canvas.routes_guide()
 GUIDE['cast_routes'] = [dict(operation=name, method=method, path=path, description=summary)
     for name, (method, path, summary) in CAST_OPERATIONS.items()]
 GUIDE['cast'] = [

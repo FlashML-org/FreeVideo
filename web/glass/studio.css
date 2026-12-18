@@ -92,7 +92,7 @@
   animation:fvs-pop var(--fv-dur-1) var(--fv-ease-out)}
 .fvs-info-panel>[hidden]{display:none!important}
 /* Closed, the details are not laid out at all (nothing of them can be measured or hit under the bar). */
-.fvs-info:not([open])>.fvs-info-panel{display:none}
+details.fvs-info:not([open])>.fvs-info-panel{display:none}
 .fv-studio.fv-create .fvs-info-panel .fv-stats{animation:none;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--fv-sp-8);margin:0;border:0;background:none;border-radius:0;text-align:left}
 .fv-studio.fv-create .fvs-info-panel .fv-stat{padding:var(--fv-sp-8) var(--fv-sp-12);border-radius:var(--fv-rad-ctl);background:var(--fv-ctl-bg)}
 .fv-studio.fv-create .fvs-info-panel .fv-stat[data-wide]{grid-column:1/-1}
@@ -303,10 +303,10 @@
 .fv-studio.fv-create .fvs-console .fv-run-menu>button{border-radius:var(--fv-rad-ctl);height:var(--fv-ctl);min-height:var(--fv-ctl)}
 
 /* ── Controls inside the trays: the same controls as before, on the glass scale ── */
-.fv-studio.fv-create .fvs-tray :is(button,a,select,input){min-height:var(--fv-ctl);border-radius:var(--fv-rad-ctl)}
-.fv-studio.fv-create .fvs-tray :is(button,a):not(.fvs-tray-close):not(.fv-length-link):not(.fv-effort-name){border-color:transparent;background:var(--fv-ctl-bg);color:var(--fv-fg);padding:0 var(--fv-sp-12);font-weight:500}
-.fv-studio.fv-create .fvs-tray :is(button,a):not(.fvs-tray-close):not(.fv-length-link):not(.fv-effort-name):hover:not(:disabled){background:var(--fv-ctl-hover)}
-.fv-studio.fv-create .fvs-tray :is(textarea,select,input[type=number],input[type=text]){border:1px solid transparent;background:var(--fv-ctl-bg);color:var(--fv-fg)}
+.fv-studio.fv-create .fvs-tray:not(.fvs-tray-fold > .fvs-tray) :is(button,a,select,input){min-height:var(--fv-ctl);border-radius:var(--fv-rad-ctl)}
+.fv-studio.fv-create .fvs-tray:not(.fvs-tray-fold > .fvs-tray) :is(button,a):not(.fvs-tray-close):not(.fv-length-link):not(.fv-effort-name){border-color:transparent;background:var(--fv-ctl-bg);color:var(--fv-fg);padding:0 var(--fv-sp-12);font-weight:500}
+.fv-studio.fv-create .fvs-tray:not(.fvs-tray-fold > .fvs-tray) :is(button,a):not(.fvs-tray-close):not(.fv-length-link):not(.fv-effort-name):hover:not(:disabled){background:var(--fv-ctl-hover)}
+.fv-studio.fv-create .fvs-tray:not(.fvs-tray-fold > .fvs-tray) :is(textarea,select,input[type=number],input[type=text]){border:1px solid transparent;background:var(--fv-ctl-bg);color:var(--fv-fg)}
 .fv-studio.fv-create .fvs-tray .fv-field>span{font-size:var(--fv-fs-1);color:var(--fv-fg3);margin:0 0 var(--fv-sp-8)}
 .fv-studio.fv-create .fvs-tray .fv-fields{gap:var(--fv-sp-12)}
 .fv-studio.fv-create .fvs-tray .fv-muted{font-size:var(--fv-fs-1);color:var(--fv-fg3)}
@@ -945,6 +945,30 @@ html body .fv-studio.fv-create .fvs-console :is(.fvs-console-prompt,.fv-section,
 .fv-studio.fv-create .fvs-console .fv-key-more>summary:focus-visible{outline:2px solid #fff;outline-offset:-3px}
 .fv-studio.fv-create .fvs-console .fv-key-more .fv-chevron{width:6px;height:6px;margin-top:calc(-1 * var(--fv-sp-4))}
 .fv-key-menu{min-width:160px}
+/* The run device (run_device.js): only with a choice of device. The key keeps its size; its second line names the device. */
+.fv-studio.fv-create .fv-runrow[data-device]>.fv-primary{padding-left:10px;padding-right:38px;overflow:hidden}
+.fv-studio.fv-create .fvs-key-eta[data-device=true]:not([data-empty=true]){display:flex!important;justify-content:center;min-width:0;max-width:100%;font-size:11px;line-height:14px;opacity:.82}
+.fvs-key-eta[data-device] .fv-key-device{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fvs-key-eta[data-device] .fv-key-time{flex:none;white-space:pre}
+.fv-key-menu[data-run-device]{min-width:240px;width:max-content;max-width:min(380px,calc(100vw - 16px));background:var(--fv-card)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+.fv-run-device{display:flex;flex-direction:column;margin-top:var(--fv-sp-4);padding-top:var(--fv-sp-4);border-top:1px solid var(--fv-border)}
+.fv-key-menu>button[hidden]+button[hidden]+.fv-run-device,.fv-key-menu>.fv-run-device:first-child{margin-top:0;padding-top:0;border-top:0}
+.fv-run-device-title{padding:var(--fv-sp-4) var(--fv-sp-8);font-size:12px;line-height:16px;color:var(--fv-fg3)}
+button.fv-run-device-row{all:unset;box-sizing:border-box;display:grid;grid-template-columns:16px minmax(0,1fr) auto;align-items:center;column-gap:var(--fv-sp-8);height:36px;padding:0 var(--fv-sp-8);border-radius:var(--fv-rad-ctl);color:var(--fv-fg);font-size:13px;cursor:pointer}
+button.fv-run-device-row:hover{background:var(--fv-ctl-hover)}
+button.fv-run-device-row:focus-visible{outline:2px solid var(--fv-accent-line);outline-offset:-2px}
+.fv-run-device-check{font-size:12px;text-align:center}
+.fv-run-device-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fv-run-device-busy{color:var(--fv-fg3);font-size:12px;white-space:nowrap}
+.fv-studio.fv-create :is(.fvs-console,.fv-sc-foot)>.fv-run-device-note{grid-column:1/-1;justify-self:end;max-width:100%;margin:0;font-size:12px;line-height:16px;color:var(--fv-fg3);text-align:right}
+.fv-run-device-note[hidden]{display:none}
+@media(max-width:760px){
+  .fv-studio.fv-create .fvs-console[data-run-device]{grid-template-columns:minmax(0,1fr) 148px}
+  .fv-studio.fv-create .fvs-console[data-run-device=en]{grid-template-columns:minmax(0,1fr) 172px}
+  .fv-studio.fv-create .fvs-console .fv-runrow[data-device]>.fv-primary{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;padding-left:6px;padding-right:46px}
+  .fv-studio.fv-create .fvs-console .fv-runrow[data-device] .fvs-key-label{font-size:13px;line-height:18px}
+  .fv-studio.fv-create .fvs-console .fvs-key-eta[data-device=true]:not([data-empty=true]){width:100%;font-size:10px;line-height:13px}
+}
 .fv-key-menu>button[aria-pressed=true]::before{content:'✓';margin-right:var(--fv-sp-8)}
 .fv-key-menu>button[aria-pressed=false]::before{content:'';display:inline-block;width:1em;margin-right:var(--fv-sp-8)}
 @media(max-width:760px){.fv-studio.fv-create .fvs-console .fv-key-more{height:var(--fv-touch)}}

@@ -1,0 +1,1 @@
+export{ic as productVersion}from"./opening-Bxpi08qM.js";

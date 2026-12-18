@@ -125,6 +125,8 @@ def describe(error, roots=()):
             paths = [location(name, roots) for name in (item.filename, item.filename2) if name]
             if paths:
                 result['path'] = ' → '.join(paths)
+                # The folder as the person's own screen may show it; the redacted path above is what the report keeps.
+                result['shown'] = ' → '.join(str(name) for name in (item.filename, item.filename2) if name)
             return result
     return None
 
@@ -151,13 +153,17 @@ PLACEHOLDERS = (('INSTALL', '[安装目录]', '[installation folder]'), ('HOME',
 
 def card_text(info, zh=False):
     """The line on the failure card: only where access was denied, with readable names for the placeholders."""
+    label = '被拒绝的位置：' if zh else 'Denied location: '
+    value = (info or {}).get('shown')
+    if value:
+        return label + value
     value = (info or {}).get('path')
     if not value:
         return ''
     for token, chinese, english in PLACEHOLDERS:
         value = re.sub(r'(?<![\w\[])%s(?![\w\]])' % re.escape(token) if token[0] != '[' else re.escape(token),
                        chinese if zh else english, value)
-    return ('被拒绝的位置：' if zh else 'Denied location: ') + value
+    return label + value
 
 
 # The lead of the error when the engine folder's place refuses new folders; the failure card matches it.

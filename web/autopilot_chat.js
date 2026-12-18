@@ -15,8 +15,7 @@ import { estimatedFraction, remainingAbove, remainingShown, createDiagnosticRepo
 import {createErrorReport, failureAdvice, failureFold} from './error_panel.js';
 import {canDeleteConversation, canRenameConversation, conversationMenu, emptyConversations, hasConversations, mergeConversations, removeConversation, runningElsewhere, selectConversation} from './autopilot_conversations.js';
 import {renderImageFailure, originStep} from './image_generation.js';
-import {issueWithAsk} from './issue_button.js';
-import {stopFailedText} from './user_message.js';
+import {issueButton} from './issue_button.js';
 import {about} from './request_assets.js';
 import {showEmptyPrompt} from './empty_prompt_notice.js';
 import {createSideRail, ICON, localTime, markText, matches, promptOf, statusKey, statusText} from './autopilot_panels.js';
@@ -44,7 +43,7 @@ const press = (cls, text, action) => { const b = el('button', cls, text); b.type
 // Frontend placeholder contract: the request field, the copy and the icon can be changed here.
 export const WHITEBOX_PREVIEW = Object.freeze({
     field: 'whitebox_preview', storageKey: 'freevideo.chat.whitebox-preview',
-    label: ['Whitebox', '白模'], name: ['Preview a whitebox first', '先生成白模预览'],
+    label: ['White model preview', '白模预览'], name: ['Preview a white model first', '先生成白模预览'],
     icon: 'M12 3l9 5v8l-9 5-9-5V8l9-5M3 8l9 5 9-5M12 13v8',
 });
 let chatNumber = 0;
@@ -72,7 +71,7 @@ const AGAIN = {continue: ['Continue generating', '继续生成'], retry: ['Retry
 const WHITEBOX = {
     generate: ['Generate video', '生成视频'], edit: ['Edit prompt', '修改提示词'], decline: ['Skip', '跳过'],
     approved: ['Approved', '已确认'], superseded: ['Replaced', '已被替换'], declined: ['Skipped', '已跳过'],
-    preview: ['Whitebox preview', '白模预览'], unavailable: ['Preview could not load', '预览加载失败'],
+    preview: ['White model preview', '白模预览'], unavailable: ['Preview could not load', '预览加载失败'],
     play: ['Play', '播放'], pause: ['Pause', '暂停'], seconds: ['s', '秒'],
     failure: ['Could not start: ', '无法开始生成：'],
 };
@@ -349,9 +348,9 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
         if (!session || state.abandoned) return;
         state = {...state, abandoned: true, stage: null}; render();
         input.focus();
-        let done = false, failure = null;
-        try { const reply = await dataLayer.abandon(session); done = Boolean(reply?.ok); failure = reply; } catch (error) { failure = error; }
-        if (!done && state.session === session) { state = {...state, abandoned: false}; render(); say(stopFailedText(failure, t, 'click')); }
+        let done = false;
+        try { done = (await dataLayer.abandon(session)).ok; } catch {}
+        if (!done && state.session === session) { state = {...state, abandoned: false}; render(); say(t('Could not stop. Click again; if it keeps failing, report the problem.', '未能停止。请再点一次；仍然失败时，请提交问题。')); }
     }
     let whiteboxPreview = false;
     try { whiteboxPreview = localStorage.getItem(WHITEBOX_PREVIEW.storageKey) === 'true'; } catch {}
@@ -527,7 +526,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
         if (parts.length > 1) node.replaceChildren(...parts.flatMap((part, index) => part ? [el('span', index % 2 ? 'fv-chat-keep' : '', part)] : []));
     }
     // `failure`: the line reports a fault, so the button sits beside it.
-    const noticeIssue = issueWithAsk(t, () => ({where: CHAT_ISSUE, message: notice.textContent})); noticeIssue.hidden = true;
+    const noticeIssue = issueButton(t, () => ({where: CHAT_ISSUE, message: notice.textContent})); noticeIssue.hidden = true;
     // A receipt's one action (Undo) sits beside it on the same line.
     const noticeAction = press('fv-chat-notice-action', null, () => noticeAction.run?.()); noticeAction.hidden = true;
     noticeRow.append(noticeAction, noticeIssue);
@@ -588,13 +587,13 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
     const newChat = press('fv-chat-new', t('New chat', '新对话'), () => void startChat());
     newChat.prepend(glyph('M12 5v14M5 12h14')); newChat.title = t('New chat', '新对话');
     const newError = el('p', 'fv-chat-error fv-chat-new-error'); newError.hidden = true; newError.setAttribute('role', 'alert');
-    const newIssue = issueWithAsk(t, () => ({where: CHAT_ISSUE, message: newError.textContent})); newIssue.hidden = true;
+    const newIssue = issueButton(t, () => ({where: CHAT_ISSUE, message: newError.textContent})); newIssue.hidden = true;
     // Why a deletion did not happen, with what can be done next; never left silent.
     const deleteError = el('div', 'fv-chat-error fv-chat-delete-error'); deleteError.hidden = true; deleteError.setAttribute('role', 'alert');
     function deleteFailed(session, error, stop = false, report = true) {
         const text = el('p', null, error), actions = el('div', 'fv-chat-delete-actions');
         if (stop) actions.append(tip(press('fv-chat-menu-item', t('Stop and delete', '停止并删除'), () => { deleteError.hidden = true; void deleteChat(session, true, true); }), 'stopDelete', t));
-        if (report) actions.append(issueWithAsk(t, () => ({where: CHAT_ISSUE, message: text.textContent})));
+        if (report) actions.append(issueButton(t, () => ({where: CHAT_ISSUE, message: text.textContent})));
         deleteError.replaceChildren(text, actions); deleteError.hidden = false;
     }
     const chats = press('fv-chat-chats', null, () => drawer(chats.getAttribute('aria-expanded') !== 'true'));
@@ -652,7 +651,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
         railToggle.setAttribute('aria-label', leftOpen ? t('Hide chats', '收起对话栏') : t('Show chats', '展开对话栏'));
         railToggle.setAttribute('aria-expanded', String(leftOpen)); tip(railToggle, leftOpen ? 'collapseLeft' : 'expandLeft', t);
         const sideToggle = side_?.element.querySelector('.fv-chat-panel-toggle');
-        if (sideToggle) { sideToggle.setAttribute('aria-label', rightOpen ? t('Hide tasks', '收起任务栏') : t('Show tasks', '展开任务栏')); sideToggle.setAttribute('aria-expanded', String(rightOpen)); tip(sideToggle, rightOpen ? 'collapseRight' : 'expandRight', t); }
+        if (sideToggle) { sideToggle.setAttribute('aria-label', rightOpen ? t('Hide tasks', '收起任务列表') : t('Show tasks', '展开任务列表')); sideToggle.setAttribute('aria-expanded', String(rightOpen)); tip(sideToggle, rightOpen ? 'collapseRight' : 'expandRight', t); }
     }
     // The right panel: this chat's tasks and the details of the one picked. Its buttons act as the cards' own do.
     const findCard = id => [...log.children].find(item => item.dataset?.job === id) || null;
@@ -1137,7 +1136,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
         ids.forEach(id => stopping.add(id)); render(); report();
         const results = await Promise.all(ids.map(id => dataLayer.cancel(id)));
         results.forEach((response, index) => { if (!response?.ok) stopping.delete(ids[index]); });
-        if (results.some(response => !response?.ok)) say(stopFailedText(results.find(response => !response?.ok), t, 'click'), true);
+        if (results.some(response => !response?.ok)) say(t('Could not stop. Click again; if it keeps failing, report the problem.', '未能停止。请再点一次；仍然失败时，请提交问题。'), true);
         else say('');
         if (!stopped) { render(); report(); void poll(); }
     }
@@ -1245,7 +1244,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
                         if (entry.errorCode === 'session_full') { void startChat(original || entry); return; }
                         if (original) void send(original.text, original);
                     });
-                    report = issueWithAsk(t, () => {
+                    report = issueButton(t, () => {
                         const live = pending.find(value => value.id === entry.id) || entry;
                         return {where: CHAT_ISSUE, message: error.textContent, kind: live.failureKind || null, facts: live.failureFacts || null};
                     });
@@ -1500,7 +1499,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
                     const fold = failureFold(t);
                     if (retry) actions.append(...again());
                     // An unexpected failure says to report it if it happens again: the card carries that button.
-                    const issue = issueWithAsk(t, () => ({where: CHAT_ISSUE, message: [reason.textContent, fold.querySelector('p').textContent].filter(Boolean).join('\n'),
+                    const issue = issueButton(t, () => ({where: CHAT_ISSUE, message: [reason.textContent, fold.querySelector('p').textContent].filter(Boolean).join('\n'),
                         kind: current.error?.code || null}));
                     actions.append(diagnostic.report, issue);
                     links.append(actions); item.replaceChildren(failHead, reason, fold, links);
@@ -1651,7 +1650,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
                 if (!stopped) { render(); void poll(); }
             };
             const buttons = el('div', 'fv-chat-actions');
-            buttons.append(tip(press('fv-chat-yes fv-primary', t('Start', '开始'), answer(true)), 'start', t), tip(press('fv-chat-no', t('Not now', '先不'), answer(false)), 'notNow', t));
+            buttons.append(tip(press('fv-chat-yes fv-primary', t('Start', '开始'), answer(true)), 'start', t), tip(press('fv-chat-no', t('Not now', '先不拍'), answer(false)), 'notNow', t));
             const why = !disabled ? '' : t(...(confirming.has(key) ? WHY.sending : !inSelectedChat() ? WHY.loading : WHY.notConnected));
             buttons.querySelectorAll('button').forEach(button => { button.disabled = disabled; if (why) button.dataset.fvTipWhy = why; });
             const question = el('p', null, entry.question);
@@ -1672,7 +1671,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
             item.replaceChildren(question, shape, estimate, outline, buttons);
             if (error) {
                 const notice = el('p', 'fv-chat-error', error); notice.setAttribute('role', 'alert');
-                item.append(notice, issueWithAsk(t, () => ({where: CHAT_ISSUE, message: error})));
+                item.append(notice, issueButton(t, () => ({where: CHAT_ISSUE, message: error})));
             }
         }};
     }
@@ -1681,7 +1680,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
     function hello() {
         const item = el('li', 'fv-chat-hello'), mark = el('span', 'fv-chat-hello-mark');
         mark.setAttribute('aria-hidden', 'true'); mark.append(glyph('M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8zM19 15l.8 2.2 2.2.8-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z', 1.7));
-        item.append(mark, el('p', null, t('I can make videos for you,', '我可以为您生成视频，')), el('p', null, t('or turn a story into a short film.', '也可以把一个故事拍成短片。')));
+        item.append(mark, el('p', null, t('I can make videos for you,', '我可以生成视频，')), el('p', null, t('or turn a story into a short film.', '也可以把一个故事拍成短片。')));
         return {element: item, update() {}};
     }
     function examples() {
@@ -1747,7 +1746,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
         // Another sentence came first: the page reads it, and this one stays in the box.
         if (error?.code === 'invalid_request') return t('A newer message was sent first. This one was not sent.', '已有更新的消息，此条未发送。');
         if (WAIT_FOR_AGENT.includes(error?.code) || error?.code === 'session_full') return t('Not sent: ', '没发出去：') + failureReason({error}, t);
-        return stopFailedText(response, t, 'click');
+        return t('Could not stop. Click again; if it keeps failing, report the problem.', '未能停止。请再点一次；仍然失败时，请提交问题。');
     }
 
     function render(follow = false) {

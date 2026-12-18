@@ -87,25 +87,11 @@ def environment(root):
 
 def _yield_gpu(server):
     """What a picture does before it starts: stop idle work and unload ComfyUI's own models."""
-    from ..background_compile import COMPILE
-    from ..encoder_prewarm import IDLE
-    from ..image_gen.service import release_idle_worker
-    from .. import resident_process
-    COMPILE.stop()
-    if server is not None:
-        release_idle_worker(server)
-    if resident_process.OWNER.active:
-        raise Preempted()
-    resident_process.OWNER.stop_prewarm()
-    IDLE.stop()
-    if server is not None:
-        from ..comfy_residency import release_native
-        try:
-            released = release_native(server)
-            if released:
-                logging.info('[FreeVideo] Unloaded ComfyUI models before the music: %s', released)
-        except Exception:  # only frees memory early; the worker places what still fits
-            logging.warning('[FreeVideo] Could not unload ComfyUI models before the music', exc_info=True)
+    from ..steward import STEWARD
+    try:
+        STEWARD.make_room('audio', server=server)
+    except BlockingIOError:
+        raise Preempted() from None
 
 
 def _result(stream):
@@ -130,16 +116,21 @@ def compose(out, caption, frames, *, seed, quiet=(), fps=24, server=None, cancel
     if seconds > MAX_SECONDS:
         raise MusicError('invalid_request', 'too_long')
     if not ready(machine['model_root']):
-        phase('downloading', 0.)
-        install(machine['model_root'], root, lambda fraction: phase('downloading', fraction), cancelled)
+        # The model is a row of the model queue; a piece never starts its download.
+        raise MusicError('models_missing', 'music-pack')
     if cancelled():
         raise InterruptedError('cancelled')
     phase('composing')
     with ACTIVE.lock:
         ACTIVE.preempted = False
         ACTIVE.idle.clear()
+    from ..tasks.activity import ACTIVITY
     try:
-        return _run(out, caption, frames, seconds, seed, quiet, fps, server, cancelled, root, machine, avoid)
+        # Listed while it composes; a video that starts stops it, so it never makes the GPU busy for others.
+        with ACTIVITY.using('audio', task='music', owner='music', yields=True):
+            from ..oom_guard import oom_guard
+            return oom_guard('audio', lambda floor: _run(out, caption, frames, seconds, seed, quiet, fps, server, cancelled,
+                                                         root, machine, avoid), None, server=server, label='music')
     except BlockingIOError:
         raise Preempted() from None  # other GPU work holds engine.lock; the caller waits and tries again
     finally:

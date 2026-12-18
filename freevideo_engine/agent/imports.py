@@ -124,7 +124,8 @@ async def upload(request, value, root, manager, lock, decoders):
         if ref and key and ref != key:
             invalid('/ref', 'the same value as Idempotency-Key', 'idempotency_conflict')
         ref = key or ref
-        receipt = (dict(ref=ref, client=request.headers.get('X-FreeVideo-Client', '')[:80] or None,
+        from .access import client_name
+        receipt = (dict(ref=ref, client=client_name(request),
                         digest=hashlib.sha256(name.encode() + b'\0' + digest.digest()).hexdigest()) if ref else None)
         async with decoders:
             try:

@@ -75,7 +75,7 @@ export function liftBlock(t) {
 }
 
 export const partsNeedTwoPassText = t => t('Audio longer than 30 seconds used as is is made in parts, which needs "Faster second pass". Turn it on or set the audio to "Reference".',
-    '超过 30 秒的音频选“原样使用”时会分段生成，需要“二采加速”。请打开“二采加速”，或把音频改选“参考”。');
+    '超过 30 秒的音频选“原样使用”时会分段生成，需要“第二遍加速”。请打开“第二遍加速”，或把音频改选“参考”。');
 export const multipleText = t => t('Choose "Use as is" for only one audio file.', '一次只能有一段音频选择“原样使用”。');
 
 // The two-way switch on an audio card. `onPick` receives 'reference' or 'original'.

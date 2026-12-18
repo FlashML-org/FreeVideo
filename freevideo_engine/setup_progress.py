@@ -220,6 +220,28 @@ class LineHold:
         return text
 
 
+class DownloadStall:
+    """Whether a group that says "Downloading" has received no byte for a minute.
+
+    The download itself retries and may fail only when its step ends, which can be minutes later (the same step also
+    verifies large files). The row says the connection is down meanwhile, and goes back to the byte count with the next byte."""
+    SECONDS = 30.
+
+    def __init__(self):
+        self.seen = {}
+
+    def stalled(self, key, done, active, now=None):
+        now = time.monotonic() if now is None else now
+        last = self.seen.get(key)
+        if not active:
+            self.seen.pop(key, None)
+            return False
+        if last is None or done != last[0]:
+            self.seen[key] = (done, now)
+            return False
+        return now - last[1] >= self.SECONDS
+
+
 class ModelLine:
     """One steady line while a model group downloads: its shards, connections and
     checks must not take turns on the screen."""

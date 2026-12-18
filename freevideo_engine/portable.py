@@ -28,11 +28,6 @@ def child_lease(descriptor):
             os.environ[LOCK_ENV] = previous
 
 
-# What the native text encoder library needs from ComfyUI: the same paths as
-# the automatic installation's sparse checkout (bootstrap encoder-source).
-ENCODER_LIBRARY = ('comfy/', 'utils/', 'folder_paths.py', 'node_helpers.py', 'LICENSE')
-
-
 def bundle_name(name):
     """The lexical rules for a file inside a bundle, without touching the disk.
 
@@ -96,7 +91,7 @@ def manifest(root):
         seen.add(row['path'].casefold())
         if len(row['sha256']) != 64 or any(c not in '0123456789abcdef' for c in row['sha256']):
             raise ValueError('Invalid bundle checksum')
-    for name in ('python', 'source', 'comfy', 'vdn', 'model_root', 'encoder_root', 'cache'):
+    for name in ('python', 'source', 'files_folder' if 'files_folder' in value else 'comfy', 'vdn', 'model_root', 'encoder_root', 'cache'):
         inside(root, value[name])
     return value
 
@@ -150,7 +145,7 @@ def environment(root, value, environ=None):
     env = isolated_environment(Path(plain(root/'engine')), Path(plain(inside(root, value['source']))), environ)
     env.update(FREEVIDEO_MODEL_ROOT=plain(inside(root, value['model_root'])),
                FREEVIDEO_VDN_ROOT=plain(inside(root, value['vdn'])),
-               FREEVIDEO_COMFY_ROOT=plain(inside(root, value.get('encoder_library') or value['comfy'])),
+               FREEVIDEO_COMFY_ROOT=plain(inside(root, value.get('files_folder') or value['comfy'])),
                TORCHINDUCTOR_CACHE_DIR=plain(root/'engine/cache/inductor'),
                TRITON_CACHE_DIR=plain(root/'engine/cache/triton'),
                HF_HOME=plain(root/'engine/cache/huggingface'),
@@ -194,8 +189,7 @@ def configuration(root, value, hardware):
     return plain_data(dict(schema_version=1, root=str(root/'engine'), source=str(inside(root, value['source'])),
         environment_layout='unified', system=hardware.system, engine_version=__version__,
         python=str(inside(root, value['python'])), comfy_python=str(inside(root, value['python'])),
-        # The encoder's own copy when assembly made one; the bundled ComfyUI otherwise.
-        comfy_root=plain(inside(root, value.get('encoder_library') or value['comfy'])), vdn_root=plain(inside(root, value['vdn'])),
+        comfy_root=plain(inside(root, value.get('files_folder') or value['comfy'])), vdn_root=plain(inside(root, value['vdn'])),
         model_root=str(models), encoder_model_root=str(inside(root, value['encoder_root'])),
         base=str(models/'h3-base'), checkpoint=str(models/'stage-dmd-step-250'),
         cache=str(inside(root, value['cache'])), encoder=spec['models']['encoder_file'].split('/')[-1],
@@ -255,20 +249,26 @@ def initialize(root, progress=lambda **kw: None):
     return machine
 
 
+def files_folder(root, value):
+    """Where a package's works, uploads and settings are: its files folder, or in one made when FreeVideo ran inside
+    ComfyUI, that ComfyUI folder."""
+    return inside(root, value.get('files_folder') or value['comfy'])
+
+
 def connect(root, value, machine, progress=lambda **kw: None, cancelled=None, *, url='http://127.0.0.1:8188',
             on_controller=None, previous=None, lan_access=False, lan_port=None):
-    """Use the existing ComfyUI connection/startup behavior without installing.
+    """Open FreeVideo as any installation does, without installing.
 
-    previous: the controller of an earlier attempt, whose ComfyUI may still run.
+    previous: the controller of an earlier attempt, whose page service may still run.
     """
-    from .comfy_launcher_runtime import Controller, deploy, node_target
-    comfy = io_path(inside(root, value['comfy']))
-    if resolved(node_target(comfy)) != resolved(machine['source']):
-        # An environment package brings ComfyUI without the FreeVideo node: the
-        # launcher source it was imported with backs one, as in any installation.
-        deploy(comfy, machine['source'], machine['root'])
+    from . import installed_files
+    from .comfy_launcher_runtime import Controller, shield_engine
+    files = files_folder(root, value)
+    shield_engine(machine['root'])
+    installed_files.record(files, machine['source'], machine['root'])
     controller = Controller(machine['source'], child_environment=lambda: environment(root, value))
     controller.shortcut_root = Path(plain(root))
+    controller.own_page_environment = False
     if not machine['gpu_uuid'].startswith(('GPU-', 'MIG-')):
         raise ValueError('The CUDA device did not provide a valid GPU identity; rerun the GPU check.')
     # CUDA UUIDs survive a Windows display-adapter order change. The host and
@@ -288,7 +288,7 @@ def connect(root, value, machine, progress=lambda **kw: None, cancelled=None, *,
             for name in ('server_address', 'server_url', 'access_proxy', 'access_configuration', 'access_links', 'access_polled'):
                 setattr(controller, name, getattr(previous, name))
             previous.server = previous.access_proxy = None
-    controller.selection = dict(ready=True, root=plain(comfy), engine=machine['root'],
+    controller.selection = dict(ready=True, root=plain(files), engine=machine['root'],
         source=machine['source'], python=machine['python'], url=url,
         portable=False, separate=False, lan_access=lan_access is True, lan_port=lan_port)
     controller.restore_terminal(machine['root'])
@@ -297,7 +297,7 @@ def connect(root, value, machine, progress=lambda **kw: None, cancelled=None, *,
     controller.stage = lambda name, **kw: progress(stage='comfy', detail=kw.get('label', name))
     controller._connect()
     if controller.state.get('status') != 'open':
-        raise RuntimeError(controller.state.get('error', 'ComfyUI could not open'))
+        raise RuntimeError(controller.state.get('error', 'FreeVideo could not open'))
     return controller.state['url']
 
 

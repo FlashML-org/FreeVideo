@@ -103,6 +103,34 @@ def _lengths(total, first, following, least, continued):
     return lengths
 
 
+def _over(lengths, first_frame, most):
+    """Whether this cut of a new video has more parts than a video with such parts may have."""
+    return len(lengths) > parts_limit(any(length < FULL_PART_SECONDS for length in lengths[1:]), first_frame, most)
+
+
+def _reach(block, head, follow, first_frame, most):
+    """The longest new video parts of `block` seconds make (app/src/studio/limits/grid.ts longestSeconds)."""
+    following = min(block, follow)
+    if following < MIN_PART_SECONDS:
+        return 0
+    return min(block, head) + following * (parts_limit(following < FULL_PART_SECONDS, first_frame, most) - 1)
+
+
+def _longer(total, block, head, follow, continued, most, fine=None):
+    """The shortest part length past `block` that cuts this video into no more than `most` parts (and passes `fine`),
+    with its first and continuing lengths and the cut; None when no length up to one generation does. Every length
+    tried is one a person can set by hand (`block_seconds`), and gives the same blocks."""
+    for longer in range(max(block + 1, math.ceil(round(total, 6) / most)), min(SINGLE_SECONDS, head) + 1):
+        first, following = min(longer, head), min(longer, follow)
+        for least in (FULL_PART_SECONDS, MIN_PART_SECONDS):
+            lengths = _lengths(total, first, following, least, continued)
+            if lengths is not None:
+                break
+        if lengths is not None and len(lengths) + continued <= most and (fine is None or fine(lengths)):
+            return longer, first, following, lengths
+    return None
+
+
 def single_seconds(max_frames=None):
     """Whole seconds of the longest first block a device with this frame limit generates at once (unknown: 15 s)."""
     if max_frames is None:
@@ -124,6 +152,11 @@ def plan(seconds, single=False, max_frames=None, single_limit_seconds=None, bloc
     and the server checks the rest on submission.
 
     Continuing parts are FULL_PART_SECONDS or longer whenever the length allows it, else at least MIN_PART_SECONDS.
+
+    Parts are BLOCK_SECONDS long unless `block_seconds` is given. Where that would make more parts than a video may
+    have (`max_parts`, else MAX_PARTS) and this device generates longer ones, they are lengthened as little as
+    needed, up to SINGLE_SECONDS, and the plan says so in `lengthened`. A given `block_seconds` is lengthened the
+    same way only for a new video it reaches whose length the part rules cannot cut with it.
     """
     _number(seconds, 'Length')
     if type(single) is not bool:
@@ -168,6 +201,7 @@ def plan(seconds, single=False, max_frames=None, single_limit_seconds=None, bloc
         if fits and seconds < SINGLE_SECONDS:
             return alone  # a block this short cannot continue another: a short video stays one generation
         raise PlanError('block_too_short', 'A block that continues another is at least %d s long' % MIN_PART_SECONDS)
+    follow = following  # the longest this device continues with, whatever the part length
     first, following = min(block, head), min(block, following)
     # Under 30 s the length stays as asked (it may be fractional); from 30 s it is whole seconds already.
     total = seconds
@@ -183,14 +217,29 @@ def plan(seconds, single=False, max_frames=None, single_limit_seconds=None, bloc
             return alone  # a requested block length never makes a part this device cannot do
         if continued and following >= MIN_PART_SECONDS:
             lengths = _tail_lengths(total, following)  # the last part may be shorter than the others
+    lengthened = None
+    most = MAX_PARTS if max_parts is None else max_parts
+    # A part length of the person's own that reaches this far, but not in parts the rules allow: a little longer does.
+    if (block_seconds is not None and not continued and not (fits and seconds <= SINGLE_SECONDS)
+            and (lengths is None or _over(lengths, first_frame, most))
+            and total <= _reach(block, head, follow, first_frame, most)):
+        longer = _longer(total, block, head, follow, continued, most, lambda cut: not _over(cut, first_frame, most))
+        if longer is not None:
+            lengthened, first, following, lengths = longer
     if lengths is None:
         if first < (MIN_PART_SECONDS if continued else SHORTEST_BLOCK) or following < MIN_PART_SECONDS:
             raise PlanError('device_limit', 'This device cannot generate this length at this size')
         raise PlanError('length_not_splittable', 'This length cannot be cut into parts of the requested length')
+    if block_seconds is None and len(lengths) + continued > most:
+        longer = _longer(total, block, head, follow, continued, most)
+        if longer is not None:
+            lengthened, first, following, lengths = longer
     if max_parts is not None:
         parts = len(lengths) + continued  # a continued video has at least one part before these
         short = any(length < FULL_PART_SECONDS for length in lengths[0 if continued else 1:])
         allowed = parts_limit(short, first_frame, max_parts)
+        if parts > allowed and fits and seconds <= SINGLE_SECONDS:
+            return alone  # one generation makes this length: never refuse it for the parts a short block length gives
         if parts > allowed and allowed < max_parts:
             raise PlanError('too_many_short_parts', 'With a part shorter than %d seconds, one continuous shot can have up to '
                             '%d parts. Make every part at least %d seconds long, or use fewer parts.'
@@ -211,4 +260,7 @@ def plan(seconds, single=False, max_frames=None, single_limit_seconds=None, bloc
             raise PlanError('device_limit', 'This device cannot generate this length at this size')
         shown += new
         blocks.append(dict(seconds=length, frames=requested, new_frames=new))
-    return dict(seconds=total, frames=frames_all, single=False, hide_frames=shown - frames_all, blocks=blocks)
+    result = dict(seconds=total, frames=frames_all, single=False, hide_frames=shown - frames_all, blocks=blocks)
+    if lengthened is not None:
+        result['lengthened'] = lengthened
+    return result

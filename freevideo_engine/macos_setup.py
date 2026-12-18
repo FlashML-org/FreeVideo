@@ -74,8 +74,6 @@ class Installer(SharedInstaller):
         task('vdn-install', lambda: self.packages('vdn', [uv, 'pip', 'install', '--python', python,
             '--no-deps', '-e', self.root / 'vendor/vdn' / self.spec['vdn']['diffusers_subdirectory']]),
             ('engine', 'vdn-source'), writer)
-        task('encoder-source', lambda: self.clone('h3-text-encoder',
-            self.spec['encoder']['comfy_url'], self.spec['encoder']['comfy_commit']), ('git',))
         task('models', lambda: self.command('models', [python, '-m', 'freevideo_engine.provision',
             '--plan', self.run_dir / 'plan.json']), ('engine',))
         return tasks, {'unified': python}, self.root / 'vendor/h3-text-encoder'

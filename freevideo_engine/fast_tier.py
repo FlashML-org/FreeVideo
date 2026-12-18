@@ -32,6 +32,40 @@ MISSING = 'FAST_MODE_FILES_MISSING: '
 # of 0.93 / 1.6 and a last one to 0, as published with the adapter.
 RAW_GRID = (.93, .93 - .93 / 1.6, 0.)
 STEPS = len(RAW_GRID) - 1
+# What the first Fast request adds to the page's estimate while the adapter's online LoRA folder is not built yet: it
+# reads and writes about 390 MB of low-rank factors and hashes them (180 s measured on a heavily loaded host, about
+# 10-20 s estimated on an idle one).
+SETUP_SECONDS = 20
+
+
+def setup_owed(cache):
+    """Whether the first Fast request still builds the adapter's online LoRA folder beside this prepared cache.
+
+    Reads only, without torch: a `vdn-online-lora-*` folder whose manifest names this adapter alone, the same source
+    manifest and the same preparation code (lora_online_cache.prepare's identity) is reused, so nothing is owed.
+    Anything unreadable counts as owed.
+    """
+    from .media_request import digest
+    if not cache:
+        return True
+    try:
+        cache = Path(cache)
+        here = Path(__file__)
+        wanted = dict(source_manifest_sha256=digest(io_path(cache / 'manifest.json')),
+                      implementation_sha256=digest(here.with_name('lora_online_cache.py')),
+                      index_sha256=digest(here.with_name('lora_cache.py')),
+                      names_sha256=digest(here.with_name('lora_names.py')))
+        for marker in sorted(io_path(cache.parent).glob('vdn-online-lora-*/manifest.json')):
+            try:
+                identity = json.loads(marker.read_text(encoding='utf-8'))['lora_identity']
+                if (all(identity.get(k) == v for k, v in wanted.items())
+                        and [row.get('sha256') for row in identity['adapters']] == [FILES[ADAPTER][1]]):
+                    return False
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+    except (OSError, ValueError, TypeError):
+        return True
+    return True
 
 
 def files(model_root):
@@ -72,6 +106,7 @@ def request(args):
     for name, label in (('continue_from', 'a continued part'), ('continue_anchor', 'a continued part'),
                         ('preview', 'a preview'), ('refine_from', 'finishing a preview'),
                         ('upscale_from', 'an upscale'), ('redo_sound', 'redoing the sound'),
+                        ('region_edit', 'redrawing an area'),
                         ('step_cache', 'a step cache')):
         if getattr(args, name, None) not in (None, False, 'none'):
             raise ValueError('The fastest mode cannot be used with ' + label)
@@ -157,6 +192,7 @@ def main():
     def index_adapter(row, targets, skipped=None):
         return factor_patches(row, targets) if row.get('only_factors') else existing(row, targets, skipped)
     online.index_adapter = index_adapter
+    online.EVENT_EXTRA = dict(fast=True)
     output, report = online.prepare(value['cache'], value['adapters'])
     save(value['result'], {'cache': str(output), 'report': report})
 

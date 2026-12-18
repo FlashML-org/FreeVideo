@@ -2,7 +2,6 @@
 import json
 import logging
 import os
-import sys
 import time
 from pathlib import Path
 
@@ -37,15 +36,15 @@ PAGE_SCRIPTS_MISSING = (
 # Without the launcher, the page's own Settings cannot open either.
 PAGE_SCRIPTS_MISSING_NODE = (
     'FreeVideo’s page scripts have not run in this browser, so the creative workspace is missing. '
-    'Press Ctrl+F5 to reload the page. If it stays missing, update the FreeVideo node and restart ComfyUI. '
+    'Press Ctrl+F5 to reload the page. If it stays missing, update FreeVideo. '
     '浏览器没有运行 FreeVideo 的页面脚本，所以看不到创作面板。请按 Ctrl+F5 强制刷新页面；'
-    '仍然没有时，请更新 FreeVideo 节点并重启 ComfyUI。')
+    '仍然没有时，请更新 FreeVideo。')
 
 # Where a node message sends the user to repair. The launcher has its own
-# Repair; a ComfyUI started without it has the page's Settings › Install / repair.
+# Repair; FreeVideo started without it has the page's Settings › Models (app/src/failure/repairStep.ts).
 LAUNCHER_REPAIR = 'In the FreeVideo launcher, open Settings and click Repair.'
-PAGE_REPAIR = 'Open FreeVideo Settings in ComfyUI and click "Install / repair".'
-# The launcher reads /freevideo/launcher/ui every 3 s while this ComfyUI is open.
+PAGE_REPAIR = 'In Settings, under Models, select "Check installation", then "Install", and retry.'
+# The launcher reads /freevideo/launcher/ui every 3 s while FreeVideo runs.
 LAUNCHER_SEEN = 30
 
 
@@ -57,19 +56,19 @@ def launcher_watching(server, now=None):
 
 
 def repair_hint(server=None):
-    """The repair sentence for messages shown in this ComfyUI."""
+    """The repair sentence for messages shown on FreeVideo's page."""
     server = comfy_server() if server is None else server
     return LAUNCHER_REPAIR if launcher_watching(server) else PAGE_REPAIR
 
 
 def comfy_server():
-    """ComfyUI's PromptServer when this process is ComfyUI; its module is never imported here."""
-    module = sys.modules.get('server')
-    return getattr(getattr(module, 'PromptServer', None), 'instance', None)
+    """The page service's server in this process, or None (the engine's own command line, a worker)."""
+    from . import host
+    return host.server(load=False)
 
 
 def request_repair(text, server=None):
-    """Ask the launcher reading this server for its Repair card, until ComfyUI restarts."""
+    """Ask the launcher reading this server for its Repair card, until FreeVideo restarts."""
     server = comfy_server() if server is None else server
     if server is not None and text:
         server._freevideo_repair = dict(kind='runtime-libraries', text=str(text)[:2000], at=time.time())
@@ -135,10 +134,10 @@ def save_page_report(engine_root, report):
 
 def register():
     from aiohttp import web
-    import folder_paths
-    from server import PromptServer
+    from . import host
+    folder_paths = host.folders()
     from .comfy_bridge import source_root, installation_root
-    server = PromptServer.instance
+    server = host.server()
     if server is None or getattr(server, '_freevideo_launcher', None):
         return
     # Capture the loaded source now. Replacing files does not make an old live
@@ -147,13 +146,14 @@ def register():
     root = Path(folder_paths.__file__).resolve().parent
     info = dict(protocol=1, source=str(source), engine_root=str(installation_root(source)),
                 comfy_root=str(root), data_root=str(Path(folder_paths.base_path).resolve()))
-    from comfy.cli_args import args
+    args = host.cli_args()
     info['listen'] = args.listen
+    info['host'] = 'freevideo-pages'
     from .comfy_console import install
     try:
         info['console_log'] = str(install(info['engine_root']))
     except (OSError, ValueError) as error:
-        info['console_error'] = 'Could not capture ComfyUI output: ' + str(error)
+        info['console_error'] = 'Could not capture FreeVideo’s output: ' + str(error)
     server._freevideo_launcher = info
 
     @server.routes.get('/freevideo/launcher')
@@ -161,8 +161,11 @@ def register():
         return web.json_response(info)
 
     # Observes the event loop only: when it stops answering for five seconds, what every thread was doing is written down once.
+    # On the loop the host serves on, which FreeVideo's own page service makes only as it starts (host.on_loop).
     from . import loop_stall
-    server._freevideo_loop_watchdog = loop_stall.install(getattr(server, 'loop', None), info['engine_root'])
+    server._freevideo_loop_watchdog = None
+    host.on_loop(server, lambda loop: setattr(server, '_freevideo_loop_watchdog',
+                                              loop_stall.install(loop, info['engine_root'])))
 
     @server.routes.get('/freevideo/launcher/loop-stalls')
     async def loop_stalls(request):
@@ -175,18 +178,6 @@ def register():
         from .engine_exit import current, public
         return web.json_response(dict(exit=public(current(info['engine_root']))), headers={'Cache-Control': 'no-store'})
 
-    @server.routes.get('/freevideo/launcher/workflow')
-    async def workflow(request):
-        value = json.loads((source / 'example_workflows' / 'FreeVideo-All-in-One.json').read_text(encoding='utf-8'))
-        # The tab restored from an older version is replaced when this stamp differs.
-        from .release_notes import installed_details
-        version = installed_details(Path(__file__).parent).get('version')
-        if isinstance(version, str) and version:
-            for node in value['nodes']:
-                if node.get('type') == 'FreeVideoGenerate':
-                    node.setdefault('properties', {})['freevideo_version'] = version
-        return web.json_response(value)
-
     # web/health.js posts what it found; the launcher shows a failure to the
     # user. The latest page wins, which is the page the user is looking at.
     page = {}
@@ -194,7 +185,11 @@ def register():
     @server.routes.post('/freevideo/launcher/stopping')
     async def stopping(request):
         """The launcher is about to stop this server because the user asked: every open page is told."""
-        server.send_sync('freevideo_launcher_stopping', {})
+        try:
+            reason = (await request.json()).get('reason')
+        except ValueError:
+            reason = None
+        server.send_sync('freevideo_launcher_stopping', {'reason': reason} if reason in ('back', 'forward') else {})
         return web.json_response(dict(ok=True))
 
     @server.routes.post('/freevideo/launcher/ui')

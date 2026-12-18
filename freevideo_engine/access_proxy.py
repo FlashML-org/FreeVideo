@@ -238,7 +238,7 @@ INPUT_FOLDERS = ('freevideo', 'freevideo-image', 'freevideo-image-ref', 'freevid
 
 
 def input_allowed(request):
-    """False for a /view request that would read from ComfyUI's input folder outside FreeVideo's own folders."""
+    """False for a /view request that would read from the input folder outside FreeVideo's own folders."""
     if request.path not in ('/view', '/api/view'):
         return True
     query = request.rel_url.query
@@ -417,12 +417,12 @@ def create(upstream, token, engine=None):
                 except (client_exceptions.ClientPayloadError, client_exceptions.ServerDisconnectedError) as error:
                     # ComfyUI stopped in the middle of its answer. The status has been sent, so dropping the connection is
                     # how the browser learns the answer is incomplete, rather than taking a cut-off file as whole.
-                    logging.getLogger(__name__).warning('[FreeVideo] An answer from ComfyUI ended early (%s).', type(error).__name__)
+                    logging.getLogger(__name__).warning('[FreeVideo] An answer from FreeVideo ended early (%s).', type(error).__name__)
                     if request.transport is not None:
                         request.transport.abort()
                 return response
         except client_exceptions.ClientConnectorError:
-            return web.json_response(dict(error='ComfyUI is not answering yet.'), status=502)
+            return web.json_response(dict(error='FreeVideo is not answering yet.'), status=502)
 
     async def websocket(request):
         browser = browser_headers(web.WebSocketResponse(max_msg_size=0), request)
@@ -525,7 +525,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--listen', required=True)
     parser.add_argument('--port', type=int, required=True)
-    parser.add_argument('--upstream', required=True, help='The local ComfyUI, http://127.0.0.1:PORT')
+    parser.add_argument('--upstream', required=True, help='The local FreeVideo, http://127.0.0.1:PORT')
     parser.add_argument('--token-file', type=Path, required=True)
     parser.add_argument('--tls-cert', type=Path)
     parser.add_argument('--tls-key', type=Path)
@@ -534,7 +534,7 @@ def main(argv=None):
     if len(token) < 32:
         raise SystemExit('The access token is missing or too short: ' + str(args.token_file))
     if not args.upstream.startswith('http://127.0.0.1:'):
-        raise SystemExit('The upstream must be the ComfyUI on this computer')
+        raise SystemExit('The upstream must be the FreeVideo on this computer')
     context = None
     if args.tls_cert:
         context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)

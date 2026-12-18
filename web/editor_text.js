@@ -10,8 +10,7 @@ import {loadCoverage, loadTextFonts, textFontStack, missingGlyphs, missingHint, 
 import {createSelectionActions, isTyping} from './editor_select.js';
 import {plan} from './editor_geometry.js';
 import {isolateDialogKeys} from './dialog_keys.js';
-import {issueWithAsk} from './issue_button.js';
-import {causeSentence} from './user_message.js';
+import {issueButton} from './issue_button.js';
 import {skinSelect} from './fv_select.js';
 import {tip} from './editor_tips.js';
 import {registerMenuItem} from './editor_menu.js';
@@ -75,10 +74,9 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
     // `need` is what has to be downloaded before the first use, in bytes; the same press downloads it and goes on.
     const speech={buttons:new Set(),available:false,need:0,busy:false,loading:false,shown:null,job:null,stop:null,run:0};
     // Once every byte is in, the download is unpacked; the button says so and keeps the width it had, so it does not jump.
-    function speechLabel(fraction,phase=null){speech.shown=fraction;const unpacking=fraction!=null&&speech.loading&&phase==='unpack',p=Math.round(Math.min(1,Math.max(0,Number(fraction)||0))*100),size=Math.max(1,Math.round(speech.need/1e6)),text=fraction==null?(speech.need?t('Auto subtitles · Download {size} MB','自动字幕 · 下载 {size} MB', { size }):t('Auto subtitles','自动字幕')):unpacking?t('Cancel · Unpacking','取消 · 正在解压'):speech.loading?t('Cancel · Downloading {p}%','取消 · 下载 {p}%', { p }):t('Cancel · {p}%','取消 · {p}%', { p });for(const b of speech.buttons){if(unpacking&&!b.style.minWidth&&b.offsetWidth)b.style.minWidth=`min(${b.offsetWidth}px, 100%)`;else if(!unpacking)b.style.minWidth='';b.textContent=text;b.hidden=!(speech.available||speech.need);}}
-    function speechEnd(text,where=null,kind=null){speech.stop?.();speech.stop=null;speech.job=null;speech.busy=false;speech.loading=false;speechLabel(null);if(text)actions.notify?.(text,where,kind);}
-    // `cause`: what the failed request said (userMessage), when it said something a person can read.
-    const speechFailed=(cause='')=>cause?t('Could not create subtitles: {cause} Try again; if it keeps failing, report the problem.','未能生成字幕：{cause}请重试；仍然失败时，请提交问题。',{cause}):t('Could not create subtitles. Try again; if it keeps failing, report the problem.','未能生成字幕。请重试；仍然失败时，请提交问题。'),speechSilent=()=>t('No speech found','未检测到说话声');
+    function speechLabel(fraction,phase=null){speech.shown=fraction;const unpacking=fraction!=null&&speech.loading&&phase==='unpack',p=Math.round(Math.min(1,Math.max(0,Number(fraction)||0))*100),size=Math.max(1,Math.round(speech.need/2**20)),text=fraction==null?(speech.need?t('Auto subtitles · Download {size} MB','自动字幕 · 下载 {size} MB', { size }):t('Auto subtitles','自动字幕')):unpacking?t('Cancel · Unpacking','取消 · 正在解压'):speech.loading?t('Cancel · Downloading {p}%','取消 · 下载 {p}%', { p }):t('Cancel · {p}%','取消 · {p}%', { p });for(const b of speech.buttons){if(unpacking&&!b.style.minWidth&&b.offsetWidth)b.style.minWidth=`min(${b.offsetWidth}px, 100%)`;else if(!unpacking)b.style.minWidth='';b.textContent=text;b.hidden=!(speech.available||speech.need);}}
+    function speechEnd(text,where=null){speech.stop?.();speech.stop=null;speech.job=null;speech.busy=false;speech.loading=false;speechLabel(null);if(text)actions.notify?.(text,where);}
+    const speechFailed=()=>t('Could not create subtitles. Try again; if it keeps failing, report the problem.','未能生成字幕。请重试；仍然失败时，请提交问题。'),speechSilent=()=>t('No speech found','未检测到说话声');
     const speechDisk=()=>t('The disk is full. Free some space, then try again.','磁盘空间不足，请清理出空间后重试。');
     // Causes the person can act on are named and carry no issue button; anything else is unexplained.
     const speechReasons={no_sound:speechSilent,language:()=>t('Language not supported yet','暂不支持这种语言'),too_long:()=>t('Auto subtitles work on up to 2 hours of sound.','自动字幕最多处理 2 小时的声音。'),
@@ -86,7 +84,7 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
     const speechReason=reason=>(Object.hasOwn(speechReasons,reason)?speechReasons[reason]:speechFailed)();
     function speechResult(job){
         if(job.state==='running'){speechLabel(job.fraction);return true;}
-        if(job.state!=='done'){speechEnd(job.state==='cancelled'?null:speechReason(job.reason),job.state==='cancelled'||Object.hasOwn(speechReasons,job.reason)?null:SPEECH_ISSUE,job.reason?`speech:${String(job.reason).replace(/[^A-Za-z0-9_.-]/g,'').slice(0,40)}`:null);return false;}
+        if(job.state!=='done'){speechEnd(job.state==='cancelled'?null:speechReason(job.reason),job.state==='cancelled'||Object.hasOwn(speechReasons,job.reason)?null:SPEECH_ISSUE);return false;}
         const cues=(Array.isArray(job.result?.lines)?job.result.lines:[]).filter(l=>typeof l?.text==='string'&&l.text.trim()&&l.end>l.start).map(l=>({start:l.start,frames:l.end-l.start,text:l.text.trim()}));
         speechEnd();if(!cues.length){actions.notify?.(speechSilent());return false;}
         finishInline();commitDraft();
@@ -120,7 +118,7 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
             if(!job){speechEnd(speechFailed(),SPEECH_ISSUE);return;}
             speech.job=job.id??null;
             if(speechResult(job))speech.stop=actions.speech.watch(job.id,value=>{if(run!==speech.run)return false;if(!value){speechEnd(speechFailed(),SPEECH_ISSUE);return false;}return speechResult(value);},()=>{if(run===speech.run)speechEnd(speechFailed(),SPEECH_ISSUE);});
-        }catch(error){if(run===speech.run)speechEnd(speech.loading?t('The speech model could not be downloaded. Check the connection and try again.','语音模型未能下载。请检查网络后重试。'):speechFailed(causeSentence(error,t)),SPEECH_ISSUE);}
+        }catch{if(run===speech.run)speechEnd(speech.loading?t('The speech model could not be downloaded. Check the connection and try again.','语音模型未能下载。请检查网络后重试。'):speechFailed(),SPEECH_ISSUE);}
     }
     function commitDraft(){if(draft){const change=draft.change;apply(t('Text','文字'),change);const c=selectedText();if(c?.text_kind==='text')lastStyle={...styleOf(state.record,c)};}}
     // Editing a text ended. One left without words is taken away; one that never had any leaves no step behind.
@@ -275,12 +273,12 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
             if(c?.text_kind!==kind)continue;
             const entry=model.find(r,c.id),absent=table?missingGlyphs(entry.text,s.font,!!s.bold,table):[];
             p.warning.hidden=!absent.length&&!loadError;p.warning.textContent=loadError?fontFailure():missingHint(absent,t);
-            if(loadError)p.warning.append(issueWithAsk(t,()=>({where:FONT_ISSUE,message:fontFailure()})));
+            if(loadError)p.warning.append(issueButton(t,()=>({where:FONT_ISSUE,message:fontFailure()})));
             p.overflow.hidden=kind!=='subtitle'||!ready||!metrics||!textLayout(metrics,entry.text,s,kind,r.width,r.height).overTwo;
         }
         // Both messages can be on screen at once; the button stays with the one nearest the text panel.
         const panelShowing=loadError&&[...panels.values()].some(p=>p.warning.offsetParent!==null);
-        if(loadError&&!panelShowing&&!fontIssue){fontIssue=issueWithAsk(t,()=>({where:FONT_ISSUE,message:fontFailure()}));notice.after(fontIssue);}
+        if(loadError&&!panelShowing&&!fontIssue){fontIssue=issueButton(t,()=>({where:FONT_ISSUE,message:fontFailure()}));notice.after(fontIssue);}
         if((!loadError||panelShowing)&&fontIssue){fontIssue.remove();fontIssue=null;}
     }
     function jumpMissing(){const first=projectMissing(state.record)[0];if(first){const c=model.find(state.record,first.id);state.select({kind:'clip',ids:[c.id]});state.seek(c.start);adjust.open();}}
@@ -419,11 +417,11 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
         if(!state.record.tracks.some(isTextTrack))return true;finishInline();commitDraft();await ensureFonts();
         const chars=[...new Set(projectMissing(state.record).flatMap(r=>r.chars))];if(!chars.length&&!loadError)return true;
         const dialog=el('dialog','fv-studio fv-ed-text-export-dialog fv-ed-layer'),title=el('h3','',t('Export','导出')),message=el('p','',loadError?fontFailure():missingHint(chars,t));
-        const close=button(t('Back to edit','返回修改'),{onClick:()=>dialog.close()});dialog.append(title,message);if(loadError)dialog.append(issueWithAsk(t,()=>({where:FONT_ISSUE,message:fontFailure()})));dialog.append(close);document.body.append(dialog);
+        const close=button(t('Back to edit','返回修改'),{onClick:()=>dialog.close()});dialog.append(title,message);if(loadError)dialog.append(issueButton(t,()=>({where:FONT_ISSUE,message:fontFailure()})));dialog.append(close);document.body.append(dialog);
         const stop=isolateDialogKeys(dialog,(e)=>{if(e.type==='keydown'&&e.key==='Escape'){e.preventDefault();dialog.close();}else if(e.type==='keydown'&&e.key==='Enter'&&!e.target.closest?.('.fv-issue-button')){e.preventDefault();dialog.close();}});
         dialog.onclose=()=>{stop();dialog.remove();jumpMissing();};dialog.showModal();close.focus();return false;
     }
-    const menuEntries=['empty','part'].map(where=>registerMenuItem({where,group:'text',label:context=>speech.busy?context.t('Stop auto subtitles','停止自动字幕'):speech.need?context.t('Auto subtitles (downloads {size} MB first)','自动字幕（先下载 {size} MB）',{size:Math.max(1,Math.round(speech.need/1e6))}):context.t('Auto subtitles','自动字幕'),
+    const menuEntries=['empty','part'].map(where=>registerMenuItem({where,group:'text',label:context=>speech.busy?context.t('Stop auto subtitles','停止自动字幕'):speech.need?context.t('Auto subtitles (downloads {size} MB first)','自动字幕（先下载 {size} MB）',{size:Math.max(1,Math.round(speech.need/2**20))}):context.t('Auto subtitles','自动字幕'),
         visible:()=>!disposed&&(speech.available||speech.need>0),enabled:()=>!disposed,run:()=>toggleSpeech()}));
     return {get ready(){return ensureFonts();},beforeExport,speech(value){speech.available=value?.available===true;speech.need=Number(value?.need)||0;if(!speech.busy)speechLabel(null);},flush(){finishInline();commitDraft();},keyboard(e){
         if(isTyping(e.target)||e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return false;

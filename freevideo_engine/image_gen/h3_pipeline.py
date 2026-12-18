@@ -19,6 +19,7 @@ from pathlib import Path
 import torch
 
 from . import h3_dit
+from ..resident_process import placed_encoder_bytes  # noqa: F401  (kept here: this module's callers and tests use the name)
 from ..log_tail import tail as log_tail
 from .h3_weights import load_h3_dit
 
@@ -199,16 +200,6 @@ def keep_encoder_decision(*, free_now, placed, shape, budget_cap, reserved, vae_
     if kept != released:
         return False, dict(facts, reason='the picture would be placed differently with the encoder on the card')
     return True, dict(facts, reason='the picture is placed the same with the encoder on the card')
-
-
-def placed_encoder_bytes(endpoint):
-    """Card bytes of the text encoder in the resident worker at ``endpoint``; 0 when it holds none there or cannot say."""
-    from ..resident_process import ENV, status
-    held = status({ENV: endpoint})
-    try:
-        return sum(int(row.get('gpu_bytes') or 0) for row in held.get('models') or [] if row.get('role') == 'encoder')
-    except (AttributeError, TypeError, ValueError):
-        return 0
 
 
 def _driver_free_bytes():

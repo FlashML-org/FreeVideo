@@ -145,6 +145,17 @@ def started_from(path, running):
     return any(value.endswith(prefix) or prefix + os.sep in value for value in values)
 
 
+USER_FOLDERS = ('output', 'input', 'models', 'user', 'custom_nodes')
+
+
+def protects(path, guarded):
+    """Whether removing `path` would take a user folder of the ComfyUI folder or anything in one; the ComfyUI folder
+    itself and its parents hold them all."""
+    path = Path(os.path.abspath(path))
+    return any(path.is_relative_to(folder) or folder.is_relative_to(path)
+               for folder in (Path(os.path.abspath(f)) for f in guarded))
+
+
 def remove(path, root, running=None):
     """Rename, then delete; a folder Windows cannot rename is still in use.
 
@@ -508,6 +519,10 @@ def run(*, launcher_root=None, launcher_source=None, launcher_build=None, runnin
     snapshot = references()
     engine = io_path(engine).absolute() if engine else None
 
+    # The user's works, uploads, models, saved workflows and nodes live in the ComfyUI folder: no removal may be
+    # that folder, hold it, or reach into those parts of it, whatever the layout (the engine can sit inside it).
+    guarded = [io_path(comfy_root).absolute() / name for name in USER_FOLDERS] if comfy_root else []
+
     # After going back from a later release, going forward again should not download it once more. Its launcher
     # copies carry its digest in their path; its sources are newer than ours, which is never removed anyway.
     left = later_version_left(launcher_root, launcher_build)
@@ -515,6 +530,9 @@ def run(*, launcher_root=None, launcher_source=None, launcher_build=None, runnin
 
     def drop(path, root, kind):
         path = io_path(path)
+        if guarded and protects(path, guarded):
+            result['kept'].append(dict(kind=kind, path=plain(path), reason='user folder'))
+            return
         if path.name[:64] in spared:
             return
         released = remove(path, root, snapshot)
@@ -525,25 +543,40 @@ def run(*, launcher_root=None, launcher_source=None, launcher_build=None, runnin
             result['kept'].append(dict(kind=kind, path=plain(path), reason='in use'))
 
     running = [path for path in map(resolved, running) if path]
+    # The previous version, and the one just left after going back, stay (update_rollback).
+    rollback = dict(exes=[], sources=[])
+    if launcher_root and launcher_build:
+        try:
+            from . import update_rollback
+            # A version that never noted itself (from before going back existed) is found on disk first, so this
+            # very cleanup keeps it.
+            update_rollback.claim_previous(launcher_root, launcher_build, engine=engine)
+            rollback = update_rollback.kept(launcher_root, launcher_build)
+        except Exception:
+            rollback = None
     linked = shortcut_targets()
+    if rollback is None:
+        linked = None  # Unknown which copies the way back needs: keep every launcher copy this run.
+        rollback = dict(exes=[], sources=[])
+        result['kept'].append(dict(kind='launcher-copies', reason='rollback record unreadable'))
     if linked is None:
         result['kept'].append(dict(kind='launcher-copies', reason='shortcuts unreadable'))
     if launcher_root:
         launcher_root = io_path(launcher_root).absolute()
-        keep = approved_digests(launcher_root, launcher_build) | {path.parent.name[:64] for path in [*running, *(linked or ())]}
+        keep = approved_digests(launcher_root, launcher_build) | {path.parent.name[:64] for path in [*running, *(linked or ()), *rollback['exes']]}
         for path in downloads(launcher_root / 'updates', launcher_root, keep) if linked is not None else ():
             drop(path, launcher_root, 'launcher-update')
         result['released_bytes'] += finish_retired(launcher_root / 'updates', launcher_root, DIGEST)
         editable = editable_sources(engine) if engine else set()
         if None not in editable:
-            for path in sources(launcher_root / 'source', launcher_root, {launcher_source, *editable}, launcher_source):
+            for path in sources(launcher_root / 'source', launcher_root, {launcher_source, *editable, *rollback['sources']}, launcher_source):
                 drop(path, launcher_root, 'launcher-source')
         result['released_bytes'] += finish_retired(launcher_root / 'source', launcher_root, VERSION)
         if linked is not None:
             # Copies for installations too deep for a shortcut path (desktop_shortcut.copies_folder),
             # shared by every installation: keep what any shortcut, running launcher or this
             # installation's record starts, and the copy of a running launcher's own version.
-            keep = {path.parent for path in [*running, *linked]}
+            keep = {path.parent for path in [*running, *linked, *rollback['exes']]}
             try:
                 keep.add(io_path(json.loads((io_path(engine) / 'launcher' / 'desktop-shortcut.json').read_text(encoding='utf-8'))['target']).parent)
             except (OSError, ValueError, KeyError, TypeError):
@@ -554,19 +587,19 @@ def run(*, launcher_root=None, launcher_source=None, launcher_build=None, runnin
                     drop(path, launcher_root, 'launcher-copy')
             result['released_bytes'] += finish_retired(launcher_root / 'application', launcher_root, DIGEST)
     if engine:
-        receipt_source = None
+        receipt_source, in_use = None, set()
         if comfy_root:
-            try:
-                from .comfy_launcher_runtime import node_target
-                receipt_source = json.loads((io_path(node_target(comfy_root)) / 'freevideo-launcher.json')
-                                            .read_text(encoding='utf-8')).get('source')
-            except (OSError, ValueError, TypeError):
-                pass
+            from .installed_files import node_source, recorded
+            receipt_source = (recorded(engine, comfy_root) or {}).get('source')
+            # The FreeVideo a ComfyUI of the user's still loads as a node stays too.
+            loaded = node_source(comfy_root)
+            if loaded:
+                in_use.add(loaded)
         editable = editable_sources(engine)
         # Unknown which copy ComfyUI or an environment loads: keep them all.
         if receipt_source and None not in editable:
             for path in sources(engine / 'launcher' / 'source', engine,
-                                {receipt_source, engine_source, server_source, *editable}, receipt_source):
+                                {receipt_source, engine_source, server_source, *in_use, *editable, *rollback['sources']}, receipt_source):
                 drop(path, engine, 'engine-source')
             result['released_bytes'] += finish_retired(engine / 'launcher' / 'source', engine, VERSION)
         try:
@@ -574,7 +607,7 @@ def run(*, launcher_root=None, launcher_source=None, launcher_build=None, runnin
         except (OSError, ValueError, TypeError):
             target = None
         if target and linked is not None:
-            keep = {io_path(target).parent, *(path.parent for path in [*running, *linked])}
+            keep = {io_path(target).parent, *(path.parent for path in [*running, *linked, *rollback['exes']])}
             for folder in ('application', 'application.noindex'):
                 for path in applications(engine / 'launcher' / folder, engine, keep):
                     drop(path, engine, 'launcher-copy')

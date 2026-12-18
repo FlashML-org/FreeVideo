@@ -27,19 +27,20 @@ export function readLengthPlan(reply) {
     if (!plan || !Array.isArray(plan.blocks) || !plan.blocks.length
         || !plan.blocks.every(block => positive(block.new_frames)) || !positive(plan.seconds)) return null;
     return {single: plan.single === true, forced: typeof plan.forced === 'boolean' ? plan.forced : null, count: plan.blocks.length,
-        partSeconds: plan.blocks.map(block => block.new_frames / 24), seconds: plan.seconds, blocks: plan.blocks};
+        partSeconds: plan.blocks.map(block => block.new_frames / 24), seconds: plan.seconds, blocks: plan.blocks,
+        ...(positive(plan.lengthened) ? {lengthened: plan.lengthened} : {})};
 }
 
 export function classifyPlanError(reply) {
     if (reply?.code === 'device_limit') return 'continuation_unavailable';
-    if (reply?.code === 'too_long' || ['too_many_parts', 'too_many_short_parts'].includes(reply?.code)) return 'too_long';
+    if (reply?.code === 'too_long' || ['too_many_parts', 'too_many_short_parts', 'length_not_splittable'].includes(reply?.code)) return 'too_long';
     // A length below the shortest video is the same answer every time: say so, do not offer another try.
     if (['too_short', 'block_too_short', 'block_too_long'].includes(reply?.code)) return reply.code;
     if (reply?.code === 'invalid') return 'other';
     const value = reply?.error;
     const message = reply?.code || (typeof value === 'string' ? value : value?.code || value?.message || '');
     if (/single.*(?:limit|long|cannot|unavailable|impossible)|force.*single|强制单次/i.test(message)) return 'single_unavailable';
-    if (/minimum|shortest|continuation|最短|接续/i.test(message)) return 'continuation_unavailable';
+    if (/minimum|shortest|continuation|最短|接续|接着生成/i.test(message)) return 'continuation_unavailable';
     if (/too[_ -]?long|too[_ -]?many|480|太长/i.test(message)) return 'too_long';
     return 'other';
 }

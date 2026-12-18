@@ -46,7 +46,12 @@ def retention_order(history):
 
 
 def eviction_order(habit):
-    """Eviction order for a habit kind from usage_habit.dominant (None: default)."""
+    """Eviction order for a habit kind from usage_habit.dominant (None: default). The fastest mode's pixel head
+    weights (dwd_head.ROLE) go first: they are host memory only and the quickest to read again."""
+    return ('pixel_head', *_eviction_order(habit))
+
+
+def _eviction_order(habit):
     if habit == 'images':
         keep = ('input_video_vae', 'encoder', 'conditioning', 'engine',
                 'input_audio_vae', 'video_vae', 'audio_vae')
@@ -108,11 +113,23 @@ def file_identity(path):
     return dict(path=str(path), stamp=fingerprint(path))
 
 
+def manifest_identity(path):
+    """A prepared model folder by its manifest's path and contents, not its times.
+
+    Every use of an online LoRA folder (the fastest mode, LoRAs placed online) stamps the time of its manifest to
+    record the use (online_lora_folders.touch). A key with that time changed before each such video, so the kept
+    video model was dropped and loaded again every time. A manifest rewritten with other contents still changes the
+    key."""
+    from .long_paths import io_path
+    path = Path(path).resolve()
+    return dict(path=str(path), sha256=hashlib.sha256(io_path(path).read_bytes()).hexdigest())
+
+
 def gpu_bytes(model):
     if hasattr(model, 'transformer'):
         model = model.transformer
-    elif hasattr(model, 'cond_stage_model'):
-        model = model.cond_stage_model
+    elif hasattr(model, 'module') and hasattr(model, 'place'):
+        model = model.module  # text_encoder.Encoder
     if model is None:
         return 0
     storages = {}
@@ -142,8 +159,8 @@ def pinned_cpu_storages(model, *, committed=False):
     """
     if hasattr(model, 'transformer'):
         model = model.transformer
-    elif hasattr(model, 'cond_stage_model'):
-        model = model.cond_stage_model
+    elif hasattr(model, 'module') and hasattr(model, 'place'):
+        model = model.module  # text_encoder.Encoder
     if model is None:
         return {}
     from .encoder_checkpoint import owns_readonly_tensor
@@ -168,8 +185,8 @@ def host_bytes(model):
     total = parked_bytes(model)
     if hasattr(model, 'transformer'):
         model = model.transformer
-    elif hasattr(model, 'cond_stage_model'):
-        model = model.cond_stage_model
+    elif hasattr(model, 'module') and hasattr(model, 'place'):
+        model = model.module  # text_encoder.Encoder
     if model is None:
         return total
     if not callable(getattr(model, 'parameters', None)) or not callable(getattr(model, 'buffers', None)):
@@ -212,53 +229,17 @@ def parked_bytes(model):
     return total
 
 
-def release_encoder(clip, manager):
-    """Discard our mapped encoder without a full GPU-to-CPU copy.
+def release_encoder(encoder, manager=None):
+    """Discard the encoder without a device-to-host copy.
 
-    Native unpatching still releases pins, hooks and loaded-model registrations.
-    Once the bank drops its references, unused tensors can die where they are;
-    any other owner keeps valid tensors. Future encoding uses the mmap loader.
-    """
-    from .encoder_checkpoint import load_clip_model_patcher
-    def owned(patcher):
-        factory = getattr(patcher, 'cached_patcher_init', None)
-        return isinstance(factory, (tuple, list)) and bool(factory) and factory[0] is load_clip_model_patcher
-    patcher = getattr(clip, 'patcher', None)
-    # A native unpatch copies every weight to the CPU first: 13 GiB for the video text encoder,
-    # enough to exceed a machine's memory in the moment it was meant to make room. The Mac
-    # releases its encoder its own way (macos_encoder) and keeps the native path here.
-    targets = [patcher] if owned(patcher) and sys.platform != 'darwin' else []
-    if targets:
-        for loaded in manager.current_loaded_models:
-            candidate = loaded.model
-            if candidate is not None and candidate.model is patcher.model:
-                if not owned(candidate):
-                    targets = []  # An unknown shared owner keeps native offload semantics.
-                    break
-                if all(candidate is not target for target in targets):
-                    targets.append(candidate)
-    saved = []
-    try:
-        for target in targets:
-            native = target.unpatch_model
-            saved.append((target, 'unpatch_model' in vars(target), vars(target).get('unpatch_model')))
-            def discard(device_to=None, unpatch_weights=True, *, _native=native):
-                # None is native unpatch_model's supported "do not move" mode.
-                return _native(device_to=None, unpatch_weights=unpatch_weights)
-            target.unpatch_model = discard
-        manager.unload_all_models()
-        # Unloading leaves the native streaming buffers allocated; see
-        # encoder_memory.release_cast_buffers. The caller empties the cache.
-        reset = getattr(manager, 'reset_cast_buffers', None)
-        if callable(reset):
-            reset()
-    finally:
-        for target, existed, original in reversed(saved):
-            if existed:
-                target.unpatch_model = original
-            else:
-                del target.unpatch_model
-    return bool(targets)
+    ``place('cpu')`` re-points every parameter at its read-only source tensor and frees the device copies;
+    once the bank drops its references the mapped pages die with them. Returns True when it did so."""
+    place = getattr(encoder, 'place', None)
+    if not callable(place):
+        return False
+    place('cpu')
+    encoder.trim()
+    return True
 
 
 class ModelBank:
@@ -334,8 +315,7 @@ class ModelBank:
         before = torch.cuda.memory_allocated()
         encoder_discarded = False
         if role == 'encoder':
-            import comfy.model_management
-            encoder_discarded = release_encoder(model, comfy.model_management)
+            encoder_discarded = release_encoder(model)
         elif role == 'engine':
             cached = self.entries.get('conditioning')
             if cached and getattr(model, 'refined_text_memo', None) is cached['model'].memo:
@@ -676,7 +656,7 @@ class ModelBank:
             if request['engine_options'].get(name):
                 options[name + '_on'] = True
         options.pop('resident_blocks', None)
-        return dict(cache=file_identity(Path(request['cache'])/'manifest.json'),
+        return dict(cache=manifest_identity(Path(request['cache'])/'manifest.json'),
                     options=options, geometry=request.get('geometry'),
                     inputs=request.get('input_cache_dir'))
 
@@ -799,34 +779,16 @@ class ModelBank:
         return found, hit
 
     def encoder_room(self, clip, tokens, fallback_peak):
-        """Admit a reused native encoder with this input's workspace estimate."""
-        estimator = getattr(clip.cond_stage_model, 'memory_estimation_function', None)
-        peak, source = fallback_peak, 'encoder_checkpoint_estimate'
-        workspace = None
-        if callable(estimator):
-            workspace = estimator(tokens, device=clip.patcher.load_device)
-            source = 'native_encoder_weights_and_token_workspace'
-        else:
-            # The pinned H3 encoder has no native estimator. Native Windows
-            # short-text runs reserve < 1.5 GiB beyond its packed model size;
-            # keep 2 GiB for these inputs. Vision entries and longer/unknown
-            # layouts retain the original conservative checkpoint estimate.
-            sequences = tokens.get('qwen3vl_32b') if isinstance(tokens, dict) else None
-            if (isinstance(tokens, dict) and set(tokens) == {'qwen3vl_32b'}
-                    and isinstance(sequences, (list, tuple)) and len(sequences) == 1
-                    and isinstance(sequences[0], (list, tuple)) and 0 < len(sequences[0]) <= 512
-                    and all(isinstance(token, (list, tuple)) and token and type(token[0]) is int
-                            for token in sequences[0])):
-                workspace, source = 2*GiB, 'short_text_encoder_workspace'
+        """Admit a reused encoder with this input's workspace estimate."""
         import math
-        weights = clip.patcher.model_size()
-        if (type(workspace) in (int, float) and math.isfinite(workspace) and workspace >= 0
-                and type(weights) in (int, float) and math.isfinite(weights) and weights > 0):
-            # Retained packed tensors and native model_size differ for
-            # quantized wrappers. Charge the larger plus forward workspace.
+        workspace = clip.workspace_bytes(tokens, 'whole')
+        weights = clip.model_bytes()
+        source = 'encoder_workspace_formula'
+        if type(weights) in (int, float) and math.isfinite(weights) and weights > 0:
+            # Charge the larger of the packed model and what is on the card, plus the forward's workspace.
             peak = max(weights, gpu_bytes(clip)) + max(2*GiB, workspace)
         else:
-            source = 'encoder_checkpoint_estimate'
+            peak, source = fallback_peak, 'encoder_checkpoint_estimate'
         # Measured: a reused encoder grew the whole session's guarded working
         # set by 4 GiB beside 21.5 GiB of retained engine weights, passing a
         # 25 GiB budget that a 2 GiB admission had accepted. Charge 4 GiB so
@@ -891,7 +853,12 @@ class ModelBank:
                 return entry is not None and gpu_only(entry['model'])
             entry = self.entries.get(role)
             if entry is not None and not gpu_only(entry['model']):
-                freed += sum(pinned_cpu_storages(entry['model']).values()) + parked_bytes(entry['model'])
+                if role == 'pixel_head':
+                    # The fastest mode's head weights are plain host tensors, not pinned: settle() sees their
+                    # release in live RAM, so count them here too (about 0.8 GB).
+                    freed += host_bytes(entry['model']) or 0
+                else:
+                    freed += sum(pinned_cpu_storages(entry['model']).values()) + parked_bytes(entry['model'])
         return self.ram_fits(max(0, 8*GiB - freed))
 
     def fit_observed_decoder(self, options, observed):

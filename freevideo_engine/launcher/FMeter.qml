@@ -10,6 +10,11 @@ Rectangle {
     property real fraction: -1
     property bool active: false
     property bool subdued: false
+    // Whether the bar is shown. It always keeps its height and fades, so a bar that comes and goes never moves the
+    // controls around it (`visible: false` would take its height out of the column).
+    property bool present: true
+    opacity: present ? 1 : 0
+    Behavior on opacity { NumberAnimation { duration: 160 } }
     readonly property bool known: fraction >= 0
     readonly property bool complete: known && fraction >= 1
     property real shown: Math.max(0, Math.min(1, fraction))

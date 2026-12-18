@@ -64,7 +64,7 @@ export function promptLibrary({onUsePrompt, onApplyPreset, currentSettings, desc
     const clearAll = button('fv-iv-text-btn fv-iv-library-clear', {iconName: 'trash', label: t('Clear history', '清空'), name: t('Clear prompt history', '清空提示词历史'), use: t('Remove every prompt in this list from this browser; presets stay', '从这个浏览器删掉列表里所有提示词；预设保留')});
     clearAll.addEventListener('click', () => { prompts = []; writeStore(HISTORY_KEY, prompts); paint(); });
     const saveRow = el('form', 'fv-iv-preset-save');
-    const nameInput = el('input'); nameInput.placeholder = t('Name these settings', '给当前设置起个名字'); nameInput.maxLength = 40;
+    const nameInput = el('input'); nameInput.placeholder = t('Name these settings', '给当前设置起个名字');
     tip(nameInput, t('Preset name', '预设名称'), t('Then press Save', '输入后点保存'));
     const withPrompt = el('label', 'fv-iv-check'); const withPromptBox = el('input'); withPromptBox.type = 'checkbox'; withPrompt.append(withPromptBox, el('span', '', t('Include prompt', '包含提示词')));
     tip(withPromptBox, t('Include prompt', '包含提示词'), t('The preset also fills in the prompt', '应用预设时也填入提示词'));

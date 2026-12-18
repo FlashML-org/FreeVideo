@@ -20,14 +20,11 @@ CONTINUE_INPUTS = {'after': 'continue_from', 'before': 'continue_to'}
 
 
 def _generate_inputs():
-    try:
-        from .comfy_nodes import FreeVideoGenerate
-        return {row.id: row for row in FreeVideoGenerate.define_schema().inputs}
-    except Exception:
-        return {}
+    """A host's input schema where none is given: nothing (EngineChainHost.schema has the page service's)."""
+    return {}
 
 
-def seconds_for_frames(frames, minimum=1.625, maximum=60., step=.1):
+def seconds_for_frames(frames, minimum=1.625, maximum=chain_plan.MAX_SECONDS, step=.1):
     """Pick a legal duration inside the requested VAE cell, below its upper edge."""
     from .geometry import geometry
     value = (frames - .5) / 24
@@ -50,9 +47,7 @@ class ComfyHost:
     def __init__(self, server):
         self.server = server
 
-    @property
-    def concurrent(self):
-        return getattr(self.server, '_freevideo_front', None) is not None
+    concurrent = False
 
     def continued(self, prompt, node):
         """A continued part's media panel keeps only the pictures it uses (prompt is this submission's copy)."""
@@ -69,15 +64,23 @@ class ComfyHost:
             from .comfy_assets import continued_assets
             inputs['assets'] = continued_assets(inputs['assets'])
 
+    def schema(self):
+        """The All-in-One node's inputs by name, as this host runs it."""
+        return _generate_inputs()
+
+    def join_options(self):
+        """Extra join_outputs keywords of this host."""
+        return {}
+
     def inputs(self, block_inputs):
-        schema = _generate_inputs()
+        schema = self.schema()
         values = {key: block_inputs[key] for key in ('text', 'seed')}
         if 'frames' in schema:
             values['frames'] = block_inputs['frames']
         else:
             seconds = schema.get('seconds')
             values['seconds'] = seconds_for_frames(block_inputs['frames'],
-                getattr(seconds, 'min', 1.625), getattr(seconds, 'max', 60.), getattr(seconds, 'step', .1))
+                getattr(seconds, 'min', 1.625), getattr(seconds, 'max', chain_plan.MAX_SECONDS), getattr(seconds, 'step', .1))
         independent = os.environ.get('FREEVIDEO_CHAIN_INDEPENDENT') == '1'
         for key, name in CONTINUE_INPUTS.items():
             # Each direction is filled once the node offers its input.
@@ -97,17 +100,16 @@ class ComfyHost:
         return values
 
     def work_exists(self, path):
-        import folder_paths
+        from . import host
+        folder_paths = host.folders()
         root = Path(folder_paths.get_output_directory()).resolve()
         output = (root / path).resolve()
         return output.is_relative_to(root) and output.is_file()
 
     def submit(self, prompt_id, prompt, extra_data):
-        front = getattr(self.server, '_freevideo_front', None)
-        if front is not None:
-            return front.submit_sync(prompt_id, prompt, extra_data)
+        from . import host
         try:
-            from comfy.cli_args import args
+            args = host.cli_args()
         except ImportError:
             args = None
         address = getattr(self.server, 'address', None) or getattr(args, 'listen', None) or '127.0.0.1'
@@ -148,13 +150,13 @@ class ComfyHost:
                 raise RuntimeError('Prompt validation failed') from None
 
     def status(self, prompt_id):
-        front = getattr(self.server, '_freevideo_front', None)
         queue = self.server.prompt_queue
-        running, pending = front.current_queue() if front is not None else queue.get_current_queue()
+        running, pending = queue.get_current_queue()
+        from . import comfy_queue
         for rows, state in ((running, 'running'), (pending, 'pending')):
-            if any(row[1] == prompt_id for row in rows):
+            if comfy_queue.has(rows, prompt_id):
                 return dict(state=state, error=None, output=None)
-        history = (front.history(prompt_id) if front is not None else queue.get_history(prompt_id=prompt_id)).get(prompt_id)
+        history = queue.get_history(prompt_id=prompt_id).get(prompt_id)
         if history is None:
             return dict(state='missing', error=None, output=None)
         status = history.get('status')
@@ -172,18 +174,14 @@ class ComfyHost:
         if status and status.get('status_str') == 'success' or status is None and outputs:
             return dict(state='success', error=None, output=output)
         messages = (status or {}).get('messages', [])
-        if any(row[0] == 'execution_interrupted' for row in messages):
+        if any(comfy_queue.message_name(row) == 'execution_interrupted' for row in messages):
             return dict(state='interrupted', error=None, output=None)
-        message = next((row[1].get('exception_message') for row in messages if row[0] == 'execution_error'), None)
+        message = next((comfy_queue.message_data(row).get('exception_message') for row in messages
+                        if comfy_queue.message_name(row) == 'execution_error'), None)
         return dict(state='error', error=message or 'Prompt execution failed', output=None)
 
     def cancel(self, prompt_id, node):
-        front = getattr(self.server, '_freevideo_front', None)
-        if front is not None:
-            return front.cancel(prompt_id, node)
-        from .comfy_progress import cancel_request
-        import nodes
-        return cancel_request(self.server.prompt_queue, prompt_id, node, nodes.interrupt_processing)
+        return self.server.prompt_queue.cancel(prompt_id, node)
 
     def join(self, record, cancelled):
         try:
@@ -203,7 +201,8 @@ class ComfyHost:
             if len(blocks) < len(record['blocks']):
                 frames = sum(block['new_frames'] for block in blocks)
             return join_outputs([block['output'] for block in blocks], record['id'], cancelled,
-                                frames=frames, replace=record.get('output'), original_audio=info, **shown)
+                                frames=frames, replace=record.get('output'), original_audio=info, **shown,
+                                **self.join_options())
         kept = {'leads': record['lead_reader'], 'expected_seams': record.get('expected_seams')} \
             if record.get('lead_reader') is not None else {}
         if kept and record.get('allow_unrepaired'):
@@ -214,7 +213,7 @@ class ComfyHost:
         speaking = [voiced(block.get('inputs', {}).get('text')) for block in blocks]
         return join_outputs([block['output'] for block in blocks], record['id'], cancelled,
                             frames=frames, replace=record.get('output'), speaking=speaking,
-                            **shown, **kept)
+                            **shown, **kept, **self.join_options())
 
     def split_texts(self, value, cancelled):
         """One description per part from the local prompt model: (parts, None), (parts, 'spread') when the story was
@@ -280,8 +279,10 @@ class ComfyHost:
 
 
 def continuation_directions():
-    """'after' and 'before', each once FreeVideoGenerate has the input that carries it."""
-    schema = _generate_inputs()
+    """'after' and 'before', each once FreeVideoGenerate has the input that carries it, as the host that runs this
+    process's chains runs it (ComfyUI's node, or generation.run in the engine executor)."""
+    schema = getattr(getattr(RUNNER, 'host', None), 'schema', None)
+    schema = schema() if callable(schema) else _generate_inputs()
     return {key for key, name in CONTINUE_INPUTS.items() if name in schema}
 
 
@@ -330,9 +331,10 @@ def execution_dispatch(server):
     """Private workers receive context in the prompt, never a second durable runner."""
     if server is None or not os.environ.get('FREEVIDEO_EXECUTOR_DEVICE'):
         return None
+    from . import comfy_queue
     running, _ = server.prompt_queue.get_current_queue()
-    row = next((row for row in running if row[1] == server.last_prompt_id), None)
-    return row[3].get('freevideo_dispatch') if row is not None else None
+    row = next((row for row in running if comfy_queue.prompt_id(row) == server.last_prompt_id), None)
+    return comfy_queue.extra(row).get('freevideo_dispatch') if row is not None else None
 
 
 def block_context(server, node_id):
@@ -356,14 +358,14 @@ def block_context(server, node_id):
 def block_finished(chain, node_id, output, report_id, continuation=None):
     try:
         if chain is not None and chain.get('_remote'):
-            from server import PromptServer
+            from . import host
             data = dict(
                 prompt_id=chain['_prompt_id'], task_id=chain['_dispatch']['task_id'],
                 node=str(node_id), output=output, report_id=report_id, continuation=continuation)
-            dispatch = execution_dispatch(PromptServer.instance)
+            dispatch = execution_dispatch(host.server())
             if dispatch is not None:
                 dispatch.setdefault('finished', {})[str(node_id)] = data
-            PromptServer.instance.send_sync('freevideo_chain_finished', data)
+            host.server().send_sync('freevideo_chain_finished', data)
             return
         if RUNNER is not None and chain is not None:
             # Capture the executing attempt, so a late callback cannot finish a retry.
@@ -424,30 +426,74 @@ def discard_chains(runs):
         return []
 
 
+class _Current:
+    """The routes' chain runner while another process holds the chains (chain_lock): RUNNER once this process takes
+    them over, until then a clear refusal."""
+
+    def __getattr__(self, name):
+        runner = RUNNER
+        if runner is None:
+            from .chain_lock import retry
+            retry()
+            runner = RUNNER
+        if runner is None:
+            from .chain_lock import Unavailable, held_reason
+            raise Unavailable(held_reason())
+        return getattr(runner, name)
+
+
 def register(host_factory=None):
     """Routes and runner. The package never passes `host_factory`; only a test harness supplies another host."""
     global RUNNER
     from aiohttp import web
-    from server import PromptServer
+    from .host import server as host_server
     from .comfy_bridge import installation, installation_root
-    server = PromptServer.instance
+    server = host_server()
     if server is None or getattr(server, '_freevideo_chain', False) or os.environ.get('FREEVIDEO_EXECUTOR_DEVICE'):
         return
     fake = host_factory is not None
     root = installation_root() if fake else installation()[0]
-    host = host_factory(server) if fake else ComfyHost(server)
+    from . import chain_lock
+    from .tasks import page_chain
+
+    def make():
+        global RUNNER
+        made = ChainRunner(Path(root) / 'chains', host, estimate=None, hold=lambda: page_chain.paused(server),
+                           max_parts=getattr(host, 'max_parts', None) if fake else None,
+                           min_part_frames=getattr(host, 'min_part_frames', None) if fake else None)
+        if fake or hasattr(host, 'executor'):
+            host.runner = made
+        if hasattr(host, 'executor'):
+            host.executor.runner = made
+        RUNNER = made
+        # Only the process that runs the chains brings earlier versions' misplaced lines in: at startup, or once it
+        # takes the chains over from another FreeVideo (chain_lock retries this function then).
+        from . import job_record
+        job_record.adopt_misplaced(made.store_dir)
+        return made
+    try:
+        chain_lock.acquire(Path(root) / 'chains', retry=make)
+        held = None
+    except chain_lock.Held as error:
+        # FreeVideo runs these chains in another process (without ComfyUI): this ComfyUI leaves them alone until
+        # that process ends (the job store and the routes try again when asked).
+        logging.warning('[FreeVideo] %s', error)
+        held = error
+    from . import host as hosts
+    if fake:
+        host = host_factory(server)
+    elif hosts.own():
+        # FreeVideo's own page service: the parts run in the engine executor, not in a ComfyUI queue.
+        from .tasks.engine_chain import EngineChainHost
+        from .tasks.engine_executor import shared
+        host = EngineChainHost(shared())
+    else:
+        host = ComfyHost(server)
     if fake:
         logging.warning('[FreeVideo] Test background chain host is enabled')
-    # Only the test host may lift the limits on parts, never the package.
-    runner = ChainRunner(Path(root) / 'chains', host, estimate=None,
-                         max_parts=getattr(host, 'max_parts', None) if fake else None,
-                         min_part_frames=getattr(host, 'min_part_frames', None) if fake else None)
-    if fake:
-        host.runner = runner
-    RUNNER = runner
+    # Only the test host may lift the limits on parts, never the package (make, above).
+    runner = make() if held is None else _Current()
     server._freevideo_chain = True
-    from . import job_record
-    job_record.adopt_misplaced(runner.store_dir)
 
     def response(value, status=200):
         return web.json_response(value, status=status, headers={'Cache-Control': 'no-store'})
@@ -530,10 +576,16 @@ def register(host_factory=None):
     async def create(request):
         try:
             value = await body(request)
+            task = page_chain.take(value)
+            if task['view'] and isinstance(value.get('extra_data', {}), dict):
+                # Kept with the chain, so each part's queue row and progress message say which view asked: they reach
+                # every view, and can come before the task list's entry does.
+                value = dict(value, extra_data=dict(value.get('extra_data', {}), freevideo_view=task['view']))
             from .audio_use_request import graph_audio, prepare_chain
             if isinstance(value.get('prompt'), dict) and value.get('node') in value['prompt']:
                 if graph_audio(value['prompt'], value['node']):
-                    import folder_paths
+                    from . import host
+                    folder_paths = host.folders()
                     value = await asyncio.to_thread(prepare_chain, value, folder_paths.get_input_directory())
             normalized = chain_store.validate(value)
             if not fake and os.environ.get('FREEVIDEO_CHAIN_INDEPENDENT') != '1':
@@ -541,20 +593,47 @@ def register(host_factory=None):
                            if row[key] is not None} - continuation_directions()
                 if missing:
                     return response(host_unavailable_body('after' if 'after' in missing else 'other'), 409)
-            return response({'chain': await asyncio.to_thread(runner.create, value)})
+            chain = await asyncio.to_thread(runner.create, value, True)
+            await asyncio.to_thread(page_chain.record, server, runner, chain['id'], task)
+            return response({'chain': chain})
         except (ValueError, OSError) as failure:
             return refused(failure)
+
+    def said(value):
+        """The `task` of a request that continues or redoes a chain; None when it says nothing."""
+        return page_chain.take(value) if value.get('task') is not None else None
 
     def asking(request):
         # ?client_id=... marks each chain as this page's own or not.
         query = getattr(request, 'query', None)
         return query.get('client_id') if query is not None else None
 
+    if getattr(server, 'app', None) is not None:
+        from aiohttp import web as aiohttp_web
+        from .chain_lock import Unavailable
+
+        @aiohttp_web.middleware
+        async def chains_held(request, handler):
+            # Another process runs these chains (chain_lock): every chain route says so, with what to do.
+            try:
+                return await handler(request)
+            except Unavailable as failure:
+                if not request.path.startswith(('/freevideo/chain', '/api/freevideo/chain')):
+                    raise
+                return response({'error': failure.reason, 'code': 'chain_unavailable', 'next': failure.next}, 503)
+        server.app.middlewares.append(chains_held)
+
     @server.routes.get('/freevideo/chains')
     async def listing(request):
+        from .chain_lock import Unavailable
+        try:
+            chains, working = runner.list(asking(request)), runner.working()
+        except Unavailable as failure:
+            # The editor asks for this as it opens: an empty list that says why, never an error page.
+            return response({'chains': [], 'unavailable': dict(code='chain_unavailable', reason=failure.reason,
+                                                               next=failure.next)})
         # `working` is for the launcher: one word about every chain, those this page is not listed included.
-        value = {'chains': runner.list(asking(request)), 'working': runner.working(),
-                 'continuation': continuation_available(),
+        value = {'chains': chains, 'working': working, 'continuation': continuation_available(),
                  'continue_seconds': continue_seconds(), 'continuation_preview': continuation_preview()}
         if fake:
             value['fake'] = True
@@ -589,14 +668,16 @@ def register(host_factory=None):
         try:
             value = await body(request) if request.can_read_body else {}
             identity, block = request.match_info['id'], request.match_info['block']
+            task = said(value)
             if not fake and os.environ.get('FREEVIDEO_CHAIN_INDEPENDENT') != '1':
                 missing = {key for row in runner.get(identity)['blocks'] for key in CONTINUE_INPUTS
                            if row[key] is not None} - continuation_directions()
                 if missing:
                     return response(host_unavailable_body('after'), 409)
-            return response({'chain': await asyncio.to_thread(runner.redo, identity, block,
-                                                              value.get('text'), value.get('client_id'),
-                                                              value.get('request_id'))})
+            chain = await asyncio.to_thread(runner.redo, identity, block, value.get('text'),
+                                            value.get('client_id'), value.get('request_id'), True)
+            await asyncio.to_thread(page_chain.record, server, runner, chain['id'], task)
+            return response({'chain': chain})
         except STORED as failure:
             return refused(failure)
 
@@ -604,7 +685,13 @@ def register(host_factory=None):
     async def resume(request):
         try:
             value = await body(request) if request.can_read_body else {}
-            return response({'chain': runner.resume(request.match_info['id'], value.get('client_id'))})
+            try:
+                task = said(value)
+            except ValueError as failure:
+                return refused(failure)  # A malformed request, not a chain in the wrong state.
+            chain = runner.resume(request.match_info['id'], value.get('client_id'), page=True)
+            await asyncio.to_thread(page_chain.record, server, runner, chain['id'], task)
+            return response({'chain': chain})
         except STORED as failure:
             # A chain that cannot be resumed was answered 409, as a conflict with its state; it still is.
             return refused(failure, invalid_status=409)

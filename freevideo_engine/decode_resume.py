@@ -274,6 +274,15 @@ def refine_provenance(request):
     return dict(result, scope='first-pass')
 
 
+def step_identity(request, first_options=None):
+    """What the saved steps of a first pass belong to: the sampling identity, compute partitions included (a
+    continued pass must round as the uninterrupted one did, to give the same bytes), without decoding, and the
+    compute options this pass was given on top of the engine's."""
+    result = sampling_provenance(request)
+    result.pop('decoder_math', None)
+    return dict(result, scope='first-pass-steps', first_pass_compute=dict(first_options or {}))
+
+
 def save_refine_input(value, artifacts, torch):
     """Retain the upscaled, cropped first pass atomically before the second pass."""
     artifacts = Path(artifacts)

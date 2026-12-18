@@ -1,4 +1,4 @@
-"""One active image and one waiting job, with a worker leased until idle or video work."""
+"""One active image and a line of waiting ones, with a worker leased until idle or video work."""
 import atexit
 import contextlib
 from datetime import datetime, timezone
@@ -50,13 +50,11 @@ MAX_IMAGES = 4
 # Reference pictures H3 Image takes, each one labelled "Picture N" in upload order.
 H3_MAX_IMAGES = 16
 H3_MAX_AREA = image_model.H3_AREAS['high'] ** 2
-H3_MAX_SIDE = 8192
 H3_GROUP = 'h3-image:' + image_pack.default_tier()
 # Settings offers Delete for a model whose own files free at least this much: the row shows sizes to a tenth of a GiB,
 # so anything smaller would read as 0.0 there while the confirmation names a size.
 REMOVE_LEAST = 2 ** 30 // 10
 MOSS_GROUP = image_pack.MOSS_GROUP
-MOSS_MAX_SIDE = 2048
 REPORT_LIMIT = 16
 # A point selection's picture stays this long after its last use, and at most this many at once.
 SEGMENT_KEEP = 900.
@@ -95,11 +93,15 @@ RECORDS_FILE = 'image-records.json'
 WORK_SOURCE = re.compile(r'freevideo-image/image-\d{8}-\d{6}-\d{2}\.(?:png|jpg)|[0-9a-f]{64}')
 CONTENT_ID = re.compile(r'[0-9a-f]{64}')
 SAVE_LIMIT = 256 * 1024 ** 2
-# Deleted pictures wait in freevideo-image/.deleted this long, so a click can bring them back.
+# Deleted pictures wait in freevideo-image/.deleted this long, so a click can bring them back. A delete that asks to
+# keep them (the new page's Recently deleted) holds them KEEP_DAYS instead, over restarts, in a folder of their own:
+# FreeVideo 0.6, which someone may go back to, deletes everything it finds in .deleted when it starts.
 TRASH = '.deleted'
+KEPT = '.recently-deleted'
 TRASH_BATCH = re.compile(r'[0-9]{1,20}-[0-9a-f]{6}')
 UNDO_SECONDS = 10
 UNDO_GRACE = 3
+KEEP_DAYS = 30
 # The 高清 size is offered from this much card memory; smaller cards keep one size.
 HIGH_SIZE_MIN_TOTAL = 6 * 1024 ** 3
 INFERENCE_TIMEOUT = 600.
@@ -107,7 +109,6 @@ H3_INFERENCE_TIMEOUT = 1800.
 MOSS_INFERENCE_TIMEOUT = 1800.
 QUEUE_TIMEOUT = 600.
 QUEUE_POLL = .1
-# Any number of pictures may wait behind the running one: a batch of a hundred is a hundred waiting requests.
 # A picture batch is named by the page (an id, the picture's place in it, the size of the batch).
 BATCH_ID = re.compile(r'[A-Za-z0-9_-]{8,64}')
 # The first pictures of a batch that fail for one reason stop the rest: the reason is not going to change.
@@ -115,15 +116,6 @@ BATCH_PROBE = 2
 INVALID_ERRORS = frozenset(('invalid_request', 'invalid_prompt', 'invalid_dimensions', 'invalid_seed',
                             'invalid_media', 'invalid_points', 'too_many_images',
                             'invalid_layout')) | LORA_ERRORS
-
-
-def comfy_server():
-    """ComfyUI's server in this process, or None (tests, the engine's own command line)."""
-    try:
-        from server import PromptServer
-        return PromptServer.instance
-    except (ImportError, AttributeError):
-        return None
 
 
 class AnyOf:
@@ -432,6 +424,8 @@ class Service:
         self.preview = None  # {'serial', 'jpeg'}: the running job's newest step picture
         self._busy = False
         self.uploads = OrderedDict()
+        self.batch_of = {}
+        self.batches = {}
         self.closed = False
         self.yielding = False
         self.reports = OrderedDict()
@@ -457,12 +451,11 @@ class Service:
         self.budget_reading = threading.local()
         self.worker_started = False
         self.pending = []
+        self.line_peak = 0
         self.habit_root = None
         self.queue_thread = None
         self.queue_wake = threading.Event()
         self.finished = OrderedDict()
-        self.batch_of = {}
-        self.batches = {}
         self.pack_installer = None
         self.h3_installer = None
         self.moss_installer = None
@@ -525,6 +518,7 @@ class Service:
         ready = bool(ready)
         downloading = not ready and not problem and bool(self.pack_checked(image_pack.downloading, root, engine_root)[0])
         models = self.model_rows(machine, ready, downloading, problem)
+        self.mark_reused(models, engine_root)
         blocked = self.remove_blocked(root, engine_root, downloading=downloading)
         for row in models:
             if row.get('available'):
@@ -542,6 +536,21 @@ class Service:
                     bytes_per_second=None if ready else observed_speed(engine_root), history_trash=True, history_save=True,
                     purposes=list(PURPOSES),
                     **({'unified_memory': True} if machine.get('device_backend') == 'mps' else {}))
+
+    def mark_reused(self, models, engine_root):
+        """A model whose files came from a folder the user keeps says so (and from where): it cannot be deleted here."""
+        from .. import model_store
+        try:
+            kept = model_store.Store(engine_root).read()['rows']
+        except OSError:
+            return
+        own = {image_model.QWEN: ('image-qwen',), image_model.MOSS: ('image-moss',),
+               image_model.H3: tuple('image-' + tier for tier in image_pack.H3_TIERS)}
+        for row in models:
+            sources = sorted({path for key in own.get(row['id'], ()) for path in (kept.get(key, {}).get('reused') or ())})
+            if sources and row.get('ready'):
+                row['reused'] = True
+                row['reused_from'] = sources
 
     def forget_stale_shared_failure(self, root):
         """A failure 'a file the video install shares differs' stays in memory until something replaces the installer.
@@ -584,6 +593,8 @@ class Service:
         installer = self.h3_installer
         h3_state = None if h3_ready or installer is None else installer.state()
         h3_active = h3_state is not None and h3_state['state'] in ('running', 'paused_for_generation')
+        h3_outside = (None if h3_active or h3_ready or mac or h3_problem or self._active_pack() is not None
+                      else self.outside_download(root, h3_status))
         qwen_state = None if qwen_ready else self.pack_state(False, qwen_problem)
         qwen_status = {} if qwen_ready or qwen_problem else image_pack.status(root)
         with self.mutex:
@@ -594,12 +605,12 @@ class Service:
         rows = [dict(id=image_model.H3, label='MiniMax H3 Image', available=not mac, ready=h3_ready,
                      downloading=h3_active, sizes=['standard', 'high'], max_images=H3_MAX_IMAGES,
                      bytes_total=sum(r['bytes'] for r in h3_rows) if mac else h3_status.get('total_bytes', 0),
-                     bytes=h3_status.get('bytes', 0), bytes_done=(h3_state or {}).get('done', 0),
+                     bytes=h3_status.get('bytes', 0), bytes_done=(h3_state or h3_outside or {}).get('done', 0),
                      bytes_needed=h3_status.get('remaining_bytes', 0),
                      checking=bool(h3_status.get('checking')),
                      shared_bytes=sum(r['bytes'] for r in h3_rows if r.get('shared')),
                      blocked_by=active if active == image_model.QWEN and not h3_ready else None,
-                     install=None if mac else queued if image_model.H3 in waiting else self.pack_row(self.h3_installer, h3_ready, h3_problem))]
+                     install=None if mac else queued if image_model.H3 in waiting else h3_outside or self.pack_row(self.h3_installer, h3_ready, h3_problem))]
         if mac:
             rows[0]['unavailable_reason'] = 'platform'
         rows.append(dict(id=image_model.QWEN, label='Qwen-Image 2.1', available=True, ready=qwen_ready, max_images=MAX_IMAGES,
@@ -627,6 +638,16 @@ class Service:
         if mac:
             rows[-1]['unavailable_reason'] = 'platform'
         return rows
+
+    @staticmethod
+    def outside_download(root, status):
+        """The row of a download another process makes (the launcher's first install): the bytes already on the disk,
+        read from the files, as it holds the pack's lease. The lease is the whole pack's, so it counts only while this
+        service has no download of its own."""
+        done, total = status.get('downloaded_bytes', 0), status.get('total_bytes', 0)
+        if not 0 < done < total or not image_pack.downloading(root):
+            return None
+        return dict(state='running', done=done, total=total, bytes_per_second=0, outside=True)
 
     def _active_pack(self):
         """The image model this engine is downloading now (running or waiting for a video), or None."""
@@ -914,7 +935,7 @@ class Service:
         if output.is_symlink() or output.resolve().parent != directory:
             raise ValueError('invalid_media')
         try:
-            output.mkdir(exist_ok=True)
+            output.mkdir(parents=True, exist_ok=True)
         except OSError as error:
             # A full disk is its own answer; a missing, read-only or occupied folder is not a wrong setting.
             raise ValueError('disk_full' if ran_out(error) else 'output_unwritable') from None
@@ -960,7 +981,7 @@ class Service:
             target = directory / source.name
             if source.is_symlink() or not source.is_file() or target.is_symlink():
                 return
-            directory.mkdir(exist_ok=True)
+            directory.mkdir(parents=True, exist_ok=True)
             temporary = directory / ('.%s.%s.partial' % (source.name, uuid.uuid4().hex[:8]))
             try:
                 shutil.copyfile(source, temporary)
@@ -1047,22 +1068,15 @@ class Service:
             output = self.output_directory()
             rows = self.records(output)
             rows[Path(path).name] = record
-            present = {entry.name for entry in output.iterdir()}
             # A picture waiting in the trash keeps its record: undo needs it, and the final delete forgets its prompt by it.
-            try:
-                for entry in os.listdir(output / TRASH):
-                    found = re.fullmatch(r'%s-(.+)' % TRASH_BATCH.pattern, entry)
-                    if found:
-                        present.add(found.group(1))
-            except OSError:
-                pass
+            present = {entry.name for entry in output.iterdir()} | self.trashed_names(output)
             save(output / RECORDS_FILE, {name: row for name, row in rows.items() if name in present})
         except (OSError, ValueError):
             pass
 
     def history_save(self, value):
         """Save the image editor's picture as a new work: the page uploads it to the request folder, it is written
-        under the history's own name (PNG when it has transparency, else JPEG) and the upload goes at once."""
+        under the history's own name (PNG when it has transparency or is too long for JPEG, else JPEG) and the upload goes at once."""
         if not isinstance(value, dict):
             raise ValueError('invalid_request')
         name = value.get('image')
@@ -1076,16 +1090,16 @@ class Service:
             from PIL import Image
             try:
                 with Image.open(path) as image:
-                    if max(image.size) > H3_MAX_SIDE:
-                        raise ValueError('too_large')
                     image.load()
                     clear = image.convert('RGBA') if image.mode in ('RGBA', 'LA', 'PA') or 'transparency' in image.info else None
                     transparent = clear is not None and clear.getchannel('A').getextrema()[0] < 255
-                    target = Path(self.output_path(named=True, suffix='.png' if transparent else '.jpg'))
+                    # JPEG holds at most 65500 pixels a side; a longer picture is kept as PNG.
+                    png = transparent or max(image.size) > 65500
+                    target = Path(self.output_path(named=True, suffix='.png' if png else '.jpg'))
                     temporary = target.with_name('.%s.%s.partial' % (target.name, uuid.uuid4().hex[:8]))
                     try:
-                        if transparent:
-                            clear.save(temporary, 'PNG')
+                        if png:
+                            (clear if transparent else image.convert('RGB')).save(temporary, 'PNG')
                         else:
                             image.convert('RGB').save(temporary, 'JPEG', quality=95)
                         from ..file_ops import publish
@@ -1151,6 +1165,17 @@ class Service:
         return dict(items=[item(name) for name in page], more=offset + limit < len(names), total=len(names))
 
     @staticmethod
+    def trashed_names(output):
+        """The names of the pictures waiting in the trash."""
+        entries = []
+        for name in (TRASH, KEPT):
+            try:
+                entries += os.listdir(output / name)
+            except OSError:
+                pass
+        return {found.group(1) for found in (re.fullmatch(r'%s-(.+)' % TRASH_BATCH.pattern, entry) for entry in entries) if found}
+
+    @staticmethod
     def made_by(output):
         """File name -> model id for the pictures that have a record; an unreadable file counts as no record."""
         try:
@@ -1169,7 +1194,7 @@ class Service:
             output = self.output_directory()
             rows = self.made_by(output)
             rows[Path(path).name] = model
-            present = {entry.name for entry in output.iterdir()}
+            present = {entry.name for entry in output.iterdir()} | self.trashed_names(output)
             save(output / MODELS_FILE, {name: value for name, value in rows.items() if name in present})
         except (OSError, ValueError):
             pass
@@ -1211,9 +1236,8 @@ class Service:
     def video_prompts():
         """The prompt hashes the library's videos still use: a prompt a video keeps stays in the history."""
         try:
-            import folder_paths
-            from .. import comfy_library
-            return comfy_library._kept_facts(Path(folder_paths.get_output_directory()) / 'FreeVideo')[1]
+            from .. import comfy_library, host
+            return comfy_library._kept_facts(Path(host.folders().get_output_directory()) / 'FreeVideo')[1]
         except Exception:
             return set()
 
@@ -1264,22 +1288,76 @@ class Service:
                 logging.warning('[FreeVideo] Could not remove what a deleted picture left elsewhere.', exc_info=True)
 
     # Deleting from the page: the pictures move to freevideo-image/.deleted at once and go for good UNDO_SECONDS
-    # later, also when the page is closed meanwhile; a restart finishes what an earlier run left.
-    def trash_directory(self):
-        trash = self.output_directory() / TRASH
+    # later, also when the page is closed meanwhile; a restart finishes what an earlier run left. Those kept for
+    # Recently deleted move to freevideo-image/.recently-deleted.
+    def trash_directory(self, name=TRASH):
+        trash = self.output_directory() / name
         if trash.is_symlink() or (trash.exists() and not trash.is_dir()):
             raise ValueError('invalid_media')
         trash.mkdir(exist_ok=True)
         return trash
 
-    def history_trash(self, names):
+    def trash_folders(self):
+        """The trash folders there are: Recently deleted's and the ten-second undo's."""
+        output = self.output_directory()
+        return [output / name for name in (KEPT, TRASH)
+                if (output / name).is_dir() and not (output / name).is_symlink()]
+
+    def batch_record(self, token):
+        """The record of a batch, in whichever trash folder has it."""
+        name = '.pending-%s.json' % token
+        for trash in self.trash_folders():
+            if (trash / name).exists():
+                return trash / name
+        return self.trash_directory() / name
+
+    # What the history says about a picture (its record and model) travels in a kept batch's record: 0.6 drops the
+    # entries of pictures it cannot see.
+    def notes_of(self, value, leaves):
+        """The ``records`` and ``models`` of a batch record that belong to ``leaves``."""
+        notes = {}
+        for key in ('records', 'models'):
+            noted = value.get(key)
+            if isinstance(noted, dict):
+                notes[key] = {leaf: noted[leaf] for leaf in leaves if leaf in noted}
+        return notes
+
+    def current_notes(self, leaves):
+        output = self.output_directory()
+        return self.notes_of(dict(records=self.records(output), models=self.made_by(output)), leaves)
+
+    def put_back_notes(self, value, leaves):
+        """Write down again what a batch record knows about ``leaves`` and the history no longer does."""
+        output = self.output_directory()
+        notes = self.notes_of(value, leaves)
+        for key, filename, read in (('records', RECORDS_FILE, self.records), ('models', MODELS_FILE, self.made_by)):
+            rows = read(output)
+            missing = {leaf: noted for leaf, noted in notes.get(key, {}).items() if leaf not in rows}
+            if not missing:
+                continue
+            try:
+                save(output / filename, {**rows, **missing})
+            except (OSError, ValueError):
+                logging.warning('[FreeVideo] Could not write back what a restored picture was made with.', exc_info=True)
+
+    def history_trash(self, names, keep=False):
         if not isinstance(names, list) or not names or len(names) > HISTORY_LIMIT:
             raise ValueError('invalid_request')
         with self.trash_mutex:
-            trash = self.trash_directory()
+            trash = self.trash_directory(KEPT if keep else TRASH)
             token = '%d-%s' % (time.time_ns(), secrets.token_hex(3))
             moved, failed = [], []
             kept = self.used_by_cards([name for name in names if isinstance(name, str)])
+            manifest = trash / ('.pending-%s.json' % token)
+            record = dict(due=time.time() + UNDO_SECONDS + UNDO_GRACE)
+            if keep:
+                record = dict(due=time.time() + KEEP_DAYS * 86400, deleted=time.time(), keep=True)
+                # Named before they move: a stop half way leaves them in Recently deleted, not taken for left-overs.
+                planned = [name.rpartition('/')[2] for name in names if isinstance(name, str)]
+                planned = [leaf for leaf in dict.fromkeys(planned)
+                           if HISTORY_NAME.fullmatch(leaf) or LEGACY_NAME.fullmatch(leaf)]
+                record.update(self.current_notes(planned))
+                save(manifest, dict(record, items=planned))
             for name in dict.fromkeys(names):
                 try:
                     path = self.history_path(name)
@@ -1300,25 +1378,30 @@ class Service:
                     continue
                 moved.append(path.name)
             if moved:
-                save(trash / ('.pending-%s.json' % token), dict(due=time.time() + UNDO_SECONDS + UNDO_GRACE, items=moved))
-                timer = threading.Timer(UNDO_SECONDS + UNDO_GRACE + 1, self.finish_trash)
-                timer.daemon = True
-                timer.start()
+                # A kept batch's record has to outlive a power cut as long as the pictures it names.
+                save(manifest, dict(record, items=moved, **self.notes_of(record, moved)), durable=keep)
+                if not keep:
+                    timer = threading.Timer(UNDO_SECONDS + UNDO_GRACE + 1, self.finish_trash)
+                    timer.daemon = True
+                    timer.start()
+            else:
+                manifest.unlink(missing_ok=True)
         return dict(self.history(), batch=token if moved else None, undo_seconds=UNDO_SECONDS,
-                    deleted=['freevideo-image/' + leaf for leaf in moved], failed=failed)
+                    deleted=['freevideo-image/' + leaf for leaf in moved], failed=failed,
+                    **({'keep_days': KEEP_DAYS} if keep else {}))
 
     def history_undo(self, token):
         if not isinstance(token, str) or not TRASH_BATCH.fullmatch(token):
             raise ValueError('invalid_request')
         with self.trash_mutex:
-            trash = self.trash_directory()
-            manifest = trash / ('.pending-%s.json' % token)
+            manifest = self.batch_record(token)
+            trash = manifest.parent
             try:
                 value = json.loads(manifest.read_text(encoding='utf-8'))
             except (OSError, ValueError):
                 raise ValueError('undo_expired') from None
             output = self.output_directory()
-            kept = []
+            kept, back = [], []
             for leaf in value.get('items', []):
                 if not isinstance(leaf, str) or not (HISTORY_NAME.fullmatch(leaf) or LEGACY_NAME.fullmatch(leaf)):
                     continue
@@ -1326,61 +1409,233 @@ class Service:
                 try:
                     if not os.path.lexists(target):
                         source.rename(target)
+                        back.append(leaf)
                         continue
                 except OSError:
                     pass
                 kept.append(leaf)
-            manifest.unlink(missing_ok=True)
-            if kept:
-                # A picture that could not be put back is not left half deleted.
-                self.purge_trash([(token, leaf) for leaf in kept])
+            self.put_back_notes(value, back)
+            if kept and value.get('keep'):
+                # It stays in Recently deleted, to be restored another time.
+                save(manifest, dict(value, items=kept, **self.notes_of(value, kept)))
+            else:
+                manifest.unlink(missing_ok=True)
+                if kept:
+                    # A picture that could not be put back is not left half deleted.
+                    self.purge_trash([(token, leaf) for leaf in kept], trash.name)
         return self.history()
 
     def finish_trash(self, *, everything=False):
-        """Delete for good the batches whose undo time is over (all with ``everything``), and pictures a stopped
-        deletion moved without a record. Returns the names deleted."""
+        """Delete for good the batches whose undo time is over (with ``everything``, also those of an earlier run that
+        are not kept for Recently deleted), and pictures a stopped deletion moved without a record. Returns the names
+        deleted."""
         with self.trash_mutex:
             try:
-                trash = self.trash_directory()
-                entries = sorted(os.listdir(trash))
+                self.move_kept()
+                folders = self.trash_folders()
             except (OSError, ValueError):
                 return []
-            held, due = set(), []
-            for entry in entries:
-                found = re.fullmatch(r'\.pending-(%s)\.json' % TRASH_BATCH.pattern, entry)
-                if not found:
-                    continue
-                try:
-                    value = json.loads((trash / entry).read_text(encoding='utf-8'))
-                    leaves = [leaf for leaf in value.get('items', []) if isinstance(leaf, str)]
-                    late = everything or time.time() >= float(value.get('due', 0))
-                except (OSError, ValueError, TypeError):
-                    leaves, late = [], True
-                pairs = [(found.group(1), leaf) for leaf in leaves]
-                if late:
-                    due += pairs
-                    (trash / entry).unlink(missing_ok=True)
-                else:
-                    held.update('%s-%s' % pair for pair in pairs)
-            for entry in entries:
-                found = re.fullmatch(r'(%s)-(.+)' % TRASH_BATCH.pattern, entry)
-                if found and entry not in held and (found.group(1), found.group(2)) not in due:
-                    due.append((found.group(1), found.group(2)))
-            return self.purge_trash(due)
+            return [name for trash in folders for name in self.finish_trash_folder(trash, everything)]
 
-    def purge_trash(self, pairs):
+    def move_kept(self):
+        """Take the pictures Recently deleted holds out of .deleted, where an earlier 0.7 put them. The record is
+        written in the new folder before anything moves, and each side's record then names what is there: a move that
+        fails or stops half way leaves every picture listed, and the next call goes on. The caller holds the trash
+        mutex."""
+        old = self.output_directory() / TRASH
+        if old.is_symlink() or not old.is_dir():
+            return
+        for entry in sorted(os.listdir(old)):
+            found = re.fullmatch(r'\.pending-(%s)\.json' % TRASH_BATCH.pattern, entry)
+            if not found:
+                continue
+            try:
+                value = json.loads((old / entry).read_text(encoding='utf-8'))
+                if not value.get('keep') or time.time() >= float(value['due']):
+                    continue
+                leaves = [leaf for leaf in value['items']
+                          if isinstance(leaf, str) and (HISTORY_NAME.fullmatch(leaf) or LEGACY_NAME.fullmatch(leaf))]
+                new = self.trash_directory(KEPT)
+                try:
+                    there = json.loads((new / entry).read_text(encoding='utf-8'))
+                except FileNotFoundError:
+                    there = dict(items=[])
+                there_leaves = [leaf for leaf in there['items'] if leaf not in leaves]
+                notes = self.current_notes(leaves)
+                for source in (there, value):
+                    for key, noted in self.notes_of(source, there_leaves + leaves).items():
+                        notes.setdefault(key, {}).update(noted)
+
+                def record(names):
+                    return dict(value, items=names, **self.notes_of(notes, names))
+
+                save(new / entry, record(there_leaves + leaves), durable=True)
+                files = {leaf: '%s-%s' % (found.group(1), leaf) for leaf in leaves}
+                for leaf in leaves:
+                    try:
+                        if os.path.lexists(old / files[leaf]) and not os.path.lexists(new / files[leaf]):
+                            os.rename(old / files[leaf], new / files[leaf])
+                    except OSError:
+                        logging.warning('[FreeVideo] Could not move a picture of Recently deleted yet.')
+                left = [leaf for leaf in leaves if os.path.lexists(old / files[leaf])]
+                held = there_leaves + [leaf for leaf in leaves if os.path.lexists(new / files[leaf])]
+                if held:
+                    save(new / entry, record(held), durable=True)
+                else:
+                    (new / entry).unlink()
+                if left:
+                    save(old / entry, record(left), durable=True)
+                else:
+                    (old / entry).unlink()
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                logging.warning('[FreeVideo] Could not move a batch of Recently deleted yet.', exc_info=True)
+
+    def finish_trash_folder(self, trash, everything):
+        """One trash folder's part of ``finish_trash``; the caller holds the trash mutex."""
+        try:
+            entries = sorted(os.listdir(trash))
+        except OSError:
+            return []
+        held, due = set(), []
+        for entry in entries:
+            found = re.fullmatch(r'\.pending-(%s)\.json' % TRASH_BATCH.pattern, entry)
+            if not found:
+                continue
+            try:
+                value = json.loads((trash / entry).read_text(encoding='utf-8'))
+                leaves = [leaf for leaf in value.get('items', []) if isinstance(leaf, str)]
+                late = (everything and not value.get('keep')) or time.time() >= float(value.get('due', 0))
+            except (OSError, ValueError, TypeError, AttributeError):
+                # A record that cannot be read removes nothing while its batch may still be kept (``KEEP_DAYS``
+                # from when it was written); the files carry the batch in their names.
+                try:
+                    late = time.time() >= (trash / entry).stat().st_mtime + KEEP_DAYS * 86400
+                except OSError:
+                    late = False
+                if not late:
+                    held.update(name for name in entries if name.startswith(found.group(1) + '-'))
+                leaves = []
+            # A picture that never left, or is back, is not being deleted, whatever an old record says.
+            pairs = [(found.group(1), leaf) for leaf in leaves
+                     if os.path.lexists(trash / ('%s-%s' % (found.group(1), leaf)))
+                     or not os.path.lexists(trash.parent / leaf)]
+            if late:
+                # Its prompt is forgotten by the picture's record, which 0.6 may have dropped meanwhile.
+                if leaves:
+                    self.put_back_notes(value, [leaf for _, leaf in pairs])
+                due += pairs
+                (trash / entry).unlink(missing_ok=True)
+            else:
+                held.update('%s-%s' % pair for pair in pairs)
+        for entry in entries:
+            found = re.fullmatch(r'(%s)-(.+)' % TRASH_BATCH.pattern, entry)
+            if found and entry not in held and (found.group(1), found.group(2)) not in due:
+                due.append((found.group(1), found.group(2)))
+        return self.purge_trash(due, trash.name)
+
+    def purge_trash(self, pairs, folder=TRASH):
         from .. import private_store
-        trash, deleted = self.trash_directory(), []
+        deleted = []
         input_root = self.input_directory()
         for token, leaf in pairs:
             if not (HISTORY_NAME.fullmatch(leaf) or LEGACY_NAME.fullmatch(leaf)):
                 continue
-            relative = 'freevideo-image/%s/%s-%s' % (TRASH, token, leaf)
+            relative = 'freevideo-image/%s/%s-%s' % (folder, token, leaf)
             status, _ = private_store.safe_remove(input_root, relative, patterns=[re.compile(re.escape(relative))], folders=0)
             if status in ('removed', 'gone'):
                 deleted.append('freevideo-image/' + leaf)
         self.works_deleted(deleted)
         return deleted
+
+    # Recently deleted: what the kept batches hold, one picture at a time.
+    def kept_pictures(self):
+        """(manifest, record, leaf) of each picture Recently deleted holds; the caller holds the trash mutex."""
+        for trash, entry in [(trash, entry) for trash in self.trash_folders() for entry in sorted(os.listdir(trash))]:
+            found = re.fullmatch(r'\.pending-(%s)\.json' % TRASH_BATCH.pattern, entry)
+            if not found:
+                continue
+            try:
+                value = json.loads((trash / entry).read_text(encoding='utf-8'))
+                if not value.get('keep'):
+                    continue
+                leaves = list(value['items'])
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+            for leaf in leaves:
+                if (isinstance(leaf, str) and (HISTORY_NAME.fullmatch(leaf) or LEGACY_NAME.fullmatch(leaf))
+                        and os.path.lexists(trash / ('%s-%s' % (found.group(1), leaf)))):
+                    yield trash / entry, value, leaf
+
+    def history_trashed(self):
+        """What Recently deleted holds, newest first: each picture with its batch, when it went, when it goes for good
+        and its bytes."""
+        self.finish_trash()
+        rows = {}
+        with self.trash_mutex:
+            for manifest, value, leaf in self.kept_pictures():
+                token = manifest.name[len('.pending-'):-len('.json')]
+                try:
+                    size = os.lstat(manifest.parent / ('%s-%s' % (token, leaf))).st_size
+                    expires = float(value['due'])
+                    deleted = float(value.get('deleted', expires - KEEP_DAYS * 86400))
+                except (OSError, KeyError, TypeError, ValueError):
+                    continue
+                rows[leaf] = dict(file='freevideo-image/' + leaf, batch=token, deleted_at=deleted, expires_at=expires,
+                                  bytes=size)
+        items = sorted(rows.values(), key=lambda row: (row['deleted_at'], row['file']), reverse=True)
+        return dict(keep_days=KEEP_DAYS, items=items, bytes=sum(row['bytes'] for row in items))
+
+    def split_kept(self, names, **changes):
+        """Give the chosen pictures of each kept batch a record of their own with ``changes``; returns (batch names,
+        chosen names found). The new record is written first, so a stop in between names a picture twice, never not
+        at all."""
+        if (not isinstance(names, list) or len(names) > HISTORY_LIMIT
+                or not all(isinstance(name, str) and name.startswith('freevideo-image/')
+                           and (HISTORY_NAME.fullmatch(name[16:]) or LEGACY_NAME.fullmatch(name[16:])) for name in names)):
+            raise ValueError('invalid_request')
+        chosen = {name[16:] for name in names}
+        tokens, found = [], []
+        with self.trash_mutex:
+            batches = {}
+            for manifest, value, leaf in self.kept_pictures():
+                if leaf in chosen:
+                    batches.setdefault(manifest, (value, []))[1].append(leaf)
+            for manifest, (value, leaves) in batches.items():
+                trash = manifest.parent
+                old = manifest.name[len('.pending-'):-len('.json')]
+                token = '%d-%s' % (time.time_ns(), secrets.token_hex(3))
+                save(trash / ('.pending-%s.json' % token),
+                     dict(value, items=leaves, **self.notes_of(value, leaves), **changes))
+                # The files carry their batch in their names. One that cannot be renamed stays with the old record.
+                moved = []
+                for leaf in leaves:
+                    try:
+                        (trash / ('%s-%s' % (old, leaf))).rename(trash / ('%s-%s' % (token, leaf)))
+                        moved.append(leaf)
+                    except OSError:
+                        pass
+                left = [leaf for leaf in value['items'] if leaf not in moved]
+                if left:
+                    save(manifest, dict(value, items=left, **self.notes_of(value, left)))
+                else:
+                    manifest.unlink(missing_ok=True)
+                tokens.append(token)
+                found += ['freevideo-image/' + leaf for leaf in moved]
+        return tokens, found
+
+    def history_restore(self, names):
+        tokens, found = self.split_kept(names)
+        for token in tokens:
+            self.history_undo(token)
+        output = self.output_directory()
+        restored = sorted(name for name in found if (output / name[16:]).is_file())
+        return dict(self.history(), restored=restored)
+
+    def history_purge(self, names):
+        """Delete these pictures of Recently deleted for good now."""
+        found = self.split_kept(names, due=0)[1]
+        self.finish_trash()
+        return dict(self.history(), removed=sorted(found))
 
     def history_delete_many(self, names):
         """Delete each picture on its own; the ones that stay are listed with why (busy, missing, invalid)."""
@@ -1408,8 +1663,15 @@ class Service:
         self.works_deleted(deleted)
         return dict(self.history(), failed=failed)
 
-    def history_open(self):
-        """Show the folder in the file manager of this machine."""
+    def history_open(self, name=None):
+        """Show the folder in the file manager of this machine; with a picture's name, that picture in it (selected
+        where the file manager can be asked to: Windows)."""
+        if name is not None:
+            picture = self.history_path(name)
+            if not picture.is_file():
+                return dict(opened=False, missing=True)
+            from ..editor_export import reveal_file
+            return dict(opened=True) if reveal_file(picture) else dict(opened=False, folder=str(picture.parent))
         folder = str(self.output_directory())
         if os.name == 'nt':
             # The shell can block for good without a desktop session (SSH, service); never wait on it here.
@@ -1539,6 +1801,11 @@ class Service:
                 thread.join()
             output = self.output_path()
             with runtime_lock(Path(root) / 'engine.lock', inherit=False):
+                from ..steward import STEWARD
+                try:   # the small model's room: the idle compile and the video warm-up let go of the card
+                    STEWARD.make_room('upscale')
+                except Exception:  # noqa: BLE001 - only frees memory early
+                    pass
                 for attempt in range(2):
                     with self.mutex:
                         if self.closed or self.segment_stop.is_set() or self.yielding or self.video_busy():
@@ -1594,9 +1861,10 @@ class Service:
         if not isinstance(value, dict):
             raise ValueError('invalid_request')
         path = self.media_path(value.get('image'))
-        from .face_box import WeightsError, detect
+        from .. import engine_helper
+        from .face_box import WeightsError
         try:
-            return detect(path)
+            return engine_helper.call('faces', str(path))
         except WeightsError:
             logging.warning('[FreeVideo] The face detector weights are missing or changed; faces are not looked for.')
             raise ValueError('model_unreadable') from None
@@ -1613,23 +1881,27 @@ class Service:
         model = value.get('model')
         if model is not None and model not in image_model.MODELS:
             raise ValueError('invalid_request')
-        dimensions = [value.get(name) for name in ('width', 'height')]
+        asked = [value.get(name) for name in ('width', 'height')]
+        dimensions, smaller = list(asked), False
         if model == image_model.H3:
             # 4 MP up to 16 MP; a smaller shape is asked for again at 4 MP in the same proportion.
-            if any(type(size) is not int or not 256 <= size <= H3_MAX_SIDE for size in dimensions):
+            if any(type(size) is not int or size < 256 for size in dimensions):
                 raise ValueError('invalid_dimensions')
             dimensions = list(image_model.at_least_four_megapixels(model, *dimensions))
-            if dimensions[0] * dimensions[1] > H3_MAX_AREA * 1.05:
-                raise ValueError('invalid_dimensions')
+            # A few percent over 16 MP is made as asked; past that, or past the longest side, it is made smaller.
+            smaller = dimensions[0] * dimensions[1] > H3_MAX_AREA * 1.05 or max(dimensions) > image_model.MOST_SIDE
             if any(value.get(name) is not None for name in ('mask', 'cast_view', 'loras')):
                 raise ValueError('invalid_request')
-        elif model == image_model.MOSS:
-            if any(type(size) is not int or not 256 <= size <= MOSS_MAX_SIDE for size in dimensions):
+        else:
+            if any(type(size) is not int or size < 256 for size in dimensions):
                 raise ValueError('invalid_dimensions')
-            if value.get('images') or any(value.get(name) is not None for name in ('mask', 'cast_view', 'loras')):
+            if model == image_model.MOSS and (value.get('images')
+                    or any(value.get(name) is not None for name in ('mask', 'cast_view', 'loras'))):
                 raise ValueError('invalid_request')
-        elif any(type(size) is not int or not 256 <= size <= 2048 for size in dimensions):
-            raise ValueError('invalid_dimensions')
+            smaller = dimensions[0] * dimensions[1] > image_model.MOST_PIXELS[model or image_model.QWEN]
+        if smaller:
+            # Larger than this model can make: the same shape at its largest, and the job says both sizes.
+            dimensions = list(image_model.within_most(model, *dimensions))
         seed = value.get('seed')
         if seed is not None and (type(seed) is not int or not -2**63 <= seed < 2**64):
             raise ValueError('invalid_seed')
@@ -1682,6 +1954,9 @@ class Service:
                       **(dict(cast_view='back') if cast_view == 'back' else {}),
                       path=self.output_path(named=True),
                       **(dict(loras=loras) if loras else {}), **(dict(model=model) if model else {}))
+        if smaller:
+            result['fitted'] = dict(width=dimensions[0], height=dimensions[1], reason='model',
+                                    requested=dict(width=asked[0], height=asked[1]))
         # Leave room for action, kind and the small size-fit record added at dispatch.
         if loras and len(json.dumps(result, ensure_ascii=True).encode('utf-8')) > LINE_LIMIT - 1024:
             raise ValueError('invalid_loras')
@@ -1700,7 +1975,6 @@ class Service:
     def admit(self, action, value):
         if action not in ('generate', 'compose'):
             raise ValueError('invalid_request')
-        batch = self.batch_value(value)
         context = Context(action, value)
         context.work_record = (self.work_record(value, PURPOSE_ORIGIN.get(value.get('purpose'), 'generate'))
                                if isinstance(value, dict) else None)
@@ -1717,6 +1991,7 @@ class Service:
             waiting = (video or self.busy() or bool(self.pending) or self.thread is not None
                        and self.thread.is_alive() and self.session_stop.is_set())
             raw = deepcopy(value)
+            batch = self.batch_value(raw)
             root, machine, prepared = self.prepare(action, raw, context, waiting=waiting)
             if raw.get('remember') is True:
                 # Only the picture page asks for this; the Agent's own choice leaves the page's menu alone.
@@ -1725,12 +2000,18 @@ class Service:
             self.uploads[key] = [name for name in [*(raw.get('images') or []), raw.get('mask')] if isinstance(name, str)]
             if batch is not None:
                 self.batch_of[key] = batch
-            self.trim_uploads(keep=key)
+            # A job that ended and was never read keeps its entry: past REPORT_LIMIT of those, the oldest one's
+            # pictures go. A waiting or running job keeps its own however long the line is.
+            live = {key, *(waiting_job['key'] for waiting_job in self.pending), self.key if self.busy() else key}
+            ended = [name for name in self.uploads if name not in live]
+            for old in ended[:max(0, len(self.uploads) - REPORT_LIMIT)]:
+                self.drop_uploads(old)
             if waiting:
                 self.pending.append(dict(key=key, action=action, value=raw, context=context,
                                          state=dict(phase='queued', queued_behind='video' if video else 'image',
                                                     queue_position=len(self.pending) + 1),
                                          video_since=time.monotonic() if video else None))
+                self.line_peak = max(self.line_peak, len(self.pending))
                 if self.queue_thread is None or not self.queue_thread.is_alive():
                     self.queue_thread = threading.Thread(target=self.wait_queued,
                                                         name='freevideo-image-queue', daemon=True)
@@ -1738,80 +2019,6 @@ class Service:
             else:
                 self.begin(key, root, machine, prepared, context)
             return dict(job=key)
-
-    @staticmethod
-    def batch_value(value):
-        """The batch a picture belongs to, as (id, place, size); none when the request names none."""
-        batch = value.get('batch') if isinstance(value, dict) else None
-        if batch is None:
-            return None
-        if (not isinstance(batch, dict) or set(batch) != {'id', 'index', 'total'}
-                or not isinstance(batch['id'], str) or not BATCH_ID.fullmatch(batch['id'])
-                or any(type(batch[name]) is not int for name in ('index', 'total'))
-                or batch['total'] < 2 or not 0 <= batch['index'] < batch['total']):
-            raise ValueError('invalid_request')
-        return (batch['id'], batch['index'], batch['total'])
-
-    def batch_status(self, name):
-        """Where a batch is, in one answer: the place being made, the next two waiting, and how many have ended each way.
-        The page asks this instead of asking about every picture that waits (a batch has no size limit)."""
-        if not isinstance(name, str) or not BATCH_ID.fullmatch(name):
-            raise ValueError('invalid_request')
-        with self.mutex:
-            members = {key: info for key, info in self.batch_of.items() if info[0] == name}
-            if not members:
-                raise ValueError('unknown_job')
-            row = dict(total=next(iter(members.values()))[2], queued=0, running=None, next=[], made=0, failed=0, cancelled=0, halted=None)
-            for key, info in members.items():
-                state = self.finished.get(key) or (self.state if key == self.key else None)
-                phase = state.get('phase') if isinstance(state, dict) else None
-                if phase == 'complete':
-                    row['made'] += 1
-                elif phase == 'failed':
-                    row['failed'] += 1
-                elif phase == 'cancelled':
-                    row['cancelled'] += 1
-                elif phase is not None:
-                    row['running'] = info[1]
-            for waiting in self.pending:
-                info = members.get(waiting['key'])
-                if info is not None:
-                    row['queued'] += 1
-                    if len(row['next']) < 2:
-                        row['next'].append(info[1])
-            record = self.batches.get(name, {})
-            if record.get('halted'):
-                row['halted'] = record.get(0)
-            return row
-
-    def waiting_keys(self):
-        return {waiting['key'] for waiting in self.pending} | ({self.key} if self.key is not None else set())
-
-    def trim_uploads(self, keep=None):
-        """Hold the page uploads of at most REPORT_LIMIT jobs that ended; a job still waiting or running keeps its own."""
-        active = self.waiting_keys() | {keep}
-        for old in [name for name in self.uploads if name not in active]:
-            if len(self.uploads) <= REPORT_LIMIT:
-                break
-            # Only a job that ended keeps an entry this old: its pictures go with it.
-            self.remove_uploads(self.uploads.pop(old))
-
-    def batch_ended(self, key, state):
-        """One picture of a batch ended. When the first two failed for the same reason the rest of the batch
-        is not run: the page shows the reason once, not for every picture. Called with the lock held."""
-        info = self.batch_of.get(key)
-        if info is None or not isinstance(state, dict) or state.get('phase') != 'failed':
-            return
-        name, index, _ = info
-        record = self.batches.setdefault(name, {})
-        if index < BATCH_PROBE:
-            record[index] = state.get('error')
-        code = record.get(0)
-        if code is None or any(record.get(place) != code for place in range(BATCH_PROBE)) or record.get('halted'):
-            return
-        record['halted'] = True
-        for waiting in [w for w in self.pending if self.batch_of.get(w['key'], (None,))[0] == name]:
-            self.discard_queued(dict(phase='cancelled', halted=code), waiting)
 
     def prepare(self, action, value, context, *, waiting=False):
         """Validate at admission and again at dispatch, against the original request."""
@@ -1908,6 +2115,9 @@ class Service:
                 video = True
             if video:
                 return skipped('video_busy')
+            from ..oom_guard import foreground_busy
+            if foreground_busy():
+                return skipped('busy')
             alive = self.thread is not None and self.thread.is_alive()
             if value.get('mode') == 'conservative' and not (alive and self.loaded_model == model):
                 return skipped('not_loaded')
@@ -2068,20 +2278,43 @@ class Service:
 
     def remember(self, key, state):
         self.finished[key] = deepcopy(state)
-        # What the page may still ask about is kept: every picture of a batch that is not over, however many.
-        running = {self.batch_of[name][0] for name in self.waiting_keys() if name in self.batch_of}
-        # The batch that ended last is kept whole, for a page that was closed and comes back to read it; older ones go as before.
-        newest = next((self.batch_of[name][0] for name in reversed(self.finished) if name in self.batch_of), None)
-        kept = sum(1 for name in self.finished if self.batch_of.get(name, (None,))[0] == newest) if newest else 0
-        while len(self.finished) - kept > REPORT_LIMIT:
-            old = next((name for name in self.finished
-                        if self.batch_of.get(name, (None,))[0] not in running and (newest is None or self.batch_of.get(name, (None,))[0] != newest)), None)
-            if old is None:
-                break
-            del self.finished[old]
+        # Any number of pictures may wait: as many states more are kept as the longest line held, so a page that reads
+        # late still finds the ones that ran or were cancelled meanwhile.
+        while len(self.finished) > REPORT_LIMIT + max(0, self.line_peak - 1):
+            old, _ = self.finished.popitem(last=False)
             info = self.batch_of.pop(old, None)
             if info is not None and not any(other[0] == info[0] for other in self.batch_of.values()):
                 self.batches.pop(info[0], None)
+
+    @staticmethod
+    def batch_value(value):
+        """The batch a picture belongs to, as (id, place, size); none when the request names none."""
+        batch = value.pop('batch', None) if isinstance(value, dict) else None
+        if batch is None:
+            return None
+        if (not isinstance(batch, dict) or set(batch) != {'id', 'index', 'total'}
+                or not isinstance(batch['id'], str) or not BATCH_ID.fullmatch(batch['id'])
+                or any(type(batch[name]) is not int for name in ('index', 'total'))
+                or batch['total'] < 2 or not 0 <= batch['index'] < batch['total']):
+            raise ValueError('invalid_request')
+        return (batch['id'], batch['index'], batch['total'])
+
+    def batch_ended(self, key, state):
+        """One picture of a batch ended. When the first two failed for the same reason the rest of the batch
+        is not run: the page shows the reason once, not for every picture. Called with the lock held."""
+        info = self.batch_of.get(key)
+        if info is None or not isinstance(state, dict) or state.get('phase') != 'failed':
+            return
+        name, index, _ = info
+        record = self.batches.setdefault(name, {})
+        if index < BATCH_PROBE:
+            record[index] = state.get('error')
+        code = record.get(0)
+        if code is None or any(record.get(place) != code for place in range(BATCH_PROBE)) or record.get('halted'):
+            return
+        record['halted'] = True
+        for waiting in [w for w in self.pending if self.batch_of.get(w['key'], (None,))[0] == name]:
+            self.discard_queued(dict(phase='cancelled', halted=code), waiting)
 
     def begin(self, key, root, machine, value, context):
         if self.key is not None:
@@ -2185,9 +2418,6 @@ class Service:
         from ..background_compile import COMPILE
         from ..gpu_budget import open_bounded
         from ..resident_process import OWNER
-        from ..comfy_residency import native_reclaimable
-        # ComfyUI's own idle models in this process: work() unloads them before the worker starts.
-        native = native_reclaimable(comfy_server())
         seen = {}
 
         def read():
@@ -2199,7 +2429,7 @@ class Service:
                 used, total = memory
                 if not total or not 0 <= used <= total:
                     return None
-                seen.update(total_bytes=total, used_bytes=used, native_credit_bytes=native)
+                seen.update(total_bytes=total, used_bytes=used)
                 # work() releases idle video/compile models; the image worker
                 # reuses its own allocator. Never credit an unrelated process.
                 owned = set()
@@ -2214,7 +2444,7 @@ class Service:
                     seen.update(owned_unreported=True, budget_bytes=total)
                     return total
                 credit = sum(size for pid, size in rows.items() if pid in owned)
-                budget = min(total, total - used + credit + native)
+                budget = min(total, total - used + credit)
                 seen.update(owned_credit_bytes=credit, budget_bytes=budget)
                 return budget
             finally:
@@ -2253,12 +2483,15 @@ class Service:
             width, height = value['width'], value['height']
             landscape = width >= height
             long, short = max(width, height), min(width, height)
-            # At most 48 probes for the accepted 2048-pixel limit. Round the
-            # proportional short side to its nearest 32-pixel grid point.
+            # Round the proportional short side to its nearest 32-pixel grid point. A picture whose short
+            # side is under 512 already shrinks down to the least side instead.
+            least_side = 512 if short >= 512 else 256
             for side in range(long - 32, 511, -32):
                 other = (short * side + long * 16) // (long * 32) * 32
-                if other < 512:
-                    break
+                if other < least_side:
+                    if least_side == 512:
+                        break
+                    other = 256
                 fitted_width, fitted_height = (side, other) if landscape else (other, side)
                 candidate = plan_image(gpu_budget_bytes=budget, width=fitted_width, height=fitted_height,
                                        reference_pixels=reference_pixels, floor_margin_bytes=floor,
@@ -2431,8 +2664,8 @@ class Service:
     def status(self, key):
         with self.mutex:
             row = self.status_row(key)
-            info = self.batch_of.get(key)
-            if info is not None:
+            info = self.batch_of.get(key) if isinstance(key, str) else None
+            if info is not None and isinstance(row, dict):
                 row['batch'] = dict(id=info[0], index=info[1], total=info[2])
             return row
 
@@ -2558,27 +2791,13 @@ class Service:
         if video is None:
             return server_mode.enabled()
         try:
-            from ..background_room import Gpu, family
-            from ..comfy_capabilities import _machine_context
-            from ..other_usage import _rss, fits_beside
-            # machine.json keeps the card and host totals only in its setup plan; the planner needs them, as the
-            # capabilities route reads them.
-            machine = _machine_context()
+            from ..background_room import family
             pids = family(self.process.pid)
-            gpu = Gpu(machine.get('gpu_uuid'))
-            try:
-                rows = gpu.processes()
-            finally:
-                gpu.close()
-            if rows is None or any(rows.get(pid) is None for pid in pids if pid in rows):
-                return False
-            vram = sum(rows[pid] for pid in pids if pid in rows)
-            fits = fits_beside(machine, vram, _rss(pids), **video)
-        except Exception:  # an unreadable card or plan keeps the earlier behaviour: the picture worker goes
+        except Exception:  # no worker to plan beside: it goes, as before
             logging.warning('[FreeVideo] Could not plan the video beside the picture model', exc_info=True)
             return False
-        server_mode.note_keep('image', fits, reason='video_start', card_bytes=vram)
-        return fits
+        from ..steward import STEWARD
+        return STEWARD.keeps('image', 'video', pids=pids, video=video)
 
     @staticmethod
     def lease(path, descriptor):
@@ -2639,10 +2858,6 @@ class Service:
         has not (a 24 GB card), they go as before."""
         if not server_mode.coresident():
             return False
-        from ..resident_process import gpu_memory
-        memory = gpu_memory(machine.get('gpu_uuid'))
-        if not memory:
-            return False
         # Which picture model comes is not known yet when the session starts: the larger installed one counts.
         sizes = []
         for files in (self.model_files(machine, model) for model in image_model.MODELS):
@@ -2650,10 +2865,8 @@ class Service:
                 sizes.append(sum(os.path.getsize(item) for item in files))
             except OSError:
                 return False
-        need = max(sizes) + keep.RESERVE_BYTES
-        keeps = max(sizes) > 0 and memory[1] - memory[0] >= need
-        server_mode.note_keep('image', keeps, free=memory[1] - memory[0], need=need)
-        return keeps
+        from ..steward import STEWARD
+        return STEWARD.keeps('video', 'image', machine=machine, files=max(sizes))
 
     @staticmethod
     def h3_resident(machine):
@@ -2712,27 +2925,9 @@ class Service:
         failure_error = None
         try:
             self.close_segment_worker()
-            from ..background_compile import COMPILE
-            from ..encoder_prewarm import IDLE
-            from .. import video_warm
-            # A lease the video warm-up holds is not waited for: the warm-up is stopped just below.
-            COMPILE.stop(lease_held=video_warm.lease_held)
-            if self.video_busy() or resident_process.OWNER.active:
-                raise BlockingIOError('busy_video')
-            resident_process.OWNER.stop_prewarm()
-            video_warm.stop()
-            IDLE.stop()
-            from ..comfy_residency import release_native
-            try:
-                released = release_native(comfy_server())
-            except Exception:  # only frees memory early; the picture's own budget still decides
-                logging.warning('[FreeVideo] Could not unload ComfyUI models before the picture', exc_info=True)
-                released = None
-            if released is not None:
-                logging.info('[FreeVideo] Unloaded ComfyUI models before the picture: %s', released)
-                with self.mutex:
-                    if self.context is not None:
-                        self.context.native_release = released
+            from ..steward import STEWARD
+            # Stops the idle compile and the warm-ups; refuses while a video runs.
+            STEWARD.make_room('image', video_busy=self.video_busy, busy='busy_video')
             per_request = server_mode.coresident()
             lock_path = Path(root) / 'engine.lock'
             with (contextlib.nullcontext(None) if per_request else runtime_lock(lock_path, inherit=False)) as descriptor:
@@ -2815,7 +3010,7 @@ class Service:
                             except OSError:
                                 pass
                             if place and not self.session_stop.is_set() and not self._busy:
-                                from .h3_pipeline import placed_encoder_bytes
+                                from ..resident_process import placed_encoder_bytes
                                 # The placement is speculative: whatever goes wrong in it, the session and a picture
                                 # that arrived meanwhile carry on (the picture places the encoder itself).
                                 try:
@@ -2937,13 +3132,28 @@ class Service:
                     self.context = None
                     from .. import job_record
                     job_record.image(self.key, self.state, started_at=getattr(self, 'started_at', None))
+                    self.batch_ended(self.key, self.state)
                     # The worker is gone, so nothing reads the job's pictures any more.
                     self.drop_uploads(self.key)
-                    self.batch_ended(self.key, self.state)
                 elif failure_error is not None:
                     # Without a job (a warm-up for the page) nothing shows on the page; the run log keeps why.
                     logging.warning('[FreeVideo] Picture worker stopped without a job (%s): %s', failure, failure_error)
                 self.queue_wake.set()
+
+    def alone_again(self, session, value):
+        """After a memory error: everything idle on the card is let go (the picture and the video models kept beside
+        each other included) and the request is sent to the same worker again. False while a video holds the card."""
+        if self.stop.is_set() or self.session_stop.is_set():
+            return False
+        from ..steward import STEWARD
+        try:
+            STEWARD.give_card('image')
+            session.send(action='generate', **value)
+        except (BlockingIOError, OSError):
+            return False
+        with self.mutex:
+            self.state.update(phase='progress', stage='start', fraction=0)
+        return True
 
     def shrink(self, value, row, context):
         """After a memory error while working on the picture, step the size down for one more try.
@@ -2960,12 +3170,15 @@ class Service:
         # A worker that had to load the model again costs seconds per try; take bigger steps then.
         side = long - max(32, long // (8 if row.get('reloaded') else 16) // 32 * 32)
 
-        def fitted(length):
-            return (short * length + long * 16) // (long * 32) * 32
+        least = 512 if short >= 512 else 256
 
-        if side < 512 or fitted(side) < 512:
+        def fitted(length):
+            other = (short * length + long * 16) // (long * 32) * 32
+            return other if least == 512 else max(least, other)
+
+        if side < 512 or fitted(side) < least:
             # The step would jump past the least size: try that size itself before giving up.
-            side = next((n for n in range(512, long, 32) if fitted(n) >= 512), None)
+            side = next((n for n in range(512, long, 32) if fitted(n) >= least), None)
             if side is None:
                 return False
         other = fitted(side)
@@ -3130,6 +3343,7 @@ class Service:
         except OSError:
             raise self.worker_gone(session, heard, self.stop.is_set())
         cancelled_at = None
+        exclusive_done = False
         deadline = time.monotonic() + limit
         while True:
             if self.stop.is_set() and cancelled_at is None:
@@ -3187,6 +3401,12 @@ class Service:
             elif phase in ('result', 'error'):
                 if self.stop.is_set() or row.get('code') == 'cancelled':
                     result = dict(phase='cancelled')
+                elif phase == 'error' and row.get('code') == 'no_memory' and not exclusive_done \
+                        and self.alone_again(session, value):
+                    # The same picture once more with the card to itself, before it is made smaller.
+                    exclusive_done = True
+                    deadline = time.monotonic() + limit
+                    continue
                 elif phase == 'error' and self.shrink(value, row, context):
                     # The memory estimate was optimistic for this machine: same worker, next size down.
                     session.send(action='generate', **value)
@@ -3207,6 +3427,9 @@ class Service:
                     seconds = row.get('seconds')
                     if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0:
                         raise RuntimeError('worker_exit')
+                    if exclusive_done:
+                        from ..oom_guard import record
+                        record('image', 'picture', 'no_memory')
                     self.keep_forecast(context)
                     self.note_model(path, value.get('model') or image_model.QWEN)
                     self.note_record(path, getattr(context, 'work_record', None))
@@ -3250,9 +3473,12 @@ class Service:
 
 
 def stop_prestart_for_generation(server, video=None):
+    """Before a video: the picture worker stops, or stays when the planner places ``video`` the same beside it.
+    False when it stayed; None without a picture service."""
     service = getattr(server, '_freevideo_image_gen', None)
     if service is not None:
-        service.stop_for_generation(video=video)
+        return service.stop_for_generation(video=video)
+    return None
 
 
 def get_service(server=None):
@@ -3263,8 +3489,8 @@ def get_service(server=None):
     HTTP routes; only the page token is not needed. None before ``register()``.
     """
     if server is None:
-        from server import PromptServer
-        server = PromptServer.instance
+        from .. import host
+        server = host.server()
     return getattr(server, '_freevideo_image_gen', None)
 
 
@@ -3277,16 +3503,16 @@ def release_idle_worker(server):
 
 def register():
     from aiohttp import web
-    from server import PromptServer
-    import folder_paths
+    from .. import host
+    folder_paths = host.folders()
     from ..comfy_bridge import installation
-    server = PromptServer.instance
+    server = host.server()
     if server is None or getattr(server, '_freevideo_image_gen', None) is not None:
         return
 
     def video_busy():
-        running, pending = server.prompt_queue.get_current_queue()
-        return bool(running or pending) or Service._video_busy()
+        from ..steward import STEWARD
+        return STEWARD.video_busy(server) or Service._video_busy()
 
     service = Service(installation, folder_paths.get_input_directory, video_busy=video_busy, folders=folder_paths)
     server._freevideo_image_gen = service
@@ -3357,7 +3583,8 @@ def register():
             time.sleep(6 * 3600)
     threading.Thread(target=clean_page_uploads, name='freevideo-image-page-uploads', daemon=True).start()
     from .. import video_warm
-    videos = video_warm.warmer(installation, busy=lambda: video_busy() or service.busy())
+    from ..oom_guard import foreground_busy
+    videos = video_warm.warmer(installation, busy=lambda: video_busy() or service.busy() or foreground_busy())
     token = secrets.token_urlsafe(24)
     if server_mode.enabled() or server_mode.keeps_idle():
         # Models load as FreeVideo starts, once ComfyUI has finished starting (its queue answers): all of them on a
@@ -3370,7 +3597,8 @@ def register():
     @server.routes.get('/freevideo/image-gen')
     async def info(request):
         try:
-            # The model folder is read here; on a slow disk that must not hold the server's other requests.
+            # Off the event loop: reading the model folders takes a while, and the page's other requests (its works,
+            # its pictures, every other FreeVideo route on this server) go on meanwhile.
             return web.json_response(dict(await asyncio.to_thread(service.info), token=token))
         except (OSError, ValueError):
             return web.json_response(dict(error='setup_required'), status=400)
@@ -3449,8 +3677,6 @@ def register():
                     return web.json_response(dict(error='no_preview'), status=404, headers={'Cache-Control': 'no-store'})
                 return web.Response(body=found[1], content_type='image/jpeg',
                                     headers={'Cache-Control': 'no-store', 'X-FreeVideo-Preview-Serial': str(found[0])})
-            elif name == 'batch-status':
-                result = service.batch_status(value.get('batch'))
             elif name == 'cancel':
                 result = service.cancel(value.get('job'))
             elif name == 'warm':
@@ -3479,13 +3705,23 @@ def register():
             elif name == 'history-save':
                 result = await asyncio.to_thread(service.history_save, value)
             elif name == 'history-trash':
-                result = await asyncio.to_thread(service.history_trash, value.get('files'))
+                result = await asyncio.to_thread(service.history_trash, value.get('files'),
+                                                 **({'keep': True} if value.get('keep') is True else {}))
+            elif name == 'history-trashed':
+                result = await asyncio.to_thread(service.history_trashed)
+            elif name == 'history-restore':
+                result = await asyncio.to_thread(service.history_restore, value.get('files'))
+            elif name == 'history-purge':
+                result = await asyncio.to_thread(service.history_purge, value.get('files'))
             elif name == 'history-undo':
                 result = await asyncio.to_thread(service.history_undo, value.get('batch'))
             elif name == 'history-open':
-                if request.remote not in ('127.0.0.1', '::1'):
+                # It opens a window on this computer: not for another device, also not through the LAN access proxy.
+                from ..comfy_monitor import from_this_machine
+                if not from_this_machine(request):
                     raise ValueError('invalid_request')
-                result = await asyncio.to_thread(service.history_open)
+                picture = [value['file']] if value.get('file') is not None else []
+                result = await asyncio.to_thread(service.history_open, *picture)
             else:
                 result = await asyncio.to_thread(service.start, name, value)
             return web.json_response(result)

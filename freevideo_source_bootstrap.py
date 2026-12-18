@@ -85,6 +85,8 @@ TOUR_FILES = frozenset((
     'web/assets/tour/c2g-s3.webp',
     'web/assets/tour/c3-s1.mp4',
     'web/assets/tour/c3-s1.webp',
+    'web/assets/tour/c4-fast.mp4',
+    'web/assets/tour/c4-fast.webp',
     'web/assets/tour/c4-high.mp4',
     'web/assets/tour/c4-high.webp',
     'web/assets/tour/c4-light.mp4',
@@ -134,6 +136,10 @@ TOUR_FILES = frozenset((
     'web/assets/tour/ca-record.mp4',
     'web/assets/tour/ca-record.webp',
     'web/assets/tour/ca-record-wave.webp',
+    'web/assets/tour/ca-record-app-en.mp4',
+    'web/assets/tour/ca-record-app-en.webp',
+    'web/assets/tour/ca-record-app-zh.mp4',
+    'web/assets/tour/ca-record-app-zh.webp',
     'web/assets/tour/cc-speech.mp4',
     'web/assets/tour/cc-speech.webp',
     'web/assets/tour/cc-speech-wave.webp',
@@ -160,7 +166,7 @@ def safe_name(name):
         raise ValueError('Bytecode caches are not source')
     if name not in TOP_FILES and name not in TOUR_FILES and name != 'web/vendor/three/LICENSE' and not (
             parts[0] == 'web' and len(parts) > 2 and parts[-2] == 'tutorial' and Path(name).suffix == '.mp4') and not (len(parts) > 1 and parts[0] in
-            ('freevideo_engine', 'web', 'constraints', 'example_workflows', 'scripts') and
+            ('freevideo_engine', 'web', 'constraints', 'scripts') and
             Path(name).suffix in EXTENSIONS):
         raise ValueError('Source path is outside the payload')
     return name

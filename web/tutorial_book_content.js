@@ -35,7 +35,7 @@ export const TUTORIAL_CHAPTERS = [
         media: {
             type: 'image',
             src: {zh: 'text-to-video-1.webp', en: 'text-to-video-2.webp'},
-            alt: {zh: '创作面板：描述、画幅与尺寸区域已用红框标出。', en: 'The creation panel, with the prompt and the Frame & size fields outlined in red.'},
+            alt: {zh: '创作面板：提示词、画幅与尺寸区域已用红框标出。', en: 'The creation panel, with the prompt and the Frame & size fields outlined in red.'},
         },
         steps: {
             zh: ['在“描述画面”中写明主体、动作、场景和镜头，例如“镜头缓缓推近”。', '在“画幅与尺寸”中选择横屏、竖屏或方形，再在“尺寸”一行选择大小。', '点底栏的秒数，直接修改时长；“可生成范围”中可查看各尺寸的最长时长和预计用时。', '点“生成视频”。提示词为空时会先提示，点“继续生成”仍可生成。'],
@@ -58,7 +58,7 @@ export const TUTORIAL_CHAPTERS = [
         media: {
             type: 'image',
             src: {zh: 'timed-lines-1.webp', en: 'timed-lines-2.webp'},
-            alt: {zh: '创作面板：按时间书写台词和切镜的描述已用红框标出。', en: 'The creation panel, with a prompt of timed lines and a cut outlined in red.'},
+            alt: {zh: '创作面板：按时间书写台词和切镜的提示词已用红框标出。', en: 'The creation panel, with a prompt of timed lines and a cut outlined in red.'},
         },
         steps: {
             zh: ['在提示词中另起一行，以“分:秒”开头，例如“0:02”。', '时间后写“名字：台词”，表示这个人按顺序说这句话；直接写一句话，表示这时发生的事。', '时间后写“切：”再写新镜头的画面，镜头会在这个时间切换。'],
@@ -81,7 +81,7 @@ export const TUTORIAL_CHAPTERS = [
         media: {
             type: 'image',
             src: {zh: 'image-gen-1.webp', en: 'image-gen-2.webp'},
-            alt: {zh: '图像视图：提示词框、比例与清晰度、“生成”和图片下方的“⋯”已用红框标出。', en: 'The Images view, with the prompt, the shape and clarity, "Generate" and the "⋯" below the picture outlined in red.'},
+            alt: {zh: '图像视图：提示词框、比例与清晰度、“生成”和图片下方的“⋯”已用红框标出。', en: 'The Images view, with the prompt box, the shape and clarity, "Generate" and the "⋯" below the image outlined in red.'},
         },
         steps: {
             zh: ['点顶部的“图像视图”。', '在“描述画面”中写下主体、场景和风格；图中要出现的文字，用引号写出原文。', '在“画幅与尺寸”中选择比例，再在“尺寸”中选择“4M”（约 400 万像素）或“16M”（约 1600 万像素）。显存为 8 GB 的显卡，选“4M”。', '点“生成”。图片显示在中间，并加入右侧的作品列表；图片下方一行写明生成它的模型、尺寸和比例。用图片下方一行的图标下载、打开文件夹或复制提示词。图片也会另存一份到 output 文件夹，在“设置”中可以关闭。', '在“AI 全自动”中，连接助手 后说“画一张……”，助手只生成图片，不生成视频；完成后点“打开”查看，点“下载”保存。'],
@@ -147,7 +147,7 @@ export const TUTORIAL_CHAPTERS = [
             en: ['Under "Media", add a first frame and a last frame, as in the chapter "First and last frames".', 'Choose "Add" again, pick an image and set its role dropdown to "Middle frame".', 'Under "At", enter the second at which this image appears. The default lies halfway between its neighbors and can be changed.', 'Repeat the last two steps for more pictures, up to 3, each at a different time.', 'Describe how the picture changes, then choose "Generate video".'],
         },
         limits: {
-            zh: ['中间帧需要同时有首帧和尾帧，时间需在视频时长以内。', '30 秒及以上的视频分段生成，中间帧只用于第一段。', '接续视频时不使用中间帧，首尾帧会用作参考图。'],
+            zh: ['中间帧需要同时有首帧和尾帧，时间需在视频时长以内。', '30 秒及以上的视频分段生成，中间帧只用于第一段。', '接着生成时不使用中间帧，首尾帧会用作参考图。'],
             en: ['Middle frames need both a first and a last frame, and each time must fall within the video.', 'A video of 30 seconds or longer is made in parts, and middle frames apply to the first part only.', 'When extending a video, middle frames are not used, and the first and last frames are used as references.'],
         },
     },
@@ -260,7 +260,7 @@ export const TUTORIAL_CHAPTERS = [
         media: {
             type: 'image',
             src: {zh: 'edit-image-1.webp', en: 'edit-image-2.webp'},
-            alt: {zh: '图片编辑窗口：工具栏中的裁剪、文字和“保存”已用红框标出。', en: 'The picture editor, with the crop and text tools and Save outlined in red.'},
+            alt: {zh: '图片编辑窗口：工具栏中的裁剪、文字和“保存”已用红框标出。', en: 'The image editor, with the crop and text tools and Save outlined in red.'},
         },
         steps: {
             zh: ['展开创作面板的“素材”，上传图片后点图片，或点图片上方的“编辑”。', '在左侧工具栏选择工具：“裁剪与画布”调整构图，“画笔”“污点修复”“仿制图章”修图，“文字”添加文字。', '改错了可点“撤销”，或按 Ctrl+Z。', '点“保存”。修改后的图片用于生成，原图仍保留；要改回，在图片的下拉菜单中选“改回原图”。'],
@@ -278,7 +278,7 @@ export const TUTORIAL_CHAPTERS = [
         media: {
             type: 'image',
             src: {zh: 'local-image-edit-1.webp', en: 'local-image-edit-2.webp'},
-            alt: {zh: '编辑图片：图片上框出了一块选区，“选框”工具、描述栏和“生成”按钮已用红框标出。', en: 'The image editor, with an area selected on the picture and the Marquee tool, the description field and the "Generate" button outlined in red.'},
+            alt: {zh: '编辑图片：图片上框出了一块选区，“选框”工具、提示词栏和“生成”按钮已用红框标出。', en: 'The image editor, with an area selected on the image and the Marquee tool, the prompt field and the "Generate" button outlined in red.'},
         },
         steps: {
             zh: ['展开创作面板的“素材”，点图片（或图片上方的“编辑”），打开“编辑图片”。', '点左上角的“AI 生成”，选择“改这张”。', '用“选框”“套索”或“魔棒”在图片上选出要修改的区域；按住 Shift 拖动可以添加区域，按住 Alt 拖动可以减去一块。', '在提示词栏中写下选区要改成什么样。', '点“生成”。结果出现后选区仍然保留，可以直接再改；满意后点“保存”。'],
@@ -318,8 +318,8 @@ export const TUTORIAL_CHAPTERS = [
             alt: {zh: '创作面板：“LoRA”中的“添加”按钮、模型下拉列表、强度和左侧把手已用红框标出。', en: 'The creation panel, with the "Add" button under "LoRA", the model list, the strength and the handle on the left outlined in red.'},
         },
         steps: {
-            zh: ['把 LoRA 文件（.safetensors）放进 models/loras 文件夹。', '点创作面板的“LoRA”，再点“添加 LoRA”，在下拉列表中选择文件。', '需要时修改右边的强度，默认是 1；取消行首的勾选可暂时停用；有多个 LoRA 时，拖动左侧的把手调整顺序。', '模型要求触发词时，填在“触发词”一栏，它会自动加进提示词；移除这个 LoRA 时一并去掉。', '点“生成视频”。'],
-            en: ['Put the LoRA file (.safetensors) in the models/loras folder.', 'Choose "LoRA" in the creation panel, then "Add LoRA", and pick the file from the list.', 'Change the strength on the right if needed; the default is 1. Clear the checkbox at the start of the row to switch the LoRA off for now. With more than one LoRA, drag the handle on the left to change the order.', 'If the LoRA asks for trigger words, enter them in "Trigger words". They are added to the prompt, and removed again with the LoRA.', 'Choose "Generate video".'],
+            zh: ['点创作面板“LoRA”中的“添加 LoRA”。', '在列表中选择文件；还没有的，点“新建”，从链接下载或从电脑导入 .safetensors 文件。', '需要时修改右边的强度，默认是 1；取消行首的勾选可暂时停用；有多个 LoRA 时，拖动左侧的把手调整顺序。', '模型要求触发词时，填在“触发词”一栏，它会自动加进提示词；移除这个 LoRA 时一并去掉。', '点“生成视频”。'],
+            en: ['Choose "Add LoRA" under "LoRA" in the creation panel.', 'Pick the file from the list; for a new one, choose "New" to download it from a link or import a .safetensors file from this computer.', 'Change the strength on the right if needed; the default is 1. Clear the checkbox at the start of the row to switch the LoRA off for now. With more than one LoRA, drag the handle on the left to change the order.', 'If the LoRA asks for trigger words, enter them in "Trigger words". They are added to the prompt, and removed again with the LoRA.', 'Choose "Generate video".'],
         },
         limits: {
             zh: ['一次最多使用 32 个 LoRA。', '只列出 .safetensors 格式的文件。', 'FreeVideo 无需添加加速 LoRA。'],
@@ -351,7 +351,7 @@ export const TUTORIAL_CHAPTERS = [
     },
     {
         id: 'refine',
-        title: {zh: '先出预览，再继续二采', en: 'Preview first, then run the second pass'},
+        title: {zh: '先出预览，再继续第二遍', en: 'Preview first, then run the second pass'},
         summary: {zh: '先出低分辨率预览，满意后再生成完整视频。', en: 'Make a lower-resolution preview first, then the full video when it looks right.'},
         media: {
             type: 'image',
@@ -359,7 +359,7 @@ export const TUTORIAL_CHAPTERS = [
             alt: {zh: '创作面板：“生成视频”右侧的箭头已用红框标出，展开的菜单中有“生成视频”和“生成预览”。', en: 'The creation panel, with the arrow beside "Generate video" outlined in red and its menu open on "Generate video" and "Generate preview".'},
         },
         steps: {
-            zh: ['点“生成视频”右侧的箭头，选“生成预览”。', '点“生成预览”，等待预览完成。', '画面满意时，点结果中的“继续二采”；也可以在作品库中右键这条预览，选“继续二采”。', '不满意时，修改提示词或种子，再生成新的预览。'],
+            zh: ['点“生成视频”右侧的箭头，选“生成预览”。', '点“生成预览”，等待预览完成。', '画面满意时，点结果中的“继续第二遍”；也可以在作品库中右键这条预览，选“继续第二遍”。', '不满意时，修改提示词或种子，再生成新的预览。'],
             en: ['Choose the arrow beside "Generate video" and pick "Generate preview".', 'Choose "Generate preview" and wait for it to finish.', 'When the picture is right, choose "Run second pass" in the result, or right-click the preview in Creations and choose "Run second pass".', 'Otherwise change the prompt or the seed and generate a new preview.'],
         },
         example: {
@@ -379,21 +379,21 @@ export const TUTORIAL_CHAPTERS = [
         media: {
             type: 'image',
             src: {zh: 'run-modes-1.webp', en: 'run-modes-2.webp'},
-            alt: {zh: '“高级选项”窗口：“生成方式”中的“批量”、“生成数量”和“每行一条描述”已用红框标出。', en: 'The Advanced window, with "Batch", "Number of videos" and "One prompt per line" under "Generation mode" outlined in red.'},
+            alt: {zh: '“高级选项”窗口：“生成方式”中的“批量”、“生成数量”和“每行一条提示词”已用红框标出。', en: 'The Advanced window, with "Batch", "Number of videos" and "One prompt per line" under "Generation mode" outlined in red.'},
         },
         steps: {
             zh: ['点创作面板底部的“高级选项”（滑杆图标）。', '在“生成方式”中选“批量”，填写“生成数量”，再点生成：用当前设置连续生成这么多个视频，每个换一个种子。', '要一次试几种写法，打开“每行一条提示词”，在提示词框中每行写一条，每行生成一个视频。', '选“循环”后点“开始循环”，会一直生成新版本；点“完成当前后停止”结束。'],
             en: ['Choose "Advanced" (the sliders icon) at the bottom of the creation panel.', 'Under "Generation mode", choose "Batch", set "Number of videos", then generate: that many videos are made in a row with the current settings, each with a new seed.', 'To try several prompts at once, turn on "One prompt per line" and write one prompt per line in the prompt box. Each line becomes one video.', 'Choose "Loop" and then "Start loop" to keep making new takes; choose "Stop after this video" to end it.'],
         },
         limits: {
-            zh: ['分段视频每次生成一条，“批量”和“循环”用于单段视频。', '打开“增强”时，每行一条描述按原文发送，不做增强。', '循环在关闭网页后停止。'],
+            zh: ['分段视频每次生成一条，“批量”和“循环”用于单段视频。', '打开“提示词增强”时，每行一条描述按原文发送，不做增强。', '循环在关闭网页后停止。'],
             en: ['Videos made in parts are made one at a time; "Batch" and "Loop" are for single-part videos.', 'With "Enhance" on, each line is sent as written, without enhancement.', 'A loop stops when the page is closed.'],
         },
     },
     {
         id: 'long-video',
         title: {zh: '连续的长视频', en: 'Make a longer video'},
-        summary: {zh: '填写更长的时长自动分段生成，也可逐段接续。', en: 'Enter a longer duration to generate in parts, or extend one part at a time.'},
+        summary: {zh: '填写更长的时长自动分段生成，也可逐段接着生成。', en: 'Enter a longer duration to generate in parts, or extend one part at a time.'},
         media: {
             type: 'image',
             src: {zh: 'long-video-1.webp', en: 'long-video-2.webp'},
@@ -443,10 +443,10 @@ export const TUTORIAL_CHAPTERS = [
         media: {
             type: 'image',
             src: {zh: 'continue-or-new-shot-1.webp', en: 'continue-or-new-shot-2.webp'},
-            alt: {zh: '剪辑视图时间线：接续上一段的草稿带有连接标记，与后面空开的独立镜头已用红框标出。', en: 'The Edit timeline, with the draft that continues the video, marked by a link, and the separate shot after a gap outlined in red.'},
+            alt: {zh: '剪辑视图时间线：接着上一段生成的草稿带有连接标记，与后面空开的独立镜头已用红框标出。', en: 'The Edit timeline, with the draft that continues the video, marked by a link, and the separate shot after a gap outlined in red.'},
         },
         steps: {
-            zh: ['要让画面接着上一段往下发展，在生成好的视频下方点“接着生成”：新的一段紧接在后面，带有连接标记，与前面拼成同一个镜头。', '要换场景或切到另一个画面，在时间线的空白处拖出一段，写下描述再点“生成”：它是独立镜头，不接前面的画面。', '看时间线：接续的一段紧贴前一段，带连接标记；独立镜头与前面的视频分开显示。'],
+            zh: ['要让画面接着上一段往下发展，在生成好的视频下方点“接着生成”：新的一段紧接在后面，带有连接标记，与前面拼成同一个镜头。', '要换场景或切到另一个画面，在时间线的空白处拖出一段，写下描述再点“生成”：它是独立镜头，不接前面的画面。', '看时间线：接着生成的一段紧贴前一段，带连接标记；独立镜头与前面的视频分开显示。'],
             en: ['To carry the picture on from the previous part, choose "Extend" below a finished video. The new part follows right after it, carries a link mark, and joins the earlier part as one shot.', 'To change scene or cut to another picture, drag out a part in an empty place on the timeline, describe it and choose "Generate". It is a separate shot and does not continue the earlier picture.', 'Check the timeline: an extended part sits right against the part before it and carries a link mark. A separate shot is drawn apart from the video before it.'],
         },
         example: {
@@ -463,7 +463,7 @@ export const TUTORIAL_CHAPTERS = [
         id: 'editor',
         view: 'editor',
         goto: ['editor-timeline'],
-        title: {zh: '剪辑视图：裁剪、描述、接续', en: 'The Edit view: crop, describe, extend'},
+        title: {zh: '剪辑视图：裁剪、描述、接着生成', en: 'The Edit view: crop, describe, extend'},
         summary: {zh: '在时间线上选中一段，描述它，并接着生成。', en: 'Select a part on the timeline, describe it and extend the video.'},
         media: {
             type: 'image',
@@ -471,7 +471,7 @@ export const TUTORIAL_CHAPTERS = [
             alt: {zh: '剪辑视图：选中的一段和提示词框已用红框标出。', en: 'The Edit view, with the selected part and the prompt box outlined in red.'},
         },
         steps: {
-            zh: ['点顶部的“剪辑视图”。', '在时间线上选中要处理的一段。', '在下方提示词框中填写这一段的内容，点“生成”接续下一段。', '在右侧“画面”中可调整缩放、位置和旋转，或点“裁剪”；窗口窄于 1280 时，先点“调整”打开该面板。', '完成后点右上角的“导出”保存。'],
+            zh: ['点顶部的“剪辑视图”。', '在时间线上选中要处理的一段。', '在下方提示词框中填写这一段的内容，点“生成”，生成下一段。', '在右侧“画面”中可调整缩放、位置和旋转，或点“裁剪”；窗口窄于 1280 时，先点“调整”打开该面板。', '完成后点右上角的“导出”保存。'],
             en: ['Choose "Edit" at the top.', 'Select a part on the timeline.', 'Write what happens in this part in the prompt box below and choose "Generate" to extend the video.', 'Under "Video" on the right, adjust scale, position and rotation, or choose "Crop". On a window narrower than 1280 pixels, choose "Adjust" first to open the panel.', 'When done, choose "Export" at the top right.'],
         },
         example: {
@@ -480,7 +480,7 @@ export const TUTORIAL_CHAPTERS = [
             settings: {},
         },
         limits: {
-            zh: ['同一个连续镜头最多 8 段，有短于 10 秒的段时最多 4 段；在时间线后面另起的新镜头不计入。', '接续需要 NVIDIA 显卡或 Mac。'],
+            zh: ['同一个连续镜头最多 8 段，有短于 10 秒的段时最多 4 段；在时间线后面另起的新镜头不计入。', '接着生成需要 NVIDIA 显卡或 Mac。'],
             en: ['One continuous shot has at most 8 parts, or 4 when a part is shorter than 10 seconds; a new shot started later on the timeline does not count.', 'Extending needs an NVIDIA graphics card or a Mac.'],
         },
     },
@@ -511,10 +511,10 @@ export const TUTORIAL_CHAPTERS = [
         media: {
             type: 'image',
             src: {zh: 'editor-extend-refs-1.webp', en: 'editor-extend-refs-2.webp'},
-            alt: {zh: '剪辑视图：选中的接续段和“素材”按钮已用红框标出。', en: 'The Edit view, with the selected continuation and the Media button outlined in red.'},
+            alt: {zh: '剪辑视图：选中的接着生成的一段和“素材”按钮已用红框标出。', en: 'The Edit view, with the selected continuation and the Media button outlined in red.'},
         },
         steps: {
-            zh: ['选中要接续的一段。', '点“素材”，上传或生成图片。', '填写描述，然后点“生成”。'],
+            zh: ['选中要接着生成的一段。', '点“素材”，上传或生成图片。', '填写描述，然后点“生成”。'],
             en: ['Select the part to extend.', 'Choose "Media" to upload or generate images.', 'Describe it, then choose "Generate".'],
         },
         example: {
@@ -523,7 +523,7 @@ export const TUTORIAL_CHAPTERS = [
             settings: {},
         },
         limits: {
-            zh: ['接续生成使用参考图，不使用首帧和尾帧。', '剪辑视图只能添加图片；参考视频和音频在创作面板的“素材”中添加。', '段数限制相同；需要 NVIDIA 显卡或 Mac。'],
+            zh: ['接着生成使用参考图，不使用首帧和尾帧。', '剪辑视图只能添加图片；参考视频和音频在创作面板的“素材”中添加。', '段数限制相同；需要 NVIDIA 显卡或 Mac。'],
             en: ['An extended part uses reference images and no first or last frames.', 'Edit takes images only. Add reference videos and audio under "Media" in the creation panel.', 'The same part limits apply. An NVIDIA graphics card or a Mac is required.'],
         },
     },
@@ -776,7 +776,7 @@ export const TUTORIAL_CHAPTERS = [
             en: ['In Creations, right-click a finished video. The "⋯" menu in the large view and below a result in the creation panel has the same choices.', 'Choose an "Upscale to W × H" row. The time on the right is the estimate for this computer.', 'The first row is 1.5 times larger, quick, and closest to the original. The row marked "(detailed)" is also 1.5 times larger and redraws more detail from the original prompt and seed; it takes longer, and small details may differ from the original. The last row is about 4K, made the same way as the first.', 'The upscale is queued and appears in Creations as a new creation when it is done.'],
         },
         limits: {
-            zh: ['任何帧率的成片都可以放大，其中“精细”一项的结果为 24 帧/秒。预览视频请先继续二采，再放大。', '“（精细）”一项只在本机能生成该尺寸和时长、并且作品保存了提示词和种子时出现；合并或导入的视频只有第一项和 4K 两项。', '放大后保留视频原有的声音。'],
+            zh: ['任何帧率的成片都可以放大，其中“精细”一项的结果为 24 帧/秒。预览视频请先继续第二遍，再放大。', '“（精细）”一项只在本机能生成该尺寸和时长、并且作品保存了提示词和种子时出现；合并或导入的视频只有第一项和 4K 两项。', '放大后保留视频原有的声音。'],
             en: ['Finished videos at any frame rate can be upscaled; the detailed size comes out at 24 fps. For a preview, run the second pass first.', 'The "(detailed)" row appears only when this computer can generate that size and length and the video has its prompt and seed saved. A merged or imported video has only the first row and 4K.', 'The upscaled video keeps the original sound.'],
         },
     },
@@ -828,7 +828,7 @@ export const TUTORIAL_CHAPTERS = [
             alt: {zh: '一个视频正在生成时，顶栏的运行状态和展开的“运行状态”面板：顶栏的运行状态和面板底部的“停止”按钮已用红框标出。', en: 'The status in the top bar while a video is being generated, with the Run status panel open; the status and the Stop button at the bottom of the panel are outlined in red.'},
         },
         steps: {
-            zh: ['点顶部的“设置”，在“外观”里打开“在运行状态中显示本机数据”。', '没有任务时，顶栏的运行状态显示显存占用和显卡温度；有任务时改为显示任务进度。', '点顶栏的运行状态打开“运行状态”面板：上面是进行中的任务，“本机”下是显存、温度、显卡占用和硬盘剩余，面板开着时每 2 秒更新一次。', '要停下正在生成的视频，点面板底部的“停止”（有任务进行或排队时才有），再在提问下点“停止”确认；正在生成的不会保留，排队的任务会暂停，点“继续队列”恢复。'],
+            zh: ['点顶部的“设置”，在“外观”里打开“在运行状态中显示本机数据”。', '没有任务时，顶栏的运行状态显示显存占用和显卡温度；有任务时改为显示任务进度。', '点顶栏的运行状态打开“运行状态”面板：上面是进行中的任务，“本机”下是显存、温度、显卡占用和磁盘可用，面板开着时每 2 秒更新一次。', '要停下正在生成的视频，点面板底部的“停止”（有任务进行或排队时才有），再在提问下点“停止”确认；正在生成的不会保留，排队的任务会暂停，点“继续队列”恢复。'],
             en: ['Choose "Settings" at the top, and under "Appearance" turn on "Show this computer in the status".', 'With no task running, the status in the top bar shows the video memory in use and the graphics card temperature; while a task runs it shows the task\'s progress instead.', 'Choose the status in the top bar to open the Run status panel: running tasks at the top, and under "This computer" the video memory, temperature, graphics card load and free disk, updated every 2 seconds while the panel is open.', 'To stop the video being generated, choose "Stop" at the bottom of the panel (there while a task runs or waits), then "Stop" again under the question. What is being made is not kept and waiting tasks pause; choose "Resume queue" to go on.'],
         },
         limits: {
@@ -856,7 +856,7 @@ export const TUTORIAL_CHAPTERS = [
     },
     {
         id: 'troubleshoot',
-        title: {zh: '出错了怎么办', en: 'When something goes wrong'},
+        title: {zh: '出错时如何处理', en: 'When something goes wrong'},
         summary: {zh: '读取提示、保存诊断报告。', en: 'Read the message and save a diagnostic report.'},
         media: {
             type: 'image',

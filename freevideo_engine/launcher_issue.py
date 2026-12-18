@@ -82,7 +82,7 @@ def adapter_line():
 
 
 # Errors a CUDA device count helps to read; for any other error the report stays as it was.
-GPU_ERROR = re.compile(r'CUDA|NVIDIA|\bGPU\b|nvidia-smi|graphics card|ComfyUI could not start', re.I)
+GPU_ERROR = re.compile(r'CUDA|NVIDIA|\bGPU\b|nvidia-smi|graphics card|FreeVideo could not start', re.I)
 
 
 def cuda_lines(error, read=False):

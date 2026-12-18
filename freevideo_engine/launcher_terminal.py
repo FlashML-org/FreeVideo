@@ -1,10 +1,15 @@
 """Embedded, bounded process output. Workers keep writing to durable log files."""
 import codecs
 import json
+import re
 from pathlib import Path
 
 from .terminal_ui import ESCAPES
 from .long_paths import io_path, plain_text
+
+
+# The launcher's own status polling (an access-log line for GET /api/..., /state, /queue, /history) is not output a person reads.
+POLLING = re.compile(r'^(?:\S+ )?[\d.:a-f]* ?(?:- - )?(?:\[[^\]]*\] )?"?GET /(?:api/|state|queue|history|launcher|status|health|prompt)\S* HTTP/[\d.]+"? (?:200|204|304)\b')
 
 
 class Tail:
@@ -86,6 +91,8 @@ class Tail:
             if isinstance(event, dict) and event.get('event') == 'freevideo_ui':
                 line = ' · '.join(str(event[k]) for k in ('label', 'detail') if event.get(k))
             line = ESCAPES.sub('', line)
+            if POLLING.search(line):
+                continue
             line = ''.join(c for c in line if c.isprintable() or c == '\t')
             output.append(self.redactor.text(plain_text(line)))
         if len(self.pending) > self.READ_BYTES:
@@ -170,8 +177,8 @@ class Terminal:
         elif addition:
             self.append(addition)
         elif not sources:
-            self.render(self.app.t('Installation and ComfyUI output will appear here.',
-                '安装和 ComfyUI 的输出会显示在这里。'))
+            self.render(self.app.t('Installation and FreeVideo output will appear here.',
+                '安装和 FreeVideo 的输出会显示在这里。'))
 
     def append(self, addition):
         self.output.configure(state='normal')

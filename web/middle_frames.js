@@ -1,6 +1,7 @@
 // Middle frames: still pictures a video passes through between its first and last frame, each at a time in seconds.
 // The engine puts each at a frame number (round(seconds * 24)) strictly between the first frame (0) and the last (frames - 1).
-export const MAX_MIDDLE = 3;
+import {MAX_MIDDLE} from './model_limits.js';
+export {MAX_MIDDLE};
 const FPS = 24;
 // The generated length is aligned up to 17 n + 5 frames (freevideo_engine/geometry.py).
 export const alignedFrames = seconds => {
@@ -56,7 +57,7 @@ export const labels = {
     needsBoth: t => t('Middle frames need both a first and a last frame.', '中间帧需要同时有首帧和尾帧。'),
     firstPartOnly: t => t('Middle frames apply to the first part only.', '中间帧只用于第一段。'),
     continuing: t => t('When extending a video, middle frames are not used; the first and last frames are used as references.',
-        '接续视频时不使用中间帧，首尾帧会用作参考图。'),
+        '接着生成时不使用中间帧，首尾帧会用作参考图。'),
     mode: (count, t) => count === 1 ? t('First + last frame · 1 middle frame', '首尾帧生成 · 1 张中间帧')
         : t('First + last frame · {count} middle frames', '首尾帧生成 · {count} 张中间帧', { count }),
     chipTitle: (at, t) => `${t('Middle frame', '中间帧')} · ${shown(at)} ${t('s', '秒')}`,

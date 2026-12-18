@@ -52,13 +52,13 @@ def _main(argv=None, *, lock_paths=None):
     # On Linux the bare command opens FreeVideo; elsewhere the desktop app does.
     if (rest and rest[0] in ('-h', '--help')) or (not rest and not sys.platform.startswith('linux')):
         print('FreeVideo Engine ' + __version__ + '\n\nUsage: ./freevideo [--root PATH] [COMMAND] [OPTIONS]\n\n'
-              '  (none)     Linux: open FreeVideo in ComfyUI, installing and starting it as needed\n'
+              '  (none)     Linux: open FreeVideo in the browser, installing and starting it as needed\n'
               '  open       The same; --port N, --no-browser\n'
               '  server     Linux: keep FreeVideo running for other computers (SSH tunnel, or\n'
               '             --listen 0.0.0.0 with an access link); --enable starts it with your session\n'
               '  status     Show whether FreeVideo is running and its address\n'
-              '  stop       Stop ComfyUI (not while a job runs, unless --force)\n'
-              '  restart    Restart ComfyUI, for example after updating FreeVideo\n'
+              '  stop       Stop FreeVideo (not while a job runs, unless --force)\n'
+              '  restart    Restart FreeVideo, for example after updating FreeVideo\n'
               '  setup      Detect hardware, review and install from scratch\n'
               '  test       Run full video/audio tests with a live dashboard\n'
               '  optimize   Reuse test results and validate lightweight local tuning\n'
@@ -67,6 +67,7 @@ def _main(argv=None, *, lock_paths=None):
               '  plan       Show current inference resource policy\n'
               '  predict    Forecast time and memory for another resolution or length\n'
               '  resource-history  Inspect attempts and acknowledged retries\n'
+              '  project-file  Save works as a project file (.fvproj), check, pack and unpack it\n'
               '  doctor     Check dependencies and GPU kernels\n'
               '  diagnose   Collect a small local report, including failed installs\n'
               '  bench      Compare attention backends\n'
@@ -93,11 +94,15 @@ def _main(argv=None, *, lock_paths=None):
         from .diagnostics import main as diagnose
         return diagnose(['--root', str(args.root), *(['--config', str(args.config)] if args.config else []), *tail])
     if command in ('agent', 'mcp', 'projects', 'sessions') and agent_enabled():
-        # Clients of the running ComfyUI: no engine lock, no engine environment.
+        # Clients of the running FreeVideo service: no engine lock, no engine environment.
         from .agent.cli import main as agent
         from .agent.mcp import main as mcp
         return (mcp if command == 'mcp' else agent)(['--root', str(args.root),
             *([command] if command in ('projects', 'sessions') else []), *tail])
+    if command == 'project-file':
+        # Reads the library and writes where the user asked: no engine lock, no engine environment.
+        from .project_cli import main as project_file
+        return project_file(['--root', str(args.root), *tail])
     if command == 'resource-history':
         from .resource_cli import main as history
         if not any(flag.split('=', 1)[0] == '--history' for flag in tail):

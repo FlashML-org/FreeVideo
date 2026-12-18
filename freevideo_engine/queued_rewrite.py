@@ -7,9 +7,10 @@ before any is run: the prompt model and the video model take the GPU in turn, an
 video model again only once. Each request then generates with its rewrite, or with the prompt as it was when its rewrite
 could not be made, and says why on its own result.
 
-Both queues do this: the control process's (comfy_front.Front, several cards) before it dispatches, and ComfyUI's own
-(one card) when its worker asks for the next request (install_native). A request that reaches the node with its rewrite
-still attached came by neither; the node generates with the prompt as it was and its result says so.
+Every queue does this: ComfyUI's own when its worker asks for the next request (install_native), and FreeVideo's own page service's engine
+executor (one card or a card per run, tasks/engine_pool.py) before it starts or dispatches a run (install_engine). A
+request that reaches the node with its rewrite still attached came by none; the node generates with the prompt as it
+was and its result says so.
 """
 import heapq
 import logging
@@ -47,7 +48,7 @@ def enhancement(row):
 
 
 class QueuedRewrites:
-    """The batch of rewrites the control process (comfy_front.Front) makes before dispatching their videos."""
+    """The batch of rewrites the control process makes before dispatching their videos."""
 
     def __init__(self, front, service=None, clock=time.monotonic, settle=None):
         self.front, self._service, self.clock, self._settle = front, service, clock, settle
@@ -61,9 +62,13 @@ class QueuedRewrites:
         """True while dispatch waits for rewrites: a batch runs, or the head of the queue carries one and its turn
         comes only once the running videos are done. Starts the batch when that turn comes. Called off the event loop."""
         front = self.front
+        # What the paused queue holds is neither rewritten nor in the others' way (tasks/queue_hold.py).
+        paused_out = getattr(front, 'paused_out', None)
+        aside = paused_out() if paused_out is not None else ()
         with front.lock:
             if not self.batch:
-                pending = sorted((row for row in front.records.values() if row.state == 'pending'), key=lambda row: row.number)
+                pending = sorted((row for row in front.records.values() if row.state == 'pending'
+                                  and row.task.id not in aside), key=lambda row: row.number)
                 if not pending or enhancement(pending[0]) is None:
                     return False
                 if front.paused or front.closed or any(row.state in RUNNING for row in front.records.values()):
@@ -246,6 +251,12 @@ class NativeQueue:
             self._rows = rows
             return rows
 
+    def paused_out(self):
+        from .tasks import queue_hold
+        with self.lock:
+            waiting = list(self.queue.queue)
+        return queue_hold.held(self.server, waiting)
+
     def updated(self):
         self.server.queue_updated()
 
@@ -253,10 +264,15 @@ class NativeQueue:
 def install_native(server, *, poll=.5):
     """ComfyUI's worker takes its next request only once the rewrites of the waiting requests are made (QueuedRewrites)."""
     queue = getattr(server, 'prompt_queue', None)
+    own = getattr(queue, 'own', None)
+    if own is not None and hasattr(own, 'executor') and hasattr(own, 'rows'):
+        return install_engine(server, own)   # FreeVideo's own page service (engine_prompt.HostQueue)
     if getattr(queue, '_freevideo_rewrites', None) is not None:
         return queue._freevideo_rewrites
     if not all(hasattr(queue, name) for name in ('mutex', 'queue', 'currently_running', 'get')):
         return None  # not ComfyUI's PromptQueue
+    from .tasks import queue_hold
+    queue_hold.install(queue, poll=poll)
     rewrites = QueuedRewrites(NativeQueue(server, queue))
     original, idle = queue.get, threading.Event()
     arrived = getattr(queue, 'not_empty', None)
@@ -301,6 +317,108 @@ def install_native(server, *, poll=.5):
 
     queue.get = get
     queue._freevideo_rewrites = rewrites
+    return rewrites
+
+
+class EngineRow:
+    """A run of the page service's engine executor, as QueuedRewrites reads one. A run queued through /prompt shares
+    its graph and extra data with engine_prompt.PromptQueue's row, so /queue and /history show what the batch marks;
+    another run (a canvas chain's part, an Agent's run) has no graph and never carries a rewrite."""
+
+    def __init__(self, run_id, queued):
+        self.task, self.queued, self.state, self.number = SimpleNamespace(id=run_id), queued, 'pending', 0
+        self.prompt = queued['prompt'] if queued is not None else {}
+        self.extra = self.public_extra = queued['extra'] if queued is not None else {}
+
+
+class EngineQueue:
+    """FreeVideo's own page service's queue (engine_prompt.PromptQueue over its engine executor) in the shape
+    QueuedRewrites reads a front: every run of the executor, running ones first, the waiting ones in their turn."""
+
+    def __init__(self, server, prompts):
+        self.server, self.prompts, self.executor = server, prompts, prompts.executor
+        # PromptQueue's lock: taken before the executor's, as HostQueue's mutex is (comfy_progress.cancel_request).
+        self.lock, self.closed, self._rows = prompts.lock, False, {}
+
+    @property
+    def paused(self):
+        return bool(getattr(getattr(self.server, '_freevideo_monitor', None), 'paused', False))
+
+    @property
+    def records(self):
+        with self.lock:
+            running, waiting = self.executor.snapshot()
+            rows = {}
+            for state, ids in (('running', running), ('pending', waiting)):
+                for place, run_id in enumerate(ids):
+                    queued = self.prompts.rows.get(run_id)
+                    row = self._rows.get(run_id)
+                    if row is None or row.queued is not queued:
+                        row = EngineRow(run_id, queued)
+                    row.state, row.number = state, place - len(ids) if state == 'running' else place
+                    rows[run_id] = row
+            self._rows = rows
+            return rows
+
+    def paused_out(self):
+        return self.prompts.held_back(self.executor.snapshot()[1])
+
+    def carries(self, run_id):
+        """Whether this run still carries a rewrite no batch made. Read without a lock: the executor asks under its
+        own, which is never held while PromptQueue's is taken (a rewrite made meanwhile is seen on the next pass)."""
+        queued = self.prompts.rows.get(run_id)
+        return queued is not None and enhancement(EngineRow(run_id, queued)) is not None
+
+    def updated(self):
+        self.prompts._status()   # the pages read /queue again, where each request's mark is
+
+
+class EngineRewrites(QueuedRewrites):
+    """QueuedRewrites over the page service's queue: a request rewritten (or left as it was) runs with its graph's
+    inputs read again, as ComfyUI's node reads the graph when the request runs."""
+
+    def carries(self, run_id):
+        return self.front.carries(run_id)
+
+    def _apply(self, row, status):
+        super()._apply(row, status)
+        self._retake(row)
+
+    def _fall_back(self, row, reason):
+        super()._fall_back(row, reason)
+        self._retake(row)
+
+    def _retake(self, row):
+        prompts = self.front.prompts
+        with self.front.lock:
+            queued = prompts.rows.get(row.task.id)
+            if queued is None:
+                return
+            prompt, node = queued['prompt'], queued['node']
+        from .tasks.engine_chain import graph_inputs
+        try:
+            values = graph_inputs(prompt, node, prompts.folders)
+        except ValueError:
+            # Read as at /prompt, so this does not happen; the run goes as it was queued and says it was not rewritten.
+            logging.exception('[FreeVideo] A rewritten request could not be read again')
+            return
+        self.front.executor.retake(row.task.id, values)
+
+
+def install_engine(server, prompts):
+    """The page service's engine executor starts (or, on several cards, dispatches) no run while a batch of rewrites
+    runs or waits for its turn, nor a run that still carries one (EngineRewrites)."""
+    executor = prompts.executor
+    if getattr(executor, 'rewrites', None) is not None:
+        return executor.rewrites
+    rewrites = EngineRewrites(EngineQueue(server, prompts))
+
+    def heard(record, event):
+        # The page cancelled or removed a request: its rewrite stops if it is the one being made (Front.cancel).
+        if event == 'ended' and record.get('state') == 'cancelled':
+            rewrites.cancelled(record['id'])
+    executor.listeners.append(heard)
+    executor.rewrites = rewrites
     return rewrites
 
 

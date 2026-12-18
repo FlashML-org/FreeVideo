@@ -6,6 +6,7 @@ The public guide describes a prompt format, not a released Context-IR model.
 import math
 import re
 
+from ..chain_plan import MAX_SECONDS
 from ..music_request import asks_for_no_music, writes_own_music
 from ..timed_prompt import language  # the tag timed lines get, so both paths agree
 
@@ -28,7 +29,7 @@ def request(value):
         raise ValueError('invalid_request')
     if value.get('target') == 'image':
         return image_request(value, prompt, media)
-    if type(seconds) not in (float, int) or not math.isfinite(seconds) or not 1 <= seconds <= 60:
+    if type(seconds) not in (float, int) or not math.isfinite(seconds) or not 1 <= seconds <= MAX_SECONDS:
         raise ValueError('invalid_duration')
     if not isinstance(media, list) or len(media) > 8:
         raise ValueError('too_many_images')

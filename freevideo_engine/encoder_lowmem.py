@@ -110,7 +110,11 @@ def chunked_mlp(mlp, chunk):
 
 
 def language_model(model):
-    """The Llama2_ module inside the native H3 text encoder."""
+    """The module with the language model's embedding and ``layers``: the text_encoder package's ``TextModel``,
+    or the Llama2_ module inside the native H3 text encoder."""
+    inner = getattr(model, 'model', None)
+    if hasattr(inner, 'layers') and hasattr(inner, 'embed_tokens') and hasattr(model, 'visual'):
+        return inner
     for _, module in model.named_modules():
         if type(module).__name__ == 'Llama2_' and hasattr(module, 'layers'):
             return module

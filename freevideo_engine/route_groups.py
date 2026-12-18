@@ -1,0 +1,69 @@
+"""FreeVideo's HTTP route groups, registered on the page service's host (see host.py)."""
+import importlib
+import logging
+
+# (module, required). Each module's register(). A required group that fails stops startup; the others log under their
+# name in OPTIONAL and go on.
+GROUPS = (
+    ('comfy_progress', True),
+    ('comfy_chain', False),
+    ('comfy_upload', True),
+    ('restore', True),  # a work or an upload read back as a generate request (read only), after the uploads
+    ('comfy_setup', True),
+    ('prompt_vlm.service', True),
+    ('image_gen.service', False),
+    ('dubbing.service', False),
+    ('comfy_launcher_api', True),
+    ('comfy_updates', True),
+    ('reload_keep', True),
+    ('user_store', True),
+    ('comfy_library', True),
+    ('comfy_editor', True),
+    ('editor_export', True),
+    ('comfy_capabilities', True),
+    ('comfy_monitor', True),
+    ('subtitle_ears', True),
+    ('editor_music', True),
+    ('subtitle_files', True),
+    ('comfy_share', True),
+    ('swap_lora', True),
+    ('fast_pack', True),
+    ('model_routes', False),  # one table, one queue and one set of actions for every model
+    ('comfy_metadata', True),  # earlier videos given their workflow (the Studio's offer)
+    ('agent.routes', False),
+    ('recipe_routes', False),
+    # /prompt, /queue, /history and /interrupt, under the names ComfyUI gave them.
+    ('engine_prompt', False),
+    # The canvas and what builds on it, in this order: each later group adds to the canvas routes and does nothing
+    # without them.
+    ('canvas_routes', False),
+    ('canvas_proposals_routes', False),
+    ('canvas_objects', False),  # object views, plan, run and cancel on the canvas routes
+    # A creation found on the canvases, a sequence opened in Edit, the rail's shelves, a production as a canvas.
+    ('canvas_bridge', False),
+    ('canvas_script_routes', False),  # script cards: breakdown into shots, episodes
+    # After the canvas groups (it does nothing without them; keep it below canvas_routes, canvas_objects and
+    # canvas_script_routes when they join this list): old videos dropped on the canvas.
+    ('canvas_legacy', False),
+    # The page at /app/ (app/API.md).
+    ('app_serve', False),
+)
+OPTIONAL = {'comfy_chain': 'Chain routes', 'image_gen.service': 'Image generation routes', 'dubbing.service': 'Dubbing routes',
+            'agent.routes': 'Agent routes',
+            'recipe_routes': 'Recipe routes', 'engine_prompt': 'Prompt routes',
+            'canvas_routes': 'Canvas routes', 'canvas_proposals_routes': 'Canvas assistant routes', 'canvas_objects': 'Canvas runs',
+            'canvas_bridge': 'Canvas bridge routes', 'canvas_script_routes': 'Script routes', 'canvas_legacy': 'Old-user canvas routes', 'app_serve': 'App page routes', 'model_routes': 'Model table routes'}
+
+
+def register(package):
+    """Register every group on the current host; returns the optional groups that failed."""
+    failed = []
+    for name, required in GROUPS:
+        try:
+            importlib.import_module(f'{package}.{name}').register()
+        except Exception as error:
+            if required:
+                raise
+            logging.warning('[FreeVideo] ' + OPTIONAL[name] + ' not registered: %s', error)
+            failed.append(name)
+    return failed

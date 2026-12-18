@@ -3,7 +3,6 @@
 // Every view is a modal <dialog> today, and everything outside the topmost modal is inert, so the window is a
 // manual popover that lives inside the topmost open modal dialog (or the body) and moves along as views change.
 import { isNetworkTypeError, connectionLostText } from './browser_extension.js';
-import { stopFailedText } from './user_message.js';
 import { api } from '../../scripts/api.js';
 import { app } from '../../scripts/app.js';
 import { jobs, imageSource, progressSource, chainSource, queueSource, journalSource, ACTIVE, FINAL, queuedRewriteWords } from './task_store.js';
@@ -258,7 +257,7 @@ const raise = element => { try { if (element.matches(':popover-open')) element.h
 // ---------- the stop question, anchored to any button (the floating window's own, or a view's Stop) ----------
 // host: where the question goes (a panel it belongs to, so a press on it does not close that panel); by default the
 // open dialog the button is in, or the page.
-export function confirmStop(anchor, {kind = 'video', queued = false, host = null, agent = false, batch = false} = {}) {
+export function confirmStop(anchor, {kind = 'video', queued = false, host = null, agent = false} = {}) {
     return new Promise(resolve => {
         const box = el('div', 'sgf sgf-confirm'); box.setAttribute('popover', 'manual'); box.dataset.fvTipScope = '';
         const sheet = el('div', 'sgf-sheet'); sheet.setAttribute('role', 'alertdialog');
@@ -270,7 +269,6 @@ export function confirmStop(anchor, {kind = 'video', queued = false, host = null
                 : t('What this step has made so far is not kept. Finished creations stay.', '这一步做到一半的不会保留，已经完成的作品不受影响。');
         } else text.textContent = queued ? t('It has not started; it will not be made.', '这项尚未开始，取消后不会生成。')
             : voice ? t('Lines already dubbed are kept; the rest can be dubbed again later.', '已配好的台词会保留，其余台词可以稍后重新配音。')
-            : kind === 'image' && batch ? t('This image will not be kept, and the rest of the batch will not be made. Finished images stay.', '这一张不会保留，批量里剩下的也不再生成。已经生成的图片会保留。')
             : kind === 'image' ? t('This image will not be kept.', '这张图不会保留。') : t('What has been made so far is not kept. Queued jobs go on.', '已生成的部分不会保留，排队的任务照常进行。');
         const ask = el('div', 'sgf-ask'), acts = el('div', 'sgf-acts');
         const keep = el('button', 'pill line'), stop = el('button', 'pill danger');
@@ -886,7 +884,7 @@ export function installTaskFloat() {
         if (k === 'keep') { ask = null; drawSheet(); card.focus({preventScroll: true}); }
         else if (k === 'stop') {
             const id = ask; ask = null; drawSheet();
-            try { await jobs.cancel(id); } catch (error) { ask = id; stopError = isNetworkTypeError(error) ? connectionLostText(t) : stopFailedText(error, t); draw(); }
+            try { await jobs.cancel(id); } catch (error) { ask = id; stopError = isNetworkTypeError(error) ? connectionLostText(t) : t('Could not stop. Try again; if it keeps failing, report the problem.', '没有停止成功。请重试；仍然失败时，请提交问题。'); draw(); }
         } else if (k === 'dismiss') { const id = failCard; failCard = null; if (id) jobs.dismiss(id); draw(); }
         else if (k === 'go') { const target = rows.find(r => r.id === button.dataset.id); if (target) { const visit = failCard === target.id; failCard = null; await expandTo(target, {visit}); } }
     });

@@ -564,7 +564,9 @@ class Job:
     def __init__(self):
         self.handle = checked(kernel32().CreateJobObjectW(None, None))
         limits = JobLimits()
-        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        # KILL_ON_JOB_CLOSE, and BREAKAWAY_OK: only a process that asks (CREATE_BREAKAWAY_FROM_JOB) leaves the job,
+        # as the model downloader does so that a download goes on after the window that asked has closed.
+        limits.basic.flags = 0x2000 | 0x800
         try:
             checked(kernel32().SetInformationJobObject(self.handle, 9, C.byref(limits), C.sizeof(limits)))
         except BaseException:

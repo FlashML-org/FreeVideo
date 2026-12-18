@@ -4,7 +4,7 @@ Capacity fields use bytes, CLI sizes use GiB. Predictions are not hard limits or
 evidence of measured speed on an untested GPU. A process OOM remains a failure.
 """
 from __future__ import annotations
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import math
 from .hardware import Hardware, GiB
 from .system import HOST_WEIGHT_HEADROOM, weight_cache_headroom, residual_host_headroom, host_staging_growth
@@ -838,6 +838,47 @@ def describe_alternatives(rows):
     return 'Fits now: ' + '; '.join('%dx%d %s %.1f s' % (row['width'], row['height'],
                                      'up to' if row['kind'] == 'shorter' else 'at', row['seconds'])
                                      for row in rows) + '.'
+
+
+def free_vram_needed(hardware, **options):
+    """The free VRAM this refused request would start with, for the refusal to say; None if freeing VRAM is not enough.
+
+    The minimum printed with a refusal is the one of the path that refused, and
+    a larger path above it can have a larger one: freeing up to the printed
+    figure then gets a second refusal. So ask this same planner, for the stage
+    that refused and for the video stage that follows it.
+    """
+    if shared_pool(hardware):
+        return None
+    stages = [options]
+    if 'stage' in options:
+        stages.append({key: value for key, value in options.items() if key != 'stage'})
+
+    def starts(free):
+        trial = replace(hardware, vram_free=free)
+        try:
+            for each in stages:
+                choose(trial, **each)
+        except (ResourceBudgetError, ValueError):
+            return False
+        return True
+
+    low, high = hardware.vram_free, hardware.vram_total
+    if high <= low or not starts(high):
+        return None
+    while high - low > GiB // 20:
+        middle = (low + high) // 2
+        if starts(middle):
+            high = middle
+        else:
+            low = middle
+    return high
+
+
+def describe_free_vram(hardware, needed):
+    """One parseable line for logs, reports and the error panel. Rounded so the figure named is enough."""
+    return 'Free VRAM needed: about %.1f GiB; free now: %.1f GiB of %.1f GiB.' % (
+        math.ceil(needed * 10 / GiB) / 10, math.floor(hardware.vram_free * 10 / GiB) / 10, hardware.vram_total / GiB)
 
 
 def memory_fraction(budget_bytes, total_bytes):

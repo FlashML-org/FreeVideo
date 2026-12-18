@@ -981,7 +981,8 @@ def _speech_spans(keys, audio, cancelled):
 
 
 def _output_root():
-    import folder_paths
+    from . import host
+    folder_paths = host.folders()
     return Path(folder_paths.get_output_directory()).resolve()
 
 
@@ -1111,12 +1112,13 @@ def render_frame(project, resolve, number, *, cancelled=None):
 
 def _picture_folder():
     """The folder of pictures made here (the image editor's history), created on first use and never a link."""
-    import folder_paths
+    from . import host
+    folder_paths = host.folders()
     base = Path(folder_paths.get_input_directory()).resolve()
     folder = base / 'freevideo-image'
     if folder.is_symlink() or folder.resolve().parent != base:
         raise ExportError()
-    folder.mkdir(exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     return folder
 
 
@@ -1165,13 +1167,14 @@ def save_frame(identity, revision, number, *, cancelled=None):
     return store_picture(render_frame(project, resolve_source, number, cancelled=cancelled))
 
 
-def _save_report(target, project, seconds, *, options=None):
-    """Completion marker after media closes; only video.mp4 enters the library."""
+def _save_report(target, project, seconds, *, options=None, file=None):
+    """Completion marker after media closes; only video.mp4 enters the library. `file` is the export's second, named
+    link beside video.mp4 (named_link), when there is one."""
     frames = _layout(project)[2]
     report = dict(success=True, geometry=dict(width=project['width'], height=project['height'],
                   frames=frames, fps=FPS, seconds=frames / FPS), request_seconds=seconds,
                   video={}, editor_export=dict(project=project.get('id'), revision=project.get('revision'),
-                  name=str(project.get('name') or '')[:200]),
+                  name=str(project.get('name') or '')[:200], **({'file': file} if file else {})),
                   encoding=dict(video_codec='h264', pixel_format='yuv420p', crf=23, preset='medium',
                                 audio_codec='aac', sample_rate=SAMPLE_RATE, channels=2))
     editor_export_options.report_values(report, editor_export_options.effective(
@@ -1190,6 +1193,65 @@ def _save_report(target, project, seconds, *, options=None):
         temporary.unlink(missing_ok=True)
 
 
+def named_link(target, name, root, when=None):
+    """A second link to the finished `target` in its folder, "{edit name} {YYYY-MM-DD HH.mm}.mp4" in local time, so the
+    folder shows which edit it is; its file name, or None when it cannot be made (a drive without hard links, a path
+    too long). Never a copy."""
+    from .edit_names import export_file_name
+    folder = Path(target).parent
+    try:
+        name = export_file_name(name, when or datetime.now(), folder.absolute(), taken=os.listdir(folder))
+        if not name:
+            return None
+        link = _checked_target(folder / name, root)
+        os.link(target, link)
+    except (OSError, ExportError, NotImplementedError):
+        return None
+    return name
+
+
+_WORK = re.compile(r'\d{4}-\d{2}-\d{2}/[0-9a-f]{32}')
+
+
+def export_file(root, work):
+    """The file to show for an exported work: its named link when it is still the same file as video.mp4, else video.mp4.
+    FileNotFoundError when the work is gone."""
+    if not isinstance(work, str) or not _WORK.fullmatch(work):
+        raise ValueError('Invalid work')
+    folder = Path(root).absolute() / 'FreeVideo' / work
+    video = _checked_target(folder / 'video.mp4', root)
+    shown = os.stat(video)
+    try:
+        report = json.loads(_checked_target(folder / 'video.request.json', root).read_text(encoding='utf-8'))
+        file = (report.get('editor_export') or {}).get('file') if isinstance(report, dict) else None
+        if isinstance(file, str) and file == Path(file).name and file.lower().endswith('.mp4'):
+            named = _checked_target(folder / file, root)
+            other = os.lstat(named)
+            from .edit_names import same_file
+            if os.path.isfile(named) and not os.path.islink(named) and same_file(other, shown):
+                return named
+    except (OSError, ValueError, ExportError):
+        pass
+    return video
+
+
+def reveal_file(path):
+    """Show `path` selected in this computer's file manager (Windows), or its folder elsewhere; False when that cannot
+    be done."""
+    from .system import windows
+    if not windows():
+        from .windows_ux import open_folder
+        return open_folder(Path(path).parent)
+    import subprocess
+    try:
+        # Windows' names cannot hold a quote, so the path needs no escaping inside one.
+        subprocess.Popen(f'explorer.exe /select,"{Path(path)}"', stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except OSError:
+        return False
+    return True
+
+
 class ExportQueue:
     """One worker, FIFO, independently cancellable jobs (queued = running/0)."""
     def __init__(self, root, *, loader=None, resolver=None, renderer=None):
@@ -1206,7 +1268,7 @@ class ExportQueue:
         # queued: still waiting for its turn; state stays 'running' for older readers.
         return {**{key: job[key] for key in ('id', 'state', 'fraction', 'work', 'reason')},
                 'queued': job['state'] == 'running' and job['id'] in self.pending,
-                **job['options'].status(), 'path': job.get('path'), 'url': job.get('url'),
+                **job['options'].status(), 'path': job.get('path'), 'url': job.get('url'), 'file_name': job.get('file_name'),
                 'class': job.get('error_class'), 'project_id': job['project'].get('id'), 'revision': job['project'].get('revision')}
 
     def submit(self, identity, revision=None, *, options=None):
@@ -1286,7 +1348,7 @@ class ExportQueue:
                 with self.lock:
                     job['fraction'] = max(job['fraction'], min(.99, float(fraction)))
 
-            owned = False
+            owned, named = False, None
             try:
                 _checked_target(target, self.root)
                 _checked_target(target.with_suffix('.request.json'), self.root)
@@ -1298,12 +1360,15 @@ class ExportQueue:
                 with self.lock:
                     _check(job['stop'].is_set)
                     _checked_target(target, self.root)
-                    _save_report(target, job['project'], time.monotonic() - started, options=job['options'])
-                    job.update(state='done', fraction=1., work=work if job['options'].only == 'video' and not job['options'].lossless else None,
+                    is_work = job['options'].only == 'video' and not job['options'].lossless
+                    # A video that goes to the library also gets a link named after the edit (never a copy).
+                    named = named_link(target, job['project'].get('name'), self.root) if is_work else None
+                    _save_report(target, job['project'], time.monotonic() - started, options=job['options'], file=named)
+                    job.update(state='done', fraction=1., work=work if is_work else None, file_name=named,
                                **editor_export_options.result_file(work, job['options']))
             except Exception as error:
                 # Only this job's UUID folder is owned by the worker.
-                for path in (target, target.with_suffix('.request.json')):
+                for path in (target, target.with_suffix('.request.json'), *([folder / named] if named else [])):
                     try:
                         if owned:
                             _checked_target(path, self.root).unlink(missing_ok=True)
@@ -1328,8 +1393,8 @@ class ExportQueue:
 def register():
     """Register the export and frame endpoints once on the existing ComfyUI server."""
     from aiohttp import web
-    from server import PromptServer
-    server = PromptServer.instance
+    from . import host
+    server = host.server()
     if server is None or getattr(server, '_freevideo_editor_export', False):
         return
     queue = ExportQueue(_output_root())
@@ -1378,6 +1443,27 @@ def register():
             return web.json_response({'reason': 'failed'}, status=404)
         except (ValueError, TypeError):
             return web.json_response({'reason': 'failed'}, status=400)
+
+    @server.routes.post('/freevideo/editor/export/show')
+    async def show(request):
+        """Show an exported work's file in the file manager (its named link selected). It opens a window on the computer
+        running FreeVideo, so only that computer may ask (not another device through the LAN access proxy, which connects
+        from this machine and forwards the page's headers), with the custom header other websites cannot send unasked."""
+        from .comfy_monitor import from_this_machine
+        if not from_this_machine(request) or request.headers.get('X-FreeVideo-Editor') != '1':
+            return web.json_response({'reason': 'not_local'}, status=403)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict) or set(body) != {'work'}:
+                raise ValueError('Invalid request')
+            path = await asyncio.to_thread(export_file, queue.root, body['work'])
+        except (ValueError, TypeError, ExportError):
+            return web.json_response({'reason': 'failed'}, status=400)
+        except OSError:
+            return web.json_response({'reason': 'missing'}, status=404)
+        opened = await asyncio.to_thread(reveal_file, path)
+        return web.json_response(dict(opened=True) if opened else dict(opened=False, folder=str(path.parent)),
+                                 headers={'Cache-Control': 'no-store'})
 
     frame_lock = asyncio.Lock()
 

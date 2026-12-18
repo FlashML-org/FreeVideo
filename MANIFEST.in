@@ -1,8 +1,7 @@
 include setup.sh test.sh freevideo LICENSE .gitignore .gitattributes .editorconfig
 include setup.ps1 test.ps1 freevideo.ps1 setup.cmd test.cmd freevideo.cmd
-include __init__.py README.zh-CN.md
+include README.zh-CN.md
 include NOTICE THIRD_PARTY_NOTICES.md CONTRIBUTING.md SECURITY.md CITATION.cff
-recursive-include example_workflows *.json
 recursive-include web *.js *.css
 include web/vendor/three/LICENSE
 include web/assets/*.svg web/assets/*.png web/assets/*.webp
@@ -12,11 +11,13 @@ recursive-include web/howto *.png
 recursive-include web/fonts *.woff2
 recursive-include web/tutorial *.webp *.mp4
 recursive-include freevideo_engine/assets *.png *.ico
+recursive-include freevideo_engine/app_dist *.json *.js *.css *.svg *.png *.webp *.woff2
 recursive-include freevideo_engine/build_backend *.py
 recursive-include freevideo_engine/launcher *.qml
 recursive-include freevideo_engine/agent/skill *.txt
 recursive-include freevideo_engine/launcher/licenses *.txt
 recursive-include freevideo_engine/licenses *.txt
+recursive-include freevideo_engine/text_encoder/tokenizer_data *.json *.txt
 recursive-include constraints *.txt
 include scripts/bootstrap_linux.sh scripts/build_windows.py scripts/windows_app.py scripts/check_installation.py
 include scripts/build_macos.py scripts/macos_app.py scripts/verify_macos_build.py
@@ -50,6 +51,8 @@ include web/assets/tour/c2g-s3.mp4
 include web/assets/tour/c2g-s3.webp
 include web/assets/tour/c3-s1.mp4
 include web/assets/tour/c3-s1.webp
+include web/assets/tour/c4-fast.mp4
+include web/assets/tour/c4-fast.webp
 include web/assets/tour/c4-high.mp4
 include web/assets/tour/c4-high.webp
 include web/assets/tour/c4-light.mp4
@@ -99,6 +102,10 @@ include web/assets/tour/ca-dub-wave.webp
 include web/assets/tour/ca-record.mp4
 include web/assets/tour/ca-record.webp
 include web/assets/tour/ca-record-wave.webp
+include web/assets/tour/ca-record-app-en.mp4
+include web/assets/tour/ca-record-app-en.webp
+include web/assets/tour/ca-record-app-zh.mp4
+include web/assets/tour/ca-record-app-zh.webp
 include web/assets/tour/cc-speech.mp4
 include web/assets/tour/cc-speech.webp
 include web/assets/tour/cc-speech-wave.webp

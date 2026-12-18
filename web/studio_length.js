@@ -1,5 +1,5 @@
 import {capabilityPoints, interpolate} from './chain_support.js';
-import {issueWithAsk} from './issue_button.js';
+import {issueButton} from './issue_button.js';
 import {fieldNote} from './field_note.js';
 import {buildPlanRequest, readLengthPlan, classifyPlanError, singleLimitSeconds, defaultBlockSeconds} from './length_plan.js?v=20261027-length';
 
@@ -126,17 +126,20 @@ export function createStudioLength({api, node, seconds, advanced, fields, t, fie
     }
     const unsubscribeModel = promptModel?.subscribe(state => { modelState = state; if (!disposed) paintModel(); });
     function paint() {
-        const maximum = planLimits?.maximum, forcedMaximum = planLimits?.singleMaximum;
+        // A limit read after Generate was pressed does not move the sent run (planLimits), but the one-run box still goes by it.
+        const maximum = planLimits?.maximum, forcedMaximum = (planLimits || limits)?.singleMaximum;
         const clamped = positive(maximum) && node.properties?.[LENGTH_PROPERTIES.block] > maximum;
         const cannot = total() > (forcedMaximum ?? 15);
         put(single, 'disabled', Boolean(absent || seconds.disabled || cannot || forced)); put(single, 'checked', !absent && effectiveSingle());
         if (absent) seconds.max = '60';
-        const reason = cannot ? positive(forcedMaximum)
+        // While the limit is still read nothing is said about it, and its line is held so what follows does not move.
+        const reading = cannot && !planLimits && !limits && capabilityState !== 'unavailable';
+        const reason = reading ? '' : cannot ? positive(forcedMaximum)
             ? t('Up to {seconds}\u00a0s in one run at this size.', '当前画面大小单次最长 {seconds}\u00a0秒。', { seconds: Math.floor(forcedMaximum) })
-            : t('The maximum length is unknown for these settings.', '当前设置下无法确定最长时长。')
+            : t('Could not read the single-run length limit; videos longer than 15\u00a0s are made in parts.', '未能读取单次时长上限，超过 15\u00a0秒时分段生成。')
             : seconds.disabled ? '' : clamped
                 ? t('Up to {seconds}\u00a0s in one run at this size.', '当前画面大小单次最长 {seconds}\u00a0秒。', { seconds: Math.floor(maximum) }) : '';
-        put(unavailable, 'hidden', Boolean(absent || !reason)); put(unavailable, 'textContent', reason);
+        put(unavailable, 'hidden', Boolean(absent || (!reason && !reading))); put(unavailable, 'textContent', reading ? '\u00a0' : reason);
         put(single, 'title', single.disabled ? reason : ''); put(toggle, 'title', single.title);
         if (single.disabled && reason) { if (toggle.dataset.fvTipWhy !== reason) toggle.dataset.fvTipWhy = reason; } else if ('fvTipWhy' in toggle.dataset) delete toggle.dataset.fvTipWhy;
         if (positive(maximum)) { if (block.max !== String(maximum)) block.max = String(maximum); } else if (block.hasAttribute('max')) block.removeAttribute('max');
@@ -154,7 +157,7 @@ export function createStudioLength({api, node, seconds, advanced, fields, t, fie
         if (note.dataset.fvLengthError !== (error || undefined)) { if (error) note.dataset.fvLengthError = error; else delete note.dataset.fvLengthError; }
         if (error === 'too_long') note.replaceChildren(TOO_LONG(), ...storyboard());
         else put(note, 'textContent', error ? errorMessage(error) : '');
-        if (error === 'other') note.append(issueWithAsk(t, () => ({where: ['Video length planning', '视频分段规划'], message: errorMessage('other')})));
+        if (error === 'other') note.append(issueButton(t, () => ({where: ['Video length planning', '视频分段规划'], message: errorMessage('other')})));
         paintModel();
         put(note.style, 'margin', noParts && error === 'continuation_unavailable' ? '12px 0' : ''); // as spaced as the line it replaces
     }
@@ -201,7 +204,7 @@ export function createStudioLength({api, node, seconds, advanced, fields, t, fie
         return plan;
     }
     function schedule() { const version = revision; timer = setTimeout(() => { timer = null; pending = calculate(version); }, delay); }
-    single.onchange = () => { remember(LENGTH_PROPERTIES.single, single.checked); edited = true; invalidate(); schedule(); };
+    single.onchange = () => { planLimits ??= limits; remember(LENGTH_PROPERTIES.single, single.checked); edited = true; invalidate(); schedule(); };
     block.oninput = () => { edited = blockEdited = true; invalidate(); schedule(); };
     // A part length past its range becomes its end, and the line under the field says so.
     const blockNote = fieldNote(block, {t});
@@ -244,12 +247,6 @@ export function createStudioLength({api, node, seconds, advanced, fields, t, fie
         reportBlock() {
             if (!block.validity.valueMissing) { blockNote.settle(); return; }
             error = 'block_missing'; paint(); onChange();
-        },
-        // The longest length one part (one run) can have on this request.
-        singleMost() {
-            if (absent) return Number(seconds.max) || 60;
-            if (forced || node.properties?.[LENGTH_PROPERTIES.single] === true) return planLimits?.singleMaximum ?? 15;
-            return Object.hasOwn(node.properties || {}, LENGTH_PROPERTIES.block) ? storedBlock() : singleLimitSeconds(planLimits?.maximum);
         },
         get needsPlan() { return !absent && !effectiveSingle() && (total() > singleLimitSeconds(planLimits?.maximum)
             || Object.hasOwn(node.properties || {}, LENGTH_PROPERTIES.block)); },

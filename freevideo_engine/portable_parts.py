@@ -16,7 +16,7 @@ def assemble_manifest(root):
     marker = inside(root, 'models/model-pack.json')
     if not marker.is_file():
         raise ValueError('尚未放入模型包。请将对应显卡的纯模型包解压到同一位置，'
-                         '让 models、python、ComfyUI 位于同一个 FreeVideo-Windows 文件夹内。')
+                         '让 models、python 等文件夹位于同一个 FreeVideo-Windows 文件夹内。')
     raw = marker.read_bytes()
     model = json.loads(raw)
     variant = model.get('variant')
@@ -41,7 +41,7 @@ def assemble_manifest(root):
     value = dict(runtime['configuration'], variant=variant, files=rows,
                  cache='models/edge/' + ('rowwise/cache' if variant == 'rowwise' else 'cache'),
                  component_model_sha256=digest)
-    for key in ('python', 'source', 'comfy', 'vdn', 'model_root', 'encoder_root', 'cache'):
+    for key in ('python', 'source', 'files_folder' if 'files_folder' in value else 'comfy', 'vdn', 'model_root', 'encoder_root', 'cache'):
         inside(root, value[key])
     destination = inside(root, 'portable.json')
     if destination.exists():

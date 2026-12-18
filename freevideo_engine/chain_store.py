@@ -70,7 +70,7 @@ def json_value(value):
     return False
 
 
-def validate(payload):
+def validate(payload, *, saved=False):
     if not isinstance(payload, dict):
         raise ValueError('A chain object is required')
     node, prompt = payload.get('node'), payload.get('prompt')
@@ -107,7 +107,10 @@ def validate(payload):
         else:
             planned = chain_plan.plan(payload['seconds'], payload.get('single', False), payload.get('max_frames'),
                                       payload.get('single_limit_seconds'), payload.get('block_seconds'),
-                                      continued=source is not None)
+                                      continued=source is not None,
+                                      # as the page's plan reads it; a task request names it `first_frame` (plan_options)
+                                      first_frame=any(payload.get(key) is True
+                                                      for key in ('first_frame_reference', 'first_frame')))
         inputs = prompt[node]['inputs']
         text, seed = payload.get('text', inputs.get('text')), payload.get('seed', inputs.get('seed'))
         if not isinstance(text, str):
@@ -438,7 +441,7 @@ def load_all(directory, limit=200, *, identity=None, visitor=None):
                 queue=record.get('queue', False), blocks=[{key: row[key] for key in ('id', 'part', 'after', 'before', 'fill', 'context')}
                         | row['inputs']
                         for row in record['blocks']], join=record['join'],
-                **({'original_audio': record['original_audio']} if 'original_audio' in record else {})))
+                **({'original_audio': record['original_audio']} if 'original_audio' in record else {})), saved=True)
             if record['state'] not in CHAIN_STATES:
                 raise ValueError('Invalid chain state')
             for row, clean in zip(record['blocks'], normalized['blocks']):

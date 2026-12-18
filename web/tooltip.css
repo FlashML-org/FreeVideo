@@ -7,6 +7,8 @@
   text-align:left;pointer-events:none;-webkit-user-select:none;user-select:none;z-index:var(--fv-z-tip,3000);overflow:visible;
   opacity:0;transition:opacity var(--fv-dur-1,160ms) var(--fv-ease-out,ease-out),translate var(--fv-dur-1,160ms) var(--fv-ease-out,ease-out)}
 .fv-tip:not([data-open]){display:none}
+.fv-tip[data-wide]{max-width:min(360px,calc(100vw - 16px));word-break:keep-all}
+.fv-tip-part{display:inline-block;max-width:100%}
 .fv-tip[data-open]{opacity:1;translate:0 0}
 @starting-style{.fv-tip[data-open]{opacity:0;translate:var(--fv-tip-from,0 -2px)}}
 .fv-tip[data-side=above]{--fv-tip-from:0 2px}.fv-tip[data-side=left]{--fv-tip-from:2px 0}.fv-tip[data-side=right]{--fv-tip-from:-2px 0}

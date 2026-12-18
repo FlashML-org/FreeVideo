@@ -20,7 +20,9 @@ from src.models.sequence_layout import layout_from_indices
 from src.inference.render import KEYFRAME_NOISE_AUG
 from src.models.hybrid_transform import iter_hybrids, set_layout
 
-from . import guide_layout, step_grid
+from . import guide_layout
+# The schedulers are made by this name, which sampler_for_canvas rebinds per request (a resumed or observed one).
+from .step_grid import scheduler as MiniMaxH3Scheduler
 
 # Rebound per Engine request by sampler_for_canvas.
 LATENT_H, LATENT_W = 48, 84
@@ -84,8 +86,8 @@ def generate_latents(transformer, prompt_embeds, text_token_tags, num_frames, nu
     position_ids, token_tags, video_indices, audio_indices, text_indices, num_condition_rows, num_audio_condition_rows = (
         make_layout(text_token_tags, references, condition_latents, audio_conditions))
 
-    scheduler = step_grid.scheduler(shift=video_shift)
-    audio_scheduler = step_grid.scheduler(shift=audio_shift)
+    scheduler = MiniMaxH3Scheduler(shift=video_shift)
+    audio_scheduler = MiniMaxH3Scheduler(shift=audio_shift)
     scheduler.set_timesteps(num_steps, device=device)
     audio_scheduler.set_timesteps(num_steps, device=device)
 
@@ -128,7 +130,15 @@ def generate_latents(transformer, prompt_embeds, text_token_tags, num_frames, nu
     audio_refs = [row for row in refs if row.get('audio_latent') is not None]
     stages = {row['start_step']: row for row in condition_schedule or []}
     current_start = 0
-    for step, (t, audio_t) in enumerate(zip(scheduler.timesteps, audio_scheduler.timesteps)):
+    # A resumed scheduler iterates only the steps still to run; the step number goes on from there.
+    first = scheduler.start
+    if first and stages:
+        # Not reached: only a continuation keeping its own sound goes on after a saved step, and it takes pictures
+        # only (the engine refuses a video reference, the only kind with early steps, before any step). Should it
+        # ever be reached, the saved step is dropped and the pass starts over.
+        from .step_resume import ResumeRejected
+        raise ResumeRejected('A pass that switches its references cannot go on after a saved step')
+    for step, (t, audio_t) in enumerate(zip(scheduler.timesteps, audio_scheduler.timesteps), start=first):
         step_started = time.perf_counter()
         if step in stages:
             stage = stages[step]

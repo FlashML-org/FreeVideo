@@ -148,15 +148,15 @@ export function seededPrompt(snapshot, nodeId, seedIndex, seed) {
 export function createStudioQueue(api, nodeId, {random = randomSeed, pollMs = 2000, onResult = () => {},
     formatError = error => error} = {}) {
     nodeId = String(nodeId);
-    let running = null, pending = [], submitting = false, loop = null, timer = null, batch = null, adding = null;
+    let running = null, pending = [], submitting = false, loop = null, timer = null, batch = null;
+    let adding = null;
     let runningAll = [], pooled = false;
     // Tasks in the queue that are not this node's (another window or node): the prompt model waits for them too.
     let others = 0;
     let refreshing = null, refreshAgain = false, lastError = null, disposed = false, outage = null, submitError = null;
     const listeners = new Set();
     const owned = new Set(), delivered = new Set();
-    // Every request made here is remembered: a batch has no size of its own, and a cap would drop the first ones' results.
-    function remember(id) { owned.add(id); }
+    function remember(id) { owned.add(id); if (owned.size > 128) { const old = owned.values().next().value; owned.delete(old); delivered.delete(old); } }
     function result(id, output) {
         if (!owned.has(id) || delivered.has(id) || !output?.freevideo_summary?.[0]) return;
         delivered.add(id); onResult(output, id);
@@ -298,7 +298,7 @@ export function createStudioQueue(api, nodeId, {random = randomSeed, pollMs = 20
         }).finally(() => { refreshing = null; schedule(); });
         return refreshing;
     }
-    async function start(snapshot, {count = 1, repeat = false, seedIndex = -1, onAccepted = null, texts = null, textIndex = -1, media = null, saved = null, seconds = null} = {}) {
+    async function start(snapshot, {count = 1, repeat = false, seedIndex = -1, onAccepted = null, texts = null, textIndex = -1, media = null, saved = null} = {}) {
         if (submitting) throw new Error('submitting');
         // One prompt per line: one request for each line, each with its own text.
         if (texts) {
@@ -309,18 +309,18 @@ export function createStudioQueue(api, nodeId, {random = randomSeed, pollMs = 20
             // request's own list for every line. `saved`: each line as the box shows it, kept in the saved workflow (the
             // request's text may be expanded); null keeps the request's text.
             if (media && (!Array.isArray(media) || media.length !== texts.length)) throw new Error('invalid_media');
-            if (seconds && (!Array.isArray(seconds) || seconds.length !== texts.length)) throw new Error('invalid_texts');
             if (saved && (!Array.isArray(saved) || saved.length !== texts.length)) throw new Error('invalid_texts');
         }
-        // A batch has no number of its own: every line, or every count, is one request made as it is added.
+        // No bound of the page's own: the requests are sent one at a time from the one snapshot.
         if (!Number.isInteger(count) || count < 1) throw new Error('invalid_count');
         if (repeat && loop?.active) throw new Error('loop_active');
         if (!snapshot.output?.[nodeId]) throw new Error('missing_node');
         if ((repeat || count > 1) && !Number.isSafeInteger(snapshot.output[nodeId].inputs.seed)) throw new Error('linked_seed');
         const session = {snapshot: clone(snapshot), seedIndex, repeat, active: repeat, completed: 0, waiting: null, sending: true, onAccepted};
-        const savedLines = saved, ownSeconds = snapshot.output[nodeId].inputs.seconds;
+        const savedLines = saved;
         if (repeat) loop = session;
-        adding = session; let added = 0;
+        adding = session;
+        let added = 0;
         submitting = true; lastError = null; publish();
         try {
             // Several requests added one after another say how far they are; one request has no count to show.
@@ -328,9 +328,6 @@ export function createStudioQueue(api, nodeId, {random = randomSeed, pollMs = 20
             for (let i = 0; i < (repeat ? 1 : count) && !session.stopped; i++) {
                 if (texts) {
                     session.snapshot.output[nodeId].inputs.text = texts[i];
-                    if (seconds) {
-                        session.snapshot.output[nodeId].inputs.seconds = typeof seconds[i] === 'number' ? seconds[i] : ownSeconds;
-                    }
                     // The saved workflow keeps the line it was made from, so reopening the work shows that text.
                     const saved = session.snapshot.workflow?.nodes?.find(row => String(row.id) === nodeId), lines = savedLines;
                     if (saved && textIndex >= 0 && Array.isArray(saved.widgets_values)) saved.widgets_values[textIndex] = lines?.[i] ?? texts[i];
@@ -350,18 +347,12 @@ export function createStudioQueue(api, nodeId, {random = randomSeed, pollMs = 20
             await addConnectionFacts(error, api);
             fail(error); throw error;
         }
-        finally { session.sending = false; submitting = false; batch = null; adding = null; publish(); await refresh().catch(() => {}); }
-        // Stopped part-way: what was added stays in the queue, and the page says how many.
-        // (Stopped while the last one was in flight: nothing was left out, so there is nothing to say.)
-        if (session.stopped && added < count) return {added, total: count};
+        finally { adding = null; session.sending = false; submitting = false; batch = null; publish(); await refresh().catch(() => {}); }
+        // Only a stopped batch has something to report: how far it got.
+        if (session.stopped) return {added, total: count};
     }
-    // Stops the batch being added; the requests already added stay.
-    // A second press just after stopping (a double click, Ctrl+Enter) would start a new batch at once; the page asks justStopped()
-    // before it starts one. A second is longer than a double click and the first delay of a held key, shorter than a deliberate restart.
-    const STOP_GUARD_MS = 1000;
-    let stoppedAt = 0;
-    function stopAdding() { if (adding) { adding.stopped = true; stoppedAt = Date.now(); } }
-    const justStopped = () => stoppedAt > 0 && Date.now() - stoppedAt < STOP_GUARD_MS;
+    // Send no more of the batch being added; what is in the queue stays.
+    function stopAdding() { if (adding) adding.stopped = true; }
     async function stopLoop() {
         const session = loop;
         if (!session) return;
@@ -390,14 +381,14 @@ export function createStudioQueue(api, nodeId, {random = randomSeed, pollMs = 20
     api.addEventListener('executed', onExecuted);
     api.addEventListener('freevideo_progress', onProgress);
     return {
-        state, refresh, start, stopAdding, justStopped, stopLoop, moveFirst,
+        state, refresh, start, stopLoop, stopAdding, moveFirst,
         subscribe(listener) { listeners.add(listener); listener(state()); schedule(); return () => { listeners.delete(listener); schedule(); }; },
         async cancel(id) {
             if (loop?.waiting === id) { loop.active = false; publish(); }
             const reply = await cancel(id); await refresh(); return reply;
         },
         dispose() {
-            disposed = true; if (adding) adding.stopped = true; if (loop) loop.active = false; clearTimeout(timer); listeners.clear();
+            disposed = true; if (loop) loop.active = false; clearTimeout(timer); listeners.clear();
             api.removeEventListener('status', onStatus); api.removeEventListener('execution_error', onFailure);
             api.removeEventListener('execution_interrupted', onFailure);
             api.removeEventListener('executed', onExecuted);

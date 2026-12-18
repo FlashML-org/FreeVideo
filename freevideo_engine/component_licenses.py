@@ -14,23 +14,18 @@ HERE = Path(plain(resolved(__file__))).parent
 # a runtime package built before them still opens them without a connection.
 TEXTS = HERE / 'licenses/runtime'
 NOTICES = 'THIRD_PARTY_NOTICES.txt'
-# Where and how the model may be used, below its row; said, never asked to be confirmed.
-MODEL_TERMS = ('The MiniMax H3 Community License Agreement grants rights only outside the European Union, the United Kingdom, '
-               'the Republic of Korea and the United States, and restricts how the model and its outputs may be used '
-               '(for example, content posted publicly must be disclosed as AI-generated). See the agreement and its Exhibit A.',
-               'MiniMax H3 社区许可协议只授权在欧盟、英国、韩国和美国以外的地区使用，并对模型及其生成内容的用途有限制'
-               '（例如公开发布生成的内容时须标明由 AI 生成），详见协议原文及附件 A。')
 MODEL_URL = 'https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/blob/main/LICENSE'
 MODEL_TITLE = 'MiniMax H3 COMMUNITY LICENSE AGREEMENT'
 
 
-def row(key, name, licence, link, text=None, terms=None):
-    """One licence: name, licence and terms are (English, Chinese); text names its full text in TEXTS."""
-    return dict(key=key, name=name, license=licence, link=str(link), text=text, terms=terms)
+def row(key, name, licence, link, text=None):
+    """One licence: name and licence are (English, Chinese); text names its full text in TEXTS. A row says only
+    the model, its licence's name and the full text (CEO 12-18), no line of terms under it."""
+    return dict(key=key, name=name, license=licence, link=str(link), text=text)
 
 
 MH3 = ('MiniMax H3 Community License Agreement', 'MiniMax H3 社区许可协议')
-MODEL = row('model', ('MiniMax H3 model', 'MiniMax H3 模型'), MH3, MODEL_URL, terms=MODEL_TERMS)
+MODEL = row('model', ('MiniMax H3 model', 'MiniMax H3 模型'), MH3, MODEL_URL)
 ENCODER = row('encoder', ('H3 text encoder', 'H3 文本编码器'),
               ('MiniMax H3 Community License Agreement, with the Qwen3-VL Apache License 2.0 notice',
                'MiniMax H3 社区许可协议，附 Qwen3-VL 的 Apache 2.0 声明'),

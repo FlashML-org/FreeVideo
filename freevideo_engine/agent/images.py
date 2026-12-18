@@ -223,8 +223,10 @@ class Images:
                 width, height = ImageOps.exif_transpose(image).size
         except (OSError, ValueError, Image.DecompressionBombError) as error:
             raise JobError('invalid_media', 'The source is not a picture FreeVideo can read.') from error
-        if width > 8192 or height > 8192 or width * height > schema.IMAGE_MAX_PIXELS:
-            raise JobError('image_size', 'The source picture is larger than 8192 pixels on a side.')
+        side = schema.IMAGE_SIDE['maximum']
+        if width > side or height > side or width * height > schema.IMAGE_MAX_PIXELS:
+            raise JobError('image_size', 'The source picture has a side over %d pixels or more than %d megapixels.'
+                           % (side, schema.IMAGE_MAX_PIXELS // 2**20))
         return dict(file=relative, digest='sha256:' + digest.hexdigest(), width=width, height=height)
 
     # Sessions ------------------------------------------------------------------------------------------

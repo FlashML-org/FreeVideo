@@ -183,11 +183,30 @@ def route(output_directory, upscale_from, upscale_to):
     return ('fast', reason) if reason else (upscale_to, None)
 
 
+# What a request may say of the video's own sound: the file, how it is used and the range it was cut to.
+_OWN_SOUND_FIELDS = {'path', 'sha256', 'bytes', 'kind', 'use', 'range'}
+
+
+def _is_own_sound(value, row):
+    """Whether a request's row names the video's own sound: the same file (by its identity on disk, so a drive letter's
+    case, a short name or a long-path prefix does not matter, and by its checksum), used as it is. Its range is not
+    compared: the one this engine computes (audio_row) is the one used, and another PyAV's decoder may count a few
+    samples differently, which is the same sound."""
+    import os
+    if (not isinstance(value, dict) or set(value) - _OWN_SOUND_FIELDS or value.get('kind', 'audio') != 'audio'
+            or value.get('use') != 'original' or value.get('sha256') != row['sha256']):
+        return False
+    try:
+        return os.path.samefile(value['path'], row['path'])
+    except (KeyError, TypeError, ValueError, OSError):
+        return False
+
+
 def media(requested, source_info):
     """The request's media: only the video's own sound (audio_row)."""
     row = audio_row(source_info)
     rows = (requested or {}).get('references') or []
-    if (requested or {}).get('loras') or any(value != row for value in rows):
+    if (requested or {}).get('loras') or any(not _is_own_sound(value, row) for value in rows):
         raise ValueError('An upscale of a finished video takes no other inputs')
     return {'version': 1, 'references': [row], 'loras': []}
 

@@ -76,7 +76,7 @@ def validate_upload(path):
     if info['kind'] == 'image':
         from PIL import Image
         with Image.open(path) as image:
-            if image.width * image.height > MAX_UPLOAD_PIXELS or image.width > 16384 or image.height > 16384:
+            if image.width * image.height > MAX_UPLOAD_PIXELS or image.width > 65535 or image.height > 65535:
                 raise ValueError('Image exceeds upload pixel limit')
             suffix = IMAGE_SUFFIX.get(image.format)
             if suffix is None:

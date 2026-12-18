@@ -1,0 +1,1 @@
+import{r as e,t}from"./settings_words-D-3eZLjA.js";var n=e=>t(e).replace(/\b([KMGT])B\b/,`$1iB`),r=t=>e(t).replace(` GB`,` GiB`);export{r as n,n as t};

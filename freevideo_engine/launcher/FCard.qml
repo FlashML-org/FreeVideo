@@ -8,8 +8,12 @@ Rectangle {
     property alias spacing: body.spacing
     // Cards that come and go with state (not with the page) settle in.
     property bool reveal: false
+    // First-install look: glass fill, thin light edge, soft shadow beneath.
+    property bool glass: false
     implicitHeight: body.implicitHeight + padding * 2
-    radius: theme.radiusMd; color: theme.surface; border.color: theme.border
+    radius: theme.radiusMd; color: glass ? theme.glass : theme.surface; border.color: glass ? theme.glassEdge : theme.border
+    Rectangle { visible: card.glass; z: -1; x: 0; y: 2; width: parent.width; height: parent.height; radius: parent.radius; color: theme.shadow; opacity: theme.lite ? 0.06 : 0.35 }
+    Rectangle { visible: card.glass; z: -2; x: -2; y: 6; width: parent.width + 4; height: parent.height; radius: parent.radius + 2; color: theme.shadow; opacity: theme.lite ? 0.03 : 0.18 }
     transform: Translate { id: shift }
     onVisibleChanged: if (visible && reveal) appear.restart()
     ParallelAnimation {

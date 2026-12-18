@@ -5,8 +5,18 @@ import QtQuick.Controls.Basic
 Popup {
     anchors.centerIn: Overlay.overlay
     modal: true; focus: true; padding: 28
-    background: Rectangle { radius: theme.radiusLg; color: theme.canvas; border.color: theme.sheen }
-    Overlay.modal: Rectangle { color: theme.scrim }
+    background: Item {
+        // Light only: eight faint layers make the soft drop shadow.
+        Repeater {
+            model: theme.lite ? 8 : 0
+            Rectangle {
+                anchors.fill: parent; anchors.margins: -(index + 1) * 2; anchors.topMargin: -(index + 1) * 2 + 4
+                radius: theme.radiusLg + (index + 1) * 2; color: Qt.alpha(theme.text, 0.016)
+            }
+        }
+        Rectangle { anchors.fill: parent; radius: theme.radiusLg; color: theme.canvas; border.color: theme.lite ? theme.glassEdge : theme.sheen }
+    }
+    Overlay.modal: Rectangle { color: theme.lite ? Qt.alpha(theme.text, 0.40) : theme.scrim }
     enter: Transition { ParallelAnimation {
         NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 160; easing.type: Easing.OutCubic }
         NumberAnimation { property: "scale"; from: 0.98; to: 1; duration: 200; easing.type: Easing.OutCubic } } }

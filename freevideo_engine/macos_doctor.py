@@ -16,7 +16,7 @@ def doctor(*, probe=False):
     cached = root / 'prepared-cache.json'
     cache = json.loads(cached.read_text()).get('cache') if cached.is_file() else None
     locations = dict(vdn=vdn_root(), base=model_root() / 'h3-base',
-        checkpoint=model_root() / 'stage-dmd-step-250', comfy=root / 'vendor/h3-text-encoder', cache=cache)
+        checkpoint=model_root() / 'stage-dmd-step-250', cache=cache)
     result = dict(schema_version=1, device_backend='mps', hardware=inventory()['hardware'],
         paths={k: dict(path=str(p) if p else None, exists=bool(p and Path(p).is_dir()))
                for k, p in locations.items()}, ready=False, kernel_probes=[],
@@ -31,8 +31,9 @@ def doctor(*, probe=False):
             raise ValueError('Native readiness checks require default precision (MPS fast math disabled)')
         from .macos_vdn import activate
         activate()
-        sys.path.insert(0, str(locations['comfy']))
-        from comfy.text_encoders import minimax  # Same native encoder contract used by generation.
+        from .text_encoder import tokenizer  # Same native encoder contract used by generation.
+        if tokenizer.VISION_START is None:
+            raise RuntimeError('The FreeVideo text encoder module is incomplete')
         import torch
         from .backends import get_backend
         backend = get_backend('mps')
@@ -68,7 +69,7 @@ def doctor(*, probe=False):
                 raise ValueError('Native BF16 projection produced nonfinite output')
             result['kernel_probes'].append(dict(backend='linear', status='complete', storage_decode_exact=True))
             from types import SimpleNamespace
-            from comfy_kitchen.float_utils import to_blocked
+            from .text_encoder.formats import to_blocked
             from .macos_encoder import nvfp4_weight
             from .backends.mps_nvfp4 import decode_weight as decode_nvfp4
             packed = torch.arange(128 * 32).remainder(256).to(torch.uint8).reshape(128, 32)

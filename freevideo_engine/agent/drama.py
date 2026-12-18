@@ -20,7 +20,7 @@ import re
 import time
 
 from . import spec as specs
-from ..chain_plan import CONTINUE_SECONDS, BLOCK_SECONDS
+from ..chain_plan import CONTINUE_SECONDS, BLOCK_SECONDS, MAX_SECONDS
 
 EXAMPLE = {
     'title': '末班车', 'name': 'the-last-train', 'aspect': '9:16', 'quality': 'light',
@@ -157,7 +157,7 @@ def check(play, single_seconds=BLOCK_SECONDS):
     if not any(p['path'] in ('/aspect', '/megapixels') for p in problems):
         validate(specs.canvas_size, {key: play[key] for key in ('aspect', 'megapixels') if key in play})
     if 'seconds' in play:
-        validate(specs._number, play['seconds'], '/seconds', 1.625, 60.)
+        validate(specs._number, play['seconds'], '/seconds', 1.625, MAX_SECONDS)
     names = set()
     for i, shot in enumerate(play.get('shots', []) if isinstance(play.get('shots'), list) else []):
         path = '/shots/%d' % i
@@ -190,7 +190,7 @@ def check(play, single_seconds=BLOCK_SECONDS):
             if field in shot:
                 validate(specs._int, shot[field], path + '/' + field, low, high)
         if 'seconds' in shot:
-            validate(specs._number, shot['seconds'], path + '/seconds', 1.625, 60.)
+            validate(specs._number, shot['seconds'], path + '/seconds', 1.625, MAX_SECONDS)
         # A continuing shot starts from the previous one and may add reference pictures, never a first frame.
         if shot.get('first') is not None and (shot.get('continue') or shot.get('references')):
             problem(path, 'first is exclusive with continue and references')

@@ -4,7 +4,7 @@ import {effortName, resultEffort} from './sampling_effort.js';
 import {fontCSS as bundledFontCSS, fontLoaded, loadFont} from './fonts.js';
 import {shareLayout} from './share_layout.js';
 import {videoUnavailableText} from './studio_extend.js';
-import {issueWithAsk} from './issue_button.js';
+import {issueButton} from './issue_button.js';
 import {attach as attachPlayer} from './glass/player_bar.js';
 import {userMessage} from './user_message.js';
 import {exportKeepsWorkflow, workflowToggle} from './output_download.js';
@@ -41,7 +41,7 @@ const fontCSS=(name,weight,size)=>{const css=bundledFontCSS(name,weight,size);re
 export function drawShareCard(canvas,frame,logo,record,t) {
     const g=record.geometry||{}, shape=shareLayout(g.width||frame?.naturalWidth||1344,g.height||frame?.naturalHeight||768);
     canvas.width=shape.width;canvas.height=shape.height;
-    const ctx=canvas.getContext('2d'),w=shape.width,y=shape.rect[3],H=shape.footer,pad=44,wide=w>=1000;
+    const ctx=canvas.getContext('2d'),w=shape.width,y=shape.rect[3],H=shape.footer,pad=44,wide=w>=1000||H<200;  // the strip is one 96-high line at every width now (share_layout.js)
     const steps=record.sampling_plan?.base_steps, tier=resultEffort(record.sampling_plan), accent=tier?.color||'#8fa3bb';
     ctx.fillStyle='#0b1016';ctx.fillRect(0,0,w,shape.height);ctx.clearRect(...shape.rect);
     const bg=ctx.createLinearGradient(0,y,0,y+H);bg.addColorStop(0,'#131b26');bg.addColorStop(1,'#0b1016');
@@ -120,7 +120,7 @@ export async function openShare(record,t){
     preview.append(player,canvas);const playBar=attachPlayer(player,preview,{t,click:true,volume:true});playBar.element.classList.add('fv-player-over','fv-player-on-dark');playBar.element.hidden=true;
     panel.append(preview);
     const footer=el('footer','fv-share-footer'),message=el('span','fv-share-status');message.setAttribute('role','status');
-    const problem=issueWithAsk(t,()=>({where:['Share','分享'],message:message.textContent}));problem.hidden=true;
+    const problem=issueButton(t,()=>({where:['Share','分享'],message:message.textContent}));problem.hidden=true;
     const say=(text,fault=false)=>{message.textContent=text;problem.hidden=!fault||!text;if(fault&&text)dialog.dataset.error='true';else delete dialog.dataset.error;};
     const save=button(t('Save image','保存分享图'),download,'fv-primary');save.disabled=true;
     const cancel=button(t('Cancel','取消'),()=>exportRequest?.abort());cancel.hidden=true;

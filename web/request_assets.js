@@ -40,11 +40,11 @@ export function createRequestAssets({t, api, request, onError = () => {}}) {
     element.hidden = true;
     element.setAttribute('aria-live', 'polite');
     let timer = 0, controller = null, key = '', disposed = false;
-    const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(bytes / 1e6)) + ' MB';
+    const size = bytes => bytes >= 2 ** 30 ? (bytes / 2 ** 30).toFixed(1) + ' GB' : Math.max(1, Math.round(bytes / 2 ** 20)) + ' MB';
     function lines(items, rate) {
         const rows = [];
         // One line names what Generate will fetch first: the two-pass model, then the sampling data.
-        const names = {upscaler: t('second pass model', '二采模型'), sampling: t('sampling data', '采样数据')};
+        const names = {upscaler: t('second pass model', '第二遍模型'), sampling: t('sampling data', '采样数据')};
         const bytes = {};
         for (const item of items) {
             if (item.action !== 'auto') continue;

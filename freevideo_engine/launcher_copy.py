@@ -8,6 +8,10 @@ from .i18n import KEY_SEPARATOR, catalog, code_language, from_simplified, lookup
 
 
 ACTION_COPY = {
+    'first_use_log': ('FreeVideo is being installed. Terminal output will appear here when installation is complete.',
+                      '正在安装 FreeVideo，安装完成后这里会显示终端输出。'),
+    'first_use': ('FreeVideo is being installed. This can be changed after installation is complete. Progress is shown on the Installation page.',
+                  '正在安装 FreeVideo，安装完成后可以更改。进度可在“安装”页查看。'),
     'download_missing': ('The download folder no longer exists. Export the list again.',
                          '下载目录已不存在，请重新导出清单'),
     'folder_open_failed': ('The folder could not be opened automatically. Open it in a file manager.',
@@ -16,8 +20,8 @@ ACTION_COPY = {
                              '尚无安装信息，请先完成安装'),
     # An engine update the user clicked found the engine already up to date: said, not silent.
     'engine_current': ('The engine is already up to date.', '引擎已是最新版本。'),
-    'installation_unavailable': ('The saved ComfyUI folder could not be opened. It may have been moved or renamed, or its drive may be disconnected. Choose its current location below, or choose New installation.',
-                                 '无法打开已保存的 ComfyUI 文件夹，它可能已被移动、改名，或所在磁盘未连接。请在下方选择它现在的位置，或选择“全新安装”。'),
+    'installation_unavailable': ('FreeVideo’s folder could not be opened. It may have been moved or renamed, or its drive may be disconnected. Connect the drive, or choose the folder’s current location below.',
+                                 '无法打开 FreeVideo 的文件夹。它可能已被移动或改名，或所在磁盘没有连接。请连接磁盘，或在下方选择文件夹现在的位置。'),
     'checking_update': ('Checking for updates. Please wait.', '正在检查更新，请稍候'),
     'update_install_failed': ('The update could not be installed. You can keep using the current version.',
                               '无法安装更新。当前版本可以照常使用。'),
@@ -27,6 +31,13 @@ ACTION_COPY = {
                            '浏览器未能打开。请复制下面的发布页地址，在浏览器里打开。'),
     'busy': ('The background task is busy. You can do this when it finishes.',
              '后台正在忙，完成后可以操作'),
+    # The same sentence, saying which running operation holds this one back.
+    'busy_switch': ('The video model is being switched. You can do this when it finishes.', '正在更换视频模型，完成后再操作。'),
+    'busy_download': ('A model is downloading. You can do this when it finishes.', '正在下载模型，完成后再操作。'),
+    'busy_install': ('Setup is running. You can do this when it finishes.', '正在安装，完成后再操作。'),
+    'busy_import': ('Offline packages are being imported. You can do this when it finishes.', '正在导入离线包，完成后再操作。'),
+    'busy_cleanup': ('A cleanup is running. You can do this when it finishes.', '正在清理，完成后再操作。'),
+    'busy_update': ('An update is in progress. You can do this when it finishes.', '正在更新，完成后再操作。'),
     'import_queued': ('Saved. Importing will start when the current task finishes.',
                       '已记下，处理完当前任务后自动导入'),
     'setup_queued': ('Models are being prepared in the background. Setup will continue when they are ready.',
@@ -87,17 +98,16 @@ ZH = dict([
     ('Prepare ComfyUI GPU packages', '准备加速组件'),
     ('Install ComfyUI packages', '安装运行组件'), ('Check ComfyUI dependencies', '检查运行环境'),
     ('Finish ComfyUI setup', '完成运行环境安装'), ('ComfyUI ready', '运行环境已就绪'),
-    ('Prepare ComfyUI', '准备运行环境'), ('Update ComfyUI packages', '更新运行组件'),
+    ('Prepare ComfyUI', '准备运行环境'), ('Update packages', '更新运行组件'),
     ('Prepare ComfyUI environment', '准备运行环境'),
-    ('Install FreeVideo workflow', '安装 FreeVideo 工作流'), ('Connecting workflow nodes', '正在连接工作流节点'),
-    ('Open ComfyUI', '打开 FreeVideo'), ('Starting ComfyUI', '启动 FreeVideo'),
+    ('Open FreeVideo', '打开 FreeVideo'), ('Starting FreeVideo', '正在启动 FreeVideo'),
     ('Loading nodes and the web interface', '正在加载界面'),
     ('Still loading. This may take a few more minutes.', '仍在加载，可能还需要几分钟'),
     ('Checking configuration', '检查配置'), ('Check installation', '检查安装'),
     ('Verify bundled files', '校验离线包'), ('Check local files', '检查本地文件'),
     ('All bundled files verified', '离线包校验完成'),
     ('Detecting the GPU', '正在检测显卡'), ('Testing acceleration', '正在测试加速组件'),
-    ('Start ComfyUI', '启动 FreeVideo'), ('Open FreeVideo workflow', '打开 FreeVideo 工作流'),
+    ('Start FreeVideo', '启动 FreeVideo'),
     ('Ready', '已就绪'), ('Verified and ready', '已就绪'),
     ('Stopped; files retained', '已暂停，下载进度已保留'),
     ('Local verification stopped; files retained', '校验已暂停，文件已保留'),
@@ -231,12 +241,12 @@ LAN_ERRORS = {
     'The ports for LAN access and the ports after them are in use or reserved by the system. Close the programs using these ports, then turn it on again.': '局域网访问要用的端口和后面的端口都已被占用或被系统保留，请关闭占用这些端口的程序后再开启。',
     'This port is in use by another application. Set a different local server address.': '这个端口已被其他程序占用，请换一个本机服务地址。',
     # What older versions raised; a message kept from one of them is still shown in Chinese.
-    'This port and the next ones are in use or reserved by the system. Set a different local ComfyUI address.': '这个端口和后面的端口都已被占用或被系统保留，请换一个本机服务地址。',
-    'The ports for LAN access are in use or reserved by the system. Choose another ComfyUI port.': '局域网访问要用的端口和后面的端口都已被占用或被系统保留，请关闭占用这些端口的程序后再开启。',
-    'This port is in use by another application. Set a different local ComfyUI address.': '这个端口已被其他程序占用，请换一个本机服务地址。',
+    'This port and the next ones are in use or reserved by the system. Set a different local address.': '这个端口和后面的端口都已被占用或被系统保留，请换一个本机服务地址。',
+    'The ports for LAN access are in use or reserved by the system. Choose another port.': '局域网访问要用的端口和后面的端口都已被占用或被系统保留，请关闭占用这些端口的程序后再开启。',
+    'This port is in use by another application. Set a different local address.': '这个端口已被其他程序占用，请换一个本机服务地址。',
     'A generation is running. Change the address after it finishes.': '正在生成，完成后可修改地址。',
-    'The ComfyUI already running does not use this address. After its jobs finish, restart it with this address and connect again.': '已在运行的 ComfyUI 没有使用这个地址。请在任务完成后用这个地址重新启动 ComfyUI，再重新连接。',
-    'The ComfyUI already running is open to the network directly. After its jobs finish, restart it on 127.0.0.1, then turn on LAN access.': '已在运行的 ComfyUI 正在直接对局域网开放。请在任务完成后改用 127.0.0.1 重新启动它，再开启局域网访问。',
+    'The FreeVideo already running does not use this address. After its jobs finish, close it and connect again.': '已在运行的 FreeVideo 没有使用这个地址。请在任务完成后将它关闭，再重新连接。',
+    'The FreeVideo already running is open to the network directly. After its jobs finish, restart it on 127.0.0.1, then turn on LAN access.': '已在运行的 FreeVideo 正在直接对局域网开放。请在任务完成后改用 127.0.0.1 重新启动它，再开启局域网访问。',
     'LAN access startup cancelled': '已取消开启局域网访问。',
 }
 
@@ -396,16 +406,14 @@ def display(value, zh=False):
                 'Optimize model storage': 'Prepare models',
                 # The internal step names keep ComfyUI; what the user reads says what the step does, short enough for a
                 # 400-pixel window on Windows, where the longer names did not fit.
-                'Open ComfyUI': 'Open FreeVideo', 'Start ComfyUI': 'Start FreeVideo',
-                'Starting ComfyUI': 'Starting FreeVideo', 'Prepare ComfyUI': 'Prepare runtime',
+                'Prepare ComfyUI': 'Prepare runtime',
                 'Prepare ComfyUI environment': 'Prepare runtime',
                 'Create ComfyUI Python environment': 'Create runtime',
                 'Prepare ComfyUI GPU packages': 'Prepare GPU packages',
                 'Install ComfyUI packages': 'Install packages',
                 'Check ComfyUI dependencies': 'Check runtime',
                 'Finish ComfyUI setup': 'Finish runtime setup',
-                'ComfyUI ready': 'Runtime ready',
-                'Update ComfyUI packages': 'Update packages'}.get(value, value)
+                'ComfyUI ready': 'Runtime ready'}.get(value, value)
         for prefix in ('Download ', 'Prepare '):
             if value.startswith(prefix):
                 return prefix + display(value[len(prefix):])

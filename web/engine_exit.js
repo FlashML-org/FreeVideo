@@ -24,7 +24,17 @@ async function load(api) {
 export const stoppedFromLauncher = () => stopAnnounced;
 export function stoppedFromLauncherText(t = translatorFor(null, false)) {
     return t('FreeVideo was stopped from the launcher. Start it again from the launcher to continue.',
-        'FreeVideo 已在启动器中停止。在启动器中重新启动后即可继续。');
+        'FreeVideo 已在启动器中停止。请在启动器中重新启动后继续。');
+}
+// The launcher is updating or switching versions, so the engine is away on purpose: 'update', 'back' or 'forward', else ''.
+let awayFor = '';
+export const setAwayFor = kind => { awayFor = kind || ''; };
+export const awayForKind = () => awayFor;
+/** The notice for an engine that is away on purpose, in the capsule's words, or '' when it is not. */
+export function awayText(t = translatorFor(null, false), kind = awayFor) {
+    return kind === 'back' ? t('Going back, back in a moment', '正在退回，完成后自动恢复')
+        : kind === 'forward' ? t('Switching version, back in a moment', '正在切换版本，完成后自动恢复')
+        : kind ? t('Updating, back in a moment', '正在更新，完成后自动恢复') : '';
 }
 const listening = new WeakSet();
 

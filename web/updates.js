@@ -1,10 +1,11 @@
 import { api } from '../../scripts/api.js';
 import { setLauncherPresent, setOfflineInstall } from './repair_hint.js';
-import { issueWithAsk } from './issue_button.js';
+import { issueButton } from './issue_button.js';
 import { userMessage } from './user_message.js';
 import './glass/library.js';
 import { hasWhatsNew } from './whatsnew_pages.js';
 import { releaseMedia, mediaKind, mediaPath, splitChange } from './release_media.js';
+import { setAwayFor } from './engine_exit.js';
 import { LANGUAGE, LANGUAGE_PARAM, askedLanguage, translator } from './i18n.js';
 import { localized } from './i18n_tables.js';
 
@@ -24,7 +25,7 @@ try { dismissed = sessionStorage.getItem(storageKey); } catch { /* Session memor
 // rewrites; keep it when reloading into an updated engine.
 const languageHint = askedLanguage();
 const identity = candidate => candidate ? [candidate.version, candidate.revision, candidate.built_at].join(':') : '';
-const displayVersion = release => release?.product_version ? 'v' + release.product_version : release?.version || '—';
+const displayVersion = release => release?.product_version ? release.product_version : release?.version || '—';
 // The running release's product version ("0.3.4"), once the first check has answered.
 export const productVersion = () => value?.current_release?.product_version || null;
 const localizedNotes = (release, cn) => release?.release_notes?.[cn ? 'zh' : 'en'];
@@ -38,7 +39,34 @@ const newerThan = (a, b) => {
 // update that skips versions still shows what each of them changed.
 export const earlierNotes = (release, installed) => installed
     ? (release?.release_history || []).filter(row => newerThan(row.product_version, installed)) : [];
-const publish = () => { for (const render of listeners) render(); };
+const switchingPhase = () => value?.launcher?.rollback?.switching?.phase;
+const awayKind = () => ['downloading', 'working'].includes(switchingPhase()) ? (value.launcher.rollback.switching.direction === 'forward' ? 'forward' : 'back') : updating ? 'update' : '';
+const publish = () => { setAwayFor(awayKind()); for (const render of listeners) render(); };
+
+// Calls render whenever the update state changes; returns the way to stop.
+// True while the launcher is updating or restarting FreeVideo, so the page can say so while the engine is away.
+export const updateInProgress = () => awayKind() !== '';
+export const subscribeUpdates = render => { listeners.add(render); return () => listeners.delete(render); };
+// Going back to the previous version, and forward again: what the launcher offers ({back, forward, skipped, bytes,
+// switching}), or null for a package that cannot switch (the Mac app, a folder package, a source run).
+export const rollbackInfo = () => value?.launcher?.rollback && typeof value.launcher.rollback === 'object' ? value.launcher.rollback : null;
+// Updating by itself: {on, asked, available} from the launcher, or null (available is false for an install that updates by hand).
+export const autoUpdateInfo = () => value?.launcher?.auto_update && typeof value.launcher.auto_update === 'object' ? value.launcher.auto_update : null;
+export async function setAutoUpdate(fields) {
+    const response = await api.fetchApi('/freevideo/updates/auto', {method: 'POST', cache: 'no-store', body: JSON.stringify(fields),
+        headers: {'Content-Type': 'application/json'}, signal: AbortSignal.timeout(10000)});
+    if (!response.ok) throw new Error(response.statusText);
+    lastCheck = -Infinity; later(800);
+}
+export const updatesKnown = () => value !== null;
+export const releaseList = 'https://github.com/FlashML-org/FreeVideo/releases';
+// direction: 'back', 'forward', or 'unskip' (offer the version that was left again).
+export async function changeVersion(direction) {
+    const response = await api.fetchApi('/freevideo/updates/version', {method: 'POST', cache: 'no-store', body: JSON.stringify({direction}),
+        headers: {'Content-Type': 'application/json'}, signal: AbortSignal.timeout(10000)});
+    if (!response.ok) throw new Error(response.statusText);
+    lastCheck = -Infinity; later(800);
+}
 const later = ms => { clearTimeout(timer); timer = setTimeout(checkUpdates, ms); };
 
 // The picture or video above a version's notes: release.media = {url, poster, sha256} from the update metadata. The
@@ -308,10 +336,12 @@ export function createUpdateNotice(cn, {asked = false} = {}) {
         } else if (busy) {
             text = model === 'switching' || (model && offline)
                 ? t('Switching to the faster model. This page reconnects by itself.', '正在切换到更快的模型，页面会自动恢复。')
+                : model === 'waiting' && launcher?.held ? t('The faster model is ready. The queue is paused; FreeVideo switches to it after you resume the queue and it finishes.', '更快的模型已下载好。队列已暂停，继续队列并全部完成后自动切换。')
                 : model === 'waiting' ? t('The faster model is ready. FreeVideo switches after the current video.', '更快的模型已下载好，当前视频完成后自动切换。')
                 : offline || phase === 'restarting' || phase === 'engine'
                 ? t('Restarting FreeVideo to finish the update. The page refreshes by itself.', '正在重启 FreeVideo 完成更新，页面会自动刷新。')
                 : phase === 'downloading' ? t('Downloading the update', '正在下载更新') + percent
+                : phase === 'waiting' && launcher?.held ? t('The queue is paused. The update installs after you resume it and it finishes.', '队列已暂停，继续并完成后更新。')
                 : phase === 'waiting' ? t('The update installs as soon as the current video finishes.', '当前视频生成完成后会自动更新。')
                 : t('Checking for updates…', '正在检查更新…');
         } else if (phase === 'review') {
@@ -346,16 +376,13 @@ export function createUpdateNotice(cn, {asked = false} = {}) {
         const failed = failure === 'cancel' || failure === 'launcher' && !busy && phase !== 'review'
             || actions && launcher?.status === 'error' && !!launcher.error;
         if (failed) {
-            problem ||= issueWithAsk(t, () => {
+            problem ||= issueButton(t, () => {
                 const launcher = value?.launcher;
                 return {where: ['Update FreeVideo', '更新 FreeVideo'], message: issueText || label.textContent,
                     facts: launcher?.error ? {launcher_error: String(launcher.error), launcher_status: launcher.status, launcher_phase: launcher.phase || ''} : null};
             });
-            // Right after the words it is about; × stays last.
-            if (label.nextSibling !== problem) label.after(problem);
+            element.append(problem);
         } else problem?.remove();
-        // The bar marks the report line it holds (data-fv-ask): updates.css lays the words out around it (no :has()).
-        if (failed) element.setAttribute('data-fv-ask', ''); else element.removeAttribute('data-fv-ask');
         details.hidden = !actions;
         const media = actions && !failure && candidate ? releaseMedia(candidate) : null;
         const cover = media ? mediaAddress('available', 'poster', media) : '';
@@ -400,7 +427,7 @@ function fillNotes(body, cn) {
                 // A version it skips: its number and summary; its changes open from the number.
                 const earlier = localizedNotes(row, cn), list = changeList(earlier?.changes, {fold: t});
                 const name = document.createElement('h4'), text = document.createElement('p'); text.textContent = earlier?.summary || '';
-                if (list.childElementCount) name.append(foldButton('v' + row.product_version, list, t)); else name.textContent = 'v' + row.product_version;
+                if (list.childElementCount) name.append(foldButton(String(row.product_version), list, t)); else name.textContent = String(row.product_version);
                 section.append(name, text, list);
             }
         }
@@ -422,7 +449,7 @@ function emptyNotes(body, t) {
     // Keep what the last check returned; a failed retry then leaves the update bar as it was.
     retry.onclick = () => { retrying = true; offline = false; lastCheck = -Infinity; publish(); void checkUpdates(); };
     const row = document.createElement('div'); row.className = 'fv-release-empty-actions';
-    row.append(retry, issueWithAsk(t, () => ({where: ['Version information', '版本信息'], message})));
+    row.append(retry, issueButton(t, () => ({where: ['Version information', '版本信息'], message})));
     body.append(empty, row);
 }
 export function releaseNotesInto(body, cn, {onNews = () => {}} = {}) {

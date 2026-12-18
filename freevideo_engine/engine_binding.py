@@ -190,13 +190,16 @@ AV_RETRY = 6 * 3600
 AV_STATE = 'launcher/av-update.json'
 AV_ATTEMPT_LIMIT = 1200
 AV_START_BUDGET = 300  # an ordinary start waits this long for PyAV in all, then goes on without it
-AV_LABEL = 'Update ComfyUI packages'
+AV_LABEL = 'Update packages'
+
+
+# The PyAV the engine's own requirements pin (pyproject.toml); the separate ComfyUI host that held this pin is gone.
+AV_PIN = '18.1.1'
 
 
 def pinned_av():
-    """The PyAV version this release's media code is measured on (the same pin the ComfyUI host holds)."""
-    from .comfy_host import NODE_PACKAGES
-    return next(row.split('==', 1)[1] for row in NODE_PACKAGES if row.startswith('av=='))
+    """The PyAV version this release's media code is measured on."""
+    return AV_PIN
 
 
 @plain_errors

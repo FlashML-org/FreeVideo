@@ -12,8 +12,8 @@ PREEMPTIONS = 8
 
 
 def _busy(jobs):
-    port = jobs.port
-    return jobs.runner_busy() or port.queue_busy() or port.image_busy() or port.vlm_busy()
+    # A chain, or what the queue's GPU activity register knows: the host's queue, a picture, the prompt model.
+    return jobs.runner_busy() or jobs.activity.busy('video', 'image', 'vlm')
 
 
 def run_music(jobs, row, *, poll=.5):
@@ -23,6 +23,14 @@ def run_music(jobs, row, *, poll=.5):
         project = jobs.projects.get(spec['editor_project'])['project']
     except FileNotFoundError as error:
         raise JobError('not_found', 'The project does not exist') from error
+    from . import restart
+    done = restart.landed(project, FOLDER, row['id'])
+    if done:
+        # An earlier attempt laid its piece before the process stopped: that is the result.
+        return dict(editor_project=spec['editor_project'], revision=project['revision'], clip_ids=[clip['id'] for clip in done],
+                    source='generated:' + done[0]['source']['id'], frames=done[0]['frames'],
+                    **({'seed': spec['seed']} if 'seed' in spec else {}))
+    restart.forget_unlaid(port, FOLDER, row['id'], project)
     frames = comfy_editor.duration(project)
     if not frames:
         raise JobError('invalid_request', 'The timeline has no clips to score')

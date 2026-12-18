@@ -4,13 +4,12 @@ FreeVideo's own Apache-2.0 license does not cover the components below. The NVID
 components are under their vendors' terms: they may not be reverse engineered and may not be
 redistributed on their own, apart from FreeVideo. As a recipient of the Intel components, you are
 bound by the limitations of liability in Section 7 of the Intel license
-(Intel-EULA-Developer-Tools.txt, beside this file). The AMD, TinyCC, ComfyUI, comfy_aimdo and
-comfy_kitchen components are open source under the licenses named in their sections.
+(Intel-EULA-Developer-Tools.txt, beside this file). The AMD and TinyCC components are open source under
+the licenses named in their sections.
 
 The files listed are those of the FreeVideo Windows runtime, relative to the FreeVideo-Windows
 folder of FreeVideo-运行环境.zip and FreeVideo-Windows-运行环境与ComfyUI-无模型.zip. The full license texts
-named below are beside this file, except those of ComfyUI, comfy_aimdo and comfy_kitchen, which are
-among those components' own files at the paths named in their sections.
+named below are beside this file.
 
 NVIDIA CUDA libraries
   License: NVIDIA CUDA Toolkit End User License Agreement; full text in NVIDIA-CUDA-EULA.txt
@@ -176,91 +175,3 @@ TinyCC in triton-windows
     python/Lib/site-packages/triton/runtime/tcc/lib/user32.def
     python/Lib/site-packages/triton/runtime/tcc/libtcc.dll
     python/Lib/site-packages/triton/runtime/tcc/tcc.exe
-
-ComfyUI
-  License: GNU General Public License v3.0
-  https://github.com/comfy-org/ComfyUI
-  Full text: ComfyUI/LICENSE
-  ComfyUI at commit 421a1c245c682c04d4325ba365f40c834c66f5b0. The files of this folder are its source
-  code, except custom_nodes/FreeVideo, which is FreeVideo's own; it is also at
-  https://github.com/comfy-org/ComfyUI/tree/421a1c245c682c04d4325ba365f40c834c66f5b0.
-  Files:
-    ComfyUI/ (the ComfyUI files at this commit)
-
-comfy_aimdo
-  License: GNU General Public License v3.0
-  https://github.com/Comfy-Org/comfy-aimdo
-  Full text: python/Lib/site-packages/comfy_aimdo-0.5.3.dist-info/licenses/LICENSE
-  comfy_aimdo 0.5.3; its compiled libraries (the .dll files listed) are object code. Their complete
-  source code, tag v0.5.3 (commit 6d5211d60b5f897ca915b9bf181c024779dc3318), is at
-  https://github.com/Comfy-Org/comfy-aimdo/tree/v0.5.3. We will also provide it on request:
-  https://github.com/FlashML-org/FreeVideo/issues
-  Files:
-    python/Lib/site-packages/comfy_aimdo/_version.py
-    python/Lib/site-packages/comfy_aimdo/aimdo.dll
-    python/Lib/site-packages/comfy_aimdo/aimdo_rocm.dll
-    python/Lib/site-packages/comfy_aimdo/control.py
-    python/Lib/site-packages/comfy_aimdo/host_buffer.py
-    python/Lib/site-packages/comfy_aimdo/malloc_graph.py
-    python/Lib/site-packages/comfy_aimdo/model_mmap.py
-    python/Lib/site-packages/comfy_aimdo/model_vbar.py
-    python/Lib/site-packages/comfy_aimdo/torch.py
-    python/Lib/site-packages/comfy_aimdo/vram_buffer.py
-
-comfy_kitchen
-  License: Apache License 2.0
-  https://github.com/Comfy-Org/comfy-kitchen
-  Full text: python/Lib/site-packages/comfy_kitchen-0.2.33.dist-info/licenses/LICENSE
-  Notices: python/Lib/site-packages/comfy_kitchen-0.2.33.dist-info/licenses/NOTICE
-  Its NOTICE says its compiled modules link the NVIDIA CUDA runtime statically, under the NVIDIA CUDA
-  Toolkit End User License Agreement (NVIDIA-CUDA-EULA.txt, beside this file).
-  Files:
-    python/Lib/site-packages/comfy_kitchen/__init__.py
-    python/Lib/site-packages/comfy_kitchen/_rope_utils.py
-    python/Lib/site-packages/comfy_kitchen/backends/_activations.py
-    python/Lib/site-packages/comfy_kitchen/backends/_modulation.py
-    python/Lib/site-packages/comfy_kitchen/backends/cuda/_C.abi3.pyd
-    python/Lib/site-packages/comfy_kitchen/backends/cuda/__init__.py
-    python/Lib/site-packages/comfy_kitchen/backends/cuda/cublaslt_runtime.h
-    python/Lib/site-packages/comfy_kitchen/backends/cuda/dtype_dispatch.cuh
-    python/Lib/site-packages/comfy_kitchen/backends/cuda/float_utils.cuh
-    python/Lib/site-packages/comfy_kitchen/backends/cuda/input_act_codes.h
-    python/Lib/site-packages/comfy_kitchen/backends/cuda/utils.cuh
-    python/Lib/site-packages/comfy_kitchen/backends/eager/__init__.py
-    python/Lib/site-packages/comfy_kitchen/backends/eager/adaln.py
-    python/Lib/site-packages/comfy_kitchen/backends/eager/awq.py
-    python/Lib/site-packages/comfy_kitchen/backends/eager/convrot_w4a4.py
-    python/Lib/site-packages/comfy_kitchen/backends/eager/na.py
-    python/Lib/site-packages/comfy_kitchen/backends/eager/quantization.py
-    python/Lib/site-packages/comfy_kitchen/backends/eager/rope.py
-    python/Lib/site-packages/comfy_kitchen/backends/eager/sol_attn.py
-    python/Lib/site-packages/comfy_kitchen/backends/eager/svdquant.py
-    python/Lib/site-packages/comfy_kitchen/backends/eager/w4a8_int8.py
-    python/Lib/site-packages/comfy_kitchen/backends/hip/_C.abi3.pyd
-    python/Lib/site-packages/comfy_kitchen/backends/hip/__init__.py
-    python/Lib/site-packages/comfy_kitchen/backends/hip/architectures.json
-    python/Lib/site-packages/comfy_kitchen/backends/triton/__init__.py
-    python/Lib/site-packages/comfy_kitchen/backends/triton/adaln.py
-    python/Lib/site-packages/comfy_kitchen/backends/triton/na.py
-    python/Lib/site-packages/comfy_kitchen/backends/triton/quantization.py
-    python/Lib/site-packages/comfy_kitchen/backends/triton/rms_rope.py
-    python/Lib/site-packages/comfy_kitchen/backends/triton/rope.py
-    python/Lib/site-packages/comfy_kitchen/backends/triton/w4a8_int8.py
-    python/Lib/site-packages/comfy_kitchen/constraints.py
-    python/Lib/site-packages/comfy_kitchen/exceptions.py
-    python/Lib/site-packages/comfy_kitchen/flash_attention.py
-    python/Lib/site-packages/comfy_kitchen/float_utils.py
-    python/Lib/site-packages/comfy_kitchen/registry.py
-    python/Lib/site-packages/comfy_kitchen/sage_attention.py
-    python/Lib/site-packages/comfy_kitchen/scaled_mm_v2.py
-    python/Lib/site-packages/comfy_kitchen/tensor/__init__.py
-    python/Lib/site-packages/comfy_kitchen/tensor/awq_w4a16.py
-    python/Lib/site-packages/comfy_kitchen/tensor/base.py
-    python/Lib/site-packages/comfy_kitchen/tensor/convrot_w4a4.py
-    python/Lib/site-packages/comfy_kitchen/tensor/fp8.py
-    python/Lib/site-packages/comfy_kitchen/tensor/int8.py
-    python/Lib/site-packages/comfy_kitchen/tensor/int8_utils.py
-    python/Lib/site-packages/comfy_kitchen/tensor/mxfp8.py
-    python/Lib/site-packages/comfy_kitchen/tensor/nvfp4.py
-    python/Lib/site-packages/comfy_kitchen/tensor/svdquant_w4a4.py
-    python/Lib/site-packages/comfy_kitchen/tensor/w4a8_int8.py

@@ -5,6 +5,7 @@ that can name an input file: kept and recently deleted works, Agent jobs, cards 
 editor projects, conversations, ComfyUI's saved workflows and its queue. A record that cannot be read
 makes the scan fail rather than answer less, so nothing it would have named is taken as unused.
 """
+import contextlib
 import json
 import logging
 import os
@@ -44,18 +45,27 @@ def tokens(text):
     return found
 
 
+def token_texts(text):
+    """The text of each token in ``text``, with forward slashes: written into a record as JSON, each is found again by
+    tokens() of this and earlier versions. (A Windows path in JSON text has escaped backslashes; kept as found and
+    escaped again, they would double, and no version's pattern would find them.)"""
+    return {re.sub(r'\\+', '/', match.group(0)) for _, pattern in TOKENS for match in pattern.finditer(text)}
+
+
 def uses(text):
     """What writing ``text`` as a record claims: its files, and the conversation folders it names."""
     from .agent.sessions import FOLDER_NAMED
     return tokens(text) | {('folder', name) for name in FOLDER_NAMED.findall(text)}
 
 
-def release_folders(input_root, folders, elsewhere):
-    """Remove a deleted conversation's folders that nothing else names. ``elsewhere()`` reads what everything else
-    says; a folder a record written after that reading names stays. Returns the folders removed."""
+def release_folders(input_root, folders, elsewhere, *, canvas=None):
+    """Remove a deleted conversation's folders that nothing else names. ``elsewhere()`` reads what the conversations and
+    jobs say, and the canvases are read here; a folder a record written after that reading names stays. An unreadable
+    canvas file raises, so every folder stays. Returns the folders removed."""
     from . import private_store
+    from .canvas_store import held_texts
     since = private_store.mark()
-    text, removed = elsewhere(), []
+    text, removed = elsewhere() + ''.join(held_texts(canvas_path() if canvas is None else canvas)), []
     for folder in sorted(folders):
         if folder in text:
             continue
@@ -106,13 +116,20 @@ def _walk(folder, suffixes, *, skip=()):
                 yield os.path.join(parent, leaf)
 
 
+# The creation draft the standalone page keeps in the engine's user store (app/src/studio/keep): the same draft as
+# prompt-draft.json, under the same two rules (it holds nothing; what is gone leaves it).
+STUDIO_DRAFT_KEY = 'freevideo.app.studio_draft'
+
+
 def _holds(path):
     """Whether a record in one of the extra folders keeps the files it names. A card's tombstone does not, nor a copy
     of typed words the user data keeps (a backup of ComfyUI's unsaved workflow tabs, an edit's view): in the browser
-    they never kept a file either."""
-    from .user_store import SCREENED
-    posix = Path(path).as_posix()
-    return '/cast/.deleted/' not in posix and not Path(path).name.startswith(tuple(name + '~' for name in SCREENED))
+    they never kept a file either; nor a user-store key declared as holding none (user_store.NOT_HOLDERS: the creation
+    draft, a report not sent yet)."""
+    from . import user_store
+    posix, name = Path(path).as_posix(), Path(path).name
+    return ('/cast/.deleted/' not in posix and not name.startswith(tuple(family + '~' for family in user_store.SCREENED))
+            and name not in {user_store.file_name(key) for key in user_store.NOT_HOLDERS})
 
 
 def _is_draft(path):
@@ -121,18 +138,48 @@ def _is_draft(path):
     return Path(path).as_posix().endswith('/freevideo/prompt-draft.json')
 
 
-def scrub_draft(user_root=None, input_root=None):
-    """Takes the reference pictures that no longer exist out of the saved creation draft, so nothing of a deleted
-    file stays in it. Never raises; returns how many rows went.
+def _scrub_store_draft(there, folder=None):
+    """The same for the draft the standalone page keeps in the user store: written back through the store with the rev
+    it was read at, so a save the page made in between wins (this then starts again from it). Returns rows removed."""
+    from . import user_store
+    for attempt in range(DRAFT_TRIES):
+        try:
+            kept = user_store.get(STUDIO_DRAFT_KEY, folder=folder)
+        except user_store.StoreError:
+            return 0
+        try:
+            draft = json.loads(kept['value'])
+        except ValueError:
+            return 0
+        rows = draft.get('assets') if isinstance(draft, dict) else None
+        if not isinstance(rows, list):
+            return 0
+        kept_rows = [row for row in rows if there(row)]
+        if len(kept_rows) == len(rows):
+            return 0
+        draft['assets'] = kept_rows
+        try:
+            user_store.put(STUDIO_DRAFT_KEY, json.dumps(draft, ensure_ascii=False), kept['rev'], folder=folder)
+            return len(rows) - len(kept_rows)
+        except user_store.StoreError as error:
+            if error.code != 'stale_revision':
+                return 0
+    logging.warning('[FreeVideo] The creation draft kept changing; it was left as it is.')
+    return 0
 
-    The page saves the draft through ComfyUI's own file route, so no lock here is shared with it. The file is read,
+
+def scrub_draft(user_root=None, input_root=None, store_folder=None):
+    """Takes the reference pictures that no longer exist out of the saved creation drafts (ComfyUI's user folder and
+    the engine's user store), so nothing of a deleted file stays in them. Never raises; returns how many rows went.
+
+    The page saves the file draft through ComfyUI's own file route, so no lock here is shared with it. The file is read,
     changed and written back only while its bytes are still the ones that were read; a save that lands in between
     makes this start again from the new file, so the user's newer draft is never replaced by an older one."""
     removed = 0
     try:
         user_root = user_root if user_root is not None else user_directory()
         input_root = input_root if input_root is not None else input_directory()
-        if user_root is None or input_root is None or not _plain_dir(user_root):
+        if input_root is None:
             return 0
         base = os.path.realpath(input_root)
 
@@ -141,6 +188,12 @@ def scrub_draft(user_root=None, input_root=None):
             target = os.path.realpath(os.path.join(base, *re.split(r'[\\/]', name))) if name else base
             return target != base and target.startswith(base + os.sep) and os.path.exists(target)
 
+        try:
+            removed += _scrub_store_draft(there, store_folder)
+        except Exception:
+            logging.warning('[FreeVideo] Could not tidy the creation draft in the user store.', exc_info=True)
+        if user_root is None or not _plain_dir(user_root):
+            return removed
         for path in _walk(Path(user_root), ('.json',)):
             if not _is_draft(path):
                 continue
@@ -172,14 +225,17 @@ def scrub_draft(user_root=None, input_root=None):
     return removed
 
 
-def scan(*, output_root=None, user_root=None, queue=None, extra=(), roots=()):
+def scan(*, output_root=None, user_root=None, queue=None, extra=(), roots=(), canvas=None):
     """Every token a record still names. Raises ScanIncomplete when a record exists but cannot be read.
 
-    ``roots`` are more folders of records (an Agent jobs folder kept elsewhere); a card tombstone there holds nothing."""
+    ``roots`` are more folders of records (an Agent jobs folder kept elsewhere); a card tombstone there holds nothing.
+    ``canvas`` is the canvas file: what its canvases name is in use (canvas_tokens)."""
     found = set(extra)
     # The queue is read before and after the records: a request that finishes meanwhile writes its record where the
     # reading may already have been, and is gone from the queue at the end.
     found |= _queued(queue)
+    if canvas is not None:
+        found |= canvas_tokens(canvas)
     for folder in roots:
         for path in _walk(Path(folder), ('.json', '.jsonl')):
             if _holds(path):
@@ -236,12 +292,13 @@ def released(output_root):
     return found
 
 
-def run_sweep(*, input_root, output_root=None, user_root=None, queue=None, extra=(), roots=(), root=None, now=None):
+def run_sweep(*, input_root, output_root=None, user_root=None, queue=None, extra=(), roots=(), root=None, now=None,
+              canvas=None):
     """One scan of earlier files; nothing is removed when any record cannot be read."""
     from . import private_store
     since = private_store.mark()
     try:
-        referenced = scan(output_root=output_root, user_root=user_root, queue=queue, extra=extra, roots=roots)
+        referenced = scan(output_root=output_root, user_root=user_root, queue=queue, extra=extra, roots=roots, canvas=canvas)
     except OSError as error:
         logging.warning('[FreeVideo] Private file cleanup skipped: a record could not be read (%s).',
                         type(error).__name__)
@@ -324,7 +381,8 @@ def start_sweeps(context, *, delay=SWEEP_DELAY, every=SWEEP_EVERY):
 def _held(context, root=None):
     from . import private_store
     held = scan(output_root=context.get('output_root'), user_root=context.get('user_root'),
-                queue=context.get('queue'), extra=context.get('extra', ()), roots=context.get('roots', ()))
+                queue=context.get('queue'), extra=context.get('extra', ()), roots=context.get('roots', ()),
+                canvas=context.get('canvas'))
     held |= private_store.pinned(root=root)
     for record in private_store.owners(root).values():
         held.update(private_store.classify(r) for r in record['refs'])
@@ -422,12 +480,48 @@ def legacy(input_root):
     return rows
 
 
+# What legacy-view answers a listed picture as: its kind from the name's ending, the endings legacy() lists.
+LEGACY_TYPES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+                '.gif': 'image/gif', '.bmp': 'image/bmp'}
+
+
+def _listed(input_root, name):
+    """Whether ``name`` is one of legacy()'s pictures: a bare file name in the input folder itself, listed now."""
+    return (isinstance(name, str) and bool(name) and '/' not in name and '\\' not in name and ':' not in name
+            and name not in ('.', '..') and name in {row['name'] for row in legacy(input_root)})
+
+
+@contextlib.contextmanager
+def legacy_open(input_root, name):
+    """One of legacy()'s pictures opened for reading, so Settings can show it before the user deletes it: the listed
+    names only (the same test as legacy_delete), opened without following a link and checked again once open (a plain
+    file with one name), so a file swapped after the list is not read. Yields (file, content type); LookupError else."""
+    if not _listed(input_root, name):
+        raise LookupError('Not one of the listed pictures')
+    path = os.path.join(input_root, name)
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as error:
+        raise LookupError('Not one of the listed pictures') from error
+    with os.fdopen(fd, 'rb') as file:
+        info = os.fstat(file.fileno())
+        try:
+            # Windows has no O_NOFOLLOW: the name must still be the very file opened, and not a link or junction.
+            named = os.lstat(path)
+        except OSError as error:
+            raise LookupError('Not one of the listed pictures') from error
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not os.path.samestat(info, named)
+                or stat.S_ISLNK(named.st_mode) or getattr(named, 'st_file_attributes', 0) & REPARSE_POINT):
+            raise LookupError('Not one of the listed pictures')
+        yield file, LEGACY_TYPES[os.path.splitext(name)[1].lower()]
+
+
 def legacy_delete(context, name):
     """Remove one picture from the input folder itself that the user confirmed in Settings; refused when any
     record still names it, or it is a link, a hard link, read-only, on another volume or not a picture."""
     from . import private_store
-    if (not isinstance(name, str) or not name or '/' in name or '\\' in name or ':' in name or name in ('.', '..')
-            or name not in {row['name'] for row in legacy(context['input_root'])}):
+    if not _listed(context['input_root'], name):
         raise ValueError('Not one of the listed pictures')
     for text in _record_texts(context):
         if name in text:
@@ -459,6 +553,13 @@ def _record_texts(context):
             running, pending = queue.get_current_queue()
         for row in list(running) + list(pending):
             yield json.dumps(row, default=str)
+    if context.get('canvas') is not None:
+        # The canvases name files by their own name as well (a picture from the input folder on a card).
+        from .canvas_store import held_texts
+        try:
+            yield from held_texts(context['canvas'])
+        except OSError as error:
+            raise ScanIncomplete('The canvas file could not be read.') from error
 
 
 def register_routes(server, web, folder_paths, context):
@@ -503,6 +604,31 @@ def register_routes(server, web, folder_paths, context):
     @server.routes.get('/freevideo/private/legacy')
     async def private_legacy(request):
         return web.json_response(dict(items=await asyncio.to_thread(legacy, context()['input_root'])), headers=headers)
+
+    @server.routes.get('/freevideo/private/legacy-view')
+    async def private_legacy_view(request):
+        # One of the listed pictures, for Settings to show before it is deleted, on either host (FreeVideo's own page
+        # service has no /view). Read-only; any other name is not found; the browser keeps no copy. Another site's page
+        # (its <img>) may neither show one nor learn whether a name is there: only the page's own requests read.
+        if request.headers.get('Sec-Fetch-Site', 'none') not in ('same-origin', 'none'):
+            return web.Response(status=403, headers=headers)
+        input_root = context()['input_root']
+        name = request.query.get('name')
+        stack = contextlib.ExitStack()
+        try:
+            file, kind = await asyncio.to_thread(stack.enter_context, legacy_open(input_root, name))
+        except LookupError:
+            return web.Response(status=404, headers=headers)
+        with stack:
+            response = web.StreamResponse(headers=dict(headers, **{'Content-Type': kind, 'X-Content-Type-Options': 'nosniff'}))
+            await response.prepare(request)
+            while True:
+                chunk = await asyncio.to_thread(file.read, 1 << 20)
+                if not chunk:
+                    break
+                await response.write(chunk)
+            await response.write_eof()
+            return response
 
     @server.routes.post('/freevideo/private/forgotten')
     async def private_forgotten(request):
@@ -598,19 +724,20 @@ def release_attachments(context, names):
 
 
 def user_directory():
-    """ComfyUI's user folder (saved workflows), or None outside ComfyUI."""
+    """The user folder of this process's files folder, or None without one."""
     try:
-        import folder_paths
+        from . import host
+        folder_paths = host.folders()
         return folder_paths.get_user_directory()
     except (ImportError, AttributeError):
         return None
 
 
 def input_directory():
-    """ComfyUI's input folder, or None outside ComfyUI."""
+    """The input folder of this process's host (ComfyUI or FreeVideo's page service), or None without one."""
     try:
-        import folder_paths
-        return folder_paths.get_input_directory()
+        from . import host
+        return host.folders().get_input_directory()
     except (ImportError, AttributeError):
         return None
 
@@ -675,7 +802,8 @@ def release_owner(owner_id, context=None, *, input_root=None):
         try:
             # Records and pages only: release itself leaves what another owner holds, and this owner is the one going.
             keep = scan(output_root=context.get('output_root'), user_root=context.get('user_root'),
-                        queue=context.get('queue'), extra=context.get('extra', ()), roots=context.get('roots', ()))
+                        queue=context.get('queue'), extra=context.get('extra', ()), roots=context.get('roots', ()),
+                        canvas=context.get('canvas'))
             keep |= private_store.pinned()
         except OSError:
             logging.warning('[FreeVideo] Kept the files of a deleted work: a record could not be read.')
@@ -690,18 +818,35 @@ def release_owner(owner_id, context=None, *, input_root=None):
 
 
 def default_context():
-    """run_sweep's arguments for the running ComfyUI."""
-    import folder_paths
-    try:
-        from server import PromptServer
-        server = PromptServer.instance
-    except (ImportError, AttributeError):
-        server = None
+    """run_sweep's arguments for the running host (ComfyUI or FreeVideo's page service)."""
+    from . import host
+    folder_paths = host.folders()
+    server = host.server()
     image = getattr(server, '_freevideo_image_gen', None)
     return dict(input_root=folder_paths.get_input_directory(), output_root=folder_paths.get_output_directory(),
                 user_root=folder_paths.get_user_directory(), queue=getattr(server, 'prompt_queue', None),
                 extra=image.held_tokens() if image is not None and hasattr(image, 'held_tokens') else (),
-                roots=held_roots())
+                roots=held_roots(), canvas=canvas_path())
+
+
+def canvas_path():
+    """The canvas file every cleanup reads (scan's ``canvas``): the one the canvas routes store canvases in."""
+    from .canvas_routes import default_path
+    return default_path()
+
+
+def canvas_tokens(path):
+    """What the canvases name: their cards, removed cards and versions, snapshots and undo. Raises ScanIncomplete when
+    the canvas file exists but cannot be read, so nothing is removed on a partial answer."""
+    from .canvas_store import held_texts
+    try:
+        texts = held_texts(path)
+    except OSError as error:
+        raise ScanIncomplete('The canvas file could not be read.') from error
+    found = set()
+    for text in texts:
+        found |= tokens(text)
+    return found
 
 
 def held_roots():

@@ -56,9 +56,15 @@ IMAGE_PACK_FAILURES = {
                     '图像模型目录里有链接指向不存在的位置（例如没接上的硬盘）；请接上它指向的盘或文件夹，或删掉这个链接后重新下载模型。'),
     'link_mismatch': ('A model file in the image model folder is a link to a file that is damaged or a different version; delete the link so FreeVideo can download the file again, or point the link to the right file.',
                       '图像模型目录里有模型文件是链接，它指向的文件已损坏或版本不对；请删掉这个链接让 FreeVideo 重新下载，或把链接改指向正确的文件。'),
-    'failed': ('The image model operation stopped because of an unexpected error. Export the report, then use "Report a problem" and attach it.',
-               '图像模型操作因意外错误停止。请先导出报告，再点击“提交问题”并附上报告。'),
+    'failed': ('The image model operation stopped because of an unexpected error. Send us the report and we\'ll tune FreeVideo for your device.',
+               '图像模型操作因意外错误停止。把报告发给我们，我们会针对你的设备专门优化。'),
 }
+
+
+VERSION_INCOMPLETE = ('{version} is no longer complete on this computer, so FreeVideo cannot switch to it.',
+                      '{version} 在本机已不完整，无法切换。')
+VERSION_INCOMPLETE_UNNAMED = ('That version is no longer complete on this computer, so FreeVideo cannot switch to it.',
+                              '这个版本在本机已不完整，无法切换。')
 
 
 def _busy_chain(error):
@@ -168,9 +174,9 @@ IMAGE_PACK_WRITE_ERRNOS = {'EACCES': 'permission', 'EPERM': 'permission', 'EROFS
 # The next step by what the system answered; the Windows reasons are windows_blocked's ('permission' is the errno of
 # Linux and macOS, where no security software is the usual cause).
 IMAGE_PACK_WRITE_NEXT = {
-    'denied': ('Check that this account can write to the model folder, or allow the FreeVideo folder in the security software '
+    'denied': ('Check that this account can write to the model folder, or allow the FreeVideo install location in the security software '
                '(for Windows Security: Virus & threat protection → Manage ransomware protection → Controlled folder access), then try again.',
-               '请确认当前账户可以写入模型文件夹，或在安全软件中允许 FreeVideo 所在的文件夹（Windows 安全中心：病毒和威胁防护 → '
+               '请确认当前账户可以写入模型文件夹，或在安全软件中允许 FreeVideo 的安装位置（Windows 安全中心：病毒和威胁防护 → '
                '管理勒索软件防护 → 受控文件夹访问），然后重试。'),
     'permission': ('Check that this account can write to the model folder (its owner and permissions), then try again.',
                    '请确认当前账户可以写入模型文件夹（检查文件夹的所有者和权限）后重试。'),
@@ -179,11 +185,11 @@ IMAGE_PACK_WRITE_NEXT = {
     'in-use': ('Close the programs that may be using it (for example an antivirus scan), or restart the computer, then try again.',
                '请关闭可能正在使用它的程序（例如杀毒软件扫描），或重新启动电脑，然后重试。'),
     'threat': ('Allow the file in the security software (for Windows Security: Virus & threat protection → Protection history, '
-               'select the entry and allow it) and add the FreeVideo folder to the exclusions, then try again.',
+               'select the entry and allow it) and add the FreeVideo install location to the exclusions, then try again.',
                '请在安全软件中允许这个文件（Windows 安全中心：病毒和威胁防护 → 保护历史记录，选中这条记录后允许），'
-               '并把 FreeVideo 所在的文件夹加入排除项，然后重试。'),
-    'policy': ('Ask the administrator of this computer to allow the FreeVideo folder, then try again.',
-               '请联系这台电脑的管理员允许 FreeVideo 所在的文件夹，然后重试。'),
+               '并把 FreeVideo 的安装位置加入排除项，然后重试。'),
+    'policy': ('Ask the administrator of this computer to allow the FreeVideo install location, then try again.',
+               '请联系这台电脑的管理员允许 FreeVideo 的安装位置，然后重试。'),
     'smart-app-control': ('Search Windows for "Smart App Control", or open Windows Security → App & browser control → Smart App '
                           'Control settings, then try again.',
                           '在 Windows 中搜索“智能应用控制”，或打开“Windows 安全中心 → 应用和浏览器控制 → 智能应用控制设置”，然后重试。'),
@@ -531,8 +537,37 @@ def setup_command_failure(label, log, exit_code, report=None):
             causes = re.findall(r'^[\w.]+(?:Error|Exception):[^\n]*', output, re.M)
             if causes:
                 lines.append(causes[-1])
+    lost = lost_downloads(log.parent / 'network.jsonl')
+    if lost:
+        # What the step needed could not be fetched: the network was gone. Said first, so the card names the network
+        # (the 'download' guidance: check the network, then retry) and not what failed because of it (A9, walker-b 12-18).
+        lines.insert(1, 'Every download source failed for %s: Could not resolve host or connect; the network was unavailable'
+                     % ', '.join(lost[:3]))
     lines.append('Retained step log: ' + str(log))
     return '\n'.join(lines) + STEP_OUTPUT + output
+
+
+# A source's answer that says the connection itself was gone (network.py's curl codes and its own reasons).
+_CONNECTION_LOST = re.compile(r'^(?:curl-(?:5|6|7|28|35|52|55|56)|network-fetch-failed|no-progress)$')
+
+
+def lost_downloads(events):
+    """The files this setup run tried to download whose last word was a source failing for want of a connection, and
+    which no source delivered afterwards (network.jsonl: one line per attempt, no URLs)."""
+    last = {}
+    try:
+        with Path(events).open(encoding='utf-8', errors='replace') as stream:
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get('file') and row.get('action') in ('fallback', 'route-retry', 'verified', 'complete', 'download-complete'):
+                    last[str(row['file'])] = row
+    except OSError:
+        return []
+    return [name for name, row in last.items()
+            if row.get('action') in ('fallback', 'route-retry') and _CONNECTION_LOST.match(str(row.get('reason') or ''))]
 
 
 BUNDLED_GIT_NOT_STARTED = 'The bundled Git could not start'
@@ -603,10 +638,10 @@ def file_in_use(text):
 PLACE_RULES = (
     (r'The bundled Git could not start', 'bundled-git-start',
      ('The bundled Git could not start', '自带的 Git 未能启动'),
-     ('Security software may have stopped it. Add the FreeVideo folder to the exclusions in the security software '
+     ('Security software may have stopped it. Add the FreeVideo install location to the exclusions in the security software '
       '(for Windows Security: Virus & threat protection settings → Manage settings → Exclusions), then click '
       '"Retry installation".',
-      '可能被安全软件拦下了。请把 FreeVideo 所在的文件夹加入安全软件的排除项（Windows 安全中心：病毒和威胁防护设置 → '
+      '可能被安全软件拦下了。请把 FreeVideo 的安装位置加入安全软件的排除项（Windows 安全中心：病毒和威胁防护设置 → '
       '管理设置 → 排除项），然后点击“重试安装”。')),
     (r'Git is unavailable\. Check the network connection', 'git-unavailable',
      ('Git could not be set up', '无法准备 Git'),
@@ -663,9 +698,9 @@ PLACE_RULES = (
     # install.prepare_diffusers: an old source folder that can be neither read nor renamed.
     (r'FreeVideo could not move a folder in the installation', 'folder-denied',
      ('A folder in the installation could not be moved', '安装目录中有一个文件夹未能移动'),
-     ('Close all FreeVideo and ComfyUI windows, then delete or rename this folder (Windows may ask for '
+     ('Close all FreeVideo windows, then delete or rename this folder (Windows may ask for '
       'administrator permission) and click "Retry installation". Models and videos are not affected.',
-      '请关闭所有 FreeVideo 和 ComfyUI 窗口，删除这个文件夹或为它改名（Windows 可能要求管理员确认），然后点击“重试安装”。模型和视频不受影响。')),
+      '请关闭所有 FreeVideo 窗口，删除这个文件夹或为它改名（Windows 可能要求管理员确认），然后点击“重试安装”。模型和视频不受影响。')),
     (r'Windows does not accept a folder name in the installation folder path', 'folder-name-invalid',
      ('A folder name in the install location is not valid', '安装位置中有无效的文件夹名'),
      ('A folder name in the install location contains a character Windows does not allow, is a name Windows '
@@ -706,11 +741,11 @@ WITHOUT_REPAIR_NONE = ('Return to Installation and check the same folder to rest
 _KEPT = ('; the models and videos in the current folder are not deleted.', '；原文件夹里的模型和作品不会被删除。')
 _EXTRACT = ('Extract the downloaded package again into a new folder and start FreeVideo from there' + _KEPT[0],
             '请把下载的整合包重新解压到一个新文件夹，再从新文件夹启动 FreeVideo' + _KEPT[1])
-_IMPORT = ('On the Installation page in the sidebar, select New installation, change Install location to a new folder, '
+_IMPORT = ('On the Installation page in the sidebar, change Install location to a new folder, '
            'then click Replace package… under Import environment package and choose the downloaded environment package; '
            'if you are online, you can instead choose Automatic as the install method there. '
            'The models and videos in the current folder are not deleted.',
-           '请在左侧“安装”页选择“全新安装”，把“安装位置”改为一个新文件夹，然后在“导入运行环境包”中点击“更换环境包…”'
+           '请在左侧“安装”页把“安装位置”改为一个新文件夹，然后在“导入运行环境包”中点击“更换环境包…”'
            '并选择下载的运行环境包；能联网时，也可以在那里把安装方式改为“自动安装”。原文件夹里的模型和作品不会被删除。')
 RESTORE_UNCONFIRMED = ('The previous version could not be confirmed as restored, so FreeVideo may not start.',
                        '未能确认原来的版本已经恢复，FreeVideo 可能无法启动。')
@@ -893,26 +928,26 @@ STARTUP_ERRORS = (
 NO_CUDA_DEVICES = r'\[CUDA_NO_DEVICES\]|^RuntimeError: No CUDA GPUs are available'
 NO_CUDA_DEVICES_CARD = (
     ('CUDA found no usable graphics card', 'CUDA 没有找到可用的显卡'),
-    ('CUDA found no NVIDIA graphics card that FreeVideo can use, so ComfyUI did not start.',
-     'CUDA 没有找到 FreeVideo 可以使用的 NVIDIA 显卡，所以 ComfyUI 没有启动。'),
+    ('CUDA found no NVIDIA graphics card that can be used, so FreeVideo did not start.',
+     'CUDA 没有找到可以使用的 NVIDIA 显卡，FreeVideo 没有启动。'),
     ('Restart the computer and open FreeVideo again. Update the NVIDIA driver to version 580 or newer. '
      'On a laptop, make sure the NVIDIA graphics card is enabled and not switched off by the graphics mode of the laptop. '
-     'If you are connected through Remote Desktop, open FreeVideo on the computer itself instead. If it still fails, export the report.',
+     'If you are connected through Remote Desktop, open FreeVideo on the computer itself instead. Send us the report and we\'ll tune FreeVideo for your device.',
      '请重启电脑后重新打开 FreeVideo。请将 NVIDIA 显卡驱动更新到 580 或更新版本。'
      '笔记本电脑请确认 NVIDIA 显卡已启用，没有被笔记本的显卡模式关闭。'
-     '通过远程桌面连接时，请在这台电脑本机上打开 FreeVideo。仍然失败时，可以导出报告。'))
+     '通过远程桌面连接时，请在这台电脑本机上打开 FreeVideo。把报告发给我们，我们会针对你的设备专门优化。'))
 
 
 # The variable names a list of devices, and one that matches none hides every card: the steps above cannot help then.
 NO_CUDA_DEVICES_HIDDEN = (
     ('The environment variable CUDA_VISIBLE_DEVICES is set to "{value}" and hides every graphics card from CUDA. '
-     'Remove it from the environment variables of the system, then open FreeVideo again. If it still fails, export the report.',
+     'Remove it from the environment variables of the system, then open FreeVideo again. Send us the report and we\'ll tune FreeVideo for your device.',
      '已设置环境变量 CUDA_VISIBLE_DEVICES，值为“{value}”，它把所有显卡都对 CUDA 隐藏了。'
-     '请在系统的环境变量中删除它，然后重新打开 FreeVideo。仍然失败时，可以导出报告。'),
+     '请在系统的环境变量中删除它，然后重新打开 FreeVideo。把报告发给我们，我们会针对你的设备专门优化。'),
     ('The environment variable CUDA_VISIBLE_DEVICES is set to an empty value and hides every graphics card from CUDA. '
-     'Remove it from the environment variables of the system, then open FreeVideo again. If it still fails, export the report.',
+     'Remove it from the environment variables of the system, then open FreeVideo again. Send us the report and we\'ll tune FreeVideo for your device.',
      '已设置环境变量 CUDA_VISIBLE_DEVICES，值为空，它把所有显卡都对 CUDA 隐藏了。'
-     '请在系统的环境变量中删除它，然后重新打开 FreeVideo。仍然失败时，可以导出报告。'))
+     '请在系统的环境变量中删除它，然后重新打开 FreeVideo。把报告发给我们，我们会针对你的设备专门优化。'))
 
 
 def _no_cuda_devices_card(summary, zh):
@@ -1183,12 +1218,17 @@ VALUE_LINES = (DETECTED_DRIVER, DETECTED, DETECTED_TWO, INSTALLED_DRIVER, NO_CUD
 DETECTED_NVIDIA = ('Detected: NVIDIA graphics card', '检测到：NVIDIA 显卡')
 
 
-PERMISSION_ACTION = (
-    'Make sure this account can write to the folder where FreeVideo is installed. On a Mac, also open '
+PERMISSION_ACTION_MAC = (
+    'Make sure this account can write to the FreeVideo install location. On a Mac, also open '
     'System Settings \u203a Privacy & Security \u203a Files and Folders and allow FreeVideo to access that folder. '
     'Then try again.',
-    '请确认当前账户可以写入 FreeVideo 所在的文件夹。在 Mac 上，还请打开“系统设置 \u203a 隐私与安全性 \u203a 文件和文件夹”，'
+    '请确认当前账户可以写入 FreeVideo 的安装位置。在 Mac 上，还请打开“系统设置 \u203a 隐私与安全性 \u203a 文件和文件夹”，'
     '允许 FreeVideo 访问该文件夹，然后重试。')
+PERMISSION_ACTION_OTHER = (
+    'Make sure this account can write to the FreeVideo install location, then try again.',
+    '请确认当前账户可以写入 FreeVideo 的安装位置，然后重试。')
+# The System Settings step is a Mac step: Windows and Linux are not told to open it.
+PERMISSION_ACTION = PERMISSION_ACTION_MAC if sys.platform == 'darwin' else PERMISSION_ACTION_OTHER
 
 
 def launcher_failure(value, *, zh=False, **options):
@@ -1255,14 +1295,14 @@ def setup_stopped(text):
     return 'setup-stopped-session' if found.group(1) in ('5', '6') else 'setup-stopped'
 
 
-def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_repair=False, repairs_comfy=False,
+def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_repair=False, repairs_page=False,
                       unavailable='none', model_package='', exception=None, launch=False, check=False, reuse_folders=(), crowded_folder='', offline=False):
     """Short guidance for known failures; callers retain the full error separately.
 
     other_disk: the launcher can offer another disk with enough room (macOS).
     disk_name: the disconnected disk the launcher found; the error's paths are redacted.
     can_repair: the launcher's Repair button can fix this installation.
-    repairs_comfy: ComfyUI runs in the environment the launcher made, which Repair reinstalls.
+    repairs_page: FreeVideo's page runs in the environment the launcher made, which Repair reinstalls.
     unavailable: why Repair is missing when it cannot run (a key of WITHOUT_REPAIR's rows).
     exception: the launcher's record of the exception behind the message (diagnostic_resources.exception_details:
         class names and errno, no text), when the message is that exception's str(); it tells an unexpected
@@ -1326,6 +1366,13 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                    'Open FreeVideo from its desktop shortcut, or download the latest launcher.')
         return dict(title='启动器比已安装的 FreeVideo 旧' if zh else 'This launcher is older than the installed FreeVideo',
                     detail=detail, action='', kind='older-launcher', manual=True)
+    incomplete = re.search(r'\[VERSION_INCOMPLETE ([^\]\s]+)\]', summary)
+    if incomplete:
+        # Going back or forward found the other version's files no longer whole; nothing was changed. The release
+        # page has every version. The launcher words the title itself (the version goes in after translating).
+        version = '' if incomplete[1] == '-' else incomplete[1]
+        title = VERSION_INCOMPLETE[zh].replace('{version}', version) if version else VERSION_INCOMPLETE_UNNAMED[zh]
+        return dict(title=title, detail='', action='', kind='version-incomplete', version=version, manual=True)
     blocked = re.search(r'\[UPDATE_START_BLOCKED ([\w-]+)\]', summary)
     if blocked:
         # launcher_update.LauncherStartBlocked: the update is downloaded and this launcher keeps working; a folder
@@ -1365,30 +1412,13 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         return dict(title='这块硬盘没有连接' if zh else 'The disk is not connected', kind='disk-missing', detail='',
                     action=('请接上“%s”后点击“重新检查”' % disk_name + ('，或者改装到其他硬盘。' if other_disk else '。') if zh else
                             'Connect "%s" and click Check again' % disk_name + (', or install on another disk.' if other_disk else '.')))
-    folder = 'Select the ComfyUI folder, or the portable folder containing ComfyUI.'
-    # A saved installation that vanished raises the same sentence after its own message; the
-    # user chose no folder then, so it keeps its own path.
-    if folder in summary and not re.search(r'Locate or repair this installation|重新定位或修复这份安装', summary):
-        # The retained error carries a traceback whose source lines quote the message
-        # (and its Found part) too; only the exception line itself names the folder.
-        named = list(re.finditer(re.escape(folder) + r'(?: Found one at "([^"\r\n]+)"; select that folder\.)?[ \t\r]*$',
-                                 summary, re.M))
-        found = named[-1].group(1) if named else None
-        if found:
-            action = ('请改选“%s”文件夹。' if zh else 'Select the "%s" folder instead.') % found
-        else:
-            # The button name is the one on the launcher's ComfyUI page (Main.qml, newComfyMethod).
-            action = ('请选择包含 main.py 的 ComfyUI 文件夹，或包含它的便携包文件夹。尚未安装 ComfyUI 时，请选择“全新安装”。' if zh else
-                      'Select the ComfyUI folder (it contains main.py), or the portable folder that contains it. '
-                      'If ComfyUI is not installed yet, choose "New installation".')
-        return dict(title='这不是 ComfyUI 文件夹' if zh else "This isn't a ComfyUI folder", detail='',
-                    action=action, kind='comfy-folder')
     if re.search(r'Mac GPU check did not pass|Native GPU checks did not complete', summary):
         # The native check on macOS (Metal) failed: say so plainly; the report holds what it measured.
         return dict(title='这台 Mac 的 GPU 检查未通过' if zh else 'This Mac’s GPU check did not pass',
-                    detail=('这台 Mac 的图形处理器未通过 FreeVideo 的运行检查。请先导出报告，再点击“提交问题”并附上报告。' if zh else
-                            'The graphics processor of this Mac did not pass FreeVideo’s check. Export the report, '
-                            'then use "Report a problem" and attach it.'), action='', kind='mac-gpu-check')
+                    detail=('The graphics processor of this Mac did not pass FreeVideo’s check. '
+                            'Send us the report and we\'ll tune FreeVideo for your device.',
+                            '这台 Mac 的图形处理器未通过 FreeVideo 的运行检查。把报告发给我们，我们会针对你的设备专门优化。')[zh],
+                    action='', kind='mac-gpu-check')
     if zh:
         refused = comfy_folder_refused(text)
         if refused:
@@ -1413,21 +1443,22 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         return dict(title='磁盘空间不足' if zh else 'Not enough disk space', kind='disk', detail=detail,
                     action='重新检查' if zh else 'Check again')
     # A block by Windows' application control is not a missing file: its own card applies (rules below).
-    if text.startswith('ComfyUI could not start.') and not _stopped_on_application_control(summary):
+    if text.startswith('FreeVideo could not start.') and not _stopped_on_application_control(summary):
         if re.search(NO_CUDA_DEVICES, summary, re.M):
             return _no_cuda_devices_card(summary, zh)
-        if can_repair and repairs_comfy and (_stopped_on_missing_module(summary) or ENVIRONMENT_FILES in summary):
+        if can_repair and repairs_page and (_stopped_on_missing_module(summary) or ENVIRONMENT_FILES in summary):
             return dict(title=DEPENDENCIES[0][zh], detail='', action=DEPENDENCIES[1][zh], kind='dependencies')
-        action = ('完整日志在详情里；使用已有的 ComfyUI 时，请用原来的启动器检查。' if zh else
-                  'Open the details for the full log. For an existing ComfyUI, also check its original launcher.')
+        action = ('Open the details for the full log. Send us the report and we\'ll tune FreeVideo for your device.',
+                  '完整日志在详情里；把报告发给我们，我们会针对你的设备专门优化。')[zh]
         # The cause and the next step are one text, as for every card: the card and the settings page show the
         # detail when the action is empty.
-        return dict(title='ComfyUI 启动失败' if zh else 'ComfyUI could not start',
+        return dict(title='FreeVideo 启动失败' if zh else 'FreeVideo could not start',
                     detail=_startup_cause(summary, zh) + '\n' + action, action='', kind='comfy-startup')
     # A file Windows refused to load is no GPU result: the app-control guidance below applies, and the
     # code the engine adds to the message makes it recognisable in any system language.
     if ('Failed step: kernels (' in summary and not re.search(APPLICATION_CONTROL, summary) and not re.search(VC_RUNTIME, text)
-            and not re.search(ORPHANED_PYTHON, summary)):
+            and not re.search(ORPHANED_PYTHON, summary) and not re.search(r'^Every download source failed for .*the network was unavailable$', summary, re.M)):
+        # (A GPU check that failed because what it needed could not be downloaded is a network failure: guidance below.)
         detail = summary[summary.index('Failed step: kernels ('):]
         detail = detail.partition('\nRetained step log:')[0]
         if zh:
@@ -1438,8 +1469,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                                 '显卡加速检查没有通过。' if zh else 'The GPU acceleration check did not pass.')
         detail = detail.replace('Required path missing',
                                 '缺少必需的文件夹' if zh else 'A required folder is missing')
-        action = ('展开详情或导出报告，查看完整检查结果。' if zh else
-                  'Open the details or export the report for the complete results.')
+        action = ('Open the details for the complete results. Send us the report and we\'ll tune FreeVideo for your device.',
+                  '展开详情查看完整检查结果。把报告发给我们，我们会针对你的设备专门优化。')[zh]
         return dict(title='GPU 检查未通过' if zh else 'GPU validation failed', detail=detail + '\n' + action,
                     action='', kind='kernels')
     if 'Download list error: read' in text.splitlines():
@@ -1462,8 +1493,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
           'using these ports, then turn on LAN access again.',
           '局域网访问要用的端口和后面的端口都已被占用或被系统保留。请关闭占用这些端口的程序，再重新开启局域网访问。')),
         (r'The previous video lacks the data needed to extend it', 'continuation-missing',
-         ('This video cannot be extended', '这个视频暂时不能接续'),
-         ('Generate the previous video again, then extend it.', '请重新生成上一段视频，再接续。')),
+         ('This video cannot be extended', '这个视频暂时不能接着生成'),
+         ('Generate the previous video again, then extend it.', '请重新生成上一段视频，再接着生成。')),
         (r'The previous video is too short to extend', 'continuation-short',
          ('The previous video is too short', '上一段视频太短'),
          ('Choose a video that is at least 1.7 seconds long.', '请选择至少 1.7 秒的视频。')),
@@ -1479,37 +1510,37 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         (r'Frame count must be 5 \+ 17n and at least 39', 'continuation-frames',
          ('Choose a supported frame count', '请选择支持的帧数'),
          ('Use 39, 56, 73, 90, or another value reached by adding 17. This includes the 22 repeated frames when extending a video.',
-          '请使用 39、56、73、90 等每次增加 17 的帧数；接续时，这个数包含开头重复的 22 帧。')),
+          '请使用 39、56、73、90 等每次增加 17 的帧数；接着生成时，这个数包含开头重复的 22 帧。')),
         (r'Extend from video cannot be used with these settings\. Extending a video needs an NVIDIA', 'continuation-route',
-         ("This computer can't extend a video", '这台电脑无法接续视频'),
-         ('Extending a video needs an NVIDIA GPU or a Mac. To make a new video, clear "Extend from video".', '接续视频需要 NVIDIA 显卡或 Mac。要生成新视频，请清空“接着生成”。')),
+         ("This computer can't extend a video", '这台电脑无法接着生成视频'),
+         ('Extending a video needs an NVIDIA GPU or a Mac. To make a new video, clear "Extend from video".', '接着生成视频需要 NVIDIA 显卡或 Mac。要生成新视频，请清空“接着生成”。')),
         (r'Extend from video cannot be used with these settings\. Turn on "Faster', 'continuation-passes',
-         ('Extending needs the faster second pass', '接续需要二采加速'),
-         ('Turn on "Faster second pass" and turn off the first-pass preview.', '请打开“二采加速”，并关闭先出预览。')),
+         ('Extending needs the faster second pass', '接着生成需要第二遍加速'),
+         ('Turn on "Faster second pass" and turn off the first-pass preview.', '请打开“第二遍加速”，并关闭先出预览。')),
         (r'audio_original_passes: ', 'audio-original-passes',
-         ('This audio needs the faster second pass', '这段音频需要二采加速'),
-         ('Turn on "Faster second pass" or set the audio to "Reference".', '请打开“二采加速”，或把音频改选“参考”。')),
+         ('This audio needs the faster second pass', '这段音频需要第二遍加速'),
+         ('Turn on "Faster second pass" or set the audio to "Reference".', '请打开“第二遍加速”，或把音频改选“参考”。')),
         (r'audio_original_route: ', 'audio-original-route',
          ('"Use as is" is not available here', '这里还不能用“原样使用”'),
          ('Set the audio to "Reference".', '请把音频改选“参考”。')),
         (r'Extend from video cannot be used with these settings\. Clear either', 'continuation-refine',
-         ('An extended part is made in full', '接续会完整生成这一段'),
-         ('Clear either "Second pass of preview" or "Extend from video".', '请清空“继续二采”或“接着生成”其中一项。')),
+         ('An extended part is made in full', '接着生成时会完整生成这一段'),
+         ('Clear either "Second pass of preview" or "Extend from video".', '请清空“继续第二遍”或“接着生成”其中一项。')),
         (r'Extend from video cannot be used with these settings\. Use images as references', 'continuation-media',
-         ('An extended part takes image references only', '接续段只能用图片参考'),
+         ('An extended part takes image references only', '接着生成时只能用图片参考'),
          ('Use images as references, and remove video, audio and pre-encoded inputs.', '参考素材只用图片，请移除视频、音频参考和预编码输入。')),
         (r'Choose an existing MP4 video using its absolute path', 'continuation-file',
          ('Choose the previous video', '请选择上一段视频'),
-         ('Select an existing MP4 video generated by FreeVideo. In ComfyUI, keep it inside the output or input folder.',
-          '请选择 FreeVideo 生成且仍存在的 MP4 视频；在 ComfyUI 中，请把它放在输出或输入文件夹内。')),
+         ('Select an existing MP4 video generated by FreeVideo. Keep it inside FreeVideo’s output or input folder.',
+          '请选择 FreeVideo 生成且仍存在的 MP4 视频，并放在 FreeVideo 的输出或输入文件夹内。')),
         # An engine update waits for a video being generated, whoever started this installation's ComfyUI.
-        (r'ComfyUI is running a job, so the engine update waits', 'update-busy',
+        (r'FreeVideo is running a job, so the engine update waits', 'update-busy',
          ('A video is still generating', '还有视频正在生成'),
          ('Click Update now again when this video has finished. The video being generated is not interrupted.',
           '这个视频生成完成后，再点击“立即更新”。正在生成的视频不会被打断。')),
         # Setup or Repair never starts beside a job (a server another program started either), and Repair
         # runs into the same check, so the card offers Retry installation only.
-        (r'ComfyUI is running a job\. Try again after it finishes', 'setup-busy',
+        (r'FreeVideo is running a job\. Try again after it finishes', 'setup-busy',
          ('A video is still generating', '还有视频正在生成'),
          ('Setup stopped so that the video being generated is not interrupted. When it has finished, click "Retry installation" and confirm the installation again. Completed steps are kept.',
           '安装已停止，以免打断正在生成的视频。视频生成完成后，请点击“重试安装”，并再次确认安装。已完成的步骤会保留。')),
@@ -1540,19 +1571,19 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
          ('This Environment ZIP is for Windows', '这个运行环境包只能用于 Windows'),
          ('Import only the model packages and continue; FreeVideo downloads the Mac environment automatically.',
           '请只导入模型包并继续安装，FreeVideo 会自动下载 Mac 的运行环境。')),
-        # Both carry ComfyUI's log, whose unrelated lines must not pick the card.
-        (r'ComfyUI is still starting or could not load FreeVideo', 'comfy-nodes',
-         ('ComfyUI did not load FreeVideo', 'ComfyUI 未加载 FreeVideo'),
-         ('Choose "Retry launch". If it stops here again, the ComfyUI log in the details shows why the FreeVideo nodes did not load; export the report and send it to us.',
-          '请点“重试启动”。仍然停在这里时，详情中的 ComfyUI 日志会说明 FreeVideo 节点为什么没有加载；请导出报告发给我们。')),
-        (r'ComfyUI is already running\. Restart it once', 'comfy-restart',
-         ('Restart ComfyUI to load FreeVideo', '需要重启 ComfyUI 才能加载 FreeVideo'),
-         ('Close the ComfyUI that is running now, then click "Connect again".', '请关闭正在运行的 ComfyUI，然后点击“重新连接”。')),
+        # Carries the service's log, whose unrelated lines must not pick the card.
+        (r'FreeVideo is still starting or could not load', 'comfy-nodes',
+         ('FreeVideo did not finish starting', 'FreeVideo 没有启动完成'),
+         ('Choose "Retry launch". Send us the report and we\'ll tune FreeVideo for your device.',
+          '请点击“重试启动”。把报告发给我们，我们会针对你的设备专门优化。')),
+        (r'FreeVideo is already running (?:on this computer|from another launcher)', 'comfy-restart',
+         ('FreeVideo is already running', 'FreeVideo 已经在运行'),
+         ('After its jobs finish, close the FreeVideo that is running, then click "Connect again".', '请等任务完成后，关闭正在运行的 FreeVideo，然后点击“重新连接”。')),
         # web/health.js lists the failed files and what to do on the page itself.
         (r'The browser page did not load FreeVideo completely|浏览器页面没有完整加载 FreeVideo', 'page',
          ('FreeVideo did not load completely in the browser', '浏览器里的 FreeVideo 没有完整加载'),
-         ('The browser page names the files that failed and what to do. Follow it, then reload the page; if it happens again, export the report.',
-          '请按浏览器页面上的提示处理后刷新；仍然出现时，可以导出报告。')),
+         ('The browser page names the files that failed and what to do. Follow it, then reload the page. Send us the report and we\'ll tune FreeVideo for your device.',
+          '请按浏览器页面上的提示处理后刷新；把报告发给我们，我们会针对你的设备专门优化。')),
         (r'The browser has not opened FreeVideo yet|浏览器(?:尚未|还没有)打开 FreeVideo', 'page-silent',
          ('The browser has not opened FreeVideo', '浏览器尚未打开 FreeVideo'),
          ('Click “Open FreeVideo”. If the page stays blank or keeps loading, open it in a current Chrome or Edge.',
@@ -1581,30 +1612,30 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
           '请重启电脑后点击“重试安装”。重启后仍然失败时，请重新安装 NVIDIA 显卡驱动。')),
         (r'CUDA_CAPABILITY_UNKNOWN', 'gpu-detection',
          ('GPU information could not be read', '未能读取显卡信息'),
-         ('Retry hardware detection. If it still fails, export the report; it includes the GPU identity and the raw driver query.',
-          '请点“重新检查”。仍然失败时，可以导出报告。')),
+         ('Retry hardware detection. Send us the report and we\'ll tune FreeVideo for your device.',
+          '请点“重新检查”。把报告发给我们，我们会针对你的设备专门优化。')),
         # Windows PowerShell 5.1 itself failed to initialize (.NET), before any FreeVideo script ran.
         (r'The shell cannot be started\. A failure occurred during initialization', 'powershell-start',
          ('Windows PowerShell could not start', 'Windows PowerShell 无法启动'),
-         ('FreeVideo uses Windows PowerShell to inspect this computer, but Windows PowerShell could not start. Restart the computer, then click "Retry installation". If it fails again, export the report.',
-          'FreeVideo 要用 Windows PowerShell 检查这台电脑，但 Windows PowerShell 未能启动。请重启电脑，然后点击“重试安装”。仍然失败时，可以导出报告。')),
+         ('FreeVideo uses Windows PowerShell to inspect this computer, but Windows PowerShell could not start. Restart the computer, then click "Retry installation". Send us the report and we\'ll tune FreeVideo for your device.',
+          'FreeVideo 要用 Windows PowerShell 检查这台电脑，但 Windows PowerShell 未能启动。请重启电脑，然后点击“重试安装”。把报告发给我们，我们会针对你的设备专门优化。')),
         (r'\[CUDA_INIT_FAILED\]', 'gpu-cuda-init',
          ('CUDA could not start on this GPU', 'CUDA 未能在这张显卡上启动'),
-         ('The NVIDIA driver is installed. Restart the computer, then open FreeVideo again. If it still fails, export the report.',
-          'NVIDIA 显卡驱动已安装。请重启电脑，然后重新打开 FreeVideo。仍然失败时，可以导出报告。')),
+         ('The NVIDIA driver is installed. Restart the computer, then open FreeVideo again. Send us the report and we\'ll tune FreeVideo for your device.',
+          'NVIDIA 显卡驱动已安装。请重启电脑，然后重新打开 FreeVideo。把报告发给我们，我们会针对你的设备专门优化。')),
         (r'CURL_REPAIR_(?:TIMEOUT|HTTP|TLS|DNS|FAILED|PROXY_UNSUPPORTED|PROXY_MISSING|REDIRECT|SIZE|INTEGRITY)', 'download-tool-network',
          ('The download tool could not be prepared', '下载工具自动补齐失败'),
-         ('Check the connection mode in Downloads and retry. Export the report for the source, route and failure code.',
-          '请在“下载”里检查连接方式后重试。')),
+         ('Check the connection mode in Downloads and retry. Send us the report and we\'ll tune FreeVideo for your device.',
+          '请在“下载”里检查连接方式后重试。把报告发给我们，我们会针对你的设备专门优化。')),
         (r'CURL_START_DENIED|CURL_REPAIR_STORAGE', 'download-tool-access',
          ('Windows blocked the download tool', '下载工具启动或保存被拒绝'),
-         ('Check folder permissions and Windows Security protection history, then retry. Export the report for the Windows error code.',
-          '请检查安装目录的权限，并查看 Windows 安全中心的保护历史记录，然后重试。')),
+         ('Check folder permissions and Windows Security protection history, then retry. Send us the report and we\'ll tune FreeVideo for your device.',
+          '请检查安装目录的权限，并查看 Windows 安全中心的保护历史记录，然后重试。把报告发给我们，我们会针对你的设备专门优化。')),
         (r'CURL_[A-Z_]+|Windows curl\.exe was not found', 'download-tool',
          ('The download tool is unavailable', '下载工具不可用'),
-         ('Retry installation to repair the tool automatically. If it still fails, export the report for the complete tool diagnostics.',
-          '请点“重试安装”，启动器会自动修复下载工具。仍然失败时，可以导出报告。')),
-        (r'ComfyUI is still running a job', 'busy',
+         ('Retry installation to repair the tool automatically. Send us the report and we\'ll tune FreeVideo for your device.',
+          '请点“重试安装”，启动器会自动修复下载工具。把报告发给我们，我们会针对你的设备专门优化。')),
+        (r'FreeVideo is still running a job', 'busy',
          ('A video is still generating', '还有视频正在生成'),
          ('The update is installed. Click Connect again after the job finishes to restart FreeVideo with it.',
           '更新已装好。等当前任务完成后点“重新连接”，FreeVideo 会重启并使用新版。')),
@@ -1634,8 +1665,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         # network.PackageResolutionError: every source answered that the versions do not fit this computer.
         (r'Required packages cannot be installed on this computer', 'package-resolution',
          ('No version of the required packages is available for this computer', '所需的软件包没有适用于这台电脑的版本'),
-         ('Switching the download source or connection mode gives the same result. Choose "Export report", then "Report a problem", and attach the report.',
-          '更换下载源或连接方式后结果相同。请先点击“导出报告”，再点击“提交问题”并附上报告。')),
+         ('Switching the download source or connection mode gives the same result. Send us the report and we\'ll tune FreeVideo for your device.',
+          '更换下载源或连接方式后结果相同。把报告发给我们，我们会针对你的设备专门优化。')),
         (r'Model download paused|unexpected-transfer-size|ConnectionError|ConnectTimeout|ReadTimeout|HTTP probe failed|Could not resolve host|SSL certificate|Every download source failed|All Git sources failed|All package sources failed|Python download failed on every route', 'download',
          ('Download interrupted', '下载已中断'),
          ('Check your network or change the source or connection mode in Settings → Downloads, then retry.', '检查网络，或在“设置 → 下载”中切换下载源、连接模式后重试。')),
@@ -1652,8 +1683,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         (FILE_IN_USE, 'file-in-use',
          ('A file is in use by another program', '文件被其他程序占用'),
          ('Security software or another program is holding a file that setup needs. Wait a moment and click Retry installation; '
-          'if it happens again, allow the FreeVideo folder in the security software.',
-          '安全软件或其他程序正在占用安装所需的文件。请稍候后点“重试安装”；仍然失败时，请在安全软件中允许 FreeVideo 所在的文件夹。')),
+          'if it happens again, allow the FreeVideo install location in the security software.',
+          '安全软件或其他程序正在占用安装所需的文件。请稍候后点“重试安装”；仍然失败时，请在安全软件中允许 FreeVideo 的安装位置。')),
         # Windows' Python launcher: the environment's python.exe is there but the interpreter it forwards to is gone.
         (ORPHANED_PYTHON, 'environment-python-orphaned',
          ('The FreeVideo Python environment cannot start', 'FreeVideo 的 Python 环境无法启动'),
@@ -1662,17 +1693,17 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
           '运行环境所依赖的 Python 程序已经不在，可能被安全软件或清理工具删除。请点“重试安装”，FreeVideo 会重新建立运行环境。')),
         (ENVIRONMENT_PYTHON_REMOVED, 'environment-python-removed',
          ('A program file is missing', '缺少一个程序文件'),
-         ('It may have been quarantined by security software. Restore the file or allow the FreeVideo folder, '
+         ('It may have been quarantined by security software. Restore the file or allow the FreeVideo install location, '
           'then click "Retry installation".',
-          '可能已被安全软件隔离。恢复这个文件或允许 FreeVideo 所在的文件夹后，点“重试安装”。')),
+          '可能已被安全软件隔离。恢复这个文件或允许 FreeVideo 的安装位置后，点“重试安装”。')),
         # uv could not start an environment's Python and Windows answered "access denied". The error code
         # is matched, not the text, which Windows writes in the system language.
         (PYTHON_START_DENIED + '|' + re.escape(MANAGED_PYTHON_NO_ANSWER), 'python-start-denied',
          ('Windows refused to run the Python program', 'Windows 拒绝运行 Python 程序'),
          ('Security software or a Windows protection feature is blocking the Python file of the FreeVideo environment. '
-          'Allow the FreeVideo folder there (for Windows Security: Virus & threat protection → Manage ransomware protection → '
+          'Allow the FreeVideo install location there (for Windows Security: Virus & threat protection → Manage ransomware protection → '
           'Controlled folder access, and the exclusions list), then click Retry installation.',
-          '安全软件或 Windows 的保护功能拦截了 FreeVideo 运行环境中的 Python 文件。请在其中允许 FreeVideo 所在的文件夹'
+          '安全软件或 Windows 的保护功能拦截了 FreeVideo 运行环境中的 Python 文件。请在其中允许 FreeVideo 的安装位置'
           '（Windows 安全中心：病毒和威胁防护 → 管理勒索软件防护 → 受控文件夹访问，以及排除项），然后点“重试安装”。')),
         # Windows refuses unsigned files under Smart App Control: PyTorch's DLLs, or the loader files Triton builds on
         # this computer. Reinstalling changes nothing, and it has no exception for one program.
@@ -1775,6 +1806,20 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                     version, model = found.groups()
                     detail = fill(DETECTED_DRIVER[zh], dict(model=model, version=version))
                     return dict(title=title[zh], detail=detail + '\n' + action[zh], action='', kind=kind)
+            if kind in ('download', 'model-source'):
+                # A setup that stopped on its network names the step first; the cause and the next step follow.
+                failed = re.search(r'^Failed step: ([\w.-]+) \(exit code (-?\w+)\)', text, re.M)
+                name = _step_name(failed.group(1), zh) if failed else ''
+                if not failed and re.search(r'Model download paused|download source failed for \S+\.(?:safetensors|pt|pth|bin|gguf|npz|npy)\b', text):
+                    # The video model's own step has no step line; it names itself the same way.
+                    name = ('Downloading video model', '下载视频模型')[zh]
+                if name:
+                    if not failed:
+                        # No step line to carry the next step: it stays the card's own action.
+                        return dict(title=('The step "%s" did not finish', '“%s”这一步未完成')[zh] % name,
+                                    detail=title[zh], action=action[zh], kind=kind, step=True)
+                    return dict(title=('The step "%s" did not finish', '“%s”这一步未完成')[zh] % name,
+                                detail=title[zh] + '\n' + action[zh], action='', kind=kind)
             return dict(title=title[zh], detail=detail, action=action[zh], kind=kind)
     # Validation messages are already actionable. Show the cause, not a stack
     # trace or a guessed hardware diagnosis, and leave long details expandable.
@@ -1803,7 +1848,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         # The internal step id never reaches the card; the exit code stays in the technical details.
         name = _step_name(step.group(1), zh)
         if name:
-            title = ('“%s”这一步未完成' if zh else 'The step "%s" did not finish') % name
+            title = ('The step "%s" did not finish', '“%s”这一步未完成')[zh] % name
         # The step's own line is internal. The last other error line is raw text, so it shows only
         # when it has a known sentence in this language; otherwise it stays in the technical details.
         other = [line for line in causes if not line.startswith(('Failed step:', 'Setup failed:'))]
@@ -1867,42 +1912,42 @@ PYTHON_FILE_BLOCKED_TITLE = {
     'in-use': ('A file was in use during setup', '安装中的文件被其他程序占用'),
 }
 PYTHON_FILE_BLOCKED = {
-    'denied': ('Security software or a Windows protection feature did not let setup write a file into the FreeVideo folder.',
-               '安全软件或 Windows 的保护功能不允许安装程序把文件写入 FreeVideo 所在的文件夹。'),
-    'in-use': ('Another program kept a file in the FreeVideo folder open, so setup could not write it.',
-               '其他程序占用了 FreeVideo 文件夹中的文件，安装程序无法写入。'),
+    'denied': ('Security software or a Windows protection feature did not let setup write a file into the FreeVideo install location.',
+               '安全软件或 Windows 的保护功能不允许安装程序把文件写入 FreeVideo 的安装位置。'),
+    'in-use': ('Another program kept a file in the FreeVideo install location open, so setup could not write it.',
+               '其他程序占用了 安装位置中的文件，安装程序无法写入。'),
     'threat': ('Security software reported a file as a threat and stopped setup from writing it.',
                '安全软件把一个文件报为威胁，阻止了安装程序写入。'),
-    'policy': ('A policy on this computer does not allow setup to write files into the FreeVideo folder.',
-               '这台电脑上的策略不允许安装程序把文件写入 FreeVideo 所在的文件夹。'),
+    'policy': ('A policy on this computer does not allow setup to write files into the FreeVideo install location.',
+               '这台电脑上的策略不允许安装程序把文件写入 FreeVideo 的安装位置。'),
     'smart-app-control': ('Smart App Control in Windows stopped setup from writing a file.',
                           'Windows 的“智能应用控制”阻止了安装程序写入文件。'),
 }
 # Windows Security's menu names as Microsoft's support pages give them (zh-CN: 病毒和威胁防护, 保护历史记录).
 PYTHON_FILE_BLOCKED_NEXT = {
-    'denied': ('Allow the FreeVideo folder in the security software (for Windows Security: Virus & threat protection → Manage '
+    'denied': ('Allow the FreeVideo install location in the security software (for Windows Security: Virus & threat protection → Manage '
                'ransomware protection → Controlled folder access, and the exclusions list), then choose "Retry installation". '
                'You can also install FreeVideo in another folder.',
-               '请在安全软件中允许 FreeVideo 所在的文件夹（Windows 安全中心：病毒和威胁防护 → 管理勒索软件防护 → 受控文件夹访问，'
+               '请在安全软件中允许 FreeVideo 的安装位置（Windows 安全中心：病毒和威胁防护 → 管理勒索软件防护 → 受控文件夹访问，'
                '以及排除项），然后点击“重试安装”。也可以把 FreeVideo 安装到其他文件夹。'),
     'threat': ('Allow the file in the security software (for Windows Security: Virus & threat protection → Protection history, '
-               'select the entry and allow it) and add the FreeVideo folder to the exclusions, then choose "Retry installation".',
+               'select the entry and allow it) and add the FreeVideo install location to the exclusions, then choose "Retry installation".',
                '请在安全软件中允许这个文件（Windows 安全中心：病毒和威胁防护 → 保护历史记录，选中这条记录后允许），'
-               '并把 FreeVideo 所在的文件夹加入排除项，然后点击“重试安装”。'),
-    'in-use': ('Close the programs that may be using files in the FreeVideo folder, or restart the computer, then choose '
+               '并把 FreeVideo 的安装位置加入排除项，然后点击“重试安装”。'),
+    'in-use': ('Close the programs that may be using files in the FreeVideo install location, or restart the computer, then choose '
                '"Retry installation".',
-               '请关闭可能正在使用 FreeVideo 文件夹中文件的程序，或重新启动电脑，然后点击“重试安装”。'),
-    'policy': ('Ask the administrator of this computer to allow the FreeVideo folder, or install FreeVideo in another folder, '
+               '请关闭可能正在使用 安装位置中文件的程序，或重新启动电脑，然后点击“重试安装”。'),
+    'policy': ('Ask the administrator of this computer to allow the FreeVideo install location, or install FreeVideo in another folder, '
                'then choose "Retry installation".',
-               '请联系这台电脑的管理员允许 FreeVideo 所在的文件夹，或把 FreeVideo 安装到其他文件夹，然后点击“重试安装”。'),
+               '请联系这台电脑的管理员允许 FreeVideo 的安装位置，或把 FreeVideo 安装到其他文件夹，然后点击“重试安装”。'),
     'smart-app-control': ('Search Windows for "Smart App Control", or open Windows Security → App & browser control → Smart '
                           'App Control settings, then choose "Retry installation".',
                           '在 Windows 中搜索“智能应用控制”，或打开“Windows 安全中心 → 应用和浏览器控制 → 智能应用控制设置”，'
                           '然后点击“重试安装”。'),
 }
 # The way to send a failure to us, by the launcher's own button names (Main.qml: "Export report", "Report a problem").
-REPORT_STEP = ('If it fails again, select "Export report", then select "Report a problem" and attach the report.',
-               '仍然失败时，请先点击“导出报告”，再点击“提交问题”并附上报告。')
+REPORT_STEP = ('Send us the report and we\'ll tune FreeVideo for your device.',
+               '把报告发给我们，我们会针对你的设备专门优化。')
 UNKNOWN_NEXT_STEP = ('Try again. ' + REPORT_STEP[0], '请重试。' + REPORT_STEP[1])
 
 

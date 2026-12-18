@@ -31,7 +31,7 @@ export const CHAPTERS = [
     {id: 'longer', anchor: '[data-view="editor"]', target: dialog => tabsOrLength(dialog), added: true,
         title: ['Longer and more', '更长、更完整'],
         en: 'A longer duration is made in parts; extend part by part in Edit, or let Autopilot film it.',
-        zh: '填更长的时长会自动分段；也可以到剪辑视图逐段接续，或交给 AI 全自动拍完。'},
+        zh: '填更长的时长会自动分段；也可以到剪辑视图逐段接着生成，或交给 AI 全自动拍完。'},
     {id: 'editor-timeline', group: 'editor', anchor: '[data-fv-guide="editor-timeline"]', added: true, title: ['Drag it in', '拖进来'],
         en: 'Drag a video here.', zh: '把视频拖到这里。'},
     {id: 'editor-empty', group: 'editor', anchor: '.fv-ed-track-row[data-track="v1"]', added: true, ghost: true, title: ['Lengthen or add', '拉长或新增'],

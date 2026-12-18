@@ -1,6 +1,8 @@
 // Picture size: any area inside the model's range at the chosen shape, in steps of 32 pixels. "Standard" and
-// "High" are two quick points on the scale, not the only choices. The engine checks width and height, not tiers:
-// H3 Image takes 4 to 16 MP (each side 256 to 8192), Qwen-Image 2.1 and MOSS-Image take each side 256 to 2048.
+// "High" are two quick points on the scale, not the only choices. The engine checks width and height, not tiers.
+// Each model is limited by the pixels its maker lists, not by a side length: H3 Image 4 to 16 MP, Qwen-Image 2.1 up
+// to 2400 × 1792, MOSS-Image up to 4 MP (2048 × 2048). A side is at least 256, so the longest side a model can reach
+// is its area over 256, and no side passes what a picture can be saved with (image_model.MOST_SIDE, 65472).
 import { createFrameChip } from './glass/frame_picker.js';
 import { el, t, tip } from './image_view_ui.js';
 
@@ -8,11 +10,11 @@ export const SNAP = 32;
 export const MP = 1e6;
 export const H3 = 'minimax-h3-image', QWEN = 'qwen-image-2.1-turbo', MOSS = 'moss-image-sft';
 export const RANGES = Object.freeze({
-    [H3]: Object.freeze({minArea: 2048 * 2048, maxArea: 4096 * 4096, minSide: 256, maxSide: 8192, step: .5 * MP,
+    [H3]: Object.freeze({minArea: 2048 * 2048, maxArea: 4096 * 4096, minSide: 256, maxSide: 65472, step: .5 * MP,
         presets: Object.freeze({standard: 2048 * 2048, high: 4096 * 4096})}),
-    [QWEN]: Object.freeze({minArea: 0, maxArea: Infinity, minSide: 256, maxSide: 2048, step: .1 * MP,
+    [QWEN]: Object.freeze({minArea: 0, maxArea: 2400 * 1792, minSide: 256, maxSide: 16800, step: .1 * MP,
         presets: Object.freeze({standard: 1024 * 1024, high: 1280 * 1280})}),
-    [MOSS]: Object.freeze({minArea: 0, maxArea: 2048 * 2048, minSide: 256, maxSide: 2048, step: .1 * MP,
+    [MOSS]: Object.freeze({minArea: 0, maxArea: 2048 * 2048, minSide: 256, maxSide: 16384, step: .1 * MP,
         presets: Object.freeze({standard: 1024 * 1024, high: 2048 * 2048})}),
 });
 export const RATIOS = Object.freeze(['1:1', '4:3', '3:4', '16:9', '9:16', '3:2', '2:3']);
@@ -138,8 +140,8 @@ export function sizePicker({onChange, onPreview = () => {}}) {
         shapes.push({id: 'same', label: t('Match image', '跟随图片'), ratio: null, thumb: next.ref?.url});
         // The two quick sizes, named by their megapixels (4M, 16M) as in the creation panel.
         const sizes = ['standard', 'high'].map(name => ({pixels: range.presets[name] / PX}));
-        // The panel opens upwards, so it never covers Generate under the column.
-        const made = createFrameChip({t, placement: 'above', shapes, sizes, sizeFor: (ratio, pixels) => sizeFor(next.model, ratio, pixels * PX),
+        // The panel opens where placePop puts it (under the key when it fits), never over Generate under the column.
+        const made = createFrameChip({t, shapes, sizes, sizeFor: (ratio, pixels) => sizeFor(next.model, ratio, pixels * PX),
             custom: {min: limits.min / PX, max: limits.max / PX, step: range.step / PX, minSide: range.minSide, maxSide: range.maxSide, snap: SNAP, lock: true},
             onChange: handle, onPreview: preview});
         const all = sel => [...made.pop.querySelectorAll(sel)];

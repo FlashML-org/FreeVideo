@@ -307,7 +307,7 @@ dialog.fv-studio.fv-autopilot:not([open]){display:none!important}
 .fv-autopilot .fv-chat-head-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fv-fs-3,16px);font-weight:600;line-height:24px;color:var(--ap-fg)}
 .fv-autopilot .fv-chat-head-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fv-fs-1,12px);line-height:16px;color:var(--ap-fg3);font-variant-numeric:tabular-nums}
 .fv-autopilot .fv-chat-head-sub:empty{display:none}
-.fv-autopilot .fv-chat-scroll{grid-row:2;margin:0 calc(-1 * var(--fv-sp-24,24px));padding:var(--fv-sp-16,16px) var(--fv-sp-24,24px) var(--fv-sp-64,64px);scrollbar-width:thin;scrollbar-color:var(--ap-line2) transparent;
+.fv-autopilot .fv-chat-scroll{grid-row:2;margin:0 calc(-1 * var(--fv-sp-24,24px));padding:var(--fv-sp-16,16px) var(--fv-sp-24,24px) var(--fv-sp-64,64px);scrollbar-width:thin;scrollbar-color:var(--fv-scroll) transparent;
   -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 16px,#000 calc(100% - 24px),transparent 100%);mask-image:linear-gradient(to bottom,transparent 0,#000 16px,#000 calc(100% - 24px),transparent 100%)}
 .fv-autopilot .fv-chat-log{max-width:var(--ap-max);gap:var(--fv-sp-24,24px)}
 .fv-autopilot .fv-chat-dock{grid-row:3;position:relative;z-index:2;justify-self:center;width:100%;max-width:var(--ap-max)}

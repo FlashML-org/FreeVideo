@@ -1,5 +1,7 @@
 """Shape-selected projection and token slices for the native Mac encoder.
 
+Hooks the FreeVideo text encoder's own layers (``text_encoder.layers``: dense and NVFP4 linear layers, MLP).
+
 No allocator queries or precision changes. The 3 GiB pool's explicit tensor
 ledger reserves <1 GiB for surrounding H3 state, 256 MiB for MLP activations,
 128 MiB for a projection (including its assembled output), and 256 MiB for
@@ -20,6 +22,23 @@ REFERENCE_POOL_BYTES = 3 * 2**30
 # Output rows of one slice never drop below this, however large the assembled
 # output is: one row per slice means one decode, fence and cache release each.
 MIN_SLICE_ROWS = 256
+
+
+def nvfp4_source(module):
+    """The stored NVFP4 weight of a text encoder ``NVFP4Linear`` in the shape the host and Metal decoders read.
+
+    ``_qdata`` is the packed [rows, columns / 2] uint8 weight, ``_params`` the block scales (cuBLAS tiled layout),
+    the tensor scale and the logical shape. Nothing is copied."""
+    from types import SimpleNamespace
+    return SimpleNamespace(_qdata=module.weight.data, _params=SimpleNamespace(
+        block_scale=module.weight_scale.data, scale=module.weight_scale_2.data,
+        orig_shape=(module.out_features, module.in_features), transposed=False))
+
+
+def smooth(module, input):
+    """AWQ input smoothing: the layer's per-input-feature factor, applied in the activation's dtype."""
+    factor = getattr(module, 'pre_quant_scale', None)
+    return input if factor is None else input * factor.data.to(device=input.device, dtype=input.dtype)
 
 
 def pool_scale(pool_bytes):
@@ -140,11 +159,11 @@ class _Restore:
 
 def install(linears, layers, *, decoder, quantized_type, backend, guard, release, reader_stats,
             pool_bytes=None):
-    """Select before the native forward looks up its projection/MLP callable.
+    """Select before the layer's forward looks up its projection/MLP callable.
 
-    Below the thresholds do not assign anything: the fourth-version weight
-    reader and vendor MLP function objects remain intact. MLP selection occurs
-    at the parent layer because Module reads its own forward before pre-hooks.
+    Below the thresholds do not assign anything: the weight reader's forward
+    and the MLP's own forward remain intact. MLP selection occurs at the
+    parent layer because Module reads its own forward before pre-hooks.
     """
     pool = pool_scale(pool_bytes)
     stats = dict(pool_scale=pool, linear_sliced_calls=0, linear_slices=0, mlp_sliced_calls=0, mlp_slices=0,
@@ -161,68 +180,54 @@ def install(linears, layers, *, decoder, quantized_type, backend, guard, release
             print(json.dumps(dict(event='encoder_' + kind + '_slices', **selected)), flush=True)
 
     def install_linear(module):
-        restore = _Restore(module, 'forward_comfy_cast_weights')
-        active = False
+        # A module's forward is read before its pre-hooks run, so the selector is the forward itself: it
+        # runs the forward the module had (the weight reader's, or the layer's own) below the thresholds.
+        restore = _Restore(module, 'forward')
+        original = module.forward
+        quantized = isinstance(module, quantized_type)
 
-        def before(module, args, kwargs):
-            nonlocal active
-            x = args[0] if args else kwargs['input']
-            quantized = isinstance(module.weight, quantized_type)
-            columns = module.weight._qdata.shape[1] * 2 if quantized else None
-            selected = linear_plan(math.prod(x.shape[:-1]), module.in_features,
-                                   module.out_features, x.element_size(), packed_columns=columns,
-                                   packed_rows=module.weight._qdata.shape[0] if quantized else None,
+        def forward(module, input, *args, **kwargs):
+            import torch
+            columns = module.weight.shape[1] * 2 if quantized else None
+            selected = linear_plan(math.prod(input.shape[:-1]), module.in_features,
+                                   module.out_features, input.element_size(), packed_columns=columns,
+                                   packed_rows=module.weight.shape[0] if quantized else None,
                                    pool=pool)
             record('linear', selected)
             if selected['mode'] == 'full':
-                return None
+                return original(input, *args, **kwargs)
+            if input.device.type != 'mps' or input.dtype != torch.float32:
+                raise ValueError('Native H3 encoder must execute FP32 operations on MPS')
+            guard()
+            source = nvfp4_source(module) if quantized else module.weight.data
+            input = smooth(module, input)
 
-            def linear(module, input, *args, **kwargs):
-                import torch
-                if input.device.type != 'mps' or input.dtype != torch.float32:
-                    raise ValueError('Native H3 encoder must execute FP32 operations on MPS')
-                guard()
-                source = module.weight
-                if quantized and module.quant_format != 'nvfp4':
-                    raise NotImplementedError('Unsupported MPS encoder projection storage: ' + module.quant_format)
+            def load(start, stop):
+                tick = time.monotonic()
+                weight = (decoder(source, input.dtype, input.device, row_range=(start, stop))
+                          if quantized else source[start:stop].to(device=input.device, dtype=input.dtype))
+                reader_stats['weight_decode_seconds'] += time.monotonic() - tick
+                reader_stats['largest_weight_bytes'] = max(reader_stats['largest_weight_bytes'],
+                    weight.untyped_storage().nbytes())
+                stats['linear_slices'] += 1
+                return weight
 
-                def load(start, stop):
-                    tick = time.monotonic()
-                    weight = (decoder(source, input.dtype, input.device, row_range=(start, stop))
-                              if quantized else source[start:stop].to(device=input.device, dtype=input.dtype))
-                    reader_stats['weight_decode_seconds'] += time.monotonic() - tick
-                    reader_stats['largest_weight_bytes'] = max(reader_stats['largest_weight_bytes'],
-                        weight.untyped_storage().nbytes())
-                    stats['linear_slices'] += 1
-                    return weight
+            def cleanup():
+                backend.empty_cache()
+                release()
 
-                def cleanup():
-                    backend.empty_cache()
-                    release()
+            stats['linear_sliced_calls'] += 1
+            bias = None if module.bias is None else module.bias.data
+            result = sliced_linear(input, module.out_features, selected['output_rows'], load,
+                                   bias, synchronize=backend.synchronize, release=cleanup)
+            reader_stats['linear_calls'] += 1
+            return result
 
-                stats['linear_sliced_calls'] += 1
-                result = sliced_linear(input, module.out_features, selected['output_rows'], load,
-                                       module.bias, synchronize=backend.synchronize, release=cleanup)
-                reader_stats['linear_calls'] += 1
-                return result
-
-            module.forward_comfy_cast_weights = types.MethodType(linear, module)
-            active = True
-
-        def after(module, args, kwargs, output):
-            nonlocal active
-            if active:
-                restore.remove()
-                active = False
-
+        module.forward = types.MethodType(forward, module)
         handles.append(restore)
-        handles.append(module.register_forward_pre_hook(before, with_kwargs=True))
-        handles.append(module.register_forward_hook(after, with_kwargs=True, always_call=True))
 
     def install_mlp(layer):
         mlp = layer.mlp
-        if getattr(mlp, 'merged_mlp', False):
-            raise ValueError('Expected native H3 separate gate/up projections')
         original = mlp.forward
         restore = _Restore(mlp, 'forward')
         active = False
@@ -236,7 +241,7 @@ def install(linears, layers, *, decoder, quantized_type, backend, guard, release
             if selected['mode'] == 'full':
                 return None
 
-            def forward(module, input):
+            def forward(module, input, chunk=None):
                 stats['mlp_sliced_calls'] += 1
                 stats['mlp_slices'] += (input.shape[1] + selected['token_rows'] - 1) // selected['token_rows']
                 return sliced_mlp(input, selected['token_rows'], original,

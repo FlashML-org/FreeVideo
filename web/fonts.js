@@ -48,11 +48,20 @@ export function fontStack(name, {alone = false} = {}) {
 }
 export const fontCSS = (name, weight, size, options) => `${fontWeight(weight)} ${size}px ${fontStack(name, options)}`;
 
+// Where the font files are: beside this module on the ComfyUI pages; the /app page, whose modules are bundled elsewhere,
+// names its folder in its head (<meta name="freevideo-fonts" content="/app/fonts/">). The module's own address is
+// read through a variable, so a bundler does not take the files for its assets and copy them.
+const HERE = import.meta.url;
+export function fontURL(file, doc = globalThis.document) {
+    const named = doc?.querySelector?.('meta[name="freevideo-fonts"]')?.getAttribute('content');
+    return new URL(file, named ? new URL(named, doc.baseURI || globalThis.location?.href) : new URL('fonts/', HERE)).href;
+}
+
 const faces = new Map(), ready = new Set(), failed = new Set();
 function face(family, file, weight, descriptor = String(weight)) {
     const id = `${family}@${weight}`;
     if (!faces.has(id)) {
-        const url = new URL(`./fonts/${file}`, import.meta.url).href;
+        const url = fontURL(file);
         const font = new FontFace(family, `url("${url}") format("woff2")`, {weight: descriptor, style: 'normal', display: 'block'});
         document.fonts.add(font);
         // A face that failed to load is tried again next time.

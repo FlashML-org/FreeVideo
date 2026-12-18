@@ -1,12 +1,10 @@
-"""FreeVideo in ComfyUI from a Linux terminal: install once, then open, serve and stop.
+"""FreeVideo from a Linux terminal: install once, then open, serve and stop.
 
-The graphical launcher's control plane does the work: the same ComfyUI
-application and environment, the same node installation and the same startup
-checks. ComfyUI keeps running in a background service after the command
-returns, and `freevideo stop` ends it. ComfyUI itself listens on this computer
-only. Other computers reach it through an SSH tunnel, or through the
-token-protected proxy that `freevideo server --listen ADDRESS` puts in front of
-it; nothing is reachable from outside when that proxy is not running.
+The graphical launcher's control plane does the work: the same page service and the same startup checks. FreeVideo
+keeps running in a background service after the command returns, and `freevideo stop` ends it. It listens on this
+computer only. Other computers reach it through an SSH tunnel, or through the token-protected proxy that
+`freevideo server --listen ADDRESS` puts in front of it; nothing is reachable from outside when that proxy is not
+running.
 """
 import argparse
 import getpass
@@ -27,7 +25,7 @@ import time
 
 from . import execution_paths
 from .monitoring import save
-from . import engine_binding, uv_restore
+from . import engine_binding, installed_files, page_environment, uv_restore
 
 DIAGNOSE = 'If it keeps failing, run ./freevideo diagnose and send the report.'
 
@@ -39,8 +37,6 @@ UNIT = 'freevideo.service'
 WRAPPER_MARK = '# FreeVideo command, written by FreeVideo setup.'
 DESKTOP_ID = 'freevideo.desktop'
 LOOPBACK = ('127.0.0.1', 'localhost', '::1')
-NODE_PACKAGES_NOTE = ('The packages for the Agent editing tools could not be updated now; everything else works. '
-                      'FreeVideo will try again later.')
 COMMANDS = ('open', 'stop', 'status', 'restart', 'server')
 
 
@@ -80,12 +76,12 @@ def ready_machine(root):
 
 
 def installed(root):
-    """The ComfyUI this command installed for the engine at root."""
+    """What this command installed for the engine at root."""
     record = read_json(folder(root) / RECORD)
     keys = ('root', 'engine', 'source', 'python', 'url')
     if not record or not all(isinstance(record.get(k), str) and record[k] for k in keys):
         return None
-    return dict(record, separate=True)
+    return record
 
 
 def port_of(url):
@@ -102,71 +98,50 @@ def loopback(address):
         return False
 
 
-def host_setup(root, source, machine, comfy, *, download=False):
-    """Run the ComfyUI environment setup; its exit code."""
-    # The engine's Python reads the CUDA packages the ComfyUI environment must match.
-    from .installed_entry import INSTALLED_ONLY
-    code = (INSTALLED_ONLY + "import runpy;sys.path.insert(0,sys.argv.pop(1));"
-            "runpy.run_module('freevideo_engine.comfy_host',run_name='__main__')")
-    command = [machine['python'], '-B', '-c', code, str(source), '--root', str(root), '--comfy', str(comfy)]
-    if download:
-        command.append('--download-comfy')
-    env = dict(os.environ, FREEVIDEO_HOME=str(root), PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
-    for name in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'FREEVIDEO_UI_EVENTS'):
-        env.pop(name, None)
-    return execution_paths.run(command, cwd=str(root), env=env, stdin=subprocess.DEVNULL).returncode
+def files_folder(root, record):
+    """Where this installation's works, uploads and settings are: the folder it has, else FreeVideo-files in it."""
+    if record is not None:
+        return Path(record['root'])
+    comfy = Path(root) / 'ComfyUI'
+    return comfy if installed_files.is_comfyui(comfy) else Path(root) / installed_files.FOLDER
 
 
-def add_node_packages(root, source, machine, comfy, out=say):
-    """An update gave our nodes a package: add it to the environment ComfyUI already uses.
-
-    ComfyUI and generation run without it, so a failure (offline, say) never stops FreeVideo:
-    only what needs the package is not offered, and it is tried again later.
-    """
-    from .comfy_launcher_runtime import node_packages_failed, node_packages_pending
+def prepare_page(root, out=say):
+    """The small Python environment FreeVideo's page runs in. One of an earlier version still runs it when this one's
+    cannot be made now (offline, say)."""
+    if os.environ.get(page_environment.ENV) == 'off' or page_environment.python(root, current=True):
+        return
+    out('Preparing the FreeVideo page ...')
     try:
-        if not node_packages_pending(Path(root), Path(comfy)):
-            return
-        if host_setup(root, source, machine, comfy):
-            raise RuntimeError('setup failed')
-    except Exception:
-        node_packages_failed(Path(root))
-        out(NODE_PACKAGES_NOTE)
+        page_environment.ensure(root)
+    except Exception as error:
+        if page_environment.python(root) is None:
+            raise RuntimeError('The FreeVideo page could not be prepared: %s\nRun the same command again; downloaded '
+                               'files are kept. %s' % (error, DIAGNOSE)) from error
 
 
 def install(root, source, machine, port, out=say):
-    """The pinned ComfyUI in <root>/ComfyUI with its own environment, and our node in it."""
-    from .comfy_launcher_runtime import deploy, managed_python
-    from .comfy_source import new_layout
+    """This source is the one the installation runs, with its page's environment and its files folder."""
     previous = installed(root)
     switching = previous is not None and Path(previous['source']).resolve() != Path(source).resolve()
     if switching:
         from .comfy_launcher_runtime import queue_busy
-        # A ComfyUI of this installation started elsewhere (the desktop launcher) has no service lock here.
+        # A FreeVideo of this installation started elsewhere (the desktop launcher) has no service lock here.
         if previous.get('url') and queue_busy(previous['url']):
-            raise RuntimeError('ComfyUI must stop before switching the engine source; the running job is left running.')
+            raise RuntimeError('FreeVideo must stop before switching the engine source; the running job is left running.')
     if switching and stop(root, out=out):
-        raise RuntimeError('ComfyUI must stop before switching the engine source; the running job is left running.')
-    layout = new_layout(str(root))
-    comfy = Path(layout['root'])
-    python = managed_python(Path(root), comfy) if (comfy / 'main.py').is_file() else None
-    if python is None:
-        out('Installing ComfyUI for FreeVideo. This happens once; the next start takes seconds.')
-        if host_setup(root, source, machine, comfy, download=not (comfy / 'main.py').is_file()):
-            raise RuntimeError('ComfyUI could not be installed. Run the same command again to continue; '
-                               'downloaded files are kept. ' + DIAGNOSE)
-        python = managed_python(Path(root), comfy)
-        if python is None:
-            raise RuntimeError('ComfyUI was installed, but its environment is incomplete. Run the same command again. ' + DIAGNOSE)
-    else:
-        add_node_packages(root, source, machine, comfy, out)
+        raise RuntimeError('FreeVideo must stop before switching the engine source; the running job is left running.')
+    files = files_folder(root, previous)
+    prepare_page(root, out)
     if switching:
         engine_binding.rebind(root, machine, source, restore=uv_restore.restore)
-    deploy(comfy, source, root)
-    record = dict(root=str(comfy), engine=str(Path(root)), source=str(source), python=python,
+    installed_files.record(files, source, root)
+    from .comfy_launcher_runtime import kept_python
+    record = dict(root=str(files), engine=str(Path(root)), source=str(source),
+                  python=kept_python(str(files), Path(root), (previous or {}).get('python'), machine) or machine['python'],
                   url='http://127.0.0.1:%d' % port)
     save(folder(root) / RECORD, record)
-    return dict(record, separate=True)
+    return record
 
 
 # --- the background service -------------------------------------------------
@@ -223,10 +198,10 @@ def service_pids(root):
 
 
 def first_free_port(start=DEFAULT_PORT, count=12):
-    """The first installation takes 8188, or the next free port when another ComfyUI already has it."""
+    """The first installation takes 8188, or the next free port when another program already has it."""
     for port in range(start, start + count):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # As ComfyUI binds.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # As the page service binds.
             try:
                 probe.bind(('127.0.0.1', port))
                 return port
@@ -282,12 +257,13 @@ def request(url, *, headers=None, timeout=3):
 
 
 def start_proxy(record, *, listen, port, upstream, token_file, tls, hop_secret=None):
-    """Run the access proxy with ComfyUI's Python, which brings aiohttp."""
+    """Run the access proxy with the page's Python, which brings aiohttp."""
     from . import processes
     from .installed_entry import INSTALLED_ONLY
     code = (INSTALLED_ONLY + "import runpy;sys.path.insert(0,sys.argv.pop(1));"
             "runpy.run_module('freevideo_engine.access_proxy',run_name='__main__')")
-    command = [record['python'], '-B', '-c', code, record['source'], '--listen', listen, '--port', str(port),
+    python = page_environment.python(record['engine']) or record['python']
+    command = [python, '-B', '-c', code, record['source'], '--listen', listen, '--port', str(port),
                '--upstream', upstream, '--token-file', str(token_file)]
     if tls:
         command += ['--tls-cert', str(tls[0]), '--tls-key', str(tls[1])]
@@ -309,6 +285,37 @@ def start_proxy(record, *, listen, port, upstream, token_file, tls, hop_secret=N
                                stdout=output, stderr=subprocess.STDOUT, start_new_session=True, supervise=True)
 
 
+def network_address():
+    """This machine's address on its network, or '' when it has none (nothing is sent)."""
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(('192.0.2.1', 9))
+            found = probe.getsockname()[0]
+    except OSError:
+        return ''
+    return '' if found.startswith('127.') or found == '0.0.0.0' else found
+
+
+def _check_from_network_address(scheme, port, secret):
+    """A device on the network reaches the proxy by this machine's network address, with that address as its Host: the
+    service behind the proxy must answer it. Only an answer that is not 200 fails; no connection (a firewall, no
+    network) is not this check's to judge."""
+    found = network_address()
+    if not found:
+        return
+    try:
+        answered = request('%s://%s:%d%s' % (scheme, found, port, SERVICE_ROUTE), headers={'Authorization': 'Bearer ' + secret})
+    except OSError:
+        return
+    if answered != 200:
+        raise RuntimeError('The access proxy was refused by the service behind it for requests from this machine\'s network address (status %s).' % answered)
+
+
+# FreeVideo's own page service answers this one itself, without its engine or any job (page_service.service).
+SERVICE_ROUTE = '/freevideo/service'
+
+
 def check_proxy(proxy, *, scheme, port, secret, timeout=30):
     """Refuse to serve unless requests without the token are turned away."""
     base = '%s://127.0.0.1:%d' % (scheme, port)
@@ -317,19 +324,20 @@ def check_proxy(proxy, *, scheme, port, secret, timeout=30):
         if proxy.poll() is not None:
             raise RuntimeError('The access proxy stopped while starting; see %s.' % 'launcher/access-proxy.log')
         try:
-            refused = request(base + '/system_stats')
-            allowed = request(base + '/system_stats', headers={'Authorization': 'Bearer ' + secret})
+            refused = request(base + SERVICE_ROUTE)
+            allowed = request(base + SERVICE_ROUTE, headers={'Authorization': 'Bearer ' + secret})
         except OSError:
             time.sleep(.3)
             continue
         if refused == 401 and allowed == 200:
+            _check_from_network_address(scheme, port, secret)
             return
-        raise RuntimeError('The access proxy did not protect ComfyUI (status %s without the token, %s with it).' % (refused, allowed))
+        raise RuntimeError('The access proxy did not protect FreeVideo (status %s without the token, %s with it).' % (refused, allowed))
     raise RuntimeError('The access proxy did not start within %d s.' % timeout)
 
 
 def serve(root, *, port=DEFAULT_PORT, listen='127.0.0.1', tls=None):
-    """Run ComfyUI until stopped. Exactly one service per installation."""
+    """Run FreeVideo until stopped. Exactly one service per installation."""
     from .comfy_launcher_runtime import Controller
     root = Path(root).resolve()
     state_file = folder(root) / STATE
@@ -348,7 +356,7 @@ def serve(root, *, port=DEFAULT_PORT, listen='127.0.0.1', tls=None):
         try:
             record = installed(root)
             if record is None:
-                raise RuntimeError('ComfyUI is not installed for this installation yet. Run freevideo once to install it.')
+                raise RuntimeError('FreeVideo has not been opened in this installation yet. Run freevideo once.')
             proxied = not loopback(listen)
             internal = free_port() if proxied else port
             controller = Controller(Path(record['source']))
@@ -372,15 +380,15 @@ def serve(root, *, port=DEFAULT_PORT, listen='127.0.0.1', tls=None):
                 raise RuntimeError('Port %d is in use by another program. Start FreeVideo on another port, for '
                                    'example: freevideo open --port %d' % (internal, internal + 2)) from None
             if controller.state.get('status') == 'restart-required':
-                raise RuntimeError('Another ComfyUI already uses port %d. Stop it, or start FreeVideo on another port, '
+                raise RuntimeError('FreeVideo is already open in another program on port %d. Close it first, or start this one on another port, '
                                    'for example: freevideo open --port %d' % (internal, internal + 2))
             if controller.state.get('status') != 'open':
-                raise RuntimeError(controller.state.get('error') or 'ComfyUI did not open')
+                raise RuntimeError(controller.state.get('error') or 'FreeVideo did not open')
             local = 'http://127.0.0.1:%d' % internal
             state.update(url=local, source_stamp=stamp, comfy_log=str(controller.server_log or ''),
                          owned=controller.owns_server())
             if not controller.owns_server():
-                # Our nodes already run in a ComfyUI started elsewhere, such as the desktop launcher.
+                # FreeVideo of this installation is already open elsewhere, such as from the desktop launcher.
                 save(state_file, dict(state, status='external'))
                 return 0
             if proxied:
@@ -394,10 +402,10 @@ def serve(root, *, port=DEFAULT_PORT, listen='127.0.0.1', tls=None):
             while not stopping.wait(1):
                 if controller.server is None or controller.server.poll() is not None:
                     from .failure_details import startup_failure
-                    raise RuntimeError(startup_failure('ComfyUI stopped.', Path(controller.server_log),
+                    raise RuntimeError(startup_failure('FreeVideo stopped.', Path(controller.server_log),
                                                        exit_code=getattr(controller.server, 'returncode', None)))
                 if proxy is not None and proxy.poll() is not None:
-                    raise RuntimeError('The access proxy stopped; ComfyUI was stopped with it. See launcher/access-proxy.log.')
+                    raise RuntimeError('The access proxy stopped; FreeVideo was stopped with it. See launcher/access-proxy.log.')
             save(state_file, dict(state, status='stopped', stopped=time.time()))
             return 0
         except BaseException as error:
@@ -443,14 +451,14 @@ def wait_until_open(root, process, *, timeout=300, out=say):
     deadline = time.monotonic() + timeout
     shown = time.monotonic()
     interval = 15 if sys.stdout.isatty() else 30  # A log file gets a sign of life too, less often than a terminal.
-    out('Starting ComfyUI ...')
+    out('Starting FreeVideo ...')
     while time.monotonic() < deadline:
         state = read_json(state_file) or {}
         mine = state.get('pid') == process.pid
         if mine and state.get('status') in ('open', 'external'):
             return state
         if mine and state.get('status') == 'failed':
-            raise RuntimeError(state.get('error') or 'ComfyUI could not start.')
+            raise RuntimeError(state.get('error') or 'FreeVideo could not start.')
         if process.poll() is not None:
             raise RuntimeError(state.get('error') if mine and state.get('error') else
                                'The FreeVideo service stopped while starting. See %s. %s' % (folder(root) / 'service.log', DIAGNOSE))
@@ -458,7 +466,7 @@ def wait_until_open(root, process, *, timeout=300, out=say):
             shown = time.monotonic()
             out('  still starting (%d s) ...' % (timeout - (deadline - time.monotonic())))
         time.sleep(.3)
-    raise RuntimeError('ComfyUI is still starting after %d s. See %s. %s' % (timeout, folder(root) / 'service.log', DIAGNOSE))
+    raise RuntimeError('FreeVideo is still starting after %d s. See %s. %s' % (timeout, folder(root) / 'service.log', DIAGNOSE))
 
 
 def respawn(root, state, *, port=None):
@@ -475,7 +483,7 @@ def stop(root, *, force=False, out=say):
         out('FreeVideo is not running.')
         return 0
     if not force and state.get('url') and queue_busy(state['url']):
-        out('ComfyUI is running a job. Run freevideo stop again after it finishes, or freevideo stop --force to stop it now.')
+        out('FreeVideo is running a job. Run freevideo stop again after it finishes, or freevideo stop --force to stop it now.')
         return 1
     pids = service_pids(root)
     for pid in pids:
@@ -565,12 +573,13 @@ def qr_lines(link):
 
 
 def describe(root, state, *, browser_opened=False, out=say):
-    url = state['url'] + '/?freevideo=launch'
+    from .app_entry import APP_PAGE as page
+    url = state['url'] + page
     access = state.get('access')
     if access:
         secret = token(root)
         out('FreeVideo is running. Open it from another computer with:')
-        links = ['%s/?freevideo=launch&token=%s' % (host_url(access['scheme'], address, access['port']), secret)
+        links = ['%s%s&token=%s' % (host_url(access['scheme'], address, access['port']), page, secret)
                  for address in addresses(state.get('listen', ''))]
         for link in links:
             out('  ' + link)
@@ -588,7 +597,7 @@ def describe(root, state, *, browser_opened=False, out=say):
             port = port_of(state['url'])
             out('Only this computer can connect. From your own computer, run:')
             out('  ssh -N -L %d:127.0.0.1:%d %s' % (port, port, ssh_target()))
-            out('then open http://127.0.0.1:%d/?freevideo=launch in your browser.' % port)
+            out('then open http://127.0.0.1:%d%s in your browser.' % (port, page))
             out('To connect from your local network instead: freevideo server --listen 0.0.0.0')
     if unit_path().exists():
         out('It starts with your user session; to stop that: freevideo server --disable')
@@ -624,16 +633,43 @@ def write_wrapper(root, source, *, home=None):
     return dict(status='created', path=str(path), on_path=on_path)
 
 
+PROJECT_MIME = 'application/x-freevideo-project'
+PROJECT_MIME_XML = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+                    '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">\n'
+                    '  <mime-type type="%s">\n    <comment>FreeVideo project</comment>\n'
+                    '    <comment xml:lang="zh_CN">FreeVideo 项目</comment>\n'
+                    '    <glob pattern="*.fvproj"/>\n  </mime-type>\n</mime-info>\n' % PROJECT_MIME)
+
+
+def register_project_type(data):
+    """Name .fvproj files for the desktop (shared-mime-info), so the menu entry can open them. Best effort: a
+    desktop without update-mime-database still opens FreeVideo from the menu."""
+    path = Path(data) / 'mime' / 'packages' / 'freevideo-project.xml'
+    try:
+        if path.is_file() and path.read_text(encoding='utf-8') == PROJECT_MIME_XML:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(PROJECT_MIME_XML, encoding='utf-8')
+        tool = shutil.which('update-mime-database')
+        if tool:
+            subprocess.run([tool, str(Path(data) / 'mime')], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=30, check=False)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def write_desktop_entry(root, source, *, home=None):
     """An application-menu entry on Linux desktops; servers have no menu to add it to."""
     data = Path(os.environ.get('XDG_DATA_HOME') or Path(home or Path.home()) / '.local' / 'share')
     path = data / 'applications' / DESKTOP_ID
     icon = Path(source) / 'freevideo_engine' / 'assets' / 'icon.png'
     from .desktop_shortcut import desktop_quote
-    entry = ' '.join(desktop_quote(p) for p in command_line(root, source) + ['open'])
-    content = ('[Desktop Entry]\nType=Application\nName=FreeVideo\nComment=Create videos with FreeVideo in ComfyUI\n'
-               'Comment[zh_CN]=在 ComfyUI 中用 FreeVideo 生成视频\nExec=%s\nIcon=%s\nTerminal=false\n'
-               'Categories=AudioVideo;Video;Graphics;\nStartupNotify=false\n' % (entry, icon))
+    entry = ' '.join(desktop_quote(p) for p in command_line(root, source) + ['open']) + ' %f'
+    content = ('[Desktop Entry]\nType=Application\nName=FreeVideo\nComment=Create videos with FreeVideo\n'
+               'Comment[zh_CN]=用 FreeVideo 生成视频\nExec=%s\nIcon=%s\nTerminal=false\n'
+               'Categories=AudioVideo;Video;Graphics;\nMimeType=%s;\nStartupNotify=false\n' % (entry, icon, PROJECT_MIME))
+    register_project_type(data)
     try:
         if path.is_file() and path.read_text(encoding='utf-8') == content:
             return dict(status='present', path=str(path))
@@ -664,8 +700,8 @@ def ensure_installed(root, port, out=say):
     machine = ready_machine(root)
     if machine is None:
         # ./setup.sh also installs the system tools it needs, then continues here.
-        raise RuntimeError('FreeVideo is not set up in %s yet. Run ./setup.sh: it installs FreeVideo and ComfyUI, '
-                           'then opens FreeVideo.' % root)
+        raise RuntimeError('FreeVideo is not set up in %s yet. Run ./setup.sh: it installs FreeVideo, '
+                           'then opens it.' % root)
     if engine_binding.binding_unfinished(root) and not running(root):
         # A power loss or crash in the middle of an engine update: finish putting things back before starting.
         try:
@@ -673,21 +709,18 @@ def ensure_installed(root, port, out=say):
         except Exception:
             pass
     record = installed(root)
-    if record is None or Path(record['source']).resolve() != source or not Path(record['python']).is_file():
+    if record is None or Path(record['source']).resolve() != source:
         record = install(root, source, machine, port or (port_of(record['url']) if record else first_free_port()), out=out)
     else:
-        from .comfy_launcher_runtime import deploy
-        add_node_packages(root, source, machine, record['root'], out)
-        if not running(root):
-            engine_binding.update_idle_av(root, out=out, restore=uv_restore.restore)
-        deploy(record['root'], source, root)
+        prepare_page(root, out)
+        installed_files.record(record['root'], source, root)
         if port and port_of(record['url']) != port:
             record = dict(record, url='http://127.0.0.1:%d' % port)
-            save(folder(root) / RECORD, {k: record[k] for k in ('root', 'engine', 'source', 'python', 'url')})
+            save(folder(root) / RECORD, record)
     return root, source, record
 
 
-def open_command(root, *, port=None, browser=True, restart=False, out=say):
+def open_command(root, *, port=None, browser=True, restart=False, out=say, project=None):
     root, source, record = ensure_installed(root, port, out=out)
     shortcuts(root, source, out=out)
     state = running(root)
@@ -697,19 +730,20 @@ def open_command(root, *, port=None, browser=True, restart=False, out=say):
     if state and (restart or moved or state.get('source_stamp') != source_stamp(source)):
         from .comfy_launcher_runtime import queue_busy
         if queue_busy(state['url']) and not restart:
-            out('FreeVideo was updated; it loads the update when ComfyUI restarts after the current job '
+            out('FreeVideo was updated; it loads the update when it restarts after the current job '
                 '(freevideo restart).')
         else:
-            out('Restarting ComfyUI ...' if restart or moved else 'Restarting ComfyUI to load the updated FreeVideo ...')
+            out('Restarting FreeVideo ...' if restart or moved else 'Restarting FreeVideo to load the update ...')
             previous = state
             if stop(root, force=restart, out=lambda *_: None):
-                raise RuntimeError('ComfyUI did not stop; check freevideo status.')
+                raise RuntimeError('FreeVideo did not stop; check freevideo status.')
             state = wait_until_open(root, respawn(root, previous, port=port if moved else None), out=out)
     if state is None:
         state = wait_until_open(root, spawn(root, port=port_of(record['url'])), out=out)
     opened = False
     if browser and browser_allowed():
-        opened = open_browser(state['url'] + '/?freevideo=launch')
+        from .app_entry import page_url
+        opened = open_browser(page_url(state['url']) + ('&project=' + project if project else ''))
     describe(root, state, browser_opened=opened, out=out)
     return 0
 
@@ -728,10 +762,10 @@ def wait_for_running(root, timeout=300, absent=0., out=say):
         if state is None and time.monotonic() - started >= absent:
             previous = read_json(folder(root) / STATE) or {}
             if previous.get('status') == 'failed':
-                raise RuntimeError(previous.get('error') or 'ComfyUI could not start.')
+                raise RuntimeError(previous.get('error') or 'FreeVideo could not start.')
             return None
         time.sleep(.3)
-    raise RuntimeError('ComfyUI is still starting. Check freevideo status. ' + DIAGNOSE)
+    raise RuntimeError('FreeVideo is still starting. Check freevideo status. ' + DIAGNOSE)
 
 
 def status_command(root, out=say):
@@ -741,7 +775,7 @@ def status_command(root, out=say):
         out('FreeVideo is not set up in %s. Run ./setup.sh.' % root)
         return 1
     if record is None:
-        out('FreeVideo is set up; ComfyUI is not installed yet. Run freevideo to install and open it.')
+        out('FreeVideo is set up. Run freevideo to open it.')
         return 0
     state = running(root)
     if state is None:
@@ -750,7 +784,7 @@ def status_command(root, out=say):
         reason = (previous.get('error') or '').strip().splitlines()
         if previous.get('status') == 'failed' and reason:
             out('The last start failed: %s' % reason[0][:300])
-        out('ComfyUI: %s' % record['root'])
+        out('Creations and media: %s' % record['root'])
         return 0
     describe(root, state, out=out)
     out('Service: process %s, started %s; logs in %s' % (
@@ -787,7 +821,7 @@ def unit_text(root, source, listen, port, tls):
         'server', '--foreground', '--listen', listen, '--port', str(port)]
     if tls:
         command += ['--tls-cert', str(tls[0]), '--tls-key', str(tls[1])]
-    return ('[Unit]\nDescription=FreeVideo (ComfyUI with FreeVideo)\nAfter=network-online.target\n\n'
+    return ('[Unit]\nDescription=FreeVideo\nAfter=network-online.target\n\n'
             '[Service]\nType=simple\nExecStart=%s\nRestart=on-failure\nRestartSec=10\nTimeoutStopSec=60\n\n'
             '[Install]\nWantedBy=default.target\n') % ' '.join(systemd_quote(p) for p in command)
 
@@ -859,7 +893,7 @@ def server_command(root, *, listen='127.0.0.1', port=None, tls=None, renew=False
                   or state.get('source_stamp') != source_stamp(source)):
         from .comfy_launcher_runtime import queue_busy
         if queue_busy(state['url']) and not force:
-            out('ComfyUI is running a job. Run this again after it finishes, or add --force to restart now.')
+            out('FreeVideo is running a job. Run this again after it finishes, or add --force to restart now.')
             return 1
         stop(root, force=True, out=lambda *_: None)
         state = None
@@ -876,11 +910,13 @@ def cli(command, root, arguments, out=say):
         return 1
     parser = argparse.ArgumentParser(prog='freevideo ' + command)
     if command in ('open', 'restart', 'server'):
-        parser.add_argument('--port', type=int, help='Port for ComfyUI (default: the last one used, first %d)' % DEFAULT_PORT)
+        parser.add_argument('--port', type=int, help='Port for FreeVideo (default: the last one used, first %d)' % DEFAULT_PORT)
     if command in ('open', 'restart'):
-        parser.add_argument('--no-browser', action='store_true', help='Only start ComfyUI and print its address')
+        parser.add_argument('--no-browser', action='store_true', help='Only start FreeVideo and print its address')
+    if command == 'open':
+        parser.add_argument('project', nargs='?', type=Path, help='A FreeVideo project file (.fvproj) to open')
     if command == 'stop':
-        parser.add_argument('--force', action='store_true', help='Stop even while ComfyUI is running a job')
+        parser.add_argument('--force', action='store_true', help='Stop even while FreeVideo is running a job')
     if command == 'server':
         parser.add_argument('--listen', default='127.0.0.1', help='Address to accept connections on. The default '
                             'accepts this computer only (use an SSH tunnel); 0.0.0.0 accepts other computers with the access link.')
@@ -890,13 +926,22 @@ def cli(command, root, arguments, out=say):
         parser.add_argument('--foreground', action='store_true', help='Run in this terminal or under a service manager')
         parser.add_argument('--enable', action='store_true', help='Start with your user session (systemd)')
         parser.add_argument('--disable', action='store_true', help='Remove the systemd user service')
-        parser.add_argument('--force', action='store_true', help='Restart even while ComfyUI is running a job')
+        parser.add_argument('--force', action='store_true', help='Restart even while FreeVideo is running a job')
     args = parser.parse_args(arguments)
     if getattr(args, 'port', None) is not None and not 1024 <= args.port <= 65535:
         parser.error('--port must be between 1024 and 65535')
     try:
         if command == 'open':
-            return open_command(root, port=args.port, browser=not args.no_browser, out=out)
+            opened = None
+            if args.project is not None:
+                from .project_open import register_opened
+                from .project_file import ProjectError
+                try:
+                    opened = register_opened(args.project, Path(root).expanduser().resolve())
+                except ProjectError as error:
+                    out('This project file cannot be opened: %s' % error)
+                    return 1
+            return open_command(root, port=args.port, browser=not args.no_browser, out=out, project=opened)
         if command == 'restart':
             return open_command(root, port=args.port, browser=not args.no_browser, restart=True, out=out)
         if command == 'stop':
@@ -918,7 +963,7 @@ def cli(command, root, arguments, out=say):
 def continues_after_setup(*, no_launch=False, approved_plan=None, environ=None, system=None):
     """Whether ./setup.sh goes on to open FreeVideo: a terminal setup on Linux does.
 
-    The desktop launcher and the ComfyUI settings panel run setup with UI events
+    The desktop launcher runs setup with UI events
     and an approved plan, and continue on their own.
     """
     import platform
@@ -928,7 +973,7 @@ def continues_after_setup(*, no_launch=False, approved_plan=None, environ=None, 
 
 
 def after_setup(root, out=say):
-    """The end of ./setup.sh: install ComfyUI, start it and open FreeVideo."""
+    """The end of ./setup.sh: start FreeVideo and open it."""
     out('')
     try:
         return open_command(root, out=out)

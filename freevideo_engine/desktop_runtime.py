@@ -55,7 +55,7 @@ NOTICE_FILES = ('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md')
 
 def source_files(root):
     from freevideo_source_bootstrap import TOUR_FILES
-    names = ['pyproject.toml', 'README.md', 'MANIFEST.in', '__init__.py',
+    names = ['pyproject.toml', 'README.md', 'MANIFEST.in',
              'freevideo', 'setup.sh', 'test.sh',
              'freevideo.ps1', 'setup.ps1', 'test.ps1', 'freevideo.cmd', 'setup.cmd', 'test.cmd',
              'scripts/bootstrap_linux.sh', 'scripts/windows_app.py', 'scripts/build_windows.py',
@@ -70,7 +70,7 @@ def source_files(root):
     names += [name for name in NOTICE_FILES if (root / name).is_file()]
     names += ['web/vendor/three/LICENSE'] if (root / 'web/vendor/three/LICENSE').is_file() else []
     files = [root / name for name in names]
-    files += [p for folder in ('freevideo_engine', 'constraints', 'web', 'example_workflows')
+    files += [p for folder in ('freevideo_engine', 'constraints', 'web')
               for p in (root / folder).rglob('*')
               if p.is_file() and (not p.relative_to(root).as_posix().startswith('web/assets/tour/') or p.relative_to(root).as_posix() in TOUR_FILES) and (p.suffix in ('.py', '.json', '.txt', '.ps1', '.sh', '.js', '.css', '.svg', '.png', '.ico', '.qml',
                                              '.woff2', '.otf', '.webp')
@@ -169,7 +169,7 @@ def check_launcher_reopen(destination):
 @plain_errors
 def check_launcher_payload(source, destination):
     """Exercise installation metadata in the actual EXE, without installing anything."""
-    from . import comfy_source, network
+    from . import installed_files, network
     package = io_path(Path(__file__).parent)
     source, destination = io_path(source), io_path(destination)
     files = package_data_files(package.parent)
@@ -180,11 +180,11 @@ def check_launcher_payload(source, destination):
         relative = path.relative_to(package.parent)
         if path.read_bytes() != (source / relative).read_bytes():
             raise ValueError('Packaged resource differs from installation source: ' + str(relative))
-    layout = comfy_source.new_layout(plain(destination / 'new-install'))
-    if io_path(layout['root']).exists():
-        raise ValueError('Launcher smoke inspection created a ComfyUI installation')
+    chosen, _ = installed_files.chosen(plain(destination / 'new-install'))
+    if io_path(chosen).exists():
+        raise ValueError('Launcher smoke inspection created an installation')
     return dict(resources=[p.relative_to(package.parent).as_posix() for p in files],
-                comfy_source=layout['source_spec'], model_repo=network.model_spec()['vdn_repo'])
+                model_repo=network.model_spec()['vdn_repo'])
 
 
 RENAME_WAIT_SECONDS = 8.0

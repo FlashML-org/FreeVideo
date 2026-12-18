@@ -221,23 +221,42 @@ def _static_cache_path():
     saved key names the interpreter: sharing one file, each overwrote the other's copy, so nearly every video
     request paid the full torch probe again (1.3-4 s, a new process importing torch and starting CUDA)."""
     import hashlib
-    import sys
     from .paths import data_root
-    name = hashlib.sha256(sys.executable.encode('utf-8', 'surrogatepass')).hexdigest()[:16]
+    name = hashlib.sha256(_torch_python().encode('utf-8', 'surrogatepass')).hexdigest()[:16]
     return data_root() / 'tuning' / ('hardware-static-%s.json' % name)
+
+
+def _torch_python():
+    """The Python whose torch reads the card: this one, or the engine's where this one has none (the page service)."""
+    import sys
+    from . import engine_helper
+    return engine_helper.needed() and engine_helper.engine_python() or sys.executable
+
+
+def _torch_installed(python):
+    """(version, version.py) of the torch `python` imports."""
+    import importlib.metadata
+    import importlib.util
+    import sys
+    if python == sys.executable:
+        spec = importlib.util.find_spec('torch')
+        return importlib.metadata.version('torch'), Path(spec.origin).with_name('version.py')
+    folder = Path(python).parent
+    for site in (folder / 'Lib/site-packages', folder.parent / 'Lib/site-packages',
+                 *sorted(folder.parent.glob('lib/python3*/site-packages'))):
+        for info in site.glob('torch-*.dist-info'):
+            return info.name[len('torch-'):-len('.dist-info')], site / 'torch' / 'version.py'
+    raise ValueError('torch not found')
 
 
 def _static_key(observed):
     """What the installed torch and driver are; any change makes the saved copy unusable."""
-    import importlib.metadata
-    import importlib.util
-    import sys
     if not observed['library']:
         raise ValueError('driver library path unknown')
     library = Path(observed['library'])
-    spec = importlib.util.find_spec('torch')
-    version = Path(spec.origin).with_name('version.py')
-    return dict(python=sys.executable, torch=importlib.metadata.version('torch'),
+    python = _torch_python()
+    torch, version = _torch_installed(python)
+    return dict(python=python, torch=torch,
                 torch_file=version.stat().st_mtime_ns, library=str(library.resolve()),
                 library_size=library.stat().st_size, library_time=library.stat().st_mtime_ns,
                 name=observed['name'], capability=list(observed['capability']), uuid=observed['uuid'], total=observed['total'])
@@ -322,7 +341,7 @@ def detect():
         # PYTHONPATH, and a portable Python's ._pth ignores it anyway.
         code = ('import json, sys; sys.path.insert(0, %r); from freevideo_engine.hardware import _detect_local; '
                 'print(json.dumps(_detect_local().to_dict()))' % str(Path(__file__).resolve().parents[1]))
-        result = subprocess_output.run_python([sys.executable, '-c', code], capture_output=True)
+        result = subprocess_output.run_python([_torch_python(), '-c', code], capture_output=True)
         if result.returncode:
             text = log_tail(result.stderr, 2000)
             if not _DIAGNOSED.search(text):

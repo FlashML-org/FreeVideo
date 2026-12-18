@@ -39,8 +39,8 @@ def subtitle_file(project, fmt='srt', *, start=0, frames=None):
 
 def register():
     from aiohttp import web
-    from server import PromptServer
-    server = PromptServer.instance
+    from . import host
+    server = host.server()
     if server is None or getattr(server, '_freevideo_subtitle_files', False):
         return
     server._freevideo_subtitle_files = True

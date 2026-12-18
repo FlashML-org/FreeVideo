@@ -149,8 +149,21 @@ class TerminalUI:
         with self._lock:
             self.stage, self.done, self.total = clean(label), done, total
             self.event('phase', label=self.stage, done=done, total=total)
+            self.phase_file(self.stage, done, total)
             if not self.live:
                 self.write('[%d/%d] %s\n' % (done, total, self.stage))
+
+    def phase_file(self, label, done, total):
+        """The step shown to another program (the page's install progress): FREEVIDEO_PHASE_FILE names a file that holds
+        the current step. A file that cannot be written never stops the install."""
+        target = os.environ.get('FREEVIDEO_PHASE_FILE')
+        if not target:
+            return
+        try:
+            from .monitoring import save
+            save(Path(target), dict(step=label, done=done, total=total, at=time.time()))
+        except (OSError, ValueError):
+            pass
 
     def begin(self, key, label=None, *, detail='', total=None):
         with self._lock:

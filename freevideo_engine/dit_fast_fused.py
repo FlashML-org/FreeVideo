@@ -243,6 +243,45 @@ def make_forward(original, transformer, policy, chunk, parallelism):
     return forward
 
 
+PROBE = {}   # (device, heads, head_dim, dtype) -> True when the fused kernels ran there, False when they failed
+
+
+def probe(device, heads, head_dim, dtype):
+    """Whether the fused path works on this card, checked once per process before any block uses it.
+
+    Runs every kernel the fused path launches (Q and V preparation, SageAttention's sm89/sm120 attention, the scatter)
+    on small inputs. A Triton compile that fails (no compiler, unsupported driver, an unwritable or full cache
+    directory) or any other error turns the fused path off for this process; the blocks then keep the original code,
+    so the result is the original one and the job goes on. Runs before the first block forward: no real tensor has
+    been touched yet."""
+    key = (str(device), heads, head_dim, str(dtype))
+    if key in PROBE:
+        return PROBE[key]
+    try:
+        cpu = torch.Generator().manual_seed(0)
+        # Triton builds one variant per "is a multiple of 16" for each length argument: 192 rows give lengths
+        # that are (and a scale count that is not), 500 rows the other way round, so a real window finds them built.
+        for rows_n in (192, 500):
+            q, k, v = (torch.randn((rows_n, heads, head_dim), generator=cpu).to(device=device, dtype=dtype)
+                       for _ in range(3))
+            rows = torch.arange(rows_n, device=device)[None]
+            result = sage(q, rows, k[None], v, rows, head_dim ** -.5)
+            gate = torch.rand((rows_n, heads), generator=cpu).to(device=device, dtype=dtype)
+            soft = torch.empty((rows_n, heads * head_dim), dtype=dtype, device=device)
+            amax = torch.zeros(1, device=device, dtype=torch.float32)
+            run_scatter(result, rows, gate, soft, amax)
+            torch.cuda.synchronize(device)
+            if not bool(torch.isfinite(soft).all()) or not bool(torch.isfinite(amax).all()):
+                raise RuntimeError('the fused kernels returned non-finite values on the check inputs')
+            del q, k, v, rows, result, gate, soft, amax
+        PROBE[key] = True
+    except Exception as error:
+        PROBE[key] = False
+        print('dit_fast: fused attention off for this process, the original code runs (%s: %s)'
+              % (type(error).__name__, str(error)[:300]), file=sys.stderr, flush=True)
+    return PROBE[key]
+
+
 def install():
     if getattr(install, 'done', False):
         return
@@ -267,10 +306,13 @@ def install():
                             parallelism=1):
         result = plain_heads(transformer, policy, chunk, cpu_outputs=cpu_outputs, projection_chunk=projection_chunk,
                              grouped_outputs=grouped_outputs, parallelism=parallelism)
-        if not cpu_outputs and not grouped_outputs:
+        if not cpu_outputs and not grouped_outputs and torch.cuda.is_available():
             from src.models.hybrid_transform import iter_hybrids
-            for attn in iter_hybrids(transformer):
-                attn._hybrid_forward = types.MethodType(
-                    make_forward(attn._hybrid_forward, transformer, policy, chunk, parallelism), attn)
+            hybrids = list(iter_hybrids(transformer))
+            if hybrids and probe(torch.device('cuda', torch.cuda.current_device()), hybrids[0].num_heads,
+                                 hybrids[0].head_dim, torch.bfloat16):
+                for attn in hybrids:
+                    attn._hybrid_forward = types.MethodType(
+                        make_forward(attn._hybrid_forward, transformer, policy, chunk, parallelism), attn)
         return result
     head_chunk.install_head_chunks = install_head_chunks

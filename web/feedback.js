@@ -70,9 +70,11 @@ async function capturePage(hide) {
             const canvas = document.createElement('canvas');
             canvas.width = Math.max(1, Math.round(width * scale)); canvas.height = Math.max(1, Math.round(height * scale));
             canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-            const blob = await new Promise(done => canvas.toBlob(done, 'image/png'));
-            if (!blob) throw new Error('empty');
-            return blob;
+            // Encoded at once: toBlob waits for a moment the page is idle, which a page that draws nothing may not
+            // offer for seconds on a busy machine, so the box would stay empty that long.
+            const bytes = atob(canvas.toDataURL('image/png').split(',')[1] || '');
+            if (!bytes) throw new Error('empty');
+            return new Blob([Uint8Array.from(bytes, c => c.charCodeAt(0))], { type: 'image/png' });
         } finally { restore(); }
     } finally { for (const track of stream.getTracks()) track.stop(); }
 }

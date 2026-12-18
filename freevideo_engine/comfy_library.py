@@ -1,5 +1,6 @@
 """Browse completed FreeVideo outputs across ComfyUI/browser restarts."""
 import asyncio
+import copy
 import hashlib
 from contextlib import nullcontext
 import io
@@ -8,12 +9,15 @@ import logging
 import os
 import re
 import stat
+import unicodedata
+import sys
 import threading
 import time
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import file_memo
 from .agent import enabled as agent_enabled
 from .comfy_assets import output_summary
 from .runtime_alias import is_junction, checked_real_path, AliasUnavailable
@@ -90,6 +94,12 @@ def _identity_of(root, value):
 
 def _source_identity(root, folder, report):
     """The saved video this run started from: the preview it upscales, or the footage it continues."""
+    source = _source_path(folder, report)
+    return _identity_of(root, source) if isinstance(source, str) else None
+
+
+def _source_path(folder, report):
+    """The path this run names as the video it started from (see _source_identity), or None."""
     source = (report.get('upscaled_preview') or {}).get('output') if isinstance(report.get('upscaled_preview'), dict) else None
     if not source:
         try:
@@ -100,7 +110,7 @@ def _source_identity(root, folder, report):
                 source = command[command.index('--continue-from') + 1]
         except (OSError, ValueError, AttributeError, IndexError):
             pass
-    return _identity_of(root, source) if isinstance(source, str) else None
+    return source if isinstance(source, str) else None
 
 
 def _prompt_digest(folder):
@@ -132,9 +142,16 @@ def _inputs_digest(folder):
     return hashlib.sha256('\n'.join(parts).encode('utf-8')).hexdigest()[:16]
 
 
-def _tasks(root, rows, folders, reports):
+def _prompt_token(folder):
+    """The task token of a run's words and inputs (see _tasks), or None for a run that kept no prompt."""
+    digest = _prompt_digest(folder)
+    return 'prompt:%s:%s' % (digest, _inputs_digest(folder)) if digest else None
+
+
+def _tasks(root, rows, facts):
     """Name each row's task: the earliest video connected to it by a preview and its upscale, a continuation,
-    one agent job, or the same prompt text and inputs within two hours of the one before. A video with no such link is its own task."""
+    one agent job, or the same prompt text and inputs within two hours of the one before. A video with no such link is its own task.
+    facts: {id: (the path of the video it started from or None, its prompt token or None)}."""
     parent = {row['id']: row['id'] for row in rows}
     def find(item):
         while parent[item] != item:
@@ -145,14 +162,14 @@ def _tasks(root, rows, folders, reports):
     for row in sorted(rows, key=lambda row: (row['created_at'], row['id'])):
         identity = row['id']
         tokens = ['id:' + identity]
-        source = _source_identity(root, folders[identity], reports[identity])
+        path, prompt = facts[identity]
+        source = _identity_of(root, path) if path else None
         if source:
             tokens.append('id:' + source)
         if row.get('agent', {}).get('job'):
             tokens.append('job:' + row['agent']['job'])
-        digest = _prompt_digest(folders[identity])
-        if digest:
-            tokens.append('prompt:%s:%s' % (digest, _inputs_digest(folders[identity])))
+        if prompt:
+            tokens.append(prompt)
         moment = datetime.fromisoformat(row['created_at']).timestamp()
         for token in tokens:
             # Ascending order: a prompt token far from the video before it starts a new sitting.
@@ -255,6 +272,172 @@ def _saved_videos(root):
     return found
 
 
+# What the library list shows of each saved video, kept while none of the files it was read from changes (file_memo):
+# a list then reads no request summary again. Bounded: a larger library reads the rest each time, as before.
+_ROWS = file_memo.Memo(4096)
+_ROW_FILES = frozenset(('video.mp4', 'video.request.json', 'video.debug.json', 'video.favorite.json', 'workflow.json',
+                        'comfy-request.json', 'media.json', 'prompt.txt'))
+
+
+def _row_signature(folder):
+    """The run folder's own identity (a file added, removed or replaced changes it) and that of each file a library row
+    is read from, links marked: None when the folder cannot be listed."""
+    try:
+        with os.scandir(folder) as entries:
+            names = sorted((entry.name, entry.is_symlink()) for entry in entries
+                           if entry.name.lower() in _ROW_FILES or _INPUT_FILE.fullmatch(entry.name.lower()))
+    except OSError:
+        return None
+    return (file_memo.stamp(folder),) + tuple((name, link, file_memo.stamp(os.path.join(folder, name))) for name, link in names)
+
+
+def _list_context():
+    """What a row is made from besides its own files, read once per list: whether the Agent's marks are shown, and
+    whether this is an offline installation run from the launcher (the encoder notice, output_summary)."""
+    from . import comfy_assets
+    try:
+        with_agent = bool(agent_enabled())
+    except Exception as error:
+        # Optional attribution must not hide an otherwise valid saved video.
+        logging.getLogger(__name__).warning('[FreeVideo] Agent label unavailable: %s', error)
+        with_agent = False
+    try:
+        offline = (comfy_assets.data_root().parent / 'portable.json').is_file()
+    except OSError:
+        offline = False
+    return with_agent, offline, bool(os.environ.get(comfy_assets.launcher_bridge.ENV))
+
+
+def _library_entry(root, path, relative, context):
+    """One saved video as the list reads it from its own files: {state: listed, unreadable or skipped, favorite, and
+    for a listed one its summary, Agent record, source path and prompt token}."""
+    signature = _row_signature(path.parent)
+    key = (str(root), str(path), context)
+    if signature is not None:
+        kept = _ROWS.get(key, signature)
+        if kept is not file_memo.MISSING:
+            return kept
+    entry, keep = _read_entry(root, path, relative, context[0])
+    if signature is not None and keep:
+        _ROWS.put(key, signature, entry)
+    return entry
+
+
+def _read_entry(root, path, relative, with_agent):
+    """(entry, whether it may be kept): a row whose Agent record could not be read is read again by the next list."""
+    is_favorite = _favorite(path)
+    try:
+        report = _report(path)
+    except (FileNotFoundError, _Unfinished):
+        # A generation still writing its video has no summary yet; a failed run is not listed.
+        return dict(state='skipped', favorite=is_favorite), True
+    except OSError:
+        # Not kept: a summary another program holds open is read again by the next list.
+        return dict(state='unreadable', favorite=is_favorite), False
+    except ValueError:
+        return dict(state='unreadable', favorite=is_favorite), True
+    try:
+        summary = output_summary(report, relative)
+        # Geometry may gain input metadata in future reports. Keep this API
+        # an explicit allowlist, not an export of the retained report.
+        summary['geometry'] = {k: v for k, v in summary['geometry'].items()
+                               if k in ('width', 'height', 'frames', 'fps', 'seconds')
+                               and type(v) in (int, float)}
+        if 'encoder_file' in summary:
+            # The library API exposes only relative paths.
+            summary['encoder_file'] = dict(summary['encoder_file'])
+            summary['encoder_file'].pop('path', None)
+        if not (root / summary['report']).is_file():
+            summary['report'] = None
+        # A video made without a request of its own (the editor's merged export) can go to 4K but not up one step.
+        summary['saved_request'] = (path.parent / 'comfy-request.json').is_file()
+        settings = run_settings(path.parent, root / 'FreeVideo')
+        if settings:
+            summary['settings'] = settings
+    except (OSError, ValueError, TypeError, AttributeError):
+        # A partially written or old malformed report must not hide the
+        # rest of the library or publish an unfinished generation.
+        return dict(state='skipped', favorite=is_favorite), True
+    agent, keep = None, True
+    try:
+        agent = _agent(path.parent) if with_agent else None
+    except Exception as error:
+        # Optional attribution must not hide an otherwise valid saved video.
+        logging.getLogger(__name__).warning('[FreeVideo] Agent label unavailable: %s', error)
+        keep = False
+    return dict(state='listed', favorite=is_favorite, summary=summary, agent=agent,
+                source=_source_path(path.parent, report), prompt=_prompt_token(path.parent)), keep
+
+
+# The first list after a start reads the summary of every row on its page (about a tenth of a second for 48 on a quiet
+# disk, more on a busy one), and the first edit list opens each edit's first video. Once the engine has started and
+# nothing is being made, both are read in the background, one row and one edit at a time, so the first opening is as
+# quick as the later ones; a request stops it.
+WARM_AFTER_SECONDS = 60.
+WARM_GIVE_UP_SECONDS = 3600.
+
+
+def warm_first_page(output_directory, busy, *, pause=.02):
+    """Read the rows of the list's first page (its 48 newest saved videos) into the kept rows while busy() is false;
+    returns how many listed rows were read."""
+    root = Path(output_directory).resolve()
+    from .comfy_chain import hidden_outputs
+    hidden = hidden_outputs(root)
+    context = _list_context()
+    found = sorted(((info.st_mtime_ns, identity, path) for identity, path, info in _saved_videos(root) if info.st_size),
+                   key=lambda item: item[:2], reverse=True)
+    listed = 0
+    for _, identity, path in found:
+        if listed > 48 or busy():
+            break
+        relative = Path('FreeVideo') / identity / 'video.mp4'
+        if relative.as_posix() in hidden:
+            continue
+        listed += _library_entry(root, path, relative, context)['state'] == 'listed'
+        time.sleep(pause)
+    return listed
+
+
+async def _read_ahead(server, output_directory):
+    """On the loop the host serves on: WARM_AFTER_SECONDS after it starts, the read-ahead (_warm_later)."""
+    await asyncio.sleep(WARM_AFTER_SECONDS)
+    _warm_later(server, output_directory)
+
+
+def _warm_later(server, output_directory):
+    """warm_first_page, then the edit list's covers (comfy_editor.warm_covers), once in a thread of their own when the
+    start's own reading is over: never while a request is queued or running, nor while the startup read of the model
+    files goes on; on Linux at the lowest priority."""
+    from .encoder_prewarm import IDLE
+
+    def busy():
+        queue = getattr(server, 'prompt_queue', None)
+        prefetch = IDLE.thread
+        return bool(queue is not None and queue.get_tasks_remaining() > 0) or bool(prefetch and prefetch.is_alive())
+
+    def work():
+        try:
+            if sys.platform.startswith('linux'):
+                os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)  # this thread only
+        except (OSError, AttributeError):
+            pass
+        try:
+            deadline = time.monotonic() + WARM_GIVE_UP_SECONDS
+            while busy():
+                if time.monotonic() > deadline:
+                    return
+                time.sleep(5)
+            warm_first_page(output_directory(), busy)
+            from .comfy_editor import warm_covers
+            warm_covers(output_directory(), busy)
+        except Exception:
+            # Optional: the list reads the rows itself when it is opened.
+            logging.getLogger(__name__).debug('[FreeVideo] Creations were not read ahead.', exc_info=True)
+    thread = threading.Thread(target=work, name='freevideo-library-warm', daemon=True)
+    thread.start()
+    return thread
+
+
 def list_videos(output_directory, *, before=None, limit=24, favorite=None):
     """Return a stable newest-first page, with only relative output paths."""
     if not 1 <= limit <= 48:
@@ -275,7 +458,8 @@ def list_videos(output_directory, *, before=None, limit=24, favorite=None):
         key = (info.st_mtime_ns, identity)
         if info.st_size and (cursor is None or key < cursor):
             candidates.append((key, path, info))
-    rows, unreadable, folders, reports = [], [], {}, {}
+    rows, unreadable, facts = [], [], {}
+    context = _list_context()
     from .comfy_progress import REPORTS
     tokens = REPORTS.tokens(root)
     if tokens:
@@ -284,59 +468,30 @@ def list_videos(output_directory, *, before=None, limit=24, favorite=None):
         relative = Path('FreeVideo') / key[1] / 'video.mp4'
         if relative.as_posix() in hidden:
             continue
-        is_favorite = _favorite(path)
-        if favorite is not None and is_favorite != favorite:
+        entry = _library_entry(root, path, relative, context)
+        if favorite is not None and entry['favorite'] != favorite:
             continue
-        try:
-            try:
-                report = _report(path)
-            except (FileNotFoundError, _Unfinished):
-                # A generation still writing its video has no summary yet; a failed run is not listed.
-                continue
-            except (OSError, ValueError):
-                # Summaries are replaced atomically, so one that cannot be read is damaged.
-                unreadable.append(key)
-                continue
-            summary = output_summary(report, relative)
-            # Geometry may gain input metadata in future reports. Keep this API
-            # an explicit allowlist, not an export of the retained report.
-            summary['geometry'] = {k: v for k, v in summary['geometry'].items()
-                                   if k in ('width', 'height', 'frames', 'fps', 'seconds')
-                                   and type(v) in (int, float)}
-            if 'encoder_file' in summary:
-                # The library API exposes only relative paths.
-                summary['encoder_file'] = dict(summary['encoder_file'])
-                summary['encoder_file'].pop('path', None)
-            if not (root / summary['report']).is_file():
-                summary['report'] = None
-            try:
-                agent = _agent(path.parent) if agent_enabled() else None
-            except Exception as error:
-                # Optional attribution must not hide an otherwise valid saved video.
-                logging.getLogger(__name__).warning('[FreeVideo] Agent label unavailable: %s', error)
-                agent = None
-            if agent:
-                summary['agent'] = agent
-            if key[1] + '/video.mp4' in tokens:
-                summary['report_id'] = tokens[key[1] + '/video.mp4']
-            folders[key[1]], reports[key[1]] = path.parent, report
-            # A video made without a request of its own (the editor's merged export) can go to 4K but not up one step.
-            summary['saved_request'] = (path.parent / 'comfy-request.json').is_file()
-            settings = run_settings(path.parent, root / 'FreeVideo')
-            if settings:
-                summary['settings'] = settings
-            rows.append(dict(summary, id=key[1], bytes=info.st_size, favorite=is_favorite,
-                             created_at=datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(),
-                             cursor=str(key[0]) + ':' + key[1]))
-        except (OSError, ValueError, TypeError, AttributeError):
-            # A partially written or old malformed report must not hide the
-            # rest of the library or publish an unfinished generation.
+        if entry['state'] == 'unreadable':
+            # Summaries are replaced atomically, so one that cannot be read is damaged.
+            unreadable.append(key)
             continue
+        if entry['state'] != 'listed':
+            continue
+        # The kept row is shared by later lists: each list gets its own copy.
+        summary = copy.deepcopy(entry['summary'])
+        if entry['agent']:
+            summary['agent'] = dict(entry['agent'])
+        if key[1] + '/video.mp4' in tokens:
+            summary['report_id'] = tokens[key[1] + '/video.mp4']
+        facts[key[1]] = entry['source'], entry['prompt']
+        rows.append(dict(summary, id=key[1], bytes=info.st_size, favorite=entry['favorite'],
+                         created_at=datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(),
+                         cursor=str(key[0]) + ':' + key[1]))
         if len(rows) > limit:
             break
     more = len(rows) > limit
     rows = rows[:limit]
-    _tasks(root, rows, folders, reports)
+    _tasks(root, rows, facts)
     next_cursor = rows[-1]['cursor'] if more else None
     for row in rows:
         row.pop('cursor')
@@ -344,6 +499,72 @@ def list_videos(output_directory, *, before=None, limit=24, favorite=None):
     last = (int(next_cursor.split(':', 1)[0]), next_cursor.split(':', 1)[1]) if next_cursor else None
     return dict(items=rows, next=next_cursor, unreadable=sum(last is None or key > last for key in unreadable))
 
+
+def library_video(output_directory, identity):
+    """One saved video as the library's pages list it (the same row, as its own task), or None when they do not list
+    it: no such video (deleted), a part a long video keeps hidden, a run that did not finish, or a damaged summary.
+    Only a library id (YYYY-MM-DD/<32 hex>) is taken: anything else is a ValueError. A folder that cannot be read is an
+    OSError, as for a page."""
+    root = Path(output_directory).resolve()
+    path = _video(root, identity)
+    try:
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    if not info.st_size:
+        return None
+    relative = Path('FreeVideo') / identity / 'video.mp4'
+    from .comfy_chain import hidden_outputs
+    if relative.as_posix() in hidden_outputs(root):
+        return None
+    entry = _library_entry(root, path, relative, _list_context())
+    if entry['state'] != 'listed':
+        return None
+    summary = copy.deepcopy(entry['summary'])
+    if entry['agent']:
+        summary['agent'] = dict(entry['agent'])
+    from .comfy_progress import REPORTS
+    tokens = REPORTS.tokens(root)
+    if tokens:
+        REPORTS.roots.add(root / 'FreeVideo')
+    if identity + '/video.mp4' in tokens:
+        summary['report_id'] = tokens[identity + '/video.mp4']
+    row = dict(summary, id=identity, bytes=info.st_size, favorite=entry['favorite'],
+               created_at=datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat())
+    _tasks(root, [row], {identity: (entry['source'], entry['prompt'])})
+    return row
+
+
+def saved_work(output_directory, identity):
+    """One finished saved video, as a canvas card shows it: its geometry, prompt, favourite mark and when it was made.
+    ValueError (or OSError) when the identity does not name a finished video in the library; only relative names."""
+    path = _video(output_directory, identity)
+    info = path.stat()
+    if not info.st_size:
+        raise ValueError('Saved video is empty')
+    report = _report(path)
+    summary = output_summary(report, Path('FreeVideo') / identity / 'video.mp4')
+    geometry = {k: v for k, v in summary['geometry'].items()
+                if k in ('width', 'height', 'frames', 'fps', 'seconds') and type(v) in (int, float)}
+    try:
+        prompt = prompt_text(output_directory, identity)
+    except (OSError, ValueError, UnicodeDecodeError):
+        prompt = None
+    # Whether it can be upscaled one step, as the library tells it: a preview needs its second pass first; a video made
+    # without a request of its own (the editor's merged export) can go to the larger sizes only.
+    typed = typed_prompt(output_directory, identity, prompt)
+    # Its diagnostic report, as the library's row has it (the card's menu offers Download report with it).
+    from .comfy_progress import REPORTS
+    tokens = REPORTS.tokens(Path(output_directory).resolve())
+    if tokens:
+        REPORTS.roots.add(Path(output_directory).resolve() / 'FreeVideo')
+    report_id = tokens.get(identity + '/video.mp4')
+    return dict(id=identity, geometry=geometry, prompt=prompt, **({} if typed is None else {'typed': typed}),
+                **({} if report_id is None else {'report_id': report_id}),
+                favorite=_favorite(path),
+                request_seconds=summary.get('request_seconds'),
+                created_at=datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(),
+                preview=bool(summary.get('preview')), saved_request=path.with_name('comfy-request.json').is_file())
 
 def prompt_text(output_directory, identity):
     """The text a saved video was made from, or None for a run that kept none."""
@@ -361,16 +582,44 @@ def prompt_text(output_directory, identity):
     return data.decode('utf-8').strip()
 
 
+_TITLE_LETTERS = 120
+_CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f]')
+
+
+def prompt_title(output_directory, identity):
+    """An exported edit's name, as its receipt keeps it (editor_export.name), on one line and at most 120 letters;
+    None for a generated video or when there is none."""
+    path = _video(output_directory, identity)
+    root = Path(output_directory).resolve() / 'FreeVideo'
+    saved = path.with_suffix('.request.json')
+    try:
+        if saved.is_symlink() or not saved.resolve().is_relative_to(root):
+            return None
+        with os.fdopen(os.open(saved, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)), 'rb') as stream:
+            report = json.loads(stream.read(1 << 20).decode('utf-8'))
+        name = (report.get('editor_export') or {}).get('name') if isinstance(report, dict) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(name, str):
+        return None
+    return _short(_one_line(name))
+
+
 def _one_line(text):
     # Control characters, and format characters (bidirectional marks, zero-width ones) that could turn a name around.
     return ' '.join(''.join('' if unicodedata.category(ch) == 'Cf' else ' ' if _CONTROL.match(ch) else ch for ch in text).split())
 
 
-_CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f]')
-# A video is never named by what was written for the model, of which there are two kinds.
-# A prompt with "@name" written out (web/cast_mention.js, agent/drama.py) opens with these definitions, after a LoRA's
-# trigger words and the mark of a person replacement when there are any. Subjects count only in the wording those two
-# write: a definition names the picture or the sound that shows its subject.
+def _short(line):
+    """A line as a title: at most _TITLE_LETTERS with … where it was cut; None when it is empty."""
+    if not line:
+        return None
+    return line[:_TITLE_LETTERS].strip() + ('…' if len(line) > _TITLE_LETTERS else '')
+
+
+# A video is never named by text written for the model: the definitions of "@name" (web/cast_mention.js,
+# agent/drama.py) or a rewrite in its sections. Trigger words and the replace-person mark may stand in front of either.
+# Words of the user's own that only name a section are neither.
 _FRONT = r'\s*(?:[^\n]{1,400}?, )??(?:body_swap:\s*)?'
 _DEFINITIONS = re.compile(
     _FRONT + r'(?:subject_definitions: <Subject 1> is '
@@ -383,7 +632,7 @@ _REWRITTEN = re.compile(
     _FRONT + r'(?:subject_definitions:[\s\S]*?\n\s*)?'
     r'(?:integrated_multimodal_description:|(?:summary:[\s\S]*?\n\s*)?retention_analysis:[\s\S]*?\n\s*detailed_description:)'
     r'[\s\S]*?\n\s*overall_soundscape:[\s\S]*?\n\s*non_diegetic_music:')
-# Both patterns are in web/shown_prompt.js too.
+# Both patterns are in web/shown_prompt.js and app/src/studio/run/shown.ts too.
 # Where the definitions end: after the last sentence a written-out one closes with (a description may hold line breaks
 # and blank lines of its own), else at the first blank line or the first field of a structured prompt.
 _DEFINED = re.compile(r'(?:its appearance|its voice|shows the place|shows the object)\.[ \t]*\n\s*')
@@ -394,15 +643,17 @@ _NEXT_FIELD = re.compile(r'(?m)^[^\S\n]*[a-z][a-z_]*[^\S\n]*:')
 _SHOT_MARK = re.compile(r'^\s*(\[[^\]\n]{1,40}\]\s*)+')
 # The first words a rewrite says of a subject: "<Subject 1> is a young woman, from <Picture 1>."
 _LOOK = re.compile(r'<Subject (\d+)>(?:\s+is\b|\s*[:=–—-])\s*([^\n,.;:(<]+)')
+_TYPED_LETTERS = 500
 
 
-def typed_prompt(output_directory, identity, prompt):
-    """What to call a video whose prompt does not name it, on one line and all of it: for a prompt written for the
-    model, the words typed for it, else its picture description; for a joined video, which kept no prompt, the one
-    description it was made from, else its first part's name. None for any other video, which is named by its prompt."""
+def typed_prompt(output_directory, identity, prompt, letters=_TYPED_LETTERS):
+    """What to call a video whose prompt does not name it, on one line, at most `letters` (None: all of it): for a
+    prompt written for the model, the words typed for it, else its picture description; for a joined video, which kept
+    no prompt, the one description it was made from, else its first part's name. None for any other video, which is
+    named by its prompt."""
     sent = str(prompt or '')
     if not sent.strip():
-        return _first_part_name(output_directory, identity)
+        return _first_part_name(output_directory, identity, letters)
     named = bool(_DEFINITIONS.match(sent))
     if not named and not _REWRITTEN.match(sent):
         return None
@@ -413,10 +664,10 @@ def typed_prompt(output_directory, identity, prompt):
     words = _kept_words(output_directory, folder, sent, named)
     if words is None:
         words = _names_back(sent) if named else _pictured(sent)
-    return _one_line(words) or None
+    return _one_line(words)[:letters].strip() or None
 
 
-def _first_part_name(output_directory, identity):
+def _first_part_name(output_directory, identity, letters):
     """What a joined video is called, or None: by its whole description (_whole_name), else as its first part. A larger
     copy of one asks the video it was made from."""
     from .comfy_chain import first_part
@@ -428,7 +679,7 @@ def _first_part_name(output_directory, identity):
         if earlier is not None:
             whole = _whole_name(output_directory, identity, earlier)
             if whole:
-                return whole
+                return whole[:letters].strip()
         else:
             state = _saved_json(root / identity / 'comfy-request.json', root)
             source = state.get('upscaled_work') if isinstance(state, dict) else None
@@ -441,26 +692,31 @@ def _first_part_name(output_directory, identity):
         except (OSError, ValueError):
             return None
         if text:
-            return typed_prompt(output_directory, identity, text) or _one_line(text) or None
+            return typed_prompt(output_directory, identity, text, letters) or _one_line(text)[:letters].strip() or None
     return None
 
 
 def _whole_name(output_directory, joined, first):
-    """The description of a long video made from one: the words typed for it, which every part's workflow keeps, else
-    what its chain was sent. None when its parts were described one by one, or neither is kept any more."""
+    """The description of a long video made from one: the words typed for it, which every part's workflow keeps (a
+    canvas or an assistant keeps them in its own record), else what its chain was sent. None when its parts were
+    described one by one, or neither is kept any more."""
     from .comfy_chain import description
     sent = description(joined)
     if sent is None:
         return None
     root = Path(output_directory).resolve() / 'FreeVideo'
     saved = _saved_json(root / first / 'workflow.json', root)
-    boxes = list(_boxes(saved))
-    if sent:
-        named = bool(_DEFINITIONS.match(sent))
-        boxes = [(node, box) for node, box in boxes if _was_sent(box, sent, named)]
-    elif len(boxes) != len(_generators(saved)):
-        boxes = []  # a node took its words over a link, and a forgotten chain cannot tell whether that node ran
-    found = {_typed_in(node, box) for node, box in boxes}
+    own = _own_words(saved)
+    if own is not None:
+        found = {own}
+    else:
+        boxes = list(_boxes(saved))
+        if sent:
+            named = bool(_DEFINITIONS.match(sent))
+            boxes = [(node, box) for node, box in boxes if _was_sent(box, sent, named)]
+        elif len(boxes) != len(_generators(saved)):
+            boxes = []  # a node took its words over a link, and a forgotten chain cannot tell whether that node ran
+        found = {_typed_in(node, box) for node, box in boxes}
     found = [words for words in found if words.strip() and not _DEFINITIONS.match(words) and not _REWRITTEN.match(words)]
     words = found[0] if len(found) == 1 else sent
     if _DEFINITIONS.match(words):
@@ -468,6 +724,14 @@ def _whole_name(output_directory, joined, first):
     elif _REWRITTEN.match(words):
         words = _pictured(words)
     return _one_line(words) or None
+
+
+def _own_words(saved):
+    """The words a canvas or an assistant kept with a run in its saved workflow, or None."""
+    agent = saved.get('freevideo_agent') if isinstance(saved, dict) else None
+    metadata = agent.get('metadata') if isinstance(agent, dict) else None
+    words = metadata.get('prompt_text') if isinstance(metadata, dict) else None
+    return words if isinstance(words, str) else None
 
 
 def _generators(saved):
@@ -489,10 +753,11 @@ def _boxes(saved):
 
 
 def _kept_words(output_directory, folder, sent, named):
-    """The words kept with a run: the sentence a rewrite was made from, else the box of the generate node in its saved
-    workflow. A larger copy asks the video it was made from, as the box may have moved on since. None when there are
-    none, they were written for the model themselves, the prompt has names written out and they hold no "@", the run
-    is a part of a long video, or a background chain made it from words that are not the box's."""
+    """The words kept with a run: a canvas's or an assistant's own record, else the sentence a rewrite was made from or
+    the box of the generate node in its saved workflow. A larger copy asks the video it was made from, as the box may
+    have moved on since. None when there are none, they were written for the model themselves, the prompt has names
+    written out and they hold no "@", the run is a part of a long video, or a background chain made it from words that
+    are not the box's."""
     root = Path(output_directory).resolve() / 'FreeVideo'
     seen = set()
     while folder not in seen and len(seen) < 8:
@@ -506,17 +771,21 @@ def _kept_words(output_directory, folder, sent, named):
     saved = _saved_json(folder / 'workflow.json', root)
     if not isinstance(saved, dict):
         return None
-    # Every part of a long video is sent with the page's one workflow, whose box does not hold this part's words. Its
-    # receipt says how many parts there were (comfy_nodes.py); a video extended on its own is a chain of one.
+    # Every part of a long video is sent with one workflow, whose box does not hold this part's words. Its receipt says
+    # how many parts there were (generation.run); a video extended on its own is a chain of one.
     receipt = _saved_json(folder / 'video.request.json', root)
     chain = receipt.get('chain') if isinstance(receipt, dict) else None
     if isinstance(chain, dict) and type(chain.get('count')) is int and chain['count'] > 1:
         return None
-    found = set()
-    for node, box in _boxes(saved):
-        # A part that waited its turn is started later, when the box may hold other words.
-        if not isinstance(chain, dict) or _was_sent(box, sent, named):
-            found.add(_typed_in(node, box))
+    own = _own_words(saved)
+    if own is not None:
+        found = {own}
+    else:
+        found = set()
+        for node, box in _boxes(saved):
+            # A part that waited its turn is started later, when the box may hold other words.
+            if not isinstance(chain, dict) or _was_sent(box, sent, named):
+                found.add(_typed_in(node, box))
     found = [words for words in found if words.strip() and (not named or '@' in words)
              and not _DEFINITIONS.match(words) and not _REWRITTEN.match(words)]
     return found[0] if len(found) == 1 else None
@@ -552,7 +821,7 @@ def _typed_in(node, box):
 
 def _names_back(prompt):
     """A written-out prompt without its definitions, each <Subject N> back to "@name", for a video that kept no typed
-    words."""
+    words (an assistant's production, a part of a long video, a copy whose source is gone)."""
     text = prompt.lstrip()
     end = _DEFINED.search(text) or _AFTER.search(text)
     head, body = (text[:end.end()], text[end.end():]) if end else (text, '')
@@ -580,6 +849,17 @@ def _description(text, field):
     rest = text[field.end():]
     end = _NEXT_FIELD.search(rest)
     return _SHOT_MARK.sub('', rest[:end.start()] if end else rest)
+
+
+def prompt_names(output_directory, identity, prompt):
+    """What a list calls a video whose prompt was written for the model: `typed`, the words typed for it, and `title`
+    unless its maker already named it (an assistant's or a canvas card's label). {} for any other video."""
+    # All of it: the page can put it back into the prompt box.
+    typed = typed_prompt(output_directory, identity, prompt, letters=None)
+    if typed is None:
+        return {}
+    named = (_agent(_video(output_directory, identity).parent) or {}).get('label')
+    return dict(typed=typed) if named else dict(title=_short(typed), typed=typed)
 
 
 def prompt_seed(output_directory, identity):
@@ -650,6 +930,18 @@ def _media_lists(workflow):
     return lists
 
 
+def _request_media(workflow):
+    """[rows] of a work made through the task interface or the Agent: the panel rows its request's metadata kept
+    (metadata.panel.media, the Media node's own shape, turned-off rows included), or None when it kept none."""
+    agent = workflow.get('freevideo_agent') if isinstance(workflow, dict) else None
+    panel = ((agent or {}).get('metadata') or {}).get('panel') if isinstance(agent, dict) else None
+    rows = panel.get('media') if isinstance(panel, dict) else None
+    if (not isinstance(rows, list) or len(rows) > 32
+            or not all(isinstance(row, dict) and _input_name(row.get('file')) for row in rows)):
+        return None
+    return [rows]
+
+
 def _input_name(name):
     """Whether a media row names a file inside ComfyUI's input folder the way the Media node writes it."""
     return (isinstance(name, str) and 0 < len(name) <= 1024 and '\x00' not in name and '\\' not in name and ':' not in name
@@ -659,15 +951,17 @@ def _input_name(name):
 def saved_media(output_directory, input_directory, identity):
     """The media list a saved video was made from, to fill back into the Media node: {rows, missing}, `rows` as the
     Media node feeding its generate node held them (cards turned off stay off), `missing` the indexes of rows whose
-    file is no longer in ComfyUI's input folder. Read from the run's own saved workflow, never from the panel; a run
-    that kept none (an export, an import, an Agent job, an old receipt) or whose list cannot be told gives None. The
+    file is no longer in ComfyUI's input folder. Read from the run's own saved workflow, never from the panel, or for a
+    task or Agent run from the panel rows its request kept (metadata.panel.media); a run that kept none (an export, an
+    import, an Agent job without them, an old receipt) or whose list cannot be told gives None. The
     rows go back to this machine's page only: file names are not logged."""
     path = _video(output_directory, identity)
     root = Path(output_directory).resolve() / 'FreeVideo'
     state = _saved_json(path.with_name('comfy-request.json'), root)
     if not isinstance(state, dict) or state.get('status') != 'complete':
         return None
-    lists = _media_lists(_saved_json(path.with_name('workflow.json'), root))
+    workflow = _saved_json(path.with_name('workflow.json'), root)
+    lists = _media_lists(workflow) or _request_media(workflow)
     if not lists:
         return None
     base = Path(input_directory).resolve()
@@ -776,6 +1070,22 @@ def run_settings(folder, root):
     return result
 
 
+def _first_frame(path):
+    """The video's first frame as a small JPEG."""
+    # CPU decoding only. Grid thumbnails must not take CUDA memory from a
+    # generation, and we only decode the first frame of each requested video.
+    import av
+    from PIL import Image
+    with av.open(str(path)) as container:
+        stream = container.streams.video[0]
+        stream.thread_count = 1
+        image = next(container.decode(stream)).to_image()
+    image.thumbnail((384, 256), Image.Resampling.LANCZOS)
+    buffer = io.BytesIO()
+    image.save(buffer, format='JPEG', quality=80)
+    return buffer.getvalue()
+
+
 def thumbnail(output_directory, identity, *, cached=False):
     """The JPEG thumbnail of a saved video: its first frame, made once and kept beside it. ``cached`` returns None
     instead of decoding."""
@@ -796,18 +1106,7 @@ def thumbnail(output_directory, identity, *, cached=False):
             return data
     if cached:
         return None
-    # CPU decoding only. Grid thumbnails must not take CUDA memory from a
-    # generation, and we only decode the first frame of each requested video.
-    import av
-    from PIL import Image
-    with av.open(str(path)) as container:
-        stream = container.streams.video[0]
-        stream.thread_count = 1
-        image = next(container.decode(stream)).to_image()
-    image.thumbnail((384, 256), Image.Resampling.LANCZOS)
-    buffer = io.BytesIO()
-    image.save(buffer, format='JPEG', quality=80)
-    data = buffer.getvalue()
+    data = _first_frame(path)
     check_sidecar(saved)
     try:
         with os.fdopen(os.open(saved, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
@@ -954,13 +1253,13 @@ def zip_stream(output_directory, input_directory, plan, left, *, workflow=False,
 
 
 # What a FreeVideo request writes into its own run folder, including the
-# prompt-enhancement record and the staging copy monitoring.save keeps when
-# Windows would not let it replace a JSON record. A creation whose folder
+# prompt-enhancement record, the work's recipe (recipe.py) and the staging copy
+# monitoring.save keeps when Windows would not let it replace a JSON record. A creation whose folder
 # holds anything else, or any link, is not deleted at all.
 _OWNED_FILE = re.compile(r'(?:video\.[A-Za-z0-9._-]+|video-10bit\.mp4'
                          r'|video-10bit(?:\.rgb16)?\.partial\.(?:mp4|npy)|agent-generation-poll\.json(?:\.[0-9a-f]{32}\.tmp)?'
                          r'|prompt\.txt|workflow\.json|comfy-request\.json|generate\.log'
-                         r'|continuation-source\.safetensors'
+                         r'|continuation-source\.safetensors|recipe(?:\.local)?\.json'
                          r'|frame-preview\.jpg|media\.json|prompt-rewrite\.json|input-conditioning\.pt|(?:first|last)\.png'
                          r'|reference-\d{2}\.(?:png|mp4|wav)'
                          r'|\.(?:share|editor-export|download)-[0-9a-f]{32}\.mp4)(?:\.[a-z0-9_]{8}\.tmp)?')
@@ -1036,6 +1335,30 @@ def _work_entry(root, identity):
     return folder, False
 
 
+def _named_export(folder):
+    """The second link an edit export made to its video ("{edit name} {time}.mp4", named in its receipt as
+    editor_export.file); None unless the name is a plain file name in this folder, the entry is a regular file (not a
+    link) and it is the same file as video.mp4 (device and inode)."""
+    try:
+        receipt = Path(folder) / 'video.request.json'
+        if not _plain(receipt):
+            return None
+        with open(receipt, 'rb') as stream:
+            report = json.loads(stream.read(1 << 20).decode('utf-8'))
+        name = (report.get('editor_export') or {}).get('file') if isinstance(report, dict) else None
+        # In this folder (no separator), not a stream of another file (':'), and not the folder itself or its parent.
+        if (not isinstance(name, str) or name in ('', '.', '..', 'video.mp4') or '/' in name or '\\' in name or ':' in name
+                or name != Path(name).name):
+            return None
+        named, video = os.lstat(Path(folder) / name), os.lstat(Path(folder) / 'video.mp4')
+        if not stat.S_ISREG(named.st_mode) or not stat.S_ISREG(video.st_mode):
+            return None
+        from .edit_names import same_file
+        return name if same_file(named, video) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def _same_file(one, other):
     """The same file under two names (a hard link): the same device and file number, as os.path.samefile compares,
     without following links, and more than one name on both. Windows gives every NTFS file its number too. A file
@@ -1057,6 +1380,7 @@ def _foreign(folder):
     FreeVideo's own."""
     folder = io_path(checked_real_path(folder))
     kept = []
+    named = _named_export(folder)
     for entry in sorted(folder.iterdir()):
         if not _plain(entry):
             kept.append(entry.name)
@@ -1069,7 +1393,8 @@ def _foreign(folder):
                     if not _plain(Path(parent) / name):
                         kept.append((Path(parent) / name).relative_to(folder).as_posix())
                 folders[:] = [name for name in folders if not is_junction(Path(parent) / name)]
-        elif not _OWNED_FILE.fullmatch(entry.name) and not _same_file(entry, folder / 'video.mp4'):
+        elif (not _OWNED_FILE.fullmatch(entry.name) and entry.name != named
+              and not _same_file(entry, folder / 'video.mp4')):
             kept.append(entry.name)
     return kept
 
@@ -1205,6 +1530,30 @@ def release_decoded(folder, names=_DECODED, measure=False):
 _WORKING = ('conditioning.pt', 'latents.pt', 'refine-input.pt')
 
 
+# Whether a saved video's working files may go (a finished video, not a preview), kept while its request summary is
+# unchanged (file_memo): the settings panel asks on every opening, and the summary is hundreds of kilobytes of JSON.
+_FINISHED_KINDS = file_memo.Memo(4096)
+
+
+def _counts_working_files(path):
+    """True for a finished video that is not a preview, False for a preview, None when its summary cannot be read or
+    says the run did not finish (as _report raising). A summary that could not be opened (OSError) is not kept."""
+    summary = path.with_suffix('.request.json')
+    signature = file_memo.stamp(summary)
+    kept = _FINISHED_KINDS.get(str(summary), signature) if signature is not None else file_memo.MISSING
+    if kept is not file_memo.MISSING:
+        return kept
+    try:
+        value = not _report(path).get('preview')
+    except OSError:
+        return None
+    except (ValueError, TypeError, AttributeError):
+        value = None
+    if signature is not None:
+        _FINISHED_KINDS.put(str(summary), signature, value)
+    return value
+
+
 def clear_working_files(output_directory, *, apply=False):
     """Bytes the finished, non-preview videos' working files hold; deleted when ``apply``.
 
@@ -1228,7 +1577,7 @@ def clear_working_files(output_directory, *, apply=False):
                 if (not _ID.fullmatch(folder.relative_to(root).as_posix())
                         or not _plain(folder.parent) or not _plain(folder)):
                     continue
-                if _report(path).get('preview'):
+                if _counts_working_files(path) is not True:
                     continue
                 request = folder / 'comfy-request.json'
                 if request.is_file():
@@ -1464,8 +1813,8 @@ class RecordUnsaved(Exception):
     """The record that names a folder before it moves could not be written, so nothing moved."""
 
 
-def _trash_creation(output_directory, identity, queue, cache, announce=None):
-    """Check that a creation may go, and rename its folder into FreeVideo/.deleted.
+def _trash_creation(output_directory, identity, queue, cache, announce=None, *, folder_name='.deleted'):
+    """Check that a creation may go, and rename its folder into FreeVideo/.deleted (or ``folder_name``).
 
     Returns the trash folder and the content identifier of its video. Nothing is
     deleted yet: the caller removes the folder when it is sure it is not wanted back.
@@ -1524,7 +1873,7 @@ def _trash_creation(output_directory, identity, queue, cache, announce=None):
                 raise
         except Exception as error:
             logging.warning('[FreeVideo] Continuation cleanup failed (%s).', type(error).__name__)
-        trash = root / '.deleted'
+        trash = root / folder_name
         trash.mkdir(exist_ok=True)
         if not _plain(trash):
             raise DeleteRefused('not-freevideo')
@@ -1603,7 +1952,7 @@ def _kept_facts(root):
     """The receipts and prompt hashes the works still in the library (or still undoable) use."""
     from .private_store import name
     receipts, prompts = set(), set()
-    for folder in [*root.glob('*/*'), *(root / '.deleted').glob('*')]:
+    for folder in [*root.glob('*/*'), *(root / _TRASH).glob('*'), *(root / _KEPT).glob('*')]:
         try:
             if not folder.is_dir() or folder.is_symlink():
                 continue
@@ -1620,8 +1969,8 @@ def _kept_facts(root):
             continue
     # A picture that still has the same prompt keeps it in the history too.
     try:
-        import folder_paths
-        records = json.loads((Path(folder_paths.get_input_directory()) / 'freevideo-image' / 'image-records.json').read_text(encoding='utf-8'))
+        from . import host
+        records = json.loads((Path(host.folders().get_input_directory()) / 'freevideo-image' / 'image-records.json').read_text(encoding='utf-8'))
         prompts.update(row['prompt_hash'] for row in records.values()
                        if isinstance(row, dict) and isinstance(row.get('prompt_hash'), str))
     except Exception:
@@ -1667,8 +2016,8 @@ def _forget_works(root, facts):
     from .comfy_chain import discard_chains
     discard_chains(runs)  # a long video's chain record and its seam sound go with it
     try:
-        from server import PromptServer
-        server = PromptServer.instance
+        from . import host
+        server = host.server()
         queue = server.prompt_queue
     except (ImportError, AttributeError):
         return
@@ -1728,7 +2077,14 @@ def delete_video(output_directory, identity, *, queue=None):
 
 # Several creations deleted together stay in FreeVideo/.deleted for a few seconds, so
 # one click can bring them back. A manifest beside them names what to restore or remove.
+# A delete that asks to ``keep`` them (the new page's Recently deleted) holds them for
+# KEEP_DAYS instead, over restarts, until the time is over or the user removes them there.
+# Those have a folder of their own: FreeVideo 0.6, which someone may go back to, removes every
+# batch it finds in .deleted when it starts, whatever the batch says.
+_TRASH = '.deleted'
+_KEPT = '.recently-deleted'
 UNDO_SECONDS = 10
+KEEP_DAYS = 30
 _UNDO_GRACE = 3          # the server waits a little longer than the page shows
 _MANIFEST = '.pending-'
 _BATCH_NAME = re.compile(r'[0-9]{1,20}-[0-9a-f]{6}')
@@ -1745,35 +2101,65 @@ _CLAIMED = {}
 _ACTIVE = set()
 _CLAIM_SECONDS = 3600
 _CLAIM_LIMIT = 4096
-# Folders already moved into FreeVideo/.deleted whose batch record is not written yet.
+# Folders already moved into a trash folder whose batch record is not written yet.
 # A purge running at the same time must leave them alone. Guarded by _PENDING.
 _INFLIGHT = set()
 
 
-def _pending_manifests(trash):
-    rows = []
+def _pending_manifests(trash, unread=None):
+    """The batch records in the trash. One that cannot be read or understood goes to ``unread`` (None stands for a
+    trash that could not be listed)."""
+    rows, unread = [], [] if unread is None else unread
     try:
         names = sorted(path for path in trash.iterdir() if path.name.startswith(_MANIFEST) and path.suffix == '.json')
     except OSError:
+        unread.append(None)
         return rows
     for path in names:
         try:
             value = json.loads(path.read_text(encoding='utf-8'))
-            if isinstance(value, dict) and isinstance(value.get('items'), list):
-                rows.append((path, value))
         except (OSError, ValueError):
-            continue
+            value = None
+        if isinstance(value, dict) and isinstance(value.get('items'), list):
+            rows.append((path, value))
+        else:
+            unread.append(path)
     return rows
 
 
-def _claim(token, manifest):
+def _may_still_keep(record):
+    """Whether what a record that cannot be read names may still have to be kept: Recently deleted holds a creation
+    for ``KEEP_DAYS`` after the record was written."""
+    try:
+        return record is None or time.time() < record.stat().st_mtime + KEEP_DAYS * 86400
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _trashes(root):
+    """The trash folders there are: Recently deleted's and the ten-second undo's."""
+    return [trash for trash in (root / _KEPT, root / _TRASH) if trash.is_dir() and _plain(trash)]
+
+
+def _record(root, token):
+    """The record of a batch, in whichever trash folder has it."""
+    name = _MANIFEST + token + '.json'
+    for trash in _trashes(root):
+        if (trash / name).exists():
+            return trash / name
+    return root / _TRASH / name
+
+
+def _claim(root, token):
     with _PENDING:
         now = time.monotonic()
         for name in [name for name, taken in _CLAIMED.items() if now - taken > _CLAIM_SECONDS]:
             del _CLAIMED[name]
         while len(_CLAIMED) >= _CLAIM_LIMIT:
             del _CLAIMED[next(iter(_CLAIMED))]
-        if token in _CLAIMED or manifest.exists():
+        if token in _CLAIMED or _record(root, token).exists():
             raise ValueError('Invalid selection')
         _CLAIMED[token] = now
         _ACTIVE.add(token)
@@ -1792,7 +2178,8 @@ def _hold(root, tokens, due):
             try:
                 value = json.loads(path.read_text(encoding='utf-8'))
                 current = float(value['due'])
-                if value.get('restore') or time.time() >= current:
+                # A kept batch has its own, far longer time, which no later request may cut.
+                if value.get('restore') or value.get('keep') or time.time() >= current:
                     continue
                 value['due'] = due
                 save(path, value)
@@ -1835,9 +2222,12 @@ def _purge_trash(trash, keep=()):
     freed = 0
     try:
         with _PENDING:
-            held = set(keep) | _INFLIGHT
-            for _, value in _pending_manifests(trash):
+            held, unread = set(keep) | _INFLIGHT, []
+            for _, value in _pending_manifests(trash, unread):
                 held.update(str(item.get('name')) for item in value['items'] if isinstance(item, dict))
+            # A record that cannot be read may name any folder here: none is taken for rubbish while it may.
+            if any(_may_still_keep(record) for record in unread):
+                return freed
             leftovers = [earlier for earlier in trash.iterdir() if earlier.name not in held]
         facts = []
         for earlier in leftovers:
@@ -1858,10 +2248,12 @@ def _purge_trash(trash, keep=()):
 
 def _restore_moved(root, rows):
     """Put folders back where they were taken from; returns the ids that could not be restored."""
-    trash, failed = root / '.deleted', []
+    failed = []
     for row in rows:
         try:
-            source, folder = trash / row['name'], root / row['id']
+            source, folder = root / _TRASH / row['name'], root / row['id']
+            if not os.path.lexists(source):
+                source = root / _KEPT / row['name']
             # Named before it moved: a folder that never left, or is already back, needs nothing.
             if not os.path.lexists(source):
                 continue
@@ -1874,7 +2266,7 @@ def _restore_moved(root, rows):
     return failed
 
 
-def delete_videos(output_directory, identities, *, queue=None, batch=None, extend=()):
+def delete_videos(output_directory, identities, *, queue=None, batch=None, extend=(), keep=False):
     """Delete several creations at once, each under the single delete's checks.
 
     A creation that is in use is skipped with its reason, never forced. The rest
@@ -1883,6 +2275,7 @@ def delete_videos(output_directory, identities, *, queue=None, batch=None, exten
     before asking, so a page that is reloaded while the request runs can still undo it. A name
     is used once: a second request with it is refused. ``extend`` names the earlier batches of
     the same click; their undo time is kept open while this request runs and ends with it.
+    With ``keep`` the creations stay for ``KEEP_DAYS`` instead (see ``list_deleted``).
     """
     if batch is not None and not (isinstance(batch, str) and _BATCH_NAME.fullmatch(batch)):
         raise ValueError('Invalid selection')
@@ -1903,10 +2296,14 @@ def delete_videos(output_directory, identities, *, queue=None, batch=None, exten
     from .comfy_chain import segment_identities
     # A long video's hidden part videos leave with it, in the same undo batch; one that is not ours to delete
     # (in use, not FreeVideo's) is skipped as any other.
-    identities = list(dict.fromkeys([*identities, *segment_identities(identities)]))
+    parts = segment_identities(identities)
+    # Which creation each part belongs to, so Recently deleted can restore and remove them together.
+    owners = {part: owner for owner in identities for part in segment_identities([owner])} if keep and parts else {}
+    identities = list(dict.fromkeys([*identities, *parts]))
     token = batch or '%d-%s' % (time.time_ns(), os.urandom(3).hex())
-    manifest = root / '.deleted' / (_MANIFEST + token + '.json')
-    _claim(token, manifest)
+    folder_name = _KEPT if keep else _TRASH
+    manifest = root / folder_name / (_MANIFEST + token + '.json')
+    _claim(root, token)
     if extend:
         _hold(root, extend, time.time() + 120)
 
@@ -1925,14 +2322,16 @@ def delete_videos(output_directory, identities, *, queue=None, batch=None, exten
     def publish(due):
         # Every folder is in the trash and named; from now on the record removes them when the time is over.
         with _PENDING:
-            save(manifest, dict(schema=1, due=due, born=time.time(), session=_SESSION, items=moved))
+            # A kept batch's record has to outlive a power cut as long as the folders it names.
+            save(manifest, dict(schema=1, due=due, born=time.time(), session=_SESSION, items=moved,
+                                **({'keep': True} if keep else {})), durable=keep)
             _INFLIGHT.difference_update(row['name'] for row in moved)
 
     try:
         for identity in dict.fromkeys(identities):
             try:
                 target, identifier = _trash_creation(output_directory, identity, queue, cache,
-                                                     announce=announce(dict(id=identity)))
+                                                     announce=announce(dict(id=identity)), folder_name=folder_name)
             except DeleteRefused as error:
                 skipped.append(dict(id=identity, reason=error.reason, kept=error.kept[:20], **({'edits': error.edits[:20]} if error.edits else {})))
             except RecordUnsaved:
@@ -1944,10 +2343,11 @@ def delete_videos(output_directory, identities, *, queue=None, batch=None, exten
                 # Still there but not readable or writable (permissions, read-only disk): it stays, and says so.
                 skipped.append(dict(id=identity, reason='failed', kept=[]))
             else:
-                moved.append(dict(id=identity, name=target.name, continuation=identifier))
+                moved.append(dict(id=identity, name=target.name, continuation=identifier,
+                                  **({'part_of': owners[identity]} if identity in owners else {})))
         if moved:
             # The undo time starts when the last creation has left the library.
-            publish(time.time() + UNDO_SECONDS + _UNDO_GRACE)
+            publish(time.time() + (KEEP_DAYS * 86400 if keep else UNDO_SECONDS + _UNDO_GRACE))
         else:
             with _PENDING:
                 try:
@@ -1976,12 +2376,14 @@ def delete_videos(output_directory, identities, *, queue=None, batch=None, exten
             _hold(root, extend, time.time() + UNDO_SECONDS + _UNDO_GRACE)
         with _PENDING:
             _ACTIVE.discard(token)
-    if moved:
+    if moved and not keep:
+        # A kept batch needs no timer: it is finished at a later start, delete or look at Recently deleted.
         timer = threading.Timer(UNDO_SECONDS + _UNDO_GRACE + 1, _finish_quietly, (output_directory,))
         timer.daemon = True
         timer.start()
     return dict(batch=token if moved else None, undo_seconds=UNDO_SECONDS,
-                deleted=[row['id'] for row in moved], skipped=skipped)
+                deleted=[row['id'] for row in moved], skipped=skipped,
+                **({'keep_days': KEEP_DAYS} if keep else {}))
 
 
 def _finish_quietly(output_directory):
@@ -1991,6 +2393,55 @@ def _finish_quietly(output_directory):
         logging.warning('FreeVideo could not finish removing deleted creations.', exc_info=True)
 
 
+def _move_kept(root):
+    """Take the batches Recently deleted holds out of .deleted, where an earlier 0.7 put them.
+
+    The record is written in the new folder before anything moves, and each side's record then names what is
+    there: a move that fails or stops half way leaves every creation listed, and the next call goes on."""
+    from .monitoring import save
+    old, new = root / _TRASH, root / _KEPT
+    if not old.is_dir() or not _plain(old):
+        return
+    with _PENDING:
+        for path, value in _pending_manifests(old):
+            try:
+                if (not value.get('keep') or value.get('restore') or time.time() >= float(value['due'])
+                        or path.name[len(_MANIFEST):-len('.json')] in _ACTIVE
+                        or any(isinstance(item, dict) and item.get('name') in _INFLIGHT for item in value['items'])):
+                    continue
+                items = [item for item in value['items'] if isinstance(item, dict)
+                         and isinstance(item.get('name'), str) and _TRASH_NAME.fullmatch(item['name'])]
+                new.mkdir(exist_ok=True)
+                if not _plain(new):
+                    return
+                moved = new / path.name
+                try:
+                    there = json.loads(moved.read_text(encoding='utf-8'))['items']
+                except FileNotFoundError:
+                    there = []
+                named = {item['name'] for item in items}
+                there = [item for item in there if item.get('name') not in named]
+                save(moved, dict(value, items=there + items), durable=True)
+                for item in items:
+                    try:
+                        if os.path.lexists(old / item['name']) and not os.path.lexists(new / item['name']):
+                            os.rename(old / item['name'], new / item['name'])
+                    except OSError:
+                        logging.warning('FreeVideo could not move a creation of Recently deleted yet.')
+                left = [item for item in items if os.path.lexists(old / item['name'])]
+                held = there + [item for item in items if os.path.lexists(new / item['name'])]
+                if held:
+                    save(moved, dict(value, items=held), durable=True)
+                else:
+                    moved.unlink()
+                if left:
+                    save(path, dict(value, items=left), durable=True)
+                else:
+                    path.unlink()
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                logging.warning('FreeVideo could not move a batch of Recently deleted yet.', exc_info=True)
+
+
 def finish_deleted(output_directory, *, everything=False):
     """Remove for good the batches whose undo time is over (all of them with ``everything``).
 
@@ -1998,9 +2449,11 @@ def finish_deleted(output_directory, *, everything=False):
     folder an earlier deletion could not remove. Returns the bytes freed.
     """
     root = Path(checked_real_path(output_directory)).resolve() / 'FreeVideo'
-    trash = root / '.deleted'
-    if not trash.is_dir() or not _plain(trash):
-        return 0
+    _move_kept(root)
+    return sum(_finish_trash_folder(root, trash, everything) for trash in _trashes(root))
+
+
+def _finish_trash_folder(root, trash, everything):
     claimed, recover = [], []
     with _PENDING:
         for path, value in _pending_manifests(trash):
@@ -2011,8 +2464,10 @@ def finish_deleted(output_directory, *, everything=False):
                     continue
                 if value.get('restore'):
                     recover.append((path, value))
-                # Starting up, only what an earlier session left is finished; a batch of this one is still undoable.
-                elif (everything and value.get('session') != _SESSION) or time.time() >= float(value.get('due', 0)):
+                # Starting up, only what an earlier session left is finished; a batch of this one is still undoable,
+                # and a kept batch waits for its own time whichever session made it.
+                elif (everything and not value.get('keep') and value.get('session') != _SESSION) \
+                        or time.time() >= float(value.get('due', 0)):
                     path.unlink()
                     claimed.append(value['items'])
             except (OSError, ValueError, TypeError):
@@ -2023,8 +2478,11 @@ def finish_deleted(output_directory, *, everything=False):
                 _recover(root, path, value)
     freed = 0
     for items in claimed:
+        # One that is back in the library is not being removed, whatever an old record says.
         rows = [item for item in items if isinstance(item, dict) and isinstance(item.get('name'), str)
-                and _TRASH_NAME.fullmatch(item['name'])]
+                and _TRASH_NAME.fullmatch(item['name'])
+                and not (isinstance(item.get('id'), str) and _ID.fullmatch(item['id']) and (root / item['id']).is_dir()
+                         and not os.path.lexists(trash / item['name']))]
         _forget([item.get('continuation') for item in rows], root)
         facts = []
         for item in rows:
@@ -2047,15 +2505,15 @@ def undo_deleted(output_directory, token):
     """Put a batch back while its undo time lasts; raises ValueError('expired') afterwards."""
     output_directory = checked_real_path(output_directory)
     root = Path(output_directory).resolve() / 'FreeVideo'
-    trash = root / '.deleted'
     if not isinstance(token, str) or not _BATCH_NAME.fullmatch(token):
         raise ValueError('Invalid batch')
-    manifest = trash / (_MANIFEST + token + '.json')
     restored, lost = [], []
     from .monitoring import save
     with _PENDING, _RELEASING:
         if token in _ACTIVE:
             raise UndoBusy('busy')
+        manifest = _record(root, token)
+        trash = manifest.parent
         try:
             value = json.loads(manifest.read_text(encoding='utf-8'))
             if value.get('restore') or time.time() >= float(value['due']):
@@ -2071,30 +2529,202 @@ def undo_deleted(output_directory, token):
         except OSError:
             logging.warning('FreeVideo could not record an undo, so nothing was restored.')
             return dict(restored=[], lost=[item.get('id') for item in items])
-        for item in items:
+        # A long video before its parts: one that stays in Recently deleted keeps them with it.
+        for item in sorted(items, key=lambda item: bool(item.get('part_of'))):
             if item not in rows:
                 lost.append(item.get('id'))
                 continue
             try:
                 source, folder = trash / item['name'], root / item['id']
                 # A linked creation comes back as its link, pointing where it did.
-                if os.path.lexists(folder) or not (_plain(source) or _is_link(source)):
+                if (value.get('keep') and item.get('part_of') in lost or os.path.lexists(folder)
+                        or not (_plain(source) or _is_link(source))):
                     raise OSError
                 folder.parent.mkdir(parents=True, exist_ok=True)
                 source.rename(folder)
                 restored.append(item['id'])
             except OSError:
                 lost.append(item['id'])
-        # What could not come back stays named by the record, to be put back later and never removed.
+        # What could not come back stays named by a record. One Recently deleted held stays there, to be restored
+        # again; anything else (also a part of a video that did come back) is put back later and never removed.
         kept = [item for item in items if item.get('id') in lost]
+        shown = [item for item in kept if value.get('keep') and item in rows
+                 and (not item.get('part_of') or item['part_of'] in lost)]
+        later = [item for item in kept if item not in shown]
         try:
-            if kept:
-                save(manifest, dict(value, restore=True, due=0, items=kept))
+            if shown:
+                if later:
+                    spare = '%d-%s' % (time.time_ns(), os.urandom(3).hex())
+                    save(trash / (_MANIFEST + spare + '.json'), dict(value, restore=True, due=0, items=later))
+                save(manifest, dict(value, items=shown))
+            elif later:
+                save(manifest, dict(value, restore=True, due=0, items=later))
             else:
                 manifest.unlink()
         except OSError:
             pass
     return dict(restored=restored, lost=lost)
+
+
+def _kept_rows(trash):
+    """Each creation Recently deleted holds, as (manifest path, manifest, item); the caller holds _PENDING."""
+    for path, value in _pending_manifests(trash):
+        if not value.get('keep') or value.get('restore') or path.name[len(_MANIFEST):-len('.json')] in _ACTIVE:
+            continue
+        for item in value['items']:
+            # Only what is in this folder: a record that could not be updated may still name what has moved on.
+            if (isinstance(item, dict) and isinstance(item.get('id'), str) and _ID.fullmatch(item['id'])
+                    and isinstance(item.get('name'), str) and _TRASH_NAME.fullmatch(item['name'])
+                    and os.path.lexists(path.parent / item['name'])):
+                yield path, value, item
+
+
+def _folder_bytes(folder):
+    total = 0
+    counted = set()  # a file with several names (a hard link, such as a named copy of the video) counts once
+    if not _plain(folder):
+        return 0
+    for parent, folders, files in os.walk(folder):
+        folders[:] = [name for name in folders if _plain(Path(parent) / name)]
+        for name in files:
+            try:
+                info = os.lstat(Path(parent) / name)
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                # A second link to the same file (an edit export's named link) holds no more bytes. Only a
+                # known device and file number (neither 0), with more than one name, say two names are one.
+                if info.st_dev and info.st_ino and info.st_nlink > 1:
+                    if (info.st_dev, info.st_ino) in counted:
+                        continue
+                    counted.add((info.st_dev, info.st_ino))
+                total += info.st_size
+            except OSError:
+                pass
+    return total
+
+
+def list_deleted(output_directory):
+    """What Recently deleted holds, newest first: each creation with when it went, when it goes for good, its bytes
+    (a long video's hidden parts included, not listed by themselves) and its prompt."""
+    output_directory = checked_real_path(output_directory)
+    finish_deleted(output_directory)
+    with _PENDING:
+        held = [(path.parent, value, item) for trash in _trashes(Path(output_directory).resolve() / 'FreeVideo')
+                for path, value, item in _kept_rows(trash)]
+    rows, extra = {}, {}
+    for trash, value, item in held:
+        folder = trash / item['name']
+        try:
+            # A linked creation is listed too, as the link it is: removing it frees nothing.
+            linked = _is_link(folder)
+            if not linked and (not _plain(folder) or not folder.is_dir()):
+                continue
+            size = 0 if linked else _folder_bytes(folder)
+        except OSError:
+            continue
+        if item.get('part_of'):
+            extra[item['part_of']] = extra.get(item['part_of'], 0) + size
+            continue
+        try:
+            with open(folder / 'prompt.txt', encoding='utf-8') as stream:
+                prompt = stream.read(400).strip()
+        except (OSError, ValueError):
+            prompt = ''
+        try:
+            expires = float(value['due'])
+            deleted = float(value.get('born', expires - KEEP_DAYS * 86400))
+        except (KeyError, TypeError, ValueError):
+            continue
+        rows[item['id']] = dict(id=item['id'], deleted_at=deleted, expires_at=expires, bytes=size, prompt=prompt)
+    for identity, size in extra.items():
+        if identity in rows:
+            rows[identity]['bytes'] += size
+    items = sorted(rows.values(), key=lambda row: row['deleted_at'], reverse=True)
+    return dict(keep_days=KEEP_DAYS, items=items, bytes=sum(row['bytes'] for row in items))
+
+
+def _checked_ids(identities):
+    if (not isinstance(identities, list) or len(identities) > MAX_BATCH
+            or not all(isinstance(identity, str) and _ID.fullmatch(identity) for identity in identities)):
+        raise ValueError('Invalid selection')
+    return set(identities)
+
+
+def _split_kept(trash, chosen, **changes):
+    """Move the chosen creations (and their hidden parts) of each kept batch into a record of their own with
+    ``changes``; returns the new batch names and the chosen ids found. The new record is written first, so a stop in
+    between leaves a creation named twice, never not at all."""
+    from .monitoring import save
+    tokens, found = [], []
+    with _PENDING:
+        batches = {}
+        for path, value, item in _kept_rows(trash):
+            if item['id'] in chosen or item.get('part_of') in chosen:
+                batches.setdefault(path, (value, []))[1].append(item)
+        for path, (value, items) in batches.items():
+            names = {item['name'] for item in items}
+            left = [item for item in value['items'] if not (isinstance(item, dict) and item.get('name') in names)]
+            token = '%d-%s' % (time.time_ns(), os.urandom(3).hex())
+            save(trash / (_MANIFEST + token + '.json'), dict(value, items=items, **changes))
+            if left:
+                save(path, dict(value, items=left))
+            else:
+                path.unlink()
+            tokens.append(token)
+            found += [item['id'] for item in items if item['id'] in chosen]
+    return tokens, found
+
+
+def restore_deleted(output_directory, identities):
+    """Put these creations of Recently deleted back; ids it does not hold are left out of the answer."""
+    chosen = _checked_ids(identities)
+    output_directory = checked_real_path(output_directory)
+    restored, lost = [], []
+    for trash in _trashes(Path(output_directory).resolve() / 'FreeVideo'):
+        for token in _split_kept(trash, chosen)[0]:
+            answer = undo_deleted(output_directory, token)
+            restored += [identity for identity in answer['restored'] if identity in chosen]
+            lost += [identity for identity in answer['lost'] if identity in chosen]
+    return dict(restored=sorted(restored), lost=sorted(lost))
+
+
+def purge_deleted(output_directory, identities):
+    """Remove these creations of Recently deleted for good now."""
+    chosen = _checked_ids(identities)
+    output_directory = checked_real_path(output_directory)
+    trashes = _trashes(Path(output_directory).resolve() / 'FreeVideo')
+    if not trashes:
+        return dict(removed=[], freed_bytes=0)
+    found = {identity for trash in trashes for identity in _split_kept(trash, chosen, due=0)[1]}
+    return dict(removed=sorted(found), freed_bytes=finish_deleted(output_directory))
+
+
+def kept_runs(output_directory):
+    """The run folder names Recently deleted holds: records kept elsewhere about them stay until they are removed."""
+    root = Path(output_directory).resolve() / 'FreeVideo'
+    with _PENDING:
+        return {item['id'].split('/')[1] for trash in _trashes(root) for _, _, item in _kept_rows(trash)}
+
+
+def deleted_thumbnail(output_directory, identity):
+    """The JPEG thumbnail of a creation in Recently deleted: the one kept beside it, else its first frame."""
+    _checked_ids([identity])
+    root = Path(checked_real_path(output_directory)).resolve() / 'FreeVideo'
+    with _PENDING:
+        folders = [path.parent / item['name'] for trash in _trashes(root)
+                   for path, _, item in _kept_rows(trash) if item['id'] == identity]
+    if not folders or not _plain(folders[0]):
+        raise FileNotFoundError(identity)
+    video = folders[0] / 'video.mp4'
+    saved = video.with_suffix('.thumbnail.jpg')
+    if video.is_symlink() or saved.is_symlink():
+        raise ValueError('Saved thumbnail sidecar is a symbolic link')
+    if saved.is_file():
+        with open(saved, 'rb') as stream:
+            data = stream.read(512 * 1024 + 1)
+        if data.startswith(b'\xff\xd8') and len(data) <= 512 * 1024:
+            return data
+    return _first_frame(video)
 
 
 def _checked_tokens(tokens):
@@ -2116,7 +2746,7 @@ def undo_state(output_directory, tokens):
                 states[token] = dict(state='busy')
                 continue
             try:
-                value = json.loads((root / '.deleted' / (_MANIFEST + token + '.json')).read_text(encoding='utf-8'))
+                value = json.loads(_record(root, token).read_text(encoding='utf-8'))
                 left = float(value['due']) - time.time() - _UNDO_GRACE
                 if value.get('restore') or left <= 0:
                     raise ValueError
@@ -2159,28 +2789,12 @@ def folder_sizes(output_directory, identities):
         if not isinstance(identity, str) or not _ID.fullmatch(identity):
             continue
         folder = root / identity
-        total = 0
-        counted = set()  # a file with several names (a hard link, such as a named copy of the video) counts once
         try:
             if not _plain(folder):
                 continue
-            for parent, folders, files in os.walk(folder):
-                folders[:] = [name for name in folders if _plain(Path(parent) / name)]
-                for name in files:
-                    try:
-                        info = os.lstat(Path(parent) / name)
-                        if not stat.S_ISREG(info.st_mode):
-                            continue
-                        if info.st_nlink > 1 and info.st_ino:
-                            if (info.st_dev, info.st_ino) in counted:
-                                continue
-                            counted.add((info.st_dev, info.st_ino))
-                        total += info.st_size
-                    except OSError:
-                        pass
+            sizes[identity] = _folder_bytes(folder)
         except OSError:
             continue
-        sizes[identity] = total
     return sizes
 
 
@@ -2200,6 +2814,18 @@ def video_folder(output_directory, identity=None):
             return Path(output_directory).resolve()  # nothing generated yet: show where videos will be saved
         raise FileNotFoundError(str(folder))
     return folder
+
+
+def lora_folder(folders):
+    """Where LoRA files go: the first of the host's LoRA folders that is there, else the first one, made."""
+    paths = [Path(path) for path in folders.get_folder_paths('loras')]
+    if not paths:
+        raise FileNotFoundError('loras')
+    found = next((path for path in paths if path.is_dir()), None)
+    if found is None:
+        found = paths[0]
+        found.mkdir(parents=True, exist_ok=True)
+    return found.resolve()
 
 
 def show_folder(folder):
@@ -2223,9 +2849,9 @@ def show_folder(folder):
 
 def register():
     from aiohttp import web
-    import folder_paths
-    from server import PromptServer
-    server = PromptServer.instance
+    from . import host
+    folder_paths = host.folders()
+    server = host.server()
     if server is None or getattr(server, '_freevideo_library', False):
         return
     server._freevideo_library = True
@@ -2253,10 +2879,15 @@ def register():
         try:
             # Report numbers of works an earlier version deleted without forgetting them.
             from .comfy_progress import REPORTS
-            REPORTS.forget(Path(folder_paths.get_output_directory()).resolve() / 'FreeVideo')
+            output = folder_paths.get_output_directory()
+            REPORTS.forget(Path(output).resolve() / 'FreeVideo', held=kept_runs(output))
         except Exception:
             logging.warning('FreeVideo could not tidy the report index.', exc_info=True)
     threading.Thread(target=release, name='freevideo-release-decoded', daemon=True).start()
+    # On the loop the host serves on (host.background): ComfyUI's, made with its server, or the one FreeVideo's own page
+    # service makes when it starts. The task waits there, then reads in a thread of its own.
+    host.background(server, lambda: _read_ahead(server, folder_paths.get_output_directory),
+                    done=lambda task: setattr(server, '_freevideo_library_warm', task))
 
     @server.routes.get('/freevideo/sampling-estimate')
     async def sampling_estimate(request):
@@ -2343,6 +2974,20 @@ def register():
             # The output folder is offline or not readable: say which, so the page can name the cause.
             return web.json_response(dict(reason=file_reason(error, write=False)), status=500)
 
+    @server.routes.get('/freevideo/library/work')
+    async def library_work(request):
+        # One saved video by its id, as a page lists it: a view opened with a work that is not among the newest finds
+        # it here; 404 when the library does not list it (deleted).
+        try:
+            row = await asyncio.to_thread(library_video, folder_paths.get_output_directory(), request.query.get('id'))
+        except ValueError as error:
+            raise web.HTTPBadRequest(text=str(error)) from error
+        except OSError as error:
+            return web.json_response(dict(reason=file_reason(error, write=False)), status=500)
+        if row is None:
+            return web.json_response(dict(error='not_found'), status=404, headers={'Cache-Control': 'no-store'})
+        return web.json_response(row, headers={'Cache-Control': 'no-store'})
+
     @server.routes.get('/freevideo/library/prompt')
     async def prompt(request):
         try:
@@ -2351,16 +2996,19 @@ def register():
             raise web.HTTPNotFound(text='Prompt unavailable') from None
         # The seed is optional: without it, reusing the settings fills only the prompt and the size.
         seed = await asyncio.to_thread(prompt_seed, folder_paths.get_output_directory(), request.query.get('id'))
+        # An exported edit is named by its edit's name (the list shows it before the prompt's beginning).
+        title = await asyncio.to_thread(prompt_title, folder_paths.get_output_directory(), request.query.get('id'))
         # The media list is optional too: without it, reusing the settings leaves the Media node as it is.
         try:
             media = await asyncio.to_thread(saved_media, folder_paths.get_output_directory(), folder_paths.get_input_directory(),
                                             request.query.get('id'))
         except (OSError, ValueError):
             media = None
-        # A prompt written for the model is not a name: the page is also told what to call the video.
-        typed = await asyncio.to_thread(typed_prompt, folder_paths.get_output_directory(), request.query.get('id'), text)
-        return web.json_response(dict(prompt=text, **({} if typed is None else {'typed': typed}), **({} if seed is None else {'seed': seed}),
-                                      **({} if media is None else {'media': media})),
+        # A prompt with its "@names" written out is not a name: the list is told what was typed.
+        names = await asyncio.to_thread(prompt_names, folder_paths.get_output_directory(), request.query.get('id'), text)
+        if title is not None:
+            names['title'] = title
+        return web.json_response(dict(prompt=text, **({} if seed is None else {'seed': seed}), **({} if media is None else {'media': media}), **names),
                                  headers={'Cache-Control': 'no-store'})
 
     @server.routes.post('/freevideo/library/favorite')
@@ -2401,11 +3049,16 @@ def register():
     async def preview(request):
         output, identity = folder_paths.get_output_directory(), request.query.get('id')
         try:
-            # A thumbnail made before is sent at once; only making one waits for the others being made.
-            data = await asyncio.to_thread(thumbnail, output, identity, cached=True)
-            if data is None:
+            if request.query.get('deleted'):
+                # One in Recently deleted, from its folder in the trash.
                 async with thumbnails:
-                    data = await asyncio.to_thread(thumbnail, output, identity)
+                    data = await asyncio.to_thread(deleted_thumbnail, output, identity)
+            else:
+                # A thumbnail made before is sent at once; only making one waits for the others being made.
+                data = await asyncio.to_thread(thumbnail, output, identity, cached=True)
+                if data is None:
+                    async with thumbnails:
+                        data = await asyncio.to_thread(thumbnail, output, identity)
         except Exception:
             # The full video remains playable if its thumbnail is missing.
             raise web.HTTPNotFound(text='Thumbnail unavailable', headers={'Cache-Control': 'no-store'}) from None
@@ -2421,13 +3074,16 @@ def register():
 
     @server.routes.get('/freevideo/library/picture-thumbnail')
     async def picture_preview(request):
-        from .work_thumbnails import PICTURE, cached_picture, picture_thumbnail, release
+        from .work_thumbnails import PICTURE, cached_picture, picture_thumbnail, release, trashed_thumbnail
         folder, file = folder_paths.get_input_directory(), request.query.get('file')
+        # `deleted` names the batch of a picture in Recently deleted.
+        batch = request.query.get('deleted')
         try:
-            found = await asyncio.to_thread(cached_picture, folder, file)
+            found = None if batch else await asyncio.to_thread(cached_picture, folder, file)
             if found is None:
                 async with picture_thumbnails:
-                    found = await asyncio.to_thread(picture_thumbnail, folder, file)
+                    found = await (asyncio.to_thread(trashed_thumbnail, folder, batch, file) if batch
+                                   else asyncio.to_thread(picture_thumbnail, folder, file))
         except Exception:
             # Asked for a picture that is gone: its small copy goes too. The grid shows the picture itself otherwise.
             leaf = file.rpartition('/')[2] if isinstance(file, str) else ''
@@ -2452,14 +3108,21 @@ def register():
         from .comfy_monitor import from_this_machine
         if not from_this_machine(request) or request.headers.get('X-FreeVideo-Library') != '1':
             raise web.HTTPForbidden(text='Open the folder on the computer that runs FreeVideo')
+        body = {}
         try:
-            body = await request.json()
-            identity = body.get('id') if isinstance(body, dict) else None
-            folder = await asyncio.to_thread(video_folder, folder_paths.get_output_directory(), identity)
+            sent = await request.json()
+            body = sent if isinstance(sent, dict) else body
+            # A folder is asked for by its name here, never by a path.
+            if body.get('folder') is None:
+                folder = await asyncio.to_thread(video_folder, folder_paths.get_output_directory(), body.get('id'))
+            elif body['folder'] == 'loras':
+                folder = await asyncio.to_thread(lora_folder, folder_paths)
+            else:
+                raise ValueError('Invalid folder')
         except (ValueError, TypeError) as error:
             raise web.HTTPBadRequest(text=str(error)) from error
         except OSError:
-            raise web.HTTPNotFound(text='Saved video unavailable') from None
+            raise web.HTTPNotFound(text='Saved video unavailable' if body.get('folder') is None else 'Folder unavailable') from None
         opened = await asyncio.to_thread(show_folder, folder)
         return web.json_response(dict(opened=True) if opened else dict(opened=False, folder=str(folder)),
                                  headers={'Cache-Control': 'no-store'})
@@ -2491,7 +3154,8 @@ def register():
                                              body.get('ids') if isinstance(body, dict) else None,
                                              queue=getattr(server, 'prompt_queue', None),
                                              batch=body.get('batch') if isinstance(body, dict) else None,
-                                             extend=body.get('extend') or () if isinstance(body, dict) else ())
+                                             extend=body.get('extend') or () if isinstance(body, dict) else (),
+                                             keep=isinstance(body, dict) and body.get('keep') is True)
         except (DeleteRefused, ValueError, TypeError):
             raise web.HTTPBadRequest(text='Invalid selection') from None
         except OSError as error:
@@ -2509,6 +3173,33 @@ def register():
         except (OSError, ValueError, TypeError):
             return web.json_response(dict(restored=[], lost=[], expired=True), status=410)
         return web.json_response(result)
+
+    @server.routes.get('/freevideo/library/deleted')
+    async def recently_deleted(request):
+        try:
+            result = await asyncio.to_thread(list_deleted, folder_paths.get_output_directory())
+        except OSError as error:
+            return web.json_response(dict(reason=file_reason(error)), status=500, headers={'Cache-Control': 'no-store'})
+        return web.json_response(result, headers={'Cache-Control': 'no-store'})
+
+    async def change_deleted(request, change):
+        try:
+            body = await request.json()
+            result = await asyncio.to_thread(change, folder_paths.get_output_directory(),
+                                             body.get('ids') if isinstance(body, dict) else None)
+        except (ValueError, TypeError):
+            raise web.HTTPBadRequest(text='Invalid selection') from None
+        except OSError as error:
+            return web.json_response(dict(reason=file_reason(error, write=True)), status=500)
+        return web.json_response(result)
+
+    @server.routes.post('/freevideo/library/restore')
+    async def restore(request):
+        return await change_deleted(request, restore_deleted)
+
+    @server.routes.post('/freevideo/library/purge')
+    async def purge(request):
+        return await change_deleted(request, purge_deleted)
 
     @server.routes.post('/freevideo/library/undo-state')
     async def undo_status(request):

@@ -551,6 +551,12 @@ class SessionOwner:
                              str(row.get('reason') or '')[:200])
         return new
 
+    def peek_decisions(self):
+        """The keep or release decisions since the previous request, read without taking them and without the lock: the
+        list is only ever replaced whole, never changed in place, so this sees one whole list even while start() holds
+        the lock for the seconds a worker takes to start (a request's first progress message reads it)."""
+        return list(self.decisions)
+
     def take_decisions(self):
         """Keep or release decisions since the previous request, for its report."""
         with self.mutex:
@@ -1043,3 +1049,14 @@ def serve(endpoint, runner, snapshot, trim=None):
                         return
     finally:
         done.set()
+
+
+# Read by the page's own process (video warm-up, the image service), which has no torch: so it lives here, not in
+# image_gen/h3_pipeline (which imports torch at its top).
+def placed_encoder_bytes(endpoint):
+    """Card bytes of the text encoder in the resident worker at ``endpoint``; 0 when it holds none there or cannot say."""
+    held = status({ENV: endpoint})
+    try:
+        return sum(int(row.get('gpu_bytes') or 0) for row in held.get('models') or [] if row.get('role') == 'encoder')
+    except (AttributeError, TypeError, ValueError):
+        return 0

@@ -2,7 +2,7 @@ import { api } from '../../scripts/api.js';
 import { outputDownloadURL, checkedDownload, anchoredNotice, unreadableVideoText } from './output_download.js';
 import { shareButton } from './share.js';
 import { canExtend, extendText, extendSourceProblem, extendSourceState } from './studio_extend.js';
-import { issueWithAsk } from './issue_button.js';
+import { issueButton } from './issue_button.js';
 import { savedSettings, differs } from './result_reuse.js';
 import { filledReceipt, undoable } from './reuse_media.js';
 import { REPORT_GONE } from './report_issue.js';
@@ -43,8 +43,8 @@ export function icon(name) {
 export function previewBadge(record, t) {
     const badge = document.createElement('span'); badge.className = 'fv-preview-badge';
     const g = record.preview_geometry;
-    badge.textContent = g?.width ? t('First-pass preview · {width} × {height}', '一采预览 · {width} × {height}', { width: g.width, height: g.height })
-        : t('First-pass preview', '一采预览');
+    badge.textContent = g?.width ? t('First-pass preview · {width} × {height}', '第一遍预览 · {width} × {height}', { width: g.width, height: g.height })
+        : t('First-pass preview', '第一遍预览');
     return badge;
 }
 
@@ -63,7 +63,7 @@ function action(tag, label, name, cls) {
 // A menu opened from a <details> goes to the top layer (above every other control of the view), placed by its summary:
 // above it, aligned to its end edge, or below when there is no room above. The covered controls cannot be reached
 // until it closes, and it never sits under a neighbour. Browsers without popovers keep the in-place menu.
-export function liftMenu(details, panel, {align = 'end', gap = 8} = {}) {
+export function liftMenu(details, panel, {align = 'end', gap = 8, startAt = null} = {}) {
     if (typeof panel.showPopover !== 'function') return () => {};
     panel.popover = 'manual'; panel.classList.add('fv-lifted');
     const summary = details.querySelector(':scope>summary');
@@ -71,7 +71,9 @@ export function liftMenu(details, panel, {align = 'end', gap = 8} = {}) {
         // Measured from the left edge: a fixed panel left where it was would shrink to the room on that side.
         panel.style.left = '0px';
         const r = summary.getBoundingClientRect(), w = panel.offsetWidth, h = panel.offsetHeight;
-        const left = Math.max(8, Math.min(align === 'end' ? r.right - w : r.left, window.innerWidth - w - 8));
+        // Kept to the end of what opens it; where that would leave the window, to the start of `startAt` (the key it belongs to).
+        const from = align === 'end' ? (r.right - w >= 8 || !startAt ? r.right - w : startAt().getBoundingClientRect().left) : r.left;
+        const left = Math.max(8, Math.min(from, window.innerWidth - w - 8));
         const top = r.top - h - gap >= 8 ? r.top - h - gap : Math.min(r.bottom + gap, window.innerHeight - h - 8);
         panel.style.left = `${Math.round(left)}px`; panel.style.top = `${Math.round(top)}px`;
     };
@@ -112,8 +114,8 @@ function popover(menu, summary, onClose = () => {}) {
 
 // The next step of a first-pass preview. `run` reports its own errors and throws.
 export function secondPassAction(t, run) {
-    const button = action('button', t('Run second pass', '继续二采'), 'expand', 'fv-action-primary fv-action-second-pass');
-    button.dataset.fvTipName = t('Run second pass', '继续二采'); button.dataset.fvTipUse = t('Make the full-size video from this preview', '从这个预览生成全尺寸视频');
+    const button = action('button', t('Run second pass', '继续第二遍'), 'expand', 'fv-action-primary fv-action-second-pass');
+    button.dataset.fvTipName = t('Run second pass', '继续第二遍'); button.dataset.fvTipUse = t('Make the full-size video from this preview', '从这个预览生成全尺寸视频');
     const label = button.lastElementChild;
     let problem;
     button.title = t('Continue from this preview to the full-resolution video.',
@@ -126,11 +128,11 @@ export function secondPassAction(t, run) {
         try { await run(); label.textContent = button.title = t('Queued', '已加入队列'); }
         catch (error) {
             button.disabled = false;
-            label.textContent = t('Second pass did not start · retry', '二采没有开始 · 重试');
+            label.textContent = t('Second pass did not start · retry', '第二遍没有开始 · 重试');
             // The caller has shown the cause; the tooltip and the report carry the error itself.
             const said = error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? '');
             button.title = said ? `${label.textContent}\n${said}` : label.textContent;
-            problem = issueWithAsk(t, () => ({where: ['Second pass', '二采'], message: said || label.textContent}));
+            problem = issueButton(t, () => ({where: ['Second pass', '第二遍'], message: said || label.textContent}));
             button.after(problem);
         } finally { button.removeAttribute('aria-busy'); }
     };
@@ -161,7 +163,7 @@ function deleteAction(t, remove) {
         catch (error) {
             problem.textContent = userMessage(error, t, t('Could not delete. Try again.', '未能删除，请重试。')); problem.hidden = false;
             if (error.reportable !== false) {
-                problemIssue = issueWithAsk(t, () => ({where: ['Delete creation', '删除作品'], message: error?.message || problem.textContent}));
+                problemIssue = issueButton(t, () => ({where: ['Delete creation', '删除作品'], message: error?.message || problem.textContent}));
                 problem.after(problemIssue);
             }
         }
@@ -395,7 +397,7 @@ export function resultActions(record, t, {diagnostic = null, secondPass = null, 
         let problem;
         const fault = () => {
             problem?.remove();
-            problem = issueWithAsk(t, () => ({where: ['Extend video', '延长视频'], message: label.textContent}));
+            problem = issueButton(t, () => ({where: ['Extend video', '延长视频'], message: label.textContent}));
             button.after(problem);
         };
         // Only a video the server says is gone keeps the issue button; a check that could not finish just retries.
@@ -445,7 +447,7 @@ export function resultActions(record, t, {diagnostic = null, secondPass = null, 
                 gone = Boolean(error?.gone); report.dataset.state = 'error';
                 text.textContent = gone ? t(...REPORT_GONE) : t('Report unavailable · retry', '报告暂不可用 · 重试');
                 if (!gone) {
-                    problem = issueWithAsk(t, () => ({where: ['Diagnostic report', '诊断报告'], message: text.textContent}));
+                    problem = issueButton(t, () => ({where: ['Diagnostic report', '诊断报告'], message: text.textContent}));
                     report.after(problem);
                 }
             }

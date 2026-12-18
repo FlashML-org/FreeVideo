@@ -5,7 +5,7 @@ import {IMAGE_MODELS} from './image_view_models.js';
 import * as commands from './image_commands.js';
 import {blankDocument, orientMatrix, rasterKinds, scaleSelection} from './image_editor_engine.js';
 import {saveReport, reportIssue, showReportTip, focusReportTip, REPORT_GONE, reportFetchError} from './report_issue.js';
-import {issueButton, issueWithAsk} from './issue_button.js';
+import {issueButton} from './issue_button.js';
 import {skinSelect} from './fv_select.js';
 import {about} from './request_assets.js';
 import {createImageLoras} from './image_lora.js';
@@ -113,12 +113,11 @@ export function createImageGenClient(fetchImpl = globalThis.fetch.bind(globalThi
     return {
         info, offers,
         // purpose: what the picture is for (for example 'cast-draft'), passed through as given.
-        async generate({prompt, width, height, images = [], mask, seed, loras, cast_view, model, remember, purpose, layout, batch}) {
+        async generate({prompt, width, height, images = [], mask, seed, loras, cast_view, model, remember, purpose, layout}) {
             const value = await post('generate', {...(model ? {model} : {}), [p.prompt]: prompt, [p.width]: width, [p.height]: height,
                 [p.images]: images, ...(mask ? {[p.mask]: mask} : {}), ...(seed === undefined ? {} : {[p.seed]: seed}),
                 ...(loras === undefined ? {} : {[p.loras]: loras}), ...(cast_view === 'back' ? {cast_view} : {}), ...(remember === true ? {remember} : {}),
-                ...(typeof purpose === 'string' && purpose ? {purpose} : {}), ...(Array.isArray(layout) && layout.length ? {layout} : {}),
-                ...(batch && typeof batch === 'object' ? {batch} : {})});
+                ...(typeof purpose === 'string' && purpose ? {purpose} : {}), ...(Array.isArray(layout) && layout.length ? {layout} : {})});
             return {...value, job: value[p.job]};
         },
         async status(job, model) {
@@ -131,8 +130,6 @@ export function createImageGenClient(fetchImpl = globalThis.fetch.bind(globalThi
                 ...(phase === 'cancelled' ? {error: 'cancelled'} : {})};
         },
         cancel: job => post('cancel', {[p.job]: job}),
-        // Where a batch is, in one answer (the place being made, the next two waiting, the counts): asked instead of every picture's status.
-        batchStatus: batch => post('batch-status', {batch}),
         // Pictures this page uploaded for a request that never became a job, or for an editor left without saving;
         // the service removes only its own temporary names (an engine without it answers with an error, ignored).
         discardUploads: images => post('discard-uploads', {images}),
@@ -201,7 +198,7 @@ export function imagePackMessage(info, t) {
     // the exact platform-specific label (macOS uses decimal sizes).
     const bytes = info?.[IMAGE_GEN_PROTOCOL.bytes];
     // A non-breaking space keeps the number and its unit on one line.
-    const size = (info?.pack_size || (bytes > 0 ? (bytes / 2 ** 30).toFixed(1) + ' GiB' : '17.3 GB'))
+    const size = (info?.pack_size || (bytes > 0 ? (bytes / 2 ** 30).toFixed(1) + ' GB' : '17.3 GB'))
         .replace(/ (?=[KMGT]i?B$)/, '\u00a0');
     return t('Download "{name}" in the launcher first, {size}.', '先在启动器里下载“{name}”，{size}。', { name, size });
 }
@@ -211,7 +208,7 @@ export function packView(info, t) {
     // Another process (the launcher) is fetching or re-checking them: nothing to press here.
     if (!own && (info?.[IMAGE_GEN_PROTOCOL.downloading] || info?.[IMAGE_GEN_PROTOCOL.checking])) return null;
     const total = install.total || info?.[IMAGE_GEN_PROTOCOL.bytes] || 0;
-    const gb = bytes => (bytes / 1e9).toFixed(1);
+    const gb = bytes => (bytes / 2 ** 30).toFixed(1);
     const size = total > 0 ? gb(total) + '\u00a0GB' : '17.3\u00a0GB';
     const rate = install.bytes_per_second || info?.bytes_per_second || 0;
     const left = Math.max(0, total - (install.done || 0));
@@ -269,18 +266,18 @@ export function imageGenError(code, info, t) {
     if (lost) return lost.join(t(' ', ''));
     const reasons = {
         invalid_loras: ['The LoRA selection is invalid. Choose the files again.', 'LoRA 设置有误，请重新选择文件。'],
-        invalid_lora_strength: ['LoRA strength must be between -2 and 2.', 'LoRA 强度必须在 -2 到 2 之间。'],
+        invalid_lora_strength: ['LoRA strength must be between -100 and 100.', 'LoRA 强度必须在 -100 到 100 之间。'],
         duplicate_lora: ['Select each LoRA only once. Remove the duplicate.', '同一个 LoRA 只能选择一次，请移除重复项。'],
-        too_many_loras: ['Use at most eight LoRAs per image.', '一张图片最多使用 8 个 LoRA，请减少数量。'],
+        too_many_loras: ['Use at most 32 LoRAs per image.', '一张图片最多使用 32 个 LoRA，请减少数量。'],
         lora_not_found: ['The LoRA file could not be found. Choose it again.', 'LoRA 文件找不到，请重新选择。'],
         invalid_lora_model: ['This LoRA cannot be used for images. Choose another one.', '此 LoRA 不适用于图片生成，请换一个。'],
         no_memory: ['Not enough GPU memory to generate this image. Close other apps using the GPU, then try again.',
             '显存不足，无法生成这张图。请关闭其他占用显卡的程序后重试。'],
         busy_video: ['A video is generating. Try again when it finishes.', '视频正在生成，完成后再试。'],
-        busy: ['The image queue is full. Wait for the earlier images to finish, then try again.', '等待生成的图片已满，请等前面的图片完成后再试。'],
+        busy: ['Another image task is running. Wait for it to finish, then try again.', '还有图片任务在进行，完成后再试。'],
         model_unavailable: ['The chosen image model needs an NVIDIA graphics card, which this computer does not have. Use Qwen-Image 2.1 instead.', '所选的图片模型需要 NVIDIA 显卡，这台电脑没有。请改用 Qwen-Image 2.1。'],
         // The startup computation check failed: driver first, then the report.
-        gpu_kernels_failed: ["The graphics card's computation check did not pass. Update the graphics card driver, then restart FreeVideo. If the check still does not pass, download the report and report the problem.", "\u663e\u5361\u7684\u8ba1\u7b97\u68c0\u67e5\u672a\u901a\u8fc7\u3002\u8bf7\u66f4\u65b0\u663e\u5361\u9a71\u52a8\u540e\u91cd\u65b0\u542f\u52a8 FreeVideo\uff1b\u5982\u4ecd\u672a\u901a\u8fc7\uff0c\u8bf7\u4e0b\u8f7d\u62a5\u544a\u5e76\u63d0\u4ea4\u95ee\u9898\u3002"],
+        gpu_kernels_failed: ["The graphics card's computation check did not pass. Update the graphics card driver, then restart FreeVideo. Send us the report and we\'ll tune FreeVideo for your device.", "\u663e\u5361\u7684\u8ba1\u7b97\u68c0\u67e5\u672a\u901a\u8fc7\u3002\u8bf7\u66f4\u65b0\u663e\u5361\u9a71\u52a8\u540e\u91cd\u65b0\u542f\u52a8 FreeVideo\u3002\u628a\u62a5\u544a\u53d1\u7ed9\u6211\u4eec\uff0c\u6211\u4eec\u4f1a\u9488\u5bf9\u4f60\u7684\u8bbe\u5907\u4e13\u95e8\u4f18\u5316\u3002"],
         model_unreadable: ['The image generation model files could not be read. Repair them in the launcher and try again.',
             '无法读取图像生成模型的文件。请在启动器里修复后再试。'],
         device_unavailable: ['The graphics card is not available right now. Try again later.', '显卡暂时无法使用，请稍后再试。'],
@@ -295,15 +292,15 @@ export function imageGenError(code, info, t) {
         invalid_dimensions: ['The image size is outside what the chosen model supports. Change the size and try again.', '图片尺寸超出所选模型支持的范围。请调整尺寸后重试。'],
         invalid_seed: ['The seed is not valid. Clear it or use a smaller whole number, then try again.', '随机种子无效。请清空种子或改用较小的整数后重试。'],
         too_many_images: ['There are more reference images than the chosen model supports. Remove some and try again.', '参考图超过所选模型支持的数量。请减少参考图后重试。'],
-        output_unwritable: ['The folder that keeps the images cannot be written (freevideo-image in the ComfyUI input folder). Check that it exists, is writable and has no file of the same name, then try again.',
-            '无法写入保存图片的文件夹（ComfyUI 的 input 目录下的 freevideo-image）。请确认该目录存在、可写，且没有同名文件，然后重试。'],
+        output_unwritable: ['The folder that keeps the images cannot be written (freevideo-image in FreeVideo’s input folder). Check that it exists, is writable and has no file of the same name, then try again.',
+            '无法写入保存图片的文件夹（FreeVideo 的 input 目录下的 freevideo-image）。请确认该目录存在、可写，且没有同名文件，然后重试。'],
         invalid_layout: ['A layout box cannot be used. Draw it larger or change its words, then generate again.', '有一个布局框无法使用。请把它画大一些或修改文字，再生成。'],
         invalid_media: ['This image cannot be read or is larger than 4096×4096 pixels. Choose another image.', '这张图片无法读取，或超过 4096×4096 像素。请换一张图片。'],
         invalid_points: ['Choose 1 to 16 points inside the image, with at least one to select (1 selects, 0 excludes).',
             '请在图片内选 1 到 16 个点，其中至少一个是选中点（1 表示选中，0 表示排除）。'],
         segment_not_installed: ['The click-select model is not installed. Download it first.', '点选模型尚未安装，请先下载点选模型。'],
         reload: ['Image generation was interrupted. Try again.', '图片生成中途被打断，请重试。'],
-        engine_error: ['The image engine returned an unreadable answer. Try again; if it keeps failing, download the report and report the problem.', '图像引擎返回了无法读取的结果。请重试；仍然失败请下载报告并提交问题。'],
+        engine_error: ['The image engine returned an unreadable answer. Try again. Send us the report and we\'ll tune FreeVideo for your device.', '图像引擎返回了无法读取的结果。请重试。把报告发给我们，我们会针对你的设备专门优化。'],
         connection_lost: ['Lost the connection to FreeVideo. Try again once it is back.', '与 FreeVideo 的连接已断开，恢复后请重试。'],
         generation_failed: ['Image generation ran into an error. Try again.', '图像生成时出错，请重试。'],
         small_memory: ['This Mac has less than 16 GB of memory and cannot generate images.',
@@ -335,10 +332,10 @@ export function imageGenError(code, info, t) {
         if (!info?.unified && Number.isFinite(need?.need_bytes) && Number.isFinite(need?.free_bytes) && need.free_bytes >= 0 && need.need_bytes > need.free_bytes) {
             const GIB = 2 ** 30, values = {need: (Math.ceil(need.need_bytes / GIB * 10) / 10).toFixed(1), free: (Math.floor(need.free_bytes / GIB * 10) / 10).toFixed(1)};
             return need.references > 0
-                ? say('Not enough GPU memory: this image needs about {need} GiB, and {free} GiB is free. Close other apps using the GPU, or use fewer reference images, then try again.',
-                    '显存不足：生成这张图需要约 {need} GiB，当前可用 {free} GiB。请关闭其他占用显卡的程序，或减少参考图后重试。', values)
-                : say('Not enough GPU memory: this image needs about {need} GiB, and {free} GiB is free. Close other apps using the GPU, then try again.',
-                    '显存不足：生成这张图需要约 {need} GiB，当前可用 {free} GiB。请关闭其他占用显卡的程序后重试。', values);
+                ? say('Not enough GPU memory: this image needs about {need} GB, and {free} GB is free. Close other apps using the GPU, or use fewer reference images, then try again.',
+                    '显存不足：生成这张图需要约 {need} GB，当前可用 {free} GB。请关闭其他占用显卡的程序，或减少参考图后重试。', values)
+                : say('Not enough GPU memory: this image needs about {need} GB, and {free} GB is free. Close other apps using the GPU, then try again.',
+                    '显存不足：生成这张图需要约 {need} GB，当前可用 {free} GB。请关闭其他占用显卡的程序后重试。', values);
         }
     }
     const known = Object.hasOwn(reasons, code) ? code : 'generation_failed';
@@ -360,7 +357,7 @@ const RETRIED = Object.freeze({
     worker_exit: ['Image generation stopped unexpectedly.', '图像生成意外停止。'],
     timeout: ['This image took too long and was stopped.', '本次生成用时过长，已停止。'],
     reload: ['Image generation was interrupted.', '图像生成中途被打断。'],
-    engine_error: ['The image engine returned an unreadable answer. If it keeps failing, download the report and report the problem.', '图像引擎返回了无法读取的结果。仍然失败请下载报告并提交问题。'],
+    engine_error: ['The image engine returned an unreadable answer. Send us the report and we\'ll tune FreeVideo for your device.', '图像引擎返回了无法读取的结果。把报告发给我们，我们会针对你的设备专门优化。'],
     generation_failed: ['Image generation ran into an error.', '图像生成出错。'],
 });
 const FAILED_AT = Object.freeze({
@@ -373,18 +370,18 @@ const FAILED_AT = Object.freeze({
 });
 // The page's own steps: [with "try again", with the page's own Retry]. The rest (task_row, status, cast,
 // agent_job) are the engine's answer without a reason: the general sentence, with the step under the technical details.
-const SENT_PICTURE = [['The image to send could not be prepared. Try again; if it keeps failing, download the report and report the problem.', '未能准备要发送的图片。请重试；仍然失败请下载报告并提交问题。'],
-        ['The image to send could not be prepared. If it keeps failing, download the report and report the problem.', '未能准备要发送的图片。仍然失败请下载报告并提交问题。']];
+const SENT_PICTURE = [['The image to send could not be prepared. Try again. Send us the report and we\'ll tune FreeVideo for your device.', '未能准备要发送的图片。请重试。把报告发给我们，我们会针对你的设备专门优化。'],
+        ['The image to send could not be prepared. Send us the report and we\'ll tune FreeVideo for your device.', '未能准备要发送的图片。把报告发给我们，我们会针对你的设备专门优化。']];
 const FAILED_IN = Object.freeze({
-    upload: [['The reference images were not uploaded. Try again; if it keeps failing, download the report and report the problem.', '参考图未能上传。请重试；仍然失败请下载报告并提交问题。'],
-        ['The reference images were not uploaded. If it keeps failing, download the report and report the problem.', '参考图未能上传。仍然失败请下载报告并提交问题。']],
-    prepare: [['An error occurred while preparing the request. Try again; if it keeps failing, download the report and report the problem.', '准备生成请求时出错。请重试；仍然失败请下载报告并提交问题。'],
-        ['An error occurred while preparing the request. If it keeps failing, download the report and report the problem.', '准备生成请求时出错。仍然失败请下载报告并提交问题。']],
-    submit: [['An error occurred while sending the request. Try again; if it keeps failing, download the report and report the problem.', '发送生成请求时出错。请重试；仍然失败请下载报告并提交问题。'],
-        ['An error occurred while sending the request. If it keeps failing, download the report and report the problem.', '发送生成请求时出错。仍然失败请下载报告并提交问题。']],
+    upload: [['The reference images were not uploaded. Try again. Send us the report and we\'ll tune FreeVideo for your device.', '参考图未能上传。请重试。把报告发给我们，我们会针对你的设备专门优化。'],
+        ['The reference images were not uploaded. Send us the report and we\'ll tune FreeVideo for your device.', '参考图未能上传。把报告发给我们，我们会针对你的设备专门优化。']],
+    prepare: [['An error occurred while preparing the request. Try again. Send us the report and we\'ll tune FreeVideo for your device.', '准备生成请求时出错。请重试。把报告发给我们，我们会针对你的设备专门优化。'],
+        ['An error occurred while preparing the request. Send us the report and we\'ll tune FreeVideo for your device.', '准备生成请求时出错。把报告发给我们，我们会针对你的设备专门优化。']],
+    submit: [['An error occurred while sending the request. Try again. Send us the report and we\'ll tune FreeVideo for your device.', '发送生成请求时出错。请重试。把报告发给我们，我们会针对你的设备专门优化。'],
+        ['An error occurred while sending the request. Send us the report and we\'ll tune FreeVideo for your device.', '发送生成请求时出错。把报告发给我们，我们会针对你的设备专门优化。']],
     encode_reference: SENT_PICTURE, encode_mask: SENT_PICTURE, encode_editor: SENT_PICTURE,
-    result_missing: [['Generation finished, but no image was returned. Try again; if it keeps failing, download the report and report the problem.', '生成已结束，但未返回图片。请重试；仍然失败请下载报告并提交问题。'],
-        ['Generation finished, but no image was returned. If it keeps failing, download the report and report the problem.', '生成已结束，但未返回图片。仍然失败请下载报告并提交问题。']],
+    result_missing: [['Generation finished, but no image was returned. Try again. Send us the report and we\'ll tune FreeVideo for your device.', '生成已结束，但未返回图片。请重试。把报告发给我们，我们会针对你的设备专门优化。'],
+        ['Generation finished, but no image was returned. Send us the report and we\'ll tune FreeVideo for your device.', '生成已结束，但未返回图片。把报告发给我们，我们会针对你的设备专门优化。']],
 });
 
 // Keep image failure copy here for editorial review. The submit card and its
@@ -414,8 +411,10 @@ export const promptCutNote = (cut, t) => {
             '{model} 能读的提示词长度有限，只用了前 {used} 字（共 {total} 字）。如需完整读取，可改用 {other}。', said);
 };
 
-export const fittedNote = (size, t, unified = false) => t(...memoryWords(['Not enough GPU memory. Made at {width}\u00a0×\u00a0{height} instead.',
-    '显存不足，已改为 {width}\u00a0×\u00a0{height} 生成。', { width: size.width, height: size.height }], unified));
+export const fittedNote = (size, t, unified = false) => size.reason === 'model'
+    ? t('Larger than this model can make. Made at {width}\u00a0×\u00a0{height} instead.', '超过这个模型能生成的大小，已改为 {width}\u00a0×\u00a0{height} 生成。', { width: size.width, height: size.height })
+    : t(...memoryWords(['Not enough GPU memory. Made at {width}\u00a0×\u00a0{height} instead.',
+        '显存不足，已改为 {width}\u00a0×\u00a0{height} 生成。', { width: size.width, height: size.height }], unified));
 export const REPORT_LABELS = Object.freeze({
     download: ['Download report', '下载报告'],
     description: ['Diagnostic report: hardware, settings and timings', '诊断报告：硬件、设置和耗时'],
@@ -493,12 +492,12 @@ export const NO_REPORT = new Set([
 
 // A figure and its unit stay on one line. The sentence is plain text in the catalogue (ordinary spaces), so the page keeps them together.
 export function setReasonText(node, text) {
-    const parts = String(text).split(/(\d+(?:\.\d+)? GiB)/);
+    const parts = String(text).split(/(\d+(?:\.\d+)? GB)/);
     if (parts.length === 1) { node.textContent = text; return; }
     node.replaceChildren();
     for (const part of parts) {
         if (!part) continue;
-        if (/^\d+(?:\.\d+)? GiB$/.test(part)) {
+        if (/^\d+(?:\.\d+)? GB$/.test(part)) {
             const figure = node.ownerDocument.createElement('span'); figure.style.whiteSpace = 'nowrap'; figure.textContent = part; node.append(figure);
         } else node.append(part);
     }
@@ -551,7 +550,7 @@ export function renderImageFailure(host, {error, report_id, stage, step, fitted,
         else { bar = doc.createElement('div'); bar.className = 'fv-actions'; }
         // Drawn as the card's other actions (Retry, Download report): their border, focus ring and press.
         if (reportable)
-            bar.append(issueWithAsk(t, () => ({where: ['Image generation', '图像生成'], message: facts.map(([[en, zh], v]) => t(en, zh) + t(': ', '：') + v).join('\n')}), {className: 'fv-action'}));
+            bar.append(issueButton(t, () => ({where: ['Image generation', '图像生成'], message: facts.map(([[en, zh], v]) => t(en, zh) + t(': ', '：') + v).join('\n')}), {className: 'fv-action'}));
         if (again) bar.prepend(again);
         // The row is shown when it holds Retry or the report button (decided from them, not by counting its children).
         if (again || reportable) card.append(bar);
@@ -575,12 +574,26 @@ export function imagePackUnavailableMessage(info, t) {
         ? t('Downloading. Available when finished.', '正在下载，完成后可用。') : imagePackMessage(info, t);
 }
 
-// The service accepts 256..2048 on each side; a larger canvas is generated at its
-// fitted size and the result is laid over the canvas like any other layer.
+// The editor's model (Qwen-Image 2.1) makes up to this many pixels, each side at least 256. A larger canvas is
+// generated at its fitted size and the result is laid over the canvas like any other layer.
+const MOST_PIXELS = 2400 * 1792;
 export function fitGenerationSize(width, height) {
-    const scale = Math.min(1, 2048 / Math.max(width, height));
-    const side = value => Math.min(2048, Math.max(256, Math.round(value * scale)));
-    return {width: side(width), height: side(height)};
+    if (width * height <= MOST_PIXELS) {
+        const size = {width: Math.max(256, Math.round(width)), height: Math.max(256, Math.round(height))};
+        if (size.width * size.height > MOST_PIXELS) size[size.width > size.height ? 'width' : 'height'] = Math.floor(MOST_PIXELS / 256);
+        return size;
+    }
+    // Over it: the size the engine makes (image_model.within_most), so that what the page says is what is made.
+    const scale = Math.sqrt(MOST_PIXELS / (width * height));
+    if (Math.min(width, height) * scale < 256) {
+        const long = Math.floor(MOST_PIXELS / 256 / 32) * 32;
+        return width > height ? {width: long, height: 256} : {width: 256, height: long};
+    }
+    const near = value => [Math.floor(value / 32 + 1e-6) * 32, Math.ceil(value / 32 - 1e-6) * 32];
+    const off = size => Math.abs(size.width / size.height - width / height);
+    return near(width * scale).flatMap(w => near(height * scale).map(h => ({width: w, height: h})))
+        .filter(size => size.width * size.height <= MOST_PIXELS)
+        .sort((a, b) => off(a) - off(b) || b.width * b.height - a.width * a.height)[0];
 }
 
 // A picture of another shape than the canvas (canvas: {width, height, ratio}) is made for a new, empty canvas.
@@ -725,8 +738,8 @@ export function imageGenProgress(stage, fraction, withImages = false, overall = 
 // Seconds left as the service predicts them, in the video's words; null while there is none.
 export function imageRemainingText(seconds, t) {
     if (!Number.isFinite(seconds)) return '';
-    return seconds >= 60 ? t('About {minutes}\u00a0min left', '预计还需约 {minutes}\u00a0分钟', { minutes: Math.ceil(seconds / 60) })
-        : t('Less than a minute left', '预计还需不到 1\u00a0分钟');
+    return seconds >= 60 ? t('About {minutes} min left', '预计还需约 {minutes} 分钟', { minutes: Math.ceil(seconds / 60) })
+        : t('Less than a minute left', '预计还需不到 1 分钟');
 }
 
 // An epoch rejects late uploads/status/results. A generate response arriving

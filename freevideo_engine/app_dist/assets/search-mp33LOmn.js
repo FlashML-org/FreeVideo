@@ -1,0 +1,1 @@
+export{t as createSearch}from"./search-CrDcTvky.js";

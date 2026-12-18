@@ -120,6 +120,17 @@ def build_parser():
         if name == 'operations':
             sub.add_argument('--operations-file', help='JSON array of operations (- = stdin)')
         schema.cli_arguments(sub, schema.project_schema(name))
+    command = commands.add_parser('canvas', help='Read and change canvases as the page does, against the revision read')
+    canvas = command.add_subparsers(dest='operation', required=True)
+    for name, (method, path, summary) in schema.CANVAS_OPERATIONS.items():
+        sub = canvas.add_parser(name.replace('_', '-'), help=summary)
+        if '{id}' in path:
+            sub.add_argument('id')
+        if method == 'POST' and name not in ('create', 'plan', 'run'):
+            sub.add_argument('file', nargs='?', help='JSON request (- = stdin); options override it')
+        if name == 'change':
+            sub.add_argument('--operations-file', help='JSON array of operations (- = stdin)')
+        schema.cli_arguments(sub, schema.canvas_schema(name))
     command = commands.add_parser('images', help='Edit pictures with the image editor\'s commands')
     images = command.add_subparsers(dest='operation', required=True)
     for name, (method, path, summary) in schema.IMAGE_OPERATIONS.items():
@@ -284,12 +295,14 @@ def main(argv=None):
                 schema.validate(schema.CAST, values['id'])
                 path = path.replace('{id}', values['id'])
             result = client.get(path, **value) if method == 'GET' else client.send(method, path, value)
-        elif args.command in ('projects', 'images', 'whitebox'):
+        elif args.command in ('projects', 'images', 'whitebox', 'canvas'):
             table, shape_of, ident = {'projects': (schema.PROJECT_OPERATIONS, schema.project_schema, schema.PROJECT),
                                       'images': (schema.IMAGE_OPERATIONS, schema.image_schema, schema.IMAGE),
-                                      'whitebox': (schema.WHITEBOX_OPERATIONS, schema.whitebox_schema, schema.WHITEBOX)}[args.command]
-            method, path, _ = table[args.operation]
-            shape = shape_of(args.operation)
+                                      'whitebox': (schema.WHITEBOX_OPERATIONS, schema.whitebox_schema, schema.WHITEBOX),
+                                      'canvas': (schema.CANVAS_OPERATIONS, schema.canvas_schema, schema.canvas_id())}[args.command]
+            operation = args.operation.replace('-', '_')
+            method, path, _ = table[operation]
+            shape = shape_of(operation)
             value = read(args.file) if getattr(args, 'file', None) else {}
             value.update({k: values[k] for k in shape['properties'] if k in values})
             if getattr(args, 'operations_file', None):

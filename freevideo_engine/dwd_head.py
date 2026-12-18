@@ -200,21 +200,70 @@ def empty_cache(device):
         torch.mps.empty_cache()
 
 
-def render(features, grid, adapter, device):
+class HeadWeights:
+    """The head's tensors as read from the adapter file (int8 matrices already turned back), kept on the host by the
+    resident worker's model bank between videos (role ROLE): reading and turning them back is CPU work that took
+    1.5 s on an idle machine and over 20 s on a busy one, every video. The bank counts them as host memory
+    (parameters) and releases them like any other model (to)."""
+    def __init__(self, tensors):
+        self.tensors = tensors
+
+    def parameters(self):
+        return list(self.tensors.values())
+
+    def buffers(self):
+        return []
+
+    def to(self, *_args, **_kw):
+        self.tensors = {}
+        return self
+
+
+ROLE = 'pixel_head'
+# Kept only while the host keeps this much room beside them: the next video's encoder start (as settle counts it).
+KEEP_SPARE_BYTES = 8 << 30
+
+
+def head_weights(adapter, model_cache=None, device=None):
+    """(the head's tensors, whether they came from the bank). With a bank on a CUDA card they are taken from it when
+    kept for this adapter file, and kept after a read when host memory has room for them beside the next start;
+    the caller builds its Head from a copy of the dict, so the kept tensors stay whole."""
+    from .fast_tier_runtime import adapter_tensors
+    keep = model_cache is not None and device is not None and torch.device(device).type == 'cuda'
+    identity = None
+    if keep:
+        from .resident_models import file_identity, key
+        identity = key([file_identity(adapter), PREFIX])
+        kept = model_cache.take(ROLE, identity)
+        if kept is not None and kept.tensors:
+            return kept.tensors, True
+    tensors = adapter_tensors(adapter, lambda name: name.startswith(PREFIX))
+    if keep:
+        size = sum(t.numel() * t.element_size() for t in tensors.values())
+        try:
+            fits = model_cache.ram_fits(size + KEEP_SPARE_BYTES)
+        except Exception:
+            fits = False
+        if fits:
+            model_cache.put(ROLE, identity, HeadWeights(tensors))
+    return tensors, False
+
+
+def render(features, grid, adapter, device, model_cache=None):
     """uint8 frames (count, height, width, 3) on the CPU and the head's timings and peak.
 
     The peak is the CUDA allocator's (reserved and allocated) or, on a Mac, what the Metal driver held at the end
-    (unified memory has no separate reserved peak); the CPU reports none.
+    (unified memory has no separate reserved peak); the CPU reports none. ``model_cache``: the resident worker's
+    model bank, which keeps the head's host tensors for the next video (head_weights).
     """
     import time
     from .decoded_pixels import count_invalid
-    from .fast_tier_runtime import adapter_tensors
     device = torch.device(device)
     started = time.perf_counter()
-    weights = adapter_tensors(adapter, lambda name: name.startswith(PREFIX))
+    weights, reused = head_weights(adapter, model_cache, device)
     if device.type == 'cuda':
         torch.cuda.reset_peak_memory_stats(device)
-    head = Head(weights, device)
+    head = Head(dict(weights), device)
     loaded = time.perf_counter()
     mean = torch.tensor(PIXEL_MEAN, device=device).view(3, 1, 1)
     std = torch.tensor(PIXEL_STD, device=device).view(3, 1, 1)
@@ -229,7 +278,7 @@ def render(features, grid, adapter, device):
     synchronize(device)
     result = torch.cat(frames)
     report = dict(head_load_seconds=round(loaded - started, 3), head_seconds=round(time.perf_counter() - loaded, 3),
-                  frames=len(result), decoded_nonfinite_values=invalid)
+                  frames=len(result), decoded_nonfinite_values=invalid, head_weights_reused=reused)
     if device.type == 'cuda':
         report.update(head_peak_reserved_bytes=torch.cuda.max_memory_reserved(device),
                       head_peak_allocated_bytes=torch.cuda.max_memory_allocated(device))

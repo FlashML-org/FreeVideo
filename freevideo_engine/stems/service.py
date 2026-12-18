@@ -108,8 +108,13 @@ def separate(source, out_dir, *, server=None, cancelled=lambda: False, phase=lam
     with ACTIVE.lock:
         ACTIVE.preempted = False
         ACTIVE.idle.clear()
+    from ..tasks.activity import ACTIVITY
     try:
-        return _run(source, out_dir, server, cancelled, root, machine)
+        # Listed while it splits; a video that starts stops it, so it never makes the GPU busy for others.
+        with ACTIVITY.using('audio', task='stems', owner='stems', yields=True):
+            from ..oom_guard import oom_guard
+            return oom_guard('audio', lambda floor: _run(source, out_dir, server, cancelled, root, machine), None,
+                             server=server, label='stems')
     except BlockingIOError:
         raise Preempted() from None
     finally:

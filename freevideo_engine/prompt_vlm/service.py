@@ -456,16 +456,6 @@ class Service:
             from .. import processes
             processes.stop(process, grace=5)
 
-    @staticmethod
-    def release_idle_image_worker():
-        # An image worker that is only waiting out its idle time still holds the engine lease.
-        try:
-            from server import PromptServer
-            from ..image_gen.service import release_idle_worker
-            release_idle_worker(PromptServer.instance)
-        except Exception:
-            pass
-
     def video_frames(self, value, folder):
         """The model reads pictures: a reference video is shown as its middle frame. A video from a connected load
         node that cannot be decoded is left out like a missing file; one added in Media is an error."""
@@ -502,22 +492,9 @@ class Service:
         from ..monitoring import save
         started = time.monotonic()
         try:
-            from ..background_compile import COMPILE
-            COMPILE.stop()
-            self.release_idle_image_worker()
-            if action != 'install':
-                from ..resident_process import OWNER
-                if OWNER.active:
-                    raise BlockingIOError('busy')
-                OWNER.stop_prewarm()
-                from ..encoder_prewarm import IDLE
-                IDLE.stop()
-                from ..comfy_residency import release_native
-                from ..image_gen.service import comfy_server
-                try:
-                    release_native(comfy_server())
-                except Exception:  # only frees memory early; the load's own free-memory check still decides
-                    logging.warning('[FreeVideo] Could not unload ComfyUI models before the prompt model', exc_info=True)
+            from ..steward import STEWARD
+            # An install needs only engine.lock; loading the model also needs the card.
+            STEWARD.make_room('setup' if action == 'install' else 'vlm')
             with runtime_lock(Path(root) / 'engine.lock', inherit=False) as descriptor:
                 self.check()
                 if action == 'install':
@@ -615,6 +592,7 @@ class Service:
         waited = dict(waits=0, seconds=0., freed=0)
         extra_reserve = 0
         self.release_readings = None
+        exclusive = False
         while True:
             # A claimed idle worker has no inherited lease. Keep the parent's lease
             # through bounded cleanup, including failures before request submission.
@@ -630,6 +608,9 @@ class Service:
                     self.active_worker = None
                     self.process = None
             if self.state.get('phase') != 'failed' or self.state.get('error') != 'out_of_memory':
+                if exclusive and self.state.get('phase') != 'failed':
+                    from ..oom_guard import record
+                    record('vlm', 'prompt_model', 'out_of_memory')
                 return
             stats = self.state.get('diagnostics') or {}
             if type(stats.get('gpu_free_before_load_bytes')) is int and not stats.get('placement_refused') and \
@@ -657,6 +638,14 @@ class Service:
                     waited.update(waits=waited['waits'] + 1, seconds=waited['seconds'] + time.monotonic() - waiting,
                                   freed=waited['freed'] + freed)
                     self.progress(dict(gpu_wait=dict(waited)))
+            if not freed and short is None and not exclusive and not self.stop.is_set() and self.give_card():
+                # The last try before the user sees it: every idle model is let go and the card is this model's alone.
+                exclusive = True
+                with self.mutex:
+                    for key in ('error', 'exception', 'error_details', 'oom_source', 'gpu_holders', 'gpu_short_bytes'):
+                        self.state.pop(key, None)
+                    self.state['phase'] = 'loading'
+                continue
             if not freed:
                 failure = dict(phase='failed', error='out_of_memory', gpu_holders=self.gpu_holders(machine))
                 # How much more the model needed than it could use: the page says when closing the listed programs cannot free it.
@@ -668,6 +657,17 @@ class Service:
                 for key in ('error', 'exception', 'error_details', 'oom_source', 'gpu_holders', 'gpu_short_bytes'):
                     self.state.pop(key, None)
                 self.state['phase'] = 'loading'
+
+    def give_card(self):
+        """Let go of every idle model on the card before the last try; False when a video holds the card."""
+        from ..steward import STEWARD
+        try:
+            STEWARD.give_card('vlm', server=None)
+        except BlockingIOError:
+            return False
+        except Exception:
+            logging.warning('[FreeVideo] Could not free the card for the prompt model', exc_info=True)
+        return True
 
     @staticmethod
     def gpu_holders(machine):
@@ -911,10 +911,11 @@ def stop_prestart_for_generation(server):
 def register():
     import asyncio
     from aiohttp import web
-    from server import PromptServer
-    import folder_paths
+    from .. import host
+    folder_paths = host.folders()
     from ..comfy_bridge import installation
-    server = PromptServer.instance
+    from ..steward import STEWARD
+    server = host.server()
     if server is None or getattr(server, '_freevideo_prompt_vlm', None) is not None:
         return
     service = Service(installation, folder_paths.get_input_directory)
@@ -949,12 +950,10 @@ def register():
             elif name == 'cancel':
                 result = service.cancel(value.get('job'))
             elif name == 'prestart':
-                running, pending = server.prompt_queue.get_current_queue()
                 root, machine = service.installation()
-                result = dict(state=service.prestart(root, machine, generating=bool(running or pending)))
+                result = dict(state=service.prestart(root, machine, generating=STEWARD.video_busy(server)))
             else:
-                running, pending = server.prompt_queue.get_current_queue()
-                if running or pending:
+                if STEWARD.video_busy(server):
                     raise ValueError('busy')
                 if name in ('ask', 'split', 'rewrite', 'reverse'):
                     # A moved modified time is checked by content here, off the event loop;

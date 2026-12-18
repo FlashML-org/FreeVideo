@@ -4,12 +4,14 @@ spec.py only normalizes validated values and derives geometry/dependencies.
 Transport-only arguments (local paths, output files, client waits) live here too.
 """
 from copy import deepcopy
+import functools
 import json
 import math
 import re
 
 from . import API_VERSION
 from .. import tiers
+from ..chain_plan import MAX_PARTS, MAX_SECONDS, SHORTEST_BLOCK
 
 S = 'https://json-schema.org/draft/2020-12/schema'
 PREFIX = '/freevideo/agent/v1'
@@ -17,6 +19,13 @@ PREFIX = '/freevideo/agent/v1'
 # cache a level adds is tiers.step_cache(name, mac) (high and max use easycache-av),
 # its two-pass upscale factor tiers.upscale_factor(name, mac) (medium samples a larger first pass).
 QUALITY = {name: tiers.plan(name, mac=tiers.on_mac()) for name in tiers.TIERS}
+# The fastest level is not a step plan of tiers: an additional two-step model runs it (fast_tier).
+FAST = 'fast'
+# Free sampling choices of the node (generation.STEP_CACHE_OPTIONS, two_pass.SCALES), named as the node names them.
+STEP_CACHES = ('none', 'easycache-av', 'fbcache')
+UPSCALE_FACTORS = (2, 1.5, 1.2)
+# Making a finished video larger (upscale_to): the detailed 1.5x step, the quick 1.5x size, the 4K size.
+UPSCALE_SIZES = ('', 'fast', '4k')
 ASPECTS = {'16:9': (16, 9), '9:16': (9, 16), '1:1': (1, 1), '4:3': (4, 3), '3:4': (3, 4),
            '21:9': (21, 9), '2:3': (2, 3), '3:2': (3, 2)}
 IMAGE_ASPECTS = {'1:1': (1024, 1024), '16:9': (1344, 768), '9:16': (768, 1344),
@@ -26,6 +35,41 @@ MAX_JSON_UPLOAD_BYTES = 96 * 1024 ** 2
 MAX_BODY_BYTES = 1024 * 1024
 MAX_CHAT_ATTACHMENT_BYTES = 10 * 1024 ** 2
 MAX_CHAT_ATTACHMENTS = 4
+# Jobs one submission may make, takes included: a whole batch of the creation panel.
+MAX_BATCH = 100
+
+
+def _inputs():
+    """What request schemas are built from besides their arguments and fixed module text: the levels of this
+    platform and the limits a test may patch on this module. Part of every cache key, so a changed input builds anew."""
+    return (repr(sorted(QUALITY.items())), FAST, STEP_CACHES, UPSCALE_FACTORS, UPSCALE_SIZES, MAX_BATCH,
+            MAX_SECONDS, MAX_PARTS, SHORTEST_BLOCK)
+
+
+def cached(build):
+    """Build a request schema once per arguments and inputs.
+
+    Calling the function returns a deep copy, so no caller can change what another one gets (tool schemas, OpenAPI,
+    capabilities edit theirs). .shared(...) returns the kept schema itself, for validation and other reading that
+    never changes it: checking a request no longer builds its schema again for every job. .build(...) builds anew."""
+    kept = {}
+
+    def shared(*args, **kwargs):
+        try:
+            key = (args, tuple(sorted(kwargs.items())), _inputs())
+            hash(key)
+        except TypeError:
+            return build(*args, **kwargs)
+        found = kept.get(key)
+        if found is None:
+            found = kept.setdefault(key, build(*args, **kwargs))
+        return found
+
+    @functools.wraps(build)
+    def copied(*args, **kwargs):
+        return deepcopy(shared(*args, **kwargs))
+    copied.shared, copied.build, copied.kept = shared, build, kept
+    return copied
 
 
 def obj(properties=None, required=(), **kw):
@@ -34,7 +78,14 @@ def obj(properties=None, required=(), **kw):
 
 
 def string(limit=1024, **kw):
-    return dict(type='string', minLength=1, **({} if limit is None else {'maxLength': limit}), **({'pattern': r'^(?=[\s\S]*\S)[^\x00]*$'} if 'pattern' not in kw else {}), **kw)
+    """limit None: words that go into a prompt, which has no length of its own."""
+    return dict(type='string', minLength=1, **({} if limit is None else {'maxLength': limit}),
+                **({'pattern': r'^(?=[\s\S]*\S)[^\x00]*$'} if 'pattern' not in kw else {}), **kw)
+
+
+def written(**kw):
+    """Words the user writes, such as a name or a description: of any length, not blank."""
+    return dict(type='string', minLength=1, pattern=r'^(?=[\s\S]*\S)[^\x00]*$', **kw)
 
 
 def number(low, high=None, *, integer=False, **kw):
@@ -63,9 +114,13 @@ EDITOR_FRAME = number(0, 10**7, integer=True, description='Whole timeline frames
 EDITOR_SOURCE = string(1034, pattern=r'^(?:work:\d{4}-\d{2}-\d{2}/[0-9a-f]{32}|generated:(?!/)(?!.*(?:\\|:))(?!\.{1,2}/|.*/\.{1,2}/)(?!\.editor/|.*/\.editor/)(?!.*//)[^\x00-\x1f]+\.[mM][pP]4|import:[A-Za-z0-9_-]{1,80})$')
 SAVED = string(43, pattern=r'^\d{4}-\d{2}-\d{2}/[0-9a-f]{32}$')
 SLUG = string(64, pattern=r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
-REF = string(128, pattern=r'^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
-             description='Idempotency key; reuse only with the same request content.')
+# `ref` and `session` are explained in full once (mcp.ARGUMENTS: the MCP instructions and the /connect text; and
+# docs/AGENTS.md), each tool keeping a short line for a client that does not hand the instructions to its model: a
+# client sends every tool's schema with every request.
+REF = string(128, pattern=r'^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', description='Idempotency key; see instructions.')
 FILE = string(1024, pattern=r'^(?!/)(?!.*(?:\\|:))(?!.*(?:^|/)\.\.(?:/|$)).+$')
+# Any MP4 in ComfyUI's output folder, relative to it (a video the library does not list, such as a part).
+OUTPUT_VIDEO = dict(FILE, pattern=FILE['pattern'][:-1] + r'\.[mM][pP]4$')
 FRAME = {'oneOf': [enum(('first', 'last')), number(0, 86400)]}  # Seconds into the video; the bound keeps it a float.
 WAIT = number(0, default=0, description='x-clamp caps accepted wait values at 25 seconds without rejecting larger values.', **{'x-clamp': 25})
 CLIENT_WAIT = number(0, 25, default=25)
@@ -73,6 +128,12 @@ CLIENT_WAIT = number(0, 25, default=25)
 INBOX_WAIT = number(0, default=0, description='x-clamp caps accepted wait values at 50 seconds without rejecting larger values.', **{'x-clamp': 50})
 CHAT_ID = string(64, pattern=r'^[A-Za-z0-9_-]{1,64}$')
 CHAT_ATTACHMENT_NAME = string(69, pattern=r'^[0-9a-f]{64}\.(png|jpg|jpeg|webp)$')
+CANVAS_ID = string(64, pattern=r'^[A-Za-z0-9_-]{1,64}$')
+# What a message from the canvas page is about: the canvas, the cards selected when it was sent, the proposal the
+# user asked to change. The assistant reads those cards with the canvas tools.
+CHAT_CONTEXT = obj(dict(canvas=CANVAS_ID, cards=array(CANVAS_ID, 0, 256), proposal=CANVAS_ID), ('canvas',),
+                   description='Sent from the canvas: the canvas, the cards the user selected for this message, and the '
+                               'proposal they asked to change. Read those cards with the canvas tools.')
 CHAT_ATTACHMENT = obj(dict(name=CHAT_ATTACHMENT_NAME, original_name=string(255),
                            width=number(1, integer=True), height=number(1, integer=True)),
                       ('name', 'original_name', 'width', 'height'))
@@ -81,8 +142,9 @@ CHAT_ATTACHMENT = obj(dict(name=CHAT_ATTACHMENT_NAME, original_name=string(255),
 def chat_request():
     # Upload metadata supplied by the page is ignored; only the stored name is authoritative.
     attachment = obj(dict(name=CHAT_ATTACHMENT_NAME, original_name={}, width={}, height={}, bytes={}), ('name',))
+    # The user's words have no length of their own; the request body as a whole is bounded (MAX_BODY_BYTES).
     return obj(dict(text=dict(type='string', minLength=0), id=CHAT_ID,
-                    session=SESSION, whitebox={'type': 'boolean'}, revises=number(1, integer=True),
+                    session=SESSION, whitebox={'type': 'boolean'}, revises=number(1, integer=True), context=CHAT_CONTEXT,
                     attachments=array(attachment, 0, MAX_CHAT_ATTACHMENTS)), ('text', 'id'),
                **{'if': {'required': ['attachments'], 'properties': {'attachments': {'minItems': 1}}},
                   'else': {'properties': {'text': string(None)}}})
@@ -99,6 +161,7 @@ def pointer(key):
     return str(key).replace('~', '~0').replace('/', '~1')
 
 
+@cached
 def edit_recipe():
     from .edit import describe, MAX_OPERATIONS
     operations = []
@@ -129,6 +192,7 @@ def edit_document():
             'x-editor-document': True}
 
 
+@cached
 def media(image=False, *, local=False, clip=False, video=False, early=False, timed=False):
     properties = dict(file=FILE, from_job=JOB, library=SAVED, frame=FRAME,
                       edit={'oneOf': [edit_recipe(), edit_document()]}, label=string(80))
@@ -148,6 +212,16 @@ def media(image=False, *, local=False, clip=False, video=False, early=False, tim
         properties['range'] = obj(dict(start_sample=number(0, integer=True), end_sample=number(1, integer=True)),
                                   ('start_sample', 'end_sample'), description=
             'With use "original" only: the part of the audio to use, in samples of the audio file. Omitted: all of it.')
+        properties['start'] = number(0, description=
+            'A reference video or audio: the second its used stretch begins at. A generation uses as much of a '
+            'reference as it makes, at most 15 s; if less than that is left after start, the stretch moves earlier '
+            'to end with the file. Omitted or 0: from the beginning. Not with use "original".')
+        # Video references: only depth or only outlines guide (first 3 steps); sound false mutes it; guide is followed
+        # frame by frame (Replace person), keep_source_audio keeps its sound. cast: the card a picture shows.
+        properties.update(depth={'type': 'boolean'}, lines={'type': 'boolean'}, sound={'type': 'boolean'},
+                          guide={'type': 'boolean'}, keep_source_audio={'type': 'boolean'},
+                          cast=obj(dict(id=string(128), setting={'const': True}, prop={'const': True}), ('id',),
+                                   **{'not': {'required': ['setting', 'prop']}}))
     if clip:
         properties.pop('frame')
         properties.pop('edit')
@@ -181,6 +255,7 @@ def common():
                 after=array(JOB), ref=REF)
 
 
+@cached
 def generation_media(*, local=False, enhance=False):
     properties = {'first': nullable(media(True, local=local)), 'last': nullable(media(True, local=local)),
                   'references': nullable(array(media(enhance, local=local, early=not enhance), high=8 if enhance else 32))}
@@ -200,43 +275,63 @@ def generation_media(*, local=False, enhance=False):
                                         if not enhance else 'A first or last frame request does not take a voice reference.'), allOf=rules)
 
 
+# The prompt an enhance job writes; fallback: the words to use when that job fails (a rewrite made in its turn).
+PROMPT_JOB = obj({'from_job': JOB, 'fallback': string(None)}, ('from_job',))
+
+
+@cached
 def generate(*, local=False):
     return obj(dict(kind={'const': 'generate', 'type': 'string', 'default': 'generate'},
-        prompt={'oneOf': [string(None), obj({'from_job': JOB}, ('from_job',))]},
+        # The fields' meanings are in docs/AGENTS.md: the tool list every MCP request carries has no room for them.
+        prompt={'oneOf': [string(None), PROMPT_JOB, {'const': ''}]},
         width=number(256, 4096, integer=True, multipleOf=32, description='A multiple of 32. For a size that is not, use the nearest multiple on each side (1000 -> 992).', default=1344),
         height=number(256, 4096, integer=True, multipleOf=32, description='A multiple of 32. For a size that is not, use the nearest multiple on each side (1000 -> 992).', default=768),
         aspect=string(7, pattern=r'^[1-9][0-9]{0,2}:[1-9][0-9]{0,2}$', examples=sorted(ASPECTS)),
-        megapixels=number(.1, 16, default=.98), seconds=number(1.625, 60, default=10),
+        megapixels=number(.1, 16, default=.98), seconds=number(1.625, MAX_SECONDS, default=10),
+        single={'type': 'boolean', 'default': False},
+        block_seconds=number(SHORTEST_BLOCK, MAX_SECONDS),
         seed=dict(number(0, 2**53 - 1, integer=True), type=['integer', 'null'], default=None),
-        quality=enum(QUALITY, default='light'),
+        quality=enum((*QUALITY, FAST), default='light'),
+        allow_empty_prompt={'type': 'boolean', 'default': False},
+        add_trigger_words={'type': 'boolean', 'default': True},
         sampling=obj(dict(two_pass={'type': 'boolean'}, base_steps=number(1, 32, integer=True),
-                          refine_steps=number(1, 31, integer=True))),
+                          refine_steps=number(1, 31, integer=True),
+                          step_cache=enum(STEP_CACHES), upscale_factor={'enum': list(UPSCALE_FACTORS)})),
         media=nullable(generation_media(local=local)),
         loras=array({'oneOf': [string(512, pattern=r'^.+\.[sS][aA][fF][eE][tT][eE][nN][sS][oO][rR][sS]$'),
                     obj(dict(name=string(512, pattern=r'^.+\.[sS][aA][fF][eE][tT][eE][nN][sS][oO][rR][sS]$'),
-                             strength=number(-4, 4, default=1)), ('name',))]}, default=[]),
+                             strength=number(-100, 100, default=1)), ('name',))]}, default=[]),
         preview={'type': 'boolean', 'default': False},
         release_gpu_after={'type': 'boolean', 'default': False},
         refine_from=nullable({'oneOf': [JOB, SAVED]}), force_regenerate={'type': 'boolean', 'default': False},
-        continue_from={'oneOf': [obj({'from_job': JOB}, ('from_job',)), obj({'library': SAVED}, ('library',))]},
+        upscale_to=enum(UPSCALE_SIZES),
+        continue_from={'oneOf': [obj({'from_job': JOB}, ('from_job',)), obj({'library': SAVED}, ('library',)),
+                                 obj({'output': OUTPUT_VIDEO}, ('output',))]},
         first_frame_reference={'type': 'boolean', 'default': False, 'description':
             'Reduces drift over a continued video: every continuing part also sees the first frame of the whole '
             'video. It holds framing and motion close to that frame.'},
-        part_prompts=array(string(None), 1, 5, description='One description per part of a video made in several '
+        part_prompts=array(string(None), 1, MAX_PARTS, description='One description per part of a video made in several '
             'parts, in order, so each part plays its own share of the story. The count must equal the '
             'chain_plan.blocks POST /plan gives for this length. Omitted: FreeVideo splits prompt into parts before the first part.'),
-        takes=number(1, 8, integer=True, default=1), **common()),
+        takes=number(1, MAX_BATCH, integer=True, default=1),
+        freevideo_enhance={'type': 'object'}, **common()),
         allOf=[{'if': {'required': ['refine_from'], 'properties': {'refine_from': {'type': 'string'}}},
                 'then': {'properties': {k: False for k in ('prompt', 'width', 'height', 'aspect', 'megapixels',
                     'seconds', 'seed', 'quality', 'sampling', 'media', 'loras', 'preview', 'continue_from',
-                    'first_frame_reference', 'part_prompts')}},
+                    'first_frame_reference', 'part_prompts', 'allow_empty_prompt', 'add_trigger_words', 'single',
+                    'block_seconds')}},
                 'else': {'required': ['prompt']}},
+               {'if': {'required': ['upscale_to']}, 'then': {'required': ['refine_from']}},
+               # An empty prompt only with allow_empty_prompt: true; otherwise it is refused at /prompt.
+               {'if': {'not': {'required': ['allow_empty_prompt'], 'properties': {'allow_empty_prompt': {'const': True}}}},
+                'then': {'properties': {'prompt': {'oneOf': [string(None), PROMPT_JOB]}}}},
                {'if': {'anyOf': [{'required': [k]} for k in ('aspect', 'megapixels')]},
                 'then': {'not': {'anyOf': [{'required': [k]} for k in ('width', 'height')]}}},
                {'if': {'if': {'required': ['sampling'], 'properties': {'sampling': {'required': ['two_pass']}}},
                        'then': {'properties': {'sampling': {'properties': {'two_pass': {'const': False}}}}},
+                       # The fastest level refuses a preview itself, with its own reason (spec.fast_problems).
                        'else': {'required': ['quality'], 'properties': {'quality': {'not': {'enum': [
-                           name for name, plan in QUALITY.items() if plan[0]]}}}}},
+                           *(name for name, plan in QUALITY.items() if plan[0]), FAST]}}}}},
                 'then': {'properties': {'preview': {'const': False}}}},
                # A preview is two-pass, which runs only with 8 first-pass steps: refused when the effective
                # first-pass count is another number, given in sampling or inherited from the quality.
@@ -257,6 +352,7 @@ def generate(*, local=False):
         **{'x-job-kind': 'generate'})
 
 
+@cached
 def assemble(*, local=False):
     return obj(dict(kind={'const': 'assemble', 'type': 'string'},
         clips=array({'anyOf': [JOB, SAVED, media(local=local, clip=True)]}, 1, 200),
@@ -266,6 +362,7 @@ def assemble(*, local=False):
         **{'x-job-kind': 'assemble'})
 
 
+@cached
 def vlm(*, local=False):
     question = {'oneOf': [string(8000), obj(dict(text=string(8000),
         images=array(media(True, local=local), high=16), video=nullable(media(local=local, video=True))), ('text',))]}
@@ -283,18 +380,28 @@ def image_loras():
                  **{'x-image-loras': True})
 
 
+# A picture's side has no largest of its own: more pixels than the model makes are made smaller, the same shape.
+ANY_SIDE = 2**31 - 1
+
+
+@cached
 def image(*, local=False):
     return obj(dict(kind={'const': 'image', 'type': 'string'},
         prompt=dict(type='string', minLength=1),
-        width=number(256, 8192, integer=True), height=number(256, 8192, integer=True),
+        width=number(256, ANY_SIDE, integer=True, description='A size with more pixels than the model makes (Qwen-Image 2.1 '
+            'about 4.3 MP, H3 Image about 16 MP), or a side over 65472, is made smaller in the same shape; the result then '
+            'names both sizes.'), height=number(256, ANY_SIDE, integer=True),
         aspect=enum(IMAGE_ASPECTS, description='Instead of width and height; 1:1 when all three are omitted.'),
-        model=enum(('minimax-h3-image', 'qwen-image-2.1-turbo'), description='The picture model; leave it out to use the installed one, '
-            'or the one chosen on the picture page when both are installed.'),
-        tier=enum(('standard', 'high'), description='With aspect on H3 Image: standard is about 4 MP, high about 16 MP. Not used by Qwen.'),
+        model=enum(('minimax-h3-image', 'qwen-image-2.1-turbo', 'moss-image-sft'), description='The picture model; leave it out to use '
+            'the installed one, or the one chosen on the picture page when several are installed. moss-image-sft (MOSS-Image) '
+            'makes a picture from the prompt alone.'),
+        tier=enum(('standard', 'high'), description='With aspect: H3 Image makes about 4 MP, high about 16 MP; MOSS-Image about '
+            '1 MP, high about 4 MP. Not used by Qwen.'),
         seed=nullable(number(-(2**53 - 1), 2**53 - 1, integer=True)),
         loras=image_loras(),
-        images=array({'oneOf': [FILE, obj(dict(file=FILE), ('file',))]}, high=4, description='Pictures to change '
-            'or combine: input files, such as result.file of an earlier picture job. The prompt calls them image 1, image 2.'),
+        images=array({'oneOf': [FILE, obj(dict(file=FILE), ('file',))]}, high=16, description='Pictures to change '
+            'or combine: input files, such as result.file of an earlier picture job. The prompt calls them image 1, image 2. '
+            'Qwen-Image takes at most 4 and H3 Image 16; without a model, more than 4 goes to H3 Image.'),
         people=array(obj(dict(image=FILE, cast=CAST, name=string(None), x=number(0, 1), height=number(.05, 1),
                               feet=number(0, 1), facing=enum(('left', 'right')),
                               framing=enum(('full', 'half'), default='full')),
@@ -304,12 +411,22 @@ def image(*, local=False):
             "height (0.62; head to waist for half), feet the figure's lower edge from the top (the larger of 0.9 and height). "
             "facing is left or right on screen. Not with images."),
         scene_image=FILE,
+        mask=dict(FILE, description='The part of images[0] to make again, the rest kept: an input file, a PNG of the '
+            'same size, white where it changes and black elsewhere. Needs images; Qwen-Image only.'),
         **common()),
         ('kind',), allOf=[{'if': {'not': {'required': ['scene_image']}}, 'then': {'required': ['prompt']}},
+               # Only Qwen-Image takes a mask (image_gen/service.py); with one, the first picture is the one changed.
+               {'if': {'required': ['mask']}, 'then': {'required': ['images'], 'properties': {
+                   'images': {'minItems': 1}, 'model': {'const': 'qwen-image-2.1-turbo'}},
+                   'not': {'anyOf': [{'required': ['people']}, {'required': ['scene_image']}]}}},
+               # MOSS-Image reads words alone (image_gen/service.py).
+               {'if': {'required': ['model'], 'properties': {'model': {'const': 'moss-image-sft'}}}, 'then': {
+                   'properties': {'images': {'maxItems': 0}, 'loras': {'maxItems': 0}},
+                   'not': {'anyOf': [{'required': ['mask']}, {'required': ['people']}, {'required': ['scene_image']}]}}},
                {'if': {'required': ['people']}, 'then': {'properties': {
-                   key: number(256, 2048, integer=True, multipleOf=32) for key in ('width', 'height')}}},
+                   key: number(256, ANY_SIDE, integer=True, multipleOf=32) for key in ('width', 'height')}}},
                {'if': {'required': ['model'], 'properties': {'model': {'const': 'qwen-image-2.1-turbo'}}}, 'then': {'properties': {
-                   key: number(256, 2048, integer=True) for key in ('width', 'height')}}},
+                   'images': {'maxItems': 4}}}},
                {'if': {'required': ['width']}, 'then': {'required': ['height']}},
                {'if': {'required': ['height']}, 'then': {'required': ['width']}},
                {'if': {'required': ['aspect']},
@@ -318,17 +435,22 @@ def image(*, local=False):
 
 
 def image_result():
-    return obj(dict(file=FILE, url=string(), width=number(256, 8192, integer=True),
-        height=number(256, 8192, integer=True), seed=number(-(2**53 - 1), 2**53 - 1, integer=True),
-        thumbnail=string()), ('file', 'url', 'width', 'height', 'thumbnail'))
+    return obj(dict(file=FILE, url=string(), width=number(256, ANY_SIDE, integer=True),
+        height=number(256, ANY_SIDE, integer=True), seed=number(-(2**53 - 1), 2**53 - 1, integer=True),
+        thumbnail=string(), requested=obj(dict(width=number(256, ANY_SIDE, integer=True),
+            height=number(256, ANY_SIDE, integer=True)), ('width', 'height'),
+            description='The size asked for, when the picture was made smaller than that.')),
+        ('file', 'url', 'width', 'height', 'thumbnail'))
 
 
+@cached
 def enhance(*, local=False):
     return obj(dict(kind={'const': 'enhance', 'type': 'string'}, text=string(12000),
-        seconds=number(1, 60, default=10), media=nullable(generation_media(local=local, enhance=True)), **common()),
+        seconds=number(1, MAX_SECONDS, default=10), media=nullable(generation_media(local=local, enhance=True)), **common()),
         ('kind', 'text'), **{'x-job-kind': 'enhance'})
 
 
+@cached
 def export(*, local=False):
     return obj(dict(kind={'const': 'export', 'type': 'string'},
         editor_project=string(34, pattern=r'^e-[0-9a-f]{32}$', description='The editing project to render (GET /projects).'),
@@ -346,6 +468,7 @@ LISTEN_FIELDS = dict(
               description='Timeline frames to listen to; omit for the whole timeline.'))
 
 
+@cached
 def listen(*, local=False):
     return obj(dict(kind={'const': 'listen', 'type': 'string'},
         editor_project=string(34, pattern=r'^e-[0-9a-f]{32}$', description='The editing project whose sound to listen to (GET /projects).'),
@@ -362,6 +485,7 @@ MUSIC_FIELDS = dict(
                 description='Frames where someone speaks; the music is lower there.'))
 
 
+@cached
 def music(*, local=False):
     return obj(dict(kind={'const': 'music', 'type': 'string'},
         editor_project=string(34, pattern=r'^e-[0-9a-f]{32}$', description='The editing project to score (GET /projects).'),
@@ -378,6 +502,7 @@ STEMS_FIELDS = dict(
 STEMS_LAY = dict(lay={'type': 'boolean', 'default': True})
 
 
+@cached
 def stems(*, local=False):
     return obj(dict(kind={'const': 'stems', 'type': 'string'},
         editor_project=string(34, pattern=r'^e-[0-9a-f]{32}$'),
@@ -393,6 +518,7 @@ SOUND_FIELDS = dict(
     keep_dialogue_volume={'type': 'boolean', 'default': False})
 
 
+@cached
 def finish_sound(*, local=False):
     return obj(dict(kind={'const': 'finish_sound', 'type': 'string'},
         editor_project=string(34, pattern=r'^e-[0-9a-f]{32}$'),
@@ -451,6 +577,7 @@ VOICE_SAY_FIELDS = dict(
     seed=number(0, 2**31 - 1, integer=True, description='Same seed and text, same voice.'))
 
 
+@cached
 def voice_lines(*, local=False):
     return obj(dict(kind={'const': 'voice_lines', 'type': 'string'},
         editor_project=string(34, pattern=r'^e-[0-9a-f]{32}$'), revision=number(1, 2**53 - 1, integer=True),
@@ -459,6 +586,7 @@ def voice_lines(*, local=False):
         **{'x-job-kind': 'voice_lines'})
 
 
+@cached
 def voice(*, local=False):
     return obj(dict(kind={'const': 'voice', 'type': 'string'},
         editor_project=string(34, pattern=r'^e-[0-9a-f]{32}$'), revision=number(1, 2**53 - 1, integer=True),
@@ -467,6 +595,7 @@ def voice(*, local=False):
         **{'x-job-kind': 'voice'})
 
 
+@cached
 def voice_say(*, local=False):
     return obj(dict(kind={'const': 'voice_say', 'type': 'string'},
         editor_project=string(34, pattern=r'^e-[0-9a-f]{32}$'), revision=number(1, 2**53 - 1, integer=True),
@@ -475,6 +604,7 @@ def voice_say(*, local=False):
         **{'x-job-kind': 'voice_say'})
 
 
+@cached
 def image_edit(*, local=False):
     return obj(dict(kind={'const': 'image_edit', 'type': 'string'},
         image=dict(IMAGE, description='The image session to render (POST /images).'),
@@ -489,6 +619,7 @@ KINDS = dict(generate=generate, assemble=assemble, vlm=vlm, enhance=enhance, ima
              voice_say=voice_say, image_edit=image_edit)
 
 
+@cached
 def job_schema(*, local=False, refs=False, batch=False):
     # Music scores a joined cut, so it is not a storyboard row.
     value = {'oneOf': [f(local=local) for kind, f in KINDS.items() if not (batch and kind in ('music', 'stems', 'finish_sound', 'voice_lines', 'voice', 'voice_say'))], 'x-discriminator': 'kind',
@@ -506,8 +637,9 @@ def batch_references(value):
     return value
 
 
+@cached
 def batch_schema(*, local=False):
-    return obj(dict(jobs=array(job_schema(local=local, refs=True, batch=True), 1, 64), ref=REF), ('jobs',), description='x-batch additionally checks earlier-row references and at most 64 jobs after takes expansion.', **{'x-batch': True})
+    return obj(dict(jobs=array(job_schema(local=local, refs=True, batch=True), 1, MAX_BATCH), ref=REF), ('jobs',), description='x-batch additionally checks earlier-row references and at most %d jobs after takes expansion.' % MAX_BATCH, **{'x-batch': True})
 
 
 def import_upload():
@@ -610,6 +742,14 @@ def contracts(*, local=False):
         else:
             extra.update(body=shape, idempotent=True, **({'status': 201} if name in ('create', 'generate', 'export', 'listen', 'music', 'stems', 'finish_sound', 'voice_lines', 'voice_replace', 'voice_say') else {}))
         routes[method, suffix] = route(summary, **extra)
+    for name, (method, suffix, summary) in CANVAS_OPERATIONS.items():
+        shape = canvas_schema(name)
+        extra = dict(path=obj({'id': canvas_id()}, ('id',))) if '{id}' in suffix else {}
+        if method == 'GET':
+            extra['query'] = shape
+        else:
+            extra.update(body=shape, idempotent=True, **({'status': 201} if name in CANVAS_CREATED else {}))
+        routes[method, suffix] = route(summary, **extra)
     for name, (method, suffix, summary) in WHITEBOX_OPERATIONS.items():
         extra = dict(path=obj({'id': WHITEBOX}, ('id',))) if '{id}' in suffix else {}
         if method == 'GET':
@@ -700,7 +840,7 @@ def contracts(*, local=False):
 
 
 DRAMA_OPERATIONS = {
-    'plan': ('POST', '/drama/plan', 'For a film of several shots with takes to choose from (one video of up to 60 seconds is one generate job): first preview a screenplay and its take counts without saving or submitting'),
+    'plan': ('POST', '/drama/plan', 'For a film of several shots with takes to choose from (one video is one generate job): first preview a screenplay and its take counts without saving or submitting'),
     'start': ('POST', '/drama', 'After planning, start a durable film; review sheets and choose each shot'),
     'list': ('GET', '/drama', 'List films; status=active returns unfinished summaries'),
     'get': ('GET', '/drama/{id}', 'Read todo and revision; use since and wait=25. If paused, stop acting and long-wait until the user continues'),
@@ -751,7 +891,7 @@ def drama_schema(name):
         return obj(dict(take=number(1, integer=True), reason=string(20000), cascade={'type': 'boolean'}, pieces=PIECES, ref=REF), ('take',))
     if name == 'reshoot':
         changes = {key: dict(type='string') for key in ('action', 'camera', 'framing', 'prompt')}
-        changes.update(seconds=number(1.625, 60), lines=dict(type='array', items={'type': 'object'}),
+        changes.update(seconds=number(1.625, MAX_SECONDS), lines=dict(type='array', items={'type': 'object'}),
                        **{'continue': dict(type='boolean', enum=[False], description='false makes a continuing shot a new '
                           'shot that starts from the last frame of the chosen take of the shot before')})
         return obj(dict(note=string(None), changes=obj(changes), takes=number(1, 8, integer=True, default=1),
@@ -818,7 +958,7 @@ def cast_view():
         generating=nullable(generating), generated=nullable(generated),
         generate_error=nullable(obj(dict(code=string(), job=JOB, message=string(), error_zh=string(), error_en=string(),
             next_zh=string(), next_en=string()), ('code', 'job', 'message'))),
-        loras=array(obj(dict(name=string(512), strength=number(-2, 2), enabled={'type': 'boolean'}), ('name', 'strength', 'enabled')), 0, 8)),
+        loras=array(obj(dict(name=string(512), strength=number(-100, 100), enabled={'type': 'boolean'}), ('name', 'strength', 'enabled')), 0, 32)),
         ('id', 'kind', 'name', 'revision', 'images', 'candidates', 'generating')), additionalProperties=True)
 
 
@@ -829,7 +969,8 @@ IMAGE = string(34, pattern=r'^i-[0-9a-f]{32}$')
 WHITEBOX = string(12, pattern=r'^wb[0-9a-f]{10}$')
 LAYER_ID = string(128, pattern=r'^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$')
 COLOR = string(32, pattern=r'^(?:#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|transparent)$')
-IMAGE_SIDE = number(1, 8192, integer=True)
+# A browser canvas holds at most 65535 pixels a side: the picture editor cannot open or draw a longer one.
+IMAGE_SIDE = number(1, 65535, integer=True)
 IMAGE_MAX_PIXELS = 64 * 2**20
 IMAGE_LAYERS = 64
 BLEND_MODES = ('source-over', 'multiply', 'screen', 'overlay', 'soft-light', 'darken', 'lighten',
@@ -1042,6 +1183,9 @@ PROJECT_TOOLS = dict(list='freevideo_projects', get='freevideo_project_read', cr
                      voice_lines='freevideo_project_voice_lines', voice_replace='freevideo_project_voice_replace',
                      voice_say='freevideo_project_voice_say', voice_shorten='freevideo_project_voice_shorten', voice_estimate='freevideo_project_voice_estimate')
 
+# The canvas: its route table and request shapes live with its handlers (agent/canvas.py).
+from .canvas import (CANVAS_OPERATIONS, CANVAS_TOOLS, CREATED as CANVAS_CREATED, canvas_id, canvas_schema)  # noqa: E402
+
 SESSION_OPERATIONS = {
     'create': ('POST', '/sessions', 'Create a work conversation for messages and plans shared with the user.'),
     'list': ('GET', '/sessions', 'List work conversations, most recently updated first.'),
@@ -1076,12 +1220,15 @@ def session_view():
     fields = session_metadata()['properties'].copy()
     fields.pop('session')
     fields.pop('by')
+    fields.update(title=nullable(dict(type='string')))  # The user's own name for it may be long.
     fields.update(id=SESSION, updated_at=string(40), last_seq=number(0, integer=True), stopped={'type': 'boolean'})
     return obj(fields, fields)
 
 
-def session_event(*, stored=False, agent_only=False):
-    """One event vocabulary for storage, HTTP, MCP and CLI; writers never supply envelope fields."""
+def session_event(*, stored=False, agent_only=False, line=False):
+    """One event vocabulary for storage, HTTP, MCP and CLI; writers never supply envelope fields.
+
+    line: a line of the conversation file itself, which keeps 0.6.18's shape (no context, see Sessions)."""
     text = dict(type='string', maxLength=8000)
     variants = [obj(dict(type={'const': 'message'}, text=dict(type='string')), ('type', 'text')),
         obj(dict(type={'const': 'plan'}, shots=array(obj(dict(text=text, seconds=number(0)), ('text',)),
@@ -1090,6 +1237,10 @@ def session_event(*, stored=False, agent_only=False):
         variants[0]['properties']['mid'] = CHAT_ID
         variants[0]['properties']['attachments'] = array(CHAT_ATTACHMENT, 1, MAX_CHAT_ATTACHMENTS)
         variants[0]['properties']['whitebox'] = {'type': 'boolean', 'description': 'The user chose a white-model preview for this request.'}
+        if stored and not line:
+            # Only on what readers get: never written by a writer nor into a line of the conversation file (0.6.18
+            # drops a line with a field it does not know, and every line after it); kept beside the conversation.
+            variants[0]['properties']['context'] = CHAT_CONTEXT
         variants[0]['properties']['revises'] = dict(number(1, integer=True), description=(
             'The user rewrote their message with this seq: this one replaces it and what was written after it. '
             'The jobs started for it are stopped.'))
@@ -1191,9 +1342,8 @@ def project_schema(name):
         'set_ref': (dict(clip_ids=ids, ref=dict(type='string', maxLength=128, pattern=r'^[A-Za-z0-9_-]{0,128}$')), ('clip_ids', 'ref'), 'Set an outside shot reference on selected clips. Use clip IDs from this revision; an empty ref removes it.'),
         'note': (dict(clip_ids=ids, text=dict(type='string', maxLength=400)), ('clip_ids', 'text'), 'Write the one line the user sees under selected picture clips; without it they see the start of the generation text. Do it after you add, generate or change a clip: in the user\'s language, what is in the picture, subject first ("Train through morning mist"); a short clip shows only the first few characters. Not the clip\'s position (opening, part 2) and not its progress. Up to 120 characters on one line; an empty text removes it. It never changes the description used for generation.'),
         'use_version': (dict(clip_id=CLIP, index=number(0, 49, integer=True)), ('clip_id', 'index'), 'Restore a stored clip version. First get the clip ID and its versions array; index is zero based.'),
-        'subtitles': (dict(cues=dict(type='array', minItems=1, items=obj(dict(start=EDITOR_FRAME, frames=number(1, 10**7, integer=True),
-                                         text=dict(type='string', minLength=1, maxLength=400)), ('start', 'frames', 'text'))),
-                           replace=dict(type='boolean')), ('cues',),
+        'subtitles': (dict(cues=dict(type='array', minItems=1, items=obj(dict(start=EDITOR_FRAME, frames=number(1, 10**7, integer=True), text=dict(type='string', minLength=1, maxLength=400)),
+                                         ('start', 'frames', 'text'))), replace=dict(type='boolean')), ('cues',),
                       'Add subtitle lines as one undo step on the subtitle track (created if missing). Each cue is a start frame, a length in frames and one or two lines of text; cues may not overlap each other or lines already there. replace: true swaps the whole track.'),
     }
     operations = [obj(dict(op={'const': op}, **props), ('op', *required), description=description)
@@ -1280,14 +1430,17 @@ def problem_diagnostic(path, message):
                 next='Correct %s and retry.' % path, _safe=True)
 
 
-def diagnostic(path, allowed, got, *, nearest=None, missing=False):
+def diagnostic(path, allowed, got, *, nearest=None, missing=False, reason=None):
     # Field pointers are not file paths. Never echo supplied text, names, tokens or prompts.
     path = path or '/'
     actual = 'missing' if missing else repr(got) if got is None or type(got) in (bool, int, float) else (
         '<string length %d>' % len(got) if isinstance(got, str) else '<%s>' % type(got).__name__)
     action = ('Use %s %s.' % (path, ' or '.join(map(str, nearest)))) if nearest else 'Set %s to %s.' % (path, allowed)
-    return dict(path=path, field=path, allowed=allowed, got=actual,
-                message='%s must be %s; received %s.' % (path, allowed, actual), next=action, _safe=True)
+    found = dict(path=path, field=path, allowed=allowed, got=actual,
+                 message='%s must be %s; received %s.' % (path, allowed, actual), next=action, _safe=True)
+    if reason:
+        found['reason'] = reason  # a stable name for a refusal pages tell apart (spec.fast_problems)
+    return found
 
 
 def prefix_diagnostic(error, prefix):
@@ -1513,7 +1666,7 @@ def validate(schema, value, *, refs=False):
 
 
 def validate_job(value, *, local=False, refs=False):
-    return validate(job_schema(local=local, refs=refs), value)
+    return validate(job_schema.shared(local=local, refs=refs), value)
 
 
 def request_contract(method, path, *, local=False):
@@ -1537,7 +1690,7 @@ def editor_issues(value, path, *, document=False, source_size=None, target=None,
         else:
             # Static operation fields are generated from describe(). Geometry
             # needs the actual image and is checked by ComfyPort before commit.
-            return issues(edit_recipe(), value, path)
+            return issues(edit_recipe.shared(), value, path)
     except (ValueError, TypeError, KeyError, AttributeError):
         # Renderer errors may contain user-supplied field names or filenames.
         return [diagnostic(path, 'a valid editor document or recipe for the source dimensions', None)]
@@ -1578,8 +1731,8 @@ def preflight_submission(value):
             if row['ref'] in names:
                 problems.append(diagnostic(path + '/ref', 'a unique batch ref', row['ref']))
             names.add(row['ref'])
-    if count > 64:
-        problems.append(diagnostic('/jobs', 'at most 64 jobs after takes expansion', count))
+    if count > MAX_BATCH:
+        problems.append(diagnostic('/jobs', 'at most %d jobs after takes expansion' % MAX_BATCH, count))
     if problems:
         raise SpecError(problems)
 
@@ -1607,6 +1760,7 @@ def schemas():
         drama={name: drama_schema(name) for name in DRAMA_OPERATIONS}, production_view=production_response(),
         cast={name: cast_schema(name) for name in CAST_OPERATIONS}, cast_view=cast_view(),
         projects={name: project_schema(name) for name in PROJECT_OPERATIONS},
+        canvas={name: canvas_schema(name) for name in CANVAS_OPERATIONS},
         imports=dict(upload=import_upload(), item=import_view()),
         images={name: image_schema(name) for name in IMAGE_OPERATIONS},
         whitebox={name: whitebox_schema(name) for name in WHITEBOX_OPERATIONS},
@@ -1717,8 +1871,18 @@ def openapi():
         chain_id=string(), last_heartbeat_at={'type': ['string', 'null']}, poll_after_ms={'type': ['integer', 'null']},
         cancelled_by=enum(('user',), description='Present when the user stopped this job on the page.'),
         next=string(description='Instructions for the agent after a user stop.'),
+        restarted={'type': 'object', 'description': 'Present when the job was running when FreeVideo stopped and went '
+                   'back in line by itself: count of such restarts, at (when it last did, Unix seconds) and running_since.',
+                   'properties': dict(count={'type': 'integer', 'minimum': 1}, at={'type': ['number', 'null']},
+                                      running_since={'type': ['number', 'null']})},
         spec={'type': 'object'}, progress={'type': 'object'}, result={'type': 'object'},
         waiting_for=array(string()), notice=string(),
+        place=obj(dict(state=string(), line=string(), position={'type': ['integer', 'null']}, held={'type': 'boolean'},
+                       paused={'type': 'boolean'}, wait_seconds={'type': ['number', 'null']},
+                       estimate_seconds={'type': ['number', 'null']}),
+                  description='Where the job stands in the queue while it is in it (FreeVideo with its task interface on): '
+                              'position counts the unfinished jobs ahead in its line; wait_seconds is null when not known '
+                              'or while the queue is paused; held means the user set it aside.'),
         error={'$ref': '#/components/schemas/Error'})}
     job_view['allOf'] = [{'if': {'required': ['kind'], 'properties': {'kind': {'const': 'image'}}},
                          'then': {'properties': {'result': image_result()}}}]
@@ -1764,6 +1928,8 @@ TOOL_ENDPOINTS.update({'freevideo_cast_' + name: (method, suffix)
     for name, (method, suffix, _) in CAST_OPERATIONS.items()})
 TOOL_ENDPOINTS.update({PROJECT_TOOLS[name]: (method, suffix)
     for name, (method, suffix, _) in PROJECT_OPERATIONS.items()})
+TOOL_ENDPOINTS.update({CANVAS_TOOLS[name]: (method, suffix)
+    for name, (method, suffix, _) in CANVAS_OPERATIONS.items()})
 TOOL_ENDPOINTS.update({WHITEBOX_TOOLS[name]: (method, suffix)
     for name, (method, suffix, _) in WHITEBOX_OPERATIONS.items()})
 TOOL_ENDPOINTS.update({IMAGE_TOOLS[name]: (method, suffix)
@@ -1774,8 +1940,7 @@ TOOL_KINDS = dict(freevideo_generate='generate', freevideo_assemble='assemble',
                   freevideo_ask='vlm', freevideo_enhance_prompt='enhance', freevideo_generate_image='image')
 
 
-SESSION_ARGUMENT = dict(type='string', pattern='^s[0-9a-f]{12}$',
-    description='Work session; omit for latest.')
+SESSION_ARGUMENT = dict(type='string', pattern='^s[0-9a-f]{12}$', description='Omit for latest.')  # In full once: see REF.
 
 
 SHAPE_MIN_BYTES = 60

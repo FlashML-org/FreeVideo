@@ -170,7 +170,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     // the rest of the bar (versions, rewrite, cancel) can go beside it (`bar`), and shows only while enhancement is on.
     const chip = el('button', null, 'fv-enhance-chip'); chip.type = 'button';
     chip.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2-5.2-1.8 5.2-1.8z"/><path d="M18.5 15.5l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6z"/></svg>';
-    chip.append(el('span', t('Enhance', '增强')));
+    chip.append(el('span', t('Enhance', '提示词增强')));
     chip.setAttribute('aria-label', t('Prompt enhancement', '提示词增强'));
     chip.dataset.fvTipName = label.dataset.fvTipName; chip.dataset.fvTipUse = label.dataset.fvTipUse;
     chip.onclick = () => { if (!toggle.disabled) toggle.click(); };
@@ -342,7 +342,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     // Unknown codes keep the server's own reason, without paths, so the user can quote it.
     // Other programs holding graphics memory, as the server measured them; no-break spaces keep name, size and unit on one line.
     const holderNames = holders => (Array.isArray(holders) ? holders : []).slice(0, 3)
-        .map(row => `${String(row?.name || '').slice(0, 60)}\u00a0${((row?.bytes || 0) / 2 ** 30).toFixed(1)}\u00a0GiB`).join(t(', ', '、'));
+        .map(row => `${String(row?.name || '').slice(0, 60)}\u00a0${((row?.bytes || 0) / 2 ** 30).toFixed(1)}\u00a0GB`).join(t(', ', '、'));
     // Closing the listed programs frees only what they hold: when that is less than the model was short, naming them
     // would send the user to close programs for nothing, so the sentence says how much is missing instead (null: say the programs).
     const shortOf = error => {
@@ -363,15 +363,15 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         model_missing: t('Download the optional model to enable enhancement.', '下载可选模型后可启用。'),
         download_failed: t('Download paused. Retry to resume.', '下载已暂停，重试可继续。'),
         disk_space: t('Not enough disk space for the optional model.', '可选模型的磁盘空间不足，请清理后重试。'),
-        ram_space: t('This model needs about {size} GiB of available RAM to load. You can keep using the original.', '此模型加载需约 {size} GiB 可用内存，可先使用原文生成。', { size: gib(error?.ramBytes || ramBytes) }),
-        unsupported_media: t('Enhancement can read only images and videos added in Media. You can keep using the original.', '增强只能读取素材中添加的图片和视频，可先使用原文生成。'),
-        connected_media: t('Enhancement cannot read connected nodes. Add images or videos in Media, or use the original.', '增强读不到连接节点的素材，请在素材中添加图片或视频，或使用原文。'),
-        audio_media: t('Enhancement cannot read audio. Add images or videos in Media, or use the original.', '增强读不到音频，请在素材中添加图片或视频，或使用原文。'),
+        ram_space: t('This model needs about {size} GB of available RAM to load. You can keep using the original.', '此模型加载需约 {size} GB 可用内存，可先使用原文生成。', { size: gib(error?.ramBytes || ramBytes) }),
+        unsupported_media: t('Enhancement can read only images and videos added in Media. You can keep using the original.', '提示词增强只能读取素材中添加的图片和视频，可先使用原文生成。'),
+        connected_media: t('Enhancement cannot read connected nodes. Add images or videos in Media, or use the original.', '提示词增强读不到连接节点的素材，请在素材中添加图片或视频，或使用原文。'),
+        audio_media: t('Enhancement cannot read audio. Add images or videos in Media, or use the original.', '提示词增强读不到音频，请在素材中添加图片或视频，或使用原文。'),
         unreadable_video: t('Could not read a frame from this video. Replace it with another video or an image, or use the original.', '无法读取这个视频的画面，请换一个视频或图片，或使用原文。'),
-        too_many_images: t('Use up to 8 reference images for enhancement.', '增强暂支持最多 8 张参考图。'),
+        too_many_images: t('Use up to 8 reference images for enhancement.', '提示词增强暂支持最多 8 张参考图。'),
         invalid_prompt: error?.characters ? (error.expanded
-            ? t('The prompt and character prompts have {number} characters; enhancement supports up to 12,000. Shorten it or use the original.', '提示词连同角色提示词共 {number} 字符，增强最多支持 12,000 字符，请精简或使用原文。', tooLong(error))
-            : t('The prompt has {number} characters; enhancement supports up to 12,000. Shorten it or use the original.', '提示词共 {number} 字符，增强最多支持 12,000 字符，请精简或使用原文。', tooLong(error)))
+            ? t('The prompt and character prompts have {number} characters; enhancement supports up to 12,000. Shorten it or use the original.', '提示词连同角色提示词共 {number} 字符，提示词增强最多支持 12,000 字符，请精简或使用原文。', tooLong(error))
+            : t('The prompt has {number} characters; enhancement supports up to 12,000. Shorten it or use the original.', '提示词共 {number} 字符，提示词增强最多支持 12,000 字符，请精简或使用原文。', tooLong(error)))
             : t('Enter a prompt of up to 12,000 characters.', '请输入不超过 12,000 字符的提示词。'),
         invalid_output: error?.check
             ? t('The rewrite was incomplete: {reason}. Use the original or edit the prompt.', '改写结果不完整：{reason}。请使用原文，或修改提示词。',
@@ -385,8 +385,8 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
                 '提示词和参考图超出改写上限约 {percent}%，请精简提示词或减少参考图，或使用原文。', contextNumbers(error))
             : t('The scene is too long for this model. Shorten it or use the original.', '内容超出改写模型容量，请精简或使用原文。'),
         out_of_memory: shortOf(error)
-            ? t('Not enough graphics memory to rewrite: about {short}\u00a0GiB more is needed, even with other programs closed. Use the original.',
-                '显存不足，无法改写：还差约 {short}\u00a0GiB，关闭其他程序也不够。请使用原文。', shortOf(error))
+            ? t('Not enough graphics memory to rewrite: about {short}\u00a0GB more is needed, even with other programs closed. Use the original.',
+                '显存不足，无法改写：还差约 {short}\u00a0GB，关闭其他程序也不够。请使用原文。', shortOf(error))
             : holderNames(error?.holders)
             ? t('Not enough graphics memory to rewrite. In use: {programs}. Close the listed programs and rewrite again, or use the original.',
                 '显存不足，无法改写。正在占用：{programs}。关闭上述程序后可重新改写，或使用原文。', { programs: holderNames(error.holders) })
@@ -396,8 +396,8 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         cancelled: t('Cancelled. Your original prompt is retained.', '已取消，原文已保留。'),
         worker_cleanup_failed: t('The rewrite process could not close. Restart FreeVideo before generating.', '改写进程未能退出，请重启 FreeVideo 后再生成。'),
     }[error?.message] || (reasonOf(error)
-        ? t('Could not enhance the prompt: {reason}. Retry or switch enhancement off to use the original.', '暂时无法改写。原因：{reason}。请重试，或关闭增强使用原文。', { reason: reasonOf(error) })
-        : t('Could not enhance the prompt. Retry or switch enhancement off to use the original.', '暂时无法改写，请重试，或关闭增强使用原文。')));
+        ? t('Could not enhance the prompt: {reason}. Retry or switch enhancement off to use the original.', '暂时无法改写。原因：{reason}。请重试，或关闭提示词增强使用原文。', { reason: reasonOf(error) })
+        : t('Could not enhance the prompt. Retry or switch enhancement off to use the original.', '暂时无法改写，请重试，或关闭提示词增强使用原文。')));
     // After falling back the original is already in use, so only the reason and the next useful step are shown.
     const fallbackText = error => isNetworkTypeError(error) ? networkText(error) : ({
         busy: t('A task is running, so the prompt cannot be rewritten.', '当前有任务正在运行，无法改写。'),
@@ -405,7 +405,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         model_missing: t('Rewriting needs the optional model. Download it to enable rewriting.', '改写需要可选模型，下载后可用。'),
         download_failed: t('The optional model download paused. Retry to resume.', '可选模型下载已暂停，重试可继续下载。'),
         disk_space: t('Not enough disk space for the optional model.', '磁盘空间不足，无法安装可选模型。'),
-        ram_space: t('The rewrite model needs about {size} GiB of available RAM to load.', '改写模型加载需约 {size} GiB 可用内存。', { size: gib(error?.ramBytes || ramBytes) }),
+        ram_space: t('The rewrite model needs about {size} GB of available RAM to load.', '改写模型加载需约 {size} GB 可用内存。', { size: gib(error?.ramBytes || ramBytes) }),
         invalid_prompt: error?.characters ? (error.expanded
             ? t('The prompt and character prompts have {number} characters; rewriting supports up to 12,000. Shorten it before rewriting again.', '提示词连同角色提示词共 {number} 字符，改写最多支持 12,000 字符，精简后可再改写。', tooLong(error))
             : t('The prompt has {number} characters; rewriting supports up to 12,000. Shorten it before rewriting again.', '提示词共 {number} 字符，改写最多支持 12,000 字符，精简后可再改写。', tooLong(error)))
@@ -420,8 +420,8 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             ? t('The prompt and references are about {percent}% over the rewriting limit. Shorten them before rewriting again.', '提示词和参考图超出改写上限约 {percent}%，精简后可再改写。', contextNumbers(error))
             : t('The scene is too long for the rewrite model.', '内容超出改写模型容量。'),
         out_of_memory: shortOf(error)
-            ? t('Not enough graphics memory to rewrite: about {short}\u00a0GiB more is needed, even with other programs closed.',
-                '显存不足，无法改写：还差约 {short}\u00a0GiB，关闭其他程序也不够。', shortOf(error))
+            ? t('Not enough graphics memory to rewrite: about {short}\u00a0GB more is needed, even with other programs closed.',
+                '显存不足，无法改写：还差约 {short}\u00a0GB，关闭其他程序也不够。', shortOf(error))
             : holderNames(error?.holders)
             ? t('Not enough graphics memory to rewrite. In use: {programs}. Close the listed programs before rewriting again.',
                 '显存不足，无法改写。正在占用：{programs}。关闭上述程序后可重新改写。', { programs: holderNames(error.holders) })
@@ -556,8 +556,8 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
                     clock?.pause();
                     // The rewrite starts by itself once enough graphics memory is free.
                     const short = Math.max(0.1, (row.gpu_short_bytes || 0) / 2 ** 30).toFixed(1), names = holderNames(row.gpu_holders);
-                    show(names ? t('Waiting for {short}\u00a0GiB more graphics memory to rewrite. In use: {names}.', '显存不足，再空出 {short}\u00a0GiB 后自动改写。正在占用：{names}。', { short, names })
-                        : t('Waiting for {short}\u00a0GiB more graphics memory to rewrite.', '显存不足，再空出 {short}\u00a0GiB 后自动改写。', { short }), 'progress');
+                    show(names ? t('Waiting for {short}\u00a0GB more graphics memory to rewrite. In use: {names}.', '显存不足，再空出 {short}\u00a0GB 后自动改写。正在占用：{names}。', { short, names })
+                        : t('Waiting for {short}\u00a0GB more graphics memory to rewrite.', '显存不足，再空出 {short}\u00a0GB 后自动改写。', { short }), 'progress');
                 } else if (action !== 'install') {
                     clock?.set(row.phase === 'rewriting' ? 'rewriting' : 'preparing', row.phase);
                 }
@@ -571,14 +571,14 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     }
     function showDownload(done, total) {
         const size = value => (value / 2 ** 30).toFixed(1);
-        const text = t('Downloading the model · {done} / {total} GiB', '正在下载模型 · {done} / {total} GiB', { done: size(done), total: size(total) });
+        const text = t('Downloading the model · {done} / {total} GB', '正在下载模型 · {done} / {total} GB', { done: size(done), total: size(total) });
         publishModel({text}); show(text, 'progress', done / (total || 1));
     }
     async function installModel(info) {
         if (info.ready) return true;
         const model = String(info.model || 'Qwen/Qwen3-VL-4B-Instruct').split('/').pop().replace(/-Instruct$/, '');
-        detail.textContent = t('Local model {model} · {size} GiB download · needs {ram} GiB free RAM. Your prompt and images stay on this computer.',
-            '本地模型 {model} · 下载 {size} GiB · 需 {ram} GiB 可用内存。提示词和图片只在本机处理。', { model, size: (info.bytes / 2 ** 30).toFixed(1), ram: gib(ramBytes) });
+        detail.textContent = t('Local model {model} · {size} GB download · needs {ram} GB free RAM. Your prompt and images stay on this computer.',
+            '本地模型 {model} · 下载 {size} GB · 需 {ram} GB 可用内存。提示词和图片只在本机处理。', { model, size: (info.bytes / 2 ** 30).toFixed(1), ram: gib(ramBytes) });
         agree.textContent = downloadOnly ? t('Download', '下载') : t('Download and enable', '下载并启用');
         // The open panels of the toolbars close for the question (glass/frame_picker.js ASKING), so none covers it; one
         // that held the keyboard (its Download prompt model) hands it to the question.
@@ -686,12 +686,12 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         unsupported_media: t('Only images and videos can be turned into a prompt.', '只能用图片或视频生成提示词。'),
         invalid_media: t('Could not read this image. Choose another file.', '无法读取这张图片，请换一个文件。'),
         out_of_memory: shortOf(error)
-            ? t('Not enough graphics memory to write the prompt: about {short}\u00a0GiB more is needed, even with other programs closed. Write the prompt yourself instead.',
-                '显存不足，无法生成提示词：还差约 {short}\u00a0GiB，关闭其他程序也不够。请自己写提示词。', shortOf(error))
+            ? t('Not enough graphics memory to write the prompt: about {short}\u00a0GB more is needed, even with other programs closed. Write the prompt yourself instead.',
+                '显存不足，无法生成提示词：还差约 {short}\u00a0GB，关闭其他程序也不够。请自己写提示词。', shortOf(error))
             : holderNames(error?.holders)
             ? t('Not enough graphics memory. In use: {programs}. Close them and try again.', '显存不足，无法生成提示词。正在占用：{programs}。关闭后再试。', { programs: holderNames(error.holders) })
             : t('Not enough graphics memory. Close other GPU apps and try again.', '显存不足，请关闭其他显卡程序后再试。'),
-        ram_space: t('Loading needs about {size} GiB of free RAM. Close other programs and try again.', '加载需约 {size} GiB 可用内存，请关闭其他程序后再试。', { size: gib(error?.ramBytes || ramBytes) }),
+        ram_space: t('Loading needs about {size} GB of free RAM. Close other programs and try again.', '加载需约 {size} GB 可用内存，请关闭其他程序后再试。', { size: gib(error?.ramBytes || ramBytes) }),
         timeout: t('Took too long. Try again.', '生成提示词超时，请重试。'),
         invalid_output: t('The result was incomplete. Choose another file.', '结果不完整，请换一个文件。'),
         context_length: t('The result was incomplete. Choose another file or a shorter video.', '结果不完整，请换一个文件或更短的视频。'),
@@ -824,7 +824,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         else if (blockedWhy()) {
             // A setting: it turns on now, and the rewrite waits for the user once the queue is free.
             versions.value.useOriginal = false; save(); render();
-            show(t('Enhancement is on; the prompt can be rewritten when the current queue finishes.', '增强已打开，当前队列完成后可以改写。'), 'note');
+            show(t('Enhancement is on; the prompt can be rewritten when the current queue finishes.', '提示词增强已打开，当前队列完成后可以改写。'), 'note');
         }
         else { void prestart.request(); versions.value.useOriginal = false; save(); render(); enhance().catch(() => {}); }
     };

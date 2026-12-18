@@ -26,7 +26,7 @@ const el = (tag, cls, text) => {
 
 // The supplied textarea owns the text. Both views use its input handler; callers
 // changing its value or generation policy programmatically send input or change.
-export function createExpandButton({t = translatorFor(null, false), textarea, onGenerate, canGenerate, onDraft = () => {}}) {
+export function createExpandButton({t = translatorFor(null, false), textarea, onGenerate, canGenerate, onDraft = () => {}, tools = () => []}) {
     loadStyle();
     const element = el('button', 'fv-ed-expand'); element.type = 'button';
     // It opens a large box for a long description (it does not zoom anything): named for what it does.
@@ -156,7 +156,21 @@ export function createExpandButton({t = translatorFor(null, false), textarea, on
         const done = el('button', 'fv-ed-expand-done', t('Done', '完成')); done.type = 'button'; done.onclick = close;
         const mod = /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘' : 'Ctrl+';
         setTip(done, {name: t('Done', '完成'), use: onGenerate ? t('Close the panel; {mod}Enter generates', '关闭面板；{mod}Enter 直接生成', { mod }) : t('Close the panel', '关闭面板')});
-        foot.append(count, notice, done);
+        // The page's own keys under the box (Enhance, prompt from an image) come along: each presses the page's key.
+        const keys = tools().filter(spec => spec.source && spec.source.isConnected).map(spec => {
+            const key = el('button', 'fv-ed-expand-tool'); key.type = 'button';
+            const icon = spec.source.querySelector('svg'); if (icon) key.append(icon.cloneNode(true));
+            key.append(el('span', '', spec.label));
+            const mirror = () => {
+                const on = spec.source.getAttribute('aria-pressed'); if (on !== null) key.setAttribute('aria-pressed', on);
+                key.setAttribute('aria-disabled', spec.source.getAttribute('aria-disabled') === 'true' ? 'true' : 'false');
+            };
+            mirror();
+            key.onclick = () => { if (key.getAttribute('aria-disabled') === 'true') return; if (spec.closes) close(); spec.source.click(); if (!spec.closes) mirror(); };
+            return key;
+        });
+        if (keys.length) foot.dataset.tools = '';
+        foot.append(...keys, notice, count, done);
         dialog.append(head, body, foot);
         large.oninput = () => {
             notice.textContent = '';
@@ -170,7 +184,7 @@ export function createExpandButton({t = translatorFor(null, false), textarea, on
                 event.preventDefault(); if (!event.repeat) submit();
             } else if (event.key === 'Tab') {
                 event.preventDefault();
-                const controls = [large, done, dismiss].filter(node => node && !node.disabled);
+                const controls = [large, ...keys, done, dismiss].filter(node => node && !node.disabled);
                 const index = controls.indexOf(document.activeElement);
                 controls[(index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length]?.focus();
             }

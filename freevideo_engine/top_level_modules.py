@@ -6,26 +6,30 @@ folder is not on sys.path, so they are loaded from the folder next to freevideo_
 import importlib
 import importlib.util
 import sys
+import threading
 from pathlib import Path
+
+# A module being run by load() is already in sys.modules; no other thread may be handed it half made.
+_loading = threading.RLock()
 
 
 def load(name):
-    if name in sys.modules:
-        return sys.modules[name]
-    try:
-        return importlib.import_module(name)
-    except ModuleNotFoundError as error:
-        if error.name != name:
+    with _loading:
+        try:
+            # Gives one already loaded, after waiting if another thread is in the middle of an ordinary import of it.
+            return importlib.import_module(name)
+        except ModuleNotFoundError as error:
+            if error.name != name:
+                raise
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parents[1] / (name + '.py'))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(name, None)
             raise
-    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parents[1] / (name + '.py'))
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    try:
-        spec.loader.exec_module(module)
-    except BaseException:
-        sys.modules.pop(name, None)
-        raise
-    return module
+        return module
 
 
 def update_modules():

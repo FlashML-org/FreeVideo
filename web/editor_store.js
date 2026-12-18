@@ -581,9 +581,10 @@ export function createEditorStore(api, {t = en => en, notify = () => {}, onGener
         },
         async chain(id) { return standIn?.owns(id) ? standIn.chain(id) : (await json(chainRoute(id)))?.chain || null; },
         watchChain(id, fn) { return watch(() => store.chain(id), fn); },
-        async chainAction(id, action) {
+        // `extra` joins a resume's body (the standalone page says where the chain comes from: `task`).
+        async chainAction(id, action, extra) {
             if (standIn?.owns(id)) return standIn.chainAction(id, action);
-            const payload = action === 'resume' && api.clientId ? {client_id: api.clientId} : {};
+            const payload = action === 'resume' ? {...(api.clientId ? {client_id: api.clientId} : {}), ...extra} : {};
             return (await json(chainRoute(id, action), post(payload)))?.chain || null;
         },
         async export(id, revision, options) {

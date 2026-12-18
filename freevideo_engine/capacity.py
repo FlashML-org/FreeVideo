@@ -245,7 +245,7 @@ def measure(args, command, descriptor):
     source_files = sorted((repo / 'freevideo_engine').glob('*.py')) + sorted((repo / 'scripts').glob('*.py'))
     source_files += sorted((repo / 'scripts').glob('*.sh'))
     source_files += sorted((repo / 'tests').glob('*.py'))
-    source_files += sorted((repo / 'comfy_nodes').rglob('*.py')) + sorted((repo / 'profiles').rglob('*.json'))
+    source_files += sorted((repo / 'profiles').rglob('*.json'))
     source_files += sorted((repo / 'freevideo_engine').glob('*.json'))
     plan['source_sha256'] = {}
     for path in source_files:

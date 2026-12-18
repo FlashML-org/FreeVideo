@@ -53,14 +53,14 @@ def drop_unwritable_ssl_keylog(env):
     return None
 
 
-def configure_control(command, environment):
-    """Configure before Comfy imports Torch; leave the single-device launch intact."""
+def configure_pages(environment):
+    """FreeVideo's own page service on several cards: the control process of a worker per card (tasks/engine_pool.py,
+    which reads the cards again and runs one card when they cannot). One card is left as it is."""
     from .gpu_pool import pool_enabled
     if executor_device(environment) or not pool_enabled(environment):
-        return command, environment
-    env = dict(environment, FREEVIDEO_POOL_CONTROL='1', FREEVIDEO_BACKGROUND_COMPILE='off',
-               FREEVIDEO_PROMPT_PRESTART='off')
-    return [*command, '--cpu'], env
+        return environment
+    return dict(environment, FREEVIDEO_POOL_CONTROL='1', FREEVIDEO_BACKGROUND_COMPILE='off',
+                FREEVIDEO_PROMPT_PRESTART='off')
 
 
 def native_allocator(env):

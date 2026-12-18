@@ -39,7 +39,7 @@ def zip_paths(path, limit=5):
 
 
 def runtime_budget(packages, runtime_root_length, *, extraction_root_lengths=None):
-    """Conservative known runtime files, including the encoder library copy.
+    """Conservative known runtime files.
 
     `packages` are inspect_archive results for the entire batch. B can replace
     the real root length with its alias length. This function never blocks an
@@ -47,24 +47,12 @@ def runtime_budget(packages, runtime_root_length, *, extraction_root_lengths=Non
     """
     if type(runtime_root_length) is not int or runtime_root_length < 0:
         raise ValueError('runtime_root_length must be a nonnegative integer')
-    from .portable import ENCODER_LIBRARY
     names = set()
     for package in packages:
         names.update(row['path'] for row in package['files'])
         marker = package.get('marker')
         if marker:
             names.add(marker)
-        if package.get('kind') == 'runtime':
-            configuration = package.get('configuration')
-            comfy = configuration.get('comfy') if isinstance(configuration, dict) else None
-            if not isinstance(comfy, str) or not comfy:
-                continue
-            comfy = comfy.rstrip('/') + '/'
-            for row in package['files']:
-                inner = row['path'][len(comfy):] if row['path'].startswith(comfy) else ''
-                if inner and any(inner == item or (item.endswith('/') and inner.startswith(item))
-                                 for item in ENCODER_LIBRARY):
-                    names.add('engine/vendor/h3-text-encoder/' + inner)
     longest = longest_paths(names)
     relative = longest[0]['chars'] if longest else 0
     length = runtime_root_length + 1 + relative if longest else runtime_root_length
