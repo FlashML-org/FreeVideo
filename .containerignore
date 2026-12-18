@@ -1,0 +1,7 @@
+.git
+**/__pycache__
+*.log
+vdn
+artifacts
+node_modules
+.venv

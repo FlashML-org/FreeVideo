@@ -353,6 +353,8 @@ def _encode(args, request, resident, trace):
     # The child has no UI cache, custom-node initialization or HTTP server.
     sys.argv = [str(args.comfy_root / 'main.py'), '--cache-none', '--disable-all-custom-nodes',
                 '--disable-dynamic-vram', '--disable-comfy-compiler', '--disable-cuda-graphs']
+    if getattr(torch.version, 'hip', None):
+        sys.argv += ['--disable-pinned-memory']
     budget = request.get('gpu_budget_gb')
     reserve_gib = None
     phase('encoder_cuda_setup')

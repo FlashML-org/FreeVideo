@@ -9,9 +9,9 @@ from .cuda import CUDABackend
 
 class ROCmBackend(CUDABackend):
     capabilities = BackendCapabilities(
-        name='rocm', memory_model='dedicated', linear_policies=('bf16',),
+        name='rocm', memory_model='dedicated', linear_policies=('bf16', 'bf16-weight-only'),
         attention_candidates=('torch-flash',), pinned_host_weights=False,
-        streamed_weights=False)
+        streamed_weights=True)
 
     def is_available(self):
         return bool(getattr(self.torch.version, 'hip', None)) and self.torch.cuda.is_available()
@@ -37,23 +37,28 @@ class ROCmBackend(CUDABackend):
                                         query_chunk=query_chunk, window_varlen=False)
 
     def prepare_linears(self, model, manifest, linear_compute, fp8_gemm):
-        if manifest.get('precision', 'bf16') != 'bf16' or linear_compute != 'bf16':
-            raise ValueError('ROCm currently supports BF16 weights and arithmetic only')
+        precision = manifest.get('precision', 'bf16')
         if fp8_gemm not in (None, 'auto'):
-            raise ValueError('ROCm BF16 execution does not use FP8 GEMM')
-        return None
+            raise ValueError('ROCm BF16 execution does not use native FP8 GEMM')
+        if precision == 'bf16' and linear_compute == 'bf16':
+            return None
+        if precision == 'fp8' and linear_compute == 'bf16-weight-only':
+            from ..fp8 import install_cached_linears
+            install_cached_linears(model, manifest['linears'], weight_only=True)
+            return None
+        raise ValueError('ROCm requires BF16 or FP8 storage with BF16 weight-only arithmetic')
 
     def install_chunked_ff(self, module, chunk, *, recompute=False):
         raise NotImplementedError('ROCm chunked feed-forward execution is not validated')
 
     def make_offloader(self, layers, **options):
-        raise NotImplementedError('ROCm weight offloading is not validated')
+        return super().make_offloader(layers, **options)
 
     def prepare_streamed_layer(self, layer, source, index, **options):
-        raise NotImplementedError('ROCm weight streaming is not validated')
+        return super().prepare_streamed_layer(layer, source, index, **options)
 
     def unload_streamed_layer(self, layer, source, index):
-        raise NotImplementedError('ROCm weight streaming is not validated')
+        return super().unload_streamed_layer(layer, source, index)
 
     def pin_layer_weights(self, layers, **options):
         raise NotImplementedError('ROCm pinned weight transport is not validated')

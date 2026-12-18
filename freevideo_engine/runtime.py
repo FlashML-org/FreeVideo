@@ -75,8 +75,8 @@ class Engine:
         # directories of tables it compiled with zeros (adaln.TableCache).
         self.fetch_tables = fetch_tables
         self.table_placeholders = set()
-        if self.device_backend.capabilities.name != 'cuda':
-            raise NotImplementedError('Engine model execution currently requires the CUDA backend')
+        if self.device_backend.capabilities.name not in ('cuda', 'rocm'):
+            raise NotImplementedError('Engine model execution requires CUDA or an explicitly selected experimental ROCm backend')
         from .media_request import TASKS
         if task not in TASKS:
             raise ValueError('Unsupported Engine task: ' + str(task))
@@ -97,9 +97,14 @@ class Engine:
             # A reference packed residual is ~0.75 GiB; reserve 1 GiB and scale
             # with video/reference rows. The live RAM guard remains in charge.
             self.weight_cache_headroom_bytes += residual_host_headroom(self.canvas)
+        if self.device_backend.capabilities.name == 'rocm':
+            if linear_compute not in self.device_backend.capabilities.linear_policies:
+                raise ValueError('ROCm requires an explicit BF16 arithmetic policy')
+            if pin_host_weights or pin_host_gb or ff_chunk or fp8_ff_recompute:
+                raise ValueError('ROCm persistent pinning and chunked feed-forward execution are not validated')
         base = base_path() if base is None else Path(base)
         checkpoint = checkpoint_path() if checkpoint is None else Path(checkpoint)
-        if linear_compute not in ('native-fp8', 'bf16-weight-only', 'int8'):
+        if linear_compute not in ('native-fp8', 'bf16-weight-only', 'int8', 'bf16'):
             raise ValueError('Unknown linear compute policy')
         if min(query_chunk, ff_chunk, head_chunk, projection_chunk) < 0:
             raise ValueError('Chunk sizes cannot be negative; zero disables chunking')

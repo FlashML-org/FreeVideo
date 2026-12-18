@@ -1,8 +1,9 @@
 # Experimental ROCm device services
 
 This is groundwork for Linux AMD support, not a supported video-generation
-installation. The launcher still installs NVIDIA dependencies and the Engine
-still rejects non-CUDA device backends. Do not remove those gates based solely
+installation. The launcher still installs NVIDIA dependencies. The Engine now has an
+explicit experimental ROCm entry point for BF16 and FP8-storage/BF16 arithmetic,
+but automatic policy admission remains disabled pending full video validation. Do not remove those gates based solely
 on a passing small-kernel probe.
 
 ROCm PyTorch deliberately exposes HIP devices through `torch.cuda`. On a Radeon
@@ -12,9 +13,10 @@ mean NVIDIA Blackwell. Hardware reports now retain the HIP version and
 policies. Old hardware JSON without the new optional fields remains readable.
 
 The explicitly selected `get_backend('rocm')` provides allocator observations,
-synchronization, BF16 policy validation and dense Torch Flash SDPA. It does not
+synchronization, BF16/weight-only policy validation and dense Torch Flash SDPA. It does not
 select cuDNN, NVIDIA FP8/int8 kernels or silently fall back to CPU/math attention.
-Weight transport, streaming and chunked feed-forward execution are not admitted.
+Small file-backed weight-transport and streaming checks now pass. Persistent
+host-weight pinning and chunked feed-forward execution remain unvalidated.
 The memory services currently describe a discrete GPU; unified-memory APU
 admission needs a separate policy.
 
@@ -51,3 +53,9 @@ generation speed, model memory requirements or VDN window-attention correctness.
 - Validate the text encoder and video/audio decoders on the same runtime.
 - Generate a real short video and record numerical checks, RAM/VRAM and time
   before exposing AMD generation in the launcher.
+
+## Reproduce in a clean container
+
+See [the Podman quick start](../containers/rocm/README.md). The rootless script
+was built and its complete component suite passed on RX7800XT/gfx1101, without
+reusing a workstation Python environment.

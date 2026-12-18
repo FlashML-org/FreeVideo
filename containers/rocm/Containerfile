@@ -1,0 +1,41 @@
+FROM docker.io/library/ubuntu:24.04
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 python3-venv python3-dev gcc g++ make git ca-certificates \
+    libgl1 libglib2.0-0 libgomp1 libnuma1 ffmpeg && rm -rf /var/lib/apt/lists/*
+RUN python3 -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
+RUN python -m pip install --no-cache-dir --upgrade pip
+ARG GFX_ARCH
+RUN test -n "$GFX_ARCH" && python -m pip install --no-cache-dir --pre \
+    "torch[device-${GFX_ARCH}]==2.16.0a0+rocm10.3.0a20261113" \
+    "torchvision[device-${GFX_ARCH}]==0.30.0a0+rocm10.3.0a20261113" \
+    'torchaudio==2.11.1+rocm10.3.0a20261113' \
+    --index-url https://nightly.repo.amd.com/rocm/whl-next/
+RUN python -m pip install --no-cache-dir \
+    transformers==5.15.0 huggingface_hub==1.30.0 accelerate==1.14.0 peft==0.20.0 \
+    safetensors==0.8.0 omegaconf==2.3.1 pyyaml==6.0.3 einops==0.8.2 \
+    numpy==2.5.2 pillow==12.3.0 av==18.1.1 psutil tqdm scipy tokenizers \
+    sentencepiece aiohttp requests packaging
+RUN git init /opt/vdn && git -C /opt/vdn remote add origin https://github.com/OpenVDN/vdn-minimax-h3.git \
+    && git -C /opt/vdn fetch --depth 1 origin 30b6b380c2482f3519469350810c2955d8847fd9 \
+    && git -C /opt/vdn checkout --detach FETCH_HEAD \
+    && git init /opt/vdn/diffusers && git -C /opt/vdn/diffusers remote add origin https://github.com/huggingface/diffusers.git \
+    && git -C /opt/vdn/diffusers fetch --depth 1 origin 3a2f35d4efa4c059c8bfb3bc0d6c906264895c81 \
+    && git -C /opt/vdn/diffusers checkout --detach FETCH_HEAD \
+    && git -C /opt/vdn/diffusers apply /opt/vdn/diffusers_patches/0001-MiniMaxH3-pin-the-AdaLN-SiLU-to-fp32-explicitly.patch
+RUN git init /opt/h3-text-encoder && git -C /opt/h3-text-encoder remote add origin https://github.com/comfy-org/ComfyUI.git \
+    && git -C /opt/h3-text-encoder fetch --depth 1 origin 421a1c245c682c04d4325ba365f40c834c66f5b0 \
+    && git -C /opt/h3-text-encoder checkout --detach FETCH_HEAD
+RUN sed -E '/^(torch|torchvision|torchaudio)$/d; /^comfyui-workflow-templates/d' /opt/h3-text-encoder/requirements.txt > /tmp/encoder-requirements.txt \
+    && python -m pip install --no-cache-dir -r /tmp/encoder-requirements.txt \
+    && python -m pip check \
+    && python -m pip freeze --all > /opt/environment.txt
+COPY . /opt/freevideo
+ENV PYTHONPATH=/opt/freevideo FREEVIDEO_VDN_ROOT=/opt/vdn \
+    FREEVIDEO_COMFY_ROOT=/opt/h3-text-encoder FREEVIDEO_HOME=/state/home \
+    FREEVIDEO_MODEL_ROOT=/models HOME=/state/home TRITON_CACHE_DIR=/state/triton \
+    TORCHINDUCTOR_CACHE_DIR=/state/inductor TORCHINDUCTOR_COMPILE_THREADS=1 \
+    TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1 GPU_PINNED_MIN_XFER_SIZE=100000
+WORKDIR /opt/freevideo
+CMD ["python", "-m", "scripts.probe_rocm"]

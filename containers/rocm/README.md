@@ -1,0 +1,69 @@
+# Experimental AMD setup with Podman
+
+This reproduces the ROCm bring-up environment without installing Python, ROCm or
+FreeVideo into the host. It currently verifies GPU components; it does **not**
+turn on AMD video generation in the launcher.
+
+## Start here
+
+You need Linux x86_64, an AMD GPU with the kernel driver working, and rootless
+Podman with crun. Your user must be able to read/write `/dev/kfd` and the render
+node under `/dev/dri` (usually render/video group membership; log out and back in
+if you change it). Allow about30GB free for the first image build. Model weights
+are not downloaded by these checks.
+
+From the experimental branch:
+
+```sh
+git clone --branch feat/rocm-backend https://github.com/hartmark/FreeVideo.git
+cd FreeVideo
+bash scripts/rocm-podman.sh runtime-check
+```
+
+The script detects the architecture, builds the image if necessary, and runs:
+BF16/Flash SDPA comparisons, actual VDN window attention, FP8-storage/BF16 GEMM,
+file-backed weight streaming, and a random-weight hybrid module comparison.
+A successful run ends with:
+
+```json
+{"status":"passed","scope":"component checks only; no video generation"}
+```
+
+A failure returns a nonzero exit code. The tests do not silently replace Flash
+attention with math attention or claim video support from a basic device check.
+
+For a shorter check or host diagnosis:
+
+```sh
+bash scripts/rocm-podman.sh doctor
+bash scripts/rocm-podman.sh check
+```
+
+Subsequent runs reuse the image and compiler caches. The default cache/output
+folder is `~/.local/share/freevideo-rocm`; changing it does not change host Python.
+Use `bash scripts/rocm-podman.sh --help` for image, architecture and folder overrides.
+`FREEVIDEO_ROCM_MODELS=/path/to/models` mounts existing model storage at `/models`
+for further manual experiments. `shell` opens the same container environment.
+There is no public HTTP port and no privileged-container requirement.
+
+## What was checked
+
+2026-12-18, clean rootless build on an Arch Linux host, kernel7.3.9, Podman6.2.1,
+Radeon RX7800XT16GiB/gfx1101 and62GiB system RAM. No existing host Python venv,
+private wheel mirror or workstation-specific image was used. First successful
+build plus the component suite took4m24s, with an outer24GiB RAM/8CPU limit.
+
+The same component families were also checked on RX9060XT/gfx1200 using the
+original isolated bring-up environment. The clean container recipe itself has
+so far been validated on gfx1101; this is not a claim about every AMD GPU.
+
+The Containerfile pins the public AMD Torch/Triton release and VDN, patched
+Diffusers and native encoder source commits. Upstream native-encoder requirements
+are installed from that source version. `/opt/environment.txt` records the full
+resolved Python environment of the built image. Nightly packages can eventually
+be removed from the public index; this recipe does not silently select a newer
+Torch version if its pin disappears.
+
+Actual prompt encoding, full VDN sampling/decoding and production-shape parity
+must be established separately before advertising a working AMD video setup.
+See [the ROCm bring-up notes](../../docs/ROCm.md).

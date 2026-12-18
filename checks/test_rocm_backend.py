@@ -36,7 +36,18 @@ class ROCmTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             backend.attention_kernels('torch-flash', 'torch-flash', window_varlen=True)
         with self.assertRaises(NotImplementedError):
-            backend.make_offloader([])
+            backend.install_chunked_ff(None, 128)
+
+    def test_weight_only_policy_installs_portable_linears(self):
+        import sys
+        from unittest.mock import Mock, patch
+        install = Mock()
+        model = object()
+        spec = {'projection': {'weight_shape': [16, 16]}}
+        with patch.dict(sys.modules, {'freevideo_engine.fp8': SimpleNamespace(install_cached_linears=install)}):
+            get_backend('rocm').prepare_linears(model, {'precision': 'fp8', 'linears': spec},
+                                               'bf16-weight-only', 'auto')
+        install.assert_called_once_with(model, spec, weight_only=True)
 
 
 if __name__ == '__main__':
