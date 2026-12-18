@@ -1753,7 +1753,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const estimate = effortEstimate[mode]?.[`${steps}${cache ? ':' + cache : ''}${twoPassPlan && factor !== 2 ? 'x' + factor : ''}`];
         // A previewed level always refines three steps; the current plan may not.
         if (estimate?.status !== 'estimated' || (mode === 'two_pass' && !arguments.length && Number(refineSteps.value) !== 3)) {
-            effort.setEstimate('', t('No estimate is available for these settings.', '当前设置暂无预计用时。'));
+            effort.setEstimate('', t('No estimate is available for these settings', '当前设置暂无预计用时'));
             return;
         }
         const minutes = estimate.high_seconds + rewriting >= 90, scale = minutes ? 60 : 1;

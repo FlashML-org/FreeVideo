@@ -1,11 +1,12 @@
-"""Whether this FreeVideo has ever started a generation: the creation panel offers its example prompts only before the
-first one, and never again once anything was made (also after every work is deleted).
+"""Whether this FreeVideo has ever started a generation: before the first one the creation panel's first start puts
+FreeVideo's default prompt (default_prompt.DEFAULT_PROMPT, sent with the answer) in its empty description, and never
+again once anything was made (also after every work is deleted).
 
 The answer is kept in the install's own folder (.freevideo/generated.json), written when a generation starts. An
 install from before this file counts as having generated when its usage notes record a request or an image, or when
 its library holds a video; that answer is written too, so it never changes back.
 
-    GET /freevideo/first-generation  ->  {"generated": bool}
+    GET /freevideo/first-generation  ->  {"generated": bool, "prompt": DEFAULT_PROMPT (only while generated is false)}
 """
 import json
 import logging
@@ -81,4 +82,6 @@ def register_routes(server, web, folder_paths):
         except Exception:
             output = None
         value = await asyncio.to_thread(generated, output)
-        return web.json_response(dict(generated=value), headers={'Cache-Control': 'no-store'})
+        from .default_prompt import DEFAULT_PROMPT
+        answer = dict(generated=value, prompt=DEFAULT_PROMPT) if value is False else dict(generated=value)
+        return web.json_response(answer, headers={'Cache-Control': 'no-store'})

@@ -261,10 +261,12 @@ def install(groups=GROUPS, root=None, progress=None, check=None):
         raise
     except InterruptedError:
         raise
-    except ValueError as error:
-        raise PackError('disk_space' if str(error) == 'disk_space' else 'download_failed') from error
     except Exception as error:
-        raise PackError('download_failed') from error
+        # A disk that fills up during the download says so, as the Fast and Replace person packs do; anything else is
+        # the download's failure.
+        from .failure_details import image_pack_error_code
+        full = str(error) == 'disk_space' or image_pack_error_code(error) == 'disk_space'
+        raise PackError('disk_space' if full else 'download_failed') from error
 
 
 class Installer:

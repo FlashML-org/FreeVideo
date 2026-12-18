@@ -113,6 +113,68 @@ def _receipted(root, row, ledger):
         return False
 
 
+# What a backup, a virus scanner, a hard link or a copy that keeps the times changes about a file without changing its
+# bytes. A file that differs from its receipt only there still counts, and is hashed again once in the background.
+LOOSE_KEYS = frozenset(('ctime_ns', 'change_time_ns', 'inode', 'device'))
+_RECHECK = dict(lock=threading.Lock(), running=set())
+
+
+def _receipted_loosely(root, row, ledger):
+    """There at its size, with the receipt's size, modification time and sha256; only what LOOSE_KEYS names differs."""
+    path = _target(root, row)
+    try:
+        noted = ledger.get(row['file'])
+        if not isinstance(noted, dict) or not _in_place(root, row):
+            return False
+        now = _identity(path, row)
+        return all(noted.get(key) == value for key, value in now.items() if key not in LOOSE_KEYS) and all(
+            key in noted for key in now if key not in LOOSE_KEYS)
+    except (OSError, ValueError):
+        return False
+
+
+def _recheck(root, spec, names):
+    """Hash again, once, the files that only LOOSE_KEYS changed: a pass renews their receipt, a failure removes it, and
+    the next check then asks for the download (which hashes what is there before fetching anything)."""
+    key = str(_ledger_path(root, spec))
+    with _RECHECK['lock']:
+        if key in _RECHECK['running']:
+            return None
+        _RECHECK['running'].add(key)
+
+    def run():
+        from .monitoring import save
+        try:
+            for row in rows(spec):
+                if row['file'] not in names:
+                    continue
+                ledger = _ledger(root, spec)
+                if _intact(_target(root, row), row, lambda: None):
+                    _receive(root, spec, ledger, row)
+                else:
+                    ledger.pop(row['file'], None)
+                    try:
+                        save(_ledger_path(root, spec), ledger)
+                    except (OSError, ValueError):
+                        pass
+        finally:
+            with _RECHECK['lock']:
+                _RECHECK['running'].discard(key)
+    thread = threading.Thread(target=run, name='freevideo-fast-pack-recheck', daemon=True)
+    thread.start()
+    return thread
+
+
+def _counted(root, spec, ledger, row, loose):
+    """Receipted, or receipted but for LOOSE_KEYS (then noted in ``loose`` for _recheck)."""
+    if _receipted(root, row, ledger):
+        return True
+    if _receipted_loosely(root, row, ledger):
+        loose.add(row['file'])
+        return True
+    return False
+
+
 def _receive(root, spec, ledger, row):
     """Note a file that has just passed its sha256."""
     from .monitoring import save
@@ -138,18 +200,28 @@ def missing_bytes(root, spec=None):
     spec = spec or catalog()
     root = io_path(root)
     ledger = _ledger(root, spec)
-    return sum(row['bytes'] for row in rows(spec) if not _receipted(root, row, ledger))
+    loose = set()
+    missing = sum(row['bytes'] for row in rows(spec) if not _counted(root, spec, ledger, row, loose))
+    if loose:
+        _recheck(root, spec, loose)
+    return missing
 
 
 def present(root, spec=None):
     """Whether the files the engine reads are the ones that passed their sha256, unchanged since (the receipt).
 
-    The licence and notes are fetched with them, and nothing depends on reading them.
+    A file that a backup, a virus scanner or a hard link changed only in what LOOSE_KEYS names still counts: it is hashed
+    again in the background, and a failure there takes it out of the receipt. The licence and notes are fetched with
+    them, and nothing depends on reading them.
     """
     spec = spec or catalog()
     root = io_path(root)
     ledger = _ledger(root, spec)
-    return all(_receipted(root, row, ledger) for row in rows(spec) if row.get('engine'))
+    loose = set()
+    there = all(_counted(root, spec, ledger, row, loose) for row in rows(spec) if row.get('engine'))
+    if loose:
+        _recheck(root, spec, loose)
+    return there
 
 
 def files(root=None, spec=None):

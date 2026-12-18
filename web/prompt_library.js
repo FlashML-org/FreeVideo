@@ -164,11 +164,11 @@ export function createPromptLibrary({t, host, fill, snapshot, apply, describe = 
             const rows = promptHistory(storage).filter(item => matches(item.text));
             for (const item of rows) list.append(row(item.text, [when(item.at, t), describe(item)].filter(Boolean).join(' · '), () => use(item.text),
                 () => { forgetPrompt(item.text, storage); render(); }, t('Remove from history', '从历史移除')));
-            if (!rows.length) empty(query ? t('No prompt matches.', '没有匹配的提示词。') : t('Prompts you generate appear here.', '生成过的提示词会出现在这里。'));
+            if (!rows.length) empty(query ? t('No prompt matches', '没有匹配的提示词') : t('Prompts you generate appear here.', '生成过的提示词会出现在这里。'));
         } else if (tab === 'templates') {
             const rows = TEMPLATES.filter(item => matches(t(...item.title)) || matches(t(...item.text)));
             for (const item of rows) list.append(row(t(...item.title), t(...item.text), () => use(t(...item.text)), null, '', {named: true}));
-            if (!rows.length) empty(t('No template matches.', '没有匹配的模板。'));
+            if (!rows.length) empty(t('No template matches', '没有匹配的模板'));
             if (guide) {
                 const link = el('a', 'fvs-library-guide', t('How to write a prompt ↗', '提示词写法 ↗'));
                 link.href = guide; link.target = '_blank'; link.rel = 'noopener noreferrer';

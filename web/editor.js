@@ -2313,8 +2313,8 @@ export function openEditor({api, app, from = null, panel = {}, components: given
         if (state.step !== step) return;
         if (could) notify(back ? t('This part is generating. Undo once it finishes.', '这一段正在生成，完成后再撤销。')
             : t('This part is generating. Redo once it finishes.', '这一段正在生成，完成后再重做。'));
-        else if (back) notify(t('Nothing to undo.', '没有可以撤销的改动。'));
-        else notify(t('Nothing to redo.', '没有可以重做的改动。'));
+        else if (back) notify(t('Nothing to undo', '没有可以撤销的改动'));
+        else notify(t('Nothing to redo', '没有可以重做的改动'));
     }
     const toolUndo = toolButton(t('Undo', '撤销'), 'M5 4 2 7l3 3M2 7h7a4 4 0 0 1 0 8', () => travel(true), 'fv-ed-undo fv-ed-icon', true);
     const toolRedo = toolButton(t('Redo', '重做'), 'm11 4 3 3-3 3M14 7H7a4 4 0 0 0 0 8', () => travel(false), 'fv-ed-redo fv-ed-icon', true);
@@ -2498,7 +2498,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
         // An undo replays the label too; only a fresh delete (nothing left to redo) leaves the notice.
         if (event.type === 'record' && deleteLabels.has(event.label) && !state.canRedo && !initializing) {
             const step = state.step;
-            notify(event.label === t('Cut', '剪切') ? t('Cut to the clipboard.', '已剪切到剪贴板。') : t('Deleted.', '已删除。'), null, null,
+            notify(event.label === t('Cut', '剪切') ? t('Cut to the clipboard.', '已剪切到剪贴板。') : t('Deleted', '已删除'), null, null,
                 {label: t('Undo', '撤销'), key: `${modKey}Z`, use: t('Bring the clip back', '把删掉的内容恢复'), run: () => { if (state.step === step) travel(true); else notify(t('Other edits came after it; use Undo in the tool row.', '之后又有改动，请用工具行的撤销。')); }});
         }
         if (event.type === 'selection') hintFullSource();

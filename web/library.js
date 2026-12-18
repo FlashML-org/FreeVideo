@@ -1346,9 +1346,9 @@ export function openLibrary(t, options = {}) {
         }
     }
     function emptyText() {
-        if (filter.query) return t('Nothing matches this search.', '没有符合搜索的作品。');
+        if (filter.query) return t('Nothing matches this search', '没有符合搜索的作品');
         if (filter.tag) return t('No creation has this tag yet. Select creations and press Tag.', '暂无带这个标签的作品。选中作品后点“标签”。');
-        if (filter.period !== 'any' || filter.source || filter.preview || filter.agent) return t('Nothing matches these filters.', '没有符合筛选条件的作品。');
+        if (filter.period !== 'any' || filter.source || filter.preview || filter.agent) return t('Nothing matches these filters', '没有符合筛选条件的作品');
         if (filter.favorites) return t("No favorite creations. Click the heart in a creation's details to add one.", '暂无收藏的作品。点作品详情中的爱心图标收藏。');
         if (filter.kind === 'image') return picturesState === 'failed' ? t('Images could not be read just now.', '图片暂时无法读取。') : t('Images made in the image view appear here.', '在图像视图里生成的图片会保存在这里。');
         return t('Finished videos and images appear here.', '生成完成的视频和图片会保存在这里。');
@@ -1940,7 +1940,7 @@ export function openLibrary(t, options = {}) {
         trashView.append(head);
         collection.dataset.empty = String(!blocks.length);
         if (!blocks.length) {
-            const quiet = el('div', null, 'fv-library-trash-empty'); quiet.append(line('trash'), el('span', t('Nothing to bring back.', '没有可以恢复的作品。')));
+            const quiet = el('div', null, 'fv-library-trash-empty'); quiet.append(line('trash'), el('span', t('Nothing to bring back', '没有可以恢复的作品')));
             trashView.append(quiet); return;
         }
         for (const block of blocks) {
