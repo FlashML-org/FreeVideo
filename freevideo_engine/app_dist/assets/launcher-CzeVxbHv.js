@@ -1,1 +1,0 @@
-export{ic as productVersion}from"./opening-BnqPvcu0.js";
