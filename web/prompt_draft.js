@@ -34,7 +34,7 @@ function cleanLoras(value) {
 }
 // Only what places a picture is kept: its file, its role and the settings of that row. A character card is named by its
 // id alone; the card's name and description are read again from the library when the draft is restored.
-const ASSET_KEYS = ['file', 'role', 'enabled', 'seconds', 'use', 'range', 'sound', 'depth', 'lines'];
+const ASSET_KEYS = ['file', 'role', 'enabled', 'seconds', 'use', 'range', 'sound', 'depth', 'lines', 'start'];
 // Rows that stand for a replace-person source (they carry a slot) belong to that panel, not to the list.
 // `whole` keeps the card label of a row as it is (a restored row, going into the graph).
 function cleanAssets(value, whole = false) {

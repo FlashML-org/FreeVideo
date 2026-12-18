@@ -9,7 +9,7 @@ const LONGEST = 32;
 const PARTS = [
     [['editor-in-use'], t => n => t('{n} used in edits', '{n} 个正被剪辑使用', { n })],
     [['continuation-in-use'], t => n => t('{n} used by a continuation that is running or queued', '{n} 个正被接着生成的任务使用', { n })],
-    [['in-use'], t => n => t('{n} in use by a second pass or another program', '{n} 个正被二采或其他程序使用', { n })],
+    [['in-use'], t => n => t('{n} in use by a second pass or another program', '{n} 个正被第二遍或其他程序使用', { n })],
     [['failed'], t => n => t('{n} without permission to delete', '{n} 个没有删除权限', { n })],
     [['foreign-files', 'not-freevideo'], t => n => t('{n} in folders that hold other files', '{n} 个所在文件夹里有别的文件', { n })],
     [['linked-folder'], t => n => t('{n} shown through a linked folder (delete them where they are saved)', '{n} 个通过链接的文件夹显示（请到实际保存的位置删除）', { n })],

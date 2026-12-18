@@ -101,7 +101,7 @@ def resolve_assets(serialized, input_directory):
     result = {}
     for row in rows:
         if not isinstance(row, dict) or set(row) - {'file', 'role', 'enabled', 'cast', 'early_steps', 'sound', 'guide', 'voice_only', 'keep_source_audio', 'depth', 'lines',
-                                                    'use', 'range', 'segment', 'seconds'}:
+                                                    'use', 'range', 'segment', 'seconds', 'start'}:
             raise ValueError('Invalid media item')
         if 'seconds' in row and (row.get('role') != 'middle' or type(row['seconds']) not in (int, float)
                                  or not math.isfinite(row['seconds']) or row['seconds'] <= 0):
@@ -129,12 +129,12 @@ def resolve_assets(serialized, input_directory):
         if (not isinstance(name, str) or not name or '\x00' in name or '\\' in name
                 or PurePosixPath(name).is_absolute() or PureWindowsPath(name).drive
                 or '..' in PurePosixPath(name).parts or ':' in name):
-            raise ValueError('Media must be a relative file inside ComfyUI input')
+            raise ValueError('Media must be a relative file inside the input folder')
         path = (root / name).resolve()
         try:
             path.relative_to(root)
         except ValueError:
-            raise ValueError('Media link points outside ComfyUI input') from None
+            raise ValueError('Media link points outside the input folder') from None
         if not path.is_file():
             raise ValueError('Upload or select the missing media file: ' + name)
         kind = media_kind_of(path)
@@ -182,6 +182,11 @@ def resolve_assets(serialized, input_directory):
                 validate_keep_source_audio(dict(row, kind=kind), path)
                 if row['keep_source_audio']:
                     reference['keep_source_audio'] = True
+            if 'start' in row:
+                from .media_request import validate_start
+                validate_start(dict(row, kind=kind))
+                if row['start']:
+                    reference['start'] = row['start']
             result.setdefault('references', []).append(reference)
         elif role == 'middle':
             from .media_request import MAX_MIDDLE

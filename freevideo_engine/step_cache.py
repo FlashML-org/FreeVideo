@@ -212,11 +212,53 @@ class StepCache:
         return (video_in.float() + self.prev_diff[0], audio_in.float() + self.prev_diff[1])
 
 
-def begin_pass(transformer, steps, config=None, *, offloader=None, disabled_reason=None):
-    """Attach fresh state for this sampling pass; refinement never calls this."""
+# What a later step reads; the rest (`before`, `anchor`, `indices`) is set and cleared within one step.
+STATE = ('step', 'hits', 'decisions', 'consecutive', 'previous', 'tail', 'prev_input', 'prev_diff', 'prev_out',
+         'prev_norm', 'rate', 'accumulated')
+PAIRS = ('previous', 'prev_input', 'prev_diff', 'prev_out')
+
+
+def snapshot(cache):
+    """The state after a completed step, on the CPU: with it a pass continued after that step decides every later
+    step as the uninterrupted pass does."""
+    import torch
+
+    def plain(value):
+        if isinstance(value, torch.Tensor):
+            return value.detach().to('cpu', copy=True)
+        if isinstance(value, (tuple, list)):
+            return [plain(item) for item in value]
+        return value
+    return dict(kind=cache.kind, threshold=cache.threshold, steps=cache.steps,
+                **{key: plain(getattr(cache, key, None)) for key in STATE})
+
+
+def restore(cache, value, device):
+    """Put a snapshot back into a fresh cache of the same kind, threshold and pass length."""
+    import torch
+    if not isinstance(value, dict) or (value.get('kind'), value.get('threshold'), value.get('steps')) != (
+            cache.kind, cache.threshold, cache.steps):
+        raise ValueError('The saved step cache belongs to another pass')
+    for key in STATE:
+        item = value.get(key)
+        if key in PAIRS and item is not None:
+            item = tuple(part.to(device) for part in item)
+        elif isinstance(item, torch.Tensor):
+            item = item.to(device)
+        setattr(cache, key, item)
+
+
+def plan(config, steps):
+    """(kind, threshold, source) of the cache a pass of this many steps gets, or None."""
     wanted = requested(config)
     if wanted and wanted[2] == 'config' and wanted[0] == 'easycache-av' and steps <= SHORT_PASS:
         wanted = (wanted[0], SHORT_THRESHOLD, wanted[2])
+    return wanted
+
+
+def begin_pass(transformer, steps, config=None, *, offloader=None, disabled_reason=None):
+    """Attach fresh state for this sampling pass; refinement never calls this."""
+    wanted = plan(config, steps)
     transformer._freevideo_step_cache = (StepCache(wanted[0], wanted[1], steps, source=wanted[2],
         offloader=offloader, disabled_reason=disabled_reason) if wanted else None)
     return transformer._freevideo_step_cache

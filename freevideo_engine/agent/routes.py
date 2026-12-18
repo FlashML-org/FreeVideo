@@ -270,6 +270,9 @@ def capabilities(port, jobs):
     continuation = jobs.continuation_ready()
     # Users know the release (0.4.0), not the build number; a source checkout has no release stamp.
     release = source_release(Path(__file__).resolve().parents[2]).get('product_version')
+    # The request contract's own limits (the schema accepts exactly these).
+    strength = contract.generate()['properties']['loras']['items']['oneOf'][1]['properties']['strength']
+    lora_strength = [strength['minimum'], strength['maximum']]
     return dict(
         api_version=API_VERSION, freevideo_version=release or __version__, build=__version__, ready=ready, problem=problem,
         continuation=continuation,
@@ -292,10 +295,11 @@ def capabilities(port, jobs):
                'voice': 'Say edited lines again in the original voice and put them back where the originals were',
                'voice_say': 'Say a new line in the voice of a sound clip, as long as a given stretch',
                'image_edit': 'Render a saved revision of an image session to a picture'},
-        limits=dict(width=[256, 4096, 32], height=[256, 4096, 32], seconds=[1.625, 60 if continuation else BLOCK_SECONDS],
+        limits=dict(width=[256, 4096, 32], height=[256, 4096, 32],
+                    seconds=[1.625, contract.MAX_SECONDS if continuation else BLOCK_SECONDS],
                     seconds_tested=[4, 15],
-                    fps=24, base_steps=[1, 32], refine_steps=[1, 31], references=32, loras=32, lora_strength=[-4, 4],
-                    upload_bytes=2 * 1024 ** 3, vlm_images=24, takes=8, batch_jobs=64),
+                    fps=24, base_steps=[1, 32], refine_steps=[1, 31], references=32, loras=32, lora_strength=lora_strength,
+                    upload_bytes=2 * 1024 ** 3, vlm_images=24, takes=contract.MAX_BATCH, batch_jobs=contract.MAX_BATCH),
         quality={name: dict(two_pass=plan[0], base_steps=plan[1], refine_steps=plan[2],
                             step_cache=quality_tiers.step_cache(name, quality_tiers.on_mac()),
                             upscale_factor=quality_tiers.upscale_factor(name, quality_tiers.on_mac()))
@@ -323,7 +327,7 @@ def plan(port, value, jobs=None):
     problems += (continuation_problems(spec) + cut_problems(spec, spec['seconds']) + middle_problems(spec)
                  + part_prompt_problems(spec))
     if jobs is not None:
-        problems += parts_problems(spec, jobs.port.chain_runner(), work=jobs.continued_work(spec),
+        problems += parts_problems(spec, jobs.chain_runner(), work=jobs.continued_work(spec),
                                    planned=jobs.planned_parts(spec))
     else:
         problems += parts_problems(spec, None)
@@ -356,7 +360,7 @@ def plan(port, value, jobs=None):
     from ..chain_plan import plan as chain_plan
     from .length import single_frame_limit
     result['chain_plan'] = chain_plan(spec['seconds'], max_frames=single_frame_limit(spec),
-                                     continued=bool(spec.get('continue_from')))
+                                     continued=bool(spec.get('continue_from')), **specs.plan_options(spec))
     from .forecast import generation_estimate
     result['estimate'], result['capabilities_revision'] = generation_estimate(port, spec, result['chain_plan'])
     return result
@@ -367,15 +371,32 @@ def job_answer(view):
     return dict(view, job=view)
 
 
-async def wait_for_job(jobs, row, seconds, *, clock=time.monotonic, sleep=asyncio.sleep):
+async def wait_for_job(jobs, row, seconds, *, clock=time.monotonic, sleep=asyncio.sleep, feed=None):
+    """The job's view once it ends or `seconds` (at most 25) pass. With the queue feed (tasks/feed.py), it also
+    answers as soon as the job's place in the queue changes (its turn, a pause, being set aside), so a waiting
+    client tells its person at once, and the view carries that place."""
     if not math.isfinite(seconds) or seconds < 0:
         raise chain_error('invalid_wait', 'wait must be a finite nonnegative number of seconds.',
                           'Use GET /jobs/{id}?wait=25 or wait=0.',
                           details=[dict(field='/wait', allowed='finite number >= 0')])
     deadline = clock() + min(25., seconds)
-    while row['status'] not in DONE and clock() < deadline:
-        await sleep(min(.5, max(0., deadline - clock())))
-    return await asyncio.to_thread(jobs.view, row)
+    if feed is None:
+        while row['status'] not in DONE and clock() < deadline:
+            await sleep(min(.5, max(0., deadline - clock())))
+        return await asyncio.to_thread(jobs.view, row)
+    from ..tasks.feed import changed_for
+    with feed.subscribe() as waiter:
+        start = await asyncio.to_thread(feed.place, row['id'])
+        while row['status'] not in DONE and clock() < deadline:
+            # A change in the queue wakes it at once; the half second stays for what the queue does not hear of.
+            await waiter.changed(min(.5, max(0., deadline - clock())))
+            if row['status'] not in DONE and changed_for(start, await asyncio.to_thread(feed.place, row['id'])):
+                break
+    view = await asyncio.to_thread(jobs.view, row)
+    place = await asyncio.to_thread(feed.place, row['id'])
+    if place is not None:
+        view['place'] = place
+    return view
 
 
 def saved_identity(port, day, run):
@@ -437,8 +458,8 @@ def _copy_response(web, copy, headers):
 
 def register():
     from aiohttp import web
-    from server import PromptServer
-    server = PromptServer.instance
+    from ..host import server as host_server
+    server = host_server()
     if (server is None or getattr(server, '_freevideo_agent', None) is not None
             or getattr(server, '_freevideo_agent_registered', False)):
         return
@@ -453,14 +474,30 @@ def register():
 
             @server.routes.get('/freevideo/agent')
             async def off(request):
-                return web.json_response({'enabled': False}, headers={'Cache-Control': 'no-store'})
+                # tasks: whether the task interface is there (it rides on the Agent's job store), so a page never
+                # has to ask a route that is not.
+                return web.json_response({'enabled': False, 'tasks': False}, headers={'Cache-Control': 'no-store'})
         return
     startup_failed = False
     try:
         from .comfy import ComfyPort
         from .sessions import Confirmations, Sessions
         port = ComfyPort(server)
-        jobs = Jobs(port, port.output_root / 'FreeVideo' / '.agent' / 'jobs')
+        from .. import tasks as task_api
+        from ..tasks.activity import ACTIVITY
+        # With the task interface on, the queue shares the server's one GPU activity register (tasks/activity.py).
+        from .. import host
+        if host.own():
+            # FreeVideo's own page service: generations run in the engine executor, without ComfyUI.
+            from ..tasks.engine_executor import shared
+            executor = shared()
+        else:
+            executor = None
+        jobs = Jobs(port, port.output_root / 'FreeVideo' / '.agent' / 'jobs',
+                    activity=ACTIVITY if task_api.enabled() else None, executor=executor)
+        if task_api.enabled():
+            from ..steward import STEWARD
+            STEWARD.attach(ACTIVITY, server)
         try:
             from ..comfy_bridge import installation_root
             jobs.limit_record_root = installation_root()
@@ -582,6 +619,9 @@ def register():
                 if definition is None:
                     raise JobError('method_not_allowed' if any(p == suffix for _, p in contracts) else 'not_found', 'No contract')
                 access.check(request, local=definition.get('local', False), lan=definition.get('lan', False))
+                if suffix:
+                    # Another FreeVideo process owns the job store: 503 with the reason and the next step.
+                    await asyncio.to_thread(jobs.require_owner)
                 if definition.get('auth') is False and definition.get('local') and method not in ('GET', 'HEAD'):
                     if proxy_identity.HEADER in request.headers:
                         valid = definition.get('lan') and proxy_identity.check_csrf(request)
@@ -610,9 +650,9 @@ def register():
                     # A wait after the user disconnected is not a new connection; any other call is.
                     if not (connection['disconnected_at'] is not None and suffix == '/inbox'):
                         connection.update(connected=True, last_seen_at=time.time(), disconnected_at=None)
-                    connection['client'] = connection['client'] or request.headers.get('X-FreeVideo-Client', 'HTTP client')[:80]
+                    connection['client'] = connection['client'] or access.client_name(request, 'HTTP client')
                     connection['via'] = connection['via'] or 'http'
-                    request['agent_client'] = request.headers.get('X-FreeVideo-Client', '')[:80] or 'HTTP client'
+                    request['agent_client'] = access.client_name(request, 'HTTP client')
                     chat['client'] = request['agent_client']
                 if definition.get('path'):
                     contract.validate(definition['path'], dict(request.match_info))
@@ -823,7 +863,7 @@ def register():
         raise JobError('unauthorized', 'Token or valid page session required')
 
     def session_client(request, by):
-        return (request.headers.get('X-FreeVideo-Client', '')[:80] or None) if by == 'agent' else None
+        return access.client_name(request) if by == 'agent' else None
 
     def agent_path(path):
         path = path[4:] if path.startswith('/api/') else path
@@ -856,11 +896,14 @@ def register():
         from ..comfy_bridge import installation_root
         from .guide import connection_discovery
         root = installation_root()
+        # tasks: whether the task interface (/freevideo/tasks/v1) is there, so a page asks it only then.
+        tasks = getattr(server, '_freevideo_tasks', None) is not None
         if root in token_failures:
             # No token this startup: not on, but not switched off either. The page keeps its Autopilot entry and says to
             # restart (reason not_ready), where an interface switched off (FREEVIDEO_AGENT=0) shows no agent controls.
-            return reply({'enabled': False, 'reason': 'not_ready'})
-        return reply(connection_discovery(root, request.scheme + '://' + request.host, request[query_key].get('lang')))
+            return reply({'enabled': False, 'reason': 'not_ready', 'tasks': tasks})
+        return reply(dict(connection_discovery(root, request.scheme + '://' + request.host, request[query_key].get('lang')),
+                          tasks=tasks))
 
     @routes.get('/freevideo/agent/session')
     @guarded
@@ -1096,7 +1139,8 @@ def register():
                 if row['type'] == 'message':
                     fold['items'].append(dict(base, role='user' if row['by'] == 'user' else 'agent', text=row['text'],
                                               **({'attachments': row['attachments']} if row.get('attachments') else {}),
-                                              **({'revises': row['revises']} if row.get('revises') else {})))
+                                              **({'revises': row['revises']} if row.get('revises') else {}),
+                                              **({'context': row['context']} if row.get('context') else {})))
                     if row['by'] == 'user' and row.get('mid'):
                         fold['sent'][row['mid']] = row['seq']
                         fold['ids'][row['seq']] = row['mid']
@@ -1282,9 +1326,9 @@ def register():
         name = request[body_key]['name']
 
         def release():
-            from ..private_refs import release_attachments, user_directory
+            from ..private_refs import canvas_path, release_attachments, user_directory
             return release_attachments(dict(input_root=port.input_root, output_root=port.output_root, user_root=user_directory(),
-                                            queue=getattr(server, 'prompt_queue', None)), [name])
+                                            queue=getattr(server, 'prompt_queue', None), canvas=canvas_path()), [name])
         return reply(dict(released=await asyncio.to_thread(release) > 0))
 
     @routes.get('/freevideo/agent/chat/attachment')
@@ -1374,9 +1418,14 @@ def register():
                 message['attachments'] = pictures
             if value.get('whitebox'):
                 message['whitebox'] = True
+            context = None
+            if value.get('context'):
+                context = dict(value['context'])
+                if 'cards' in context:
+                    context['cards'] = list(dict.fromkeys(context['cards']))  # a card selected twice is one card
             if revised is not None:
                 message['revises'] = revised
-            row = store.append(sid, message, by='user')
+            row = store.append(sid, message, by='user', context=context)
             fold['sent'][value['id']] = row['seq']
             fold['ids'][row['seq']] = value['id']
             while len(fold['sent']) > 500:
@@ -1526,9 +1575,9 @@ def register():
                 raise
             # Its chat pictures go too, unless another conversation, job or card still names them.
             try:
-                from ..private_refs import release_attachments, user_directory
+                from ..private_refs import canvas_path, release_attachments, user_directory
                 release_attachments(dict(input_root=port.input_root, output_root=port.output_root, user_root=user_directory(),
-                                         queue=getattr(server, 'prompt_queue', None)), named or [])
+                                         queue=getattr(server, 'prompt_queue', None), canvas=canvas_path()), named or [])
             except Exception:
                 logging.getLogger(__name__).warning('[FreeVideo] Could not remove the pictures of a deleted conversation.')
             try:
@@ -1650,9 +1699,10 @@ def register():
         config = await asyncio.to_thread(client_config, root)
         # The same entry as the MCP server: the installation's Python, which follows every update.
         cli = cli_command(config, 'status', windows=os.name == 'nt')
+        # The assistants that have worked here (the card tells them to connect again), never the page's own tasks.
         seen = {}
         for row in jobs.rows():
-            if row.get('client'):
+            if access.is_agent(row.get('client')):
                 seen[row['client']] = max(seen.get(row['client'], 0), row['created_at'])
         return reply(dict(address=local_address(request), api=PREFIX, token_file=str(token_path(root)), claude_code=config['claude_code'],
                           mcp_json=config['mcp_json'], cli=cli,
@@ -1768,7 +1818,7 @@ def register():
     @guarded
     async def submit(request):
         value = await body(request)
-        client = request.headers.get('X-FreeVideo-Client', '')[:80] or None
+        client = access.client_name(request)
         rows, replay = await asyncio.to_thread(jobs.submit_request, value, client=client,
                                                key=request.headers.get('Idempotency-Key'))
         await jobs.tick()
@@ -1792,7 +1842,11 @@ def register():
     @guarded
     async def get_job(request):
         row = await asyncio.to_thread(jobs.get, request.match_info['id'])
-        return reply(job_answer(await wait_for_job(jobs, row, float(request[query_key].get('wait', '0') or 0))))
+        seconds = float(request[query_key].get('wait', '0') or 0)
+        # The queue feed exists only with the task interface on; without it the call is the one it always was.
+        feed = getattr(server, '_freevideo_queue', None)
+        waited = wait_for_job(jobs, row, seconds, feed=feed) if feed is not None else wait_for_job(jobs, row, seconds)
+        return reply(job_answer(await waited))
 
     @routes.post(PREFIX + '/gpu/release')
     @guarded
@@ -1812,7 +1866,7 @@ def register():
     async def resume(request):
         row, replay = await asyncio.to_thread(jobs.resume, request.match_info['id'],
             key=request.headers.get('Idempotency-Key'), value=await body(request), replay_result=True,
-            client=request.headers.get('X-FreeVideo-Client', '')[:80] or None)
+            client=access.client_name(request))
         await jobs.tick()
         return reply(job_answer(await asyncio.to_thread(jobs.view, row)))
 
@@ -2388,7 +2442,7 @@ def register():
             if key and ref and key != ref:
                 raise JobError('idempotency_conflict', 'Conflicting keys')
             ref = key or ref
-            client = request.headers.get('X-FreeVideo-Client', '')[:80] or None
+            client = access.client_name(request)
             # Credentials always identify an agent, even on the Studio route.
             authenticated = bool(request.headers.get('Authorization') or request.headers.get('X-FreeVideo-Agent'))
             by = 'user' if local and not authenticated else 'agent'
@@ -2421,7 +2475,7 @@ def register():
             if key and ref and key != ref:
                 raise JobError('idempotency_conflict', 'Conflicting keys')
             ref = key or ref
-            client = request.headers.get('X-FreeVideo-Client', '')[:80] or None
+            client = access.client_name(request)
             # The library page acts for the user; any credential identifies an agent.
             authenticated = bool(request.headers.get('Authorization') or request.headers.get('X-FreeVideo-Agent'))
             by = 'user' if local and not authenticated else 'agent'
@@ -2476,7 +2530,7 @@ def register():
             if key and ref and key != ref:
                 raise JobError('idempotency_conflict', 'Conflicting keys')
             args = [] if operation == 'create' else [identity]
-            extra = dict(client=request.headers.get('X-FreeVideo-Client', '')[:80] or None)
+            extra = dict(client=access.client_name(request))
             if operation in JOB_OPERATIONS:
                 extra['jobs'] = jobs
             if operation == 'generate':
@@ -2495,6 +2549,10 @@ def register():
     for operation, (method, suffix, _) in contract.PROJECT_OPERATIONS.items():
         getattr(routes, method.lower())(PREFIX + suffix)(project_handler(operation))
 
+    from . import canvas as canvas_api
+    canvas_api.register(routes, prefix=PREFIX, guarded=guarded, reply=reply, body=body,
+                        query=lambda request: request[query_key], server=server)
+
     def image_handler(operation):
         async def handler(request):
             images = jobs.images
@@ -2509,7 +2567,7 @@ def register():
             if key and ref and key != ref:
                 raise JobError('idempotency_conflict', 'Conflicting keys')
             args = [] if operation == 'create' else [identity]
-            extra = dict(client=request.headers.get('X-FreeVideo-Client', '')[:80] or None)
+            extra = dict(client=access.client_name(request))
             if operation == 'render':
                 extra['jobs'] = jobs
             result = await asyncio.to_thread(getattr(images, operation), *args, value, ref=key or ref, **extra)
@@ -2682,6 +2740,29 @@ def register():
             'Content-Disposition': 'attachment', 'X-Content-Type-Options': 'nosniff'})
 
     server._freevideo_agent_registered = True
+    from .. import tasks as task_api
+    if task_api.enabled():
+        # The unified task interface (0.7.0): the page's own routes over this same job store.
+        from ..tasks import routes as task_routes, service as task_service
+
+        async def read_preview(report_id):
+            from ..comfy_progress import REPORTS
+            return await asyncio.to_thread(REPORTS.preview, report_id)
+
+        def task_page_write(request):
+            if proxy_identity.HEADER in request.headers:
+                return proxy_identity.check_csrf(request)
+            return valid_page_session(request)
+        server._freevideo_tasks = None if startup_failed else task_service.Tasks(jobs, preview_reader=read_preview)
+        # The queue feed: every page and waiting client hears a move, a pause or a turn at once. Whether the
+        # queue is paused is kept in its own file beside the job store.
+        from ..tasks import feed as task_feed
+        server._freevideo_queue = None if startup_failed else task_feed.Feed(
+            server._freevideo_tasks, jobs.directory.parent / 'queue.json')
+        if server._freevideo_queue is not None:
+            server._freevideo_queue.start()
+        task_routes.add(routes, server._freevideo_tasks, write_allowed=task_page_write, feed=server._freevideo_queue,
+                        allowed=lambda request: access.check(request, local=True, lan=True))
     if startup_failed:
         # Keep the guarded 503 routes, but publish no partial stores, token or scheduler.
         return
@@ -2695,14 +2776,15 @@ def register():
                 logging.getLogger(__name__).exception('FreeVideo agent scheduler')
             await asyncio.sleep(.5 if await asyncio.to_thread(jobs.active) else 2.)
 
-    try:
-        server._freevideo_agent_task = asyncio.get_event_loop().create_task(scheduler())
-    except RuntimeError:
-        pass
+    # On the loop the host serves on: FreeVideo's own page service registers its routes before aiohttp makes that
+    # loop, and a task made on another one never runs, so the queue would move only when something is submitted.
+    from .. import host as hosting
+    hosting.background(server, scheduler, done=lambda task: setattr(server, '_freevideo_agent_task', task))
     # Write the token and an endpoint file for local clients (MCP server, SDK, CLI).
     try:
         from ..comfy_bridge import installation_root
-        from comfy.cli_args import args
+        from ..host import cli_args
+        args = cli_args()
         root = installation_root()
         prepare_token(root)
         listen = (args.listen or '127.0.0.1').split(',')[0]

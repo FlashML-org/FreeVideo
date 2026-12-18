@@ -24,13 +24,13 @@ SCHEMA = 1
 COMPUTE_FILES = ('activation_staging.py', 'residual.py', 'adaln.py', 'adaln_assets.py', 'attention.py', 'blocks.py',
                  'keyframes.py', 'guide_layout.py', 'media_request.py', 'media_conditioning.py', 'media_encoding.py', 'reference_sampler.py', 'lora_cache.py',
                  'conditioning.py', 'decode.py', 'decode_prefetch.py', 'resident_models.py', 'decode_stream.py', 'streamed_weights.py', 'encode_worker.py', 'idle_encoder.py', 'media_encoding.py', 'fp8.py', 'fp8_ops.py', 'fp8_gemm.py', 'int8_ops.py',
-                 'encoder_precision.py', 'encoder_lowmem.py',
+                 'encoder_lowmem.py',
                  'kernel_capabilities.py', 'gpu_budget.py', 'worker.py', 'resident_worker.py', 'failure_cleanup.py',
                  'geometry.py', 'head_chunk.py', 'offload.py', 'packing.py', 'runtime.py',
                  'two_pass.py', 'two_pass_metrics.py', 'refine.py', 'latent_upscale.py',
                  'vae_tiles.py', 'weight_only.py', 'weights.py')
 PACKAGES = ('torch', 'triton', 'triton-windows', 'transformers', 'tokenizers', 'sageattention', 'numpy',
-            'safetensors', 'comfy-kitchen', 'comfy-aimdo', 'torchaudio', 'torchvision')
+            'safetensors', 'torchaudio', 'torchvision')
 PLACEMENT_KEYS = {'resident_blocks', 'pin_host_gb'}
 PATCH_KEYS = {'window_batch', 'ff_chunk', 'projection_chunk', 'head_chunk', 'head_parallelism', 'prefetch',
               'attention_cpu_outputs', 'grouped_attention_outputs', 'fp8_ff_recompute'} | PLACEMENT_KEYS
@@ -99,9 +99,10 @@ def identity(machine, hardware):
         status = path.stat()
         stamps[str(path.resolve())] = [status.st_size, status.st_mtime_ns, status.st_ctime_ns]
     specs = json.loads((package / 'dependencies.json').read_text(encoding='utf-8'))
-    revisions = {k: specs[k] for k in ('vdn', 'diffusers', 'encoder', 'sageattention')}
+    # The text encoder is FreeVideo's own code (text_encoder/, fingerprinted through COMPUTE_FILES and ENCODING_FILES),
+    # so no checkout of another project is pinned for it.
+    revisions = {k: specs[k] for k in ('vdn', 'diffusers', 'sageattention')}
     for checkout, ref, expected in ((machine['vdn_root'], 'HEAD', specs['vdn']['commit']),
-            (machine['comfy_root'], 'HEAD', specs['encoder']['comfy_commit']),
             (str(Path(machine['vdn_root']) / 'diffusers'), 'HEAD^{tree}', specs['diffusers']['patched_tree'])):
         from . import network
         observed_ref, dirty = network.repository_state(checkout, 'git', None, ref, timeout=10)
@@ -122,13 +123,18 @@ TEXT_SCHEMA = 1
 # loading or reporting keeps it, so an update does not throw the saved prompts away.
 # tests/test_text_encoding_version.py holds the fingerprints of ENCODING_FILES and a tiny encoder's output under
 # this number: it fails on any change to them until the ledger records whether the number was raised and why.
-# Modules these files call into (original_audio and guide_audio from media_request and media_encoding, ComfyUI
-# itself) are not fingerprinted: a change there that alters the conditioning raises the number by hand.
-ENCODING_VERSION = 2
-ENCODING_FILES = ('encode_worker.py', 'encoder_lowmem.py', 'encoder_precision.py', 'encoder_checkpoint.py',
-                  'encoder_workspace.py', 'encoder_memory.py', 'conditioning.py', 'media_request.py',
-                  'media_encoding.py')
-TEXT_PACKAGES = ('torch', 'transformers', 'tokenizers', 'comfy-kitchen', 'safetensors', 'numpy')
+# Modules these files call into (original_audio and guide_audio from media_request and media_encoding, the
+# tokenizer's data files aside) are not fingerprinted: a change there that alters the conditioning raises the
+# number by hand. 3: the encoder is FreeVideo's own implementation (text_encoder/), which rounds in a different
+# order than the model it replaced, so a saved prompt is encoded again once.
+ENCODING_VERSION = 4
+ENCODING_FILES = ('encode_worker.py', 'encoder_session.py', 'encoder_lowmem.py',
+                  'encoder_checkpoint.py', 'encoder_workspace.py', 'encoder_memory.py', 'conditioning.py',
+                  'media_request.py', 'media_encoding.py', 'text_encoder/config.py', 'text_encoder/formats.py',
+                  'text_encoder/inputs.py', 'text_encoder/layers.py', 'text_encoder/loader.py',
+                  'text_encoder/model.py', 'text_encoder/tokenizer.py', 'text_encoder/tokenizer_data/vocab.json',
+                  'text_encoder/tokenizer_data/merges.txt')
+TEXT_PACKAGES = ('torch', 'transformers', 'tokenizers', 'safetensors', 'numpy')
 
 
 def encoder_content(path, catalog):
@@ -155,21 +161,16 @@ def text_identity(machine, hardware):
 
     No git, no timestamps, no video models, no GPU serial number, no source fingerprints: an update that leaves
     ENCODING_VERSION alone or a copied folder without .git keeps the cache; a different encoder file, library,
-    encoding version or GPU architecture does not."""
+    encoding version or GPU architecture does not. The encoder's own code is covered by ENCODING_VERSION."""
     package = Path(__file__).parent
     catalog = json.loads((package / 'model_files.json').read_text(encoding='utf-8'))
     catalog = catalog['files'] if isinstance(catalog, dict) else catalog
     encoder = Path(machine['encoder_model_root']) / 'text_encoders' / machine['encoder']
-    specs = json.loads((package / 'dependencies.json').read_text(encoding='utf-8'))
-    texts = Path(machine['comfy_root']) / 'comfy' / 'text_encoders'
-    assets = {str(p.relative_to(texts)): digest(p) for p in sorted(texts.rglob('*'))
-              if p.is_file() and p.suffix in ('.py', '.json', '.txt', '.model')}
     versions = package_versions(machine['comfy_python'])
     return {'schema': TEXT_SCHEMA, 'kind': 'text-conditioning', 'system': hardware.system,
             'gpu': [hardware.gpu_name, list(hardware.capability), hardware.driver_version],
             'encoder': encoder_content(encoder, catalog),
             'encoder_packages': {k: v for k, v in versions.items() if k in TEXT_PACKAGES},
-            'comfy_commit': specs['encoder']['comfy_commit'], 'comfy_text_encoders': assets,
             'encoding_version': ENCODING_VERSION}
 
 

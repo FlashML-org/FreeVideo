@@ -53,7 +53,7 @@ export function layoutColumns({t, controls, consoleUI, parts, fold, rail}) {
         const made = ivSection(name, {title: label, iconName, store: 'freevideo.studio.sections', ...options});
         made.element.classList.add('fv-sc-section'); made.body.append(...content.filter(Boolean)); return made;
     };
-    const head = el('div fv-sc-head'), headTitle = el('strong fv-sc-head-title', 'strong'); headTitle.textContent = t('Create', '生成');
+    const head = el('div fv-sc-head'), headTitle = el('strong fv-sc-head-title', 'strong'); headTitle.textContent = t('Create', '创作面板');
     head.append(headTitle, fold);
     const prompt = box.querySelector('.fvs-console-prompt');
     const tools = el('div fv-sc-tools fv-iv-prompt-bar');
@@ -95,15 +95,15 @@ export function layoutColumns({t, controls, consoleUI, parts, fold, rail}) {
     advanced.element.addEventListener('fv-iv-section', () => { if (advanced.isOpen()) setTimeout(() => advanced.element.scrollIntoView?.({block: 'start', behavior: 'smooth'}), 230); });
     scroll.append(
         // The rewrite's line stands right under the key row, by the rewrite key it is about.
-        section('prompt', t('Prompt', '描述'), 'prompt', [prompt, tools, parts.enhanceStatus, bar, mediaTray].filter(Boolean), {fixed: true, actions: [promptTools].filter(Boolean)}).element,
+        section('prompt', t('Prompt', '提示词'), 'prompt', [prompt, tools, parts.enhanceStatus, bar, mediaTray].filter(Boolean), {fixed: true, actions: [promptTools].filter(Boolean)}).element,
         section('size', t('Frame & size', '画幅与尺寸'), 'size', [parts.size], {fixed: true}).element,
         section('duration', t('Duration', '时长'), 'clock', [parts.duration], {fixed: true}).element,
         section('quality', t('Quality', '质量'), 'gen', [parts.quality, ...(parts.qualityMore || [])], {fixed: true}).element,
-        section('pass', t('Second pass', '二采'), 'split', [parts.pass], {fixed: true}).element,
+        section('pass', t('Second pass', '第二遍'), 'split', [parts.pass], {fixed: true}).element,
         advanced.element);
     // On the narrow rail every section has its own icon, in the column's order; it opens the drawer at that section.
-    const railIcons = [['prompt', 'prompt', t('Prompt', '描述')], ['size', 'size', t('Frame & size', '画幅与尺寸')], ['duration', 'clock', t('Duration', '时长')],
-        ['quality', 'gen', t('Quality', '质量')], ['pass', 'split', t('Second pass', '二采')], ['advanced', 'sliders', t('Advanced options', '高级选项')]];
+    const railIcons = [['prompt', 'prompt', t('Prompt', '提示词')], ['size', 'size', t('Frame & size', '画幅与尺寸')], ['duration', 'clock', t('Duration', '时长')],
+        ['quality', 'gen', t('Quality', '质量')], ['pass', 'split', t('Second pass', '第二遍')], ['advanced', 'sliders', t('Advanced options', '高级选项')]];
     for (const [name, iconName, label] of railIcons) {
         rail.append(railButton('fv-iv-icon-btn fv-sc-rail-icon', {iconName, name: label, onClick: () => {
             const body = controls.closest('.fv-body'); body?.studioPanels?.setPanel('left', true);

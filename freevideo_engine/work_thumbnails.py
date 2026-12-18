@@ -30,6 +30,9 @@ QUALITY = 80
 MOST_PIXELS = 64 * 1024 * 1024
 _REPARSE_POINT = 0x400
 _LIMIT = 2 * 1024 * 1024
+# Where a deleted picture waits, as image_gen/service names it: Recently deleted's folder, then the ten-second undo's.
+TRASHES = ('.recently-deleted', '.deleted')
+BATCH = re.compile(r'[0-9]{1,20}-[0-9a-f]{6}')
 
 
 def _plain(path, kind):
@@ -121,12 +124,8 @@ def cached_picture(input_directory, file):
     return data, tag(info), _size(path)
 
 
-def picture_thumbnail(input_directory, file):
-    """(bytes, tag, picture size) of a picture's small copy (WebP, long edge 480 px), made on first use and kept."""
-    found = cached_picture(input_directory, file)
-    if found:
-        return found
-    path, info = picture_path(input_directory, file)
+def _small(path):
+    """(WebP bytes of the small copy, the picture's own size)."""
     from PIL import Image
     with Image.open(path) as image:
         size = image.size
@@ -140,7 +139,34 @@ def picture_thumbnail(input_directory, file):
     small.thumbnail((EDGE, EDGE), Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
     small.save(buffer, format='WEBP', quality=QUALITY, method=4)
-    data = buffer.getvalue()
+    return buffer.getvalue(), size
+
+
+def trashed_thumbnail(input_directory, batch, file):
+    """(bytes, tag, picture size) of a picture held in Recently deleted (``<folder>/<trash>/<batch>-<name>``). Nothing
+    is kept of it: a picture deleted for good leaves no small copy to find."""
+    leaf = file.rpartition('/')[2] if isinstance(file, str) else ''
+    if not PICTURE.fullmatch(leaf) or file != FOLDER + '/' + leaf or not isinstance(batch, str) or not BATCH.fullmatch(batch):
+        raise ValueError('Invalid picture')
+    folder = _folder(input_directory)
+    for name in TRASHES:
+        trash = folder / name
+        path = trash / ('%s-%s' % (batch, leaf))
+        if os.path.lexists(path):
+            break
+    _plain(trash, 'folder')
+    info = _plain(path, 'file')
+    data, size = _small(path)
+    return data, tag(info), size
+
+
+def picture_thumbnail(input_directory, file):
+    """(bytes, tag, picture size) of a picture's small copy (WebP, long edge 480 px), made on first use and kept."""
+    found = cached_picture(input_directory, file)
+    if found:
+        return found
+    path, info = picture_path(input_directory, file)
+    data, size = _small(path)
     try:
         saved = _cache(path.parent, path.name, create=True)
         temporary = saved.with_name('.%s.%s.partial' % (saved.name, os.urandom(4).hex()))

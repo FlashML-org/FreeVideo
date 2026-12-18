@@ -1,0 +1,1 @@
+var e=2**53-1,t=2**53-1;function n(e=r){return Math.floor(e()*2097152)*4294967296+Math.floor(e()*4294967296)}function r(){let e=new Uint32Array(1);return globalThis.crypto.getRandomValues(e),e[0]/4294967296}var i=e=>Math.min(t,Math.max(2,Math.round(e)));function a(e,t=r){let i=n(t);return i===e?(i+1)%(2**53-1):i}export{a,r as i,e as n,n as o,i as r,t};

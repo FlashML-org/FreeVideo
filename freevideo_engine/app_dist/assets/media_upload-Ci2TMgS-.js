@@ -1,0 +1,1 @@
+import{R as e,S as t}from"./i18n-_N4U7vAp.js";var n=t();e(n);var r=2*1024**3,i=e=>12e4+Math.ceil(e/1024**2)*4e3,a=e=>e?.cast?.name||e?.name||String(e?.source||e?.file||``).split(`/`).pop();export{a as n,i as r,r as t};

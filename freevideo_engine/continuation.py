@@ -468,6 +468,18 @@ def persist_snapshot(request, path):
                 snapshot=str(path.resolve()))
 
 
+def remove_snapshot(path):
+    """Remove a copy persist_snapshot wrote. It is read-only, which on Windows also forbids removing it: it is made
+    writable first. A missing copy is fine."""
+    import stat
+    path = Path(path)
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    except FileNotFoundError:
+        return
+    path.unlink(missing_ok=True)
+
+
 def restore_snapshot(path, digest, canvas):
     request = dict(snapshot=str(Path(path).resolve()), snapshot_sha256=digest)
     value = _snapshot_value(request)

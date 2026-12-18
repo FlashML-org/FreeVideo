@@ -63,13 +63,18 @@ export function createJobStore({now = () => Date.now(), storage = null} = {}) {
         return (b.created_at || 0) - (a.created_at || 0);
     };
     const matches = (row, filter) => !filter || Object.entries(filter).every(([key, value]) => value == null || row[key] === value);
-    function publish(change) {
+    // The changes of a together() in progress; null outside one.
+    let batch = null;
+    function tell(changes, change) {
         snapshot = Object.freeze([...rows.values()].sort(order));
         for (const entry of [...subscribers]) {
             if (!subscribers.has(entry)) continue;
-            if (change && entry.filter && !matches(change.row || {}, entry.filter) && !matches(change.previous || {}, entry.filter)) continue;
+            if (entry.filter && changes.length && !changes.some(one => matches(one.row || {}, entry.filter) || matches(one.previous || {}, entry.filter))) continue;
             try { entry.fn(snapshot.filter(row => matches(row, entry.filter)), change); } catch (error) { console.warn('FreeVideo jobs subscriber:', error); }
         }
+    }
+    function publish(change) {
+        if (batch) batch.push(change); else tell(change ? [change] : [], change);
         for (const fn of [...events.change]) try { fn(change); } catch { /* One listener never stops the others. */ }
     }
     function fire(name, row) { for (const fn of [...events[name]]) try { fn(row); } catch (error) { console.warn(`FreeVideo jobs ${name}:`, error); } }
@@ -175,6 +180,15 @@ export function createJobStore({now = () => Date.now(), storage = null} = {}) {
         localOf: id => local[id] || null,
         async refresh() { await Promise.all([...new Set(sources.values())].map(source => source.refresh?.().catch?.(() => {}))); },
         // For sources only.
+        // Many changes as one: a source that hears of the whole queue at once (thousands may wait) would otherwise sort
+        // the list and hand it out once per row. Inside `fn` each change still reaches the 'change', 'done' and 'failed'
+        // listeners as it happens; the list's subscribers are told once, after, with {type: 'batch', changes}.
+        together(fn) {
+            if (batch) return fn();
+            batch = [];
+            try { return fn(); }
+            finally { const changes = batch; batch = null; if (changes.length) tell(changes, {type: 'batch', changes}); }
+        },
         // A job waiting for FreeVideo to come back (meta.reconnecting): its source stops waiting and ends it.
         stopWaiting(id) { const row = rows.get(id), source = sourceOf(row); return Boolean(source?.stopWaiting?.(id)); },
         upsert, addSource(name, source) { sources.set(name, source); return () => { if (sources.get(name) === source) sources.delete(name); }; },
@@ -190,10 +204,12 @@ const defaultImageProgress = (stage, fraction, withImages, overall) => finite(ov
 const GONE = new Set(['unknown_job', 'closed']);
 // The worker runs one picture and holds one more; a third is refused. That is a state of the worker, not a failed job.
 export const IMAGE_BUSY = new Set(['busy', 'busy_video']);
+// The longest a picture waiting in the engine's queue goes without being asked about.
+const QUEUED_WAIT_MAX = 15000;
 
 export function imageSource(store, {client, storage = null, poll = 500, now = store.now, sleep = ms => new Promise(done => setTimeout(done, ms)),
     progress = defaultImageProgress, objectURL = blob => URL.createObjectURL(blob), revokeURL = url => URL.revokeObjectURL(url),
-    outageLimit = 2, reconnectFor = 120000, lastExit = async () => null, connection = null,
+    outageLimit = 2, reconnectFor = 120000, lastExit = async () => null, ending = async () => null, connection = null,
     newId = () => 'img-' + now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)} = {}) {
     // The resume list holds the worker's job key, the model and the view: no prompt (old entries lose theirs on load).
     const keys = readJSON(storage, IMAGE_KEY), tracking = new Set(), missed = new Map(); // id → the last failed asks, for Stop waiting
@@ -201,82 +217,49 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
     // and the page says it is waiting, within seconds of FreeVideo going away instead of after the backoff.
     const wakers = new Set();
     const nap = ms => new Promise(done => { const wake = () => { wakers.delete(wake); done(); }; wakers.add(wake); void Promise.resolve(sleep(ms)).then(wake); });
-    connection?.addEventListener?.('reconnecting', () => { for (const wake of [...wakers]) wake(); });
+    const wakeAll = () => { for (const wake of [...wakers]) wake(); };
+    connection?.addEventListener?.('reconnecting', wakeAll);
+    // The queue has no length limit, so a picture is asked about less often the farther back it is: it cannot start
+    // before those ahead of it are made. A stop ends one job and moves the ones behind it up, so all are asked again
+    // soon after, once however many stops come together.
+    const queuedWait = status => status.state === 'waiting' && status.queue_position > 1 ? Math.min(QUEUED_WAIT_MAX, poll * status.queue_position) : poll;
+    let moving = false;
+    const queueMoved = () => { if (moving) return; moving = true; void Promise.resolve(sleep(poll)).then(() => { moving = false; wakeAll(); }); };
     if (Object.values(keys).some(entry => entry && 'prompt' in entry)) { for (const entry of Object.values(keys)) if (entry) delete entry.prompt; writeJSON(storage, IMAGE_KEY, keys); }
     // A page may hand its own client for its jobs; jobs found after a reload use the default. Only a client that says
     // standIn: true (a stand-in engine) keeps its pictures out of the library.
     const clients = new Map(), clientOf = id => clients.get(id) || client;
     const save = () => writeJSON(storage, IMAGE_KEY, keys);
     const forget = id => { delete keys[id]; save(); };
-    // A batch of any size is watched by one ask a round (the engine's batch status), not one ask for every picture waiting:
-    // a picture asks about itself while it is at work (once its own ask has said so) or among the next two, or when it is told to (stopped, or the rest of
-    // the batch was halted). An engine with no batch status is asked about every picture, as before.
-    const lines = new Map();
-    const lineOf = (batch, id) => {
-        let line = lines.get(batch.id);
-        if (!line) { line = {id: batch.id, byIndex: new Map(), listeners: new Map(), window: new Set(), forced: new Set(), unsupported: false, watching: false, client: clientOf(id), sweep: 0}; lines.set(batch.id, line); }
-        line.byIndex.set(batch.index, id);
-        return line;
-    };
-    const wake = (line, id) => { const listener = line.listeners.get(id); if (listener) { line.listeners.delete(id); listener(); } };
-    const force = (line, id) => { line.forced.add(id); wake(line, id); };
-    const polls = (line, id, index) => {
-        if (line.unsupported || line.window.has(index) || line.forced.has(id)) { line.forced.delete(id); return true; }
-        return false;
-    };
-    const SWEEP = 2;   // a picture taken out by someone else (another tab) is found by asking after a few of the waiting ones each round
-    async function watch(line) {
-        if (line.watching) return; line.watching = true;
-        let halted = null;
-        try {
-            while (line.byIndex.size) {
-                if (typeof line.client.batchStatus !== 'function') { line.unsupported = true; for (const id of line.byIndex.values()) wake(line, id); return; }
-                let sum;
-                try { sum = await line.client.batchStatus(line.id); }
-                catch (error) {
-                    if (GONE.has(error?.code)) { line.window.clear(); for (const id of line.byIndex.values()) force(line, id); return; }
-                    if (['connection_lost', 'engine_error', 'reload'].includes(error?.code)) { await nap(Math.min(4000, poll * 4)); continue; }
-                    line.unsupported = true; for (const id of line.byIndex.values()) wake(line, id); return;   // an engine that does not know the ask
-                }
-                const window = new Set([...(Number.isInteger(sum.running) ? [sum.running] : []), ...(Array.isArray(sum.next) ? sum.next : [])]);
-                const entered = [...window].filter(index => !line.window.has(index));
-                line.window = window;
-                for (const index of entered) { const id = line.byIndex.get(index); if (id) wake(line, id); }
-                // The rest of the batch was halted: each picture taken out asks once to learn it.
-                if (sum.halted && sum.halted !== halted) { halted = sum.halted; for (const id of line.byIndex.values()) force(line, id); }
-                else if (Number(sum.cancelled) > 0) {
-                    const ids = [...line.byIndex.values()];
-                    for (let k = 0; k < Math.min(SWEEP, ids.length); k++) force(line, ids[line.sweep++ % ids.length]);
-                }
-                if (!sum.queued && !Number.isInteger(sum.running)) { for (const id of line.byIndex.values()) force(line, id); return; }
-                await nap(poll);
-            }
-        } finally { line.watching = false; }
-    }
     // Why FreeVideo went away, as the launcher saw it end (engine_exit.js exitCause): asked once the page can reach it.
     const causeOf = async () => { try { return await lastExit(); } catch { return null; } };
+    // How the job ended by FreeVideo's own record of finished jobs (job_record.image, kept across a restart): 'done',
+    // 'failed', 'cancelled', or null when the record has no end for it. A picture finished just before a restart is
+    // there as done: it is shown, not called interrupted.
+    const endOf = async key => { try { const end = await ending(key); return FINAL.has(end) ? end : null; } catch { return null; } };
 
     async function track(id) {
         if (tracking.has(id)) return; tracking.add(id);
         // misses: the kind of the last failed asks (connection_lost, engine_error, http_502...); lostSince: when the page
         // began to wait for FreeVideo to come back (so an engine_closed can say why).
-        let serial = 0, outages = 0, running = false, preview = store.get(id)?.meta?.preview || '', misses = [], lostSince = null;
-        const batch = keys[id]?.batch ? {line: lineOf(keys[id].batch, id), index: keys[id].batch.index} : null;
-        if (batch) void watch(batch.line);
-        let told = false;
+        let serial = 0, outages = 0, preview = store.get(id)?.meta?.preview || '', misses = [], lostSince = null, wait = poll;
         try {
             for (;;) {
                 const entry = keys[id], row = store.get(id);
                 if (!entry || !row || FINAL.has(row.status)) return;
-                // A picture of a batch that is not at work and not next in line waits to be told; it asks no one meanwhile.
-                if (batch && !outages && !running && !polls(batch.line, id, batch.index)) { await new Promise(done => batch.line.listeners.set(id, done)); told = true; continue; }
-                if (!outages && !told) await nap(poll);   // during an outage the backoff below is the wait
-                told = false;
+                if (!outages) await nap(wait);   // during an outage the backoff below is the wait
                 let status;
                 try { status = await clientOf(id).status(entry.job, entry.model); outages = 0; }
                 catch (error) {
                     if (GONE.has(error?.code)) {
-                        // FreeVideo came back without this job: it was restarted. Why it stopped is the launcher's to say.
+                        // FreeVideo came back without this job. Finished or stopped before the restart: as recorded (a
+                        // finished picture has no file in the record; the page reads it from the works).
+                        const end = await endOf(entry.job);
+                        if (end === 'done' || end === 'cancelled') {
+                            store.upsert({id, status: end, percent: end === 'done' ? 1 : row.percent, meta: {reconnecting: null, ...(end === 'done' ? {recorded: true} : {})}});
+                            forget(id); return;
+                        }
+                        // Cut off by the restart. Why it stopped is the launcher's to say.
                         const cause = await causeOf();
                         store.upsert({id, status: 'interrupted', failure: {code: 'engine_restarted', ...(cause ? {cause} : {}),
                             ...(misses.length ? {misses} : {})}, meta: {reconnecting: null}});
@@ -293,7 +276,7 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
                         forget(id); return;
                     }
                     // Asked again soon enough that FreeVideo coming back is seen within a few seconds.
-                    await nap(Math.min(4000, poll * 2 ** Math.min(outages, 3))); continue;
+                    await nap(Math.min(4000, poll * 2 ** Math.min(outages, 3))); wait = poll; continue;
                 }
                 if (lostSince !== null) { lostSince = null; store.upsert({id, meta: {reconnecting: null}}); }
                 misses = []; missed.delete(id);
@@ -301,7 +284,7 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
                 const percent = state === 'done' ? 1 : progress(status.stage, status.fraction, entry.withImages, status.overall);
                 const patch = {id, status: status.phase === 'cancelling' ? 'cancelling' : state, phase: status.stage || (state === 'queued' ? 'waiting' : ''),
                     percent, eta_seconds: finite(status.remaining_seconds) ? status.remaining_seconds : undefined,
-                    position: state === 'queued' ? 1 : 0, meta: {report_id: status.report_id || row.meta?.report_id || null, ...(status.halted ? {halted: status.halted} : {})}};
+                    position: state === 'queued' ? 1 : 0, meta: {report_id: status.report_id || row.meta?.report_id || null}};
                 const next = status.state === 'running' ? status.preview?.serial : undefined;
                 if (Number.isInteger(next) && next > serial && clientOf(id).previewImage) {
                     serial = next;
@@ -313,17 +296,17 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
                 if (status.fitted) patch.meta.fitted = status.fitted;
                 if (status.prompt_cut) patch.meta.prompt_cut = status.prompt_cut;
                 if (state === 'queued' && status.waiting) patch.meta.waiting = status.waiting;
+                // The service stopped the rest of a batch whose first pictures failed for one reason (it says which, on each).
+                if (status.halted) patch.meta.halted = status.halted;
                 if (state === 'failed') patch.failure = {code: status.error || 'generation_failed', report_id: status.report_id || null, stage: status.stage,
                     ...(status.error ? {} : {step: 'status'}),
                     fitted: status.fitted || null, memory: status.memory, need: status.need || null, other_usage: status.other_usage, message_zh: status.message_zh};
                 store.upsert(patch);
-                running = state === 'running';   // the one at work keeps asking about itself, even if the batch ask has moved its window on
                 if (FINAL.has(state)) { forget(id); clients.delete(id); return; }
+                // A stopped job is asked again at once, even if this answer left before the stop was taken.
+                wait = store.get(id)?.status === 'cancelling' ? poll : queuedWait(status);
             }
-        } finally {
-            tracking.delete(id);
-            if (batch) { batch.line.listeners.delete(id); batch.line.forced.delete(id); batch.line.byIndex.delete(batch.index); if (!batch.line.byIndex.size) lines.delete(batch.line.id); }
-        }
+        } finally { tracking.delete(id); }
     }
 
     const source = {
@@ -349,8 +332,9 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
             try { reply = await mine.generate(request); }
             catch (error) { throw refuse(error?.code || 'generation_failed', stepped(error, error?.code)); }
             if (!reply?.job) throw refuse(reply?.error || 'generation_failed', stepped(reply, reply?.error));
+            // The batch it is one of (a short random word) is kept too, so a reload does not take the batch apart.
             keys[id] = {job: reply.job, model: request.model || null, withImages: Boolean(meta.withImages), created_at: store.get(id)?.created_at || now(), view,
-                ...(request.batch?.id && Number.isInteger(request.batch.index) ? {batch: {id: request.batch.id, index: request.batch.index, total: request.batch.total}} : {})};
+                ...(meta.batch ? {batch: meta.batch} : {})};
             save();
             // Stopped while the request was on its way: the engine gets the cancel now that the job has a key.
             if (store.get(id)?.status === 'cancelling') { await source.cancel(store.get(id)).catch(() => {}); }
@@ -370,8 +354,7 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
             const entry = keys[row.id];
             if (!entry) return; // Not sent yet: submit sends the cancel once it has the key.
             await clientOf(row.id).cancel(entry.job);
-            const line = entry.batch && lines.get(entry.batch.id);
-            if (line) force(line, row.id);   // a waiting picture is not asked about otherwise: it hears of its end now
+            queueMoved();
             void track(row.id);
         },
         // After a reload: every job this browser started and has not seen end is asked about again.

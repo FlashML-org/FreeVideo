@@ -123,14 +123,12 @@ def encoder_checkpoint(args):
     return matches.pop()
 
 
-def conditioning_cache(checkpoint, library):
+def conditioning_cache(checkpoint):
     from .input_cache import InputCache, digest
     from .storage import fingerprint
-    # Include the actual encoder implementation, not only a nominal version.
-    sources = {}
-    for label, root in (('engine', Path(__file__).parent), ('comfy', Path(library) / 'comfy')):
-        for path in sorted(root.rglob('*.py')):
-            sources[label + '/' + path.relative_to(root).as_posix()] = digest(path)
+    # Include the actual encoder implementation (text_encoder/ is part of the engine tree), not only a nominal version.
+    root = Path(__file__).parent
+    sources = {'engine/' + path.relative_to(root).as_posix(): digest(path) for path in sorted(root.rglob('*.py'))}
     identity = dict(backend='mps', macos=platform.mac_ver()[0], checkpoint=fingerprint(checkpoint),
         torch=importlib.metadata.version('torch'), sources=sources, precision='native-h3-fp32-v1')
     return InputCache(identity)
@@ -345,7 +343,7 @@ def run(args):
                     prompt_file.write_text(prompt, encoding='utf-8')
                 checkpoint = encoder_checkpoint(args)
                 library = Path(args.comfy_root or data_root() / 'vendor/h3-text-encoder').resolve()
-                cache = None if args.no_tuning else conditioning_cache(checkpoint, library)
+                cache = None if args.no_tuning else conditioning_cache(checkpoint)
                 key = cache_key(prompt, media, canvas)
                 metrics = cache.get(key, conditioning) if cache else None
                 if metrics is None:

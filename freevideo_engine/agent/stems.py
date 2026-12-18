@@ -12,8 +12,8 @@ NAMES = ('dialogue', 'music', 'ambience')
 
 
 def _busy(jobs):
-    port = jobs.port
-    return jobs.runner_busy() or port.queue_busy() or port.image_busy() or port.vlm_busy()
+    # A chain, or what the queue's GPU activity register knows: the host's queue, a picture, the prompt model.
+    return jobs.runner_busy() or jobs.activity.busy('video', 'image', 'vlm')
 
 
 def run_stems(jobs, row, *, poll=.5):
@@ -35,6 +35,13 @@ def run_stems(jobs, row, *, poll=.5):
     source = found['audio']
     if source is None:
         raise JobError('stems_failed', 'The clip has no sound', kind='stems', show=True)
+    if spec.get('lay', True):
+        from . import restart
+        done = restart.landed(project, FOLDER, row['id'])
+        if done:
+            # An earlier attempt laid the parts before the process stopped: that is the result.
+            return _laid(spec, project, done)
+        restart.forget_unlaid(port, FOLDER, row['id'], project)
     folder = '%s/%s-%s' % (FOLDER, row['id'], secrets.token_hex(4))
     out = port.output_path(folder + '/dialogue.mp4', create=True).parent
 
@@ -62,6 +69,16 @@ def run_stems(jobs, row, *, poll=.5):
     return dict(editor_project=spec['editor_project'], revision=saved['revision'], clip_ids=clip_ids, sources=sources,
                 parts=parts, seconds=numbers.get('seconds'),
                 separate_seconds=numbers.get('elapsed'))
+
+
+def _laid(spec, project, clips):
+    ids = {clip['id'] for clip in clips}
+    parts = [dict(track=track['id'], name=track['stem'], clip_id=clip['id'], start=clip['start'], frames=clip['frames'],
+                  end=clip['start'] + clip['frames'])
+             for track in project['tracks'] if track.get('stem') for clip in track['clips'] if clip['id'] in ids]
+    sources = {clip['source']['id'].rsplit('/', 1)[-1].rsplit('.', 1)[0]: 'generated:' + clip['source']['id'] for clip in clips}
+    return dict(editor_project=spec['editor_project'], revision=project['revision'], clip_ids=sorted(ids), sources=sources,
+                parts=parts)
 
 
 def _split(jobs, row, service, source, out, phase, poll):

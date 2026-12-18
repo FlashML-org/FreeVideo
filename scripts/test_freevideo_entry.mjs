@@ -101,7 +101,7 @@ test('main browser entry registers both views and preserves node hooks', async t
         encoderFilePath: file => file?.offline_installation ? file.path || '' : '',
         createProgressConnection: () => ({start() {}, refresh() {}, reset() {}}),
         notifyCompatibility: async () => { compatibilityChecks++; },
-        startUpdateChecks: () => { updateChecks++; }, productVersion: () => '0.5.0',
+        startUpdateChecks: () => { updateChecks++; }, productVersion: () => '0.5.0', setNewsWaiting: () => {},
         startWhatsNew: options => { whatsNewStarts++; whatsNewInFront = options.inFront; },
         startWhiteboxWorker: () => ({stop() {}}),
         startDoneNotify: options => { doneNotifyStarts++; doneNotifyOptions = options; },
@@ -160,7 +160,8 @@ test('main browser entry registers both views and preserves node hooks', async t
             .replace("import { createProgressConnection } from './progress_connection.js';", 'const {createProgressConnection} = globalThis.__freevideoEntryTest;')
             .replace("import { notifyCompatibility } from './compatibility.js';", 'const {notifyCompatibility} = globalThis.__freevideoEntryTest;')
             .replace("import { startWhiteboxWorker } from './whitebox_worker.js';", 'const {startWhiteboxWorker} = globalThis.__freevideoEntryTest;')
-            .replace("import { startUpdateChecks, productVersion } from './updates.js';", 'const {startUpdateChecks,productVersion} = globalThis.__freevideoEntryTest;')
+            // Whatever names the page takes from the updates module come from the stub (the list changes with the page).
+            .replace(/import\s*\{([^}]*)\}\s*from\s*'\.\/updates\.js';/, (_, names) => `const {${names}} = globalThis.__freevideoEntryTest;`)
             .replace("import { startWhatsNew } from './whatsnew.js';", 'const {startWhatsNew} = globalThis.__freevideoEntryTest;')
             .replace("import { startDoneNotify, askDesktopPermission, DESKTOP_SETTING } from './done_notify.js';", 'const {startDoneNotify} = globalThis.__freevideoEntryTest; const askDesktopPermission = (...args) => globalThis.__permissionAsks.push(args); const DESKTOP_SETTING = "FreeVideo.DoneNotify.Desktop";')
             .replace("import { attachReferencePicker, referenceItems, syncReferencePrompt, referenceInputs, mediaRows, mediaNodeOf, withoutReferenceGaps, requestRow } from './prompt_references.js';", 'const {attachReferencePicker,referenceItems,syncReferencePrompt,referenceInputs,mediaRows,requestRow} = globalThis.__freevideoEntryTest; const mediaNodeOf = () => null; const withoutReferenceGaps = text => text;')
@@ -261,7 +262,7 @@ test('main browser entry registers both views and preserves node hooks', async t
         }
         for (const [language, tooltip] of [
             ['en', 'Changing steps may lower quality. Default: 8 first-pass and 3 second-pass steps. With other first-pass steps the video is made in one pass. Second-pass steps other than 3 must be fewer than first-pass steps.'],
-            ['zh', '改步数可能降低质量。默认一采 8 步、二采 3 步；一采不是 8 步时只生成一遍；二采步数不是 3 时需少于一采步数。'],
+            ['zh', '改步数可能降低质量。默认第一遍 8 步、第二遍 3 步；第一遍不是 8 步时只生成一遍；第二遍步数不是 3 时需少于第一遍步数。'],
         ]) {
             await t.test(`${language} node step tooltips include the three-step exception for valid plans`, async () => {
                 navigator.language = language;
@@ -295,14 +296,14 @@ test('main browser entry registers both views and preserves node hooks', async t
                         ['seed', 'seed', '种子', 2026090903],
                         ['force_regenerate', 'Force regeneration', '重新生成', false, '跳过已保存结果的缓存。'],
                         ['preview', 'Preview first', '先出预览', false,
-                            '先出低分辨率预览，满意后在结果里点“继续二采”，成片与直接生成一致。'],
-                        ['refine_from', 'Second pass of preview', '继续二采', 'preview.mp4', '从这个预览继续生成全分辨率视频。'],
+                            '先出低分辨率预览，满意后在结果里点“继续第二遍”，成片与直接生成一致。'],
+                        ['refine_from', 'Second pass of preview', '继续第二遍', 'preview.mp4', '从这个预览继续生成全分辨率视频。'],
                         ['continue_from', 'Extend from video', '接着生成', 'previous.mp4'],
                         ['frames', 'Total frames', '帧数', 141],
                         ['first_frame_reference', 'First-frame reference', '首帧参考', true, '减小漂移'],
                         ['step_cache', 'Step cache', '步间缓存', 'none',
                             '复用相近采样步之间的计算，更快完成，结果会有细微变化。'],
-                        ['upscale_factor', 'Upscale factor', '放大倍数', '2', '二采时成片相对一采的放大倍数。'],
+                        ['upscale_factor', 'Upscale factor', '放大倍数', '2', '第二遍时成片相对第一遍的放大倍数。'],
                         ['voice_reference', 'Voice reference', '声音参考', true,
                             '接着生成对白时，沿用原视频开头的声音，让前后声音一致。'],
                         ['hide_tail', 'Hide dialogue tail', '隐藏对白尾段', true, '多生成 17 帧后丢弃，让对白在前后两段之间连贯。'],
@@ -431,10 +432,7 @@ test('main browser entry registers both views and preserves node hooks', async t
         extension.afterConfigureGraph(); for (let i = 0; i < 10; i++) await Promise.resolve();
         assert.ok(window.__freevideoHealth.some(row => row.where === 'editor'));
         assert.equal(opened.at(-1), node, 'editor failure leaves the restored studio available');
-        // The button comes with the line asking for the report (issue_button.js issueWithAsk).
-        const editorAsk = studioStatus.children.find(child => child.className?.includes('fv-issue-ask-wrap'));
-        assert.ok(editorAsk); assert.equal(editorAsk.children[0].className, 'fv-issue-ask');
-        const editorIssue = editorAsk.children.find(child => child.className?.includes('fv-issue-button'));
+        const editorIssue = studioStatus.children.find(child => child.className?.includes('fv-issue-button'));
         assert.ok(editorIssue); assert.notEqual(editorIssue.hidden, true);
         await editorIssue.onclick();
         assert.match(issueURLs.at(-1).searchParams.get('feedback'), /Where: Open editor\nError: Could not complete\. Try again\./);

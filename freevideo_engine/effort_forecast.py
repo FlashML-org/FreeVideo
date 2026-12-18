@@ -13,6 +13,8 @@ from statistics import median
 import threading
 import time
 
+from . import file_memo
+
 
 def positive(value):
     return type(value) in (float, int) and math.isfinite(value) and value > 0
@@ -25,6 +27,18 @@ def same_device(hardware, device):
                 and bool(device.get('name')) and hardware.get('gpu_name') == device['name']
                 and hardware.get('ram_total') == device.get('unified_ram_bytes'))
     return bool(device) and hardware.get('gpu_uuid') == device
+
+
+def _user_adapters(report, video):
+    """Whether the run applied LoRAs of the person's. The fastest mode applies its own adapter the same way (one
+    adapter in the report's count); that one is part of the mode, not a LoRA."""
+    if report.get('profile', {}).get('engine', {}).get('loras'):
+        return True
+    online = report.get('lora') or video.get('config', {}).get('online_lora')
+    if not online:
+        return False
+    count = online.get('adapter_count') if isinstance(online, dict) else None
+    return not (isinstance(report.get('fast_tier'), dict) and type(count) is int and count <= 1)
 
 
 def timing_record(report, gpu_uuid, system, *, stage_details=True):
@@ -84,8 +98,7 @@ def timing_record(report, gpu_uuid, system, *, stage_details=True):
         text_measured=positive(encoding.get('work_seconds')) and not cached,
         sampling_seconds=video.get('sample_seconds'),
         task=video.get('config', {}).get('task', 't2va'),
-        adapters=bool(report.get('profile', {}).get('engine', {}).get('loras') or
-                      report.get('lora') or video.get('config', {}).get('online_lora')))
+        adapters=_user_adapters(report, video))
     if cache is not None:
         # Rows without the key are plain runs, as every run before the caches was.
         record['step_cache'] = cache
@@ -145,9 +158,19 @@ def timing_record(report, gpu_uuid, system, *, stage_details=True):
         # and the decode and save as measured (decode_save above also carries time outside the stages, which a
         # process started afresh spends): a request that finds them in memory skips that time (_stage_forecast).
         encoder_resident=encoding.get('resident_encoder_cache_hit') if type(encoding.get('resident_encoder_cache_hit')) is bool else None,
-        decoder_resident=video.get('resident_vae_cache_hit') if type(video.get('resident_vae_cache_hit')) is bool else None,
-        decoder_load=video.get('vae_load_seconds') if positive(video.get('vae_load_seconds')) else None,
-        decode_measured=video.get('decode_save_seconds') if positive(video.get('decode_save_seconds')) else None)
+        # The fastest mode decodes with its own pixel head, loaded and kept with its model: in memory when the model was.
+        decoder_resident=(video.get('resident_engine_cache_hit') if isinstance(report.get('fast_tier'), dict)
+                          and report['fast_tier'].get('mode') and type(video.get('resident_engine_cache_hit')) is bool
+                          else video.get('resident_vae_cache_hit') if type(video.get('resident_vae_cache_hit')) is bool
+                          else None),
+        # 0 is a measurement too: the decode loaded no decoder (the fastest mode loads its own with the model).
+        decoder_load=(video['vae_load_seconds'] if positive(video.get('vae_load_seconds')) or video.get('vae_load_seconds') == 0
+                      and type(video.get('vae_load_seconds')) in (int, float) else None),
+        decode_measured=video.get('decode_save_seconds') if positive(video.get('decode_save_seconds')) else None,
+        # The frames' own decode inside decode_save: what is left after it (colour, audio, MP4, saving) is the bar's tail.
+        video_decode=video.get('video_decode_seconds') if positive(video.get('video_decode_seconds')) else None,
+        # The fastest mode's name (fast2), None for the ordinary model.
+        fast=report['fast_tier'].get('mode') if isinstance(report.get('fast_tier'), dict) else None)
     return record
 
 
@@ -266,6 +289,14 @@ def _near(left, right):
     return left > 0 and abs(right / left - 1.) <= .1000001
 
 
+def _decoded(request):
+    """The canvas the decoder works on: a full request's second pass as sampled, cropped to the asked size only
+    after decoding (two_pass.plan), which is the size a run record keeps; otherwise stage_estimate's decode canvas."""
+    from .stage_estimate import canvases
+    first, second, decode = canvases(request)
+    return second if request.get('flow', 'full') == 'full' else decode
+
+
 def decode_scale(records, request, hardware, params=None):
     """This machine's decode-and-save time relative to the model, from its last runs at the same frame size.
 
@@ -273,8 +304,8 @@ def decode_scale(records, request, hardware, params=None):
     three ratios (measured / predicted for that run), kept within 1/3 to 3; None without such a run. A larger frame size
     is not judged from a smaller one: a machine can be disproportionately slower there.
     """
-    from .stage_estimate import canvases, predict_prior
-    target = canvases(request)[2]
+    from .stage_estimate import predict_prior
+    target = _decoded(request)
     area = target['width'] * target['height']
     recent = records[:48]
     if recent and all(positive(row.get('recorded_epoch')) for row in recent):
@@ -282,14 +313,14 @@ def decode_scale(records, request, hardware, params=None):
     ratios = []
     for row in recent:
         try:
-            if not _believable(row):
+            if not _believable(row) or row.get('fast') != request.get('fast'):
                 continue
             measured = (row.get('stages') or {}).get('decode_save')
             if not positive(measured):
                 continue
             shape = dict(row['shape'], two_pass=row['two_pass'], sampling_geometry=row.get('sampling_geometry'),
                          flow=row.get('flow', 'full'))
-            decoded = canvases(shape)[2]
+            decoded = _decoded(shape)
             if not _near(area, decoded['width'] * decoded['height']):
                 continue
             then = dict(request, **{key: row['shape'][key] for key in ('width', 'height', 'frames')},
@@ -330,8 +361,9 @@ def _stage_forecast(records, request, cold_flags, prior):
     """
     from .stage_estimate import STAGES, canvases, token_count, step_counts
     first, second, decode = canvases(request)
+    decode = _decoded(request)
     counts = step_counts(request)
-    samples = {key: [] for key in (*STAGES, 'pass1_first', 'pass1_warm', 'pass2_first', 'pass2_warm')}
+    samples = {key: [] for key in (*STAGES, 'pass1_first', 'pass1_warm', 'pass2_first', 'pass2_warm', 'decode_tail')}
     whole = []
     recent = records[:48]
     if recent and all(positive(row.get('recorded_epoch')) for row in recent):
@@ -351,7 +383,8 @@ def _stage_forecast(records, request, cold_flags, prior):
         # behind: its samples are kept only when the whole record computes.
         found, total = [], None
         try:
-            if not _believable(row):
+            # The fastest mode runs another model (and decoder): its runs and the others' do not describe each other.
+            if not _believable(row) or row.get('fast') != request.get('fast'):
                 continue
             same_task = row.get('task') == request.get('task', 't2va')
             same_lora = row.get('adapters', False) == bool(request.get('lora_count'))
@@ -368,15 +401,24 @@ def _stage_forecast(records, request, cold_flags, prior):
             # A load is timed from runs that loaded the model as this one will: from disk, or kept in memory.
             if same_lora and row.get('model_resident') is (model_cold is False) and positive(stages.get('load')):
                 found.append(('load', stages['load']))
+            rd = _decoded(dict(row['shape'], two_pass=row['two_pass'], sampling_geometry=row.get('sampling_geometry'),
+                               flow=row.get('flow', 'full')))
             if _near(decode['width'] * decode['height'] * decode['frames'], rd['width'] * rd['height'] * rd['frames']):
                 seconds = stages.get('decode_save')
                 if other(row, 'decoder_resident', decoder_cold):
                     # A decoder loaded then and kept now: the decode and save as measured, without that load; kept
                     # then and loaded now: nothing says how long the load takes.
                     seconds = (row['decode_measured'] - row['decoder_load'] if decoder_cold is False
-                               and positive(row.get('decoder_load')) and positive(row.get('decode_measured')) else None)
+                               and (positive(row.get('decoder_load')) or row.get('decoder_load') == 0)
+                               and positive(row.get('decode_measured')) else None)
                 if positive(seconds):
                     found.append(('decode_save', seconds))
+                # The part after the last frame (colour, audio, MP4, saving), as this machine measured it at this size.
+                # A run that loaded its decoder counts that load in decode_save: it is not part of the tail.
+                tail = (row['decode_measured'] - row['video_decode'] - (row.get('decoder_load') or 0.)
+                        if positive(row.get('decode_measured')) and positive(row.get('video_decode')) else None)
+                if positive(tail):
+                    found.append(('decode_tail', tail))
             similar_passes = row['two_pass'] == request.get('two_pass', True)
             # A step cache changes the first pass only; its steps and totals stay with their own cache.
             same_cache = row.get('step_cache') == request.get('step_cache')
@@ -388,10 +430,10 @@ def _stage_forecast(records, request, cold_flags, prior):
                     continue
                 part = row['passes'][i-1]
                 seconds = part['seconds'] + (count-part['steps']) * part['incremental']
-                if model_other and model_cold is False and positive(part.get('first')):
-                    # A model loaded for that run prepared its kernels in the first step; a model kept in memory
-                    # has them, so its first step costs about one more step.
-                    seconds -= max(0., part['first'] - part['incremental'])
+                if model_other and model_cold is False:
+                    # A model loaded for that run prepared its kernels in its first steps; a model kept in memory
+                    # has them, so every step costs a warm step (the median one).
+                    seconds = count * part['incremental']
                 elif model_other:
                     seconds = None
                 if positive(seconds):
@@ -400,7 +442,9 @@ def _stage_forecast(records, request, cold_flags, prior):
                     found.append((f'pass{i}_first', part['first']))
                 if positive(part['incremental']):
                     found.append((f'pass{i}_warm', part['incremental']))
-            if similar_passes and same_task and same_lora and positive(stages.get('upscale')):
+            # A second pass at the first pass's size upscales nothing: its 0 s is a measurement too.
+            if (similar_passes and same_task and same_lora and type(stages.get('upscale')) in (int, float)
+                    and 0 <= stages['upscale'] <= _LONGEST_SECONDS and (positive(stages['upscale']) or r1 == r2)):
                 found.append(('upscale', stages['upscale']))
             # A whole run describes this request only with the same parts already in memory; otherwise the stages
             # above, each from runs in this request's state, make up the estimate.
@@ -416,7 +460,8 @@ def _stage_forecast(records, request, cold_flags, prior):
                 hit = bool(row.get('conditioning_cache_hit', False))
                 if cached and not hit:
                     total = total - stages['encode'] if positive(stages.get('encode')) else None
-                total = (total, hit and not cached, hit == cached) if total is not None and positive(total) else None
+                total = ((total, hit and not cached, hit == cached, row.get('model_resident'))
+                         if total is not None and positive(total) else None)
         except (LookupError, TypeError, ValueError, ArithmeticError, AttributeError):
             continue
         for key, value in found:
@@ -427,22 +472,28 @@ def _stage_forecast(records, request, cold_flags, prior):
     # Runs in the request's own prompt-cache state come first; converted runs
     # are used only when there is none.
     whole = ([item for item in whole if item[2]] or whole)[:3]
+    # Acceptance M2 (B): runs of this machine in this mode that found the video model as this request will (all of
+    # them in one state, and that state the request's when it is known) stand for this request as its own measurement.
+    states = {item[3] for item in whole}
+    matched = bool(whole) and len(states) == 1 and None not in states and (model_cold is None or states == {model_cold is False})
     typical = {}
     for key, values in samples.items():
-        if len(values) < 2:
+        if len(values) < 2 or key == 'decode_tail':
             continue
         seconds = median(values)
         unit = 5 if seconds < 60 else 10 if seconds < 600 else 60
         rounded = math.floor(seconds / unit + .5) * unit
         if rounded >= 10:
             typical[key] = rounded
-    result = dict(samples=len(whole), typical=typical)
+    result = dict(samples=len(whole), typical=typical, matched=matched)
+    if samples['decode_tail']:
+        result['decode_tail'] = median(samples['decode_tail'])
     if whole:
         weights = {key: (median(samples[key]) if samples[key] else prior[key]) for key in STAGES}
         if cached:
             weights['encode'] = 0.
         # A run that reused the prompt cache lacks the encode this request will do.
-        seconds = median([total + (weights['encode'] if encodes else 0.) for total, encodes, _ in whole])
+        seconds = median([total + (weights['encode'] if encodes else 0.) for total, encodes, *_ in whole])
         # Preserve whole-request observed overhead, including sparse old reports.
         # It is mostly request preparation before the video model starts (the
         # first stage in the bridge), so it is not spread over later stages.
@@ -512,7 +563,7 @@ def inventory_hardware(machine):
     return dict(hardware)
 
 
-def start_context(output_directory, machine, *, timeout=.035):
+def start_context(output_directory, machine, *, timeout=.035, refresh=False):
     """Bound foreground IO to ~35 ms, even on slow/unavailable output disks.
 
     One daemon per key reads in the background. Its last result stays in use
@@ -539,7 +590,8 @@ def start_context(output_directory, machine, *, timeout=.035):
             if machine.get('setup_run'):
                 hardware = inventory_hardware(machine) or hardware
             try:
-                records = local_records(output_directory, device, system=system, stage_details=True)
+                records = local_records(output_directory, device, system=system, stage_details=True,
+                                        **({'refresh': True} if refresh else {}))
             except (OSError, ValueError, TypeError, AttributeError):
                 pass
             finally:
@@ -554,11 +606,51 @@ def start_context(output_directory, machine, *, timeout=.035):
         return dict(entry['hardware']), list(entry['records'])
 
 
+def refresh_context(output_directory, machine):
+    """A video just finished: read this machine's history again now, in the background, so the next request starts
+    from it (CEO 12-18: the first estimate is this machine's own time). start_context reads at most every 15 s and
+    waits only ~35 ms, so without this a request made right after another one started from the history before it."""
+    key = _context_key(output_directory, machine)[0]
+    with _START_LOCK:
+        entry = _START_CONTEXT.get(key)
+        if entry is not None and not entry['reading']:
+            entry['started'] = None
+    start_context(output_directory, machine, timeout=0., refresh=True)
+
+
 def history_read_at(output_directory, machine):
     """Monotonic time the last background read finished, or None."""
     with _START_LOCK:
         entry = _START_CONTEXT.get(_context_key(output_directory, machine)[0])
         return entry and entry['read_at']
+
+
+# Each saved request's timing record, kept while its summary file is unchanged (file_memo): a refresh then reads only
+# the summaries written since, not every one again (each is hundreds of kilobytes of JSON).
+_ROWS = file_memo.Memo(4096)
+
+
+def _timing_row(path, key, gpu_uuid, system, stage_details):
+    """timing_record of one saved summary for this device, system and detail (local_records' key), or None."""
+    signature = file_memo.stamp(path)
+    memo = (str(path),) + key[1:]
+    if signature is not None:
+        kept = _ROWS.get(memo, signature)
+        if kept is not file_memo.MISSING:
+            return kept
+    try:
+        with path.open('rb') as stream:
+            data = stream.read(4 * 1024 * 1024 + 1)
+    except OSError:
+        return None  # not kept: the next refresh tries again
+    try:
+        row = None if len(data) > 4 * 1024 * 1024 else timing_record(
+            json.loads(data), gpu_uuid, system, stage_details=stage_details)
+    except (ValueError, TypeError, AttributeError, KeyError):
+        row = None
+    if signature is not None:
+        _ROWS.put(memo, signature, row)
+    return row
 
 
 def local_records(output_directory, gpu_uuid, *, system=None, stage_details=False, refresh=False):
@@ -584,18 +676,11 @@ def local_records(output_directory, gpu_uuid, *, system=None, stage_details=Fals
     # progress history reads on until it has 48 usable rows.
     candidates = sorted(paths, reverse=True)
     for _, path in (candidates if stage_details else candidates[:48]):
-        try:
-            with path.open('rb') as stream:
-                data = stream.read(4 * 1024 * 1024 + 1)
-            if len(data) > 4 * 1024 * 1024:
-                continue
-            row = timing_record(json.loads(data), gpu_uuid, system, stage_details=stage_details)
-            if row:
-                records.append(row)
-                if stage_details and len(records) == 48:
-                    break
-        except (OSError, ValueError, TypeError, AttributeError, KeyError):
-            continue
+        row = _timing_row(path, key, gpu_uuid, system, stage_details)
+        if row:
+            records.append(row)
+            if stage_details and len(records) == 48:
+                break
     if not stage_details:
         _CACHE.clear()
     _CACHE[key] = (now, records)

@@ -22,6 +22,12 @@ H3_AREAS = {'standard': 2048, 'high': 4096}
 # MOSS-Image: side of the square whose area each tier asks for (1 MP, 4 MP), in steps of 16.
 MOSS_AREAS = {'standard': 1024, 'high': 2048}
 RATIOS = {'1:1': (1, 1), '16:9': (16, 9), '9:16': (9, 16), '4:3': (4, 3), '3:4': (3, 4)}
+# The most pixels each model makes, from its own description: 2400x1792 is Qwen-Image 2.1's largest recommended
+# size, MOSS-Image takes any shape up to 4 MP, H3 Image up to 16 MP. The limit is the area, not a side.
+MOST_PIXELS = {QWEN: 2400 * 1792, MOSS: MOSS_AREAS['high'] ** 2, H3: H3_AREAS['high'] ** 2}
+# The longest side of a picture that can be saved and opened: JPEG holds 65500 pixels a side, a browser canvas 65535.
+# This is the largest step of 32 under both. Only H3 Image's area reaches it (256 x 65536).
+MOST_SIDE = 65472
 
 
 def remembered(root):
@@ -57,13 +63,31 @@ def size(model, aspect, tier='standard'):
         ratio_w, ratio_h = RATIOS[aspect]
         side = MOSS_AREAS.get(tier, MOSS_AREAS['standard'])
         scale = math.sqrt(side * side / (ratio_w * ratio_h))
-        return tuple(max(256, min(2048, round(value * scale / 16) * 16)) for value in (ratio_w, ratio_h))
+        return within_most(MOSS, *(max(256, round(value * scale / 16) * 16) for value in (ratio_w, ratio_h)))
     if model != H3:
         return None
     ratio_w, ratio_h = RATIOS[aspect]
     side = H3_AREAS.get(tier, H3_AREAS['standard'])
     scale = math.sqrt(side * side / (ratio_w * ratio_h))
     return tuple(max(32, round(value * scale / 32) * 32) for value in (ratio_w, ratio_h))
+
+
+def within_most(model, width, height):
+    """The same shape inside the model's area and MOST_SIDE on the 32-pixel grid; a size inside both is unchanged.
+
+    No model named is Qwen-Image. A side that would go under 256 stays at 256 and the other one gives way.
+    """
+    most = MOST_PIXELS[model or QWEN]
+    if width * height <= most and max(width, height) <= MOST_SIDE:
+        return width, height
+    scale = min(math.sqrt(most / (width * height)), MOST_SIDE / max(width, height))
+    sides = (width * scale, height * scale)
+    if min(sides) < 256:
+        long = min(most // 256 // 32 * 32, MOST_SIDE)
+        return (long, 256) if width > height else (256, long)
+    near = [(math.floor(side / 32 + 1e-6) * 32, math.ceil(side / 32 - 1e-6) * 32) for side in sides]
+    return min(((w, h) for w in near[0] for h in near[1] if w * h <= most),
+               key=lambda size: (abs(size[0] / size[1] - width / height), -size[0] * size[1]))
 
 
 def at_least_four_megapixels(model, width, height):

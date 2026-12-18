@@ -211,7 +211,7 @@ def main():
 
 
 def suggest_alternatives(error, hardware, options):
-    """Name smaller requests this GPU can run now, when only VRAM refused this one.
+    """Name smaller requests this GPU can run now, or the free VRAM this one needs, when only VRAM refused it.
 
     A request with a new prompt is first planned for its text encoder, which
     already applies the video stage's VRAM floor, so that is where most
@@ -219,15 +219,26 @@ def suggest_alternatives(error, hardware, options):
     """
     if error.details.get('insufficient') != ['gpu'] or not options.get('canvas'):
         return
-    from .policy import describe_alternatives, feasible_alternatives
+    from .policy import describe_alternatives, describe_free_vram, feasible_alternatives, free_vram_needed
     try:
         rows = feasible_alternatives(hardware, options['canvas'],
                                      **{key: value for key, value in options.items() if key not in ('canvas', 'stage')})
     except Exception:  # A suggestion is advisory; the refusal stands as planned.
-        return
+        rows = []
     if rows:
         error.details['alternatives'] = rows
         error.args = (str(error) + '\n' + describe_alternatives(rows),)
+    # A reserve the user set, which alone keeps the request out, has its own line in the refusal.
+    if 'gpu_budget_with_automatic_reserve_bytes' in error.details:
+        return
+    try:
+        needed = free_vram_needed(hardware, **options)
+        line = needed and describe_free_vram(hardware, needed)
+    except Exception:
+        return
+    if line:
+        error.details['gpu_free_needed_bytes'] = needed
+        error.args = (str(error) + '\n' + line,)
 
 
 def low_memory_mode(engine):
@@ -338,10 +349,14 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
                 if (details['insufficient'] != ['gpu'] or details.get('gpu_requirement') != 'estimated_working_set'
                         or not cache_cannot_resolve):
                     raise
+                budget = details['gpu_available_bytes'] - details['gpu_reserve_bytes']
+                gap = (details['gpu_minimum_bytes'] - budget) / budget if budget > 0 else float('inf')
                 selected = choose(hardware, **options, allow_capacity_trial=True)
-                row.update(capacity_trial=True, resource_error=details)
+                row.update(capacity_trial=True, capacity_gap=gap, resource_error=details)
             row['status'] = 'admitted'
             profile = selected.legacy_profile()
+            if row.get('capacity_trial') and row.get('capacity_gap') is not None:
+                profile.setdefault('policy', {})['capacity_gap'] = round(row['capacity_gap'], 3)
             if 'steps' in canvas:
                 profile['engine']['steps'] = canvas['steps']
                 profile['policy']['engine']['steps'] = canvas['steps']
@@ -520,6 +535,16 @@ def encoder_size_mismatch(encoding):
     return checkpoint.get('tested_size') is False
 
 
+def publish_snapshot(continuation, artifacts, resuming):
+    """The run's own read-only copy of the ending it continues. A stopped attempt of the same run, which this
+    one goes on from, left the copy of that same ending: it is written again."""
+    from .continuation import persist_snapshot, remove_snapshot
+    path = Path(artifacts) / 'continuation-source.safetensors'
+    if resuming:
+        remove_snapshot(path)
+    return persist_snapshot(continuation, path)
+
+
 def note_reference_rows(canvas, info):
     """The encoded references' rows, which the planner places the request by."""
     names = {'reference_video_tokens': 'reference_video_tokens', 'reference_audio_tokens': 'reference_audio_tokens'}
@@ -637,6 +662,11 @@ def _run(args):
     if redo_sound is not None:
         from .redo_audio import probe as redo_probe, pass_frames
         frames = pass_frames(redo_probe(redo_sound))   # a longer video is sampled in several passes of this length
+    region = getattr(args, 'region_edit', None)
+    if region is not None:
+        from .region_video import probe as region_probe
+        _, frames = region_probe(region)               # (part's frames, frames drawn): one pass over the whole part
+        args.seconds = None                            # the part's own length, not the duration asked for
     continue_from = getattr(args, 'continue_from', None)
     continue_anchor = getattr(args, 'continue_anchor', None)
     if continue_anchor is not None and continue_from is None:
@@ -897,8 +927,13 @@ def _run(args):
     if continuation is not None and 'tail' in continuation:
         continuation = freeze_continuation(continuation)
     elif continuation is not None and 'snapshot' not in continuation:
-        continuation = persist_snapshot(continuation, artifacts / 'continuation-source.safetensors')
-    if args.prompt_file:
+        continuation = publish_snapshot(continuation, artifacts, resuming)
+    if region is not None and region['remove']:
+        # Removing draws the selection with the engine's own prompt; whatever was written is not used.
+        from .region_video import REMOVE_PROMPT
+        (artifacts / 'prompt.txt').write_text(REMOVE_PROMPT, encoding='utf-8')
+        args.prompt_file = artifacts / 'prompt.txt'
+    elif args.prompt_file:
         shutil.copyfile(args.prompt_file, artifacts / 'prompt.txt')
     repo = Path(__file__).resolve().parents[1]
     report = {'profile': profile, 'seed': args.seed, 'success': False, 'geometry': canvas,
@@ -952,7 +987,10 @@ def _run(args):
                     'mode': 'online' if profile['engine'].get('head_chunk') and profile['engine'].get('inference_kernels') else 'fused'})
                 lora_env = dict(os.environ, PYTHONPATH=str(repo), CUDA_VISIBLE_DEVICES='', PYTHONUNBUFFERED='1')
                 lora_env[LOCK_ENV] = str(descriptor)
-                print(json.dumps({'event': 'lora_prepare_start'}), flush=True)
+                # The fastest level checks (and the first time builds) its adapter files here: the page says so,
+                # not that the video model is loading.
+                print(json.dumps(dict(event='lora_prepare_start', **({'tier': 'fast2'} if fast_spec is not None else {}))),
+                      flush=True)
                 report['lora_resources'] = child([sys.executable, '-m', 'freevideo_engine.fast_tier' if fast_spec is not None
                                                   else 'freevideo_engine.lora_cache', '--request', str(lora_request)],
                     lora_env, descriptor, destination.with_suffix('.lora.log'),
@@ -1329,6 +1367,8 @@ def _run(args):
                        'metrics': str(destination.with_suffix('.engine.json'))}
             if redo_sound is not None:
                 request['redo_audio'] = {'video': str(Path(redo_sound).resolve())}
+            if region is not None:
+                request['region_edit'] = region
             if continuation is not None:
                 request['continuation'] = continuation
             if hide_tail_frames:
@@ -1434,6 +1474,14 @@ def _run(args):
                             reason='The preview no longer matches the current models or settings; '
                                    'its first pass was sampled again.')
                         print(json.dumps(dict(event='preview_mismatch')), flush=True)
+                region_job = request.get('region_edit')
+                if region_job and region_job.get('remove') and region_job.get('start', 0) > 0 and not request.get('region_clean'):
+                    # Removing: the image model cleans the keyframes in its own process first, so its weights are
+                    # gone from memory before the video worker starts; a retry reuses them.
+                    from .region_clean import run_process
+                    request['region_ram_budget_bytes'] = round(selected['inference_ram_budget_gb'] * 1e9)
+                    save(request_path, request)
+                    request['region_clean'] = str(run_process(request_path, request, request_path, selected_env))
                 save(request_path, request)
                 # The epoch pairs with the worker's own events to time its start.
                 print(json.dumps({'event': 'decode_resume' if resume_decode else 'video_start', 'resource_attempt': attempt,
@@ -1565,7 +1613,7 @@ def _run(args):
             from .guide_audio import apply_to_report as keep_source_audio, requested as keeps_source_audio
             if keeps_source_audio(media):
                 # A preview gets the guide clip's sound too; its upscale reads the retained first pass, not this MP4.
-                keep_source_audio(destination, media, report)
+                keep_source_audio(destination, media, report, canvas=canvas)
             report['success'] = True
     except BaseException as error:
         from .diagnostic_resources import exception_details

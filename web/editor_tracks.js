@@ -870,7 +870,7 @@ export function createTracks(host, {state, sources = {}, t = translatorFor(null,
                 const said = (clip.text || '').trim(), words = [...said];
                 setTip(item.element, {name: t('{name} · clip {number}', '{name} · 第 {number} 段', { name, number: index + 1 }),
                     use: words.length ? (words.length > 24 ? `${words.slice(0, 24).join('')}…` : said) : t('{seconds} s · {status}', '{seconds} 秒 · {status}', { seconds, status })});
-                const seamText = seam === 'continued' ? t(', extends the clip before', '，接续上一段') : seam === 'separate' ? t(', separate shot', '，独立镜头') : '';
+                const seamText = seam === 'continued' ? t(', extends the clip before', '，接着上一段生成') : seam === 'separate' ? t(', separate shot', '，独立镜头') : '';
                 item.element.setAttribute('aria-label', t('{name}, clip {number}, {seconds} s, {status}{seamText}',
                     '{name}，第 {number} 段，{seconds} 秒，{status}{seamText}', { name, number: index + 1, seconds, status, seamText }));
                 // Pending replacements can retain their old media; state styling

@@ -2,7 +2,7 @@
 // The download starts on its own once the option is on and the model is not found (about 80 MB, part of the
 // option, like the upscaler that a two-pass run fetches); progress, failure and retry show in the panel.
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-const mb = bytes => `${Math.max(0, Math.round((bytes || 0) / 1e6))} MB`;
+const mb = bytes => `${Math.max(0, Math.round((bytes || 0) / 2 ** 20))} MB`;
 const POLL_MS = 500, DONE_MS = 4000;
 
 export function swapLoraFailureText(reason, t) {

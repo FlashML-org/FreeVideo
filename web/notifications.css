@@ -87,6 +87,8 @@
 .fv-toast-msg small { margin-left: var(--fv-sp-8, 8px); font-size: var(--fv-fs-2, 13px); font-weight: 400; color: var(--fv-fg2, #c3c9d3); }
 .fv-toast.is-fail .fv-toast-msg small { color: var(--fv-warn, #ff8f80); }
 @container (max-width: 400px) { .fv-toast-msg small { display: none; } }
+.fv-toast[data-wrap] { height: auto; min-height: var(--fv-ctl-l, 40px); padding-block: var(--fv-sp-8, 8px); border-radius: var(--fv-rad-dock, 20px); white-space: normal; }
+.fv-toast[data-wrap] .fv-toast-msg { overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 .fv-toast-act {
   flex: none; height: var(--fv-ctl, 32px); padding: 0 var(--fv-sp-12, 12px); border: 0; border-radius: var(--fv-rad-pill, 999px); cursor: pointer;
   background: var(--fv-ctl-bg, rgb(255 255 255 / .06)); color: var(--fv-fg, #f3f5f8); font: 600 var(--fv-fs-2, 13px)/1 var(--fv-font, system-ui, sans-serif);

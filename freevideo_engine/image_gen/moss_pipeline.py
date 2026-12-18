@@ -28,7 +28,6 @@ LAYERS = 42
 LAYER_GIB = 0.225   # one bf16 DiT layer
 KEEP_MARGIN_GIB = 1.5
 SIDE_MULTIPLE = 16
-MAX_SIDE = 2048
 MIN_SIDE = 256
 
 
@@ -37,10 +36,9 @@ class Cancelled(Exception):
 
 
 def fit_size(width, height):
-    """The nearest sizes MOSS can draw: multiples of 16, each side within [MIN_SIDE, MAX_SIDE]."""
-    def one(value):
-        return min(MAX_SIDE, max(MIN_SIDE, round(value / SIDE_MULTIPLE) * SIDE_MULTIPLE))
-    return one(width), one(height)
+    """The nearest sizes MOSS can draw: multiples of 16, each side at least MIN_SIDE, up to its 4 MP."""
+    from .image_model import MOSS, within_most
+    return within_most(MOSS, *(max(MIN_SIDE, round(value / SIDE_MULTIPLE) * SIDE_MULTIPLE) for value in (width, height)))
 
 
 def load_module(folder):

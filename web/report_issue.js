@@ -294,7 +294,9 @@ export function showReportTip(bar, anchor, t, {mode = 'invite', submit, onHide =
         title.textContent = t('Share a diagnostic report?', '欢迎提交诊断报告');
     }
     lead.replaceChildren(...words(leadText || t("We'll optimize specifically for your setup, and it helps other users too.",
-        '我们会针对您的硬件配置进行专门优化，也能帮助其他用户。')));
+        '我们会针对你的设备专门优化，也能帮助其他用户。')));
+    // A downloaded report: the dialog under it already ends with the ask to send it (s9-01e frame), so the card has no lead of its own.
+    lead.hidden = mode === 'downloaded' && !leadText;
     note.append(glyph('lock', 'fv-report-tip-lock'), t('Hardware, settings and timings only. No prompts, images or videos.',
         '仅包含硬件信息、生成参数和耗时，不含提示词、参考图或视频。'));
     const send = el('button', 'fv-action fv-action-primary'); send.type = 'button';

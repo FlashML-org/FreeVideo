@@ -113,11 +113,12 @@ function markSeed(tray, fields) {
     return section;
 }
 
-// Sampling steps: a section like the others, always in sight. The caution line shows only while the steps are set by hand.
+// Sampling steps: a section like the others, always in sight. The caution is in each steps row's hover card, not a
+// standing line (CEO 12-18: no standing words, hover only; 主美 RULING-pass-aside-no-resident-1218 ②).
 function markSteps(tray, fields, warning) {
     const section = group(tray, 'steps', 'Sampling steps', '采样步数');
     fields.classList.add('fv-at-rows'); fields.style.marginTop = '';
-    const names = [say(tray, 'First-pass steps', '一采步数'), say(tray, 'Second-pass steps', '二采步数')];
+    const names = [say(tray, 'First-pass steps', '第一遍步数'), say(tray, 'Second-pass steps', '第二遍步数')];
     const caution = say(tray, 'Changing steps may lower quality.', '改步数可能降低质量。');
     for (const [index, label] of [...fields.querySelectorAll(':scope > label.fv-field')].entries()) {
         row(label); const input = label.querySelector('input'); stepper(tray, input);
@@ -126,9 +127,8 @@ function markSteps(tray, fields, warning) {
         if (input) tipOn(label, name.textContent, caution);
     }
     section.append(fields);
-    // One short caution, only while the steps are set by hand; the panel's longer line stays for screen readers.
+    // The panel's longer line stays for screen readers only.
     if (warning) { warning.classList.add('fv-at-off'); section.append(warning); }
-    section.append(make('p', 'fv-at-note fv-at-caution', caution));
     return section;
 }
 

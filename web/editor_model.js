@@ -3,7 +3,7 @@ import {hasTextData, readTextProject, isText, trimText, assertUnlocked, changeTe
 import {pictureFields, pictureEditor} from './editor_picture_fields.js';
 import {markerFields} from './editor_transport_model.js';
 import {audioClipFields, audioTrackFields, normalizeAudioEdits, splitAudioFields} from './editor_audio_model.js';
-import {speedRange, parseSpeedData, validateSpeedPair, sourceFrame, speedEdited, trimSpeed, splitSpeed, connectSpeedOperations} from './editor_speed_model.js';
+import {percent as speedPercent, speedRange, parseSpeedData, validateSpeedPair, sourceFrame, speedEdited, trimSpeed, splitSpeed, connectSpeedOperations} from './editor_speed_model.js';
 import {CHAIN_RULES} from './chain_rules.js';
 export const VERSION = 1;
 export const FPS = 24;
@@ -1490,6 +1490,37 @@ export function restoreVersion(record, id, index, {by = 'user'} = {}) {
         // Placement belongs to this timeline part, including when its media changes.
         clip.pending = clip.reason = clip.job = null; clip.extend = version.kind !== 'import' || version.length >= TAIL_FRAMES; clearPlan(clip);
         delete clip.splice; if (version.splice) clip.splice = version.splice;
+    }
+    return finish(next);
+}
+// A card's newer version put in place of the version a clip shows (the canvas's "new version, replace?"): the clip
+// keeps its place and length on the timeline and its start within the media; the old media becomes a version it can
+// go back to. A new file shorter than that start plus the clip's length costs frames at the clip's end (replaceLoss says
+// how many first); one shorter than the start begins at 0.
+function replacedSpan(clip, length) {
+    // The media frames the clip plays: at another speed (and phase) they are not its timeline frames.
+    const p = speedPercent(clip), phase = clip.speed_phase ?? 0;
+    const used = clip.speed_source_frames ?? Math.floor(((clip.frames - 1) * p + phase) / 100) + 1;
+    const start = clip.in < length ? clip.in : 0, room = length - start;
+    if (used <= room) return {in: start, frames: clip.frames, used};
+    return {in: start, frames: Math.min(clip.frames, Math.ceil((room * 100 - phase) / p)), used: room};
+}
+export function replaceLoss(record, id, length) {
+    check(whole(length, 1), 'range'); const clip = find(record, id); check(clip && clip.source, 'missing');
+    return clip.frames - replacedSpan(clip, length).frames;
+}
+export function replaceFromCard(record, id, {source, length}, {by = 'user'} = {}) {
+    check(whole(length, 1) && TEXT_BY.includes(by), 'range');
+    const clips = pair(record, id); check(clips.length && clips.every(clip => clip.source), 'missing'); busy(clips);
+    const next = copy(record), media = sourceData(source), span = replacedSpan(find(record, id), length);
+    detachAttempt(next, clips.map(c => c.id));
+    for (const old of clips) {
+        const clip = find(next, old.id); numberTakes(clip);
+        remember(clip, media); clip.source = media; clip.length = length; clip.in = span.in; clip.frames = span.frames;
+        if (clip.speed_source_frames !== undefined) clip.speed_source_frames = span.used;
+        check(speedRange(clip), 'range');
+        delete clip.take; delete clip.made_text; delete clip.splice; touchedBy(clip, by);
+        clip.pending = clip.reason = clip.job = null; clip.extend = media.kind !== 'import' || length >= TAIL_FRAMES; clearPlan(clip);
     }
     return finish(next);
 }

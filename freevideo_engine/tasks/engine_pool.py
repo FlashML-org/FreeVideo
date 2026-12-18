@@ -1,0 +1,745 @@
+"""The engine executor of FreeVideo's own page service on a computer with several graphics cards (Q-10, Parker 12-07).
+
+With one card the page service runs every generation in tasks/engine_executor.EngineExecutor, one at a time, and that
+does not change (shared() takes this module only when the launcher made the page service the multi-GPU control
+process: FREEVIDEO_POOL_CONTROL). Here each card has a worker
+process (engine_worker.py) and runs one generation at a time, as each card ran one in 0.6. What 0.6's multi-GPU queue
+decides is decided by 0.6's own code (q10-design-1207.md):
+
+- which waiting run goes to which free card: gpu_scheduler.Scheduler.dispatch, unchanged: in submission order; a run
+  without an estimate waits until nothing runs and then runs alone; one the memory ledger (admission.AdmissionLedger)
+  cannot fit waits (others that fit may go first), and runs alone once nothing runs; a chain runs one part at a time;
+- the estimate: pool_resources.PromptEnvelope, given the run's inputs as the one-node graph it reads; a run it cannot
+  read gets none;
+- the card's lease: the worker's engine takes it (comfy_bridge._device_generation_lease);
+- nothing is dispatched while the prompt model or the picture service is busy (auxiliary_busy);
+- a worker that exits: its card takes nothing more; its run moves to another card once and fails the second time
+  (EXITED_AGAIN), a cancelled one ends cancelled, a chain part that reported its end fails; with no card
+  left, what waits fails (NO_EXECUTOR) and nothing new is taken (Front._reap_exited, _fail_unplaceable);
+- a run whose /run answer was lost is never sent again: the worker is asked to forget it first (engine_worker.py).
+
+Everything else is EngineExecutor's: the records, what the job store, the chain runner and /prompt read, how a run ends.
+A run's events come back from its worker in order and are handled by EngineHost, as on one card.
+"""
+from collections import deque
+import itertools
+import json
+import logging
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import ProxyHandler, Request, build_opener
+
+from .. import processes
+from .engine_executor import EngineExecutor, EngineHost
+
+_LOG = logging.getLogger(__name__)
+POOL_CONTROL = 'FREEVIDEO_POOL_CONTROL'
+NO_EXECUTOR = 'No GPU is available: every GPU process has stopped. Restart FreeVideo.'
+EXITED_AGAIN = 'The GPU process exited again while running this task, so it was not moved to another GPU'
+READY_SECONDS = 60
+READ_AGAIN_SECONDS = (3, 10)
+DISPATCH_SECONDS = .5              # Front's poll
+EVENT_SECONDS = 1.                 # a lost event poll is asked again after this
+UNANSWERED_SECONDS = 60            # /freevideo/pool marks a card unanswering after this long without an answer
+NUMBERS = ('text', 'width', 'height', 'seconds', 'seed', 'two_pass', 'base_steps', 'refine_steps', 'force_regenerate',
+           'preview', 'frames', 'step_cache', 'upscale_factor', 'refine_from', 'continue_from', 'first_frame_reference',
+           'voice_reference', 'hide_tail', 'allow_empty_prompt', 'upscale_from')
+# Inputs PromptEnvelope does not estimate: a run that sets one gets no estimate (it runs alone, as in 0.6). The other
+# inputs the page service adds (shown_estimate, not_rewritten, requested_level, chain) do not change what a run holds.
+UNESTIMATED_DEFAULTS = dict(first=None, last=None, references=None, loras=None, conditioning=None, media=None,
+                            upscale_to='', fast_mode='none')
+
+
+def wanted():
+    """Whether the launcher made this page service the multi-GPU control process (it counted the cards first)."""
+    return os.environ.get(POOL_CONTROL) == '1' and not os.environ.get('FREEVIDEO_EXECUTOR_DEVICE')
+
+
+def envelope_graph(inputs):
+    """The run as the one-node graph PromptEnvelope reads, or None when it sets something that is not estimated."""
+    for key, default in UNESTIMATED_DEFAULTS.items():
+        if inputs.get(key, default) not in (default, None, '', [], {}):
+            return None
+    return {'1': dict(class_type='FreeVideoGenerate', inputs={key: inputs[key] for key in NUMBERS if key in inputs})}
+
+
+def auxiliary_busy(server):
+    """The prompt model or the picture service is working on the GPU."""
+    try:
+        service = getattr(server, '_freevideo_prompt_vlm', None)
+        if service is not None and service.busy():
+            return True
+        from ..agent.comfy import ComfyPort
+        port = ComfyPort.__new__(ComfyPort)
+        port.server = server
+        return bool(port.image_busy())
+    except Exception:   # an optional service that cannot be read holds nothing back
+        _LOG.debug('[FreeVideo] Could not read the GPU helpers', exc_info=True)
+        return False
+
+
+class Card:
+    """One card's worker process, and how to talk to it (its token goes in a header, never in a log)."""
+
+    def __init__(self, device, port, process, token, log=None):
+        self.device, self.port, self.process, self.log = device, port, process, log
+        self._token = token
+        self.url = 'http://127.0.0.1:%d' % port
+        self.answered = time.monotonic()
+
+    def __repr__(self):
+        return 'Card(%s)' % self.device.index
+
+    def exited(self):
+        return self.process.poll() is not None
+
+    def request(self, path, value=None, timeout=5):
+        from ..engine_worker import HEADER
+        data = None if value is None else json.dumps(value, default=str).encode('utf-8')
+        request = Request(self.url + path, data=data, headers={'Content-Type': 'application/json', HEADER: self._token})
+        try:
+            with build_opener(ProxyHandler({})).open(request, timeout=timeout) as reply:
+                body = reply.read()
+        except HTTPError as error:
+            body = error.read()
+            if error.code not in (409,):
+                raise
+        self.answered = time.monotonic()
+        return json.loads(body) if body else None
+
+
+class Cards:
+    """The worker processes, one per card."""
+
+    def __init__(self, devices, folders, *, start_worker=processes.popen, stop_worker=processes.stop):
+        self.devices, self.folders = tuple(devices), folders
+        self._start_worker, self._stop_worker = start_worker, stop_worker
+        self.cards = []
+
+    def environment(self, device, token):
+        from ..comfy_environment import EXECUTOR_DEVICE
+        from ..engine_worker import TOKEN_ENV
+        env = {name: value for name, value in os.environ.items()
+               if not name.startswith(('FREEVIDEO_RUNTIME_LOCK_', 'FREEVIDEO_RESIDENT_')) and name != POOL_CONTROL}
+        source = str(Path(__file__).resolve().parents[2])
+        env.update({'CUDA_VISIBLE_DEVICES': device.uuid, 'CUDA_DEVICE_ORDER': 'PCI_BUS_ID', EXECUTOR_DEVICE: device.uuid,
+                    'FREEVIDEO_BACKGROUND_COMPILE': 'off', 'FREEVIDEO_PROMPT_PRESTART': 'off', 'PYTHONUNBUFFERED': '1',
+                    TOKEN_ENV: token, 'PYTHONPATH': source + os.pathsep + env.get('PYTHONPATH', '')})
+        return env
+
+    def launch(self, device):
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            port = listener.getsockname()[1]
+        token = secrets.token_urlsafe(32)
+        from .. import paths
+        log = paths.data_root() / 'cards' / ('card-%d.log' % device.index)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        command = [sys.executable, '-u', '-B', '-m', 'freevideo_engine.engine_worker',
+                   '--base', self.folders.base_path, '--models', self.folders.models_dir, '--port', str(port)]
+        with open(log, 'wb') as output:
+            process = self._start_worker(command, cwd=str(Path(__file__).resolve().parents[2]),
+                                         env=self.environment(device, token), stdin=subprocess.DEVNULL, stdout=output,
+                                         stderr=subprocess.STDOUT, start_new_session=True, supervise=True)
+        return Card(device, port, process, token, log)
+
+    def start(self, ready_seconds=READY_SECONDS):
+        """The cards whose worker answered as itself; those that did not are stopped (never half-used)."""
+        launched = [self.launch(device) for device in self.devices]
+        deadline = time.monotonic() + ready_seconds
+        ready = []
+        for card in launched:
+            while True:
+                if card.exited():
+                    _LOG.warning('[FreeVideo] The worker for GPU %s stopped while starting (see %s)', card.device.index, card.log)
+                    break
+                try:
+                    identity = card.request('/identity', timeout=2)
+                    if isinstance(identity, dict) and identity.get('device') == card.device.uuid:
+                        ready.append(card)
+                    break
+                except (OSError, ValueError):
+                    if time.monotonic() >= deadline:
+                        _LOG.warning('[FreeVideo] The worker for GPU %s did not answer in time', card.device.index)
+                        break
+                    time.sleep(.1)
+        for card in launched:
+            if card not in ready:
+                self.stop_one(card)
+        self.cards = ready
+        return ready
+
+    def stop_one(self, card):
+        try:
+            self._stop_worker(card.process, grace=3)
+        except Exception:   # already gone
+            _LOG.debug('[FreeVideo] Stopping a card worker', exc_info=True)
+
+    def stop(self):
+        for card in list(self.cards):
+            self.stop_one(card)
+
+
+class PooledEngineExecutor(EngineExecutor):
+    """EngineExecutor's records and answers, its runs dispatched to the cards' workers by 0.6's scheduler."""
+    pooled = True   # the chain runner runs several chains at once (EngineChainHost.concurrent), as with 0.6's front
+
+    def __init__(self, owner, folders, *, scheduler, cards, server=None, notify=None, envelope=None, clock=time.time,
+                 auxiliary=None, holding=None, activity=None):
+        super().__init__(owner, folders, server=server, notify=notify, run=lambda *_: None, clock=clock)
+        # Reentrant: add() holds it around EngineExecutor.add, which takes it too (the scheduler must have the run
+        # before the dispatcher can see it).
+        self.lock = threading.RLock()
+        self.wake = threading.Condition(self.lock)
+        self.scheduler, self.cards = scheduler, {card.device.uuid: card for card in cards}
+        self.envelope = envelope
+        self.auxiliary = auxiliary or (lambda: auxiliary_busy(server))
+        # A batch of queued prompt rewrites holds dispatch (queued_rewrite.QueuedRewrites.holding), when there is one.
+        self.holding = holding or self._rewrites_holding
+        self.running = []                 # run ids on a card, oldest first
+        self.unavailable = set()          # cards whose worker exited (until the page service restarts)
+        self.exits = {}                   # run id -> how its card's worker exits ended it
+        self.closed = False
+        self.numbers = itertools.count()
+        self.dispatcher = None
+        # The register of who uses which card: a run on a card is a video there, from its dispatch to its end.
+        if activity is None:
+            from .activity import ACTIVITY as activity
+        self.activity = activity
+        self._holds = {}                  # run id -> its token in the register
+
+    # Requests -------------------------------------------------------------------------------------------
+    def add(self, inputs, extra=None, *, node=None, run_id=None, runner=None, shown=None, named=False):
+        """EngineExecutor.add, and the run goes to the scheduler (with no card left, _fail_unplaceable ends it)."""
+        from ..gpu_scheduler import Task
+        graph = envelope_graph(dict(inputs))
+        estimate = None
+        if graph is not None and self.envelope is not None:
+            try:
+                estimate = self.envelope(graph, extra or {})
+            except Exception:   # no estimate: it runs alone
+                estimate = None
+        chain = (extra or {}).get('freevideo_chain') if isinstance(extra, dict) else None
+        with self.lock:   # one lock: the dispatcher never sees the run before the scheduler has it
+            run_id = super().add(inputs, extra, node=node, run_id=run_id, runner=runner, shown=shown,
+                                 named=named)
+            record = self.records[run_id]
+            record.update(number=next(self.numbers), pool=None, card=None, seen=0)
+            self.scheduler.submit(Task(id=run_id, kind='engine', envelope=estimate,
+                                       chain_id=chain.get('id') if isinstance(chain, dict) else None,
+                                       client_id=record.get('client') or ''))
+        return run_id
+
+    def _ensure_thread(self):
+        # The parent's run thread is not used: the dispatcher sends runs to the cards.
+        if self.dispatcher is None or not self.dispatcher.is_alive():
+            self.dispatcher = threading.Thread(target=self._dispatch_loop, name='FreeVideo card dispatcher', daemon=True)
+            self.dispatcher.start()
+
+    def cancel(self, handle):
+        with self.lock:
+            record = self._record(handle)
+            if record is None or record['state'] not in ('pending', 'running'):
+                return 'finished'
+            record['cancel'].set()
+            if record['state'] == 'pending':
+                if self.scheduler.cancel(record['id']) != 'queued':
+                    return 'cancelling'
+                self.waiting.remove(record['id'])
+                self._end(record, 'cancelled', error=dict(code='cancelled', message='Removed from the queue'))
+                removed = True
+            else:
+                removed = False
+                card = self.cards.get(record.get('card'))
+                confirmed = record.get('pool') == 'running'
+                worker_run = record.get('worker_run')
+        if removed:
+            self._tell(record, 'ended')
+            self._wake()
+            return 'cancelled'
+        if card is not None and confirmed:
+            threading.Thread(target=self._send_cancel, args=(card, worker_run), daemon=True).start()
+        # An unconfirmed run is cancelled once its worker says it has it (_reconcile).
+        return 'cancelling'
+
+    def _send_cancel(self, card, run_id):
+        try:
+            card.request('/cancel', dict(run_id=run_id))
+        except (OSError, ValueError):
+            _LOG.debug('[FreeVideo] Cancel not delivered to GPU %s', card.device.index, exc_info=True)
+
+    def move_first(self, run_id):
+        with self.lock:
+            if run_id not in self.waiting:
+                return False
+            self.waiting.remove(run_id)
+            self.waiting.appendleft(run_id)
+            self.scheduler.reprioritize(list(self.waiting))
+            self.wake.notify_all()
+            return True
+
+    # The executor as a whole -----------------------------------------------------------------------------
+    def busy(self):
+        with self.lock:
+            return bool(self.running) or bool(self.waiting)
+
+    def snapshot(self):
+        with self.lock:
+            return list(self.running), list(self.waiting)
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            for run_id in list(self._holds):
+                self._release(run_id)
+            self.wake.notify_all()
+
+    # Dispatch -------------------------------------------------------------------------------------------
+    def _wake(self):
+        with self.lock:
+            self.wake.notify_all()
+
+    def _dispatch_loop(self):
+        """Passes while anything waits or runs (a worker that exits is noticed here), then the thread leaves."""
+        while True:
+            with self.lock:
+                if self.closed:
+                    self.dispatcher = None
+                    return
+                if not self.waiting and not self.running:
+                    # A run added while the wait was timing out is seen here, before the thread leaves.
+                    if not self.wake.wait(timeout=60) and not self.waiting and not self.running:
+                        self.dispatcher = None
+                        return
+                    continue
+            try:
+                self.pump()
+            except Exception:   # never leaves runs waiting for nothing: tried again
+                _LOG.warning('[FreeVideo] Card dispatch pass failed', exc_info=True)
+            with self.lock:
+                if not self.closed:
+                    self.wake.wait(timeout=DISPATCH_SECONDS)
+
+    def _unconfirmed(self):
+        return [key for key in self.running if self.records.get(key, {}).get('pool') == 'unconfirmed']
+
+    def pump(self):
+        """One pass, in 0.6's order (Front.pump): unconfirmed runs, exited workers, then (unless held) dispatch."""
+        for run_id in list(self._unconfirmed()):
+            self._reconcile(run_id)
+        self._reap_exited()
+        self._fail_unplaceable()
+        self._tell_queued()
+        with self.lock:
+            line = list(self.waiting)
+        # A batch of queued rewrites, the prompt model or the picture service on the GPU: nothing starts this pass.
+        if not line or self.holding() or self.auxiliary():
+            return []
+        aside = set(self.paused_out(line)) if self.paused_out is not None else set()
+        assignments, moved = [], False
+        with self.lock:
+            if self.closed:
+                return []
+            if aside:   # what arrived since the question waits for the next pass
+                aside.update(key for key in self.waiting if key not in line)
+            for task, device in self.scheduler.dispatch(skip=aside):
+                record = self.records[task.id]
+                card = self.cards.get(device.uuid)
+                if self._carries(task.id):
+                    # Its rewrite comes first, when it reaches the head of the line (Front.pump): nothing was sent.
+                    self.scheduler.finished(task.id, False, retry=True)
+                    moved = True
+                    continue
+                if card is None or card.exited() or device.uuid in self.unavailable:
+                    # Nothing was sent: back for another card (Front.pump).
+                    if card is not None:
+                        self._mark_unavailable(card)
+                    self.scheduler.finished(task.id, False, retry=True)
+                    moved = True
+                    continue
+                self.waiting.remove(task.id)
+                self.running.append(task.id)
+                # Each sending has its own id on the worker: one it was told to forget stays refused, the next is not.
+                attempt = record.get('attempt', 0) + 1
+                record.update(state='running', started_at=self.clock(), card=device.uuid, pool='submitting',
+                              seen=0, attempt=attempt, worker_run='%s.%d' % (task.id, attempt))
+                self._hold(task.id, device.uuid)
+                assignments.append((record, card))
+            if moved:   # a retry joins the scheduler's tail: its turn is kept
+                self.scheduler.reprioritize(list(self.waiting))
+        for record, card in assignments:
+            self._tell(record, 'started')
+            threading.Thread(target=self._submit, args=(record, card), name='FreeVideo card run', daemon=True).start()
+        return assignments
+
+    def _rewrites_holding(self):
+        """A batch of queued prompt rewrites runs or waits for the running videos (queued_rewrite.install_engine)."""
+        rewrites = self.rewrites
+        if rewrites is None:
+            return False
+        try:
+            return bool(rewrites.holding())
+        except Exception:   # the runs go as they are and say they were not rewritten
+            _LOG.exception('[FreeVideo] Queued prompt rewrites stopped')
+            return False
+
+    def _carries(self, run_id):
+        rewrites = self.rewrites
+        try:
+            return rewrites is not None and rewrites.carries(run_id)
+        except Exception:
+            _LOG.exception('[FreeVideo] Queued prompt rewrites stopped')
+            return False
+
+    def _tell_queued(self):
+        """A running run's worker hears when the queue behind it fills or empties (EngineHost.queued, on one card)."""
+        with self.lock:
+            rows = [self.records[key] for key in self.running if self.records[key].get('pool') == 'running']
+        if not rows:
+            return
+        queued = EngineHost(self, rows[0]).queued()
+        for record in rows:
+            card = self.cards.get(record.get('card'))
+            if card is not None and record.get('queued') is not queued:
+                try:
+                    card.request('/queued', dict(run_id=record['worker_run'], queued=queued), timeout=2)
+                    record['queued'] = queued
+                except (OSError, ValueError):
+                    pass   # told on a later pass
+
+    def _submit(self, record, card):
+        # The chain part as the engine reads it is asked for when it starts, as EngineExecutor._execute asks.
+        chain = self._chain(record)
+        queued = EngineHost(self, record).queued()
+        with self.lock:
+            record['_chain'], record['queued'] = chain, queued
+        value = dict(run_id=record['worker_run'], node=record['node'], inputs=record['inputs'], chain=chain,
+                     client=record.get('client'), queued=queued, job=record.get('job'))
+        try:
+            answer = card.request('/run', value)
+            state = (answer or {}).get('state')
+        except (OSError, ValueError):
+            state = None
+        with self.lock:
+            if state in ('started', 'known'):
+                record['pool'] = 'running'
+                cancelled = record['cancel'].is_set()
+            else:
+                # A lost answer does not prove it was not taken: never sent again before the worker forgets it.
+                record['pool'] = 'unconfirmed'
+                self.wake.notify_all()
+                return
+        if cancelled:
+            self._send_cancel(card, record['worker_run'])
+        self._follow(record, card)
+
+    def _reconcile(self, run_id):
+        with self.lock:
+            record = self.records.get(run_id)
+            card = self.cards.get((record or {}).get('card'))
+            if record is None or card is None or record.get('pool') != 'unconfirmed':
+                return
+        if card.exited():
+            return   # _reap_exited
+        try:
+            state = (card.request('/forget', dict(run_id=record['worker_run'])) or {}).get('state')
+        except (OSError, ValueError):
+            return   # asked again next pass; never sent again meanwhile
+        if state in ('running', 'ended'):
+            with self.lock:
+                record['pool'] = 'running'
+            if record['cancel'].is_set():
+                self._send_cancel(card, record['worker_run'])
+            threading.Thread(target=self._follow, args=(record, card), daemon=True).start()
+        elif state == 'forgotten':
+            # It never started there: it waits again (on that card, as a retry does), or ends if it was cancelled.
+            with self.lock:
+                self._back_to_waiting(record)
+                cancelled = record['cancel'].is_set()
+            if cancelled:
+                self.cancel(dict(run_id=run_id))
+            else:
+                self._tell(record, 'requeued')
+
+    def _hold(self, run_id, uuid):
+        """Under the lock: the run is a video on this card (what a picture or dubbing on another card need not wait for)."""
+        self._release(run_id)
+        self._holds[run_id] = self.activity.begin('video', task=run_id, owner=self, device='local:cuda:' + uuid)
+
+    def _release(self, run_id):
+        token = self._holds.pop(run_id, None)
+        if token is not None:
+            self.activity.end(token)
+
+    def _end(self, record, state, **kwargs):
+        self._release(record['id'])
+        super()._end(record, state, **kwargs)
+
+    def _back_to_waiting(self, record):
+        """Under the lock: the run was not started (or its card is gone); it waits again in its turn."""
+        self._release(record['id'])
+        if record['id'] in self.running:
+            self.running.remove(record['id'])
+        record.update(state='pending', pool=None, card=None, seen=0, progress=None, worker_run=None)
+        self.scheduler.finished(record['id'], False, retry=True)
+        self.waiting.append(record['id'])
+        ordered = sorted(self.waiting, key=lambda key: self.records[key].get('number', 0))
+        self.waiting = deque(ordered)
+        self.scheduler.reprioritize(ordered)
+        self.wake.notify_all()
+
+    # A run's events ---------------------------------------------------------------------------------------
+    def _follow(self, record, card):
+        """Read the run's events in order until it ends, or until its card's worker exits (_reap_exited)."""
+        host = EngineHost(self, record)
+        worker_run = record.get('worker_run')
+        while True:
+            with self.lock:
+                if record.get('pool') != 'running' or record.get('worker_run') != worker_run:
+                    return
+                after = record['seen']
+            try:
+                answer = card.request('/events?run_id=%s&after=%d' % (quote(record['worker_run'], safe=''), after),
+                                      timeout=10)
+                events = (answer or {}).get('events') or []
+            except (OSError, ValueError):
+                if card.exited():
+                    self._wake()
+                    return
+                time.sleep(EVENT_SECONDS)
+                continue
+            for event in events:
+                with self.lock:
+                    if record.get('pool') != 'running' or record.get('worker_run') != worker_run \
+                            or event.get('sequence') != record['seen']:
+                        continue
+                    record['seen'] += 1
+                if self._heard(record, card, host, event):
+                    return
+
+    def _heard(self, record, card, host, event):
+        """Handle one event as EngineHost does on one card; True once the run ended."""
+        kind = event.get('type')
+        try:
+            if kind == 'publish':
+                host.publish(event.get('message') or {})
+            elif kind == 'say':
+                host.say(event.get('text'))
+            elif kind == 'warmed':
+                if self.notify is not None:
+                    self.notify('freevideo_prewarm', dict(event.get('value') or {}, node=record['node']))
+            elif kind == 'chain_finished':
+                record['chain_reported'] = True
+                host.chain_finished(record.get('_chain'), event.get('relative'), event.get('report_id'),
+                                    event.get('continuation'))
+            elif kind == 'report':
+                # Registered here as REPORTS.register would (the worker's own index write is off: one writer).
+                from ..comfy_progress import REPORTS
+                output = Path(event['output'])
+                with REPORTS.lock:
+                    REPORTS.runs[event['token']] = output
+                REPORTS._remember(event['token'], output)
+        except Exception:   # a page that cannot be told never stops a run
+            _LOG.warning('[FreeVideo] A card run event was not handled', exc_info=True)
+        if kind != 'ended':
+            return False
+        self._finished(record, event)
+        return True
+
+    def _finished(self, record, event):
+        state = event.get('state')
+        with self.lock:
+            if record['state'] != 'running':
+                return
+            if record['id'] in self.running:
+                self.running.remove(record['id'])
+            self.scheduler.finished(record['id'], state == 'succeeded')
+            record['pool'] = 'ended'
+        if state == 'succeeded':
+            with self.lock:
+                record['report'] = event.get('output')
+                self._end(record, 'succeeded', summary=event.get('summary'))
+        elif state == 'cancelled' or record['cancel'].is_set():
+            with self.lock:
+                self._end(record, 'cancelled', error=dict(code='cancelled', message='Cancelled'))
+        else:
+            reason = self._failure(record, RuntimeError(event.get('text') or 'The generation did not finish'))
+            with self.lock:
+                self._end(record, 'failed', error=reason)
+        self._tell(record, 'ended')
+        self._wake()
+
+    # Cards that stop -------------------------------------------------------------------------------------
+    def _mark_unavailable(self, card):
+        """Under the lock: the card takes nothing more until the page service restarts (Front._mark_unavailable)."""
+        if card.device.uuid in self.unavailable:
+            return
+        self.unavailable.add(card.device.uuid)
+        self.scheduler.mark_unavailable(card.device.uuid)
+        left = [other for other in self.cards.values() if other.device.uuid not in self.unavailable and not other.exited()]
+        _LOG.warning('[FreeVideo] The worker for GPU %s stopped (exit code %s); %s', card.device.index,
+                     card.process.poll(), 'its runs move to the other cards' if left else 'no GPU remains')
+
+    def _reap_exited(self):
+        """Front._reap_exited: a confirmed exit ends what ran there, or puts it back once."""
+        ended, moved = [], []
+        with self.lock:
+            for card in self.cards.values():
+                if card.exited():
+                    self._mark_unavailable(card)
+            for run_id in list(self.running):
+                record = self.records[run_id]
+                card = self.cards.get(record.get('card'))
+                if card is None or card.device.uuid not in self.unavailable:
+                    continue
+                self.running.remove(run_id)
+                record['pool'] = 'ended'
+                cause = 'GPU %s: exit code %s' % (card.device.index, card.process.poll())
+                exits = self.exits.setdefault(run_id, [])
+                exits.append(cause)
+                if record['cancel'].is_set():
+                    self.scheduler.finished(run_id, False)
+                    self._end(record, 'cancelled', error=dict(code='cancelled', message='Cancelled'))
+                    ended.append(record)
+                elif record.get('chain_reported'):
+                    # Its part already reported its result; running it again would repeat that part.
+                    self.scheduler.finished(run_id, False)
+                    self._end(record, 'failed', error=dict(code='generation_failed', message='Executor exited'))
+                    ended.append(record)
+                elif len(exits) > 1:
+                    # The run itself is the likely cause: moving it again would take down the next card too.
+                    self.scheduler.finished(run_id, False)
+                    self._end(record, 'failed', error=dict(
+                        code='generation_failed', message='%s (%s).' % (EXITED_AGAIN, ' / '.join(exits))))
+                    ended.append(record)
+                else:
+                    self.running.append(run_id)   # _back_to_waiting takes it out again
+                    self._back_to_waiting(record)
+                    moved.append(record)
+        for record in ended:
+            self._tell(record, 'ended')
+        for record in moved:
+            self._tell(record, 'requeued')
+
+    def _fail_unplaceable(self):
+        """Front._fail_unplaceable: once a card is gone, a waiting run no card left can take fails at once."""
+        if not self.unavailable:
+            return
+        ended = []
+        with self.lock:
+            for run_id in self.scheduler.unplaceable():
+                record = self.records.get(run_id)
+                if record is None or record['state'] != 'pending' or self.scheduler.cancel(run_id) != 'queued':
+                    continue
+                if run_id in self.waiting:
+                    self.waiting.remove(run_id)
+                self._end(record, 'failed', error=dict(code='generation_failed', message=NO_EXECUTOR))
+                ended.append(record)
+        for record in ended:
+            self._tell(record, 'ended')
+
+    # /freevideo/pool ---------------------------------------------------------------------------------------
+    def status(self):
+        now = time.monotonic()
+        with self.lock:
+            running = {self.records[key].get('card') for key in self.running}
+            rows = [dict(device=card.device.uuid, index=card.device.index,
+                         state='exited' if card.device.uuid in self.unavailable or card.exited()
+                         else 'unanswering' if uuid in running and now - card.answered > UNANSWERED_SECONDS
+                         else 'busy' if uuid in running else 'idle')
+                    for uuid, card in self.cards.items()]
+            busy = bool(self.running or self.waiting)
+        return dict(confirmed=True, busy=busy, workers=rows, dispatch='pool')
+
+
+def read_devices(sleep=time.sleep):
+    """The eligible cards, read again after a short wait while fewer than two show."""
+    from ..gpu_pool import eligible_devices
+    devices, tries = eligible_devices(), 1
+    for wait in READ_AGAIN_SECONDS:
+        if len(devices) >= 2:
+            break
+        sleep(wait)
+        devices, tries = eligible_devices(), tries + 1
+    return devices, tries
+
+
+def start(server, folders, *, notify=None, cards_factory=Cards, sleep=time.sleep, envelope_root=None):
+    """The pooled executor, or None when the cards or their workers cannot run it: the page service then uses one
+    card (EngineExecutor), and /freevideo/pool
+    says why. Decided once, when the page service starts."""
+    from ..gpu_pool import pool_allowed
+    reason, found, tries = None, 0, 0
+    if not pool_allowed():
+        reason = 'switched_off'
+    else:
+        devices, tries = read_devices(sleep)
+        found = len(devices)
+        if found < 2:
+            reason = 'no_card_read' if not devices else 'one_card'
+    if reason is None:
+        cards = cards_factory(devices, folders)
+        ready = cards.start()
+        if len(ready) < 2:
+            cards.stop()
+            reason, found = 'workers_not_ready', len(ready)
+    if reason is not None:
+        _single(server, reason, found, tries)
+        return None
+    from ..admission import AdmissionLedger
+    from ..gpu_scheduler import Scheduler
+    from ..pool_resources import PromptEnvelope, probe_host_memory
+    ready_devices = [card.device for card in ready]
+    if envelope_root is None:
+        from ..comfy_bridge import installation_root
+        envelope_root = installation_root()
+    executor = PooledEngineExecutor(None, folders, scheduler=Scheduler(ready_devices, AdmissionLedger(probe_host_memory)),
+                                    cards=ready, server=server, notify=notify,
+                                    envelope=PromptEnvelope(envelope_root, ready_devices))
+    _routes(server, executor.status)
+    app = getattr(server, 'app', None)
+    if app is not None:
+        async def stopped(app):
+            import asyncio
+            executor.close()
+            await asyncio.to_thread(cards.stop)
+        app.on_cleanup.append(stopped)
+    _LOG.info('[FreeVideo] One generation per card on %d graphics cards.', len(ready))
+    return executor
+
+
+def _single(server, reason, found, tries):
+    _LOG.warning('[FreeVideo] Several graphics cards were expected, but %s (%d card(s), %d read(s)); generating on one '
+                 'card. Restart FreeVideo to use every card.', reason, found, tries)
+    # No longer the process that only hands runs out: without this every run here is refused (comfy_bridge.generate).
+    os.environ.pop(POOL_CONTROL, None)
+    if server is not None:
+        server._freevideo_pool_fallback = dict(reason=reason, cards=found, reads=tries)
+
+    def status():
+        from . import engine_executor
+        executor = engine_executor._SHARED[0] if engine_executor._SHARED else None
+        busy = bool(executor is not None and executor.busy())
+        return dict(confirmed=True, busy=busy, workers=[], dispatch='single', reason=reason)
+    _routes(server, status)
+
+
+def _routes(server, status):
+    routes = getattr(server, 'routes', None)
+    if routes is None or getattr(server, '_freevideo_pool_route', False):
+        return
+    server._freevideo_pool_route = True
+    from aiohttp import web
+
+    @routes.get('/freevideo/pool')
+    async def pool(request):
+        import asyncio
+        return web.json_response(await asyncio.to_thread(status), headers={'Cache-Control': 'no-store'})

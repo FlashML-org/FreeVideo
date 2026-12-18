@@ -1,0 +1,236 @@
+"""The providers model_store's table is built from, one per kind of model. A kind is added here when its
+installer has been moved behind the store; the installer's own install function does the downloading, with the
+same checks, receipts and failure codes as before."""
+import shutil
+import sys
+import time
+from pathlib import Path
+
+from .model_store import Cancelled, ModelError, Provider
+
+
+def _bytes_progress(progress):
+    """The installers report {'done', 'total'}; the store wants (done, total)."""
+    def report(value):
+        progress(value.get('done', 0), value.get('total', 0))
+    return report
+
+
+class PackProvider(Provider):
+    """One row for a whole pack: the pack's functions say its size, whether it is there, and how to fetch it."""
+
+    def __init__(self, kind, row_id, *, size, missing, ready, run, remove, unsupported=lambda: None, needs=()):
+        self.kind, self.row_id = kind, row_id
+        self._size, self._missing, self._ready = size, missing, ready
+        self._run, self._remove, self._unsupported, self._needs = run, remove, unsupported, tuple(needs)
+
+    def rows(self):
+        total = self._size()
+        return [dict(id=self.row_id, kind=self.kind, bytes=total, have_bytes=max(0, total - self._missing()),
+                     ready=bool(self._ready()), unsupported=self._unsupported(), needs=list(self._needs))]
+
+    def run(self, row_id, progress, check):
+        self._run(_bytes_progress(progress), check)
+
+    def remove(self, row_id):
+        self._remove()
+
+
+class ImagePack(Provider):
+    """One row per image weight tier. The image installer waits while a picture or a video is being made (it looks at
+    engine.lock, which any process can see); the row then stands still with that reason and goes on by itself."""
+    kind = 'image'
+    POLL = 0.5
+
+    def __init__(self, base, engine_root=None, sleep=None):
+        from .image_gen import image_pack
+        self.pack, self.base, self.engine_root = image_pack, base, engine_root
+        self.sleep = sleep or time.sleep
+
+    def _group(self, row_id):
+        name = row_id.split('image-', 1)[1]
+        return {'qwen': 'image', 'moss': self.pack.MOSS_GROUP}.get(name) or 'h3-image:' + name
+
+    def rows(self):
+        found = []
+        mac = sys.platform == 'darwin'
+        groups = [('image-qwen', 'image', False), ('image-moss', self.pack.MOSS_GROUP, mac)]
+        groups += [('image-' + tier, 'h3-image:' + tier, mac) for tier in self.pack.H3_TIERS]
+        for row_id, group, unsupported in groups:
+            value = self.pack.status(self.base, group=group)
+            found.append(dict(id=row_id, kind='image', bytes=value['total_bytes'],
+                              have_bytes=min(value['total_bytes'], value['downloaded_bytes']), ready=value['ready'],
+                              unsupported='platform' if unsupported else None, needs=[]))
+        return found
+
+    def run(self, row_id, progress, check):
+        installer = self.pack.Installer(self.base, engine_root=self.engine_root, group=self._group(row_id))
+        installer.start('install', background=True)
+        try:
+            while True:
+                try:
+                    check()
+                except BaseException:
+                    installer.cancel()
+                    if installer.thread is not None:
+                        installer.thread.join(30)
+                    raise
+                state = installer.state()
+                waiting = state['reason'] if state['state'] == 'paused_for_generation' else None
+                progress(state.get('done', 0), state.get('total', 0), waiting)
+                if state['state'] in ('done', 'cancelled', 'failed'):
+                    break
+                self.sleep(self.POLL)
+        finally:
+            installer.cancel()
+        if state['state'] == 'failed':
+            raise ModelError(state.get('reason') or 'failed')
+        if state['state'] == 'cancelled':
+            raise Cancelled('cancelled')
+
+    def remove(self, row_id):
+        self.pack.remove(self.base, engine_root=self.engine_root, group=self._group(row_id))
+
+    def files(self, row_id):
+        found = []
+        for row in self.pack.rows(group=self._group(row_id)):
+            if row.get('sha256') or row.get('git_blob'):
+                found.append(dict(row, target=str(self.pack.target(row, self.base))))
+        return found
+
+
+class Several(Provider):
+    """Several rows of one kind, each backed by its own PackProvider."""
+
+    def __init__(self, kind, parts):
+        self.kind, self.parts = kind, {part.row_id: part for part in parts}
+
+    def rows(self):
+        return [row for part in self.parts.values() for row in part.rows()]
+
+    def run(self, row_id, progress, check):
+        self.parts[row_id].run(row_id, progress, check)
+
+    def remove(self, row_id):
+        self.parts[row_id].remove(row_id)
+
+
+def fast_provider(base, engine_root=None):
+    """The fastest-mode files (fast_pack.json). `base` is the model folder."""
+    from . import fast_pack
+    spec = fast_pack.catalog()
+    folder = lambda: Path(base)
+
+    def remove():
+        root = fast_pack.io_path(folder())
+        for row in fast_pack.rows(spec):
+            path = fast_pack._target(root, row)
+            if path.is_file() or path.is_symlink():
+                path.unlink()
+        # The receipt names size and stamp, so a receipt for a file that is gone no longer counts.
+    return PackProvider(
+        'fast', 'fast-pack', size=lambda: sum(row['bytes'] for row in fast_pack.rows(spec)),
+        missing=lambda: fast_pack.missing_bytes(folder(), spec), ready=lambda: fast_pack.present(folder(), spec),
+        run=lambda progress, check: fast_pack.install(folder(), progress, check, engine_root=engine_root, spec=spec),
+        remove=remove)
+
+
+def swap_provider(base, engine_root=None):
+    """The Replace-person LoRA (swap_lora.json), in the loras folder under `base`/models."""
+    from . import swap_lora
+    spec = swap_lora.catalog()
+    folder = lambda: Path(base) / 'loras'
+
+    def names():
+        found = folder()
+        return [str(p.relative_to(found)) for p in found.rglob('*') if p.is_file()] if found.is_dir() else []
+
+    def remove():
+        for found in folder().rglob('*') if folder().is_dir() else ():
+            if found.is_file() and found.name.lower() == spec['name'].lower():
+                found.unlink()
+    return PackProvider(
+        'swap', 'swap-lora', size=lambda: sum(row['bytes'] for row in spec['files']),
+        missing=lambda: 0 if swap_lora.present(names(), spec) else sum(row['bytes'] for row in spec['files']),
+        ready=lambda: swap_lora.present(names(), spec),
+        run=lambda progress, check: swap_lora.install(folder(), names(), progress, check, engine_root=engine_root, spec=spec),
+        remove=remove)
+
+
+def subtitle_provider(base, engine_root=None, language=False):
+    """The speech-recognition files (runtime and speech), or the language files with language=True."""
+    from . import subtitle_pack
+    spec = subtitle_pack.catalog()
+    groups = ('language',) if language else ('runtime', 'speech')
+    root = lambda: Path(base) / 'subtitles'
+    return PackProvider(
+        'subtitles', 'subtitles-language' if language else 'subtitles-ears',
+        size=lambda: sum(row['bytes'] for group in groups for row in subtitle_pack.rows(group, spec)),
+        missing=lambda: sum(subtitle_pack.missing_bytes(group, root(), spec) for group in groups),
+        ready=lambda: all(subtitle_pack.ready(group, root(), spec) for group in groups),
+        run=lambda progress, check: subtitle_pack.install(groups, root(), progress, check),
+        remove=lambda: shutil.rmtree(str(subtitle_pack.base(root())), ignore_errors=True),
+        unsupported=lambda: None if subtitle_pack.status(root())['installable'] else 'unsupported')
+
+
+def subtitle_providers(base, engine_root=None):
+    return Several('subtitles', [subtitle_provider(base, engine_root), subtitle_provider(base, engine_root, language=True)])
+
+
+def image_provider(base, engine_root=None):
+    return ImagePack(base, engine_root)
+
+
+def prompt_provider(base, engine_root=None):
+    """The model that writes and improves prompts (prompt_vlm/model.json); it lives under the installation folder."""
+    from .prompt_vlm import assets
+    root = lambda: Path(engine_root) if engine_root is not None else Path(base).parent
+    size = lambda: sum(row['bytes'] for row in assets.catalog()['files'])
+
+    def run(progress, check):
+        # Only the download phase has byte counts; the other phases keep the last share.
+        assets.install(root(), lambda value: progress(value) if value.get('phase') == 'download' else None, check)
+    return PackProvider('prompt', 'prompt-vlm', size=size, missing=lambda: 0 if assets.ready(root()) else size(),
+                        ready=lambda: assets.ready(root()), run=run,
+                        remove=lambda: shutil.rmtree(str(assets.directory(root())), ignore_errors=True),
+                        unsupported=lambda: None if assets.available() else 'unsupported')
+
+
+def dubbing_provider(base, engine_root=None):
+    """The voice model for dubbing (dubbing/cosyvoice3_pack.json)."""
+    from .dubbing import pack
+    return PackProvider('dubbing', 'dubbing-voice', size=lambda: pack.status(base)['total'],
+                        missing=lambda: pack.status(base)['bytes'], ready=lambda: pack.ready(base),
+                        run=lambda progress, check: pack.install(base, progress, check),
+                        remove=lambda: shutil.rmtree(str(pack.base(base)), ignore_errors=True),
+                        unsupported=lambda: None if pack.status(base)['supported'] else 'unsupported')
+
+
+def music_provider(base, engine_root=None):
+    """The music model: the pack's own status says size and readiness; the service installs it."""
+    from . import editor_music
+    pack = editor_music.MusicPack(installation=lambda: (engine_root, dict(model_root=str(Path(base)))))
+
+    def run(progress, check):
+        service = pack.service()
+        service.install(str(Path(base)), engine_root, lambda value: progress(
+            dict(done=int(float(value) * 1000), total=1000)), check)
+
+    def remove():
+        from .image_gen import image_pack
+        file = Path(image_pack.base(str(Path(base)))) / editor_music.MODEL_FILE
+        file.unlink(missing_ok=True)
+    return PackProvider(
+        'music', 'music-pack', size=lambda: max(pack.status()['bytes'], 1),
+        missing=lambda: pack.status()['bytes'], ready=lambda: pack.status()['ready'], run=run, remove=remove,
+        unsupported=lambda: None if editor_music.available(pack.installation) else 'unsupported')
+
+
+def default_providers(base, engine_root=None):
+    providers = []
+    for make in (fast_provider, swap_provider, subtitle_providers, music_provider, image_provider, prompt_provider, dubbing_provider):
+        try:
+            providers.append(make(base, engine_root))
+        except Exception:
+            continue                      # a kind whose installer cannot load here is simply not in the table
+    return providers

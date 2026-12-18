@@ -110,6 +110,9 @@ def main():
                           help='Audio use (default: reference); with --media alone, applies to its single audio file')
     generate.add_argument('--redo-sound', type=Path,
                           help='Make new sound for an existing MP4 (absolute path); its picture is kept as it is')
+    generate.add_argument('--region-edit',
+                          help='Redraw area: JSON {clip, frame, remove, shapes} for one existing part (absolute path); '
+                               'only the selection is drawn again, the rest and the sound stay as they are')
     generate.add_argument('--continue-from', type=Path, help='Continue an existing MP4 using its absolute path')
     generate.add_argument('--first-frame-reference', action='store_true',
                           help='With --continue-from: also give the model the first frame of the whole film as a '
@@ -120,7 +123,7 @@ def main():
                                'frames. The usual 8-bit file is unchanged. Direct generation only.')
     generate.add_argument('--resume-run', action='store_true',
                           help='Continue a run of this same request that stopped: --out names its video, and what its '
-                               'folder kept (a first pass, finished latents) is used after checking it')
+                               'folder kept (sampled steps, a first pass, finished latents) is used after checking it')
     generate.add_argument('--hide-tail', action='store_true',
                           help='Generate and discard 17 extra frames for dialogue segments.')
     generate.add_argument('--voice-reference', action='store_true',
@@ -186,6 +189,14 @@ def main():
                     or args.media or args.hide_tail):
                 raise ValueError('--redo-sound cannot be combined with continuing, previewing, refining, hiding a tail or other media')
             args.two_pass = False
+        if args.region_edit is not None:
+            from .region_video import parse as parse_region
+            args.region_edit = parse_region(args.region_edit)
+            if (args.continue_from is not None or args.refine_from or args.preview or args.audio is not None
+                    or args.media or args.hide_tail or args.redo_sound is not None or args.upscale_from is not None):
+                raise ValueError('--region-edit cannot be combined with continuing, previewing, refining, hiding a tail, '
+                                 'other media, new sound or an upscale')
+            args.two_pass = False
         if args.continue_anchor is not None and args.continue_from is None:
             raise ValueError('--continue-anchor requires --continue-from')
         if args.continue_from is not None:
@@ -194,6 +205,8 @@ def main():
             validate_route(task=args.task or ('ref2va' if args.continue_anchor else 't2va'),
                            anchor=args.continue_anchor is not None, two_pass=args.two_pass, preview=args.preview,
                            refine_from=args.refine_from)
+    if sys.platform == 'darwin' and args.command == 'generate' and args.region_edit is not None:
+        raise ValueError('Redrawing an area is not available on Mac yet')
     if sys.platform == 'darwin' and args.command == 'generate' and args.upscale_from is not None:
         raise ValueError('Upscaling a finished video is not available on Mac yet')
     if sys.platform == 'darwin' and args.command in ('plan', 'generate', 'encode', 'doctor'):

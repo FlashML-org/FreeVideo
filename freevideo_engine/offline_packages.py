@@ -16,7 +16,7 @@ import logging
 
 from .monitoring import save
 from .log_tail import tail as log_tail
-from .portable import ENCODER_LIBRARY, bundle_name, inside, listing
+from .portable import bundle_name, inside, listing
 from .comfy_launcher_runtime import OlderLauncher, check_source_release
 from . import disk_space, model_repair
 from .long_paths import io_path, resolved, plain, plain_text, path_chars, plain_errors
@@ -191,9 +191,9 @@ def dependency_id():
 
 
 # An Environment ZIP holds Python with the pinned packages, the bootstrap tools,
-# and ComfyUI, vdn, diffusers and SageAttention at their pinned commits. Model
+# and vdn, diffusers and SageAttention at their pinned commits. Model
 # rows in dependencies.json are not part of it, so a model change keeps the ZIP.
-RUNTIME_KEYS = ('vdn', 'diffusers', 'encoder', 'sageattention')
+RUNTIME_KEYS = ('vdn', 'diffusers', 'sageattention')
 # Earlier ZIPs carry only dependency_id, which also hashes the model rows.
 # Each of these described the same runtime as runtime_id 5237c884... .
 EARLIER_RUNTIMES = dict.fromkeys((
@@ -207,13 +207,9 @@ EARLIER_RUNTIMES = dict.fromkeys((
     # The ModelScope mapping of the latent upscaler (a model row).
     '8649c3d196e782f888ecaaa034b3e4a6a34c697b02eda15aec227b8d6c710b47',
 ), '5237c88452f01b060b664dde4ac237329e28314c3f5a82fe4d1a01c9612543cb')
-# Runtimes an earlier version made that the current one still runs, by the current runtime id: only PyAV
-# differs (18.1.0 in them). Their files are verified one by one at every start, so the package keeps its PyAV
-# and the update leaves such an installation's packages alone. A later change of the runtime drops the entry.
-ACCEPTED_RUNTIMES = {
-    '34a7b2acf0bc507e073dbc7f3ded5e82d7046aaf62e41c595e67eac65fdcd72b':
-        ('5237c88452f01b060b664dde4ac237329e28314c3f5a82fe4d1a01c9612543cb',),
-}
+# Runtimes an earlier version made that the current one still runs, by the current runtime id. Empty now: the
+# runtime no longer carries the separate ComfyUI host's wheels, so no earlier package describes it.
+ACCEPTED_RUNTIMES = {}
 SKIPPED_RUNTIME = '运行环境包与这个版本不配套，已跳过；运行环境改为自动安装，其余离线包照常使用。'
 
 
@@ -845,40 +841,6 @@ def _extract_archive(path, destination, value, origin, approved, progress, cance
     return dict(root=plain(root), kind=value['kind'], variant=value['variant'], name=path.name, **origin)
 
 
-ENCODER_COPY = 'engine/vendor/h3-text-encoder'
-
-
-def encoder_library(runtime, config, present):
-    """Give the text encoder its own copy of ComfyUI's library, as the ZIP had it.
-
-    Updating the bundled ComfyUI then cannot change how prompts are encoded,
-    as with the automatic installation's separate checkout. Made once, from
-    files unchanged since import; if any changed, the bundled ComfyUI is used
-    as before. Returns the copy's folder (or None) and its inventory rows.
-    """
-    runtime = io_path(runtime)
-    comfy = config['configuration']['comfy'].rstrip('/') + '/'
-    known = stamps(runtime)
-    rows = []
-    for row in config['files']:
-        inner = row['path'][len(comfy):] if row['path'].startswith(comfy) else None
-        if inner and any(inner == item or (item.endswith('/') and inner.startswith(item)) for item in ENCODER_LIBRARY):
-            rows.append((row, dict(row, path=ENCODER_COPY + '/' + inner)))
-    if not rows:
-        return None, []
-    pending = [(row, copy) for row, copy in rows if copy['path'] not in present]
-    if not all(row['path'] in present and unchanged(runtime / row['path'], row, known, present[row['path']])
-               for row, _ in pending):
-        return None, []
-    for row, copy in pending:
-        target = runtime / copy['path']
-        target.parent.mkdir(parents=True, exist_ok=True)
-        partial = target.with_name(target.name + '.copying')
-        shutil.copyfile(runtime / row['path'], partial)  # A copy, not a link: an update replaces neither.
-        partial.replace(target)
-    return ENCODER_COPY, [copy for _, copy in rows]
-
-
 def publish_without_overwrite(partial, target):
     """Give a finished copy its final name, never replacing a file that appeared meanwhile."""
     try:
@@ -1143,7 +1105,7 @@ def check_bound_source(runtime, source, value=None):
 
 
 def finish(runtime, config, model, source, here=None, *, optional=(), placed=None):
-    """Write portable.json for verified models, give the encoder its library copy and trust both.
+    """Write portable.json for verified models and trust them.
 
     With the plan's own stamps in `here`, a model file is trusted only if this
     assembly placed it or it still has the stamp it was verified with.
@@ -1151,20 +1113,19 @@ def finish(runtime, config, model, source, here=None, *, optional=(), placed=Non
     from .desktop_runtime import materialize_source
     runtime = io_path(runtime)
     check_bound_source(runtime, source)
-    library, copies = encoder_library(runtime, config, listing(runtime) if here is None else here)
     code = materialize_source(source, runtime / 'engine/launcher/source')
     variant = model['variant']
     from .prepared_model import catalog
     value = dict(config['configuration'], schema_version=1, variant=variant,
         source=str(io_path(code).relative_to(runtime).as_posix()),
         source_commit=code.name, cache='models/edge/' + catalog()['variants'][variant]['cache_prefix'],
-        files=config['files'] + model['files'] + copies, **({'encoder_library': library} if library else {}))
+        files=config['files'] + model['files'])
     inventory(value['files'])
     save(runtime / 'portable.json', value)
     # Every model file was verified above and the environment's files at import;
     # the first start takes that instead of reading tens of GiB once more.
     imported, final = stamps(runtime), listing(runtime)
-    trusted = {row['path'] for row in copies}
+    trusted = set()
     for row in model['files'] + list(optional):
         # A file changed after the plan verified it is not certified by this run.
         if placed is None or row['path'] in placed or here.get(row['path']) == final.get(row['path']):

@@ -31,11 +31,9 @@ const children = (record, id) => record.tracks.flatMap(track => track.clips).fil
 // places the three parts itself, so its own saves never clash with the job and the placement can be undone.
 export function createStemsIntegration({state, api, queue, store, t, error, notify, show, restore, toolbar}) {
     let running = null, disposed = false, available = false, away = null, unsubscribe = null;
-    // A separation that failed for no reason the person can settle carries "Report a problem" (the notice's `where`).
-    const failed = code => code === 'stems_failed' ? notify(t(...FAILURES.stems_failed), ['Separate tracks', '分离音轨'], 'stems:stems_failed') : notify(t(...FAILURES[code]));
     const say = (value, fallback) => {
         const code = value?.code || value?.error?.code, text = FAILURES[code];
-        if (text) failed(code); else error(value?.error || value || new Error(fallback), 'stems');
+        if (text) notify(t(...text)); else error(value?.error || value || new Error(fallback), 'stems');
     };
     // Nothing reached FreeVideo or the page session was refused: say why and what to do instead of a bare failure. A page that
     // is not the one on the computer running FreeVideo is told where to open it; a service that did not start, to restart.
@@ -173,7 +171,7 @@ export function createStemsIntegration({state, api, queue, store, t, error, noti
             try {
                 state.apply(t('Separate tracks', '分离音轨'), record => model.placeStems(record, clipId, sources));
             } catch (value) {
-                if (value instanceof model.EditError) failed(value.code === 'audio_full' ? 'audio_full' : 'stems_failed'); else error(value, 'stems');
+                if (value instanceof model.EditError) notify(t(...FAILURES[value.code === 'audio_full' ? 'audio_full' : 'stems_failed'])); else error(value, 'stems');
                 return false;
             }
             return true;

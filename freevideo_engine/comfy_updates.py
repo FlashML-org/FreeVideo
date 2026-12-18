@@ -51,6 +51,18 @@ def launcher_view(status):
         return None
     view = {k: status.get(k) for k in ('version', 'phase', 'model', 'status', 'progress', 'candidate', 'engine', 'error', 'manual', 'channel', 'track')}
     view['phase'] = str(view['phase'] or '')
+    if isinstance(status.get('updated'), str) and status['updated']:
+        view['updated'] = status['updated']   # the version a start-time install just brought in
+    held = status.get('held')
+    if type(held) is int and held > 0:
+        view['held'] = held   # videos a paused queue holds back: the update or model switch waits for a resume
+    # Going back to the previous version: present only with a launcher that keeps a way back.
+    if isinstance(status.get('rollback'), dict):
+        view['rollback'] = {k: status['rollback'].get(k) for k in ('back', 'forward', 'skipped', 'bytes', 'switching', 'back_download', 'back_download_bytes')}
+        view['skipped'] = status.get('skipped') if isinstance(status.get('skipped'), str) else ''
+    auto = status.get('auto_update')
+    if isinstance(auto, dict):
+        view['auto_update'] = {k: auto.get(k) is True for k in ('on', 'asked', 'available')}
     return view
 
 
@@ -60,6 +72,16 @@ def skipped_version():
     from .version_cleanup import rollback_note
     value = rollback_note(launcher_root()).get('skipped')
     return value if isinstance(value, str) else ''
+
+
+def running_tasks():
+    """ComfyUI prompts running or waiting in this server; 0 when unknown."""
+    try:
+        from . import host
+        count = int(host.server().prompt_queue.get_tasks_remaining())
+        return max(count, 0)
+    except Exception:
+        return 0
 
 
 class UpdateStatus:
@@ -115,8 +137,13 @@ class UpdateStatus:
             candidate = launcher.get('candidate') if isinstance(launcher.get('candidate'), dict) else None
             available = (public_details(candidate) if candidate and candidate.get('version') else
                          public_details(engine) if engine.get('pending') and engine.get('version') else None)
+            # The version just left by going back is not offered again until the person asks to be reminded (Settings'
+            # Skipped row); a later one is. The launcher hides its own reminder the same way (update_view).
+            if available and launcher.get('skipped') and available.get('product_version') == launcher['skipped']:
+                available = None
             if self.current or available:
                 state.update(status='available' if available else 'current', available=available)
+            launcher['running'] = running_tasks()
             state['launcher'] = launcher
         offered = (state.get('available') or {}).get('product_version')
         state['skipped'] = bool(offered) and offered == skipped_version()
@@ -164,8 +191,8 @@ class UpdateStatus:
 
 def register():
     from aiohttp import web
-    from server import PromptServer
-    server = PromptServer.instance
+    from . import host
+    server = host.server()
     if server is None or getattr(server, '_freevideo_updates', None):
         return
     # Capture once: replacing files on disk cannot update a running engine.
@@ -200,7 +227,50 @@ def register():
         # waits for running jobs and restarts. Without one, show the release.
         if status.launcher() is None:
             return web.json_response(dict(status='unavailable'), status=409)
-        ask_launcher(bridge)
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        flag = body.get('restart') if isinstance(body, dict) else None
+        if flag is False:
+            ask_launcher(bridge, 'download')
+        elif flag is True:
+            ask_launcher(bridge, 'restart')
+        else:
+            ask_launcher(bridge)
+        return web.json_response(dict(status='requested'), headers={'Cache-Control': 'no-store'})
+
+    @server.routes.post('/freevideo/updates/version')
+    async def update_version(request):
+        # Back to the previous version, or forward to the one just left: the launcher does the switch.
+        # 'cancel' stops a download of that switch which is still in progress.
+        from .launcher_bridge import setting
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        value = body.get('direction') if isinstance(body, dict) else None
+        if value not in ('back', 'forward', 'unskip', 'cancel'):
+            return web.json_response(dict(status='invalid'), status=400)
+        if (status.launcher() or {}).get('rollback') is None:
+            return web.json_response(dict(status='unavailable'), status=409)
+        setting(bridge, 'version', direction=value)
+        return web.json_response(dict(status='requested'), headers={'Cache-Control': 'no-store'})
+
+    @server.routes.post('/freevideo/updates/auto')
+    async def update_auto(request):
+        # Whether updates install by themselves, and that the one question about it has been answered.
+        from .launcher_bridge import setting
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        fields = {k: body[k] for k in ('on', 'asked') if isinstance(body, dict) and type(body.get(k)) is bool}
+        if not fields:
+            return web.json_response(dict(status='invalid'), status=400)
+        if (status.launcher() or {}).get('auto_update') is None:
+            return web.json_response(dict(status='unavailable'), status=409)
+        setting(bridge, 'auto_update', **fields)
         return web.json_response(dict(status='requested'), headers={'Cache-Control': 'no-store'})
 
     @server.routes.post('/freevideo/updates/cancel')

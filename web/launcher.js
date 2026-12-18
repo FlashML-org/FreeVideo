@@ -44,7 +44,10 @@ function currentStudioWorkflow(saved, bundled) {
     if (typeof text === 'string' && text.trim()) node.widgets_values[0] = text;
     if (finite(width, 256, 4096) && Number.isInteger(width)) node.widgets_values[1] = width;
     if (finite(height, 256, 4096) && Number.isInteger(height)) node.widgets_values[2] = height;
-    if (finite(seconds, 1.625, 60)) node.widgets_values[3] = seconds;
+    // 7200 s: the longest the engine takes (chain_plan.MAX_SECONDS). Past 60 s the creation page keeps it in a property.
+    if (finite(seconds, 1.625, 7200)) node.widgets_values[3] = seconds;
+    const long = old.properties?.freevideo_seconds;
+    if (finite(long, 1.625, 7200) && long > 60) node.properties.freevideo_seconds = long;
     if (finite(seed, 0, 2 ** 53 - 1) && Number.isInteger(seed)) node.widgets_values[4] = seed;
     // A tab saved by 0.4.13 or later keeps these at fixed positions (6, 7, 8, 17, 18); an unstamped one moved them.
     const [major, minor, patch] = String(old.properties?.freevideo_version).split('.').map(Number);

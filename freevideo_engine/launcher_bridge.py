@@ -66,9 +66,20 @@ def read_status(path, *, max_age=FRESH_SECONDS):
 
 
 def request(path, action='update'):
-    if action not in ('update', 'cancel'):
+    if action not in ('update', 'cancel', 'download', 'restart'):
         raise ValueError('Unknown launcher request')
     save(io_path(checked_real_path(path)) / 'request.json', dict(action=action, at=time.time()))
+
+
+# A page asks the launcher for going back or forward through its own file (setting-<action>.json), so it never
+# replaces a pending update or cancel; a repeat keeps only the latest.
+SETTINGS = ('version', 'auto_update')
+
+
+def setting(path, action, **fields):
+    if action not in SETTINGS:
+        raise ValueError('Unknown launcher setting')
+    save(io_path(checked_real_path(path)) / ('setting-%s.json' % action), dict(fields, action=action, at=time.time()))
 
 
 def take_request(path):
@@ -86,4 +97,28 @@ def take_request(path):
         file.unlink()
     except OSError:
         pass
-    return value if isinstance(value, dict) and value.get('action') in ('update', 'cancel') else None
+    return value if isinstance(value, dict) and value.get('action') in ('update', 'cancel', 'download', 'restart') else None
+
+
+def take_settings(path):
+    """Every waiting setting, oldest first; each file is taken once."""
+    try:
+        folder = io_path(checked_real_path(path))
+    except AliasUnavailable:
+        return []
+    found = []
+    for action in SETTINGS:
+        file = folder / ('setting-%s.json' % action)
+        try:
+            value = json.loads(file.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            value = None
+        try:
+            file.unlink()
+        except OSError:
+            pass
+        if isinstance(value, dict) and value.get('action') == action:
+            found.append(value)
+    return sorted(found, key=lambda value: value.get('at') if type(value.get('at')) in (int, float) else 0)

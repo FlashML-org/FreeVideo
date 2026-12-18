@@ -1,0 +1,1 @@
+var e=`entry-showcase.webp`,t=e=>typeof e==`string`&&/^\d+\.\d+\.\d+$/.test(e)?e.split(`.`).map(Number):null;function n(e,n=`0.4.10`){let r=t(e),i=t(n);if(!r||!i)return null;for(let e=0;e<3;e++){if(r[e]<i[e])return null;if(r[e]>i[e])break}return`entry-showcase:${e}`}export{n,e as t};

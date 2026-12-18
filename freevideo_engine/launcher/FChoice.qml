@@ -5,13 +5,16 @@ import QtQuick.Layouts
 Button {
     id: control
     property string detail: ""
+    // The line under the title is a chosen path: one line, its middle elided, in the text colour.
+    property bool detailIsPath: false
+    property bool glass: false
     // Whether this choice reads well at half of its FChoiceRow (side by side with the other): its title on one line, no
     // word of the line under it cut in the middle, and that line, when it wraps, not ending on too short a line: one or two
     // characters in Chinese and Japanese (a punctuation mark counting as one), a single word in other languages.
-    readonly property real pairRoom: (parent && parent.pairRow ? (parent.width - parent.columnSpacing) / 2 : width)
+    readonly property real pairRoom: (parent && parent.pairRow ? (parent.width - parent.columnSpacing * ((parent.across || 2) - 1)) / (parent.across || 2) : width)
                                      - leftPadding - rightPadding - mark.width - contentItem.spacing
     readonly property bool fitsInPair: pairRoom > 0 && titleMetrics.advanceWidth(text) <= pairRoom
-                                       && widestUnit(detail, detailMetrics) <= pairRoom && !detailEndsShort
+                                       && (detailIsPath || widestUnit(detail, detailMetrics) <= pairRoom && !detailEndsShort)
     readonly property string cjkUnits: "\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef"
     readonly property var unitPattern: new RegExp("[" + cjkUnits + "]|[^\\s" + cjkUnits + "]+", "g")
     function widestUnit(words, metrics) {
@@ -55,12 +58,14 @@ Button {
         ColumnLayout {
             Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; spacing: 4
             FText { id: titleText; text: control.text; font.pixelSize: theme.strong; font.weight: Font.DemiBold; Layout.fillWidth: true }
-            FText { id: detailText; text: control.detail; font.pixelSize: theme.micro; color: theme.muted; Layout.fillWidth: true }
+            FText { id: detailText; text: control.detail; font.pixelSize: theme.micro; color: control.detailIsPath ? theme.text : theme.muted; Layout.fillWidth: true
+                    elide: control.detailIsPath ? Text.ElideMiddle : Text.ElideNone; maximumLineCount: control.detailIsPath ? 1 : 1000 }
         }
     }
     background: Rectangle {
-        radius: theme.radiusMd; color: control.checked ? theme.accentSubtle : control.hovered ? theme.raised : theme.surface
-        border.color: control.checked || control.activeFocus ? theme.accent : control.hovered ? theme.sheen : theme.border
+        radius: theme.radiusMd; color: control.checked ? (control.glass ? theme.accentGlass : theme.accentSubtle) : control.hovered ? theme.raised : (control.glass ? theme.glass : theme.surface)
+        border.color: control.checked || control.activeFocus ? theme.accent : control.hovered ? theme.sheen : (control.glass ? theme.glassEdge : theme.border)
+        Rectangle { visible: control.glass; z: -1; x: 0; y: 2; width: parent.width; height: parent.height; radius: parent.radius; color: theme.shadow; opacity: theme.lite ? 0.06 : 0.35 }
         border.width: control.activeFocus && control.visualFocus ? 2 : 1
         Behavior on color { ColorAnimation { duration: 110 } }
     }

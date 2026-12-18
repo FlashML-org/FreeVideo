@@ -12,6 +12,9 @@ from safetensors.torch import save_file
 
 from .lora_cache import INT8_UNMERGEABLE, MODULATION, _targets, index_adapter, prepare as prepare_fused
 from .media_request import digest, verify_files
+
+# Fields every progress event of this module carries; the Fast adapter's own preparation sets fast=True.
+EVENT_EXTRA = {}
 from .monitoring import save
 from . import online_lora_folders
 from .storage import fingerprint
@@ -136,7 +139,7 @@ def prepare(cache, adapters, output_root=None):
                             bytes=destination.stat().st_size, sha256=digest(destination)))
         specs[str(block)] = dict(file=relative, modules=modules)
         del values, a, b
-        print(json.dumps(dict(event='lora_prepare', done=len(records), total=len(groups))), flush=True)
+        print(json.dumps(dict(event='lora_prepare', done=len(records), total=len(groups), **EVENT_EXTRA)), flush=True)
     from .export_slim import share
     for group in manifest['groups']:
         source, destination = cache / group['file'], output / group['file']

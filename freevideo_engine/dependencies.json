@@ -11,11 +11,6 @@
     "patched_tree": "37068ab7331d8b28f4cf718dba7015c742a306d2",
     "patches_from": "pinned VDN diffusers_patches/*.patch"
   },
-  "encoder": {
-    "comfy_url": "https://github.com/comfy-org/ComfyUI.git",
-    "comfy_commit": "421a1c245c682c04d4325ba365f40c834c66f5b0",
-    "implementation": "ComfyUI native H3 encoder only; no UI server or T8 custom node"
-  },
   "sageattention": {
     "url": "https://github.com/thu-ml/SageAttention.git",
     "commit": "d1a57a546c3d395b1ffcbeecc66d81db76f3b4b5",

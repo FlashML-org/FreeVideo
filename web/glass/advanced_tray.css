@@ -101,8 +101,6 @@ html .fv-studio.fv-create .fvs-tray.fv-at .fv-at-seed>input:is(:focus,:focus-vis
    or a caution is one quiet line (the steps' caution only while the steps are set by hand). */
 .fv-studio.fv-create .fvs-tray.fv-at .fv-at-said{position:absolute!important;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .fv-studio.fv-create .fvs-tray.fv-at .fv-at-note{margin:0!important;font-size:var(--fv-fs-1)!important;line-height:16px!important;color:var(--fv-fg3)!important}
-.fv-studio.fv-create .fvs-tray.fv-at .fv-at-group:not(.fv-at-custom) .fv-at-caution{display:none}
-.fv-studio.fv-create .fvs-tray.fv-at .fv-at-caution{color:var(--fv-fg2)!important}
 
 /* Reset to defaults: a text key in the title row, only while something differs from the defaults. */
 .fv-studio.fv-create .fvs-tray.fv-at>.fvs-tray-head>.fv-at-reset{flex:none;height:var(--fv-ctl)!important;min-height:0!important;margin:0;padding:0 var(--fv-sp-8)!important;border:0!important;border-radius:var(--fv-r-sm)!important;

@@ -179,9 +179,9 @@ def video_export(root, identity, data, stop):
 
 def register():
     from aiohttp import web
-    import folder_paths
-    from server import PromptServer
-    server = PromptServer.instance
+    from . import host
+    folder_paths = host.folders()
+    server = host.server()
     if server is None or getattr(server, '_freevideo_share', False): return
     server._freevideo_share = True
     exports = asyncio.Semaphore(1)

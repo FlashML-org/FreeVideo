@@ -608,7 +608,7 @@ class Engine:
                allow_smaller_canvas=False, progress_offset=0, progress_total=None,
                pass_cache_budget_bytes=None, gpu_reserve_bytes=0, pass_resident_blocks=None,
                budget_refresh=None, continuation=None, refine_resume=None, refine_checkpoint=None,
-               video_mask=None):
+               video_mask=None, step_state=None):
         from src.inference.render import load_prompt, generate_latents
         from .geometry import geometry, sampler_for_canvas
         from . import frame_preview
@@ -641,6 +641,22 @@ class Engine:
                 resumed = refine_resume['step']
                 if type(resumed) is not int or not 0 < resumed < refine_steps:
                     raise ValueError('A resumed refinement must continue after a completed, non-final step')
+        # A plain first pass saves each completed step, and continues after the last one a stopped
+        # attempt saved (step_resume). The other passes keep state a saved step does not hold.
+        from .step_cache import plan as step_cache_plan
+        cache_plan = None if refining else step_cache_plan(self.config.get('step_cache'), self.steps)
+        # Text, or a first and/or last picture: those keyframe rows are pinned and never stepped. A continuation
+        # that keeps its original sound runs the reference sampler; that sound is never stepped.
+        kept_sound = continuation is not None and bool(continuation.get('video_only'))
+        first_steps = (step_state is not None and not refining
+                       and (self.task.startswith('ref2va') if kept_sound else self.task in ('t2va', 'i2va', 'l2va', 'fl2va'))
+                       and video_mask is None and (cache_plan is None or cache_plan[0] == 'easycache-av')
+                       and vars(self).get('fast') is None)
+        if first_steps:
+            step_state.with_cache = None if cache_plan is None else (cache_plan[0], cache_plan[1], self.steps)
+            step_state.fixed_audio = kept_sound
+        if first_steps and step_state.load() is not None:
+            resumed = step_state.start
         active_steps = (refine_steps if refining else self.steps) - resumed
         progress_offset += resumed
         canvas = geometry(width, height, frames=frames)
@@ -656,7 +672,8 @@ class Engine:
         frames = canvas['frames']
         if self.task.startswith('ref2va') and not refining:
             from .reference_sampler import generate_latents
-        generate_latents = sampler_for_canvas(generate_latents, width, height)
+        generate_latents = sampler_for_canvas(generate_latents, width, height,
+                                              **({'scheduler': step_state.scheduler} if first_steps else {}))
         if refining:
             from functools import partial
             generate_latents = partial(generate_latents, initial_latents=initial_latents, refine_steps=refine_steps, refine_schedule=refine_schedule,
@@ -782,6 +799,8 @@ class Engine:
                 if prefix is not None:
                     prefix.restore_video()
                 super().append(value)
+                if first_steps:
+                    step_state.completed(value)
                 if watch is not None:
                     watch.step_done(pass_cache)
                 count = getattr(offloader, 'drive_reads', None)
@@ -944,13 +963,28 @@ class Engine:
                 if not refining:
                     disabled = ('residual_offload' if self.config.get('residual_offload') and self.config.get('step_cache') == 'fbcache' else
                                 'streamed_forward_unavailable' if not self.config.get('projection_chunk') else None)
-                    begin_pass(self.transformer, active_steps, self.config.get('step_cache'),
-                               offloader=offloader if self.offload_layers else None, disabled_reason=disabled)
+                    # The whole pass's length, also when it goes on after saved steps: the cache decides by it.
+                    cache = begin_pass(self.transformer, self.steps, self.config.get('step_cache'),
+                                       offloader=offloader if self.offload_layers else None, disabled_reason=disabled)
+                    if first_steps:
+                        step_state.cache = cache
+                        if resumed:
+                            step_state.restore_cache(self.device_backend.device)
                 try:
+                    if first_steps:
+                        step_state.prefix, step_state.reference_rows = prefix, continuation_offset
+                        step_state.attach(self.transformer, self.device_backend.device)
                     latents, audio = generate_latents(self.transformer, prompt, tags, frames,
                                                     self.steps, seed, self.device_backend.device, step_seconds=step_seconds,
                                                     conditions=conditions, **sampling_kwargs)
+                except BaseException as error:
+                    if first_steps and type(error).__name__ == 'ResumeRejected':
+                        # Saved steps that could not be applied: any later attempt starts from the first step.
+                        step_state.clear()
+                    raise
                 finally:
+                    if first_steps:
+                        step_state.detach()
                     step_cache = end_pass(self.transformer)
                 if prefix is not None:
                     latents, audio = prefix.finish(latents, audio)
@@ -958,7 +992,9 @@ class Engine:
                 # StepTimes.append closes over the live offloader. Retaining
                 # that list subclass in a receipt also retains its pinned
                 # weights through VAE loading. Reports own plain numbers only.
-                sampled = {'sample_seconds': time.perf_counter() - started, 'step_seconds': list(step_seconds),
+                # A continued pass reports every step: the saved ones' seconds belong to the attempt that ran them.
+                sampled = {'sample_seconds': time.perf_counter() - started,
+                           'step_seconds': list(step_state.previous_seconds if first_steps and resumed else step_seconds),
                            'offload': stats, 'residual_offload_steps': residual_steps,
                            'locked_copy_refusals': refusals_since(refusals_before),
                            'pass_cache_admission': pass_cache,
@@ -989,6 +1025,10 @@ class Engine:
                         audio_policy='first_pass_preserved_with_audio_clock_conditioning')
                 if early_receipt is not None:
                     sampled['early_reference'] = early_receipt
+                if first_steps:
+                    sampled['step_resume'] = dict(resumed_steps=resumed, saved=step_state.failed is None,
+                                                  save_seconds=[round(value, 4) for value in step_state.save_seconds],
+                                                  **({'save_error': step_state.failed} if step_state.failed else {}))
                 # The final latents must be durable before exiting the weight
                 # offloader: its cleanup can fail after all NFE have completed.
                 if sampling_complete_callback is not None:

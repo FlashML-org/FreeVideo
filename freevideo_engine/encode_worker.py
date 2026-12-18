@@ -13,12 +13,11 @@ import time
 from .monitoring import save
 from .processes import worker_signals
 from .encoder_checkpoint import resolve_encoder
+from . import gpu_memory
 
 
 def encoder_on_gpu(clip):
-    patcher = clip.patcher
-    return (getattr(patcher.current_loaded_device(), 'type', None) == 'cuda' and
-            patcher.loaded_size() >= patcher.model_size() > 0)
+    return clip.on_device('cuda')
 
 
 def cancel_check(cancel):
@@ -39,9 +38,9 @@ RAM_CHECK_SECONDS = .5
 def preload(clip, request, resident):
     """Only weight placement; independent of the next prompt or input media."""
     import torch
-    import comfy.model_management as memory
-    from .idle_encoder import PreloadCancelled, interruptible_load
+    from .idle_encoder import PreloadCancelled
     from .resident_models import gpu_bytes, GiB
+    from .encoder_session import room_cap_for
     started = time.perf_counter()
     cancel = Path(request['cancel'])
     before = gpu_bytes(clip)
@@ -81,9 +80,9 @@ def preload(clip, request, resident):
             # additionally bounds an unexpected speculative allocation.
             torch.cuda.set_per_process_memory_fraction(min(1., resident.gpu_budget/total))
             try:
-                with interruptible_load(clip.patcher, check):
-                    memory.load_models_gpu([clip.patcher], memory_required=0)
-                    torch.cuda.synchronize()
+                # Only what the resident models leave: their working room (available) less a GiB for the rest of the plan.
+                clip.place('cuda', budget_bytes=min(resident.gpu_budget, room_cap_for(resident, GiB)), check=check)
+                torch.cuda.synchronize()
             finally:
                 torch.cuda.set_per_process_memory_fraction(1.)
             result.update(state='ready' if encoder_on_gpu(clip) else 'partial',
@@ -234,34 +233,16 @@ def stop_model_read_ahead(trace):
         trace.data['model_read_ahead'] = reader.close()
 
 
-def h3_image_presentation(clip, prompt, paths):
-    """Tokens of an H3 Image edit: per reference ``Picture N: `` and its vision block, then the prompt.
-
-    The released H3 Image pipeline labels its references without the angle brackets the
-    video model's presentation uses (the prompt still refers to them as ``<Picture N>``);
-    the vision block, its tags and the prompt are the same. The images arrive already
-    sized for the vision tower (short edge 1024, sides multiples of 32).
-    """
+def h3_image_pictures(paths):
+    """Pixels of an H3 Image edit's references, each [1, H, W, 3] in 0..1 (already sized for the vision tower)."""
     import numpy as np
     import torch
     from PIL import Image
-    from comfy.text_encoders.minimax import VISION_START, VISION_END
-    tokenizer = clip.tokenizer
-    entries = []
-
-    def add_text(text):
-        batches = tokenizer.qwen3vl_32b.tokenize_with_weights(text, return_word_ids=False, disable_weights=True)
-        if len(batches) != 1:
-            raise ValueError('MiniMax H3 text segment exceeds the supported prompt length.')
-        entries.extend(batches[0])
-
-    for index, path in enumerate(paths):
+    pictures = []
+    for path in paths:
         with Image.open(path) as image:
-            pixels = torch.from_numpy(np.array(image.convert('RGB'))).float().div_(255)[None]
-        add_text('Picture %d: ' % (index + 1))
-        entries.extend([(VISION_START, 1.0), (tokenizer._vision_entry(pixels), 1.0), (VISION_END, 1.0)])
-    add_text(prompt)
-    return {'qwen3vl_32b': [entries]}
+            pictures.append(torch.from_numpy(np.array(image.convert('RGB'))).float().div_(255)[None])
+    return pictures
 
 
 def _reserve(resident):
@@ -315,8 +296,6 @@ def _encode(args, request, resident, trace):
                                 index=len(loading.get('encoder_attempts', [])))
 
     phase('encoder_torch_import')
-    from .paths import comfy_root
-    args.comfy_root = args.comfy_root or Path(request.get('comfy_root') or comfy_root())
     idle = request.get('idle_preload') is True
     if idle and resident is None:
         raise ValueError('GPU preloading requires the managed resident worker')
@@ -345,16 +324,7 @@ def _encode(args, request, resident, trace):
             return dict(state='skipped', resource_decision=decision,
                         reason='Foreground work or insufficient live memory for idle preloading')
     phase('encoder_options')
-    from .encoder_source import ensure
-    ensure(args.comfy_root)
-    sys.path.insert(0, str(args.comfy_root.resolve()))
-    import comfy.options
-    comfy.options.enable_args_parsing()
-    # The child has no UI cache, custom-node initialization or HTTP server.
-    sys.argv = [str(args.comfy_root / 'main.py'), '--cache-none', '--disable-all-custom-nodes',
-                '--disable-dynamic-vram', '--disable-comfy-compiler', '--disable-cuda-graphs']
     budget = request.get('gpu_budget_gb')
-    reserve_gib = None
     phase('encoder_cuda_setup')
     if budget is not None:
         budget = float(budget)
@@ -364,7 +334,6 @@ def _encode(args, request, resident, trace):
         # A budget above the device's capacity is the automatic policy on a
         # large card, not a bad request: an H200's own plan is about 145 GB and
         # a fixed 128 GB ceiling refused the request before encoding started.
-        # Clamp to the capacity the reserve is computed against.
         budget = min(budget, total / 1e9)
         # Windows commit backs the card's allocations: the encoder is placed within the headroom, and the layers
         # beyond it stream from the checkpoint (not charged to commit) instead of taking the headroom to the guard.
@@ -373,23 +342,18 @@ def _encode(args, request, resident, trace):
         if commit_cap is not None:
             loading['encoder_commit_gpu_cap_bytes'] = commit_cap
             budget = commit_cap / 1e9
-        # Let the native model manager leave space for CUDA and live activations.
-        # This is placement guidance, not an enforced capacity result.
-        reserve_gib = max(0.5, (available - budget * 1e9 + 1e9) / 2**30)
-        sys.argv += ['--reserve-vram', str(reserve_gib)]
+            request['gpu_budget_gb'] = budget
     phase('encoder_path_config')
-    import folder_paths
-    from utils.extra_config import load_extra_path_config
-    if request.get('model_paths'):
-        load_extra_path_config(request['model_paths'])
+    from .encoder_paths import folders_for
+    folder_paths = folders_for(request.get('comfy_root') or args.comfy_root, request.get('model_paths'))
     phase('encoder_native_import')
-    import comfy.sd
+    from . import text_encoder
     if args.check_library:
         forbidden = {'nodes', 'server', 'execution'} & set(sys.modules)
         if forbidden:
             raise RuntimeError('Unexpected application modules: ' + repr(forbidden))
         print(json.dumps({'native_encoder_library_import': True, 'application_modules_loaded': [],
-                          'torch': str(torch.__version__), 'source': str(args.comfy_root)}), flush=True)
+                          'torch': str(torch.__version__), 'encoder_version': text_encoder.VERSION}), flush=True)
         from .install_activity import step
         step('Encoder ready')
         return
@@ -425,6 +389,7 @@ def _encode(args, request, resident, trace):
         with Image.open(keyframes['first']) as first, Image.open(keyframes['last']) as last:
             images, height, width = put_on_canvas([first, last])
     from freevideo_engine.conditioning import to_cache
+    from .encoder_session import room_cap_for
     phase('encoder_lookup')
     name = request.get('encoder', 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors')
     path, loading['checkpoint'] = resolve_encoder(folder_paths, name)
@@ -433,9 +398,11 @@ def _encode(args, request, resident, trace):
     # Same native loader and model type as CLIPLoader; CPU initialization prevents
     # eager full-GPU loading before the native memory planner runs.
     clip = None
+    # The room the encoder may use under the resident models' plan (None: no plan, only the card's own free room limits it).
+    room_cap = None
     if resident is not None:
         from .resident_models import file_identity, key
-        encoder_key = key(dict(file=file_identity(path), library=str(args.comfy_root.resolve()), type='MINIMAX'))
+        encoder_key = key(dict(file=file_identity(path), library='text_encoder-%s' % text_encoder.VERSION, type='MINIMAX'))
         clip = resident.take('encoder', encoder_key)
         estimated = Path(path).stat().st_size * 1.4 + 2*2**30
         if not idle and clip is None:
@@ -444,20 +411,14 @@ def _encode(args, request, resident, trace):
             resident.make_room('encoder', min(resident.gpu_budget, estimated), model=clip, ram_need=8*2**30)
         elif idle and (Path(request['cancel']).exists() or not resident.ram_fits() or resident.available() < 2*2**30):
             return dict(state='skipped', reason='No spare live memory, or a foreground request arrived')
-        import comfy.model_management
-        real_free = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
-        reserve_gib = max(.5, (real_free - resident.available() + 1e9) / 2**30)
-        comfy.model_management.EXTRA_RESERVED_VRAM = reserve_gib * 2**30
+        room_cap = room_cap_for(resident)
     encoder_cache_hit = clip is not None
     loading['resident_encoder_cache_hit'] = encoder_cache_hit
     if clip is None:
-        from .encoder_checkpoint import load_clip
         print(json.dumps({'event': 'encoder_load_start', 'encoder': name}), flush=True)
         from .idle_encoder import PreloadCancelled
         try:
-            clip = load_clip(ckpt_paths=[path], embedding_directory=folder_paths.get_folder_paths('embeddings'),
-                             clip_type=comfy.sd.CLIPType.MINIMAX, model_options={'initial_device': torch.device('cpu')},
-                             progress=phase, check=cancel_check(request['cancel']) if idle else None)
+            clip = text_encoder.load(path, progress=phase, check=cancel_check(request['cancel']) if idle else None)
         except PreloadCancelled:
             # A speculative build stopped on the CPU, between layers: nothing reached the card or the cache, and the
             # partial model goes now rather than with the process.
@@ -475,11 +436,8 @@ def _encode(args, request, resident, trace):
     if resident is not None:
         resident.put('encoder', encoder_key, clip)
     if idle:
-        from .encoder_pinning import readonly_pinning
-        import comfy.model_management as memory
         phase('encoder_idle_preload')
-        with readonly_pinning(torch, memory, nonlocal_reserve_bytes=_reserve(resident)):
-            result = preload(clip, request, resident)
+        result = preload(clip, request, resident)
         if result.get('state') in ('cancelled', 'released'):
             # The bank dropped the unfinished placement while this frame (and preload's) still held the encoder, so
             # its weights outlived that cache release: free them now, or the card keeps memory nobody uses and the
@@ -502,159 +460,75 @@ def _encode(args, request, resident, trace):
         vision_kwargs['images'] = [torch.from_numpy(np.array(image)).float().div_(255)[None] for image in images]
     print(json.dumps({'event': 'encoder_tokenize_start'}), flush=True)
     if request.get('h3_image_references'):
-        tokens = h3_image_presentation(clip, prompt, request['h3_image_references'])
+        tokens = text_encoder.tokenize(clip, prompt, image_edit=h3_image_pictures(request['h3_image_references']))
     else:
         from .media_encoding import engine_audio_tags
-        tokens = clip.tokenize(engine_audio_tags(prompt, vision_kwargs.get('minimax_ref_items')), **vision_kwargs)
-    from .encoder_memory import token_counts
-    loading['token_summary'] = token_counts(tokens)
+        tokens = text_encoder.tokenize(clip, engine_audio_tags(prompt, vision_kwargs.get('minimax_ref_items')),
+                                       images=vision_kwargs.get('images'), ref_items=vision_kwargs.get('minimax_ref_items'))
+    loading['token_summary'] = tokens.counts()
     tokenize_seconds = time.perf_counter() - encode_started
-    from contextlib import contextmanager, nullcontext
-    from .encoder_workspace import (LOW_MEMORY_CHUNK, WHOLE_BLOCK_TOKENS, SharedMemorySpill, SpillGuard, Workspace, adapter_reader,
-                                    dedicated_room, input_size, make_room, plan)
-    size = loading['encoder_input'] = input_size(tokens)
+    from .encoder_workspace import SpillGuard, Workspace, adapter_reader
+    size = loading['encoder_input'] = tokens.input_size()
     workspace = Workspace.for_encoder(torch, path)
     reader = adapter_reader()
     guard = SpillGuard(torch, reader)
-    current = {}
     # What this process may hold under FreeVideo's plan, beside the physical room.
     budget_bytes = int(float(request['gpu_budget_gb']) * 1e9) if request.get('gpu_budget_gb') else None
 
+    retry_reserve = 0
     if resident is not None and encoder_cache_hit:
         resident.encoder_room(clip, tokens, estimated)
         loading['resident_admission'] = list(resident.decisions)
-        real_free = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
-        comfy.model_management.EXTRA_RESERVED_VRAM = max(.5*2**30, real_free - resident.available() + 1e9)
-    # Time the loader the native encode path itself invokes. Wrapping it keeps
-    # call order, token-dependent memory planning and arithmetic unchanged.
-    native_load = clip.load_model
-    transfer_seconds = [0.]
+        room_cap = room_cap_for(resident)
+    # A fresh worker after a lost CUDA context (see encoder_retry) leaves one more GiB of the card free.
+    extra_reserve = request.get('extra_reserve_gib')
+    if type(extra_reserve) in (int, float) and extra_reserve > 0:
+        retry_reserve += int(extra_reserve * 2**30)
+        loading['extra_reserve_gib'] = float(extra_reserve)
+    # Pinning the host-side layers (faster streaming) is not planned yet: placement streams from the mapped file.
+    pin_bytes = None
+    loading['readonly_registration'] = False
+    from .encoder_memory import snapshot
+    from .encoder_session import encode_with_recovery
     checkpoint_paths = [path]
-    def timed_load(*values, **kwargs):
-        phase('encoder_device_load', load_seconds=load_seconds)
-        # A retry copies the encoder again: the model's reader, started after
-        # the first copy, ends first and is not started a second time.
+    transfer_seconds = [0.]   # placement is timed inside the load phase now; kept for the report's shape
+
+    def on_placed(details):
+        # The weights reached the card: the checkpoint's pages are dead weight for what sits there (the
+        # encoder's whole host footprint), so advise them away; what is still mapped refaults from the read-only file.
         stop_model_read_ahead(trace)
-        if not encoder_cache_hit:
-            # Only for the copy: reads that overlapped the library import or
-            # the model's construction slowed them (see encoder_read_ahead).
-            start_read_ahead(trace, path, request)
-        print(json.dumps({'event': 'encoder_device_reuse' if encoder_on_gpu(clip) else 'encoder_device_load_start'}), flush=True)
-        tick = time.perf_counter()
-        import comfy.model_management as memory
-        if current.get('need') is not None:
-            # The native planner keeps 0.8 GiB beside the reserve; leave this attempt's room.
-            memory.EXTRA_RESERVED_VRAM = max(memory.EXTRA_RESERVED_VRAM, current['need'] - int(.8 * 2**30))
-        result = native_load(*values, **kwargs)
-        torch.cuda.synchronize()
-        stop_read_ahead(trace)
-        if not encoder_cache_hit:
-            start_model_read_ahead(trace, request)
-        transfer_seconds[0] += time.perf_counter() - tick
-        phase('encoder_page_release', device_load_seconds=transfer_seconds[0])
-        # The checkpoint's pages are dead weight once its weights are on the
-        # device, and they are the encoder's whole host footprint. Measured on
-        # an H200 at three GPU budgets, the split of the encoder's own resident
-        # memory after this load:
-        #
-        #   budget  6.45 GiB   7.82 GiB total = 5.88 mapped + 1.94 anonymous
-        #   budget  9.50 GiB  11.06 GiB total = 8.51 mapped + 2.54 anonymous
-        #   budget   120 GiB  17.85 GiB total = 15.00 mapped + 2.84 anonymous
-        #
-        # So the model's real hold is under 3 GiB and the rest is clean file
-        # cache the transfer walked through. A guard that credits clean pages
-        # sees past it, but a hard cgroup or commit limit does not wait for
-        # reclaim: a 10 GiB limit killed the encoder at 9.84 GiB with zero
-        # disk reads recorded. Advise those pages away, as the transformer's
-        # streamed reader already does for its own weights. Anything still
-        # mapped and needed refaults from an immutable read-only file; that
-        # costs a read, where keeping it costs the request.
-        #
-        # It has to be madvise on the mapping, not fadvise on the file:
-        # fadvise only drops pages no process maps, and a tensor maps these
-        # for as long as it exists. Advising the file moved the resident total
-        # by 0.00 GiB at all three budgets. Advising the mapping moved it from
-        # 7.82 to 2.33 GiB at the 6.45 GiB budget, 6.10 to 3.46 at 9.50, and
-        # 9.44 to 2.91 at 120 -- in every case down to the model's real hold
-        # plus 0.39 GiB of mapping.
         from .encoder_checkpoint import release_mapped_pages
         released = release_mapped_pages(checkpoint_paths)
         if released:
             print(json.dumps(dict(event='encoder_pages_released', **released)), flush=True)
-        if current.get('need') is not None:
-            # cudaMemGetInfo can promise room the WDDM budget does not have; check what is
-            # really free and move weights back to host memory until the forward fits.
-            room = make_room(clip.patcher, torch, current['need'], reader, budget_bytes)
-            loading.setdefault('encoder_workspace', []).append(dict(current['plan'], mode=current['mode'], **room))
-        guard.arm()
-        from .encoder_memory import snapshot
-        phase('encoder_compute', load_seconds=load_seconds, device_load_seconds=transfer_seconds[0],
-              gpu=snapshot(torch, clip, memory, windows_memory=True))
+        loading.setdefault('encoder_workspace', []).append(details)
+        phase('encoder_compute', load_seconds=load_seconds, gpu=snapshot(torch, clip, windows_memory=True))
         print(json.dumps({'event': 'encoder_compute_start'}), flush=True)
         if not encoder_cache_hit:
-            start_layer_window(trace, clip, path)
-        return result
-    @contextmanager
-    def attempt(index, failure):
-        # Room is planned against what this device can give the encoder with none of its weights loaded.
-        capacity = dedicated_room(torch, reader, budget_bytes) + int(clip.patcher.loaded_size())
-        mode, need, details = plan(workspace, size, capacity, index, current.get('mode') if failure else None)
-        current.update(mode=mode, need=need, plan=details)
-        from .encoder_lowmem import low_memory
-        if mode == 'blocks':
-            phase('encoder_low_memory', **details)
-            context = low_memory(clip.cond_stage_model, LOW_MEMORY_CHUNK)
-        elif size['sequence'] >= WHOLE_BLOCK_TOKENS:
-            # One block: the whole sequence at once, without the native dense T x T mask.
-            context = low_memory(clip.cond_stage_model, 1 << 30)
-        else:
-            context = nullcontext()
-        from .encoder_precision import bf16_language_model
-        try:
-            # BF16, as the official pipeline runs this encoder (ComfyUI's base runs it in FP32).
-            with context, bf16_language_model(clip.cond_stage_model):
-                yield
-            workspace.learn(mode, size, guard.used(), spilled=guard.spill is not None)
-        except SharedMemorySpill as error:
-            workspace.learn(mode, size, error.used_bytes, spilled=True)
-            raise
-        finally:
-            guard.disarm()
-
-    # A fresh worker after a lost CUDA context (see encoder_retry) leaves the checkpoint's
-    # read-only pages unregistered and one more GiB of the card free. Values do not change.
-    register = request.get('readonly_registration') is not False
-    extra_reserve = request.get('extra_reserve_gib')
-    if type(extra_reserve) in (int, float) and extra_reserve > 0:
-        import comfy.model_management as _reserve_manager
-        _reserve_manager.EXTRA_RESERVED_VRAM += int(extra_reserve * 2**30)
-        loading['extra_reserve_gib'] = float(extra_reserve)
-    loading['readonly_registration'] = register
-    clip.load_model = timed_load
+            # On a slow drive the video model's files are read while the encoder computes. Once per request: a
+            # retry's placement closes the reader above and does not start it again (it is recorded as stopped).
+            start_model_read_ahead(trace, request)
     try:
-        from .encoder_memory import encode_with_recovery
-        from .encoder_pinning import readonly_pinning
-        import comfy.model_management as memory
-        from .encoder_progress import layer_progress
-        with readonly_pinning(torch, memory, nonlocal_reserve_bytes=_reserve(resident), register=register), \
-                layer_progress(clip.cond_stage_model):
-            encoded, attempts = encode_with_recovery(clip, tokens, memory, torch, phase, max_attempts=4,
-                                                     attempt=attempt)
+        phase('encoder_device_load', load_seconds=load_seconds)
+        if not encoder_cache_hit:
+            start_read_ahead(trace, path, request)
+        encoded, attempts = encode_with_recovery(
+            clip, tokens, torch, phase, workspace=workspace, reader=reader, guard=guard, budget_bytes=budget_bytes,
+            pin_bytes=pin_bytes, on_placed=on_placed, reserve_bytes=retry_reserve, room_cap_bytes=room_cap)
+        stop_read_ahead(trace)
         loading['encoder_attempts'] = attempts
         if early_reference is not None:
-            # Reuse this loaded Qwen instance, its precision and recovery policy.
+            # Reuse this loaded Qwen instance and its recovery policy.
             # Re-tokenize: removing visual rows alone does not remove VL features.
             from .media_encoding import engine_audio_tags, reference_options
             extra_started = time.perf_counter()
             for step, stage_media in stages[1:]:
                 stage_options = reference_options(normalized, media_kwargs, step)
-                tokens = clip.tokenize(engine_audio_tags(prompt, stage_options.get('minimax_ref_items')), **stage_options)
-                size = input_size(tokens)
-                current.clear()
-                with readonly_pinning(torch, memory, nonlocal_reserve_bytes=_reserve(resident), register=register), \
-                        layer_progress(clip.cond_stage_model, 'encoder_compute_reference'):
-                    stage_encoded, stage_attempts = encode_with_recovery(
-                        clip, tokens, memory, torch, phase, max_attempts=4, attempt=attempt)
+                tokens = text_encoder.tokenize(clip, engine_audio_tags(prompt, stage_options.get('minimax_ref_items')),
+                                               ref_items=stage_options.get('minimax_ref_items'))
+                stage_encoded, stage_attempts = encode_with_recovery(
+                    clip, tokens, torch, phase, workspace=workspace, reader=reader, guard=guard,
+                    budget_bytes=budget_bytes, pin_bytes=pin_bytes, on_placed=on_placed, reserve_bytes=retry_reserve, room_cap_bytes=room_cap)
                 stage_task = task_for(stage_media)
                 stage_value = to_cache(stage_encoded, prompt, task=stage_task)
                 stage_value['task'] = stage_task
@@ -666,16 +540,12 @@ def _encode(args, request, resident, trace):
         # Finish async forward work at the existing conditioning boundary, so
         # it is not attributed to packing/saving on the host.
         torch.cuda.synchronize()
-        from .encoder_memory import release_cast_buffers, snapshot
-        loading['cast_buffers'] = release_cast_buffers(memory, torch)
-        phase('encoder_conditioning_pack', gpu=snapshot(torch, clip, memory, windows_memory=True))
+        phase('encoder_conditioning_pack', gpu=snapshot(torch, clip, windows_memory=True))
     finally:
-        del clip.load_model
         stop_layer_window(trace)
         guard.disarm()
         if reader is not None:
             reader.close()
-    del timed_load, native_load, attempt
     del tokens
     task = 'fl2va' if images is not None else 'ref2va' if request.get('h3_image_references') else task
     value = to_cache(encoded, prompt, task=task)
@@ -687,13 +557,13 @@ def _encode(args, request, resident, trace):
     if request.get('release_gpu') and resident is not None:
         # The caller (a picture request) runs a different model next and needs the card: the encoder leaves
         # the GPU, staying resident in host memory when that fits, else it is dropped.
-        import comfy.model_management as _memory
         from .resident_models import GiB as _GiB
         from .resident_models import gpu_bytes as _gpu_bytes
         # The weights copy back to host memory beside the picture model's own host weights (about 21 GiB).
         if resident.ram_fits(_gpu_bytes(clip) + 21 * _GiB + 8 * _GiB):
-            _memory.unload_all_models()
-            _memory.soft_empty_cache()
+            from .resident_models import release_encoder
+            release_encoder(clip)
+            gpu_memory.empty_cache()
             print(json.dumps({'event': 'encoder_left_gpu', 'kept_in_ram': True,
                               'gpu_allocated_gib': round(torch.cuda.memory_allocated() / _GiB, 2),
                               'gpu_reserved_gib': round(torch.cuda.memory_reserved() / _GiB, 2)}), flush=True)
@@ -702,28 +572,23 @@ def _encode(args, request, resident, trace):
             # The local reference would keep the weights on the card.
             clip = None
             import gc as _gc
-            _memory.unload_all_models()
             _gc.collect()
-            _memory.soft_empty_cache()
+            gpu_memory.empty_cache()
             print(json.dumps({'event': 'encoder_left_gpu', 'kept_in_ram': False,
                               'gpu_allocated_gib': round(torch.cuda.memory_allocated() / _GiB, 2),
                               'gpu_reserved_gib': round(torch.cuda.memory_reserved() / _GiB, 2)}), flush=True)
     elif request.get('empty_cache') and resident is not None:
         # The encoder stays on the card for the next picture; the picture plans with the working memory it used.
-        import comfy.model_management as _memory
-        _memory.soft_empty_cache()
+        gpu_memory.empty_cache()
     # Keyframe and reference-media encoding read the drive themselves.
     stop_model_read_ahead(trace)
     keyframe_metrics = {}
     if images is not None:
         phase('keyframe_vae')
         import gc
-        import comfy.model_management
         del clip, encoded, vision_kwargs
-        if resident is None:
-            comfy.model_management.unload_all_models()
         gc.collect()
-        comfy.model_management.soft_empty_cache()
+        gpu_memory.empty_cache()
         from .input_cache import digest
         from .media_encoding import _latent_cache, _cached_latent, _remember_latent, make_latent_cache_key
         # Only a request that names a cache root caches; profiling runs stay uncached.
@@ -782,7 +647,7 @@ def _encode(args, request, resident, trace):
             keyframe_metrics['keyframe_vae_encode_seconds'] = time.perf_counter() - vae_started
             del vae
             gc.collect()
-            comfy.model_management.soft_empty_cache()
+            gpu_memory.empty_cache()
         else:
             print(json.dumps({'event': 'keyframe_vae_cache_hit'}), flush=True)
             keyframe_metrics['keyframe_vae_load_seconds'] = 0.
@@ -795,12 +660,9 @@ def _encode(args, request, resident, trace):
     if normalized is not None:
         phase('media_vae')
         import gc
-        import comfy.model_management
         del clip, encoded, vision_kwargs, media_kwargs
-        if resident is None:
-            comfy.model_management.unload_all_models()
         gc.collect()
-        comfy.model_management.soft_empty_cache()
+        gpu_memory.empty_cache()
         from .paths import add_vdn
         add_vdn()
         from .media_encoding import encode_latents
@@ -827,7 +689,7 @@ def _encode(args, request, resident, trace):
                'resident_encoder_cache_hit': encoder_cache_hit,
                'resident_encoder_gpu_ready_at_start': gpu_ready_at_start,
                'encoder': str(Path(path).resolve()), 'precision': 'native shared NVFP4 checkpoint',
-               'initial_device': 'cpu', 'reserve_vram_gib': reserve_gib,
+               'initial_device': 'cpu', 'room_cap_bytes': room_cap,
                'load_seconds': load_seconds, 'work_seconds': time.perf_counter() - started,
                'prompt_encode_seconds': prompt_encode_seconds, **keyframe_metrics,
                'tokenize_seconds': tokenize_seconds,

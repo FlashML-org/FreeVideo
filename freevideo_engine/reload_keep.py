@@ -84,8 +84,8 @@ def token_of(body):
 
 def register():
     from aiohttp import web
-    from server import PromptServer
-    server = PromptServer.instance
+    from . import host
+    server = host.server()
     if server is None or getattr(server, '_freevideo_reload_keep', None) is not None:
         return
     kept = server._freevideo_reload_keep = Kept()

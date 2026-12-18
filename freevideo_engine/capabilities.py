@@ -59,8 +59,11 @@ def _fast_mode_listing(machine):
         # download size and, on cards where FP8 is the faster arithmetic (purpose 'fast-level'), that cost too.
         switch = machine.get('model_switch')
         if switch:
-            return dict(listed=False, unlisted_reason='engine', needs='int8_model', download_bytes=switch['download_bytes'],
-                        int8_slower=switch['purpose'] == 'fast-level')
+            listing = dict(listed=False, unlisted_reason='engine', needs='int8_model', download_bytes=switch['download_bytes'],
+                           int8_slower=switch['purpose'] == 'fast-level')
+            if switch.get('fast_bytes'):
+                listing['fast_bytes'] = switch['fast_bytes']
+            return listing
         return dict(listed=False, unlisted_reason='engine')
     return dict(listed=True, unlisted_reason=None)
 
@@ -71,7 +74,9 @@ def _model_switch(value):
             or value.get('purpose') not in ('faster', 'fast-level') or type(value.get('download_bytes')) is not int
             or value['download_bytes'] < 0):
         return None
-    return dict(status=value['status'], purpose=value['purpose'], download_bytes=value['download_bytes'])
+    fast = value.get('fast_bytes')
+    return dict(status=value['status'], purpose=value['purpose'], download_bytes=value['download_bytes'],
+                fast_bytes=fast if type(fast) is int and fast > 0 else 0)
 # WholeVideoProgress.for_request starts an ordinary new-prompt request with
 # these flags. Unobserved encoder/model residency stays cold; compilation is
 # unknown (the prior's half-cold default), even later in the same session.
@@ -311,7 +316,9 @@ def _machine(machine, in_use=None):
                 # A record from before either was saved has neither, and is judged by the card's name as before.
                 vendor=str(machine['gpu_vendor']).casefold() if machine.get('gpu_vendor') else None,
                 cuda_missing='cuda_version' in observed and not observed['cuda_version'],
-                model_switch=None if mac or precision == 'int8' else _model_switch(machine.get('model_switch')))
+                model_switch=None if mac or precision == 'int8' else _model_switch(machine.get('model_switch')),
+                # The first Fast request still prepares the adapter (comfy_capabilities reads it; fast_tier.setup_owed).
+                fast_setup_owed=machine.get('fast_setup_owed') is True)
 
 
 def _request(width, height, frames, steps, two_pass, task='t2va', refine=3,
@@ -478,6 +485,46 @@ def _whole_records(records, request, adapters):
                  or (valid_reference_rows(r.get('reference_rows')) and r['reference_rows'] == rows))]
 
 
+def _idle_from_records(machine, records, version):
+    """What the machine's recent runs found already in use; the plans start from it."""
+    if machine['system'] not in ('Windows', 'Linux') or machine['mac']:
+        return False
+    idle = _local_in_use(machine, records, version)
+    if idle is None:
+        return False
+    machine.update(idle_in_use=idle, vram_free=machine['vram'] - idle['vram'],
+                   ram_available=machine['ram'] - idle['ram'])
+    return True
+
+
+def _request_estimate(hardware, request, records, adapters, params, ratio, version):
+    """One planned request's time: this machine's own runs of exactly it, else the model times its calibration."""
+    request['lora_count'] = int(adapters)
+    prior = predict_prior(hardware, request, TYPICAL_FLAGS, params)
+    weights = {k: prior['stages'][k]['seconds'] for k in STAGES}
+    matches = _whole_records(records, request, adapters)
+    local = (stage_forecast(matches, request, TYPICAL_FLAGS, weights, version=version)
+             if matches else {})
+    return local.get('seconds', prior['total']['seconds'] * ratio)
+
+
+def request_seconds(machine, records, *, width, height, frames, steps, two_pass, adapters=False,
+                    step_cache=None, upscale=2, version=None):
+    """The grid's time for one text-to-video request (the figure on Generate's key), or None where it has none."""
+    machine = _machine(machine)
+    if machine is None:
+        return None
+    records = _recent(records)
+    _idle_from_records(machine, records, version)
+    request, _, _ = _admit(machine, width, height, frames, steps, two_pass, step_cache=step_cache, upscale=upscale)
+    if request is None:
+        return None
+    params, hardware = _params(None), _forecast_hardware(machine)
+    calibration = _calibration(machine, hardware, records, params, version)
+    return _request_estimate(hardware, request, records, adapters, params,
+                             calibration['ratio'] if calibration else 1., version)
+
+
 def build(machine, records, *, aspect='16:9', size=None, task='t2va', adapters=False, version=None,
           in_use=None, longest_wait_seconds=None, references=None):
     """Return selectable whole seconds and the separate legal-frame boundary.
@@ -490,12 +537,8 @@ def build(machine, records, *, aspect='16:9', size=None, task='t2va', adapters=F
         return dict(UNAVAILABLE)
     records = _recent(records)
     idle_basis = 'local' if in_use is not None and not machine['mac'] else 'default'
-    if in_use is None and machine['system'] in ('Windows', 'Linux') and not machine['mac']:
-        idle = _local_in_use(machine, records, version)
-        if idle is not None:
-            machine.update(idle_in_use=idle, vram_free=machine['vram'] - idle['vram'],
-                           ram_available=machine['ram'] - idle['ram'])
-            idle_basis = 'local'
+    if in_use is None and _idle_from_records(machine, records, version):
+        idle_basis = 'local'
     if task not in TASKS or type(adapters) is not bool:
         raise ValueError('Unsupported task or adapters flag.')
     references = normalize_references(task, references)
@@ -517,13 +560,7 @@ def build(machine, records, *, aspect='16:9', size=None, task='t2va', adapters=F
     basis = 'local' if calibration else 'same_model' if fitted else 'near_model'
 
     def estimate(request):
-        request['lora_count'] = int(adapters)
-        prior = predict_prior(hardware, request, TYPICAL_FLAGS, params)
-        weights = {k: prior['stages'][k]['seconds'] for k in STAGES}
-        matches = _whole_records(records, request, adapters)
-        local = (stage_forecast(matches, request, TYPICAL_FLAGS, weights, version=version)
-                 if matches else {})
-        return local.get('seconds', prior['total']['seconds'] * ratio)
+        return _request_estimate(hardware, request, records, adapters, params, ratio, version)
 
     def rows(steps, two_pass, step_cache, upscale, fast_mode=None):
         times, codes, slow_by, maxima, frame_maxima, limits = [], [], [], [], [], []
@@ -566,6 +603,10 @@ def build(machine, records, *, aspect='16:9', size=None, task='t2va', adapters=F
     fast = _fast_mode_listing(machine)
     if fast['listed']:
         fast.update(rows(FAST2_STEPS, False, None, 2, fast_mode='fast2'))
+        # The page adds these seconds and says "includes first-time setup" until the adapter's folder is built.
+        from .fast_tier import SETUP_SECONDS
+        fast['setup_owed'] = machine.get('fast_setup_owed') is True
+        fast['setup_seconds'] = SETUP_SECONDS if fast['setup_owed'] else 0
         # Where a length does not fit: the light level instead, or the longest length that fits at this size (never
         # shortened without being asked). The page shows the light level only where it fits that size and length.
         fast['shorten_seconds'] = list(fast['max_seconds'])

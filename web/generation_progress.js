@@ -2,7 +2,7 @@
 import { pageLanguage } from './i18n.js';
 import { BUSY_TASKS } from './busy_tasks.js';
 import { saveReport, reportIssue, showReportTip, focusReportTip, REPORT_GONE, reportFetchError } from './report_issue.js';
-import { issueWithAsk } from './issue_button.js';
+import { issueButton } from './issue_button.js';
 import { previewStyle, loadPreviewStyle, onPreviewStyle, hintWanted, markHintSeen, sheetLayout } from './preview_style.js';
 const css = document.createElement('link');
 css.rel = 'stylesheet'; css.href = new URL('./generation_progress.css', import.meta.url).href;
@@ -35,9 +35,9 @@ const SUBACTIVITY = {
     lines: ['Drawing lines from the reference video', '正在把参考视频转成线稿'],
     load: ['Loading the video model', '正在载入视频模型'],
     // A Mac second pass waiting up to a minute for memory other processes give back (macos_stages.fitting_compute).
-    memory_wait: ['Waiting for free memory before the second pass', '正在等待可用内存，随后开始二采'],
+    memory_wait: ['Waiting for free memory before the second pass', '正在等待可用内存，随后开始第二遍'],
     // A stopped video made again from the first pass its folder kept (stopped_run).
-    first_kept: ['Using the first pass already done, continuing with the second pass', '沿用上次已完成的一采，接着做二采'],
+    first_kept: ['Using the first pass already done, continuing with the second pass', '沿用上次已完成的第一遍，接着做第二遍'],
     first: ['Running the first step (it takes longer the first time a size is used or after an update)',
         '正在进行第一步（首次使用这个尺寸或更新后，第一步要多花一些时间）'],
     upscale: ['Upscaling the video', '正在放大画面'],
@@ -53,7 +53,7 @@ const SAMPLING_NAME = {
     pass2: ['Generating video', '正在生成视频', 'Step', '正在生成 · 第 '],
     preview: ['Generating a preview', '正在生成预览', 'Step', '正在生成 · 第 '],
 };
-const SAMPLING_PASS = {first: ['first pass', '一采'], pass2: ['second pass', '二采'], preview: ['preview', '预览']};
+const SAMPLING_PASS = {first: ['first pass', '第一遍'], pass2: ['second pass', '第二遍'], preview: ['preview', '预览']};
 const SUBACTIVITY_LABELS = {
     'Extracting depth from the reference video': 'depth', 'Drawing lines from the reference video': 'lines',
     'Starting generation process': 'start', 'Starting text encoder': 'libraries',
@@ -129,7 +129,7 @@ const STALL_SECONDS_BY_PHASE = Object.freeze({
 // Normal stage sentences keep the sampling step or a download's size and speed.
 // After 15 s of engine silence SUBACTIVITY names the work without counts.
 // Raw engine labels and internal units remain available in the report.
-// Stage words the product already uses: settings say 一采 / 二采, results say 解码.
+// Stage words the product already uses: settings say 第一遍 / 第二遍, results say 解码.
 const ACTIVITY = {
     prepare: ['Preparing', '正在准备'],
     describe: ['Writing part prompts', '正在写各段提示词'],
@@ -178,7 +178,7 @@ const COUNTED_STAGES = new Set(['video', 'media', 'weight_pin', 'weight_read',
 // Whole sentences with both numbers: a language whose nouns change with the number writes plural forms for them.
 const COUNT_UNITS = {frames: ['{done} / {total} frames', '{done} / {total} 帧'], layers: ['{done} / {total} layers', '{done} / {total} 层'],
     files: ['{done} / {total} files', '{done} / {total} 个文件'], chunks: ['{done} / {total} parts', '{done} / {total} 段']};
-const size = (bytes, unit) => (bytes / (unit === 'GiB' ? 2**30 : 2**20)).toFixed(1);
+const size = (bytes, unit) => (bytes / (unit === 'GB' ? 2**30 : 2**20)).toFixed(1);
 // Asked for two passes with a first pass other than 8 steps: the engine ran one pass.
 const ranOnePass = plan => plan.requested === true && plan.enabled === false && plan.preview !== true
     && Number.isInteger(plan.base_steps) && plan.base_steps > 0 && plan.base_steps !== 8;
@@ -190,7 +190,7 @@ function activityLabel(message, t, plan = {}, secondPass = false, references = f
     const done = valid(message.done) ? Math.min(message.done, message.total) : 0;
     let detail;
     if (message.unit === 'bytes') {
-        const unit = message.total >= 2**30 ? 'GiB' : 'MiB';
+        const unit = message.total >= 2**30 ? 'GB' : 'MB';
         detail = `${size(done, unit)} / ${size(message.total, unit)} ${unit}`;
     } else if (COUNT_UNITS[message.unit]) {
         detail = t(...COUNT_UNITS[message.unit], {done, total: message.total});
@@ -211,12 +211,12 @@ function baseActivityLabel(message, t, plan = {}, secondPass = false, references
     if (download) {
         const detail = [];
         if (valid(message.total) && message.total > 0) {
-            const unit = message.total >= 2**30 ? 'GiB' : 'MiB';
+            const unit = message.total >= 2**30 ? 'GB' : 'MB';
             const done = valid(message.done) ? Math.min(message.done, message.total) : 0;
             detail.push(`${size(done, unit)} / ${size(message.total, unit)} ${unit}`);
             if (valid(message.bytes_per_second) && message.bytes_per_second > 0) {
                 const speed = message.bytes_per_second / 2**20;
-                detail.push(`${speed >= 10 ? Math.round(speed) : speed.toFixed(1)} MiB/s`);
+                detail.push(`${speed >= 10 ? Math.round(speed) : speed.toFixed(1)} MB/s`);
             }
         }
         // The sentence, then its size and speed: the parts the stage line keeps whole (see renderLabel).
@@ -237,7 +237,7 @@ function baseActivityLabel(message, t, plan = {}, secondPass = false, references
         if (!ranOnePass(plan)) return named('prepare');
         const n = plan.base_steps;
         return {key: 'prepare', text: t('The faster second pass needs 8 first-pass steps. This video uses a single {n}-step pass.',
-            '只有一采为 8 步时才会使用二采加速，这次按 {n} 步只采样一遍。', { n })};
+            '只有第一遍为 8 步时才会使用第二遍加速，这次按 {n} 步只采样一遍。', { n })};
     }
     if (phase === 'recovery') return message.retry?.reuse_sampling === true ? named('decode')
         : message.retry?.reuse_first_pass === true ? steps('pass2', 'pass2') : named('prepare');
@@ -247,8 +247,8 @@ function baseActivityLabel(message, t, plan = {}, secondPass = false, references
     if (message.stage === 'latent_upscale' || phase === 'latent_upscale')
         return {key: 'upscale', text: Number.isInteger(second?.width) && Number.isInteger(second?.height)
             ? t('Second pass · upscaling to {width} × {height}',
-                '二采 · 放大到 {width} × {height}', { width: second.width, height: second.height })
-            : t('Second pass · upscaling', '二采 · 放大')};
+                '第二遍 · 放大到 {width} × {height}', { width: second.width, height: second.height })
+            : t('Second pass · upscaling', '第二遍 · 放大')};
     // The kept first pass is reported as a sampling event, so its sentence comes before the step counts.
     if (message.label === SUBACTIVITY.first_kept[0]) return {key: 'upscale', text: t(...SUBACTIVITY.first_kept)};
     if (phase === 'sampling' || phase === 'refinement' || message.stage === 'preview_mismatch') {
@@ -265,7 +265,7 @@ function baseActivityLabel(message, t, plan = {}, secondPass = false, references
         if (twoPass && plan.preview) return steps('preview', 'preview', step, count);
         const sampling = steps('pass1', twoPass ? 'first' : 'single', step, count);
         if (!twoPass && ranOnePass(plan))
-            sampling.text += t(' (single pass; the faster second pass needs 8 first-pass steps)', '（只采样一遍；二采加速需一采 8 步）');
+            sampling.text += t(' (single pass; the faster second pass needs 8 first-pass steps)', '（只采样一遍；第二遍加速需第一遍 8 步）');
         return sampling;
     }
     const key = labelActivities.get(message.label) || {
@@ -273,7 +273,7 @@ function baseActivityLabel(message, t, plan = {}, secondPass = false, references
         load: 'load', decode: 'decode', save: 'save',
     }[phase] || labelActivities.get(message.stage);
     if (!key) return null;
-    if (key === 'refine') return {key: 'upscale', text: t('Second pass · upscaling', '二采 · 放大')};
+    if (key === 'refine') return {key: 'upscale', text: t('Second pass · upscaling', '第二遍 · 放大')};
     // Named encoder and post-sampling events stay distinct, even before a pause.
     const substage = SUBACTIVITY_LABELS[message.label] || (key === 'reference' ? 'reference' : null);
     if (substage) return {key: ['prompt', 'combined', 'reference'].includes(key) ? 'encode' : key,
@@ -299,12 +299,23 @@ function retryText(retry, t) {
         : t('{reason}; retrying in a mode that uses less memory.', '{reason}，正在换一种更省内存的运行方式重试。', values);
 }
 
+// The part used of a reference whose start was chosen: where it begins and ends, in seconds.
+function trimSpan(row) {
+    const round = value => String(Math.round(value * 10) / 10);
+    return { from: round(Number(row.start)), to: round(Number(row.start) + Number(row.used_seconds)) };
+}
+
 function trimStatus(rows, t) {
     if (!rows.length) return '';
     const kinds = new Set(rows.map(row => row.kind));
     const video = kinds.size === 1 && kinds.has('video'), audio = kinds.size === 1 && kinds.has('audio');
     const many = rows.length > 1;
     const values = { seconds: Number(rows[0].used_seconds).toFixed(1) };
+    if (rows.some(row => row.start > 0)) {
+        if (many) return t('The chosen part of each long reference is used, {seconds}\u00a0s each.', '较长的参考素材各取了所选的 {seconds}\u00a0秒。', values);
+        return video ? t('Used {from}–{to}\u00a0s of the reference video.', '参考视频取了 {from}–{to}\u00a0秒。', trimSpan(rows[0]))
+            : t('Used {from}–{to}\u00a0s of the reference audio.', '参考音频取了 {from}–{to}\u00a0秒。', trimSpan(rows[0]));
+    }
     // Each case whole: which material, one or several.
     if (video) return many
         ? t('The reference videos are longer than the output, so only the first {seconds}\u00a0s of each is used.', '参考视频比生成的视频长，只使用了每段的前 {seconds}\u00a0秒。', values)
@@ -387,6 +398,10 @@ export function referenceTrimText(row, t) {
     const name = Number.isInteger(row?.number) ? `${kind} ${row.number}` : kind;
     const used = Number(row?.used_seconds).toFixed(1);
     const rule = t('(references are cut to the generated length, up to 15 s)', '（参考素材只取与生成视频等长的部分，最长 15 秒）');
+    if (row?.start > 0) return valid(row.seconds)
+        ? t('{name} is {seconds} s: used {from}–{to} s {rule}', '{name} 时长 {seconds} 秒，取了 {from}–{to} 秒{rule}',
+            { name, seconds: Number(row.seconds).toFixed(1), rule, ...trimSpan(row) })
+        : t('{name}: used {from}–{to} s {rule}', '{name}：取了 {from}–{to} 秒{rule}', { name, rule, ...trimSpan(row) });
     return valid(row?.seconds)
         ? t('{name} is {seconds} s: only its first {used} s were used {rule}',
             '{name} 时长 {seconds} 秒，已截取前 {used} 秒{rule}', { name, seconds: Number(row.seconds).toFixed(1), used, rule })
@@ -518,7 +533,7 @@ export function createDiagnosticReportControl(t, {api = null, fallback = null, t
             if (current === revision && gone) report.textContent = t(...REPORT_GONE);
             else if (current === revision) {
                 report.textContent = t('Report unavailable · retry', '报告暂不可用 · 重试');
-                problem = issueWithAsk(t, () => ({where: ['Diagnostic report', '诊断报告'], message: report.textContent}));
+                problem = issueButton(t, () => ({where: ['Diagnostic report', '诊断报告'], message: report.textContent}));
                 report.after(problem);
             }
         } finally { if (current === revision) report.disabled = gone; }

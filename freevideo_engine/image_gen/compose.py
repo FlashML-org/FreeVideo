@@ -98,7 +98,8 @@ def build(value, input_directory):
         raise ValueError('invalid_request')
     people = _check(value.get('people'))
     width, height = value.get('width'), value.get('height')
-    if any(type(v) is not int or not 256 <= v <= 2048 or v % 32 for v in (width, height)):
+    # No largest side here: the generate request this builds is kept within the model's area (image_model.within_most).
+    if any(type(v) is not int or v < 256 or v % 32 for v in (width, height)):
         raise ValueError('invalid_dimensions')
     text = value.get('scene') if isinstance(value.get('scene'), str) else ''
     directory = Path(input_directory).resolve()

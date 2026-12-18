@@ -92,7 +92,12 @@ def offer(root):
     fused = variant_cleanup.fused_lora_variants(root, catalog, current)
     release = 0 if fused else variant_cleanup.retire(root, catalog, current)['bytes']
     free = disk_space.free_bytes(root)
-    return dict(status='available' if free >= download + MARGIN else 'low-disk', purpose=purpose,
+    try:
+        from . import fast_pack
+        fast_bytes = sum(row['bytes'] for row in fast_pack.rows()) if purpose == 'fast-level' else 0
+    except (OSError, ValueError, KeyError):
+        fast_bytes = 0
+    return dict(status='available' if free >= download + MARGIN else 'low-disk', purpose=purpose, fast_bytes=fast_bytes,
                 architecture=hardware.architecture, gpu=hardware.gpu_name, current=current,
                 download_bytes=download, release_bytes=release, free_bytes=free,
                 required_bytes=download + MARGIN, lora_variants=fused, int8_checked=checked)
@@ -161,10 +166,9 @@ def unused(root, catalog, in_use):
 
 
 def default_runner(source, logs):
-    from .comfy_launcher_runtime import LauncherRunner
-    from .comfy_setup import Events
+    from .comfy_setup import Events, SetupRunner
     events = Events()
-    return LauncherRunner(source, events, logs), events
+    return SetupRunner(source, events, logs), events
 
 
 class ModelUpgrade:

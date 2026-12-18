@@ -400,12 +400,13 @@ def _restore_work(work, *, output_root, input_root=None):
 
 def register(server=None, *, input_root=None, output_root=None):
     """POST /freevideo/restore {file: an upload's path in the input folder} or {work: a library work}: read only.
-    The folders default to ComfyUI's input and output folders, read on each request."""
+    The folders default to the host's input and output folders (host.py: ComfyUI's, or FreeVideo's own page
+    service's), read on each request."""
     import asyncio
     from aiohttp import web
+    from . import host
     if server is None:
-        from server import PromptServer
-        server = PromptServer.instance
+        server = host.server()
     if server is None or getattr(server, '_freevideo_restore_registered', False):
         return
     server._freevideo_restore_registered = True
@@ -413,7 +414,7 @@ def register(server=None, *, input_root=None, output_root=None):
     def folders():
         if input_root is not None and output_root is not None:
             return input_root, output_root
-        import folder_paths
+        folder_paths = host.folders()
         return (input_root or folder_paths.get_input_directory(), output_root or folder_paths.get_output_directory())
 
     def reply(value, status=200):

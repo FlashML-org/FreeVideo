@@ -6,7 +6,6 @@
 // a running picture belongs to the page-wide job store (task_store.js), so leaving the page never stops it.
 import { api } from '../../scripts/api.js';
 import { isNetworkTypeError, connectionLostText } from './browser_extension.js';
-import { causeSentence, stopFailedText } from './user_message.js';
 import { closeDialog } from './motion.js';
 import { tabbables } from './a11y.js';
 import { holdNames, holdNamesIn } from './i18n.js';
@@ -16,7 +15,7 @@ import { openSetup } from './setup.js';
 import { feedbackButton, guideButton } from './feedback.js';
 import { createPromptEnhancer, imageBusyWhy } from './prompt_enhance.js';
 import { createExpandButton } from './editor_expand.js';
-import { issueWithAsk } from './issue_button.js';
+import { issueButton } from './issue_button.js';
 import { openStudio, showNodes } from './studio.js';
 import { openAutopilot, viewChanged, viewSwitch } from './view_navigation.js';
 import { wordmark } from './wordmark.js';
@@ -29,8 +28,6 @@ import { createLayout } from './image_view_layout.js';
 import { createPreviewScene } from './preview_scene.js?v=20261115-still';
 import { jobs, ACTIVE, IMAGE_BUSY } from './task_store.js';
 import { confirmStop, startJobSources } from './task_float.js';
-import { batchWords, createBatch, createStopGuard, imageOfWords, waitForEnd } from './image_batch.js';
-import { imageViewBatch } from './image_view_batch.js';
 import { el, icon, t, cn, tip, button, section, readStore, writeStore, mod } from './image_view_ui.js';
 import { IMAGE_MODELS, modelPicker, modelState, verifyText, pausedText } from './image_view_models.js';
 import { RANGES, RATIOS, areaRange, estimateSeconds, machineLimit, presetAt, ratioValue, sizePicker, sizeFor, sizeText, megapixels } from './image_view_size.js';
@@ -79,8 +76,9 @@ export function imageSize(ratio, tier = 'standard', same = null, model = '') {
     const side = areas[tier] || areas.standard;
     const scale = Math.sqrt(side * side / (w * h));
     const step = model === 'moss-image-sft' ? 16 : 32;
-    const round = value => Math.max(model === 'moss-image-sft' ? 256 : 32, Math.min(model === 'moss-image-sft' ? 2048 : Infinity, Math.round(value * scale / step) * step));
-    return {width: round(w), height: round(h)};
+    const round = value => Math.max(model === 'moss-image-sft' ? 256 : 32, Math.round(value * scale / step) * step);
+    const size = {width: round(w), height: round(h)};
+    return model === 'moss-image-sft' && size.width * size.height > RANGES[model].maxArea ? sizeFor(model, w / h, RANGES[model].maxArea) : size;
 }
 
 // Stands in for the engine until it answers (tests and the first skeleton): a flat picture after a short wait.
@@ -149,7 +147,6 @@ const STAGE_WORDS = {load: ['Loading the model', '加载模型'], text: ['Readin
 // time) and for the prompt history. The store files the picture even when this page is closed, so this listens
 // at the module, not the page.
 const meta = createMetaStore();
-const batchRemembered = new Set();
 if (typeof window !== 'undefined') window.addEventListener('freevideo-job-done', event => {
     const row = event.detail?.job;
     if (row?.kind !== 'image' || row.status !== 'done' || !row.result?.file) return;
@@ -162,13 +159,9 @@ if (typeof window !== 'undefined') window.addEventListener('freevideo-job-done',
     if (text) sessionPrompts.set(row.result.file, text);
     meta.set(row.result.file, {model: row.model || '', width: made.width, height: made.height, seconds, at: row.finished_at || Date.now(), references: row.meta?.withImages ? 1 : 0, ...source, ...(row.meta?.prompt_cut ? {prompt_cut: row.meta.prompt_cut} : {})});
     // An edit's words describe a change, not a picture: they stay out of the prompt history.
-    // A batch's words are remembered once, by its first picture that is made.
-    const batchId = row.meta?.batch?.id;
-    if (!row.meta?.source && !(batchId && batchRemembered.has(batchId))) {
-        writeStore(HISTORY_KEY, rememberPrompt(readStore(HISTORY_KEY, []), text, {model: row.model || ''}));
-        if (batchId) { batchRemembered.add(batchId); if (batchRemembered.size > 50) batchRemembered.delete(batchRemembered.values().next().value); }
-    }
-    if (row.meta?.fitted?.width && row.meta?.width && row.meta.fitted.width * row.meta.fitted.height < row.meta.width * row.meta.height) {
+    if (!row.meta?.source) writeStore(HISTORY_KEY, rememberPrompt(readStore(HISTORY_KEY, []), text, {model: row.model || ''}));
+    // A size made smaller for the model's own limit says nothing about what this machine can make.
+    if (row.meta?.fitted?.width && row.meta.fitted.reason !== 'model' && row.meta?.width && row.meta.fitted.width * row.meta.fitted.height < row.meta.width * row.meta.height) {
         const fitted = readStore(FIT_KEY, {}); fitted[row.model] = row.meta.fitted.width * row.meta.fitted.height; writeStore(FIT_KEY, fitted);
     }
 });
@@ -231,8 +224,6 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     const promptFor = file => promptOf[file] || sessionPrompts.get(file) || rows.find(r => r.file === file)?.prompt || '';
     // running: the job this page shows ({id} once the store has it); the job itself belongs to the store and outlives the page.
     let ratioChosen = !!sizes.ratio, running = null, failure = null, lastReport = null, alive = true, shownFile = '', started = 0, selecting = false, unwatch = null, asking = false;
-    // batchRun: the batch being made ({id, total, controller, cancelled}); batchEnd: what the last one said when it ended; stopGuard: a press just after Stop.
-    let batchRun = null, batchEnd = null; const stopGuard = createStopGuard();
     let pendingGenerate = false, fitted = null, undoNote = null, view = 'works', filter = 'all', query = '', sort = readStore('freevideo.imageView.sort', 'new');
     // compare: two or more works picked in the works column are compared on the stage ({files, total}); soloKey: the
     // selection whose compare was left for one picture (it comes back when the selection changes).
@@ -295,7 +286,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     const imageWhy = (line = false) => running ? imageBusyWhy(t, running.size, line) : '';
     // render() may run while the helper below is still being made.
     let refreshEnhancer = () => {};
-    const enhancer = createPromptEnhancer({node: enhancerNode, input: prompt, api, t, context: enhanceScene, setText: () => { render(); paintMentions(); }, issueButton: issueWithAsk, busyReason: imageWhy,
+    const enhancer = createPromptEnhancer({node: enhancerNode, input: prompt, api, t, context: enhanceScene, setText: () => { render(); paintMentions(); }, issueButton, busyReason: imageWhy,
         resolve: async ({references: ids, ...scene}) => {
             const media = [];
             for (const id of ids) {
@@ -367,9 +358,6 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     // Frame and size.
     const sizeGroup = section('size', {title: t('Frame & size', '画幅与尺寸'), iconName: 'size', fixed: true});
 
-    // Generation mode: one picture, or a batch (the count is read when Generate is pressed).
-    const batchGroup = imageViewBatch({onChange: () => { batchEnd = null; if (note.dataset.kind?.startsWith('batch')) { note.textContent = ''; note.dataset.kind = ''; } render(); }});
-
     // Seed: the video panel's own field and wording; empty draws a new seed for each picture, a number keeps it.
     const advGroup = section('advanced', {title: t('Advanced', '高级选项'), iconName: 'sliders', fixed: true});
     advGroup.element.classList.add('fv-image-advanced');
@@ -395,7 +383,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         describe: p => [holdNames(IMAGE_MODELS.find(m => m.id === p.model)?.short), p.ratio && p.ratio !== 'same' && RATIOS.includes(p.ratio) ? p.ratio : p.ratio && p.ratio !== 'same' ? t('Custom', '自定') : '', p.area ? `${megapixels(p.area)} MP` : '', p.prompt ? t('with prompt', '含提示词') : ''].filter(Boolean).join(' · ')});
     libGroup.body.append(library.element);
 
-    inputs.append(modelGroup.element, promptGroup.element, sizeGroup.element, batchGroup.element, advGroup.element, libGroup.element);
+    inputs.append(modelGroup.element, promptGroup.element, sizeGroup.element, advGroup.element, libGroup.element);
     inputs.addEventListener('fv-iv-section', event => { const box = event.target.closest('.fv-iv-sec'); if (box) { if (box.dataset.open === 'true') box.dataset.pinned = 'true'; else delete box.dataset.pinned; } render(); });
     scroll.append(inputs);
     const leftFoot = el('div', 'fv-iv-panel-foot fv-iv-gen-foot sgf-avoid');
@@ -547,7 +535,6 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             else { go.disabled = true; tip(go, t('Source', '来源'), t('The source is no longer in the creations', '来源作品已不在作品里')); }
             line.append(el('span', 'fv-iv-info-k', t('Source', '来源')), go); parts.push(line);
         }
-        if (!text) parts.push(el('p', 'fv-iv-info-none', t('Prompts are not kept in this browser; one shows while the page that made the image is open.', '提示词不保存在浏览器里，只在生成它的页面打开期间显示。')));
         if (text || drawn) {
             const acts = el('div', 'fv-iv-info-acts');
             const copy = button('fv-iv-text-btn', {iconName: 'copy', label: t('Copy prompt', '复制提示词'), name: t('Copy prompt', '复制提示词'), use: t('Copy the words this image was made from', '复制这张图的提示词')});
@@ -764,8 +751,6 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     // above Generate says so as a plain note and gives the folder on a line of its own, so the click is never silent;
     // opening it later clears that line. (The wording is the one the image history used before 0.6.0.)
     let folderNote = null;
-    // A failure said in the line above Generate that carries "Report a problem" (while the line still says it).
-    let reportNote = '', reportError = null;
     async function openFolder() {
         let answer;
         try { answer = await client.historyOpen?.(); } catch { answer = {opened: false}; }
@@ -776,12 +761,6 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             folderNote = {sentence, folder, text: folder ? `${sentence} ${folder}` : sentence};
             say(folderNote.text);
         } else if (folderNote && note.textContent === folderNote.text) { folderNote = null; say(''); }
-    }
-    // A line of parts joined by " · ": a part is kept whole on one line and the line breaks only at a dot (a part wider than the line still breaks inside).
-    function segments(text) {
-        const tx = el('span', 'fv-iv-slot-tx');
-        String(text).split(' · ').forEach((part, index) => { if (index) tx.append(' · '); tx.append(el('span', 'fv-iv-slot-seg', part)); });
-        return tx;
     }
     // The folder note's two lines. Its path breaks only where it does not fit (its spaces are shown unbreakable and
     // copied as plain spaces, so a copied path still works).
@@ -866,7 +845,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     // The sketch canvas: the current frame, its long side at most 1536; a sketch opens again with its strokes.
     function sketchTarget() { const s = size(), k = Math.min(1, 1536 / Math.max(s.width, s.height)); return {width: Math.max(256, Math.round(s.width * k / 32) * 32), height: Math.max(256, Math.round(s.height * k / 32) * 32)}; }
     async function drawSketch(record = null) {
-        if (cap_(model) === 0) { say(t('{short} does not take reference images; choose the other model', '{short} 不使用参考图，请换另一个模型', { short: model.short })); return; }
+        if (cap_(model) === 0) { say(t('{short} does not take reference images. Choose another model.', '{short} 不使用参考图，请换用其他模型。', { short: model.short })); return; }
         if (!record && references.length >= most()) { say(t('The reference slots are full; remove one', '参考图已满，先移除一张')); return; }
         let outcome;
         try {
@@ -919,7 +898,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             const cell = el('span', 'fv-image-reference fv-iv-ref'), use = el('button', 'fv-image-reference-use'), x = el('button', 'fv-image-reference-remove');
             cell.dataset.over = String(at >= cap_(model)); cell.dataset.edited = String(!!r.original);
             use.type = x.type = 'button';
-            tip(use, t('Edit', '编辑'), r.original ? t('{name}, edited. Crop or retouch it again', '{name}（已编辑）：继续裁剪或修图', { name: label(at + 1) }) : t('Crop or retouch {name}; it stays in its place', '裁剪或修图{name}，改完放回原位', { name: label(at + 1) }));
+            tip(use, t('Edit', '编辑'), r.original ? t('{name}, edited. Crop or retouch it again', '{name}（已编辑）：继续裁剪或修图', { name: label(at + 1) }) : t('Crop or retouch {name}; it stays in its place', '裁剪或修改{name}，改完放回原位', { name: label(at + 1) }));
             tip(x, t('Remove', '移除'), cell.dataset.over === 'true' ? t('{short} takes {limit}; remove this one', '{short} 最多 {limit} 张，请移除这张', { short: model.short, limit: cap_(model) }) : t('Take this image out', '去掉这张参考图'));
             x.append(icon('x'));
             const i = el('img'); i.src = r.url; i.alt = ''; i.draggable = false; use.append(i, el('b', '', String(at + 1)));
@@ -951,7 +930,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         refCount.textContent = cap_(model) && references.length >= cap_(model) ? t('Full', '已满') : '';
         refAdd.setAttribute('aria-disabled', String(!room));
         tip(refAdd, t('Reference images', '参考图'), room ? t('Add from creations, the library or this computer; or drop or paste', '从作品、素材库或电脑添加；也可拖入或粘贴') : '');
-        if (!room) refAdd.dataset.fvTipWhy = cap_(model) === 0 ? t('{short} does not take reference images; choose the other model', '{short} 不使用参考图，请换另一个模型', { short: model.short }) : t('The reference slots are full; remove one', '参考图已满，先移除一张'); else delete refAdd.dataset.fvTipWhy;
+        if (!room) refAdd.dataset.fvTipWhy = cap_(model) === 0 ? t('{short} does not take reference images. Choose another model.', '{short} 不使用参考图，请换用其他模型。', { short: model.short }) : t('The reference slots are full; remove one', '参考图已满，先移除一张'); else delete refAdd.dataset.fvTipWhy;
         refNote.textContent = info && cap_(model) === 0 && references.length ? t('{short} does not take reference images.', '{short} 不使用参考图。', { short: model.short }) : '';
         refNote.hidden = !refNote.textContent; holdNamesIn(refNote);
         refHeadAdd.hidden = true;
@@ -1064,8 +1043,8 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     const labelOf = file => { const m = meta.get(file); return [IMAGE_MODELS.find(x => x.id === m?.model)?.short, m?.width ? `${m.width} × ${m.height}` : '', m?.seconds ? t('{seconds} s', '{seconds} 秒', { seconds: m.seconds }) : ''].filter(Boolean).join(' · ') || t('Image', '图片'); };
     const runRow = () => running?.id ? jobs.get(running.id) : null;
 
-    // The note about a shortened prompt belongs to that result: once the words, the boxes or the model are changed, it is gone.
-    // It speaks of the model that made it and says to choose another, so with another chosen an older result says nothing.
+    // The note about a shortened prompt belongs to that result: once the words, the boxes or the model are changed, it is
+    // gone. It speaks of the model that made it and says to choose another, so with another chosen there is nothing to say.
     let cutShown = null;
     function cutNote() {
         const made = !running && meta.get(shownFile);
@@ -1081,23 +1060,6 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         const s = modelState(info, model.id), tooMany = over() > 0;
         let kind = '', parts = [], whole = false;
         if (note.textContent && folderNote && note.textContent === folderNote.text) { kind = 'note'; parts = folderParts(); }
-        else if (note.textContent && reportNote && note.textContent === reportNote) {
-            const said = reportNote, error = reportError;
-            kind = 'warn'; whole = true;
-            const body = el('div', 'fv-iv-slot-body');
-            body.append(el('span', 'fv-iv-slot-tx', said), issueWithAsk(t, () => ({where: ['Use as reference', '用作参考图'], message: error?.message ? `${said}\n${error.message}` : said}), {className: 'fv-iv-slot-report'}));
-            parts = [icon('warn'), body];
-        }
-        else if (note.textContent && note.dataset.kind?.startsWith('batch')) {
-            // What a finished batch says; with failures, the key that lists why.
-            const bad = note.dataset.kind === 'batch-warn';
-            kind = bad ? 'warn' : 'info'; parts = [icon(bad ? 'warn' : 'info'), segments(note.textContent)];
-            if (batchEnd?.failures?.length) {
-                const more = el('button', 'fv-btn fv-iv-slot-act', t('See why', '查看原因')); more.type = 'button'; more.setAttribute('aria-expanded', String(!why.hidden));
-                more.addEventListener('click', () => { openWhy(); more.setAttribute('aria-expanded', String(!why.hidden)); });
-                parts.push(more);
-            }
-        }
         else if (note.textContent) { kind = note.dataset.kind === 'busy' ? 'info' : 'warn'; parts = [icon(kind === 'info' ? 'clock' : 'warn'), el('span', 'fv-iv-slot-tx', note.textContent)]; }
         else if (tooMany) {
             kind = 'warn';
@@ -1115,7 +1077,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             kind = 'warn'; whole = true;
             // The sentence has the whole line and its button sits under it, in either language (image_view.css .fv-iv-slot-body).
             const body = el('div', 'fv-iv-slot-body');
-            body.append(el('span', 'fv-iv-slot-tx', said), issueWithAsk(t, () => ({where: ['Image model download', '图像模型下载'], message: said}), {className: 'fv-iv-slot-report'}));
+            body.append(el('span', 'fv-iv-slot-tx', said), issueButton(t, () => ({where: ['Image model download', '图像模型下载'], message: said}), {className: 'fv-iv-slot-report'}));
             parts = [icon('warn'), body];
         } else if (s.state === 'downloading' && s.paused) {
             // What the download waits for, and that the model row's Continue download runs it now.
@@ -1183,15 +1145,13 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     footWatch?.observe(leftFoot);
 
     function paintGo() {
-        const s = modelState(info, model.id), busy = !!running || !!batchRun, now = size(), est = estimateSeconds(meta.samples(), model.id, now.width * now.height);
+        const s = modelState(info, model.id), busy = !!running, now = size(), est = estimateSeconds(meta.samples(), model.id, now.width * now.height);
         go.className = 'fv-image-go fv-iv-go ' + (failure ? 'fv-image-go-quiet' : 'fv-primary');
         go.disabled = !!enhancer.reversing; if (go.disabled) tip(go, t('Writing the prompt', '正在生成提示词'), ''); go.dataset.state = busy ? 'running' : s.state === 'downloading' ? 'downloading' : (s.state === 'missing' || s.state === 'failed') ? 'install' : 'ready';
         goFill.style.setProperty('--p', String(s.state === 'downloading' ? s.fraction : 0));
         delete go.dataset.fvTipWhy;
         if (busy) {
-            // While a batch is still being added the key says how far it is; it is the Stop key all the same.
-            const adding = batchRun?.controller?.state(), sending = adding && adding.sending >= 0 ? adding.sending + 1 : 0;
-            goLabel.textContent = sending ? t('Adding {current}/{total}…', '正在添加 {current}/{total}…', {current: sending, total: adding.total}) : batchRun && !batchRun.controller ? t('Adding…', '正在添加…') : t('Stop', '停止'); goSub.textContent = '';
+            goLabel.textContent = t('Stop', '停止'); goSub.textContent = '';
             tip(go, t('Stop', '停止'), t('Cancel this image; asks first', '取消这一张，会先确认'));
         } else if (s.state === 'downloading') {
             goLabel.textContent = s.verifying ? verifyText(s) : s.paused ? t('Paused {percent}%', '已暂停 {percent}%', { percent: Math.floor(s.fraction * 100) })
@@ -1199,12 +1159,8 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             goSub.textContent = pendingGenerate ? t('then generates', '完成后生成') : '';
             tip(go, pendingGenerate ? t('Generates when installed', '安装完自动生成') : t('Generate when installed', '安装完再生成'), pendingGenerate ? t('Press to not generate after it', '再按一次取消自动生成') : t('Press to generate as soon as it is installed', '按下后，安装完成即自动生成'));
         } else if (s.state === 'missing' || s.state === 'failed') {
-            goLabel.textContent = t('Install and generate', '安装并生成'); goSub.textContent = s.total ? t('about {size} GB', '约 {size} GB', { size: (s.total / 1e9).toFixed(1) }) : '';
+            goLabel.textContent = t('Install and generate', '安装并生成'); goSub.textContent = s.total ? t('about {size} GB', '约 {size} GB', { size: (s.total / 2 ** 30).toFixed(1) }) : '';
             tip(go, t('Install and generate', '安装并生成'), t('Downloads {short}, then makes the image', '先下载 {short}，再生成图片', { short: model.short }), `${mod}+Enter`);
-        } else if (batchGroup.batch()) {
-            goLabel.textContent = t('Generate {count} images', '生成 {count} 张图片', {count: batchGroup.count()}); goSub.textContent = '';
-            tip(go, t('Generate {count} images', '生成 {count} 张图片', {count: batchGroup.count()}), t('Adds the images to the queue, each with a new seed', '把这些图片依次加入队列，每张使用新的种子'), `${mod}+Enter`);
-            if (!hasWords()) go.dataset.fvTipWhy = t('Describe the image first', '先写一句描述');
         } else {
             // The size is said once, on its own chip; Generate says only how long it may take.
             goLabel.textContent = t('Generate', '生成'); goSub.textContent = est ? t('about {est} s', '约 {est} 秒', { est }) : '';
@@ -1265,7 +1221,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         const custom = ratio !== 'same' && !RATIOS.includes(ratio) ? ratio : sizes.custom || null;
         sizer.paint({model: model.id, ratio, ref: references.length && firstRef() ? {url: references[0].url, ratio: ratioValue(firstRef())} : null, custom,
             area, size: sent, locked, limit, ratioValue: ratioValue(shapeOf())});
-        seedInput.disabled = busy || !!batchRun; batchGroup.lock(!!batchRun);
+        seedInput.disabled = busy;
         advGroup.meta.textContent = seedInput.value ? t('Seed {value}', '种子 {value}', { value: seedInput.value }) : '';
         paintGo(); paintSlot();
         drawStage();
@@ -1338,7 +1294,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             save.href = url; save.setAttribute('download', shownFile.slice(shownFile.lastIndexOf('/') + 1));
             const full = references.length >= most() || cap_(model) === 0;
             editThis.disabled = asReference.disabled = full;
-            const why = cap_(model) === 0 ? t('{short} takes no references; choose the other model', '{short} 不用参考图，请换另一个模型', { short: model.short }) : t('The reference slots are full; remove one', '参考图已满，先移除一张');
+            const why = cap_(model) === 0 ? t('{short} takes no reference images. Choose another model.', '{short} 不用参考图，请换用其他模型。', { short: model.short }) : t('The reference slots are full; remove one', '参考图已满，先移除一张');
             tip(editThis, t('Edit', '编辑'), t('Make a new version: it becomes Image 1', '以这张为图 1，描述要改的地方'));
             tip(asReference, t('Use as reference', '用作参考图'), t('Add it to the reference images', '加入参考图'));
             for (const b of [editThis, asReference]) { if (full) b.dataset.fvTipWhy = why; else delete b.dataset.fvTipWhy; }
@@ -1457,126 +1413,9 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         slot.classList.remove('fv-image-notice-flash'); void slot.offsetWidth; slot.classList.add('fv-image-notice-flash');
         strip.querySelector('.fv-image-reference[data-over=true] .fv-image-reference-remove')?.focus();
     }
-    // ── batch: one press makes several pictures (image_batch.js holds the rules) ──
-    // Every picture is sent to the engine's line at once; the engine makes them one by one and the page shows the one at work.
-    const newBatchId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => (byte % 36).toString(36)).join('');
-    // A failed picture as the failure card tells it: from the job's own record, or from the error that kept it from being sent.
-    function failureOf(entry, tierNow) {
-        const reason = entry.failure || {}, error = entry.error || {};
-        return {error: reason.code || error.code || entry.code || 'generation_failed', report_id: reason.report_id ?? error.report_id, stage: reason.stage ?? error.stage, step: reason.step ?? (error.code ? originStep(error, 'submit') : undefined),
-            error_type: error.code ? errorType(error) : undefined, fitted: reason.fitted ?? error.fitted, memory: reason.memory ?? error.memory, need: reason.need ?? error.need, other_usage: reason.other_usage ?? error.other_usage,
-            cause: reason.cause, misses: reason.misses, retryStandard: tierNow === 'high' && (reason.code || error.code) === 'no_memory'};
-    }
-    // The picture the page follows is the first one sent that has not ended; when it ends the next is followed.
-    let madeSeen = 0;
-    function paintBatch(state) {
-        if (!alive || !batchRun) return;
-        const open = state.pictures.filter(p => p.status === 'sent' && p.id).sort((a, b) => a.index - b.index)[0];
-        if (open && running?.id !== open.id) { running = {cancelled: false, id: open.id, batch: true}; follow(open.id); }
-        if (state.made !== madeSeen) { madeSeen = state.made; void loadWorks().then(() => { if (alive) { render(); drawWorks(); } }); }
-        render();
-    }
-    // What a finished batch leaves: its words in the status line, the list of what failed behind "See why".
-    function endBatch(state, tierNow) {
-        const words = batchWords(state, t);
-        batchEnd = words.text ? words : null;
-        if (words.halted) {
-            // The first two failed alike: the stage shows the second one's card, with the line that says why the rest was stopped.
-            const second = state.failures.find(f => f.index === 1) || state.failures.at(-1);
-            if (second) { failure = {...failureOf(second, tierNow), haltedLine: words.haltedLine}; renderFailure(); }
-        }
-        note.dataset.kind = words.failures.length ? 'batch-warn' : 'batch-ok';
-        say(words.text);
-        if (words.failures.length) batchEnd.tier = tierNow;
-    }
-    async function runBatch({seed, boxes, drawn, sentWords, fits}) {
-        const total = batchGroup.count(), sent = size(), withImages = references.length > 0, tierNow = tier, id = newBatchId(), loras = loraRow.value(model.id);
-        const run = batchRun = {id, total, controller: null, cancelled: false};
-        batchEnd = null; closeWhy(); madeSeen = 0;
-        say(''); note.dataset.kind = ''; failure = null; running = {cancelled: false, size: sent, batch: true};
-        render(); drawWorks(); progressLine.textContent = progressSub.textContent = ''; runReport.replaceChildren(); runReport.dataset.id = ''; doneReport.replaceChildren(); lastReport = null;
-        level.hidden = false; level.dataset.counted = 'false'; level.style.setProperty('--fv-progress', '0');
-        clearStep();
-        let state = null;
-        try {
-            if (!enhancerOff() && await enhancer.beforeGenerate() === false) { say(''); return; }
-            if (!alive || run.cancelled) return;
-            if (!fits()) { fits(); prompt.focus(); return; }
-            startJobSources();
-            const words = sentWords();
-            const controller = run.controller = createBatch({
-                count: total, firstSeed: seed, guard: stopGuard,
-                start: async (index, picture) => {
-                    // Each picture has its own copy of the references: the engine removes a picture's uploads when it ends.
-                    const names = [];
-                    try {
-                        for (const r of references.slice(0, cap_(model))) names.push(await client.upload(r.file));
-                        const batch = {id, index, total};
-                        const made = await jobs.submit('image', {prompt: words, ...sent, model: model.id, remember: true, images: names, seed: picture, ...(loras.length ? {loras} : {}), ...(boxes.length ? {layout: boxes} : {}), batch},
-                            {view: 'image', client, meta: {text: prompt.value, withImages, tier: tierNow, width: sent.width, height: sent.height, batch, ...(drawn ? {layout: drawn} : {})}});
-                        return {id: made.id};
-                    } catch (error) { if (names.length) void client.discardUploads?.(names).catch(() => {}); throw error; }
-                },
-                end: async picture => { const result = await waitForEnd(jobs, picture); try { jobs.markSeen(picture); jobs.dismiss(picture); } catch { /* already gone */ } return result; },
-                cancel: picture => jobs.cancel(picture),
-                onChange: paintBatch,
-            });
-            if (run.cancelled) return;
-            await controller.start();
-            state = controller.state();
-        } catch (error) {
-            if (alive) {
-                // Pictures already in the engine's line stay there; say how many were added.
-                const added = run.controller?.state().pictures.filter(p => p.id).length || 0;
-                note.dataset.kind = '';
-                say(added ? t('{added} of {total} images were added; the rest were not.', '已添加 {added}/{total} 张，其余未添加。', {added, total})
-                    : isNetworkTypeError(error) ? connectionLostText(t) : imageGenError(error?.code || 'generation_failed', info, t));
-            }
-        } finally {
-            if (batchRun === run) batchRun = null;
-            if (running?.batch) running = null;
-            unwatch?.(); unwatch = null; level.hidden = true; clearStep(); delete canvas.dataset.fvTaskId;
-            if (alive) {
-                if (state) endBatch(state, tierNow);
-                void loadWorks().then(() => { if (alive) { render(); drawWorks(); } });
-                render(); drawWorks();
-            }
-        }
-    }
-    // "See why": one line for each picture that failed; a press opens that picture's failure card on the stage.
-    const why = el('div', 'fv-iv-why'); why.hidden = true; why.setAttribute('role', 'list');
-    slot.before(why);
-    function closeWhy() { why.hidden = true; why.replaceChildren(); }
-    function openWhy() {
-        if (!why.hidden) { closeWhy(); return; }
-        why.replaceChildren(...(batchEnd?.failures || []).map(f => {
-            const row = el('button', 'fv-iv-why-row', t('Image {i}: {reason}', '第 {i} 张：{reason}', {i: f.place, reason: imageGenError(f.code, info, t)})); row.type = 'button'; row.setAttribute('role', 'listitem');
-            row.addEventListener('click', () => { failure = failureOf(f, batchEnd?.tier); closeWhy(); renderFailure(); render(); drawWorks(); });
-            return row;
-        }));
-        why.hidden = false;
-    }
-    // A batch started before the page was closed goes on without it. On coming back the pictures still to be made are followed in turn,
-    // and Stop takes out all that are left.
-    function resumeBatch(row) {
-        const mark = row?.meta?.batch;
-        if (!mark?.id || batchRun) return;
-        const run = batchRun = {id: mark.id, total: mark.total || 0, controller: null, cancelled: false, resumed: true};
-        const open = () => jobs.active({kind: 'image'}).filter(r => r.meta?.batch?.id === run.id).sort((a, b) => a.meta.batch.index - b.meta.batch.index);
-        run.open = open;
-        const off = jobs.subscribe(() => {
-            if (batchRun !== run) { off(); return; }
-            const next = open()[0];
-            if (!next) { off(); batchRun = null; if (running?.batch) running = null; unwatch?.(); unwatch = null; level.hidden = true; clearStep(); void loadWorks().then(() => { if (alive) { render(); drawWorks(); } }); render(); return; }
-            if (running?.id !== next.id) { running = {cancelled: false, id: next.id, batch: true}; follow(next.id); }
-            render();
-        }, {kind: 'image'});
-    }
     // ── run: tasks owns this block (job store) ──
     // Uploads and the prompt step stay with the page; once the worker has the job, the store follows it.
     async function generate() {
-        // A press just after Stop (a double click) starts nothing new; asked here, before anything is changed or added.
-        if (stopGuard.justStopped()) return;
         if (over()) { blockOver(); return; }
         if (seedInput.value !== '' && !seedNote.settle()) { advanced.open = true; return; }
         if (!seedInput.checkValidity()) { advanced.open = true; seedNote.say(t('Enter a whole number, or leave it empty', '请输入整数，或留空')); seedInput.focus(); return; }
@@ -1595,7 +1434,6 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         };
         if (!fits()) { prompt.focus(); return; }
         layoutOn = false;
-        if (batchGroup.batch()) { await runBatch({seed, boxes, drawn, sentWords, fits}); return; }
         say(''); note.dataset.kind = ''; failure = null; const sent = size(), mine = running = {cancelled: false, size: sent}, withImages = references.length > 0, tierNow = tier;
         render(); drawWorks(); progressLine.textContent = progressSub.textContent = ''; runReport.replaceChildren(); runReport.dataset.id = ''; doneReport.replaceChildren(); lastReport = null;
         level.hidden = false; level.dataset.counted = 'false'; level.style.setProperty('--fv-progress', '0');
@@ -1661,13 +1499,12 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         if (ACTIVE.has(row.status)) {
             const percent = Number.isFinite(row.percent) ? row.percent : 0;
             const words = row.status === 'cancelling' ? t('Stopping', '正在停止') : row.status === 'queued' || row.status === 'submitting' ? t('Waiting', '等待开始') : t(...(STAGE_WORDS[row.phase] || STAGE_WORDS.sample));
-            const place = row.meta?.batch ? imageOfWords(row.meta.batch.index, row.meta.batch.total, t) : '';
-            progressLine.textContent = [place, row.status === 'running' ? [words, `${Math.floor(percent * 100)}%`].join(' · ') : words].filter(Boolean).join(' · ');
+            progressLine.textContent = row.status === 'running' ? [words, `${Math.floor(percent * 100)}%`].join(' · ') : words;
             // The second line changes with every report, so the page never looks stuck; elapsed counts from the job's own start.
             const begun = row.started_at || row.created_at || Date.now();
             const waiting = Boolean(row.meta?.reconnecting);
             // While waiting, no estimate: nothing is being made until FreeVideo answers again.
-            progressSub.textContent = [row.meta?.batch ? t('This image', '本张') : '', `${t('Elapsed', '已用时')} ${duration((Date.now() - begun) / 1000)}`, waiting ? '' : imageRemainingText(row.eta_seconds, t)].filter(Boolean).join(' · ');
+            progressSub.textContent = [`${t('Elapsed', '已用时')} ${duration((Date.now() - begun) / 1000)}`, waiting ? '' : imageRemainingText(row.eta_seconds, t)].filter(Boolean).join(' · ');
             if (waiting) progressLine.textContent = t(...WAITING_TEXT.status);
             stopWaiting.hidden = !waiting; stopWaiting.textContent = t(...WAITING_TEXT.stop);
             level.hidden = false; level.dataset.counted = row.status === 'running' ? 'true' : 'false'; level.style.setProperty('--fv-progress', String(percent * 100));
@@ -1680,18 +1517,13 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             return;
         }
         // Ended: the page lets go of the job; the floating window has nothing more to say about it once seen here.
-        // A picture of a batch going on: the batch holds the stage until its last picture ends; the next one is followed as it starts.
-        const inBatch = Boolean(batchRun && row.meta?.batch?.id === batchRun.id);
-        unwatch?.(); unwatch = null; running = inBatch ? {cancelled: false, batch: true} : null; level.hidden = true; clearStep(); delete canvas.dataset.fvTaskId; stopWaiting.hidden = true;
+        unwatch?.(); unwatch = null; running = null; level.hidden = true; clearStep(); delete canvas.dataset.fvTaskId; stopWaiting.hidden = true;
         jobs.markSeen(row.id);
         if (row.status === 'done' && row.result?.file) {
             shownFile = row.result.file; promptOf[shownFile] = row.meta?.text ?? row.prompt ?? ''; if (row.meta?.layout) layoutOf[shownFile] = row.meta.layout;
             started = Math.max(1, Math.round(((row.finished_at || Date.now()) - (row.started_at || row.created_at || Date.now())) / 1000));
             const reportId = row.meta?.report_id; lastReport = reportId ? {file: shownFile, id: reportId} : null;
             failure = null; jobs.dismiss(row.id);
-        } else if (inBatch && (row.status === 'failed' || row.status === 'interrupted')) {
-            // Said at the end of the batch, in the status line; no card for each.
-            jobs.dismiss(row.id);
         } else if (row.status === 'failed' || row.status === 'interrupted') {
             const reason = row.failure || {};
             failure = {error: reason.code || 'generation_failed', report_id: reason.report_id, stage: reason.stage, step: reason.step, fitted: reason.fitted, memory: reason.memory, need: reason.need, other_usage: reason.other_usage,
@@ -1718,8 +1550,6 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         // One title for every failure; why FreeVideo went away is in the sentence below it.
         head.append(mark, el('h3', '', t('The image was not made', '这张图片未能生成')));
         failHost.prepend(head);
-        // A batch cut short because its first two pictures failed alike says so under the title.
-        if (failure.haltedLine) head.after(el('p', 'fv-iv-fail-halt', failure.haltedLine));
         const stage_ = STAGE_WORDS[failure.stage];
         // No request was made when the list could not be fetched: there is no model or size to name.
         if (!failure.noList) failHost.append(el('p', 'fv-iv-fail-facts', [model.short, sizeText(asked), stage_ ? t('stopped at: {stage}', '停在：{stage}', { stage: t(...[stage_[0].toLowerCase(), stage_[1]]) }) : ''].filter(Boolean).join(' · ')));
@@ -1729,25 +1559,12 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     // ── run: tasks owns this block (job store) ──
     // Stop asks first; closing the page or switching views never stops the job.
     go.onclick = async () => {
-        if (batchRun) {
-            // Stop in a batch: the picture being made and all the rest of the batch (also those in the engine's line), asked first.
-            const run = batchRun, state = run.controller?.state(), rest = state ? state.unsent + Math.max(0, state.open - 1) + (state.sending >= 0 ? 1 : 0) : Math.max(0, (run.open?.().length || 0) - 1);
-            const current = jobs.get(running?.id);
-            if (!await confirmStop(go, {kind: 'image', queued: rest === 0 && current?.status === 'queued', batch: rest > 0})) return;
-            if (batchRun !== run) return;
-            try {
-                if (run.controller) await run.controller.stop();
-                else { stopGuard.mark(); await Promise.all(run.open().map(row => jobs.cancel(row.id))); }
-            } catch (error) { say(isNetworkTypeError(error) ? connectionLostText(t) : stopFailedText(error, t)); }
-            render(); drawWorks();
-            return;
-        }
         if (running) {
             const mine = running;
             if (!await confirmStop(go, {kind: 'image', queued: jobs.get(mine.id)?.status === 'queued'})) return;
             if (running !== mine) return;
             mine.cancelled = true;
-            if (mine.id) { try { await jobs.cancel(mine.id); } catch (error) { say(isNetworkTypeError(error) ? connectionLostText(t) : stopFailedText(error, t)); } return; }
+            if (mine.id) { try { await jobs.cancel(mine.id); } catch (error) { say(isNetworkTypeError(error) ? connectionLostText(t) : t('Could not stop. Try again; if it keeps failing, report the problem.', '没有停止成功。请重试；仍然失败时，请提交问题。')); } return; }
             running = null; level.hidden = true; render(); drawWorks();
         }
     // ── end run ──
@@ -1816,14 +1633,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             const record = {file: edited, url: URL.createObjectURL(edited), width: outcome.width, height: outcome.height};
             if (references.length >= most()) URL.revokeObjectURL(record.url); else { changeRefs(() => references.unshift(record)); promptGroup.open(true); }
             render();
-        } catch (error) {
-            if (isNetworkTypeError(error)) { say(connectionLostText(t)); return; }
-            // The cause the upload gave (its HTTP status, or FreeVideo's own words), and the report button under the sentence.
-            const cause = causeSentence(error, t);
-            reportNote = cause ? t('The edited image could not be saved: {cause} Try again; if it keeps failing, report the problem.', '编辑后的图片未能保存：{cause}请重试；仍然失败时，请提交问题。', { cause })
-                : t('The edited image could not be saved. Try again; if it keeps failing, report the problem.', '编辑后的图片未能保存。请重试；仍然失败时，请提交问题。');
-            reportError = error; say(reportNote);
-        }
+        } catch (error) { say(isNetworkTypeError(error) ? connectionLostText(t) : t('The edited image could not be saved. Try again; if it keeps failing, report the problem.', '编辑后的图片未能保存。请重试；仍然失败时，请提交问题。')); }
     }
     asReference.addEventListener('click', () => void useAsReference(shownFile, false));
     // Opens downward when it fits inside the stage, otherwise upward over the picture.
@@ -1890,7 +1700,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     // Keys: the page's own, never while typing.
     const onKeys = event => {
         const typing = event.target.closest?.('input,textarea,[contenteditable=true]');
-        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { if (!running && !batchRun && !event.repeat && hasWords()) { event.preventDefault(); go.click(); } return; }
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { if (!running && hasWords()) { event.preventDefault(); go.click(); } return; }
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f' && !typing) { event.preventDefault(); setPanel('right', true); setRightTab('works'); works.focusSearch(); return; }
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && !typing && undoNote) { event.preventDefault(); restoreWorks(undoNote.files); undoNote = null; drawWorks(); render(); return; }
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a' && selecting && !typing) { event.preventDefault(); visible().forEach(r => picked.add(r.file)); drawWorks(); render(); return; }
@@ -1944,7 +1754,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         // ── run: tasks owns this block (job store) ──
         // Leaving only stops watching: the job runs on, the floating window carries it, and its picture reaches the works.
         rememberView(); document.removeEventListener('keydown', strayKeys); expand.dispose?.();
-        alive = false; batchRun?.controller?.leave(); place.dispose(); stopScene(); enhancer.dispose(); promptBarWatch?.disconnect(); document.removeEventListener('click', closeMore, true);
+        alive = false; place.dispose(); stopScene(); enhancer.dispose(); promptBarWatch?.disconnect(); document.removeEventListener('click', closeMore, true);
         unwatch?.(); unwatch = null; references.forEach(r => URL.revokeObjectURL(r.url)); clearStep(); dialog.remove();
         // ── end run ──
         if (kept?.dialog === dialog) kept = null;
@@ -1978,7 +1788,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         // ── run: tasks owns this block (job store) ──
         startJobSources();
         const live = jobs.active({kind: 'image', view: 'image'})[0];
-        if (live && !running) { running = {cancelled: false, id: live.id, ...(live.meta?.width ? {size: {width: live.meta.width, height: live.meta.height}} : {})}; follow(live.id); resumeBatch(live); }
+        if (live && !running) { running = {cancelled: false, id: live.id, ...(live.meta?.width ? {size: {width: live.meta.width, height: live.meta.height}} : {})}; follow(live.id); }
         // ── end run ──
         // Nothing is redrawn at the press (the view is as it was, and the page's events kept it current while away):
         // the works are read again once it is in front, after the switch has finished, and redrawn only from that answer.
@@ -1992,7 +1802,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     startJobSources();
     // Only the image view's own job: a picture the image editor is making is a draft of the editor's.
     const live = jobs.active({kind: 'image', view: 'image'})[0];
-    if (live) { running = {cancelled: false, id: live.id}; if (!prompt.value && live.meta?.text) prompt.value = live.meta.text; follow(live.id); resumeBatch(live); }
+    if (live) { running = {cancelled: false, id: live.id}; if (!prompt.value && live.meta?.text) prompt.value = live.meta.text; follow(live.id); }
     // ── end run ──
     current = dialog; document.body.append(dialog); dialog.showModal(); viewChanged('image', node); keepSize(); render(); drawWorks(); fitLeft();
     if (viewCache?.scroll) requestAnimationFrame(() => { const list = works.element.querySelector('.fv-iv-works-body'); if (list) list.scrollTop = viewCache.scroll; });

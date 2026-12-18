@@ -437,8 +437,8 @@ def register():
     from . import subtitle_sherpa  # noqa: F401  (registers the speech-model engine)
     import asyncio
     from aiohttp import web
-    from server import PromptServer
-    server = PromptServer.instance
+    from . import host
+    server = host.server()
     if server is None or getattr(server, '_freevideo_subtitle_ears', False):
         return
     queue = EarsQueue(export._output_root())
@@ -484,7 +484,8 @@ def register():
             return web.json_response({'reason': 'failed'}, status=400)
 
     from . import subtitle_pack
-    installer = subtitle_pack.Installer()
+    from . import model_legacy
+    installer = model_legacy.Through(subtitle_pack.Installer(), ('subtitles-ears', 'subtitles-language'))
     server._freevideo_subtitle_pack = installer
 
     def pack_state():
@@ -513,7 +514,7 @@ def register():
                 groups = ('runtime', 'speech', 'language') if body.get('language') is True else ('runtime', 'speech')
                 if body.get('language') not in (None, True, False):
                     raise ValueError('Invalid request')
-                installer.start(groups)
+                installer.start(('subtitles-ears', 'subtitles-language') if body.get('language') is True else ('subtitles-ears',))
             else:
                 raise ValueError('Invalid request')
         except (ValueError, TypeError):

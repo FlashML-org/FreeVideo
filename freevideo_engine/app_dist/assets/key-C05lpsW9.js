@@ -1,0 +1,1 @@
+function e(e){return e.planning?{kind:`planning`}:e.submitting?e.batch?{kind:`adding`,current:Math.min(e.batch.done+1,e.batch.total),total:e.batch.total}:{kind:`adding-one`}:e.looping?{kind:`stop-loop`}:e.mode===`batch`&&e.perLine?{kind:`lines`,lines:e.lines}:e.mode===`batch`?{kind:`batch`,count:e.count}:e.mode===`loop`?{kind:`start-loop`}:{kind:`single`}}export{e as t};

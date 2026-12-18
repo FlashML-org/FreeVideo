@@ -16,6 +16,8 @@ from .chain_errors import BLOCK_FIELDS, OUTPUT_FIELDS, block_failure, join_failu
 from . import chain_store as store
 
 REPORT_ID = re.compile(r'[a-f0-9]{32}')
+# The run folder a part's engine run named (comfy_bridge's progress), kept so the part can go on from it.
+RUN_FOLDER = re.compile(r'FreeVideo/[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9a-f]{32}/video\.mp4')
 
 
 def _split_value(record, text):
@@ -131,8 +133,11 @@ def node_prompt(prompt, node):
 
 class ChainRunner:
     def __init__(self, store_dir, host, clock=time.monotonic, wall=time.time, estimate=None, poll=0.5, inputs=None,
-                 max_parts=None, min_part_frames=None, seeds=None, full_part_frames=None):
+                 max_parts=None, min_part_frames=None, seeds=None, full_part_frames=None, hold=None):
         self.store_dir, self.host = store_dir, host
+        # Whether the queue is paused, for the chains a page made (record 'page'); the job store holds its own
+        # back before it makes their chains.
+        self.hold = hold
         self.seeds = seeds or random.SystemRandom()
         self.max_parts = max_parts or store.MAX_PARTS
         self.min_part_frames = chain_plan.MIN_PART_FRAMES if min_part_frames is None else min_part_frames
@@ -158,6 +163,7 @@ class ChainRunner:
         self.checking, self.redo_lead = set(), set()
         self.progress_messages = {}
         self.recorded = set()   # chains already written to the finished-job record by this process
+        self.previews = {}
         # While a chain's parts are joined: the part being written (0 before the first) and how many there are.
         self.joins = {}
         self.estimates, self.queue, self.active = {}, [], None
@@ -165,7 +171,12 @@ class ChainRunner:
         if self.concurrent:
             self.active = set()
         self.recover = set()
-        for record in self.records.values():
+        for record in sorted(self.records.values(), key=lambda row: row['created']):
+            if (record['state'] == 'queued' and record['output_state'] != 'joining' and self._held(record)
+                    and all(block['state'] in ('pending', 'done') for block in record['blocks'])):
+                # Held back by a pause and nothing of it under way: it keeps waiting.
+                self.queue.append(record['id'])
+                continue
             if record['state'] in store.ACTIVE:
                 record['state'] = 'interrupted'
                 if record['output_state'] == 'joining':
@@ -178,6 +189,9 @@ class ChainRunner:
                 self.recover.add(record['id'])
         self.thread = threading.Thread(target=self._work, name='FreeVideo chain', daemon=True)
         self.thread.start()
+
+    def _held(self, record):
+        return bool(record.get('page') and self.hold is not None and self.hold())
 
     def _save(self, record):
         record['updated'] = self.wall()
@@ -308,6 +322,8 @@ class ChainRunner:
         waiting = self._waiting(record)
         if waiting is not None:
             value['waiting'] = waiting
+        value['waiting_for'] = ('queue_paused' if record['state'] == 'queued' and record['id'] not in self.active_ids()
+                                and self._held(record) else None)
         return value
 
     def _waiting(self, record):
@@ -318,7 +334,7 @@ class ChainRunner:
         ahead = self.active_ids()
         for identity in self.queue[:self.queue.index(record['id'])]:
             row = self.records.get(identity)
-            if row is not None and row['state'] == 'queued' and identity not in ahead:
+            if row is not None and row['state'] == 'queued' and identity not in ahead and not self._held(row):
                 ahead.append(identity)
         if not ahead:
             return None
@@ -429,7 +445,7 @@ class ChainRunner:
         if parts > limit:
             raise ChainShortPartsTooMany(parts, limit)
 
-    def create(self, payload):
+    def create(self, payload, page=False):
         from .lora_triggers import apply_chain_triggers
         record = store.validate(payload)
         apply_chain_triggers(record)
@@ -437,6 +453,8 @@ class ChainRunner:
             # Before anything is written or queued: a refused chain leaves every record and file as it was.
             self._check_parts(record)
             record['created'] = self.wall()
+            if page:
+                record['page'] = True  # before it can be picked
             self._save(record)
             self.records[record['id']] = record
             self.queue.append(record['id'])
@@ -468,6 +486,7 @@ class ChainRunner:
                 raise ChainBusy('This part has already started')
             previous = block['inputs']['text']
             block['inputs']['text'] = text
+            block.pop('run_folder', None)   # new words: a new request, not the same one going on
             try:
                 from .lora_triggers import apply_chain_triggers
                 apply_chain_triggers(record)
@@ -477,7 +496,7 @@ class ChainRunner:
             self._save(record)
             return self._view(record)
 
-    def resume(self, chain_id, client_id=None):
+    def resume(self, chain_id, client_id=None, page=False):
         with self.lock:
             record = self.records[chain_id]
             if record['state'] in store.ACTIVE or record['output_state'] == 'joining':
@@ -508,6 +527,8 @@ class ChainRunner:
                 for row in record['blocks']:
                     row['inputs']['text'] = whole
                 split.update(state='pending', reason=None)
+            if page and not str(record.get('client_id') or '').startswith('agent:'):
+                record['page'] = True
             if client_id is not None:
                 record['client_id'] = client_id
             record['state'] = 'queued'
@@ -521,13 +542,14 @@ class ChainRunner:
                     record.update(output_blocks=0, output_state='pending')
             self.recover.discard(chain_id)
             self.progress_messages.pop(chain_id, None)
+            self.previews.pop(chain_id, None)
             self.queue = [identity for identity in self.queue if identity != chain_id]
             self.queue.append(chain_id)
             self._save(record)
             self.wake.set()
             return self._view(record)
 
-    def redo(self, chain_id, block_id, text=None, client_id=None, request_id=None):
+    def redo(self, chain_id, block_id, text=None, client_id=None, request_id=None, page=False):
         """A new chain that keeps the parts before `block_id` and makes that part and every later one
         again with new seeds. Later parts continue the part before them, so redoing one part alone would
         break the next seam. The original chain, its parts and its joined video stay as they are.
@@ -570,6 +592,8 @@ class ChainRunner:
             now = self.wall()
             if request is not None:
                 record['redo_request'] = request
+            if page:
+                record['page'] = True
             record.update(id=identity, created=now, state='queued', redo_of=dict(chain=chain_id, block=block_id),
                           output=None, output_state='pending' if record['join'] else 'none',
                           output_error=None, output_blocks=0)
@@ -588,6 +612,7 @@ class ChainRunner:
                              skip_frames=0, skip_audio_samples=0)
                 for key in BLOCK_FIELDS:
                     block.pop(key, None)
+                block.pop('run_folder', None)   # made again with a new seed: never from the earlier run's folder
             if text is not None:
                 # Only the new words take the LoRA triggers; the other parts keep their texts as written.
                 probe = dict(node=record['node'], snapshot=deepcopy(record['snapshot']),
@@ -614,9 +639,10 @@ class ChainRunner:
     def working(self):
         """Whether a video in parts is being made or is about to be: its parts, what comes before the first one and
         between them, and the join, none of which need show in the host's queue. Every record counts, an Agent's and
-        those the list leaves out included."""
+        those the list leaves out included; one that waits for a paused queue, or for another that does, does not."""
         with self.lock:
-            return any(row['output_state'] == 'joining' or row['state'] in store.ACTIVE
+            return any(row['output_state'] == 'joining' or row['state'] in ('running', 'cancelling')
+                       or row['state'] == 'queued' and not self._held(row) and self._dependency_state(row) == 'ready'
                        for row in self.records.values())
 
     def list(self, client_id=None):
@@ -775,9 +801,14 @@ class ChainRunner:
             if block['state'] != 'running':
                 self._start(block)
                 self._save(record)
-            return dict(id=record['id'], block=block['id'], part=block['part'], index=block['index'],
-                        count=len(record['blocks']), after=deepcopy(block['after']), before=deepcopy(block['before']),
-                        context=block['context'], sources=self._sources(record, block))
+            value = dict(id=record['id'], block=block['id'], part=block['part'], index=block['index'],
+                         count=len(record['blocks']), after=deepcopy(block['after']), before=deepcopy(block['before']),
+                         context=block['context'], sources=self._sources(record, block))
+            if block.get('run_folder'):
+                # An earlier attempt of this part stopped in this folder (a restart, a crash): the engine goes on from
+                # what it left there when the request is the same, and starts again otherwise.
+                value['resume_run'] = block['run_folder']
+            return value
 
     def finished(self, prompt_id, node, output, report_id, continuation=None):
         with self.lock:
@@ -801,6 +832,7 @@ class ChainRunner:
                 skips[key] = value if type(value) is int and value >= 0 else 0
             block.update(output=output, report_id=report_id)
             block.update(continuation=saved, **skips)
+            block.pop('run_folder', None)   # made: making it again (redo) starts afresh
             if report_id is not None:
                 record['last_report_id'] = report_id
             previous = self._sources(record, block)['after']
@@ -1008,7 +1040,7 @@ class ChainRunner:
                     if waiting['state'] not in store.ACTIVE:
                         self.queue.remove(queued_id)
                     elif (self.concurrent or self.active is None) and (waiting['state'] == 'queued'
-                            and self._dependency_state(waiting) == 'ready'
+                            and self._dependency_state(waiting) == 'ready' and not self._held(waiting)
                             or waiting['state'] == 'cancelling' and waiting['output_state'] == 'joining'):
                         self.queue.remove(queued_id)
                         if self.concurrent:
@@ -1055,6 +1087,7 @@ class ChainRunner:
                 action = 'split'
             elif prompt_id is None:
                 self.progress_messages.pop(identity, None)
+                self.previews.pop(identity, None)
                 self.progress_values.get(identity, {}).pop('remaining_seconds', None)
                 prompt_id = str(uuid.uuid4())
                 block.update(prompt_id=prompt_id, state='queued', attempts=block['attempts'] + 1)
@@ -1289,6 +1322,13 @@ class ChainRunner:
                 self.estimates[key] = None
         return self.estimates[key]
 
+    def preview(self, chain_id):
+        """{report_id, frame_preview} of the part being made, from its newest progress message; {} without.
+
+        Read without the runner's lock: every value of `previews` is replaced as a whole, never changed in place, so a
+        read sees one whole value or none; and a reader (the canvas card) must not wait behind a receipt being written."""
+        return deepcopy(self.previews.get(chain_id, {}))
+
     def progress(self, node, message, prompt_id=None):
         with self.lock:
             if self.concurrent:
@@ -1305,6 +1345,10 @@ class ChainRunner:
                 # A restart ends this block before `finished` stores its report, and the
                 # report of the interrupted run is the one a failure needs.
                 block['report_id'] = record['last_report_id'] = token
+                self._save(record)
+            folder = message.get('run_folder')
+            if isinstance(folder, str) and RUN_FOLDER.fullmatch(folder) and block.get('run_folder') != folder:
+                block['run_folder'] = folder   # with the receipt: an attempt after a restart goes on from it
                 self._save(record)
             overall = message.get('overall') or {}
             used = _number(overall.get('elapsed_seconds'))
@@ -1356,12 +1400,17 @@ class ChainRunner:
                          elapsed_seconds=max(previous.get('elapsed_seconds', 0.), completed_seconds + used))
             self.progress_messages[record['id']] = {key: deepcopy(message[key]) for key in
                           ('phase', 'timing_phase', 'label', 'detail', 'done', 'total', 'unit') if key in message}
+            # Kept apart from the views: what the task interface needs to serve the newest frame preview.
+            self.previews[record['id']] = {key: deepcopy(message[key]) for key in ('report_id', 'frame_preview')
+                                           if key in message}
             record['last_heartbeat_at'] = self.wall()
             if record['join'] and len(record['blocks']) > 1:
                 value['fraction'] = min(.99, value['fraction'])
             self.progress_values[record['id']] = value
+            view = record['snapshot']['extra_data'].get('freevideo_view')
             return dict(id=record['id'], block=block['id'], part=block['part'], index=block['index'], count=len(record['blocks']),
-                        after=deepcopy(block['after']), before=deepcopy(block['before']), overall=deepcopy(value))
+                        after=deepcopy(block['after']), before=deepcopy(block['before']), overall=deepcopy(value),
+                        **({'view': view} if view else {}))
 
     def _work(self):
         while not self.closed.is_set():

@@ -122,12 +122,14 @@ def install(folder, names=(), progress=None, check=None, *, engine_root=None, sp
 
 
 def lora_folder():
-    import folder_paths
+    from . import host
+    folder_paths = host.folders()
     return Path(folder_paths.get_folder_paths('loras')[0])
 
 
 def lora_names():
-    import folder_paths
+    from . import host
+    folder_paths = host.folders()
     return folder_paths.get_filename_list('loras')
 
 
@@ -193,11 +195,12 @@ def register():
     """GET /freevideo/swap-lora: whether the LoRA is in place and the download state; POST {action: install|cancel}."""
     import asyncio
     from aiohttp import web
-    from server import PromptServer
-    server = PromptServer.instance
+    from . import host
+    server = host.server()
     if server is None or getattr(server, '_freevideo_swap_lora', None) is not None:
         return
-    installer = server._freevideo_swap_lora = Installer()
+    from . import model_legacy
+    installer = server._freevideo_swap_lora = model_legacy.Through(Installer(), ('swap-lora',))
 
     def reply(value, status=200):
         return web.json_response(value, status=status, headers={'Cache-Control': 'no-store'})

@@ -101,7 +101,7 @@ dialog.fv-set .st-qi:active{scale:var(--fv-press-scale-l)}
 
 /* ── The column ── */
 dialog.fv-set .st-main{position:absolute;z-index:1;top:var(--fv-header-h);bottom:0;left:calc(2 * var(--st-gap) + var(--st-dock));right:calc(2 * var(--st-gap) + var(--st-dock));
-  overflow:auto;scrollbar-gutter:stable both-edges;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--fv-line2) transparent}
+  overflow:auto;scrollbar-gutter:stable both-edges;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--fv-scroll) transparent}
 dialog.fv-set .st-col{position:relative;max-width:var(--st-col);margin:0 auto;padding:var(--fv-sp-24) 0 var(--fv-sp-64)}
 dialog.fv-set .st-mhead{display:none}
 @media (prefers-reduced-motion:no-preference){
@@ -131,7 +131,14 @@ dialog.fv-set .st-ic.is-ok{background:var(--fv-ok-soft);color:var(--fv-ok)}
 dialog.fv-set .st-rt{min-width:0}
 dialog.fv-set .st-rt b{display:block;font-size:var(--fv-fs-2);line-height:var(--fv-lh-2);font-weight:var(--fv-fw-2);color:var(--fv-fg)}
 dialog.fv-set .st-rt span{display:block;font-size:var(--fv-fs-1);line-height:var(--fv-lh-1);color:var(--fv-fg3);margin-top:var(--fv-sp-2);overflow-wrap:anywhere;text-wrap:pretty}
+dialog.fv-set .st-rt .is-wrap{white-space:normal;overflow:visible;text-overflow:clip}
+dialog.fv-set .st-rt .st-hold{display:inline-block;max-width:100%}
+dialog.fv-set .st-row.is-warn .st-rt b{color:var(--fv-warn)}
 dialog.fv-set .st-rt .is-warn{color:var(--fv-warn);white-space:normal}
+dialog.fv-set .st-rt .st-bad{color:var(--fv-warn);white-space:normal}
+dialog.fv-set .st-row.has-bar .st-rt .st-bar{margin-top:8px}
+dialog.fv-set .st-row.is-stack .st-re{flex-direction:column;align-items:stretch}
+dialog.fv-set .st-row.is-stack .st-re>button{width:100%}
 dialog.fv-set .st-rt .is-caution{color:var(--fv-caution)}
 dialog.fv-set .st-rt .is-ok{color:var(--fv-ok)}
 dialog.fv-set .st-rt .is-accent{color:var(--fv-accent-ink);font-feature-settings:var(--fv-num)}

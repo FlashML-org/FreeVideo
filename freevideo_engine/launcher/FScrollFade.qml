@@ -12,12 +12,22 @@ Rectangle {
     property real barWidth: 0
     parent: view
     z: 2
-    x: 0; height: 56; y: view ? view.height - height : 0
+    x: 0; height: 84; y: view ? view.height - height : 0
     width: view ? view.width - barWidth : 0
     visible: !!flick && flick.contentHeight > flick.height + 1 && flick.contentY + flick.height < flick.contentHeight - 1
+    Rectangle {
+        parent: fade.view; z: 2; x: 0; y: 0; width: fade.width; height: 40
+        visible: !!fade.flick && fade.flick.contentY > 1
+        gradient: Gradient {
+            GradientStop { position: 0; color: fade.fill }
+            GradientStop { position: 0.4; color: fade.fill }
+            GradientStop { position: 1; color: Qt.rgba(fade.fill.r, fade.fill.g, fade.fill.b, 0) }
+        }
+    }
     gradient: Gradient {
         GradientStop { position: 0; color: Qt.rgba(fade.fill.r, fade.fill.g, fade.fill.b, 0) }
-        GradientStop { position: 0.72; color: fade.fill }
+        GradientStop { position: 0.45; color: Qt.rgba(fade.fill.r, fade.fill.g, fade.fill.b, 0.6) }
+        GradientStop { position: 0.85; color: fade.fill }
         GradientStop { position: 1; color: fade.fill }
     }
 }

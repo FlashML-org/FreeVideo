@@ -18,13 +18,14 @@ import { createUpdateNotice, createVersionInfo, productVersion } from './updates
 import { createPortNotice } from './port_notice.js';
 import { downloadSavedReport, focusReportTip, hideReportTip, reportIssue, reportTipClosed, showReportTip } from './report_issue.js';
 import { reportSource } from './report_source.js';
-import { issueWithAsk } from './issue_button.js';
+import { issueButton } from './issue_button.js';
 import { skinSelect } from './fv_select.js';
 import { loraMenu } from './lora_menu.js';
 import { createPreviewScene } from './preview_scene.js?v=20261115-still';
 import { animateDetails, closeDialog } from './motion.js';
 import { openLibrary, setDefaultUpscale, setDefaultUpscaleWork, videoThumbnailURL, admittedFrames, upscaleTimes } from './library.js';
 import { createUpscaleOffer, upscaleChoices, UPSCALE_USE, UPSCALE_QUEUED, UPSCALE_FAILED } from './upscale_offer.js';
+import { attachRunDevice, deviceTaskSent } from './run_device.js';
 import { createStudioQueue, randomSeed, turnNodeOn } from './studio_queue.js';
 import { isNetworkTypeError, connectionLostText, wrappedFetchOnly } from './browser_extension.js';
 import { newEngineExit, engineExitText, watchEngineExit, refreshLoopStalls, stoppedFromLauncher, stoppedFromLauncherText } from './engine_exit.js';
@@ -35,7 +36,7 @@ import { castInRows, castLeftOut, expandCast, mentionHandle, mentionState, menti
 import { attachMentionOverlay } from './cast_overlay.js';
 import { openCastLibrary } from './cast_source.js';
 import { uploadMedia } from './media_upload.js';
-import { reconcileLoraTriggers, promptLines, lineSeconds } from './lora_triggers.js';
+import { reconcileLoraTriggers, promptLines } from './lora_triggers.js';
 import { batchMedia, AT_WORD } from './batch_line_media.js';
 import { createVerdicts, describeVerdict, feedbackDraft, identify } from './lora_check.js';
 import { FAST_EFFORT, FAST_OPTION_TEXT, continuationUpscale, createSamplingEffort, effortFor, effortsFrom, fastAnswered, fastOfferOf, fastUnavailableText, passSwitch, stepCacheOf, upscaleOf, withFastLevel } from './sampling_effort.js';
@@ -67,7 +68,7 @@ const studioShapes = t => [...frameShapes(t), ...[[4, 3], [3, 4], [3, 2], [2, 3]
 import { createFirstRunGuide, createFirstStart } from './first_run_guide.js';
 import { SHOWCASE_SCENE } from './entry_showcase.js';
 import { registerTourWorkspace, triggerFeatureTour, offerVersionTour } from './feature_tour.js';
-import { createStudioLength, savedSeconds, tenthUp } from './studio_length.js?v=20261208-limit2';
+import { createStudioLength, savedSeconds } from './studio_length.js?v=20261208-limit2';
 import { firstFrameRow } from './first_frame_row.js';
 import { createReplacePerson, swapMissingText } from './replace_person.js';
 import { swapState, swapMissing, effectiveRows, prepareSwapLora, releaseSwapLora, peopleOf } from './replace_state.js';
@@ -76,6 +77,7 @@ import { createStudioChain, chainPosition, chainParts, chainSplit, composePartTe
 import { activeOriginal, checkOriginal, lockMark, blockOriginal, originalBlocked, usesOriginal, referenceRow, partsNeedTwoPassText } from './audio_original.js';
 import { joiningText, waitingText } from './chain_support.js';
 import { createExtendState, extendText, extendSourceProblem, extendSourceState, readExtendRecord, extendSnapshot, mountExtendThumbnail, videoUnavailableText } from './studio_extend.js';
+import { missingFrom, nextAfterGone } from './stage_gone.js';
 import { topDialog, isolateDialogKeys, listenDialogKey, routeDialogKey } from './dialog_keys.js';
 import { createPassMode } from './pass_mode.js';
 import { createConsole, durationStepper, tip, glyph } from './studio_console.js';
@@ -852,8 +854,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const shown = text => starter && text === starter ? '' : String(text || '');
     const prompt = el('textarea'); prompt.value = shown(value(node, 'text')); prompt.setAttribute('aria-label', t('Prompt', '提示词'));
     prompt.dataset.fvGuide = 'describe'; prompt.dataset.tourId = 'prompt-box';
-    let lineBox = () => false;
-    const placeholder = () => { const next = extension.source ? extendText(t, 'prompt') : lineBox() ? t('Each line of the prompt is one video. End a line with [8s] to set its length; other lines use the current length setting.', '提示词的每一行生成一个视频。在行尾写 [8s] 可单独设定该行时长；未写的行使用当前时长设置。') : untouched() ? starterShown : t('Describe the scene… Type @ to reference media', '描述画面… 输入 @ 引用素材'); if (prompt.placeholder !== next) prompt.placeholder = next; };
+    const placeholder = () => { prompt.placeholder = extension.source ? extendText(t, 'prompt') : untouched() ? starterShown : t('Describe the scene… Type @ to reference media', '描述画面… 输入 @ 引用素材'); };
     placeholder();
     prompt.disabled = linked(node, 'text'); prompt.oninput = () => { set(node, 'text', prompt.value); placeholder(); };
     const promptEditor = el('div', null, 'fv-prompt-editor'); promptEditor.append(prompt);
@@ -1045,7 +1046,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     let enhanceBusy = () => '';
     // Whether this video's voice comes from the prompt: not while a sound file is used as is (set once that state exists).
     let voiceFromPrompt = () => true;
-    const enhancer = createPromptEnhancer({node, input: prompt, editor: promptEditor, api, t, starter, issueButton: issueWithAsk, busyReason: line => enhanceBusy(line),
+    const enhancer = createPromptEnhancer({node, input: prompt, editor: promptEditor, api, t, starter, issueButton, busyReason: line => enhanceBusy(line),
         speech: () => voiceFromPrompt(),
         // One rewrite runs at a time, so the subjects of the text it was given are the ones its numbers refer to.
         // Placeholders of media taken out or turned off name nothing the model is given: left out, as in the request.
@@ -1199,10 +1200,10 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const passControl = createPassMode({t, onChoose: mode => choosePassMode(mode), listen: listenDialogKey});
     const passMode = passControl.element;
     cleanup.push(passControl.dispose);
-    const fastRowWords = () => fastParts() ? t('Each part runs a second pass', '每段使用二采') : t('Fast uses one pass', '极速档一次生成');
+    const fastRowWords = () => fastParts() ? t('Each part runs a second pass', '每段使用第二遍') : t('Fast uses one pass', '极速档一次生成');
     const previewPassHint = t('Stops at a lower-resolution preview. Choose "Run second pass" in the result when it looks right; the video matches a direct run.',
-        '先出低分辨率预览，满意后在结果里点“继续二采”，成片与直接生成一致。');
-    twoPassLabel.append(el('span', t('Second pass', '二采')), twoPassStatus, passMode);
+        '先出低分辨率预览，满意后在结果里点“继续第二遍”，成片与直接生成一致。');
+    twoPassLabel.append(el('span', t('Second pass', '第二遍')), twoPassStatus, passMode);
     let effortEstimate = {}, effortEstimateKey = '', effortEstimateTimer = null, effortEstimateRequest = null, lengthControl = null, chainController = null;
     // What the time beside Generate said for the current plan ({estimate_seconds | estimate_range, estimate_parts?}),
     // kept with the request so its report can set it beside the time the video took. null while none is shown.
@@ -1295,7 +1296,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const samplingSettings = el('div', null, 'fv-sampling-settings');
     // A preview is the first of two passes, which run only with 8 first-pass steps (two_pass.TWO_PASS_BASE_STEPS): a workflow
     // saved with two-pass and other steps makes the video without one.
-    const previewNeedsSteps = () => t('Preview first needs 8 first-pass steps', '先出预览需一采 8 步');
+    const previewNeedsSteps = () => t('Preview first needs 8 first-pass steps', '先出预览需第一遍 8 步');
     const previewStepsWrong = () => twoPass.checked && !extension.source && !linked(node, 'base_steps') && Number(baseSteps.value) !== 8;
     // A saved Preview first that these steps cannot use waits in the workflow. It returns only when the steps are brought
     // back to 8 in this panel; a one-pass level, a filled-in preset or example, or a choice of what to generate ends the wait.
@@ -1530,8 +1531,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
     samplingWarning.style.color = 'var(--fv-warning)';
     // Steps past their range become its end, and the line under the field says so (no browser bubble).
     for (const [input, name, label, fallback, maximum] of [
-        [baseSteps, 'base_steps', t('First-pass steps', '一采步数'), 8, 32],
-        [refineSteps, 'refine_steps', t('Second-pass steps', '二采步数'), 3, 31],
+        [baseSteps, 'base_steps', t('First-pass steps', '第一遍步数'), 8, 32],
+        [refineSteps, 'refine_steps', t('Second-pass steps', '第二遍步数'), 3, 31],
     ]) {
         input.type = 'number'; input.min = '1'; input.max = String(maximum); input.step = '1'; input.required = true;
         input.value = value(node, name) ?? fallback;
@@ -1577,7 +1578,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const onePassLevel = !twoPass.checked && !baseLinked && Boolean(effortFor(Number(baseSteps.value), false, Number(refineSteps.value), stepCacheNow(), effort.levels()));
         const unavailable = Number(baseSteps.value) !== 8 && !twoPass.checked && !onePassLevel;
         twoPass.disabled = Boolean(extension.source) || unavailable || fastOn() || linked(node, 'two_pass') || !widget(node, 'two_pass');
-        twoPassStatus.textContent = fastOn() ? fastRowWords() : Number(baseSteps.value) !== 8 && !onePassLevel ? t('Needs 8 first-pass steps', '一采需 8 步') : '';
+        twoPassStatus.textContent = fastOn() ? fastRowWords() : Number(baseSteps.value) !== 8 && !onePassLevel ? t('Needs 8 first-pass steps', '第一遍需 8 步') : '';
         twoPassLabel.classList.toggle('fv-two-pass-unavailable', unavailable);
         // A preview stops after the first pass, so it needs two-pass sampling.
         // Steps half typed decide nothing; the two-pass rule above is applied to them once they are committed.
@@ -1597,9 +1598,9 @@ export function openStudio(node, {extendFrom = null} = {}) {
         baseSteps.min = twoPass.checked ? '2' : '1';
         refineSteps.max = baseLinked ? '31' : String(Math.max(3, Math.min(31, Number(baseSteps.value || 8) - 1)));
         refineSteps.setCustomValidity(twoPass.checked && !baseLinked && !refineSteps.disabled && Number(refineSteps.value) !== 3 && Number(refineSteps.value) >= Number(baseSteps.value)
-            ? t('Use 3 second-pass steps, or fewer than the first-pass steps.', '二采步数须为 3，或少于一采步数。') : '');
+            ? t('Use 3 second-pass steps, or fewer than the first-pass steps.', '第二遍步数须为 3，或少于第一遍步数。') : '');
         if (twoPass.checked) refineSteps.removeAttribute('title');
-        else refineSteps.title = t('Turn on the faster second pass to use this setting.', '开启二采加速后生效。');
+        else refineSteps.title = t('Turn on the faster second pass to use this setting.', '开启第二遍加速后生效。');
         for (const [input, name] of [[baseSteps, 'base_steps'], [refineSteps, 'refine_steps']]) {
             if (!input.disabled && input.checkValidity() && Number(input.value) !== value(node, name)) {
                 set(node, name, Number(input.value));
@@ -2017,7 +2018,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (g.width && g.height) parts.push({key: 'size', text: `${g.width} × ${g.height}`});
         if (length) parts.push({key: 'length', text: t('{seconds} s', '{seconds} 秒', { seconds: Number(length).toFixed(1) })});
         // The work's own size and length; the level is the console's (a first-pass preview is still named).
-        if (r?.preview) parts.push({key: 'level', text: t('First-pass preview', '一采预览')});
+        if (r?.preview) parts.push({key: 'level', text: t('First-pass preview', '第一遍预览')});
         return asParts ? parts : parts.map(part => part.text).join(' · ');
     }
     cleanup.push(hideProgress);
@@ -2206,7 +2207,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         for (const node of status.childNodes) { if (node.nodeType === 3 || node.matches?.('.fv-keep, .fv-keep-run')) words += node.textContent; else break; }
         return words;
     };
-    const statusIssue = issueWithAsk(t, () => ({where: ['Generate', '生成'], message: statusWords()}), {className: 'fv-status-issue', route: reportRoute});
+    const statusIssue = issueButton(t, () => ({where: ['Generate', '生成'], message: statusWords()}), {className: 'fv-status-issue', route: reportRoute});
     function fault(text) { status.dataset.error = 'true'; status.textContent = text; status.append(statusIssue); }
     // Russian and Ukrainian: whatever writes the status line, its short words are held to the next word (holdShortWordsIn).
     // Only this line is watched; holding again finds nothing new, so the watch settles after one pass.
@@ -2391,6 +2392,29 @@ export function openStudio(node, {extendFrom = null} = {}) {
         compareButton.dataset.fvTipWhy = compareButton.disabled ? t('Needs a second video in the history', '历史里还要有另一条视频') : '';
         if (!compareButton.disabled) delete compareButton.dataset.fvTipWhy;
     }
+    // The work on the stage left (deleted in FreeVideo, or its file deleted outside it): nothing keeps it to show again
+    // (this node's last result, ComfyUI's output of the node, the panel's memory), and the next work in the column takes
+    // its place, or the stage is empty as on a first open.
+    const goneVideos = new Set();
+    function workLeft(video, order = worksColumn.rows()) {
+        if (!video || disposed) return;
+        if (node.freevideoLastResult?.video === video) node.freevideoLastResult = null;
+        if (lastShown.get(node)?.video === video) lastShown.delete(node);
+        if (app.nodeOutputs?.[node.id]?.freevideo_summary?.[0]?.video === video) {
+            const outputs = {...app.nodeOutputs}; delete outputs[node.id]; app.nodeOutputs = outputs;
+        }
+        forgetShown(video);
+        if (result?.video !== video) { goneVideos.add(video); return; }
+        const next = nextAfterGone(order, video, goneVideos);
+        goneVideos.add(video);
+        if (compare.active) compare.close();
+        if (next) { showResult(next, {chosen: true}); return; }
+        result = null; worksColumn.setShown(null);
+        for (const old of stageMedia.querySelectorAll('video')) old.pause();
+        playerBar?.detach(); playerBar = null;
+        stageMedia.replaceChildren();
+        syncHistory();
+    }
     function stepHistory(delta) {
         const rows = worksColumn.rows(), index = worksColumn.index(), row = rows[index + delta];
         if (row) showResult(row, {chosen: true});
@@ -2532,6 +2556,14 @@ export function openStudio(node, {extendFrom = null} = {}) {
                 stageMedia.replaceChildren(el('p', videoUnavailableText(t), 'fv-note fv-video-problem'));
                 actionsUnavailable(links.querySelector('.fv-actions'));
                 if (r.preview) stageMedia.append(previewBadge(r, t));
+                // A saved work is looked for in the library once more: gone from it (its file deleted outside
+                // FreeVideo), it leaves the stage as a deleted one does; still listed, the sentence stays.
+                if (!r.preview && /^FreeVideo\/\d{4}-\d{2}-\d{2}\/[0-9a-f]{32}\/video\.mp4$/.test(r.video)) {
+                    const order = worksColumn.rows();  // its place, before the column reads the library without it
+                    worksColumn.refresh().then(rows => {
+                        if (!disposed && result === r && missingFrom(rows, r.video, worksColumn.limit, worksColumn.readFailed())) workLeft(r.video, order.some(row => row?.video === r.video) ? order : worksColumn.rows());
+                    }).catch(() => {});
+                }
             }
         }, {once: true});
         // A preview is marked on the picture itself; its timings describe only
@@ -2555,7 +2587,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const unified = r.memory_model === 'unified';
         metricLabels[2].textContent = unified ? t('Unified memory', '统一内存总量') : t('Peak VRAM', '最高显存');
         metricLabels[3].textContent = unified ? t('Process peak RAM', '进程最高内存') : t('Peak RAM', '最高内存');
-        const shown = [number(r.sample_seconds), number(r.request_seconds), number(unified ? r.unified_total_bytes : r.vram_peak_bytes, 2 ** 30, 'GiB'), number(r.ram_peak_bytes, 2 ** 30, 'GiB')]; metrics.forEach((e, i) => { e.textContent = shown[i]; e.parentElement.hidden = shown[i] === '—'; });
+        const shown = [number(r.sample_seconds), number(r.request_seconds), number(unified ? r.unified_total_bytes : r.vram_peak_bytes, 2 ** 30, 'GB'), number(r.ram_peak_bytes, 2 ** 30, 'GB')]; metrics.forEach((e, i) => { e.textContent = shown[i]; e.parentElement.hidden = shown[i] === '—'; });
         // Cells without a number are left out, and the rest share the width; none at all hides the strip.
         const present = shown.filter(value => value !== '—').length;
         stats.dataset.count = String(present);
@@ -2564,8 +2596,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
         visible.forEach((box, i) => box.toggleAttribute('data-wide', present % 2 === 1 && i === visible.length - 1));
         if (!present) stats.hidden = true;
         budget.textContent = r.result_cache_hit || r.preview ? '' : unified
-            ? (Number.isFinite(r.unified_reserve_bytes) ? `${t('Reserved unified memory', '预留统一内存')} ${number(r.unified_reserve_bytes, 2 ** 30, 'GiB')}` : '')
-            : (Number.isFinite(r.gpu_budget_bytes) ? `${t('VRAM budget', '可用显存预算')} ${number(r.gpu_budget_bytes, 2 ** 30, 'GiB')} · ${t('Device', '显卡总量')} ${number(r.gpu_total_bytes, 2 ** 30, 'GiB')}` : '');
+            ? (Number.isFinite(r.unified_reserve_bytes) ? `${t('Reserved unified memory', '预留统一内存')} ${number(r.unified_reserve_bytes, 2 ** 30, 'GB')}` : '')
+            : (Number.isFinite(r.gpu_budget_bytes) ? `${t('VRAM budget', '可用显存预算')} ${number(r.gpu_budget_bytes, 2 ** 30, 'GB')} · ${t('Device', '显卡总量')} ${number(r.gpu_total_bytes, 2 ** 30, 'GB')}` : '');
         // One report entry: the diagnostic export joins the report menu once a result exists.
         progress.report.dataset.covered = 'true';
         // While a run is under way, an older video picked from the list keeps the run's progress (and its report) as it
@@ -2709,7 +2741,6 @@ export function openStudio(node, {extendFrom = null} = {}) {
     perLineField.append(el('span', t('One prompt per line', '每行一条提示词')), perLine); optionsPanel.append(perLineField);
     const linesUsable = () => !linked(node, 'text') && !linked(node, 'conditioning');
     const byLine = () => runMode === 'batch' && perLine.checked && linesUsable();
-    lineBox = () => byLine() && !prompt.disabled;
     const lineTexts = () => promptLines(shown(value(node, 'text')), (node.properties?.[LORA_TRIGGERS] || []).map(row => row?.words));
     // One prompt per line: a line that names media with @ takes only that media (batch_line_media.js). References from
     // connected nodes travel outside the media list, so then every line takes all of them.
@@ -2778,7 +2809,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         }
         updateRunButton();
     };
-    // A count under 2 becomes 2, and the line under the field says so (a batch has no number of its own at the top).
+    // A count past either end becomes that end, and the line under the field says so.
     const countNote = fieldNote(count, {t, place: () => countField}); fieldNotes.set(count, countNote);
     count.onchange = () => { if (countNote.settle()) count.oninput(); };
     runOptions.append(optionsToggle, optionsPanel);
@@ -2790,7 +2821,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     // Generate reads as one key: what it does, and under it about how long the video takes (the quality's estimate).
     const keyLabel = el('span', null, 'fvs-key-label'), keyEta = el('span', null, 'fvs-key-eta');
     // keyRewrite: the estimate's own tip when it counts a prompt rewrite ("Includes about … to rewrite the prompt").
-    let keyShowsEta = false, keySetup = false, keyRewrite = '', paintRail = () => {};
+    let keyShowsEta = false, keySetup = false, keyRewrite = '', runDevice = null, paintRail = () => {};
     // A one-time note (the first build) is not a standing line: it goes to the key's hover card instead.
     const plainWords = text => text.replace(/\u2060/g, '').replace(/\u00a0/g, ' ').replace(/^ · /, '').trim(), setupWords = plainWords(setupNote(t));
     const setupPart = part => plainWords(part) === setupWords;
@@ -2801,6 +2832,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
         keyRewrite = rewriting > 0 ? rewriteTip(rewriting, true) : '';
         // A preview has no estimate of its own (the figures are for the whole two-pass run), so the line stays empty rather than show the wrong time.
         const estimate = keyShowsEta && !(previewFirst.checked && !previewFirst.disabled) ? parts.filter(part => !setupPart(part)).join(' · ') : '';
+        // With a choice of device the line says which one (run_device.js); with none it is as it always was.
+        if (runDevice?.paint(estimate)) return;
         if (keyEta.textContent !== estimate) keyEta.textContent = estimate;
         const partCount = estimate ? effort?.element?.querySelector('.fv-effort-estimate')?.dataset.parts : undefined;
         if (partCount) { if (keyEta.dataset.parts !== partCount) keyEta.dataset.parts = partCount; } else delete keyEta.dataset.parts;
@@ -2827,17 +2860,23 @@ export function openStudio(node, {extendFrom = null} = {}) {
     });
     const keyMenuWhy = el('p', null, 'fv-key-why'); keyMenuWhy.hidden = true; keyMenu.append(keyMenuWhy);
     keyMore.append(keyMoreToggle, keyMenu);
-    liftMenu(keyMore, keyMenu);
+    liftMenu(keyMore, keyMenu, {startAt: () => generate});
     const syncKeyMore = () => {
         const state = passState();
         // Batch and loop take the choice as well: each video they add is a preview when it is chosen.
-        keyMore.hidden = videoMissing || Boolean(state.hidden.preview) || Boolean(extension.source);
+        const noPassChoice = videoMissing || Boolean(state.hidden.preview) || Boolean(extension.source);
+        // The same menu holds the run device, shown even without that choice.
+        keyMore.hidden = noPassChoice && !runDevice?.active();
+        for (const b of keyChoices) b.hidden = noPassChoice;
         for (const b of keyChoices) setAttr(b, 'aria-pressed', String((b.dataset.choice === 'preview') === (state.mode === 'preview')));
         keyChoices[1].disabled = state.disabled.preview && !(state.mode === 'preview');
         keyMenuWhy.hidden = !fastOn() && !previewStepsWrong(); keyMenuWhy.textContent = fastOn() ? fastRowWords() : previewStepsWrong() ? previewNeedsSteps() : '';
         if (keyMore.hidden) keyMore.open = false;
     };
     runrow.append(generate, runOptions, keyMore);
+    runDevice = attachRunDevice({t, key: generate, line: keyEta, more: keyMore, menu: keyMenu, row: runrow, nameOnly: () => Boolean(borrowed),
+        refresh: () => { if (runButtonReady) updateRunButton(); }});
+    cleanup.push(() => runDevice.dispose());
     // In windows 720 to 959 px wide both columns rest as rails: the settings rail ends in a Generate key (panel_shell.css shows it
     // only there). It starts the same generation as the main button; when that cannot start, or a run is going, it opens the settings.
     {
@@ -2898,12 +2937,11 @@ export function openStudio(node, {extendFrom = null} = {}) {
         catch (error) { showQueueError(error); }
         finally { stopLoop.disabled = false; }
     }, 'fv-quiet');
-    // The queue (each video with its place, Move to front, Remove) and Cancel are in the top bar's task panel
-    // (topbar.js); under the picture only a loop's stop and a stopped long video's Continue remain, while they apply.
-    // A large batch takes a while to add, one request at a time; this stops it. What was added stays in the queue.
     const stopAdding = button(t('Stop adding', '停止添加'), () => queueController.stopAdding(), 'fv-quiet'); stopAdding.hidden = true;
     tip(stopAdding, t('Stop adding', '停止添加'), t('Videos already added stay in the queue.', '已添加的视频会留在队列里。'));
     let addingSince = 0;
+    // The queue (each video with its place, Move to front, Remove) and Cancel are in the top bar's task panel
+    // (topbar.js); under the picture only the stops and a stopped long video's Continue remain, while they apply.
     queueActions.append(stopAdding, stopLoop, resumeChain);
     tip(stopLoop, t('Stop after this video', '完成当前后停止'), t('Finish this one, then start no more', '做完这一个就不再继续'));
     tip(queueToggle, t('Queue', '队列'), t('See, reorder or remove waiting videos', '查看、调整或移除排队的视频'));
@@ -3006,7 +3044,6 @@ export function openStudio(node, {extendFrom = null} = {}) {
         return !n ? t('Add videos', '添加视频') : n === 1 ? t('Add 1 video', '添加 1 个视频') : t('Add {n} videos', '添加 {n} 个视频', { n });
     }
     function updateRunButton() {
-        placeholder();
         const submitting = capturing || queueState?.submitting;
         updateFirstFrame();
         const multiple = lengthControl.plan?.count > 1;
@@ -3023,10 +3060,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
             : chain?.state === 'queued' ? (chain.waiting ? waitingText(chain.waiting, t) : t('Queued…', '排队中…'))
             : t('Generating part {part}…', '正在生成第 {part} 段…', { part: position.index + 1 });
         const fastShort = fastShortfall(), fastWait = fastUnknown();
-        // A batch being added for more than a second: the key stays pressable and a press stops adding (the stage's own key may be out of view).
-        addingSince = queueState?.batch ? addingSince || Date.now() : 0;
-        const stoppable = Boolean(addingSince) && Date.now() - addingSince >= 1000;
-        generate.disabled = (submitting && !stoppable) || chainWait || (lengthControl.blocked && !lengthControl.retryable) || Boolean(fastShort) || fastWait === 'checking' || (runMode === 'loop' && queueState?.looping) || enhancer.reversing;
+        generate.disabled = submitting || chainWait || (lengthControl.blocked && !lengthControl.retryable) || Boolean(fastShort) || fastWait === 'checking' || (runMode === 'loop' && queueState?.looping) || enhancer.reversing;
         paintReverse?.();
         // Planning the parts and adding a batch are different waits; a count is only shown when the queue really has one.
         const adding = queueState?.batch ? t('Adding {current}/{total}…',
@@ -3044,12 +3078,12 @@ export function openStudio(node, {extendFrom = null} = {}) {
         syncKeyMore();
         if (borrowed) generate.disabled = borrowed.disabled?.() ?? false;
         else if (videoMissing) { paintKey(addVideoLabel(t), false); generate.disabled = false; }
+        if (runDevice.blocked()) generate.disabled = true;
         // The hover card names what the button does now (its own label), and when it is greyed, why and how to free it.
         const lineUse = enhancer.element.dataset.enabled === 'true'
             ? t('Each line is one video, sent as written without enhancement', '每行生成一个视频，按原文发送，不做描述增强')
             : t('Each line of the prompt is one video', '提示词的每一行生成一个视频');
         const use = videoMissing ? t('Download the video model before generating', '下载视频模型后才能生成视频')
-            : stoppable && !generate.disabled ? t('Videos already added stay in the queue.', '已添加的视频会留在队列里。')
             : generate.disabled ? ''
             : byLine() ? lineUse
             : runMode === 'batch' ? t(...TIPS['studio.mode.batch'].use)
@@ -3059,6 +3093,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
             : previewHeld() && previewStepsWrong() ? previewNeedsSteps()
             : (borrowed ? borrowed.previews?.() : previewFirst.checked && !previewFirst.disabled) ? t(...TIPS['studio.twoPass.preview'].use) : t(...TIPS['studio.generate'].use);
         const why = !generate.disabled ? ''
+            : runDevice.blocked() ? runDevice.notice()
             : submitting ? t('Adding to the queue. One moment.', '正在加入队列，请稍候')
             : chainWait ? t('Parts are generating. Wait, or cancel them in the queue.', '分段视频生成中，完成或在队列里取消后可再生成')
             : enhancer.reversing ? t('Writing the prompt. One moment.', '正在生成提示词，请稍候')
@@ -3071,10 +3106,11 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (lengthWhy.textContent !== lengthSaid) lengthWhy.textContent = lengthSaid;
         if (lengthWhy.hidden !== !lengthSaid) lengthWhy.hidden = !lengthSaid;
         const notes = keyShowsEta ? [keySetup ? t('Includes first-time setup', '含首次准备') : '', keyRewrite].filter(Boolean) : [];
-        const words = {fvTipName: stoppable && !generate.disabled ? t('Stop adding', '停止添加') : keyLabel.textContent.replace(/…$/, ''), fvTipUse: use && notes.length ? [use, ...notes].join(' · ') : use, fvTipKey: TIPS['studio.generate'].key, fvTipWhy: why};
+        const words = {fvTipName: keyLabel.textContent.replace(/…$/, ''), fvTipUse: use && notes.length ? [use, ...notes].join(' · ') : use, fvTipKey: TIPS['studio.generate'].key, fvTipWhy: why};
         for (const [field, value] of Object.entries(words)) {
             if (value) { if (generate.dataset[field] !== value) generate.dataset[field] = value; } else delete generate.dataset[field];
         }
+        runDevice.tip();
         if (generate.title) generate.title = '';
         for (const b of modeButtons) { const on = String(b.dataset.mode === runMode); if (b.getAttribute('aria-pressed') !== on) b.setAttribute('aria-pressed', on); }
         { const word = {single: t('Single', '单次'), batch: t('Batch', '批量'), loop: t('Loop', '循环')}[runMode] || ''; if (optionsLabel.textContent !== word) optionsLabel.textContent = word; }
@@ -3111,8 +3147,9 @@ export function openStudio(node, {extendFrom = null} = {}) {
             : t('Same settings, a new seed for each video.', '用当前设置，每个视频换一个种子。'));
         // With one video per GPU each running row carries its own Cancel; "current" would be ambiguous.
         put(stopLoop, 'hidden', !queueState?.looping);
-        // The button shows only when adding takes more than a second, so a small batch never flashes it.
-        put(stopAdding, 'hidden', !stoppable);
+        // A batch that takes a while to add can be stopped; a short one is in before the button would show.
+        addingSince = queueState?.batch ? addingSince || Date.now() : 0;
+        put(stopAdding, 'hidden', !addingSince || Date.now() - addingSince < 1000);
         put(queueActions, 'hidden', stopAdding.hidden && stopLoop.hidden && resumeChain.hidden);
         updateExtendButton();
         paintRail();
@@ -3267,10 +3304,9 @@ export function openStudio(node, {extendFrom = null} = {}) {
         } catch (error) { cancelling = false; updateRunButton(); showQueueError(error); }
     }
     async function submitDraft(options) {
-        // While a batch is being added the key is the stop key (after the first second, as the key itself is; a shortcut too).
-        if (queueState?.batch && !borrowed) { if (addingSince && Date.now() - addingSince >= 1000) queueController.stopAdding(); return; }
-        // A press just after stopping (a double click, Ctrl+Enter) must not start a new batch; the queue owns the window.
-        if (queueController.justStopped()) return;
+        // Keyboard shortcuts reach here too: with no device to run on, nothing is sent.
+        if (runDevice.blocked()) return;
+        deviceTaskSent();
         // Generating again shows the generation again, as going back to the run does.
         returnToRun();
         submitStarted = false;
@@ -3317,8 +3353,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
                 const message = new Map([[seconds, t('Fill in the duration.', '请填写时长。')],
                     [width, t('Fill in the width.', '请填写宽度。')], [height, t('Fill in the height.', '请填写高度。')],
                     [seed, t('Fill in the seed.', '请填写种子。')], [count, t('Fill in the number of videos.', '请填写生成数量。')],
-                    [baseSteps, t('Fill in the first-pass steps.', '请填写一采步数。')],
-                    [refineSteps, t('Fill in the second-pass steps.', '请填写二采步数。')]]).get(invalid)
+                    [baseSteps, t('Fill in the first-pass steps.', '请填写第一遍步数。')],
+                    [refineSteps, t('Fill in the second-pass steps.', '请填写第二遍步数。')]]).get(invalid)
                     || t('Check the settings, then generate.', '请检查设置后再生成。');
                 // On the field's own row when the opened tray shows it; the status line would be under the tray.
                 const row = fieldNotes.get(invalid);
@@ -3349,11 +3385,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         }
         const timedNote = !prompt.disabled && timedRun() ? timedProblem(prompt.value, Number(value(node, 'seconds')), t) : '';
         if (timedNote) { status.dataset.error = 'true'; status.textContent = timedNote; prompt.focus(); return; }
-        const chosenMode = runMode, writtenLines = byLine() ? lineTexts() : null;
-        // A line may end with its own length, [8s]: the text sent is without it, the box and the saved work keep it.
-        const lineParts = writtenLines?.map(line => { const part = lineSeconds(line); return part.text ? part : {text: line, seconds: null}; });
-        const texts = lineParts ? lineParts.map(part => part.text) : null;
-        const lineSecs = lineParts ? lineParts.map(part => part.seconds === null ? null : part.seconds > 30 ? Math.round(part.seconds) : part.seconds) : null;
+        const chosenMode = runMode, texts = byLine() ? lineTexts() : null;
         const batchCount = texts ? texts.length : chosenMode === 'batch' ? Number(count.value) : 1;
         if (texts && !texts.length) { status.dataset.error = 'true'; status.textContent = t('Write one prompt per line, then add them.', '每行写一条提示词后再添加。'); prompt.focus(); return; }
         if (texts && timedParse(texts.join('\n'))[1].length) { status.dataset.error = 'true'; status.textContent = t('Timed lines cannot be split into separate videos. Turn off One prompt per line.', '带时间的台词不能拆成多个视频，请关闭“每行一条提示词”。'); return; }
@@ -3392,17 +3424,6 @@ export function openStudio(node, {extendFrom = null} = {}) {
             if (lengthControl.absent && !durationNote.settle()) return;
             if (originalOn && lengthPlan?.count > 1 && !twoPass.checked) { status.dataset.error = 'true'; status.textContent = partsNeedTwoPassText(t); return; }
             if (lengthPlan?.count > 1 && chosenMode !== 'single') { status.textContent = t('Videos made in parts cannot use batch or loop.', '分段视频不能批量或循环生成。'); return; }
-            if (texts && lineSecs.some(own => own !== null)) {
-                const least = Number(seconds.min), most = lengthControl.singleMost();
-                const bad = lineSecs.findIndex(own => own !== null && (own < least || own > most));
-                if (bad >= 0) {
-                    status.dataset.error = 'true';
-                    status.textContent = lineSecs[bad] > most
-                        ? t('The length on line {line} is out of range. The longest is {most} seconds.', '第 {line} 行的时长超出范围，最长 {most} 秒。', {line: bad + 1, most: tenthUp(most)})
-                        : t('The length on line {line} is out of range. The shortest is {least} seconds.', '第 {line} 行的时长超出范围，最短 {least} 秒。', {line: bad + 1, least: tenthUp(least)});
-                    return;
-                }
-            }
             const lengthOptions = lengthControl.options();
             const usageContext = capabilityContext(node, {custom: true});
             const usageQuery = usageContext && !extension.source && !seconds.disabled ? new URLSearchParams(usageContext) : null;
@@ -3455,12 +3476,12 @@ export function openStudio(node, {extendFrom = null} = {}) {
             } else {
                 const lines = texts ? lineRequests(snapshot, texts) : null;
                 if (lines?.problem) { status.dataset.error = 'true'; status.textContent = lines.problem; prompt.focus(); return; }
-                if (lines?.saved) lines.saved = lines.saved.map((line, i) => line + writtenLines[i].slice(texts[i].length));
                 if (lines?.note) lineNote = t('Some reference images come from connected nodes, so every line uses all reference images in this batch; @ does not choose images.',
                     '部分参考图来自连接的节点，这一批每行都会使用全部参考图，@ 不会按行挑选图片。');
                 stopped = await queueController.start(snapshot, {count: batchCount, repeat: chosenMode === 'loop', seedIndex, onAccepted,
-                    ...(lines ? {texts: lines.texts, textIndex: node.widgets.findIndex(w => w.name === 'text'), media: lines.media, saved: lines.saved, seconds: lineSecs} : {})});
+                    ...(lines ? {texts: lines.texts, textIndex: node.widgets.findIndex(w => w.name === 'text'), media: lines.media, saved: lines.saved} : {})});
             }
+            if (stopped) lineNote = [t('{added} of {total} videos were added; the rest were not.', '已添加 {added}/{total} 个视频，其余未添加。', stopped), lineNote].filter(Boolean).join(' ');
             if (queuedEnhance && accepted) enhancer.noteQueued();
             // Preserve draft changes made while the POST was in flight.
             if (chosenMode === 'single' && !linked(node, 'seed') && value(node, 'seed') === originalSeed) {
@@ -3470,11 +3491,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
                     ? (originalSeed <= 0 ? max : originalSeed - 1) : originalSeed;
                 set(node, 'seed', next); seed.value = next;
             }
-            // The line stays through the running video's progress messages, which rewrite this line, until the next add.
-            const stoppedNote = stopped ? t('{added} of {total} videos were added; the rest were not.', '已添加 {added}/{total} 个视频，其余未添加。', stopped) : '';
-            if (stoppedNote) lineNote = [stoppedNote, lineNote].filter(Boolean).join(' ');
             if (!queueController.state().error) {
-                sentSizeNote = [stoppedNote, sizeNote].filter(Boolean).join(' ');
+                sentSizeNote = sizeNote;
                 status.textContent = [held
                     ? t('The FreeVideo node was off in Nodes view. It has been turned back on.', 'FreeVideo 节点在节点视图里是关闭的，已自动打开。') : '', sizeNote, lineNote].filter(Boolean).join(' ');
                 if (lineNote || sizeNote) holdAt(status);
@@ -3738,8 +3756,6 @@ export function openStudio(node, {extendFrom = null} = {}) {
     cleanup.push(listenDialogKey(dialog, 'keydown', historyKeys));
     const escape = e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
-        // A held key repeats; only the first press acts (a repeat after Stop adding would start a new batch).
-        if (e.repeat) return;
         if (generate.disabled) {
             generate.scrollIntoView({block: 'center'});
             return;
@@ -3909,6 +3925,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         syncExtension();
     };
     const sourceDeleted = event => {
+        workLeft(event.detail?.video);
         if (event.detail?.video === result?.video) links.querySelector('.fv-action-extend')?.remove();
         if (event.detail?.video === extension.source?.video) { extension.remove(); syncExtension(); }
     };

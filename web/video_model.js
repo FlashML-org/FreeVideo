@@ -23,5 +23,5 @@ export async function addVideoModel(fetchApi, t) {
         : t('Open the FreeVideo launcher to add the video model.', '请打开 FreeVideo 启动器添加视频模型。');
 }
 
-export const addVideoLabel = t => t('Add video model', '添加视频模型');
+export const addVideoLabel = t => t('Download models', '下载模型');
 export const missingVideoText = t => t('Video model not installed.', '视频模型未安装。');

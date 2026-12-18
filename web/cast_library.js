@@ -1,10 +1,10 @@
 import {agentGet, agentPost, agentSend} from './agent_session.js';
 import {agentInterfaceEnabled} from './agent_connect.js';
-import {issueWithAsk} from './issue_button.js';
+import {issueButton} from './issue_button.js';
 import { skin } from './glass/library.js';
 import {userMessage} from './user_message.js';
-import { holdShortWordsIn } from './i18n.js';
 import { holdFileName } from './media_upload.js';
+import { holdShortWordsIn } from './i18n.js';
 const CAST_ISSUE = ['Character library', '角色库'];
 
 // The optional generator owns its UI and job lifecycle; keep its contract here.
@@ -216,7 +216,7 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
         tipOf(photoTab, text('From a photo', '从照片生成'), text('Make the face close-up, front, side and back from one photo of the person', '用一张人物照片生成脸部特写、正面、侧面和背面'));
         // shown: what the message line says on screen (it may also hold a fuller text for screen readers).
         let shown = '';
-        const issue = issueWithAsk(text, () => ({where: CAST_ISSUE, message: shown})); issue.hidden = true;
+        const issue = issueButton(text, () => ({where: CAST_ISSUE, message: shown})); issue.hidden = true;
         // A character's voice, under the pictures: the stretch of an audio file or a video with sound from the start chosen
         // here to the end of the file, at most 15 s; the server keeps that stretch as the card's clip (agent/cast.py).
         const voiceBox = el('section', 'fv-cast-voicefield'); voiceBox.hidden = scene;
@@ -433,7 +433,7 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
             problem.dataset.message = content;
             // One line per clause, so "这张图片" is never split across lines.
             problem.replaceChildren(...content.replace(/([，。]|\. )/g, '$1\n').split('\n').filter(Boolean).map(part => el('span', 'fv-cast-slot-line', part)));
-            if (content) problem.append(issueWithAsk(text, () => ({where: CAST_ISSUE, message: content})));
+            if (content) problem.append(issueButton(text, () => ({where: CAST_ISSUE, message: content})));
             problem.hidden = !content; slot.classList.toggle('fv-cast-bad', !!content);
             const width = slot.clientWidth;
             if (content && width > 0 && (width < 100 || problem.scrollWidth > problem.clientWidth || problem.offsetHeight > slot.clientHeight / 2)) {

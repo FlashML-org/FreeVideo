@@ -323,11 +323,12 @@ def register():
     """GET /freevideo/fast-pack: whether the files are in place and the download state; POST {action: install|cancel}."""
     import asyncio
     from aiohttp import web
-    from server import PromptServer
-    server = PromptServer.instance
+    from . import host
+    server = host.server()
     if server is None or getattr(server, '_freevideo_fast_pack', None) is not None:
         return
-    installer = server._freevideo_fast_pack = Installer()
+    from . import model_legacy
+    installer = server._freevideo_fast_pack = model_legacy.Through(Installer(), ('fast-pack',))
 
     def reply(value, status=200):
         return web.json_response(value, status=status, headers={'Cache-Control': 'no-store'})

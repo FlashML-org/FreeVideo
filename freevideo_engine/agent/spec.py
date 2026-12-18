@@ -9,6 +9,11 @@ from .length import single_frame_limit
 QUALITY, ASPECTS = contract.QUALITY, contract.ASPECTS
 KINDS = tuple(contract.KINDS)
 FRAMES = ('first', 'last')
+# The keys of a media row the engine reads (comfy_assets.resolve_assets), beside file and role.
+MEDIA_ROW_KEYS = ('early_steps', 'voice_only', 'use', 'range', 'depth', 'lines', 'sound', 'guide', 'keep_source_audio',
+                  'cast', 'start')
+# The node's value for the fastest level (fast_tier.MODES).
+FAST_MODE = 'fast2'
 MAX_SEED = contract.generate()['properties']['seed']['maximum']
 JOB_ID = re.compile(contract.JOB['pattern'].strip('^$'))
 LIBRARY_ID = re.compile(contract.SAVED['pattern'].strip('^$'))
@@ -21,8 +26,8 @@ class SpecError(ValueError):
         super().__init__('; '.join('%s: %s' % (e['path'] or '/', e['message']) for e in self.errors))
 
 
-def fail(path, message):
-    raise SpecError(contract.diagnostic(path, message, None))
+def fail(path, message, reason=None):
+    raise SpecError(contract.diagnostic(path, message, None, reason=reason))
 
 
 def import_name(name):
@@ -76,7 +81,7 @@ def check(value, *, local=False):
     local=True admits local file paths, exactly as Jobs.submit does for in-process callers;
     the default is the stricter content-only boundary of external HTTP.
     """
-    contract.validate(contract.job_schema(local=local), value)
+    contract.validate(contract.job_schema.shared(local=local), value)
     return normalize(value)
 
 
@@ -90,14 +95,60 @@ def media_item(value, path, *, image=False, frame_default=None, early=False, tim
     value = dict(value) if isinstance(value, dict) else value
     if isinstance(value, dict) and frame_default is not None and any(k in value for k in ('from_job', 'library')):
         value.setdefault('frame', frame_default)
-    errors = contract.issues(contract.media(image, local=True, early=early, timed=timed), value, path)
+    errors = contract.issues(contract.media.shared(image, local=True, early=early, timed=timed), value, path)
     if errors:
         raise SpecError(errors)
     if 'file' in value and re.fullmatch(contract.CHAT_ATTACHMENT_NAME['pattern'], value['file']):
         value['file'] = 'freevideo/agent/assets/' + value['file']
     if 'use' in value or 'range' in value:
         audio_use(value, path)
+    if any(key in value for key in ('depth', 'lines', 'sound', 'guide', 'keep_source_audio')):
+        video_options(value, path)
+    if 'start' in value:
+        start_option(value, path)
     return value
+
+
+def video_options(value, path):
+    """depth, lines, sound, guide and keep_source_audio belong to a reference video; the engine checks the same when
+    the video is made (comfy_assets.resolve_assets), this says so before the request waits in line."""
+    from ..comfy_assets import media_kind
+    source = value.get('file') or value.get('path')
+    named = [key for key in ('depth', 'lines', 'sound', 'guide', 'keep_source_audio') if key in value]
+    try:
+        video = isinstance(source, str) and media_kind(source) == 'video'
+    except ValueError:
+        video = False
+    if not video and any(key in value for key in ('file', 'path')):
+        fail(path + '/' + named[0], 'only on a reference video file')
+    if value.get('depth') is True and value.get('lines') is True:
+        fail(path + '/lines', 'not together with depth')
+    if value.get('guide') is True and ('early_steps' in value or value.get('voice_only') is True):
+        fail(path + '/guide', 'not together with early_steps or voice_only')
+    if value.get('voice_only') is True and value.get('sound') is False:
+        fail(path + '/sound', 'not false on a voice-only video')
+    if value.get('keep_source_audio') is True and value.get('guide') is not True:
+        fail(path + '/keep_source_audio', 'only with guide')
+    for key in ('depth', 'lines'):
+        if value.get(key) is True and 'early_steps' in value:
+            fail(path + '/early_steps', 'absent with %s (it guides the first three steps)' % key)
+
+
+def start_option(value, path):
+    """start belongs to a video or audio reference; 0 is the same request as leaving it out."""
+    from ..comfy_assets import media_kind
+    source = value.get('file') or value.get('path')
+    if isinstance(source, str):
+        try:
+            timed = media_kind(source) in ('video', 'audio')
+        except ValueError:
+            timed = False
+        if not timed:
+            fail(path + '/start', 'only on a video or audio file')
+    if value.get('use') == 'original':
+        fail(path + '/start', 'absent with use "original" (its part is range)')
+    if not value['start']:
+        value.pop('start')
 
 
 def audio_use(value, path):
@@ -152,21 +203,28 @@ def _common(value):
 def canvas_size(value):
     if 'aspect' in value or 'megapixels' in value:
         a, b = map(int, value.get('aspect', '16:9').split(':'))
-        total = value.get('megapixels', contract.generate()['properties']['megapixels']['default']) * 1024 ** 2
+        total = value.get('megapixels', contract.generate.shared()['properties']['megapixels']['default']) * 1024 ** 2
         width = round(math.sqrt(total * a / b) / 32) * 32
         height = round(math.sqrt(total * b / a) / 32) * 32
-        properties = contract.generate()['properties']
+        properties = contract.generate.shared()['properties']
         if any(contract.issues(properties[k], v) for k, v in (('width', width), ('height', height))):
             fail('/aspect', 'an aspect and megapixels producing dimensions within the width/height contract')
         return width, height
-    properties = contract.generate()['properties']
+    properties = contract.generate.shared()['properties']
     return tuple(value.get(k, properties[k]['default']) for k in ('width', 'height'))
 
 
 def sampling(value):
     from .. import tiers
     mac = tiers.on_mac()
-    quality = value.get('quality', contract.generate()['properties']['quality']['default'])
+    quality = value.get('quality', contract.generate.shared()['properties']['quality']['default'])
+    if quality == contract.FAST:
+        # One pass of the adapter's steps (fast_tier.bridge_steps): steps of its own are refused.
+        if value.get('sampling'):
+            fail('/sampling', 'absent with quality "fast"', 'fast_sampling')
+        from ..fast_tier import STEPS
+        return dict(quality=quality, two_pass=False, base_steps=STEPS, refine_steps=tiers.REFINE_STEPS,
+                    fast_mode=FAST_MODE)
     two, base, refine = QUALITY[quality]
     custom = value.get('sampling', {})
     if two and custom.get('two_pass') is False and 'base_steps' not in custom:
@@ -184,6 +242,11 @@ def sampling(value):
     own = QUALITY[quality] == (two, base, refine)
     cache = tiers.step_cache(quality, mac) if own else None
     factor = tiers.upscale_factor(quality, mac) if own and two else 2
+    # Chosen ones win: the node takes any of them with any steps.
+    if 'step_cache' in custom:
+        cache = None if custom['step_cache'] == 'none' else custom['step_cache']
+    if 'upscale_factor' in custom:
+        factor = custom['upscale_factor'] if two else 2
     if custom:
         quality = tiers.name_for(base, two, refine, cache, mac, factor) or 'custom'
     return dict(quality=quality, two_pass=two, base_steps=base, refine_steps=refine,
@@ -236,13 +299,51 @@ def ignored_settings(spec):
     return notes
 
 
+def plan_options(spec):
+    """The length choices a request makes for chain_plan.plan: one generation however long (single), or the length
+    of each part (block_seconds). Absent: the planner decides, as before. With the first-frame reference short parts
+    may be as many as full ones (first_frame), so a part length is not lengthened to make them fewer."""
+    options = {key: spec[key] for key in ('single', 'block_seconds') if key in spec}
+    if 'block_seconds' in options and spec.get('first_frame_reference') is True:
+        options['first_frame'] = True
+    return options
+
+
+def block_problems(spec):
+    """A part length this device cannot make, or one too short to continue another, is named at /block_seconds
+    (the planner's own refusal; other length refusals are the job store's, at /seconds)."""
+    from ..chain_plan import PlanError, plan
+    try:
+        plan(spec['seconds'], max_frames=single_frame_limit(spec), continued=bool(spec.get('continue_from')),
+             **plan_options(spec))
+    except PlanError as error:
+        if error.code in ('block_too_long', 'block_too_short'):
+            fail('/block_seconds', 'a part length this device makes (%s)' % error, error.code)
+
+
+def fast_problems(spec):
+    """The fastest level runs one generation of a new video (fast_tier.bridge_steps refuses the rest when it starts)."""
+    from ..chain_plan import PlanError, plan
+    if spec['preview']:
+        fail('/preview', 'false with quality "fast"', 'fast_preview')
+    if spec.get('continue_from'):
+        fail('/continue_from', 'absent with quality "fast"', 'fast_continue')
+    try:
+        single = plan(spec['seconds'], max_frames=single_frame_limit(spec), **plan_options(spec))['single']
+    except PlanError:
+        single = False
+    if not single:
+        fail('/seconds', 'a length made in one generation with quality "fast" (a video in parts uses another level)',
+             'fast_parts')
+
+
 def saved_length(canvas, spec):
     """Saved length: one generation keeps its aligned canvas; multiple blocks are joined to the planned
     whole seconds. A continuation saves only what it adds."""
     from ..chain_plan import PlanError, plan
     continued = bool(spec.get('continue_from'))
     try:
-        planned = plan(spec['seconds'], max_frames=single_frame_limit(spec), continued=continued)
+        planned = plan(spec['seconds'], max_frames=single_frame_limit(spec), continued=continued, **plan_options(spec))
     except PlanError:
         return canvas['frames'], canvas['seconds']
     if planned['single'] and not continued:
@@ -257,15 +358,21 @@ def normalize(value, *, port=None):
     kind = value.get('kind', 'generate')
     value = {k: v for k, v in value.items() if v is not None or k == 'seed'}
     original = value
-    value = contract.defaults(contract.KINDS[kind](local=True), value)
+    value = contract.defaults(contract.KINDS[kind].shared(local=True), value)
     result = dict(kind=kind, **_common(value))
     if kind == 'generate':
         result['force_regenerate'] = value['force_regenerate']
+        enhance = original.get('freevideo_enhance')
+        if isinstance(enhance, dict) and isinstance(enhance.get('body'), dict):
+            result['freevideo_enhance'] = enhance
         if value.get('release_gpu_after'):
             result['release_gpu_after'] = True
         if value.get('refine_from'):
             ref = value['refine_from']
             result['refine_from'] = {'from_job' if JOB_ID.fullmatch(ref) else 'library': ref}
+            if 'upscale_to' in value:
+                # A finished video made larger instead of a preview's second pass: its own request, larger.
+                result['upscale_to'] = value['upscale_to']
         else:
             from ..geometry import geometry
             width, height = canvas_size(original)
@@ -279,6 +386,14 @@ def normalize(value, *, port=None):
                 result['continue_from'] = dict(value['continue_from'])
             if value['first_frame_reference']:
                 result['first_frame_reference'] = True
+            if value['allow_empty_prompt']:
+                result['allow_empty_prompt'] = True
+            if value.get('single'):
+                result['single'] = True
+            if 'block_seconds' in value:
+                result['block_seconds'] = value['block_seconds']
+            if not value['add_trigger_words']:
+                result['add_trigger_words'] = False
             if value.get('part_prompts'):
                 result['part_prompts'] = list(value['part_prompts'])
             result['loras'] = [dict(name=row, strength=1.) if isinstance(row, str) else {'strength': 1., **row}
@@ -286,6 +401,10 @@ def normalize(value, *, port=None):
             if port is not None:
                 result['single_max_frames'] = single_frame_limit(result, port=port)
             result['frames'], result['output_seconds'] = saved_length(canvas, result)
+            if 'block_seconds' in result:
+                block_problems(result)
+            if result.get('fast_mode'):
+                fast_problems(result)
     elif kind == 'assemble':
         result['clips'] = []
         for row in value['clips']:
@@ -328,6 +447,8 @@ def normalize(value, *, port=None):
                                 for person in value['people']]
             if value.get('scene_image'):
                 result['scene_image'] = value['scene_image']
+        if value.get('mask'):
+            result['mask'] = value['mask']
     elif kind == 'export':
         result.update(editor_project=value['editor_project'], revision=value['revision'])
     elif kind == 'listen':
@@ -364,6 +485,18 @@ def normalize(value, *, port=None):
     return result
 
 
+def asset_rows(media, file_of):
+    """The Media node's rows for a normalized spec's media, in the order the engine numbers them. file_of(item, name)
+    gives the input-relative file of one item (name: first, last, middle-01, reference-01, ...)."""
+    rows = [dict(file=file_of(media[role], role), role=role) for role in ('first', 'last') if role in media]
+    for index, item in enumerate(media.get('middle', []), 1):
+        rows.append(dict(file=file_of(item, 'middle-%02d' % index), role='middle', seconds=item['at']))
+    for index, item in enumerate(media.get('references', []), 1):
+        rows.append(dict(file=file_of(item, 'reference-%02d' % index), role='reference',
+                         **{key: item[key] for key in MEDIA_ROW_KEYS if key in item}))
+    return rows
+
+
 def upscale_factor(spec):
     """The learned upscale factor a generate spec is sampled with: its level's factor for two passes; 2 for one pass
     and for a preview, which stays the quick half-size first pass. The job's graph and its plan both read it here."""
@@ -373,7 +506,8 @@ def upscale_factor(spec):
 def comfy_prompt(spec, node, *, prompt, assets, refine_from=''):
     """The ComfyUI API-format graph for one generate job; media are files in ComfyUI input."""
     from ..lora_triggers import apply_triggers
-    prompt = apply_triggers(prompt, spec.get('loras', []))
+    if spec.get('add_trigger_words', True):
+        prompt = apply_triggers(prompt, spec.get('loras', []))
     inputs = dict(text=prompt, width=spec['width'], height=spec['height'], seconds=spec['seconds'],
                   seed=spec['seed'], two_pass=spec['two_pass'], base_steps=spec['base_steps'],
                   refine_steps=spec['refine_steps'], force_regenerate=spec['force_regenerate'],
@@ -385,6 +519,16 @@ def comfy_prompt(spec, node, *, prompt, assets, refine_from=''):
         inputs['step_cache'] = spec['step_cache']
     if upscale_factor(spec) != 2:
         inputs['upscale_factor'] = '%g' % upscale_factor(spec)
+    elif spec.get('upscale_factor', 2) != 2 and spec.get('quality') in ('light', 'medium', 'high', 'max'):
+        # A preview of a level whose factor is not 2 samples at 2x and so carries no factor: the graph names the level
+        # it was asked at (generation.REQUESTED_LEVEL_KEY), so the work is recorded at that level. Only a name.
+        inputs['freevideo_level'] = spec['quality']
+    if spec.get('fast_mode'):
+        inputs['fast_mode'] = spec['fast_mode']
+    if spec.get('allow_empty_prompt'):
+        inputs['allow_empty_prompt'] = True
+    if 'freevideo_enhance' in spec:
+        inputs['freevideo_enhance'] = spec['freevideo_enhance']
     graph = {node: {'class_type': 'FreeVideoGenerate', 'inputs': inputs,
                     '_meta': {'title': 'FreeVideo · ' + (spec.get('label') or 'Agent job')}}}
     if assets:
@@ -398,6 +542,15 @@ def comfy_prompt(spec, node, *, prompt, assets, refine_from=''):
                              '_meta': {'title': 'FreeVideo · LoRAs'}}
         inputs['loras'] = [node + 'l', 0]
     return graph
+
+
+def upscale_work_prompt(node, video, size):
+    """A finished video made larger (size '', 'fast' or '4k'); the bridge reads the video's own request. The widget
+    values only carry the request through the queue, as the panel's Upscale sends them."""
+    inputs = dict(text='(upscales a finished video)', width=1344, height=768, seconds=10., seed=0, two_pass=True,
+                  base_steps=8, refine_steps=3, force_regenerate=True, preview=False, refine_from='',
+                  upscale_from=video, upscale_to=size)
+    return {node: {'class_type': 'FreeVideoGenerate', 'inputs': inputs, '_meta': {'title': 'FreeVideo · Upscale'}}}
 
 
 def upscale_prompt(node, preview_video):

@@ -23,6 +23,15 @@ def app_key():
     return web.AppKey('freevideo_proxy_hop_secret', str)
 
 
+# Made once here, while this module is imported: aiohttp names a key after the first module-level frame on the stack
+# that creates it, and a thread's stack (an executor thread, a server whose loop runs on its own thread) has none, so
+# a first call there failed with UnboundLocalError and every request through the access check answered 500.
+try:
+    app_key()
+except ImportError:  # no aiohttp: no server either
+    pass
+
+
 def headers(request, secret):
     peer = request.transport.get_extra_info('peername') if request.transport else None
     socket = request.transport.get_extra_info('sockname') if request.transport else None

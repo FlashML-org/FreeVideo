@@ -100,10 +100,10 @@ fv_help() {
     cat <<'EOF'
 FreeVideo Linux launcher
 
-  ./setup.sh              Install FreeVideo and ComfyUI, then open FreeVideo in the browser
-  ./freevideo             Open FreeVideo again (starts ComfyUI in the background if needed)
+  ./setup.sh              Install FreeVideo, then open FreeVideo in the browser
+  ./freevideo             Open FreeVideo again (starts it in the background if needed)
   ./freevideo server      Keep FreeVideo running for other computers; see ./freevideo server --help
-  ./freevideo stop        Stop ComfyUI; ./freevideo status shows whether it runs
+  ./freevideo stop        Stop FreeVideo; ./freevideo status shows whether it runs
   ./test.sh               Generate and retain videos, timings and memory reports
   ./freevideo diagnose    Export a small local diagnostic ZIP
 
@@ -116,7 +116,7 @@ Setup launcher options:
   --network official      Upstream sources only; compare proxy/direct connections
   --model-downloader xet   Require HF Xet for large weights; stop instead of falling back
   --reuse-models PATH      Verify and reuse compatible models in an existing folder
-  --no-launch              Stop after the engine; do not install ComfyUI or open FreeVideo
+  --no-launch              Stop after the engine; do not open FreeVideo
 
 No Python, pip, virtual environment or CUDA toolkit installation is needed beforehand.
 Default installation: this checkout's directory (independent of the current directory).

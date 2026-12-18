@@ -7,10 +7,8 @@ from pathlib import Path
 import stat
 import struct
 import sys
-import threading
 import warnings
 import weakref
-from contextlib import contextmanager
 
 
 PACKAGE = Path(__file__).resolve().parent
@@ -63,25 +61,26 @@ def resolve_encoder(folder_paths, name):
 
 
 def preflight_encoder(root, name, model_paths=None):
-    """Use the worker's native path configuration without importing its tensor runtime."""
-    previous = list(sys.path)
-    sys.path.insert(0, str(Path(root).resolve()))
+    """Resolve the checkpoint from the worker's path file without importing its tensor runtime."""
+    from .encoder_paths import folders_for
     try:
-        import folder_paths
-        from utils.extra_config import load_extra_path_config
-        if model_paths:
-            load_extra_path_config(str(model_paths))
-        try:
-            return resolve_encoder(folder_paths, name)
-        except FileNotFoundError as error:
-            raise FileNotFoundError(
-                "ENCODER_MODEL_MISSING: Model in folder 'text_encoders' with filename '%s' not found. "
-                'Please repair the installation. 请修复安装。' % name) from error
-    finally:
-        sys.path[:] = previous
+        return resolve_encoder(folders_for(root, model_paths), name)
+    except FileNotFoundError as error:
+        raise FileNotFoundError(
+            "ENCODER_MODEL_MISSING: Model in folder 'text_encoders' with filename '%s' not found. "
+            'Please repair the installation. 请修复安装。' % name) from error
 
 
-def read_only_state_dict(path, dtypes):
+def safetensors_dtypes():
+    """Tensor dtypes of the public safetensors format (https://github.com/huggingface/safetensors), by header name."""
+    import torch
+    table = {'F64': 'float64', 'F32': 'float32', 'F16': 'float16', 'BF16': 'bfloat16', 'I64': 'int64',
+             'I32': 'int32', 'I16': 'int16', 'I8': 'int8', 'U8': 'uint8', 'BOOL': 'bool',
+             'F8_E4M3': 'float8_e4m3fn', 'F8_E5M2': 'float8_e5m2'}
+    return {name: getattr(torch, attr) for name, attr in table.items() if hasattr(torch, attr)}
+
+
+def read_only_state_dict(path, dtypes=None):
     """Only for immutable inference weights; tensors retain their mapping.
 
     safetensors' Torch mmap path briefly owns two whole-file copy-on-write
@@ -91,6 +90,8 @@ def read_only_state_dict(path, dtypes):
     read-only model loader. No quantization or dtype conversion happens here.
     """
     import torch
+    if dtypes is None:
+        dtypes = safetensors_dtypes()
 
     def unique(pairs):
         value = {}
@@ -232,96 +233,3 @@ def release_mapped_pages(paths):
             except OSError as error:
                 errors.append('%s: %s' % (os.path.basename(item), error))
     return dict(advised_bytes=advised, errors=errors) if advised or errors else None
-
-
-# Builds being checked, by thread: one shared hook on nn.Module serves them all, installed by the first and removed by
-# the last, so overlapping builds never restore each other's replacement.
-_checks = {}
-_checks_lock = threading.Lock()
-_native_load = []
-
-
-def _checked_load(self, *args, **kwargs):
-    check = _checks.get(threading.get_ident())
-    if check is not None:
-        check()
-    return _native_load[0](self, *args, **kwargs)
-
-
-@contextmanager
-def checked_construction(check):
-    """Call ``check`` before each module of a native construction takes its weights, in this thread only.
-
-    The native build is one call of a few seconds (5-6 s while a video starts beside it) that never looks back; a
-    speculative build asked to stop must not run to its end first. Every module's weights pass through
-    ``nn.Module._load_from_state_dict`` (ComfyUI's quantized operations extend it and call it), about 20 ms apart
-    for this encoder, so an exception from ``check`` ends the build there and the partial model is discarded.
-    Other threads loading meanwhile only pass through: their modules are never checked."""
-    if check is None:
-        yield
-        return
-    import torch
-    owner = threading.get_ident()
-    with _checks_lock:
-        if not _checks and torch.nn.Module._load_from_state_dict is not _checked_load:
-            _native_load[:] = [torch.nn.Module._load_from_state_dict]
-            torch.nn.Module._load_from_state_dict = _checked_load
-        outer = _checks.get(owner)
-        _checks[owner] = check
-    try:
-        yield
-    finally:
-        with _checks_lock:
-            if outer is None:
-                del _checks[owner]
-            else:
-                _checks[owner] = outer
-            if not _checks:
-                # The native function stays in _native_load: a load another thread began just before this still
-                # passes through _checked_load and needs it.
-                if torch.nn.Module._load_from_state_dict is _checked_load:
-                    torch.nn.Module._load_from_state_dict = _native_load[0]
-
-
-def load_clip(ckpt_paths, embedding_directory=None, clip_type=None, model_options=None,
-              disable_dynamic=False, progress=None, check=None):
-    """Keep the native CLIP construction and quantization, replace only file IO.
-
-    ``check`` (optional) is called between modules while the encoder is built; whatever it raises ends the build."""
-    import comfy.sd
-    import comfy.utils
-    options = {} if model_options is None else model_options
-    # Every platform now. The read-only map was written for Windows, where
-    # safetensors' Torch path briefly owns two whole-file copy-on-write
-    # mappings and commit is charged for both. It earns its place on Linux for
-    # a different reason: it is the only path that keeps a handle on the
-    # mapping, and without one the checkpoint's consumed pages cannot be
-    # released after the weights reach the device. Those pages are the whole
-    # host footprint -- 5.87 of 7.82 GiB resident at a 6.45 GiB GPU budget --
-    # and a hard cgroup or commit limit does not wait for reclaim: a 10 GiB
-    # limit killed this encoder at 9.84 GiB with no disk read recorded. The
-    # native construction and quantization are unchanged either way; only the
-    # file IO differs.
-    states = []
-    for path in ckpt_paths:
-        if progress:
-            progress('encoder_checkpoint_map')
-        state, metadata = read_only_state_dict(path, comfy.utils._TYPES)
-        if options.get('custom_operations') is None:
-            state, metadata = comfy.utils.convert_old_quants(state, model_prefix='', metadata=metadata)
-        states.append(state)
-    if progress:
-        progress('encoder_construct')
-    if check is not None:
-        check()
-    with checked_construction(check):
-        clip = comfy.sd.load_text_encoder_state_dicts(states, embedding_directory=embedding_directory,
-            clip_type=clip_type, model_options=options, disable_dynamic=disable_dynamic)
-    # Native patcher recreation must use the same reader, not return to COW.
-    clip.patcher.cached_patcher_init = (load_clip_model_patcher,
-        (ckpt_paths, embedding_directory, clip_type, options, disable_dynamic))
-    return clip
-
-
-def load_clip_model_patcher(*args, **kwargs):
-    return load_clip(*args, **kwargs).patcher

@@ -142,7 +142,7 @@ export function createSideRail(t, handlers = {}) {
     element.setAttribute('aria-label', t('Tasks', '任务'));
     const head = el('header', 'fv-chat-panel-head'), title = el('h2', null, t('Tasks', '任务')), count = el('span', 'fv-chat-count');
     const collapse = el('button', 'fv-chat-panel-toggle'); collapse.type = 'button'; collapse.append(glyph(ICON.panelRight));
-    collapse.setAttribute('aria-label', t('Hide tasks', '收起任务栏')); tip(collapse, 'collapseRight', t);
+    collapse.setAttribute('aria-label', t('Hide tasks', '收起任务列表')); tip(collapse, 'collapseRight', t);
     collapse.onclick = () => handlers.collapse?.();
     head.append(title, count, collapse);
     const running = el('div', 'fv-chat-side-running');

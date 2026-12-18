@@ -7,7 +7,6 @@ import ctypes
 import logging
 import os
 import threading
-import time
 
 from .monitoring import Memory, Utilization, nvml_device
 
@@ -71,24 +70,6 @@ class Gate:
         return True
 
 
-def install_gate(queue, gate):
-    """Make a Comfy PromptQueue take no new request while the gate is paused."""
-    if getattr(queue, '_freevideo_gate', None) is not None:
-        return queue._freevideo_gate
-    original = queue.get
-
-    def get(timeout=None):
-        deadline = None if timeout is None else time.monotonic() + timeout
-        while gate.hold(timeout):
-            if deadline is not None and time.monotonic() >= deadline:
-                return None
-        return original(timeout)
-
-    queue.get = get
-    queue._freevideo_gate = gate
-    return gate
-
-
 def disk_free(path):
     from .disk_space import free_bytes
     try:
@@ -126,7 +107,7 @@ def snapshot(reader, root, busy, paused, local=True, cards_missed=False):
 
 def cards_missed(server):
     """The multi-GPU queue fell back to one card because the cards could not all be read at startup
-    (comfy_pool._single_card); not when multi-GPU was switched off."""
+    (engine_pool._single); not when multi-GPU was switched off."""
     fallback = getattr(server, '_freevideo_pool_fallback', None)
     return isinstance(fallback, dict) and fallback.get('reason') in ('no_card_read', 'one_card')
 
@@ -140,24 +121,18 @@ def from_this_machine(request):
 def register():
     from aiohttp import web
     import asyncio
-    import folder_paths
-    from server import PromptServer
-    server = PromptServer.instance
+    from . import host
+    folder_paths = host.folders()
+    server = host.server()
     if server is None or getattr(server, '_freevideo_monitor', None) is not None:
         return
     reader, gate = Reader(), Gate()
     server._freevideo_monitor = gate
-    install_gate(server.prompt_queue, gate)
     root = folder_paths.base_path
 
-    def front():
-        return getattr(server, '_freevideo_front', None)
-
     def running():
-        found = front()
-        if found is not None:
-            return found.current_queue()[0]
-        return server.prompt_queue.get_current_queue()[0]
+        queue = server.prompt_queue  # None only on the page service without its prompt routes: nothing runs
+        return queue.get_current_queue()[0] if queue is not None else []
 
     def busy():
         return bool(running())
@@ -173,14 +148,9 @@ def register():
     @server.routes.post('/freevideo/monitor/stop')
     async def stop(request):
         gate.pause()
-        found = front()
-        if found is not None:
-            found.paused = True
-            for row in running():
-                found.cancel(row[1])
-        else:
-            import nodes
-            nodes.interrupt_processing()
+        queue = server.prompt_queue
+        for row in running():
+            queue.cancel(row[1])
         from . import comfy_chain
         runner = comfy_chain.RUNNER
         if runner is not None:
@@ -196,7 +166,4 @@ def register():
     @server.routes.post('/freevideo/monitor/resume')
     async def resume(request):
         gate.resume()
-        found = front()
-        if found is not None:
-            found.paused = False
         return reply({'paused': False})

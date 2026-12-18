@@ -621,13 +621,6 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
         if releases:
             payload['bridge']['resident_since_last'] = releases
         try:
-            from .comfy_host_stats import host_fields
-            host = host_fields()
-        except Exception:
-            host = None
-        if host:
-            payload['comfy_host'] = host
-        try:
             from .oom_guard import recovered
             rescued = (engine or {}).get('oom_recovered') if isinstance(engine, dict) else None
             rows = list(rescued or []) + recovered()
@@ -743,6 +736,16 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
             # Counter slashes in fixed label keys look like paths to the text
             # scrubber. Restore only the receipt already validated above.
             cleaned['progress_timeline'] = timeline
+        try:
+            # Whether /app/ showed the new page or sent the browser to the old one, and why: fixed words and a relative
+            # file name of the build, checked by app_serve.public() (it is added after clean(), whose path scrubber
+            # would take the file name's slashes for a path).
+            from .app_serve import current as app_page
+            page = app_page()
+            if page is not None:
+                cleaned['app_page'] = page
+        except Exception:
+            pass
         from .diagnostic_summary import summary_report
         cleaned['analysis'] = summary_report(cleaned)
         try:

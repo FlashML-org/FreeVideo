@@ -38,6 +38,9 @@ NAMES = {'report.json', 'report.csv', 'inventory.json', 'case.json', 'status.jso
          'plan.json', 'machine.before.json', 'comparison.json', 'profile.json',
          'result.json', 'gpu.csv', 'ram.jsonl', 'network.jsonl', 'optimization.json', 'storage.json', 'kernel-capabilities.json'}
 SENSITIVE_FILES = frozenset(('lan-password.json', 'lan-devices.json'))
+# user:password@ in a web address. Looked for only where an @ follows: with none, a long run of colons took
+# the square of its length.
+SIGN_IN = re.compile(r'(?i)(https?://)(?=[^\s/@]*@)[^\s/@]+:[^\s/@]+@')
 GPU_UUID = re.compile(r'\b(?:GPU|MIG)-[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\b')
 # user:password@ in a web address. Looked for only where an @ follows: with none, a long run of colons took
 # the square of its length.

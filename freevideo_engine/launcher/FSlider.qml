@@ -8,8 +8,8 @@ Slider {
     opacity: enabled ? 1 : 0.45
     implicitHeight: 28
     background: Item {
-        x: control.leftPadding; y: control.topPadding + control.availableHeight / 2 - 2
-        width: control.availableWidth; height: 4
+        x: control.leftPadding + 9; y: control.topPadding + control.availableHeight / 2 - 2
+        width: control.availableWidth - 18; height: 4
         Rectangle { anchors.fill: parent; radius: 2; color: theme.raised }
         Rectangle { width: control.visualPosition * parent.width; height: parent.height; radius: 2; color: theme.accent }
         Repeater {
@@ -17,7 +17,7 @@ Slider {
             delegate: Rectangle {
                 required property int index
                 readonly property real at: index / Math.max(1, Math.round((control.to - control.from) / control.stepSize))
-                x: at * (parent.width - 2) - 2; y: -2; width: 6; height: 6; radius: 3
+                x: at * parent.width - 3; y: -1; width: 6; height: 6; radius: 3
                 color: at <= control.visualPosition ? theme.accent : theme.sheen
             }
         }

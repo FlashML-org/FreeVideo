@@ -6,7 +6,7 @@
   color: var(--fv-ink); background: var(--fv-bg);
   border: 1px solid var(--fv-border); border-radius: var(--fv-r-lg);
   box-shadow: 0 24px 80px #0008; font: 14px/1.6 var(--fv-font);
-  scrollbar-width: thin; scrollbar-color: var(--fv-border) transparent;
+  scrollbar-width: thin; scrollbar-color: var(--fv-scroll) transparent;
 }
 .fv-setup.fv-setup-small{width:min(480px,calc(100vw - 32px))}
 .fv-setup *{box-sizing:border-box}

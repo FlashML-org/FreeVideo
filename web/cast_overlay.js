@@ -1,16 +1,39 @@
 // Shows @mentions of characters in the accent colour. The textarea keeps the text; while a mention is present a copy of
 // the text (same font, wrapping and scroll) is drawn over it and the textarea's own glyphs are made transparent.
 import {mentionRanges} from './cast_mention.js';
+import {lineSeconds} from './lora_triggers.js';
 
 const COPIED = ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontVariantLigatures', 'letterSpacing', 'wordSpacing', 'lineHeight',
     'textIndent', 'textTransform', 'tabSize', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'direction'];
 
-// `people()` lists the characters present in the media list: [{name}].
-export function attachMentionOverlay(input, {people}) {
+// One prompt per line: the length written at a line's end ([8s]) is drawn in the accent colour (the danger colour when it is
+// out of `range`), and a line without one shows the Duration's length after it, faint (s2-bl2 B). Not part of the text.
+export function lengthMarks(text, {fallback, range}) {
+    const marks = [], ghosts = [];
+    let offset = 0;
+    for (const line of text.split('\n')) {
+        const found = lineSeconds(line);
+        if (found.seconds !== null) {
+            const start = offset + Math.max(line.lastIndexOf('['), line.lastIndexOf('【')), end = offset + line.trimEnd().length;
+            const over = range && (found.seconds < range.shortest || (range.longest != null && found.seconds > range.longest));
+            marks.push({start, end, className: over ? 'fv-line-seconds fv-line-over' : 'fv-line-seconds'});
+        } else if (fallback && line.trim()) ghosts.push({at: offset + line.trimEnd().length, text: fallback});
+        offset += line.length + 1;
+    }
+    return {marks, ghosts};
+}
+
+// `people()` lists the characters present in the media list: [{name}]. `lines()` (optional) is null, or
+// {fallback: '10s', range: {shortest, longest}} while one prompt per line is on.
+export function attachMentionOverlay(input, {people, lines = () => null}) {
     const mirror = document.createElement('div'), inner = document.createElement('div');
     mirror.className = 'fv-mention-mirror'; mirror.setAttribute('aria-hidden', 'true'); mirror.hidden = true;
     mirror.append(inner);
-    input.parentNode.insertBefore(mirror, input.nextSibling);
+    // The copy is placed from the box's offsets, so its containing block must be the box's own parent: an outer positioned
+    // ancestor (the Create column) would not scroll with a scrolled column and the copy would sit that far off the box.
+    const host = input.parentNode, hostWasStatic = getComputedStyle(host).position === 'static';
+    if (hostWasStatic) host.style.position = 'relative';
+    host.insertBefore(mirror, input.nextSibling);
     let composing = false, disposed = false;
     function layout() {
         const style = getComputedStyle(input);
@@ -21,16 +44,25 @@ export function attachMentionOverlay(input, {people}) {
     }
     function refresh() {
         if (disposed) return;
-        const text = input.value, ranges = composing ? [] : mentionRanges(text, people());
-        const live = ranges.length > 0;
+        const text = input.value, said = composing ? null : lines();
+        const {marks, ghosts} = said ? lengthMarks(text, said) : {marks: [], ghosts: []};
+        const mentions = composing ? [] : mentionRanges(text, people()).filter(range => !marks.some(mark => range.start < mark.end && range.end > mark.start));
+        const ranges = [...mentions.map(range => ({...range, className: 'fv-mention'})), ...marks].sort((a, b) => a.start - b.start);
+        const live = ranges.length > 0 || ghosts.length > 0;
         input.classList.toggle('fv-mention-live', live); mirror.hidden = !live;
         if (!live) { inner.replaceChildren(); return; }
         const parts = []; let at = 0;
+        const ghostAt = (limit) => { for (const ghost of ghosts) if (ghost.at >= at && ghost.at <= limit && !ghost.done) {
+            ghost.done = true;
+            if (ghost.at > at) parts.push(document.createTextNode(text.slice(at, ghost.at)));
+            const faint = document.createElement('span'); faint.className = 'fv-line-ghost'; faint.dataset.text = `[${ghost.text}]`; parts.push(faint); at = ghost.at; } };
         for (const range of ranges) {
+            ghostAt(range.start);
             if (range.start > at) parts.push(document.createTextNode(text.slice(at, range.start)));
-            const name = document.createElement('span'); name.className = 'fv-mention'; name.textContent = text.slice(range.start, range.end);
+            const name = document.createElement('span'); name.className = range.className; name.textContent = text.slice(range.start, range.end);
             parts.push(name); at = range.end;
         }
+        ghostAt(text.length);
         parts.push(document.createTextNode(text.slice(at) + (text.endsWith('\n') ? '​' : '')));
         inner.replaceChildren(...parts);
         layout();
@@ -43,5 +75,5 @@ export function attachMentionOverlay(input, {people}) {
     listen(window, 'resize', () => { if (!mirror.hidden) layout(); });
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (!mirror.hidden) layout(); }) : null;
     observer?.observe(input);
-    return {refresh, dispose() { disposed = true; observer?.disconnect(); listeners.forEach(stop => stop()); mirror.remove(); input.classList.remove('fv-mention-live'); }};
+    return {refresh, dispose() { disposed = true; observer?.disconnect(); listeners.forEach(stop => stop()); mirror.remove(); input.classList.remove('fv-mention-live'); if (hostWasStatic) host.style.position = ''; }};
 }

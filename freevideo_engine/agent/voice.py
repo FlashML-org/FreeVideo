@@ -878,6 +878,46 @@ def _reference(jobs, spec, voice, every, sources, original_wav, base):
                 start=base + longest['start'], end=base + longest['end']), True
 
 
+def _landed_voice(jobs, spec, row):
+    """The result an earlier attempt of this job placed before the process stopped, or None. Without one, what it
+    made but never placed (its voice folder, a separation made for it) is removed first."""
+    from . import restart
+    try:
+        project = jobs.projects.get(spec['editor_project'])['project']
+    except FileNotFoundError as error:
+        raise JobError('not_found', 'The project does not exist') from error
+    placed = [clip for clip in restart.landed(project, FOLDER, row['id'])
+              if clip['source']['id'].endswith('/dialogue.mp4')]
+    if not placed:
+        restart.forget_unlaid(jobs.port, FOLDER, row['id'], project)
+        restart.forget_unlaid(jobs.port, STEMS_FOLDER, row['id'], project)
+        return None
+    clip = placed[0]
+    folder = clip['source']['id'].rsplit('/', 1)[0]
+    try:
+        record = json.loads(jobs.port.output_path(folder + '/voice.json').read_text(encoding='utf-8'))
+        if not isinstance(record, dict):
+            raise ValueError
+    except (OSError, ValueError):
+        record = {}
+    lines = record.get('lines') if isinstance(record.get('lines'), list) else []
+    # Placed with its separation: the dialogue part and the music and ambience parts laid with it.
+    stems = [part for part in restart.landed(project, STEMS_FOLDER, row['id']) if part.get('stem_of') == clip.get('stem_of')]
+    separated_now = bool(clip.get('stem_of')) and bool(stems)
+    ids = {part['id'] for part in stems} | {clip['id']}
+    parts = [dict(track=track['id'], name=track['stem'], clip_id=part['id'], start=part['start'], frames=part['frames'],
+                  end=part['start'] + part['frames'])
+             for track in project['tracks'] if track.get('stem') for part in track['clips'] if part['id'] in ids] if separated_now else []
+    every = spec['lines']
+    return dict(editor_project=spec['editor_project'], revision=project['revision'], clip_id=clip['id'],
+                sources=dict(new='generated:' + clip['source']['id'], original=record.get('original')),
+                separated_now=separated_now, parts=parts, placed=True, reason=None, cancelled=False,
+                partial=any(isinstance(item, dict) and item.get('code') == 'cancelled' for item in lines),
+                kept=len(every) - len(edited(every)),
+                failed=sum(1 for item in lines if isinstance(item, dict) and item.get('code') and item['code'] != 'cancelled'),
+                lines=lines, seed=record.get('seed'), apply=None, seconds=None, separate_seconds=None, dub_seconds=None)
+
+
 def run_voice_replace(jobs, row, *, poll=.25):
     from ..dubbing import align
     from ..stems.separate import read_audio, write_mp4, write_wav
@@ -887,6 +927,11 @@ def run_voice_replace(jobs, row, *, poll=.25):
     voice = spec.get('voice') or {}
     if voice.get('preset'):
         raise JobError('invalid_request', 'Preset voices are not offered yet')
+    if spec.get('lay', True):
+        # Before reading the selection: an earlier attempt that placed its voice changed the clips it looks at.
+        landed = _landed_voice(jobs, spec, row)
+        if landed is not None:
+            return landed
     ctx = context(jobs, spec)
     every = sorted(spec['lines'], key=lambda line: line['start'])
     todo = edited(every)

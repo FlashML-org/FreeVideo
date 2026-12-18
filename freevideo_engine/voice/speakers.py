@@ -19,6 +19,15 @@ def embedder(root=None, why=None):
 
     The reason it is None is appended to the list `why` (a short code, never a path)."""
     why = why if why is not None else []
+    from .. import engine_helper
+    if engine_helper.needed():
+        try:
+            why.extend(engine_helper.call('voice', None)['why'])
+        except Exception as error:
+            why.append('load_failed:%s' % type(error).__name__)
+        if why:
+            return None
+        return lambda samples: engine_helper.call('voice', np.ascontiguousarray(samples, dtype=np.float32))
     try:
         from ..dubbing import pack
         file = pack.directory(root) / 'campplus.onnx'

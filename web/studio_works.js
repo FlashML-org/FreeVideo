@@ -232,11 +232,13 @@ export function studioWorks({load, thumb, favorite = async () => true, onShow, o
         if (!restart) failMark.disabled = false;
         tools.prepend(failMark);
     }
+    let readFailed = false;
     async function refresh() {
         const mine = ++request;
         try {
             const data = await load(t, {limit});
             if (disposed || mine !== request) return rows;
+            readFailed = false;
             rows = (data.items || []).filter(row => row?.video && row.kind !== 'image'); loaded = true;
             byVideo.clear(); for (const row of rows) byVideo.set(key(row), row);
             for (const video of [...tiles.keys()]) if (!byVideo.has(video)) { originals.unobserve(tiles.get(video)); tiles.get(video).remove(); tiles.delete(video); }
@@ -245,7 +247,7 @@ export function studioWorks({load, thumb, favorite = async () => true, onShow, o
             picks = picks.filter(video => byVideo.has(video));
             failMark?.remove(); failMark = null;
             for (const row of rows) nameCard(key(row));
-        } catch (error) { if (!disposed && mine === request) failed(error); /* the list stays as it was */ }
+        } catch (error) { if (!disposed && mine === request) { readFailed = true; failed(error); } /* the list stays as it was */ }
         paint(); if (!disposed && mine === request) onChange(); return rows;
     }
     // The star of the shown video (pressed from the bar under the picture): kept in the library, marked on its tile, undone if it is refused.
@@ -268,7 +270,7 @@ export function studioWorks({load, thumb, favorite = async () => true, onShow, o
             if (running) runTile.style.setProperty('--p', String(Math.max(0, Math.min(1, Number(running.fraction) || 0))));
             if (was !== Boolean(running)) paint();
         },
-        element: root, refresh, setFavorite, rows: () => ordered(), index: () => ordered().findIndex(row => key(row) === selected), focusSearch: () => query.focus(),
+        element: root, refresh, setFavorite, limit, readFailed: () => readFailed, rows: () => ordered(), index: () => ordered().findIndex(row => key(row) === selected), focusSearch: () => query.focus(),
         picked: () => picks.map(video => byVideo.get(video)).filter(Boolean), clearPicks,
         setSelected(video) { selected = video || ''; for (const [file, tile] of tiles) tile.classList.toggle('fv-iv-current', file === selected); fold(); tiles.get(selected)?.scrollIntoView?.({block: 'nearest'}); onChange(); },
         dispose() { disposed = true; document.removeEventListener('pointerdown', onPointer, true); originals.disconnect(); window.removeEventListener('freevideo-result', completed); window.removeEventListener('freevideo-library-deleted', changed); window.removeEventListener('freevideo-library-restored', changed); },

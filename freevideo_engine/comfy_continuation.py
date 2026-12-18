@@ -106,7 +106,8 @@ def request_options(continue_from='', frames=0):
         raise ValueError(INVALID_FILE)
     previous = None
     if continue_from:
-        import folder_paths
+        from . import host
+        folder_paths = host.folders()
         previous = resolve_continue_from(continue_from, folder_paths.get_output_directory(),
                                          folder_paths.get_input_directory())
     # Ordinary requests retain the existing bridge call and duration behavior.
@@ -147,10 +148,9 @@ def audio_lead_in_checked(video, previous=None):
         return None, 'read_failed:ImportError'
     try:
         try:
-            import folder_paths
-        except ModuleNotFoundError as error:
-            if error.name != 'folder_paths':
-                raise
+            from . import host
+            folder_paths = host.folders()
+        except ImportError:    # no page service installed: absolute paths only
             from .continuation import validate_path
             resolve = validate_path
             directory = None

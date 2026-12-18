@@ -129,26 +129,9 @@ def _gpu_busy(server):
         pass
     if server is None:
         return False
-    try:
-        front = getattr(server, '_freevideo_front', None)
-        running, pending = front.current_queue() if front is not None else server.prompt_queue.get_current_queue()
-        if running or pending:
-            return True
-    except Exception:  # noqa: BLE001
-        pass
-    for name in ('_freevideo_prompt_vlm',):
-        service = getattr(server, name, None)
-        try:
-            if service is not None and service.busy():
-                return True
-        except Exception:  # noqa: BLE001
-            pass
-    try:
-        from .image_gen.service import get_service
-        service = get_service(server)
-        return service is not None and service.busy()
-    except Exception:  # noqa: BLE001
-        return False
+    # The host's queue, the picture service and the prompt model, as the GPU activity register knows them.
+    from .tasks.activity import ACTIVITY
+    return ACTIVITY.busy('video', 'image', 'vlm')
 
 
 def run_job(request, *, root, out, phase, cancelled, server=None, service=None, busy=None, poll=POLL_SECONDS):
@@ -322,6 +305,25 @@ class MusicPack:
         self.value = dict(running=False, fraction=0., reason=None)
         self.stop = threading.Event()
         self.worker = None
+        # Without stand-ins the download is the model table's: one download whichever page asked for it.
+        self.through = service is None and status is None and installation is None
+        self._table = None
+
+    def table(self):
+        if self._table is None:
+            from . import model_routes
+            self._table = model_routes.build()
+        return self._table
+
+    def row(self):
+        if not self.through:
+            return None
+        try:
+            store, _base = self.table()
+            return next((row for row in store.table()['models'] if row['id'] == 'music-pack'), None)
+        except Exception:  # noqa: BLE001 - no table here: the pack falls back to its own download
+            self.through = False
+            return None
 
     def installation(self):
         if self._installation is not None:
@@ -355,6 +357,11 @@ class MusicPack:
         from .image_gen.image_pack import RESERVE
         with self.lock:
             value = dict(self.value)
+        row = self.row()
+        if row is not None:
+            running = row['state'] in ('queued', 'downloading', 'checking')
+            value = dict(running=running, fraction=min(.99, row['done'] / row['total']) if running and row['total'] else 0.,
+                         reason=row['reason'] if row['state'] in ('failed', 'paused', 'queued') else None)
         value.update(ready=bool(pack['ready']), bytes=remaining,
                      disk_ok=bool(pack['ready']) or free >= remaining + RESERVE)
         return value
@@ -368,6 +375,11 @@ class MusicPack:
             with self.lock:
                 self.value.update(reason='disk_space')
             return False
+        if self.row() is not None:
+            from . import model_routes
+            store, base = self.table()
+            model_routes.act(store, base, 'music-pack', 'install')
+            return True
         root, machine = self.installation()
         with self.lock:
             if self.value['running']:
@@ -381,6 +393,10 @@ class MusicPack:
 
     def cancel(self):
         self.stop.set()
+        if self.row() is not None:
+            from . import model_routes
+            store, base = self.table()
+            model_routes.act(store, base, 'music-pack', 'cancel')
 
     def _run(self, root, model_root, stop):
         service = self.service()
@@ -524,9 +540,9 @@ def register():
     """Register the editing page's music endpoints once on the existing ComfyUI server."""
     import asyncio
     from aiohttp import web
-    from server import PromptServer
+    from . import host
     from .editor_export import _output_root
-    server = PromptServer.instance
+    server = host.server()
     if server is None or getattr(server, '_freevideo_editor_music', None) is not None:
         return
     queue = MusicQueue(_output_root(), server=server)
@@ -547,6 +563,12 @@ def register():
             body = await request.json()
             if not await asyncio.to_thread(available):
                 return refused('unsupported', 409)
+            # The model is never fetched by a piece itself: the page asks first (/freevideo/models/missing) and the
+            # download is a row of the model queue, where every page sees it.
+            value = await asyncio.to_thread(pack.status)
+            if not value['ready']:
+                return web.json_response(dict(reason='models_missing', ids=['music-pack'], bytes=value['bytes']),
+                                         status=409, headers=headers)
             return response(await asyncio.to_thread(queue.submit, body))
         except MusicBusy:
             return refused('busy', 503)

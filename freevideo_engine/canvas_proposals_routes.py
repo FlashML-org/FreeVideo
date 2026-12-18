@@ -1,0 +1,77 @@
+"""The page's routes for the assistant on the canvas, under /freevideo/canvas/v1 beside the canvas routes.
+
+They read and decide proposals, read what waits on the user, and keep a shot's version after its character changed.
+Every call goes through the shared canvas operations (canvas_ops.CanvasOps), which also tell the open pages over the
+WebSocket; nothing here touches the store. The guards (who may call, the write header, body size, the error codes)
+are the canvas routes' own (canvas_routes: canvases.guarded and canvases.reply).
+"""
+from __future__ import annotations
+
+import asyncio
+
+from .canvas_store import CanvasError
+
+PREFIX = '/freevideo/canvas/v1'
+
+
+def _which(body):
+    # The page sends "all" or item numbers; the shared operations take None for all.
+    value = body.get('items', 'all')
+    return None if value == 'all' else value
+
+
+def register(server=None, *, ops=None):
+    """Add the routes to the server the canvas routes are on; returns the operations they use, or None when the canvas
+    routes are off (no store), in which case these are off too."""
+    if server is None:
+        from . import host
+        server = host.server()  # ComfyUI's server, or FreeVideo's own page service
+    canvases = getattr(server, '_freevideo_canvas', None)
+    if canvases is None or canvases.routes is None or getattr(canvases, '_proposal_routes', False):
+        return getattr(canvases, 'ops', None) if canvases is not None else None
+    if ops is None:
+        from .canvas_ops import shared
+        ops = shared(canvases)
+    elif getattr(canvases, 'ops', None) is None:
+        canvases.ops = ops  # what canvas_ops.shared() hands out from now on
+    canvases._proposal_routes = True
+    routes, guarded, reply = canvases.routes, canvases.guarded, canvases.reply
+
+    def by(request):
+        return request.headers.get('X-FreeVideo-Client', '')[:80] or 'page'
+
+    @routes.get(PREFIX + '/canvases/{id}/proposals')
+    @guarded(False)
+    async def proposals(request, body):
+        open_only = request.query.get('open') in ('1', 'true')
+        return reply(await asyncio.to_thread(ops.proposal_list, request.match_info['id'], open_only=open_only))
+
+    @routes.get(PREFIX + '/canvases/{id}/proposals/{proposal}')
+    @guarded(False)
+    async def proposal(request, body):
+        return reply(await asyncio.to_thread(ops.proposal, request.match_info['id'], request.match_info['proposal']))
+
+    def decision(name):
+        async def handler(request, body):
+            canvas, identity = request.match_info['id'], request.match_info['proposal']
+            if name == 'decline':
+                return reply(dict(proposal=await asyncio.to_thread(ops.decline_proposal, canvas, identity, _which(body))))
+            method = getattr(ops, name + '_proposal')
+            return reply(await asyncio.to_thread(method, canvas, identity, _which(body), body.get('key'), by=by(request)))
+        return handler
+
+    for name in ('accept', 'revert', 'decline'):
+        routes.post(PREFIX + '/canvases/{id}/proposals/{proposal}/' + name)(guarded(True)(decision(name)))
+
+    @routes.get(PREFIX + '/canvases/{id}/waiting')
+    @guarded(False)
+    async def waiting(request, body):
+        return reply(await asyncio.to_thread(ops.waiting, request.match_info['id']))
+
+    @routes.post(PREFIX + '/canvases/{id}/keep')
+    @guarded(True)
+    async def keep(request, body):
+        canvas = request.match_info['id']
+        return reply(await asyncio.to_thread(ops.keep, canvas, body.get('card'), body.get('version'), body.get('revisions')))
+
+    return ops

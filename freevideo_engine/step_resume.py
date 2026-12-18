@@ -15,11 +15,25 @@ then verifies that the saved rows are what the sampler stepped from; if the
 sampler no longer shares those tensors the pass stops with `ResumeRejected` and
 the controller starts the pass over.
 
-Only the plain text-to-video pass without a step cache or continuation is
-resumable. Every other pass behaves as before.
+The text-to-video pass, and the one from a first and/or last picture (its
+keyframe rows come first and are pinned, so only the generated rows are saved
+and written back after them), are resumable, with the model-level step cache or none
+(that cache's state is saved with each step and put back before the first
+continued one), and as the continuation of an earlier part. A continuation's
+prefix hook writes the known frames, and the earlier part's sound at this step's
+noise, into the sampler's input before every forward; the saved rows are kept
+as the next step starts from them (the frames restored), the injection runs
+before that hook, and only the video rows are checked against the sampler's
+input. A continuation that keeps its own original sound runs the reference
+sampler: the reference rows (its pictures) come before the generated ones and
+are never stepped, and the sound is written in clean before every step and never
+stepped either, so only the generated video rows are saved (`fixed_audio`).
+Every other pass behaves as before.
 """
 import os
 from pathlib import Path
+import threading
+import time
 
 VERSION = 1
 VIDEO_SHIFT, AUDIO_SHIFT = 12., 3.        # the vendored sampler's defaults
@@ -42,6 +56,20 @@ class StepState:
         self._hook = None
         self._verified = set()
         self.failed = None
+        # A step cache whose state goes with every saved step; `with_cache` is (kind, threshold, steps) of the
+        # pass's cache or None, set before loading: a saved step continues only a pass with the same cache.
+        self.cache, self.with_cache = None, None
+        # A continuation's prefix (continuation.Prefix) when the pass continues an earlier part, and how many
+        # never-stepped reference rows come before the generated video rows in the sampler's input.
+        self.prefix = None
+        self.reference_rows = 0
+        # The pass's sound is fixed (written in, never stepped): only the video rows are saved and put back.
+        # Set before loading: a saved step continues only a pass of the same kind.
+        self.fixed_audio = False
+        # The file is written beside the next step: only the copy to the CPU holds the sampler up. One write at a
+        # time, so the file on disk is the last step written whole; a stop during a write keeps the one before.
+        self._writer = None
+        self.save_seconds = []   # how long the sampler waited for each save
 
     def load(self):
         """The saved state when it belongs to this pass, else None."""
@@ -53,12 +81,17 @@ class StepState:
             return None
         if not isinstance(saved, dict):
             return None
+        cache = saved.get('step_cache')
+        if (None if cache is None else (cache.get('kind'), cache.get('threshold'), cache.get('steps'))
+                if isinstance(cache, dict) else False) != self.with_cache:
+            return None
         done = saved.get('completed')
-        if (saved.get('version') != VERSION or saved.get('identity') != self.identity
+        if (saved.get('fixed_audio', False) is not self.fixed_audio or saved.get('version') != VERSION
+                or saved.get('identity') != self.identity
                 or saved.get('steps') != self.steps or type(done) is not int
                 or not 0 < done < self.steps or len(saved.get('step_seconds', ())) != done
                 or not all(isinstance(saved.get(key), torch.Tensor) and bool(saved[key].isfinite().all())
-                           for key in ('video', 'audio'))):
+                           for key in self._kinds())):
             return None
         self.resume, self.start = saved, done
         self.previous_seconds = [float(seconds) for seconds in saved['step_seconds']]
@@ -75,7 +108,7 @@ class StepState:
         if kind is None:
             self.failed = 'unknown schedule'
             return
-        if self.resume is not None and kind not in self._verified:
+        if self.resume is not None and kind not in self._verified and not (self.prefix is not None and kind == 'audio'):
             import torch
             # `sample` is the sampler's own tensor, overwritten right after this
             # update; compare it now, before the sampler stores the result.
@@ -91,30 +124,42 @@ class StepState:
         def inject(module, args, kwargs):
             self._hook.remove()
             for name, key in (('hidden_states', 'video'), ('audio_hidden_states', 'audio')):
+                if key not in self._kinds():
+                    continue
                 target, rows = kwargs[name][0], self.resume[key]
-                if tuple(target.shape) != tuple(rows.shape):
+                # Keyframe rows (a first or last picture) come first and are never stepped: the saved rows are the
+                # generated ones after them.
+                if tuple(target.shape[1:]) != tuple(rows.shape[1:]) or target.shape[0] < rows.shape[0]:
                     raise ResumeRejected('The saved rows do not fit the sampler input')
-                target.copy_(rows.to(device=target.device, dtype=target.dtype))
-        self._hook = model.register_forward_pre_hook(inject, with_kwargs=True)
+                target[target.shape[0] - rows.shape[0]:].copy_(rows.to(device=target.device, dtype=target.dtype))
+        # Before a continuation's prefix hook, which then writes its rows as it does every step.
+        self._hook = model.register_forward_pre_hook(inject, with_kwargs=True, prepend=self.prefix is not None)
+
+    def restore_cache(self, device):
+        """Put the saved step cache state into this pass's cache; no-op without a saved step."""
+        if self.resume is not None and self.cache is not None:
+            from .step_cache import restore
+            try:
+                restore(self.cache, self.resume['step_cache'], device)
+            except (KeyError, ValueError, TypeError) as error:
+                raise ResumeRejected(str(error)) from None
 
     def detach(self):
         if self._hook is not None:
             self._hook.remove()
             self._hook = None
+        self._wait()
 
-    def completed(self, seconds):
-        """A step finished: keep its rows so a retry can continue after it."""
-        import torch
-        self.finished += 1
-        self.previous_seconds.append(float(seconds))
-        if self.failed or self.finished >= self.steps or set(self._rows) != {'video', 'audio'}:
-            return
+    def _wait(self):
+        if self._writer is not None:
+            self._writer.join()
+            self._writer = None
+
+    def _write(self, value):
         temporary = self.path.with_name(self.path.name + '.partial')
         try:
-            torch.save(dict(version=VERSION, identity=self.identity, steps=self.steps, completed=self.finished,
-                            step_seconds=list(self.previous_seconds),
-                            video=self._rows['video'].detach().cpu(), audio=self._rows['audio'].detach().cpu()),
-                       temporary)
+            import torch
+            torch.save(value, temporary)
             os.replace(temporary, self.path)
         except Exception as error:
             # Saving is an optimization: without it a retry starts over. A failed
@@ -124,9 +169,50 @@ class StepState:
                 temporary.unlink(missing_ok=True)
             except OSError:
                 pass
+
+    def completed(self, seconds):
+        """A step finished: keep its rows so a retry can continue after it."""
+        import torch
+        self.finished += 1
+        self.previous_seconds.append(float(seconds))
+        if self.failed or self.finished >= self.steps or set(self._rows) != set(self._kinds()):
+            return
+        tick = time.perf_counter()
+        try:
+            # Copies now: the sampler updates its tensors in place during the next step.
+            extra = {}
+            if self.cache is not None:
+                from .step_cache import snapshot
+                extra['step_cache'] = snapshot(self.cache)
+            video = self._rows['video'].detach().to('cpu', copy=True)
+            if self.prefix is not None:
+                # As the next step starts: the step callback puts the known frames back after each update.
+                # The saved rows are the generated ones: the prefix's offset counts the reference rows before them.
+                start = self.prefix.video_offset - self.reference_rows
+                video[start:start + self.prefix.video_rows.shape[0]] = self.prefix.video_rows.to('cpu')
+            if self.fixed_audio:
+                extra['fixed_audio'] = True
+            else:
+                extra['audio'] = self._rows['audio'].detach().to('cpu', copy=True)
+            value = dict(version=VERSION, identity=self.identity, steps=self.steps, completed=self.finished,
+                         step_seconds=list(self.previous_seconds), video=video, **extra)
+        except Exception as error:
+            self.failed = str(error) or type(error).__name__
+            self._rows = {}
+            return
         self._rows = {}
+        self._wait()
+        if self.failed:
+            return
+        self._writer = threading.Thread(target=self._write, args=(value,), name='step-save', daemon=True)
+        self._writer.start()
+        self.save_seconds.append(time.perf_counter() - tick)
+
+    def _kinds(self):
+        return ('video',) if self.fixed_audio else ('video', 'audio')
 
     def clear(self):
+        self._wait()
         for path in (self.path, self.path.with_name(self.path.name + '.partial')):
             path.unlink(missing_ok=True)
 

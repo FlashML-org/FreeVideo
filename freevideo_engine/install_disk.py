@@ -1,11 +1,7 @@
 """Disk estimates and live guards for the automatic Windows space saver."""
 from pathlib import Path
-import hashlib
-import json
 
-from .long_paths import io_path, resolved
 from . import disk_space
-from .comfy_requirements import requirements_content
 
 GiB = 1 << 30
 SPACE_FLOOR = 2 * GiB
@@ -37,53 +33,9 @@ def errors(disks):
             for d in disks if d['needed_bytes'] > d['free_bytes']]
 
 
-def frontend_ready(root, frontend):
-    """An interrupted engine install can already have a completed frontend."""
-    try:
-        root, comfy = Path(root), Path(frontend['root'])
-        record = json.loads((root / 'launcher' / 'comfy-host.json').read_text(encoding='utf-8'))
-        identity = record['identity']
-        env_root = Path(record['environment'])
-        return (env_root.resolve().parent == (root / 'envs').resolve()
-                and Path(record['python']).is_file()
-                and Path(record['python']).resolve().is_relative_to(env_root.resolve())
-                and Path(identity['engine_python']).resolve() == (root / 'envs/unified/Scripts/python.exe').resolve()
-                and Path(identity['comfy']).resolve() == comfy.resolve()
-                and identity['requirements'] == hashlib.sha256(requirements_content(comfy / 'requirements.txt')).hexdigest()
-                and json.loads((env_root / 'freevideo-host.json').read_text(encoding='utf-8')) == identity)
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
-
-
-# Adding missing packages to the launcher's existing ComfyUI environment: at
-# most a whole Windows PyTorch reinstalled as a copy, a 1.78 GiB wheel plus
-# about 4.5 GB installed (the cuDNN repair).
-FRONTEND_IN_PLACE_GIB = 5
-
-
-def frontend_in_place(root, comfy):
-    """The launcher's ComfyUI environment for this ComfyUI exists: setup repairs or updates it in place."""
-    try:
-        root, comfy = io_path(root), io_path(comfy)
-        record = json.loads((root / 'launcher' / 'comfy-host.json').read_text(encoding='utf-8'))
-        environment = io_path(record['environment'])
-        identity = json.loads((environment / 'freevideo-host.json').read_text(encoding='utf-8'))
-        return (environment.resolve().parent == (root / 'envs').resolve() and io_path(record['python']).is_file()
-                and resolved(identity['comfy']) == comfy.resolve())
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
-
-
-def frontend_gib(root, comfy, mac, linux=False):
-    """Disk for a separate ComfyUI environment: a new one, or packages added to the existing one."""
-    gib = disk_space.frontend_gib(mac, linux)
-    return min(gib, FRONTEND_IN_PLACE_GIB) if frontend_in_place(root, comfy) else gib
-
-
-def budget(groups, root, normal_extra, *, eligible, environments_ready, frontend=None, keep_extreme=False,
-           frontend_gib=12, cache=None, cache_gib=0):
+def budget(groups, root, normal_extra, *, eligible, environments_ready, keep_extreme=False,
+           cache=None, cache_gib=0):
     """Estimate each volume for the selected installation strategy."""
-    frontend = frontend or {}
     def estimate(extreme):
         disks = {}
         for group in groups.values():
@@ -96,10 +48,6 @@ def budget(groups, root, normal_extra, *, eligible, environments_ready, frontend
             add(disks, root, extra * GiB)
         else:
             add(disks, root, extra * GiB)
-        if frontend.get('separate') and not (extreme and frontend_ready(root, frontend)):
-            add(disks, root, (3 if extreme else frontend_gib) * GiB)
-        if frontend.get('download') and not Path(frontend['root']).exists():
-            add(disks, frontend['root'], GiB)
         if extreme:
             for disk in disks.values():
                 disk['needed_bytes'] += SPACE_FLOOR

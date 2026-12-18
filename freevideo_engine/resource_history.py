@@ -308,7 +308,7 @@ class ResourceHistory:
             recovered.append(row['id'])
             if self._request_was_cancelled(record):
                 details = dict(record['details'], kind='cancelled',
-                    reason='User cancelled this ComfyUI request; controller and worker have exited.')
+                    reason='User cancelled this request; controller and worker have exited.')
                 db.execute("UPDATE attempts SET state='cancelled',settled=?,details_json=? WHERE id=?",
                            (time.time(), _json(details), row['id']))
                 continue

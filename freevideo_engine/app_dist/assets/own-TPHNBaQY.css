@@ -1,0 +1,1 @@
+.fv-own button:not([data-lit]):hover{background:0 0}.fv-own button[data-lit]{background:var(--fv-hover)}.fv-own-tips{pointer-events:none;position:fixed;inset:0}.fv-own-said{clip-path:inset(50%);width:1px;height:1px;position:absolute;overflow:hidden}

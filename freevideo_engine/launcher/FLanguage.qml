@@ -132,7 +132,7 @@ Item {
             root.highlighted = at
         }
         onOpened: (root.searchable ? search : keys).forceActiveFocus()
-        background: Rectangle { radius: theme.radiusMd; color: theme.canvas; border.color: theme.sheen }
+        background: Rectangle { radius: theme.radiusMd; color: theme.canvas; border.color: theme.lite ? theme.glassEdge : theme.sheen }
         contentItem: ColumnLayout {
             spacing: 0
             // Keys for the list: up, down, Enter, Esc (handled here too: the popup's own Esc needs the window to hold focus);
@@ -193,12 +193,13 @@ Item {
                     readonly property bool chosen: modelData.tag === root.setting
                     Rectangle {
                         width: parent.width; height: theme.heightSm; radius: theme.radiusXs
-                        color: row.chosen ? theme.accentSubtle : row.index === root.highlighted ? theme.hover : "transparent"
+                        color: row.chosen || row.index === root.highlighted ? theme.hover : "transparent"
+                        border.width: row.chosen ? 1 : 0; border.color: theme.sheen
                     }
                     Rectangle { visible: row.ruled; y: theme.heightSm + 4; width: parent.width; height: 1; color: theme.border }
                     // The tick has its own 16 px column on the left; rows without it leave the column empty, so every name
                     // starts on one line (with the search text above).
-                    FIcon { objectName: row.objectName + "Tick"; visible: row.chosen; kind: "check"; ink: theme.accent
+                    FIcon { objectName: row.objectName + "Tick"; visible: row.chosen; kind: "check"; ink: theme.text; weight: 2.2
                             x: 9; y: (theme.heightSm - height) / 2; width: 14; height: 14 }
                     FText { x: root.nameX; y: (theme.heightSm - height) / 2; text: row.modelData.name; font.pixelSize: theme.micro + 1
                             font.weight: row.chosen ? Font.DemiBold : Font.Normal; color: theme.text; elide: Text.ElideRight

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "platform": "win_arm64",
   "python_tag": "cp312",
-  "runtime_wheel_bytes": 2079283860,
+  "runtime_wheel_bytes": 2023255121,
   "python": {
     "version": "3.12.16",
     "release": "20261110",

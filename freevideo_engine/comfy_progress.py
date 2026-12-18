@@ -1,7 +1,6 @@
 """Transient progress snapshots for reopened ComfyUI tabs; no request inputs."""
 from copy import deepcopy
 from pathlib import Path
-import heapq
 import json
 import logging
 import os
@@ -246,12 +245,12 @@ class ReportDownloads:
         token = uuid.uuid4().hex
         dispatch = None
         try:
-            from server import PromptServer
+            from . import host
             from .comfy_chain import execution_dispatch, deepcopy_dispatch
-            context = execution_dispatch(PromptServer.instance)
+            context = execution_dispatch(host.server())
             if context is not None:
                 dispatch = deepcopy_dispatch(context)
-                dispatch['worker_prompt_id'] = PromptServer.instance.last_prompt_id
+                dispatch['worker_prompt_id'] = host.server().last_prompt_id
         except (ImportError, AttributeError):
             pass
         with self.lock:
@@ -306,10 +305,11 @@ class ReportDownloads:
         temporary.write_text(json.dumps(rows), 'utf-8')
         os.replace(temporary, index)
 
-    def forget(self, root, runs=None):
+    def forget(self, root, runs=None, held=()):
         """A work deleted for good leaves no report number behind: drop the numbers of the given run folders (by
         name) from this process and from <root>/.agent/report-ids.json. With runs=None (at start-up), drop the rows
-        whose run folder no longer exists, which deletions of an earlier version left. An index that cannot be read
+        whose run folder no longer exists, which deletions of an earlier version left, except those of the run names in
+        ``held`` (Recently deleted, which may bring them back). An index that cannot be read
         is removed: it is only a convenience, and what it holds can no longer be checked."""
         root = Path(root)
         names = None if runs is None else {run for run in runs if isinstance(run, str) and run}
@@ -340,7 +340,7 @@ class ReportDownloads:
                         return False
                     if names is not None:
                         return not names.intersection(path.parts[:-1])
-                    return (root / path).parent.is_dir()
+                    return (root / path).parent.is_dir() or path.parent.name in held
                 kept = {token: relative for token, relative in rows.items() if keep(relative)}
                 if kept == rows:
                     return
@@ -453,46 +453,10 @@ def publish(server, node, message):
     return value
 
 
-def cancel_request(queue, prompt_id, node_id, interrupt):
-    """Remove or interrupt exactly this FreeVideo request under the queue lock."""
-    with queue.mutex:
-        running, pending = queue.get_current_queue()
-        def matches(row):
-            return (row[1] == prompt_id
-                    and row[2].get(str(node_id), {}).get('class_type') == 'FreeVideoGenerate')
-        if any(matches(row) for row in pending):
-            queue.delete_queue_item(matches)
-            return 'cancelled'
-        if any(matches(row) for row in running):
-            # Hold the same lock used by task_done/get: the next request cannot
-            # start between checking the ID and setting Comfy's interrupt flag.
-            interrupt()
-            return 'cancelling'
-        return 'finished'
-
-
-def move_request_first(queue, prompt_id, node_id, protected=lambda prompt_id: False):
-    """Put exactly this waiting FreeVideo request ahead of every other waiting one.
-
-    Comfy runs the smallest queue number first, so the request takes a number
-    below the current smallest. Everything else keeps its relative order.
-    """
-    with queue.mutex:
-        waiting = queue.queue
-        row = next((row for row in waiting if row[1] == prompt_id
-                    and row[2].get(str(node_id), {}).get('class_type') == 'FreeVideoGenerate'), None)
-        if row is None:
-            running = any(item[1] == prompt_id for item in queue.currently_running.values())
-            return 'running' if running else 'finished'
-        if protected(prompt_id):
-            return 'unavailable'
-        if row is min(waiting):
-            return 'first'
-        index = next(i for i, item in enumerate(waiting) if item is row)
-        waiting[index] = (min(item[0] for item in waiting) - 1,) + tuple(row[1:])
-        heapq.heapify(waiting)
-        queue.server.queue_updated()
-        return 'moved'
+def own_queue(server):
+    """The page service's queue (engine_prompt.HostQueue), which cancels and moves runs itself; None before it is made."""
+    queue = getattr(server, 'prompt_queue', None)
+    return queue if hasattr(queue, 'cancel') and hasattr(queue, 'move_first') else None
 
 
 def preview_style():
@@ -508,26 +472,28 @@ def preview_style():
 def register():
     import asyncio
     from aiohttp import web
-    from server import PromptServer
-    server = PromptServer.instance
+    from . import host
+    server = host.server()
     if server is None or getattr(server, '_freevideo_progress', False):
         return
     # The async control entrypoint owns pool construction and shutdown.
     server._freevideo_progress = True
     try:
-        import folder_paths
+        from . import host
+        folder_paths = host.folders()
         REPORTS.roots.add(Path(folder_paths.get_output_directory()).resolve() / 'FreeVideo')
     except Exception:
         pass  # Without it only runs of this process (and their index folders) are found.
     report_lock = asyncio.Lock()
+    from .paths import data_root
+    from .project_open import add_routes as project_file_routes
+    project_file_routes(server.routes, data_root)
 
     @server.routes.get('/freevideo/report/{report_id}')
     async def report(request):
         async with report_lock:
             try:
-                front = getattr(server, '_freevideo_front', None)
-                data = (await front.download(request.match_info['report_id']) if front is not None
-                        else await asyncio.to_thread(REPORTS.snapshot, request.match_info['report_id']))
+                data = await asyncio.to_thread(REPORTS.snapshot, request.match_info['report_id'])
             except KeyError:
                 raise web.HTTPNotFound(text='Report unavailable') from None
             except (OSError, RuntimeError):
@@ -539,9 +505,7 @@ def register():
     @server.routes.get('/freevideo/frame-preview/{report_id}')
     async def frame_preview(request):
         try:
-            front = getattr(server, '_freevideo_front', None)
-            data = (await front.download(request.match_info['report_id'], preview=True) if front is not None
-                    else await asyncio.to_thread(REPORTS.preview, request.match_info['report_id']))
+            data = await asyncio.to_thread(REPORTS.preview, request.match_info['report_id'])
         except (KeyError, OSError):
             raise web.HTTPNotFound(text='') from None
         return web.Response(body=data, content_type='image/jpeg', headers={
@@ -581,9 +545,12 @@ def register():
     async def progress(request):
         # The phone page reads the preview style from the same poll that carries the pictures.
         style = preview_style()
-        import folder_paths
-        output = Path(folder_paths.get_output_directory())
-        snapshot = await asyncio.to_thread(STATE.snapshot, lambda video: (output / video).is_file())
+        # Without a host (no output folder to look in) nothing is dropped: every message stays as it was.
+        try:
+            output = Path(host.folders().get_output_directory())
+        except ImportError:
+            output = None
+        snapshot = await asyncio.to_thread(STATE.snapshot, None if output is None else lambda video: (output / video).is_file())
         return web.json_response({'progress': snapshot, 'preview_style': style['style'], 'preview_chosen': style['chosen']},
                                  headers={'Cache-Control': 'no-store'})
 
@@ -593,11 +560,12 @@ def register():
     @server.routes.get('/freevideo/jobs')
     async def jobs(request):
         from . import interrupted_runs, jobs_view, jobs_journal
-        import folder_paths
+        from . import host
+        folder_paths = host.folders()
         from pathlib import Path
         def collect():
-            front = getattr(server, '_freevideo_front', None)
-            running, pending = front.current_queue() if front is not None else server.prompt_queue.get_current_queue()
+            queue = server.prompt_queue  # None only on the page service without its prompt routes: nothing waits
+            running, pending = queue.get_current_queue() if queue is not None else ([], [])
             try:
                 interrupted_runs.once(Path(folder_paths.get_output_directory()), started)
                 finished = jobs_journal.read(root=Path(folder_paths.get_output_directory()))
@@ -626,27 +594,14 @@ def register():
             value = dict(ten_bit=False, image_copy=True, available=False)
         return web.json_response(value, headers={'Cache-Control': 'no-store'})
 
-    @server.routes.post('/freevideo/node-view-opened')
-    async def node_view_opened(request):
-        from .comfy_host_stats import record_node_view
-        try:
-            await asyncio.to_thread(record_node_view)
-        except (OSError, ValueError):
-            pass  # The count is only a diagnostic aid.
-        return web.Response(status=204)
-
     @server.routes.post('/freevideo/cancel')
     async def cancel(request):
         value = await request.json()
         prompt_id, node_id = value.get('prompt_id'), value.get('node_id')
         if not isinstance(prompt_id, str) or not prompt_id or not isinstance(node_id, str):
             return web.json_response({'error': 'A request and node ID are required'}, status=400)
-        front = getattr(server, '_freevideo_front', None)
-        if front is not None:
-            return web.json_response({'status': front.cancel(prompt_id, node_id)})
-        import nodes
-        return web.json_response({'status': cancel_request(server.prompt_queue, prompt_id,
-            node_id, nodes.interrupt_processing)})
+        queue = own_queue(server)
+        return web.json_response({'status': queue.cancel(prompt_id, node_id) if queue is not None else 'finished'})
 
     @server.routes.post('/freevideo/queue/first')
     async def queue_first(request):
@@ -656,9 +611,8 @@ def register():
             return web.json_response({'error': 'A request and node ID are required'}, status=400)
         from . import comfy_chain
         runner = comfy_chain.RUNNER
-        front = getattr(server, '_freevideo_front', None)
-        if front is not None:
-            return web.json_response({'status': front.move_first(prompt_id, node_id,
-                runner.owns if runner is not None else (lambda prompt_id: False))})
-        return web.json_response({'status': move_request_first(server.prompt_queue, prompt_id, node_id,
+        queue = own_queue(server)
+        if queue is None:
+            return web.json_response({'status': 'finished'})
+        return web.json_response({'status': queue.move_first(prompt_id, node_id,
             runner.owns if runner is not None else (lambda prompt_id: False))})

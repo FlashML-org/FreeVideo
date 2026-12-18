@@ -22,18 +22,62 @@ import threading
 import time
 from pathlib import Path
 
+from . import old_draft
 from .long_paths import io_path
 
 KB, MB = 1024, 1024 * 1024
 # The keys the page keeps only in its browser, each with the most it may hold.
 KEYS = {
     'freevideo.prompts.history': 2 * MB, 'freevideo.prompts.presets': 2 * MB,
+    # The creation panel's prompt tags (app/src/studio/library-prompts/tags.ts) have no number or length of their own.
+    # A browser stores about 5 million characters for a site, each at most three bytes here: this takes any list it holds.
+    'freevideo.prompts.tags': 16 * MB,
     'freevideo.imageView.prompts': 2 * MB, 'freevideo.imageView.presets': 2 * MB, 'freevideo.imageView.meta': 2 * MB,
     'freevideo.library.tags': MB, 'freevideo.library.picture-favorites': MB,
     'freevideo.subtitle-presets': 256 * KB, 'freevideo.editor.export-settings': 256 * KB,
     'freevideo_lora_recent': 256 * KB, 'freevideo_image_loras': 256 * KB,
+    # The standalone page's own choices (app/): canvas keys are freevideo.canvas.*, the whole page's freevideo.app.*.
+    # The canvas's first-visit note once closed, the user's own shortcut keys, and list or canvas above 720 px.
+    'freevideo.canvas.intro': 16 * KB, 'freevideo.canvas.keys': 16 * KB, 'freevideo.canvas.view': 16 * KB,
+    # Settings · Canvas (app/src/canvas/prefs.ts): the pointing device (automatic, mouse, trackpad), what a mouse's wheel does (zoom or pan) and the background
+    # drawn behind the cards (dots, grid, none); one short word each.
+    'freevideo.canvas.input': 1 * KB, 'freevideo.canvas.wheel': 1 * KB, 'freevideo.canvas.backdrop': 1 * KB,
+    # The creation panel's draft (app/src/studio/keep): prompt and its versions, size, length, steps, LoRAs, media rows.
+    'freevideo.app.studio_draft': 256 * KB,
+    # The text of a problem report not sent yet (app/src/report): kept until it is sent or cleared.
+    # The report box sets no length: as the prompt tags, this takes any text a page could keep.
+    # Where 16 MB comes from: a page keeps a draft in localStorage, and MDN (Web API > Storage API > "Storage quotas and
+    # eviction criteria", "Web Storage") says browsers store "up to 5 MiB of local storage ... per origin" (and "10 MiB of
+    # data maximum on all browsers"). Neither MDN nor the HTML Standard's Web Storage chapter says what that size counts
+    # (characters, UTF-16 code units or bytes), so this is an estimate, not a measurement: 5 MiB counted as characters is
+    # about 5.2 million characters, each at most 3 bytes in UTF-8 inside the Basic Multilingual Plane, about 15 MB; 16 MB
+    # is taken. A draft over it is refused with 413 too_large (see put), never cut short. A browser with a larger store
+    # would be refused too: raise this number only with a measurement of that browser.
+    'freevideo.app.report_draft': 16 * MB,
+    # What the guide in Create and Edit has shown (app/src/guide/tours.tsx: chapter ids, a handful of short strings),
+    # and whether the done reminder also tells the desktop (app/src/notify/done.ts: 'on' or 'off').
+    'freevideo.app.guide': 16 * KB, 'freevideo.app.done_notify': 1 * KB,
+    # The version this installation last started with (app/src/guide/cardBudget.ts): {schema: 1, version}. It decides whether
+    # this start is the first after an update, which shows no guide card.
+    'freevideo.app.guide-start': 1 * KB,
+    # Set once an old user's draft was moved from ComfyUI's user data (or none was there), so it is read only once.
+    'freevideo.app.studio_draft_moved': 1 * KB,
+    # The command palette's recently used commands (app/src/palette/registry.ts): up to eight action ids.
+    'freevideo.app.palette.recent': 16 * KB,
+    # The What's new pages already shown (app/src/guide/whatsnew/start.ts): {schema: 1, seen: [page ids]}. The old
+    # page kept its own in the browser, which the page reads there, so nothing is carried over for it.
+    'freevideo.app.whatsnew': 16 * KB,
+    # Canvas search's switch (app/src/canvas/findSwitch.ts): '1' once ?canvas_find=1 turned it on, removed by ?canvas_find=0.
+    'freevideo.app.canvas_find': 1 * KB,
+    # Canvas annotations' switch (app/src/notes/on.ts): '1' turns them on in this browser, '0' off.
+    'freevideo.canvas.notes': 1 * KB,
+    # Set once the canvas has said how a box is drawn over several cards (app/src/multiselect/later.tsx): '1'.
+    'freevideo.canvas.box-hint': 1 * KB,
     'freevideo.feedback-draft': 64 * KB,
 }
+# Keys whose values name files without keeping them (private_refs: a deleted file may still go, and leaves the creation
+# draft): drafts that only offer again what was last set up.
+NOT_HOLDERS = frozenset({'freevideo.app.studio_draft', 'freevideo.app.studio_draft_moved', 'freevideo.app.report_draft'})
 # Keys with a part of their own after a fixed start: the editor's unsent saves (one per session), a backup of
 # ComfyUI's unsaved workflow tabs, and each saved edit's view (what was typed for it and the parts queued to send).
 # Each family holds at most its number of keys (COPIES, or more for small values one per edit).
@@ -51,10 +95,23 @@ SCREENED = ('comfy-workflow-draft', 'fv-editor-view')
 HISTORIES = {'freevideo.prompts.history': 'freevideo.prompts.presets',
              'freevideo.imageView.prompts': 'freevideo.imageView.presets'}
 FILE = re.compile(r'[A-Za-z0-9._~-]+\.json')
+# Records FreeVideo 0.6 kept in the files folder (user/default/) that a key here takes over: the first read of the key
+# that finds nothing kept carries the old file in, and leaves it for a return to 0.6.
+CARRIED = {
+    # The guide's record (web/first_run_guide.js kept freevideo/guide.json): {schema: 1, seen: [ids]}.
+    'freevideo.app.guide': (('freevideo', 'guide.json'), lambda value: isinstance(value, dict) and value.get('schema') == 1
+                            and isinstance(value.get('seen'), list) and all(isinstance(item, str) for item in value['seen'])),
+    # The creation panel's draft, when somebody wrote in it (web/prompt_draft.js kept freevideo/prompt-draft.json).
+    'freevideo.app.studio_draft': (('freevideo', 'prompt-draft.json'), old_draft.written),
+}
 _LOCKS = {}
 # Listing rows by file, with the file's (mtime, size) they were read at.
 _ROWS = {}
 _LOCKS_LOCK = threading.Lock()
+
+
+# A read with this header set to null answers a key never kept with 200 and null rather than 404 'absent' (R089).
+ABSENT_HEADER = 'X-FreeVideo-Absent'
 
 
 class StoreError(Exception):
@@ -170,6 +227,41 @@ def get(key, *, folder=None, salt_root=None, now=None):
         # A backup the forget could not remove yet reads as gone, as it will be.
         raise StoreError(404, 'absent', rev=0)
     return dict(key=key, rev=record['rev'], sha256=digest(value), value=value)
+
+
+def carry(key, *, folder=None, user_root=None):
+    """0.6's record of ``key`` kept here when nothing is kept for it yet; True when one was carried over.
+    Nothing is carried without a user folder, without the old file, or from one that is not such a record."""
+    entry = CARRIED.get(key)
+    if entry is None or user_root is None:
+        return False
+    parts, valid = entry
+    most = limit(key)
+    try:
+        with open(io_path(Path(user_root, 'default', *parts)), 'rb') as handle:
+            raw = handle.read(most + 1)
+        value = json.loads(raw.decode('utf-8')) if len(raw) <= most else None
+        if not valid(value):
+            return False
+        text = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+        text.encode('utf-8')   # half an emoji, which a browser's JSON may hold, cannot be kept
+    except (OSError, ValueError, RecursionError):
+        return False   # not a record this can keep: the key reads as never kept, and the page can write its own
+    try:
+        put(key, text, 0, folder=folder)
+    except StoreError:
+        pass  # kept meanwhile (another tab wrote first): that is what is read
+    return True
+
+
+def read(key, *, folder=None, user_root=None, salt_root=None, now=None):
+    """get(), with 0.6's record carried over first when nothing is kept for the key yet."""
+    try:
+        return get(key, folder=folder, salt_root=salt_root, now=now)
+    except StoreError as error:
+        if error.code != 'absent' or not carry(key, folder=folder, user_root=user_root):
+            raise
+    return get(key, folder=folder, salt_root=salt_root, now=now)
 
 
 def listing(*, folder=None):
@@ -450,6 +542,12 @@ async def _read_json(request, most):
     return value
 
 
+def _old_user_root():
+    """The user folder of the page's files folder (an earlier installation's holds 0.6's records), or None without one."""
+    from .private_refs import user_directory
+    return user_directory()
+
+
 def key_of(request, prefix='/freevideo/user-store/'):
     """The key from the request's path, decoded once (a draft's key may hold '/' as %2F)."""
     from urllib.parse import unquote
@@ -464,12 +562,12 @@ def writes_allowed(request):
     return not proxy_identity.trusted(request) or proxy_identity.check_csrf(request)
 
 
-def register(server=None, *, folder=None):
+def register(server=None, *, folder=None, user_root=None):
     import asyncio
     from aiohttp import web
     if server is None:
-        from server import PromptServer
-        server = PromptServer.instance
+        from . import host
+        server = host.server()
     if server is None or getattr(server, '_freevideo_user_store', False):
         return
     server._freevideo_user_store = True
@@ -502,7 +600,20 @@ def register(server=None, *, folder=None):
     @server.routes.get('/freevideo/user-store/{key:.+}')
     async def user_store_get(request):
         key = key_of(request)
-        return await guarded(lambda: asyncio.to_thread(get, key, folder=folder))
+        old = user_root if user_root is not None or key not in CARRIED else _old_user_root()
+        # Asked with the header X-FreeVideo-Absent: null (the 0.7 page; a header, so the address stays the one every
+        # client and test knows): a key never kept reads as null with rev 0 instead of a 404 in its console. Only after
+        # read(), so an older installation's record is still carried over; every other refusal stays as it is.
+        nullable = request.headers.get(ABSENT_HEADER) == 'null'
+
+        async def work():
+            try:
+                return await asyncio.to_thread(read, key, folder=folder, user_root=old)
+            except StoreError as error:
+                if not nullable or error.code != 'absent':
+                    raise
+                return dict(key=key, rev=0, sha256=None, value=None)
+        return await guarded(work)
 
     @server.routes.put('/freevideo/user-store/{key:.+}')
     async def user_store_put(request):

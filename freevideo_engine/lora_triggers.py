@@ -66,7 +66,8 @@ def resolve_name(name, folders=None):
     if not _valid_name(name):
         raise ValueError('Select an existing LoRA filename without path separators or ..')
     if folders is None:
-        import folder_paths as folders
+        from . import host
+        folders = host.folders()
     # Reuse the stack's library membership and safetensors validation.
     rows = resolve_loras(json.dumps([dict(name=name)]), folders.get_filename_list('loras'),
                          lambda n: folders.get_full_path_or_raise('loras', n))
@@ -217,11 +218,16 @@ def _stack_rows(graph, link, seen=None):
     return rows
 
 
+# The chain's extra data key that keeps every text as written.
+AS_WRITTEN = 'freevideo_words_as_written'
+
+
 def apply_chain_triggers(record, *, folders=None):
     """Supplement a validated chain before its snapshot and block texts are saved."""
     graph = record['snapshot']['prompt']
     inputs = graph[record['node']]['inputs']
-    rows = _stack_rows(graph, inputs.get('loras'))
+    # A request that asked for its words exactly as written (the Agent's add_trigger_words: false) gets none.
+    rows = [] if (record['snapshot'].get('extra_data') or {}).get(AS_WRITTEN) is True else _stack_rows(graph, inputs.get('loras'))
     # Resolve once per chain, then supplement each independently supplied block.
     words = [get_trigger_words(row.get('name'), folders=folders) for row in rows
              if row.get('enabled', True) and row.get('strength', 1.) != 0]

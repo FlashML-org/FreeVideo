@@ -251,26 +251,8 @@ class Service:
     @staticmethod
     def release_others():
         """Give the GPU back: compile, idle image worker, resident engine process, ComfyUI models."""
-        from ..background_compile import COMPILE
-        COMPILE.stop()
-        try:
-            from server import PromptServer
-            from ..image_gen.service import release_idle_worker
-            release_idle_worker(PromptServer.instance)
-        except Exception:
-            pass
-        from ..resident_process import OWNER
-        if OWNER.active:
-            raise BlockingIOError('busy')
-        OWNER.stop_prewarm()
-        from ..encoder_prewarm import IDLE
-        IDLE.stop()
-        from ..comfy_residency import release_native
-        from ..image_gen.service import comfy_server
-        try:
-            release_native(comfy_server())
-        except Exception:  # only frees memory early; the worker's own allocation still decides
-            logging.warning('[FreeVideo] Could not unload ComfyUI models before dubbing', exc_info=True)
+        from ..steward import STEWARD
+        STEWARD.make_room('audio')
 
     def output_folder(self, key_id):
         base = Path(self.input_directory()) / OUTPUT
@@ -324,10 +306,17 @@ class Service:
                 self.check()
                 self.progress(dict(phase='complete'))
             else:
-                self.release_others()
-                with runtime_lock(Path(root) / 'engine.lock', inherit=False) as descriptor:
-                    self.check()
-                    self.dub(root, machine, descriptor, value)
+                from ..tasks.activity import ACTIVITY
+                from ..oom_guard import oom_guard
+
+                def once(floor):
+                    self.release_others()
+                    # Listed while it dubs: it holds the card (and engine.lock) until it ends, so other work waits.
+                    with ACTIVITY.using('audio', task='dubbing', owner='dubbing'), \
+                            runtime_lock(Path(root) / 'engine.lock', inherit=False) as descriptor:
+                        self.check()
+                        self.dub(root, machine, descriptor, value)
+                oom_guard('audio', once, None, label='dubbing')
         except InterruptedError:
             self.progress(dict(phase='cancelled'))
         except BlockingIOError:
@@ -528,10 +517,11 @@ class Service:
 def register():
     import asyncio
     from aiohttp import web
-    from server import PromptServer
-    import folder_paths
+    from .. import host
+    folder_paths = host.folders()
     from ..comfy_bridge import installation
-    server = PromptServer.instance
+    from ..steward import STEWARD
+    server = host.server()
     if server is None or getattr(server, '_freevideo_dubbing', None) is not None:
         return
     service = Service(installation, folder_paths.get_input_directory)
@@ -561,8 +551,7 @@ def register():
             elif name == 'cancel':
                 result = service.cancel(value.get('job'))
             else:
-                running, pending = server.prompt_queue.get_current_queue()
-                if name == 'dub' and (running or pending):
+                if name == 'dub' and STEWARD.video_busy(server):
                     raise ValueError('busy')
                 if name == 'dub':
                     await asyncio.to_thread(pack.settle, service.installation()[0])

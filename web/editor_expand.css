@@ -33,3 +33,14 @@ html dialog.fv-ed-expand-dialog.fv-ed-expand-dialog textarea.fv-ed-expand-text,h
 .fv-ed-expand-dialog .fv-ed-expand-foot button.fv-ed-expand-done,.fv-ed-expand-dialog .fv-ed-expand-head button.fv-ed-expand-close{border:0;background:transparent;box-shadow:none}
 .fv-ed-expand-dialog .fv-ed-expand-foot button.fv-ed-expand-done:hover,.fv-ed-expand-dialog .fv-ed-expand-head button.fv-ed-expand-close:hover{background:var(--fv-ctl-hover,rgb(127 127 127 / .12))}
 .fv-ed-expand-dialog button:focus-visible{outline:2px solid var(--fv-accent-line,var(--fv-accent));outline-offset:2px}
+
+/* The page's keys under the large box (Enhance, prompt from an image): small keys at the left, the length and Done at the right. */
+.fv-ed-expand-foot[data-tools] .fv-ed-expand-count{margin-left:auto}
+.fv-ed-expand-foot[data-tools] .fv-ed-expand-done{margin-left:0}
+.fv-ed-expand-foot[data-tools] .fv-ed-expand-note{flex:0 1 auto}
+.fv-ed-expand-tool{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border:1px solid var(--fv-line,var(--fv-border));border-radius:var(--fv-r-sm,8px);background:transparent;color:var(--fv-fg2,var(--fv-muted));font:400 12px/16px var(--fv-font);cursor:pointer}
+.fv-ed-expand-tool svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.fv-ed-expand-tool:hover{background:var(--fv-ctl-hover,rgb(127 127 127 / .12));color:var(--fv-fg,var(--fv-ink))}
+.fv-ed-expand-tool[aria-pressed=true]{color:var(--fv-accent-ink,var(--fv-accent))}
+.fv-ed-expand-tool[aria-disabled=true]{opacity:.5;cursor:default}
+.fv-ed-expand-dialog::backdrop{backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}

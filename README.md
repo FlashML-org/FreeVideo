@@ -11,7 +11,7 @@
 
 <p align="center">English · <a href="README.zh-CN.md">中文</a></p>
 
-Make videos on the computer you already own. Powered by [Video DeltaNet (VDN)](https://openvdn.github.io/), FreeVideo runs MiniMax H3 in as little as 8 GB of VRAM and 16 GB of RAM on NVIDIA graphics cards with compute capability 8.0 or higher (such as the RTX 30 series or newer, professional cards included), with acceleration adapted to your&nbsp;hardware. Apple silicon Macs run a preview.
+FreeVideo runs MiniMax H3 locally on NVIDIA graphics cards with compute capability 8.0 or higher (such as the RTX 30 series or newer, professional cards included), with as little as 8 GB of VRAM and 16 GB of RAM. It is based on [Video DeltaNet (VDN)](https://openvdn.github.io/) and selects the acceleration path for the hardware it runs on. Apple silicon Macs are supported as a preview.
 
 https://github.com/user-attachments/assets/ecda7d0d-7fbe-4e0c-8c29-8f3315bafc15
 
@@ -19,68 +19,64 @@ https://github.com/user-attachments/assets/ecda7d0d-7fbe-4e0c-8c29-8f3315bafc15
 
 ## News
 
+- **2026-11-16** · **[v0.6.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.6.0): a new interface.** The interface was redesigned, every running and queued video and picture can be managed from any page, and privacy protection is stronger.
 - **2026-11-10** · **[v0.5.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.5.0): H3 Image.** Pictures up to 16 MP locally, from 8 GB of VRAM.
-- **2026-10-13** · **[v0.4.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.4.0): AI agents, minute-long videos and an editing view.** Let an AI agent such as Claude Code or Codex make videos on its own, generate videos over a minute long, and edit them on a timeline.
-- **2026-10-07** · **[v0.3.2](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.3.2): preview first.** See a half-resolution preview first and finish only the videos you like.
+- **2026-10-13** · **[v0.4.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.4.0): AI agents, minute-long videos and an editing view.** An AI agent such as Claude Code or Codex can make videos on its own, videos can run over a minute, and they can be edited on a timeline.
+- **2026-10-07** · **[v0.3.2](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.3.2): preview first.** A half-resolution preview comes first, and only the videos you keep are finished.
 - **2026-10-07** · **[v0.3.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.3.0): a faster int8 model.** GeForce and RTX 30-series cards switch to int8; an RTX 3090 makes a 5-second video about 2.3x faster.
-- **2026-10-06** · **[Gallery](https://freevideo-community.pages.dev/#gallery) is live.** Watch 20-second clips made with FreeVideo, and the four quality levels side by side.
-- **2026-10-06** · **[v0.2.3](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.2.3): videos carry their workflow.** Drop a FreeVideo video onto the ComfyUI canvas to restore its prompt, seed and settings. Earlier videos can get theirs too.
-- **2026-10-05** · **[v0.2.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.2.0): four quality levels.** Choose Light, Medium, High or Max for each video; higher levels give higher quality but take longer. Results can be exported as sharing images or videos with the generation time and GPU.
+- **2026-10-06** · **[Gallery](https://freevideo-community.pages.dev/#gallery) is live.** It shows 20-second clips made with FreeVideo and the four quality levels side by side.
+- **2026-10-05** · **[v0.2.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.2.0): four quality levels.** Each video can use Light, Medium, High or Max; higher levels give higher quality and take longer. Results can be exported as sharing images or videos with the generation time and GPU.
 - **2026-10-05** · **[v0.1.2](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.1.2): FreeVideo on Mac.** Apple silicon Macs generate MiniMax H3 videos locally (preview).
-- **2026-10-03** · **Community LoRAs.** Use MiniMax H3 LoRAs right in your workflow. See [examples](docs/LoRA.md).
+- **2026-10-03** · **Community LoRAs.** MiniMax H3 LoRAs can be used in FreeVideo. See [examples](docs/LoRA.md).
 - **2026-10-02** · **FreeVideo is open source.** MiniMax H3 on consumer GPUs with as little as 8 GB of VRAM.
 
 ## About
 
-FreeVideo is a local inference engine for MiniMax H3 on consumer GPUs, built on [OpenVDN](https://github.com/OpenVDN)'s 8-step [VDN-H3](https://huggingface.co/OpenVDN/vdn-minimax-h3) model with [Video DeltaNet](https://openvdn.github.io/)'s hybrid attention.
+FreeVideo is a local inference engine and desktop application for MiniMax H3 on consumer GPUs. It is built on [OpenVDN](https://github.com/OpenVDN)'s 8-step [VDN-H3](https://huggingface.co/OpenVDN/vdn-minimax-h3) model with [Video DeltaNet](https://openvdn.github.io/)'s hybrid attention.
 
-It coordinates VRAM, system memory and disk, adapting weight placement, compute precision and attention kernels to the available hardware. FreeVideo runs as a ComfyUI plugin, with launchers for Windows, macOS and Linux. Its core features include:
+FreeVideo is a standalone application. The launcher installs it and opens it in the browser; no other software needs to be installed first. The engine coordinates VRAM, system memory and disk, and adapts weight placement, compute precision and attention kernels to the available hardware. It uses int8 weights on GeForce RTX 30, 40 and 50 series cards and other Ampere cards, and FP8 weights on workstation and datacenter cards of newer architectures. Weight streaming, asynchronous prefetching and chunked computation keep peak memory low.
 
-- **Hardware-adaptive execution**: Chooses the weight format for each GPU, int8 on GeForce RTX 30, 40 and 50 series cards and other Ampere cards, and FP8 on workstation and datacenter cards of newer architectures, and automatically probes the available attention kernels.
-- **Low-memory inference**: Weight streaming, asynchronous prefetching and chunked computation keep peak memory low, enabling inference with as little as 8 GB of VRAM and 16 GB of RAM.
-- **Multimodal inputs**: Text prompts, first and last frames, and image, video and audio references.
-- **Community LoRAs**: Use MiniMax H3 LoRAs in your workflow. See [examples](docs/LoRA.md).
-- **ComfyUI integration**: A dedicated creative workspace inside ComfyUI that supports two-pass sampling and batch generation and keeps a history of past creations. For finer control, switch to the node view to add LoRAs or customize the workflow.
-- **One-click deployment**: The Windows, Mac and Linux launchers set up ComfyUI, the runtime environment and the models, reuse existing models, and support offline installation.
+The application has five views:
+
+- **Create**: makes a video from a prompt, with optional first and last frames and image, video and audio references. With **One prompt per line**, each line of the prompt becomes its own video, and `[8s]` at the end of a line sets that line's length.
+- **Images**: makes and edits pictures. With **One prompt per line**, each line becomes its own picture.
+- **Canvas**: an infinite canvas on which text, image, video and audio cards are laid out and connected.
+- **Edit**: arranges videos, audio and subtitles on a timeline.
+- **Autopilot**: connects an AI assistant you run yourself, which then plans and generates videos through FreeVideo. See [AI agents](docs/AGENTS.md).
+
+Community MiniMax H3 LoRAs can be added when generating. See [examples](docs/LoRA.md).
 
 ## Getting Started
 
 ### Windows
 
 1. [Download FreeVideo.exe](https://github.com/FlashML-org/FreeVideo/releases/latest/download/FreeVideo.exe) and run it.
-2. Select an existing ComfyUI folder or install a new one. Existing model folders can be added for reuse; missing models are downloaded automatically.
-3. Click **Install & launch**. ComfyUI opens in the browser with the FreeVideo workspace.
+2. Choose the install location and **Automatic install**, then click **Install**. The environment is prepared, and FreeVideo opens in the browser.
+3. The first time a video is generated, FreeVideo offers to download the video model and shows its progress. Models can also be installed on the launcher's **Models** page, where **Offline install** or **Use existing models** can be chosen instead, so models downloaded before are not downloaded again.
 
 <div align="center">
-  <img alt="FreeVideo creative workspace" src="https://github.com/user-attachments/assets/7647a6f8-4306-403c-b147-45d7a393e18d" width="92%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/ui-create-070-dark-en.png">
+    <img alt="FreeVideo creative workspace" src="docs/assets/readme/ui-create-070-light-en.png" width="92%">
+  </picture>
 </div>
 
 **Security software:** FreeVideo.exe is code-signed. If security software blocks FreeVideo.exe or quarantines files in the FreeVideo folder, check that the SHA-256 of FreeVideo.exe matches the value on the release page, then restore the files and add the FreeVideo folder to the software's exclusion list.
 
-**Offline installation:** Download the model packages from [Quark](https://pan.quark.cn/s/c51235b84618) and the environment package from [ModelScope](https://modelscope.cn/models/BowenXue/FreeVideo-releases/tree/master/offline), then drag the ZIP files into the launcher without extracting them. A fully offline installation needs the four model packs (video model, text encoder, video & audio decoder, and sampling caches), plus the environment package for a new ComfyUI installation. After importing only the environment package, you can also choose **Automatic download** for the models (v0.3.12 or newer). The audio reference cache is optional and is used only when a reference includes audio.
+**Offline installation:** Download the model packages from [Quark](https://pan.quark.cn/s/c51235b84618) and the environment package from [ModelScope](https://modelscope.cn/models/BowenXue/FreeVideo-releases/tree/master/offline). On the setup page, choose **Offline install**, click **Next** and drag the ZIP files in without extracting them. A fully offline installation needs the four model packages (video model, text encoder, video & audio decoder, and sampling caches) and the environment package. After importing only the environment package, **Automatic download** can be chosen for the models. The audio reference cache is optional and is used only when a reference includes audio.
+
+**Removing FreeVideo:** Delete the install location folder and the launcher's data folder `%LOCALAPPDATA%\FreeVideo-launcher`. To remove everything, also delete the folder `%LOCALAPPDATA%\FreeVideo` and, in `Documents\FreeVideo`, the files `launcher.json` and `launcher.previous.json`.
 
 ### macOS (Apple silicon preview)
 
 1. [Download FreeVideo-Mac-arm64.dmg](https://github.com/FlashML-org/FreeVideo/releases/latest/download/FreeVideo-Mac-arm64.dmg), open it and drag **FreeVideo.app** into **Applications**.
-2. Open FreeVideo, then select an existing ComfyUI folder or install a new one. Existing model folders can be added for reuse; the runtime environment and missing models are downloaded automatically.
-3. Click **Install & launch**. ComfyUI opens in the browser with the FreeVideo workspace.
+2. Open FreeVideo and follow steps 2 and 3 for Windows. FreeVideo opens in the browser.
 
 This preview has been tested on an M5 Mac with 24 GB of unified memory. See the [Mac&nbsp;guide](docs/Mac.md) for generation times and memory.
 
-The Mac preview isn't notarized by Apple yet, so macOS blocks it the first time you open it. Download it only from the Releases page, then check the file and approve it as described in the [Mac guide](docs/Mac.md#first-open). This approves FreeVideo only; your other security settings stay as they are.
+The Mac preview is not yet notarized by Apple, so macOS blocks it the first time it is opened. Download it only from the Releases page, then check the file and approve it as described in the [Mac guide](docs/Mac.md#first-open). This approves FreeVideo only; other security settings are not changed.
 
-### Existing ComfyUI
-
-Install FreeVideo as a custom node:
-
-```bash
-cd ComfyUI/custom_nodes
-git clone https://github.com/FlashML-org/FreeVideo.git
-```
-
-Restart ComfyUI, open **Workflow → Browse Templates → FreeVideo → FreeVideo-All-in-One**, and complete the setup in FreeVideo **Settings**.
-
-To update, run `git pull` in `custom_nodes/FreeVideo` (or update the node in ComfyUI-Manager) and restart ComfyUI.
+**Removing FreeVideo:** Delete FreeVideo.app from Applications, the install location folder and the FreeVideo.app link on the desktop. To remove everything, also delete `~/Library/Application Support/FreeVideo/launcher`, `~/Library/Caches/FreeVideo` and, in `Documents/FreeVideo`, the files `launcher.json` and `launcher.previous.json`.
 
 ### Linux
 
@@ -93,7 +89,9 @@ git clone https://github.com/FlashML-org/FreeVideo.git && cd FreeVideo
 ./setup.sh
 ```
 
-Setup installs FreeVideo, ComfyUI and the models, then opens FreeVideo in the browser. Afterwards, type `freevideo` to open it again. On a server, connect from your own computer through SSH, or run `freevideo server --listen 0.0.0.0` for an access link on your local network. See the [Linux guide](docs/Linux.md).
+Setup checks the GPU, memory and disk, shows the plan, installs the runtime and the models after confirmation, and opens FreeVideo in the browser. Afterwards, `freevideo` opens it again. On a server, connect from another computer through SSH, or run `freevideo server --listen 0.0.0.0` for an access link on the local network. See the [Linux guide](docs/Linux.md).
+
+**Removing FreeVideo:** For the desktop version, delete the AppImage, the install location folder and `~/FreeVideo-launcher`; to remove everything, also delete `~/.cache/FreeVideo`, `~/.local/share/applications/org.flashml.FreeVideo.desktop`, `~/.local/share/icons/hicolor/512x512/apps/org.flashml.FreeVideo.png`, `FreeVideo.desktop` on the desktop and, in `Documents/FreeVideo`, the files `launcher.json` and `launcher.previous.json`. For a terminal installation, delete the FreeVideo folder, `~/.local/bin/freevideo` and `~/.local/share/applications/freevideo.desktop`; if `freevideo server` was run as a service, first run `systemctl --user disable --now freevideo` and delete `~/.config/systemd/user/freevideo.service`.
 
 ### More details
 
@@ -137,13 +135,15 @@ We thank [OpenVDN](https://github.com/OpenVDN) for [Video DeltaNet / VDN-H3](htt
 We thank Impossible Research for providing computation resources.
 
 We also thank [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) for the base model and the following projects:
-[ComfyUI](https://github.com/Comfy-Org/ComfyUI),
 [Diffusers](https://github.com/huggingface/diffusers),
+[Hugging Face Transformers](https://github.com/huggingface/transformers),
 [SageAttention](https://github.com/thu-ml/SageAttention),
 the [MiniMax H3 latent upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler),
-the [H3 text encoder for ComfyUI](https://huggingface.co/t8star/Vdn-Minimax-H3-Comfy) and
+the text encoder weights prepared by [t8star](https://huggingface.co/t8star) and
 [Qt for Python](https://doc.qt.io/qtforpython-6/).
+
+Licences of third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
 
-The code is released under the [Apache License 2.0](LICENSE). The model weights are licensed under the [MiniMax H3 Community License](https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/blob/main/LICENSE), which includes territorial and acceptable-use restrictions.
+The code is released under the [Apache License 2.0](LICENSE). The model weights are licensed under the [MiniMax H3 Community License](https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/blob/main/LICENSE), which includes territorial and acceptable-use restrictions. The optional image models carry their own licences, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

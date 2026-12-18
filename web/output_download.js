@@ -22,7 +22,7 @@ const SAVED_VIDEO = /^FreeVideo\/(\d{4}-\d{2}-\d{2}\/[a-f0-9]{32})\/video\.mp4$/
 export const outputVideoId = file => SAVED_VIDEO.exec(typeof file === 'string' ? file : '')?.[1] ?? null;
 export function outputDownloadPath(file) {
     const saved = SAVED_VIDEO.exec(file);
-    if (saved) return '/freevideo/library/download?' + new URLSearchParams({id: saved[1], ...(exportKeepsWorkflow() ? {workflow: '1'} : {})});
+    if (saved) return '/freevideo/library/download?' + new URLSearchParams({id: saved[1]});
     const split = file.lastIndexOf('/');
     return '/view?' + new URLSearchParams({filename: file.slice(split + 1), subfolder: split < 0 ? '' : file.slice(0, split), type: 'output'});
 }
@@ -45,7 +45,7 @@ export function zipItems(rows) {
 // so long names (each Chinese character is 9 bytes in a form) split into more zips instead of failing unseen.
 export const ZIP_FORM_BYTES = 1 << 20;
 const formBytes = value => encodeURIComponent(JSON.stringify(value)).length;
-export function zipPayloads(rows, workflow = exportKeepsWorkflow()) {
+export function zipPayloads(rows, workflow = false) {
     const items = zipItems(rows), payloads = [], room = ZIP_FORM_BYTES - 512;  // the field names, the flag and the proof
     let current = null, size = 0;
     for (const item of items) {
@@ -74,15 +74,14 @@ export async function checkZips(api, payloads) {
 let zipFrames = 0;
 // A form's answer that is not the file lands in its hidden frame (a file is saved and leaves the frame as it was):
 // onFailure(code) hears it, with the error code it names (page_session_required, request_too_large) or ''.
-export function postZip(api, payload, {doc = document, keep = 600000, onFailure = null} = {}) {
+export function postZip(api, payload, {doc = document, keep = 600000, onFailure = null, proof = globalThis.__freevideoProof?.()} = {}) {
     const name = `fv-zip-${Date.now().toString(36)}-${++zipFrames}`;
     const frame = doc.createElement('iframe'); frame.name = name; frame.hidden = true; frame.setAttribute('aria-hidden', 'true'); frame.tabIndex = -1;
     const form = doc.createElement('form'); form.method = 'post'; form.action = api.apiURL('/freevideo/library/download-zip'); form.target = name; form.hidden = true;
     const field = doc.createElement('input'); field.type = 'hidden'; field.name = 'payload'; field.value = JSON.stringify(payload);
     form.append(field);
-    // A form sends no header: through the sign-in proxy it carries this device's proof as a field (web/proxy_proof.js),
-    // never in its address.
-    const proof = globalThis.__freevideoProof?.();
+    // A form sends no header: through the sign-in proxy it carries this device's proof as a field (web/proxy_proof.js,
+    // or the one the caller passes: the app's page asks api/http.ts), never in its address.
     if (proof) { const proved = doc.createElement('input'); proved.type = 'hidden'; proved.name = 'fv_csrf'; proved.value = proof; form.append(proved); }
     frame.addEventListener('load', () => {
         let page = null;
@@ -98,10 +97,10 @@ export function postZip(api, payload, {doc = document, keep = 600000, onFailure 
     setTimeout(() => frame.remove(), keep);
 }
 // Sends every payload, about a second apart; resolves when the last one is submitted.
-export async function postZips(api, payloads, {doc = document, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), gap = 1000, alive = () => true, keep, onFailure = null} = {}) {
+export async function postZips(api, payloads, {doc = document, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), gap = 1000, alive = () => true, keep, onFailure = null, proof} = {}) {
     for (let at = 0; at < payloads.length; at++) {
         if (at) { await wait(gap); if (!alive()) return; }
-        postZip(api, payloads[at], keep === undefined ? {doc, onFailure} : {doc, keep, onFailure});
+        postZip(api, payloads[at], {doc, onFailure, ...(keep === undefined ? {} : {keep}), ...(proof === undefined ? {} : {proof})});
     }
 }
 

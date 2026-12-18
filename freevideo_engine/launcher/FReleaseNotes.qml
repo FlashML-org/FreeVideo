@@ -10,6 +10,7 @@ ColumnLayout {
     // The interface text for a pair; Main.qml passes its own t (the language file lookup), this is the fallback.
     property var t: function(en, cn, values) { var text = zh ? cn : en; return values ? text.replace(/\{(\w+)\}/g, (whole, name) => name in values ? String(values[name]) : whole) : text }
     property string heading: ""
+    property real headingSize: theme.section
     readonly property var notes: release && release.release_notes ? release.release_notes[zh ? "zh" : "en"] : null
     // The width of the window the notes sit in. The layout is chosen from it, not from the notes' own width: that
     // width changes when the scroll bar comes or goes, and the scroll bar depends on how tall this layout makes the notes.
@@ -64,7 +65,7 @@ ColumnLayout {
         FText { text: change.parts ? change.parts[1] : "• " + change.text; color: change.parts ? theme.text : theme.muted; Layout.fillWidth: true }
     }
 
-    FText { text: heading; font.weight: Font.DemiBold; font.pixelSize: theme.section; Layout.fillWidth: true }
+    FText { text: heading; font.weight: Font.DemiBold; font.pixelSize: headingSize; Layout.fillWidth: true }
     FText {
         text: release && release.development ? t("Development version", "开发版本") : t("Build: {version}", "构建号：{version}", {version: release && release.version || "—"})
         color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true

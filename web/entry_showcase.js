@@ -5,7 +5,7 @@ export const SHOWCASE_START_VERSION = '0.4.10';
 export const SHOWCASE_SCENE = 'cat';
 export const SHOWCASE_ASSET = new URL('./assets/entry-showcase.webp', import.meta.url).href;
 export const SHOWCASE_TEXT = {
-    title: ['From whitebox animation to finished video', '从白模动画到写实视频'],
+    title: ['From white model animation to finished video', '从白模动画到写实视频'],
     try: ['Get started', '开始使用'],
     close: ['Close', '关闭'],
     example: [

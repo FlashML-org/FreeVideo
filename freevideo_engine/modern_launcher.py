@@ -17,7 +17,65 @@ FONT_FAMILIES = {
 }
 
 
-def theme():
+def ask_older_version(old, new):
+    """Which build to run when an older AppImage is opened while a newer one is ready: ('new' | 'old' | 'cancel', remember).
+    A window that cannot be shown answers 'old': the build the user opened stays."""
+    try:
+        from PySide6.QtCore import QObject, Property, QUrl, Slot
+        from PySide6.QtGui import QFont
+        from PySide6.QtQml import QQmlApplicationEngine
+        from PySide6.QtWidgets import QApplication
+        from .desktop_runtime import launcher_root
+        from .launcher_settings import Store, default_language
+        zh = str(Store(launcher_root()).read().get('language') or default_language()).lower().startswith('zh')
+        values = dict(old=old, new=new)
+
+        def say(en, cn):
+            return (cn if zh else en).format(**values)
+
+        words = dict(
+            title=say('FreeVideo has been updated to {new}', 'FreeVideo 已更新到 {new}'),
+            text=say('You opened the older version {old}.', '你打开的是旧版本 {old}。'),
+            check=say("Don't ask again", '不再提示'),
+            accept=say('Continue with {new}', '继续使用 {new}'),
+            reject=say('Launch {old}', '启动 {old}'))
+
+        class Older(QObject):
+            result = ('cancel', False)
+
+            @Slot(str, bool)
+            def answer(self, choice, remember):
+                Older.result = (choice, bool(remember))
+                QApplication.instance().quit()
+        app = QApplication.instance() or QApplication([sys.argv[0]])
+        older = Older()
+        engine = QQmlApplicationEngine()
+        context = engine.rootContext()
+        context.setContextProperty('theme', theme())
+        context.setContextProperty('older', older)
+        context.setContextProperty('olderWords', words)
+        context.setContextProperty('backend', dict(fontFamily=QFont().family()))      # FText reads the font from it
+        engine.load(QUrl.fromLocalFile(str(Path(__file__).parent / 'launcher/OlderVersion.qml')))
+        if not engine.rootObjects():
+            return 'old', False
+        app.exec()
+        engine.deleteLater()
+        return Older.result
+    except Exception:  # noqa: BLE001 - the question never keeps the app from starting
+        return 'old', False
+
+
+# The first-install window's light set (CEO-passed r13 B light); the launcher's other pages stay dark.
+LITE_LOOK = dict(
+    lite=True, bg='#ffffff', canvas='#f2f2f1', side='#fbfbfa', surface='#fdfdfc', raised='#ecebe8', hover='#e6e5e1',
+    border='#dddcd7', sheen='#cfcec8', text='#1d1d1f', muted='#6e6e73', disabled='#a3a3a8',
+    accent='#1767dc', accentHover='#2a78ea', accentDim='#8fb3ec', accentSubtle='#e7effb',
+    glass='#fdfdfc', glassEdge='#dddcd7', accentGlass='#e3edfa', shadow='#ff2a3550', scrim='#ccffffff',
+    success='#1f8a64', successSubtle='#1a1f8a64', warning='#a86d12',
+    danger='#c43a4a', dangerSubtle='#12c43a4a', dangerLine='#59c43a4a')
+
+
+def theme(lite=False):
     """branding.py's palette for QML, so the launcher and ComfyUI views match.
 
     QML reads '#AARRGGBB'; translucent values are derived from the table
@@ -32,11 +90,13 @@ def theme():
         success=b.SUCCESS, successSubtle=b.SUCCESS_SUBTLE, warning=b.WARNING,
         danger=b.DANGER, dangerSubtle=b.DANGER_SUBTLE, dangerLine='#66' + b.DANGER[1:],
         scrim='#cc' + b.BACKGROUND[1:], shadow='#66000000',
+        # The first-install window's 0.7 look: sidebar tone, card fills, glass edge.
+        side=b.BACKGROUND, glass=b.SURFACE, glassEdge='#1fffffff', accentGlass='#192738',
         micro=12, body=14, strong=16, section=20, hero=30,
         # Radius grows with the object: glyph, control, card, sheet; heights
         # are compact, standard and the one main action, as in theme.css.
         radiusXs=3, radiusSm=b.RADIUS_SM, radiusMd=b.RADIUS_MD, radiusLg=b.RADIUS_LG,
-        heightSm=32, height=36, heightLg=44, mono=b.MONO)
+        heightSm=32, height=36, heightLg=44, mono=b.MONO, lite=False) | (LITE_LOOK if lite else {})
 
 
 def multimedia_available():
@@ -80,11 +140,35 @@ def instance_name():
     return 'FreeVideo-launcher-' + hashlib.sha1(plain(launcher_root()).encode('utf-8')).hexdigest()[:16]
 
 
-def hand_to_running_instance(name):
+WAIT_FOR_REPLACED_LAUNCHER = 90
+
+
+def wait_until_gone(name, seconds=WAIT_FOR_REPLACED_LAUNCHER):
+    """Wait for the launcher answering on this name to end; False once nothing accepts a connection any more."""
+    try:
+        from PySide6.QtNetwork import QLocalSocket
+    except ImportError:
+        return False
+    deadline = time.monotonic() + seconds
+    while True:
+        socket = QLocalSocket()
+        socket.connectToServer(name)
+        if not socket.waitForConnected(500):
+            return False
+        socket.abort()
+        if time.monotonic() >= deadline:
+            return True
+        time.sleep(0.5)
+
+
+def hand_to_running_instance(name, replacing=False):
     """Ask a launcher already running for this installation to show its window; True once it is there.
 
     A launcher that is closing says so, so a start during an update hand-over still opens its window.
-    One that accepts the connection but is too busy to answer is still running: it keeps its window."""
+    One that accepts the connection but is too busy to answer is still running: it keeps its window.
+    The exception is the start an update hands over to (replacing): the launcher it replaces stops its engine
+    while it closes, which can take longer than the answer is waited for, so this start waits for it to end, and
+    goes ahead when it has not ended after a minute and a half."""
     try:
         from PySide6.QtNetwork import QLocalSocket
     except ImportError:
@@ -105,6 +189,14 @@ def hand_to_running_instance(name):
     socket.waitForBytesWritten(500)
     reply = bytes(socket.readAll()) if socket.waitForReadyRead(5000) else b'busy'
     socket.disconnectFromServer()
+    if replacing and reply == b'busy':
+        if wait_until_gone(name):
+            # Still answering the connection after the wait: the launcher it replaces is stuck. This start goes ahead
+            # rather than leave the person with no window, and says why.
+            from .launcher_session import log_error
+            log_error('The launcher this update replaces still accepted connections after %d seconds without answering; '
+                      'starting anyway.' % WAIT_FOR_REPLACED_LAUNCHER)
+        return False
     return reply in (b'ok', b'busy')
 
 
@@ -159,6 +251,7 @@ def create_ui(session, *, show=True, instance=None):
     app = QApplication.instance() or QApplication([sys.argv[0]])
     app.setApplicationName('FreeVideo')
     app.setOrganizationName('FreeVideo')
+    system_light = app.styleHints().colorScheme() == Qt.ColorScheme.Light
     app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
     font = QFont()
     # The Linux AppImage carries the launcher's Chinese characters for desktops
@@ -195,6 +288,7 @@ def create_ui(session, *, show=True, instance=None):
             self.tray = None
             self.menu = None
             self.value = session.snapshot()
+            self.lite = bool(system_light)
             self.download_value = session.downloads_view()
             self.catalog_language, self.catalog_value = None, {}
             self.read_catalog(self.value)
@@ -250,6 +344,11 @@ def create_ui(session, *, show=True, instance=None):
                 if fonts != self.font_value:
                     self.font_value = fonts
                     self.fontsChanged.emit()
+                # Only the first-install window follows a light system; it turns dark as the installation begins.
+                lite = bool(system_light)
+                if lite != self.lite:
+                    self.lite = lite
+                    engine.rootContext().setContextProperty('theme', theme(lite))
                 if value != self.value:
                     self.value = value
                     self.changed.emit()
@@ -332,6 +431,16 @@ def create_ui(session, *, show=True, instance=None):
         @Slot(str)
         def imagePackAction(self, action):
             self.invoke(session.image_pack_action, action)
+
+        @Slot(str, str)
+        def modelAction(self, key, action):
+            from . import launcher_models
+            self.invoke(launcher_models.model_action, session, key, action)
+
+        @Slot(str, result='QVariant')
+        def modelRemovePreview(self, key):
+            from . import launcher_models
+            return launcher_models.remove_preview(session, key)
 
         @Slot(str)
         def promptModelAction(self, action):
@@ -543,6 +652,28 @@ def create_ui(session, *, show=True, instance=None):
                 return
             self.invoke(QDesktopServices.openUrl, QUrl.fromLocalFile(str(folder.resolve())))
 
+        @Slot(str)
+        def openModelFolder(self, place=''):
+            from PySide6.QtGui import QDesktopServices
+            root = session._image_location()[0]
+            folder = root
+            try:
+                # The model's own folder, only when it lies under the model directory and exists.
+                wanted = Path(place).resolve() if place else None
+                if wanted and wanted.is_dir() and (wanted == root.resolve() or root.resolve() in wanted.parents):
+                    folder = wanted
+            except (OSError, ValueError):
+                pass
+            if not folder.is_dir():
+                return
+            if sys.platform.startswith('linux'):
+                from .windows_ux import open_folder
+                if not open_folder(folder.resolve()):
+                    session.action_notice = 'folder_open_failed'
+                    self.refresh()
+                return
+            self.invoke(QDesktopServices.openUrl, QUrl.fromLocalFile(str(folder.resolve())))
+
         @Slot()
         def openUpdateFolder(self):
             """The folder of a downloaded launcher Windows did not let start, so the user can start it there."""
@@ -640,6 +771,10 @@ def create_ui(session, *, show=True, instance=None):
             except Exception:
                 return ''
 
+        @Slot(result=int)
+        def closeWaiting(self):
+            return session.close_waiting
+
         @Slot(result='QVariant')
         def stopChoice(self):
             try:
@@ -725,7 +860,7 @@ def create_ui(session, *, show=True, instance=None):
     engine.rootContext().setContextProperty('initialState', bridge.value)
     engine.rootContext().setContextProperty('cloudLinks', cloud_models())
     engine.rootContext().setContextProperty('runtimeLinks', runtime_links())
-    engine.rootContext().setContextProperty('theme', theme())
+    engine.rootContext().setContextProperty('theme', theme(bridge.lite))
     engine.rootContext().setContextProperty('multimedia', multimedia_available())
     engine.load(QUrl.fromLocalFile(str(Path(__file__).parent / 'launcher/Main.qml')))
     if not engine.rootObjects():
@@ -769,7 +904,7 @@ def smoke_test(app, engine, window, bridge, destination):
     import queue
     from PySide6.QtCore import QTimer
     from .desktop_runtime import check_launcher_payload, check_launcher_reopen
-    from .comfy_launcher_runtime import LauncherRunner
+    from .comfy_setup import SetupRunner
     from .launcher_update import current_build
     from .monitoring import save
     destination = Path(destination)
@@ -827,7 +962,7 @@ def smoke_test(app, engine, window, bridge, destination):
             from .frozen_checks import self_start
             payload['self_start'] = self_start()
         events = queue.Queue()
-        runner = LauncherRunner(session.source, events, destination / 'help')
+        runner = SetupRunner(session.source, events, destination / 'help')
         runner.start('help', destination / 'engine', ['--help'])
     except Exception:
         save(destination / 'smoke.json', dict(success=False, error=traceback.format_exc()))
@@ -883,7 +1018,8 @@ def smoke_connect(app, engine, window, bridge, destination, values):
             session.action('primary', True)
             return
         if status in ('open', 'failed', 'cancelled', 'restart-required') or time.monotonic() > deadline:
-            info = server_info(state['url'].split('/?')[0]) if status == 'open' else {}
+            from .app_entry import base_url
+            info = server_info(base_url(state['url'])) if status == 'open' else {}
             save(destination / 'connect.json', dict(success=status == 'open' and info.get('status') == 'freevideo',
                                                     status=status, error=state.get('error'), url=state.get('url'), server=info))
             save_screenshot(window, bridge, destination / 'connected.png')
@@ -945,9 +1081,9 @@ def main(session=None):
         from .portable_launcher import portable_session
         session = portable_session(portable_root)
     if not smoke and session is None:
-        from .launcher_update import current_build, forward_approved
+        from .launcher_update import current_build, forward_approved, handed_over
         identity = current_build()
-        if identity and forward_approved(identity, launcher_root()):
+        if identity and forward_approved(identity, launcher_root(), ask_older_version):
             return
     if os.name == 'nt':
         # Console helpers inherit one hidden console instead of opening CMD windows.
@@ -966,7 +1102,7 @@ def main(session=None):
         taskbar_identity()
         QApplication.instance() or QApplication([sys.argv[0]])
         instance = instance_name()
-        if hand_to_running_instance(instance):
+        if hand_to_running_instance(instance, replacing=bool(identity and handed_over(identity, launcher_root()))):
             return
     from .launcher_session import Session
     from .launcher_settings import Store

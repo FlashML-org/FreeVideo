@@ -3,20 +3,21 @@ import json
 import math
 from pathlib import Path
 
-MAX_LORAS = 8
+# The video side's range (comfy_assets.resolve_loras).
+MAX_LORAS = 32
 MAX_NAME = 512
-MIN_STRENGTH, MAX_STRENGTH = -2., 2.
+MIN_STRENGTH, MAX_STRENGTH = -100., 100.
 ERRORS = frozenset(('invalid_loras', 'invalid_lora_strength', 'duplicate_lora',
                     'too_many_loras', 'lora_not_found', 'invalid_lora_model'))
 MESSAGES = {
     'invalid_loras': ('The LoRA selection is invalid. Choose the files again.',
                       'LoRA 设置有误，请重新选择文件。'),
-    'invalid_lora_strength': ('LoRA strength must be between -2 and 2.',
-                              'LoRA 强度必须在 -2 到 2 之间。'),
+    'invalid_lora_strength': ('LoRA strength must be between -100 and 100.',
+                              'LoRA 强度必须在 -100 到 100 之间。'),
     'duplicate_lora': ('Select each LoRA only once. Remove the duplicate.',
                        '同一个 LoRA 只能选择一次，请移除重复项。'),
-    'too_many_loras': ('Use at most eight LoRAs per image.',
-                       '一张图片最多使用 8 个 LoRA，请减少数量。'),
+    'too_many_loras': ('Use at most 32 LoRAs per image.',
+                       '一张图片最多使用 32 个 LoRA，请减少数量。'),
     'lora_not_found': ('The LoRA file could not be found. Choose it again.',
                        'LoRA 文件找不到，请重新选择。'),
     'invalid_lora_model': ('This LoRA cannot be used for images. Choose another one.',
@@ -60,10 +61,12 @@ def validate_selection(value):
 
 def check_file(path):
     """Image counterpart of lora_check.check_installed_file, without exposing paths."""
-    from .qwen_lora import inspect_file
+    from .. import engine_helper
     try:
-        result = inspect_file(path)
-    except (OSError, ValueError):
+        result = engine_helper.call('picture_lora', str(path))
+    except engine_helper.EngineMissing:
+        result = dict(ok=True, reason=None)   # nothing can use it before the engine is installed, which checks it again
+    except (OSError, ValueError, RuntimeError):
         result = dict(ok=False, reason='unreadable')
     usable = bool(result['ok'])
     return dict(usable=usable, reason=None if usable else result['reason'], precision=None,
@@ -75,7 +78,8 @@ def resolve_paths(value, *, folders=None):
     if not rows:
         return []
     if folders is None:
-        import folder_paths as folders
+        from .. import host
+        folders = host.folders()
     names = set(folders.get_filename_list('loras'))
     roots = [Path(root).resolve() for root in folders.get_folder_paths('loras')]
 

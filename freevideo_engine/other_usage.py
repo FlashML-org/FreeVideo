@@ -35,8 +35,8 @@ def _running():
     from .background_compile import COMPILE
     if OWNER.active or COMPILE.process is not None and COMPILE.process.poll() is None:
         return True
-    module = sys.modules.get('server')
-    server = module.PromptServer.instance if module is not None else None
+    from . import host
+    server = host.server(load=False)
     if server is not None:
         service = getattr(server, '_freevideo_image_gen', None)
         if service is not None and service.busy():
@@ -56,8 +56,8 @@ def _allocator_credit(pids):
     if _running():
         return None
     from .resident_process import OWNER
-    module = sys.modules.get('server')
-    server = module.PromptServer.instance if module is not None else None
+    from . import host
+    server = host.server(load=False)
     service = getattr(server, '_freevideo_image_gen', None)
     for process in (OWNER.process, getattr(service, 'process', None)):
         if process is not None and process.poll() is None:
@@ -191,16 +191,26 @@ def placements(machine, usage, *, kind='video', width=1344, height=768, frames=2
 
 
 def fits_beside(machine, vram, ram, *, width, height, seconds, steps=8, two_pass=True, refine=3, step_cache=None,
-                upscale=2):
+                upscale=2, free=None):
     """Whether a text-to-video request is planned the same with ``vram`` card bytes and ``ram`` host bytes held by
     something that stays (the idle picture worker) as without: same admission, no fewer resident blocks, the same
-    decoder placement. False when the machine cannot be read or either plan is refused."""
+    decoder placement. False when the machine cannot be read or either plan is refused.
+
+    ``free`` is None to plan against the machine's totals. Otherwise it is (card bytes, host bytes) free right now
+    with the staying worker in place: the plan beside it gets no more than that, the plan without it no more than
+    that plus what the worker holds, so memory another program holds counts."""
     idle = _machine(machine)
     if idle is None or idle['mac'] or _mac(machine):
         return False
     from .geometry import geometry
     frames = geometry(width, height, seconds=seconds)['frames']
     current = dict(idle, vram_free=max(0, idle['vram_free'] - vram), ram_available=max(0, idle['ram_available'] - ram))
+    if free is not None:
+        vram_now, ram_now = free
+        current = dict(idle, vram_free=max(0, min(idle['vram_free'] - vram, vram_now)),
+                       ram_available=max(0, min(idle['ram_available'] - ram, ram_now)))
+        idle = dict(idle, vram_free=min(idle['vram_free'], vram_now + vram),
+                    ram_available=min(idle['ram_available'], ram_now + ram))
     params = dict(width=width, height=height, frames=frames, steps=steps, two_pass=two_pass, task='t2va',
                   refine=refine, references=None, step_cache=step_cache, upscale=upscale)
     base, occupied = _admit(idle, **params), _admit(current, **params)

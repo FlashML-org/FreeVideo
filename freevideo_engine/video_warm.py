@@ -9,6 +9,7 @@ Never in the way: skipped while a video, a picture or another task runs; a video
 and the encoder placement yields within the worker's own yield time. While the image worker holds the lease (a
 picture model is kept), nothing is taken from it: the files are read ahead, and the video model only when the
 encoder is already on the card. The kept worker is released by the same idle hold as after a video."""
+import json
 import logging
 import os
 import threading
@@ -41,6 +42,54 @@ def video_files(machine):
         return sorted(item for item in Path(machine['checkpoint']).rglob('*') if item.is_file())
     except (KeyError, OSError, TypeError):
         return []
+
+
+# Room the decoder's file pages leave free, as the extra staging block during sampling leaves (offload
+# HOST_PREFETCH_HEADROOM, which this torch-free page process cannot import; a test keeps the two equal).
+DECODER_HEADROOM = 1 * 2**30
+
+
+def decoder_files(machine, settings):
+    """The video decoder's weights (``base``/vae), read into the file cache after the video model's files, or [] with
+    the reason they are not.
+
+    The first video after a start then reads them from memory when it decodes instead of from the drive (the decode
+    is slower than sampling on a slow drive). Only file pages: nothing is placed on the card and nothing kept by the
+    planner changes. Not when the last video used the fastest mode, which decodes with its own pixel head, not when
+    the last video model was not all on the card, and not when memory has no room for them as the sampling's
+    read-ahead counts it (live physical memory, Windows commit and the cgroup, less 1 GiB)."""
+    options = (settings or {}).get('engine_options') or {}
+    if options.get('fast_tier'):
+        return [], 'the fastest mode decodes with its own pixel head'
+    try:
+        layers = json.loads((Path(machine['base']) / 'transformer' / 'config.json').read_text(encoding='utf-8'))['num_layers']
+        files = sorted(item for item in (Path(machine['base']) / 'vae').iterdir()
+                       if item.is_file() and item.suffix == '.safetensors')
+        size = sum(item.stat().st_size for item in files)
+    except (KeyError, OSError, TypeError, ValueError):
+        return [], 'the decoder files cannot be read'
+    if not files:
+        return [], 'the decoder files cannot be read'
+    # A video model that is not all on the card reads its layers through this same file cache while it samples:
+    # the decoder's pages would push them out, so a computer with a small card reads nothing more.
+    resident = options.get('resident_blocks')
+    if options.get('stream_weights') or type(resident) is not int or resident < layers:
+        return [], 'the video model is not all on the card'
+    from .system import system_memory
+    from .encoder_prewarm import available_memory
+    try:
+        memory = system_memory()
+        available = memory.get('physical_available_bytes')
+        if available is None:
+            available = memory['available_bytes']
+        if memory.get('commit_available_bytes') is not None:
+            available = min(available, memory['commit_available_bytes'])
+        available = min(available, available_memory()[0])
+    except (OSError, ValueError, TypeError, KeyError):
+        return [], 'memory cannot be read'
+    if available < DECODER_HEADROOM + size:
+        return [], 'not enough free memory'
+    return files, None
 
 
 def encoder_file(machine):
@@ -78,6 +127,57 @@ def request_geometry(width, height, seconds, *, two_pass, base_steps, refine_ste
         logging.warning('[FreeVideo] The video settings for the preload under way could not be worked out: %s at %s',
                         type(error).__name__, raised_at(error))
         return None
+
+
+def page_settings(value):
+    """The creation panel's size, length and level sent with a full warm-up, checked; None when absent. No prompt, seed
+    or picture: width and height in pixels, seconds, and whether the level samples twice or is the fastest one."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError('invalid_request')
+    width, height, seconds = value.get('width'), value.get('height'), value.get('seconds')
+    two_pass, fast = value.get('two_pass', False), value.get('fast', False)
+    if (any(type(n) is not int or not 64 <= n <= 8192 for n in (width, height))
+            or type(seconds) not in (int, float) or not 0 < seconds <= 3600
+            or type(two_pass) is not bool or type(fast) is not bool):
+        raise ValueError('invalid_request')
+    return dict(width=width, height=height, seconds=seconds, two_pass=two_pass, fast=fast)
+
+
+def for_page(settings, page):
+    """The kept settings of the last video with the creation panel's size and length in place of its own, so that the
+    preload builds the model the next Generate asks for. The level's part (steps, sampling plan, options) stays the
+    last video's, and is kept only when the panel's level is of the same kind (fastest, two-pass or one pass);
+    otherwise, or when the geometry cannot be worked out, the kept settings are used unchanged, as before."""
+    if settings is None or page is None:
+        return settings
+    kept = settings.get('geometry') or {}
+    plan = kept.get('sampling_plan') if isinstance(kept.get('sampling_plan'), dict) else None
+    kept_fast = bool((settings.get('engine_options') or {}).get('fast_tier'))
+    kept_two = bool(plan and plan.get('enabled'))
+    if page['fast'] != kept_fast or (not page['fast'] and page['two_pass'] != kept_two):
+        logging.info('[FreeVideo] Video model preload keeps the last video settings: the panel uses another level')
+        return settings
+    if kept_two:
+        geometry = request_geometry(page['width'], page['height'], page['seconds'], two_pass=True,
+                                    base_steps=plan.get('base_steps', 8), refine_steps=plan.get('refine_steps', 3),
+                                    scale=plan.get('scale', 2) if isinstance(plan.get('scale'), int) else 2)
+    else:
+        geometry = request_geometry(page['width'], page['height'], page['seconds'], two_pass=False,
+                                    base_steps=8, refine_steps=3)
+        if geometry is not None:
+            geometry.pop('sampling_plan', None)
+            if plan is not None:
+                geometry['sampling_plan'] = dict(plan, first=dict(width=geometry['width'], height=geometry['height'],
+                                                                  frames=geometry['frames']))
+    if geometry is None:
+        return settings
+    # What the level adds to the geometry (the fastest level's own step count) stays.
+    for name, value in kept.items():
+        if name not in geometry:
+            geometry[name] = value
+    return dict(settings, geometry=geometry)
 
 
 def worker_reads(pid):
@@ -120,6 +220,12 @@ class VideoWarmer:
         self.thread = None
         self.halt = threading.Event()
         self.level = None
+        # The geometry the full warm-up under way preloads (for_page of the kept settings), and the requests' order:
+        # ``switching`` makes the check, stop and start of a warm-up one step, ``serial`` lets only the newest start.
+        self.target = None
+        self.switching = threading.Lock()
+        self.counting = threading.Lock()
+        self.serial = 0
         # Who asked for the warm-up under way: 'page' (the creation panel), or the engine itself: 'startup' (loading what
         # was used last, server_mode) or 'rewarm' (loading it again once pressure ended, rewarm.py). The page's cancel
         # stops only its own.
@@ -141,6 +247,7 @@ class VideoWarmer:
                 or value.get('mode', 'eager') not in MODES):
             raise ValueError('invalid_request')
         level, mode = value.get('level', 'light'), value.get('mode', 'eager')
+        page = page_settings(value.get('settings')) if level == 'full' else None
         from .resident_process import OWNER
         try:
             if self.busy():
@@ -156,36 +263,56 @@ class VideoWarmer:
             return skipped('pack_missing')
         if not video_files(machine):
             return skipped('pack_missing')
-        with self.mutex:
-            if self.alive() and (self.level == 'full' or level == 'light'):
-                # Already on its way at this level or above (the page's full joins the start's load, which stays its).
-                return dict(warm='loading', level=self.level)
-        self.stop()
-        with self.mutex:
-            self.halt = threading.Event()
-            self.joined = threading.Event()
-            self.level, self.origin = level, origin
-            self.thread = threading.Thread(target=self.run, args=(level, root, machine, self.halt),
-                                           name='freevideo-video-warm', daemon=True)
-            self.thread.start()
+        # The geometry this full warm-up would preload: a full under way for the same one goes on (the page's full
+        # joins the engine's own load at start, which stays the engine's), another one is stopped and started again.
+        from . import engine_preload
+        target = (for_page(engine_preload.recall(), page) or {}).get('geometry') if level == 'full' else None
+        # Requests arrive on several threads (the route runs each in its own): only the newest starts a warm-up, and
+        # the check, the stop and the start are one step, so no warm-up is left running that nothing can stop.
+        with self.counting:
+            self.serial += 1
+            mine = self.serial
+        with self.switching:
+            if mine != self.serial:
+                return dict(warm='superseded')
+            with self.mutex:
+                if self.alive() and (level == 'light' or (self.level == 'full' and target == self.target)):
+                    return dict(warm='loading', level=self.level)
+            self.stop()
+            with self.mutex:
+                self.halt = threading.Event()
+                self.joined = threading.Event()
+                self.level, self.origin, self.target = level, origin, target
+                self.thread = threading.Thread(target=self.run, args=(level, root, machine, self.halt, page),
+                                               name='freevideo-video-warm', daemon=True)
+                self.thread.start()
         return dict(warm='loading', level=level)
 
-    def run(self, level, root, machine, halt):
+    def run(self, level, root, machine, halt, page=None):
         try:
-            self.last = (self.prepare(root, machine, halt) if level == 'full'
+            self.last = (self.prepare(root, machine, halt, page) if level == 'full'
                          else self.read_ahead(root, machine, encoder=True))
         except Exception as error:
             from .failure_details import raised_at
             logging.warning('[FreeVideo] Video warm-up failed: %s at %s', type(error).__name__, raised_at(error))
             self.last = dict(state='failed', reason=type(error).__name__)
 
-    def read_ahead(self, root, machine, *, encoder):
+    def read_ahead(self, root, machine, *, encoder, decoder=False, settings=None):
         from .encoder_prewarm import IDLE
         files = (encoder_file(machine) if encoder else []) + video_files(machine)
+        extra, skipped = decoder_files(machine, settings) if decoder else ([], None)
+        # After the video model's files: where memory is short the read stops with them (partial reads).
+        files += extra
         started = IDLE.schedule(files, Path(root) / 'video-warm.json', busy=self.busy, purpose='startup', delay=0)
-        return dict(state='reading' if started else 'skipped', encoder_read=encoder and started)
+        result = dict(state='reading' if started else 'skipped', encoder_read=encoder and started)
+        if decoder:
+            result['decoder_read'] = bool(extra) and started
+            if skipped:
+                result['decoder_skipped'] = skipped
+                logging.info('[FreeVideo] The video decoder is not read ahead: %s', skipped)
+        return result
 
-    def prepare(self, root, machine, halt):
+    def prepare(self, root, machine, halt, page=None):
         """Encoder on the card in the resident worker, under the lease; then the video model read ahead.
 
         With the last video's settings kept and a video used last, the video model is preloaded before the encoder
@@ -193,10 +320,10 @@ class VideoWarmer:
         warm-up still placing the encoder, and the video model was never preloaded. The encoder then takes the room
         that is left, as it does beside a video model kept after a video."""
         from . import comfy_bridge, engine_preload, resident_process
-        from .image_gen.h3_pipeline import placed_encoder_bytes
+        from .resident_process import placed_encoder_bytes
         from .locking import runtime_lock
         owner = resident_process.OWNER
-        settings = engine_preload.recall()
+        settings = for_page(engine_preload.recall(), page)
         try:
             lease = runtime_lock(Path(root) / 'engine.lock', inherit=False)
             descriptor = lease.__enter__()
@@ -252,7 +379,9 @@ class VideoWarmer:
         self.wait_for_file_read(halt)
         if halt.is_set():
             return dict(placed, state='cancelled')
-        return dict(placed, video_files=self.read_ahead(root, machine, encoder=False)['state'])
+        read = self.read_ahead(root, machine, encoder=False, decoder=True, settings=settings)
+        return dict(placed, video_files=read['state'], decoder_read=read.get('decoder_read', False),
+                    **({'decoder_skipped': read['decoder_skipped']} if read.get('decoder_skipped') else {}))
 
     @staticmethod
     def wait_for_file_read(halt):
@@ -423,7 +552,7 @@ class VideoWarmer:
             logging.info('[FreeVideo] The video waits for the video model preload under way with the same settings')
             if on_wait is not None:
                 try:
-                    on_wait()   # the page shows the model loading while this video waits (comfy_nodes)
+                    on_wait()   # the page shows the model loading while this video waits (generation.run)
                 except Exception:
                     logging.warning('[FreeVideo] Could not show that the video waits for the video model', exc_info=True)
             began = time.monotonic()

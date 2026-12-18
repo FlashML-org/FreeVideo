@@ -12,7 +12,8 @@ import { api } from '../../scripts/api.js';
 import { createLanAccess } from './lan_access.js';
 import { openSetup } from './setup.js';
 import { feedbackButton, guideButton } from './feedback.js';
-import { createVersionInfo } from './updates.js';
+import { createVersionInfo, subscribeUpdates, updateInProgress } from './updates.js';
+import { awayText } from './engine_exit.js';
 import { paletteButton, openCreations } from './palette.js';
 import { wordmark } from './wordmark.js';
 import { jobs, ACTIVE } from './task_store.js';
@@ -22,6 +23,9 @@ import { titleLine, fullTip } from './prompt_sections.js';
 import { isNetworkTypeError, connectionLostText } from './browser_extension.js';
 import { onNotices, mountNotices, markNoticesRead, noteFromAgent, addAgentNote } from './notifications.js';
 import { CN, t0, words, capsuleState, capsuleWords, machineLine, machineFigures, isFailure, FIGURES_KEY, figuresShown } from './topbar_state.js';
+import { issueButton } from './issue_button.js';
+import { machineSection, machineCapsule, nextSetupReading, localReadings, plainComputer, setupTask } from './topbar_machines.js';
+import { deviceServers, onDeviceChange } from './run_device.js';
 export { CN, words, capsuleState, machineLine };
 
 const browser = typeof document !== 'undefined';
@@ -51,6 +55,10 @@ const PATHS = {
     autopilot: '<path d="M12 3.5 13.9 9l5.6 1.9-5.6 1.9L12 18.5l-1.9-5.7L4.5 11 10.1 9z"/>',
     stop: '<rect x="7" y="7" width="10" height="10" rx="2"/>',
     works: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/>',
+    check: '<circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.2 2.4 2.4 4.6-4.9"/>',
+    chip: '<rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3.5v3.5M14 3.5v3.5M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5"/>',
+    download: '<path d="M12 4.5v10M7.5 10.5l4.5 4.5 4.5-4.5M5 19.5h14"/>',
+    alert: '<circle cx="12" cy="12" r="8.5"/><path d="M12 8v4.5M12 15.6v.01"/>',
     first: '<path d="M6 5.5h12M12 19V9.5M7.5 14l4.5-4.5 4.5 4.5"/>',
 };
 export const iconURL = name => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'>${PATHS[name]}</svg>`)}")`;
@@ -148,16 +156,27 @@ function renderCapsule(capsule) {
     if (seen && (active > seen.active || finished > seen.finished)) bump(capsule);
     capsule.fvCapsule.seen = {active, finished};
     const {t} = capsule.fvCapsule, state = capsuleState(list, online, promptJob ? {...(notices || {}), prompt: promptJob} : notices);
-    const [word, number] = capsuleWords(t, state);
+    // Machines speak for the capsule with no graphics card, during setup, or with two or more machines (Lane §2); a
+    // description being written from a picture keeps the capsule while it runs.
+    const machines = state.kind === 'off' || state.kind === 'prompt' ? null : machineCapsule(machineInput(), t, Date.now() / 1000, list.filter(row => row.status === 'running').length);
+    const speaks = machines && !(state.kind === 'fail' && machines.kind !== 'machines') ? machines : null;
+    if (speaks?.kind === 'setup') Object.assign(state, {kind: 'setup', percent: speaks.percent});
+    else if (speaks) state.kind = speaks.kind;
+    if (speaks?.warn) state.warn = true;
+    const updating = state.kind === 'off' && updateInProgress();
+    if (updating) state.warn = false;
+    const [word, number] = updating ? [awayText(t), ''] : !speaks ? capsuleWords(t, state) : speaks.words ? [machines.words, ''] : [speaks.word || '', `${Math.round(speaks.percent)}%`];
     const figures = state.kind === 'idle' && showFigures() ? machineFigures(machine) : null;
     capsule.dataset.state = state.kind;
     capsule.classList.toggle('is-warn', state.kind === 'off');
     capsule.classList.toggle('has-n', state.count > 0);
     capsule.classList.toggle('has-figures', !!figures);
     const {dot, ring, text, count} = capsule.fvCapsule;
-    const ringed = state.kind === 'run' || state.kind === 'dl' || state.kind === 'wait' || state.kind === 'prompt';
+    const ringed = state.kind === 'run' || state.kind === 'dl' || state.kind === 'wait' || state.kind === 'prompt' || state.kind === 'setup';
     dot.hidden = ringed; ring.style.display = ringed ? '' : 'none';
-    dot.className = `fv-tb-dot${state.kind === 'off' ? ' is-off' : state.warn ? ' is-warn' : ''}`;
+    // Nothing to generate on (no card, card off): a grey hollow dot, never the green "ready" one.
+    const idle = state.kind === 'none' || state.kind === 'gpu-off';
+    dot.className = `fv-tb-dot${state.kind === 'off' ? ' is-off' : state.warn ? ' is-warn' : idle ? ' is-idle' : ''}`;
     if (ringed) ring.lastChild.setAttribute('stroke-dashoffset', (RING * (1 - (state.percent || 0) / 100)).toFixed(2));
     // Figures sit in fixed-width digit slots (tabular digits), so 9 % → 10 % or a new temperature never shifts the words.
     const digits = (value, slot, warn = false) => { const node = el('b', `fv-tb-num${warn ? ' is-warn' : ''}`, String(value)); node.style.minWidth = `${slot}ch`; return node; };
@@ -173,8 +192,8 @@ function renderCapsule(capsule) {
         said = machineLine(machine, t);
     } else if (number) {
         const percent = String(number).endsWith('%');
-        text.replaceChildren(el('span', 'fv-tb-wide', `${word} `), digits(String(number).replace('%', ''), percent ? 2 : 1), ...(percent ? [el('b', 'fv-tb-pct', '%')] : []));
-        said = `${word} ${number}`;
+        text.replaceChildren(...(word ? [el('span', 'fv-tb-wide', `${word} `)] : []), digits(String(number).replace('%', ''), percent ? 2 : 1), ...(percent ? [el('b', 'fv-tb-pct', '%')] : []));
+        said = word ? `${word} ${number}` : String(number);
     } else {
         text.replaceChildren(el('span', 'fv-tb-wide', word));
         said = word;
@@ -197,6 +216,7 @@ function fitCapsuleWidth(capsule) {
     if (natural > 0) capsule.style.width = `${Math.ceil(natural / 4 - 0.01) * 4}px`;
     return natural > 0 ? Math.ceil(natural / 4 - 0.01) * 4 : 0;
 }
+subscribeUpdates(() => syncCapsules());
 function syncCapsules() { for (const capsule of [...capsules]) { if (capsule.isConnected) renderCapsule(capsule); } }
 if (browser) { jobs.subscribe(() => syncCapsules()); agentTasks.subscribe(() => { noteAgentFailures(); syncCapsules(); }); void agentTasks.refresh(); }
 // A failed assistant task becomes a notice (its name and cause), the same as a failed generation: it counts on the capsule.
@@ -235,6 +255,49 @@ function pollMachine() {
     readMachine().then(() => syncCapsules(), () => {}).finally(() => { machineTimer = setTimeout(pollMachine, document.hidden ? 10000 : 2000); });
 }
 const startMachine = () => { if (!machineTimer) machineTimer = setTimeout(pollMachine, 0); };
+// The local graphics card's setup, written by the launcher and read through the engine (launcher-flow.md §4). An
+// engine without the route (before the 0.7 launcher) answers 404: the card counts as enabled, as it always has.
+// This computer's setup comes with the engine's device list. Until the page is told the engine has it (watchLocalSetup)
+// nothing is asked, so a page on an engine without it logs no failed request.
+let localGpu = null, localGpuMissing = true, localGpuAt = 0, localGpuTimer = 0;
+export function watchLocalSetup() {
+    localGpuMissing = false; localGpuAt = 0;
+    if (!localGpuTimer) pollLocalGpu();
+}
+const SETUP_BUSY = new Set(['downloading', 'installing']);
+async function readLocalGpu(force = false) {
+    if (localGpuMissing || (!force && Date.now() - localGpuAt < 2000)) return localGpu;
+    localGpuAt = Date.now();
+    try {
+        const response = await api.fetchApi('/freevideo/local-gpu', {signal: AbortSignal.timeout(4000)});
+        if (response.status === 404) localGpuMissing = true;
+        else if (response.ok) localGpu = nextSetupReading(localGpu, await response.json());
+    } catch { /* The last reading stays. */ }
+    return localGpu;
+}
+// Often while setup moves (the capsule shows its percentage), seldom otherwise; never once the engine has no route.
+function pollLocalGpu() {
+    clearTimeout(localGpuTimer); localGpuTimer = 0;
+    if (localGpuMissing || ![...capsules].some(capsule => capsule.isConnected)) return;
+    readLocalGpu().then(() => syncCapsules(), () => {}).finally(() => {
+        if (localGpuMissing) return;
+        const moving = SETUP_BUSY.has(localGpu?.state) || localGpu?.restart === 'waiting';
+        localGpuTimer = setTimeout(pollLocalGpu, document.hidden ? 10000 : moving ? 2000 : 30000);
+    });
+}
+// What topbar_machines.js draws from: this computer (the monitor's card, the launcher's setup) and the servers.
+function machineInput() {
+    const state = machine || {}, running = allJobs().filter(row => row.status === 'running').length;
+    const queued = allJobs().filter(row => row.status === 'queued').length;
+    const card = state.name ? {name: state.name, memory_total: state.memory_total} : null;
+    const figures = {running, queued, memory_used: state.memory_used};
+    if (!localGpu) return {local: {gpu: card || {name: ''}, enabled: true, ...figures}, servers: deviceServers(), known: false};
+    const setup = localGpu;
+    const enabled = setup.enabled === true || (setup.state === 'ready' && setup.restart !== 'waiting');
+    const gpu = setup.gpu === null ? null : (setup.gpu && setup.gpu.name ? setup.gpu : card);
+    return {local: {gpu, enabled, setup, ...figures}, servers: deviceServers(), known: true};
+}
+onDeviceChange(() => syncCapsules());
 function statusCapsule(t) {
     const capsule = el('button', 'fv-tb-cap'); capsule.type = 'button'; capsule.dataset.fvStatus = '';
     capsule.setAttribute('aria-haspopup', 'dialog'); capsule.setAttribute('aria-expanded', 'false');
@@ -253,6 +316,7 @@ function statusCapsule(t) {
     capsule.addEventListener('pointerdown', () => { capsule.fvWasOpen = Boolean(activity?.isOpen() && activity.anchor === capsule); }, true);
     capsule.onclick = () => { if (hint) dropHint(); if (capsule.fvWasOpen) { capsule.fvWasOpen = false; activity?.close(); return; } toggleActivity(capsule, t); };
     capsules.add(capsule);
+    if (!localGpuTimer && !localGpuMissing) localGpuTimer = setTimeout(pollLocalGpu, 0);
     renderCapsule(capsule);
     if (browser) startMachine();
     if (notices?.unread && !hintSeen()) setTimeout(noticeHint, 1500);
@@ -307,7 +371,8 @@ function buildActivity(t) {
     const body = el('div', 'fv-tb-act-b');
     const tasks = el('section', 'fv-tb-act-sec'), computer = el('section', 'fv-tb-act-sec'), notes = el('section', 'fv-tb-act-sec');
     const notesList = el('div', 'fv-tb-act-notes');
-    body.append(tasks, computer, notes);
+    // Machines first, then what runs on them (Lane top-bar-design §1).
+    body.append(computer, tasks, notes);
     // 5 · Foot: what runs, how many wait, stop (confirmed in place) or resume the queue.
     const foot = el('div', 'fv-tb-act-f');
     box.append(head, body, foot);
@@ -374,37 +439,139 @@ function buildActivity(t) {
         }
         return line;
     };
+    // The video model's download, one task row above this computer's card (approved s1-03/03b/03d). Pause stays hidden
+    // until the row is hovered; a failure adds the report line with its button.
+    let setupSig = '';
+    const setupRow = setup => {
+        const line = el('div', `fv-tb-job fv-tb-setup${setup.warn ? ' is-fail' : ''}`), mark = el('span', 'fv-tb-job-th fv-tb-setup-th'), ic = el('i', 'fv-tb-setup-ic');
+        withIcon(ic, setup.warn ? 'alert' : 'download'); mark.append(ic);
+        const text = el('span', 'fv-tb-job-tx'), sub = el('span', 'fv-tb-job-line');
+        sub.append(el('span', `fv-tb-job-t2${setup.warn ? ' is-warn' : ''}`, setup.sub), ...(setup.figures ? [el('span', 'fv-tb-job-n', setup.figures)] : []));
+        text.append(el('span', 'fv-tb-job-t1', setup.title), sub);
+        const body = el('div', 'fv-tb-job-go fv-tb-setup-go'); body.append(mark, text);
+        line.append(body);
+        if (setup.action) {
+            const button = el('button', `fv-tb-act-btn fv-tb-setup-btn${setup.action.primary ? ' is-primary' : ''}`, setup.action.label); button.type = 'button';
+            button.onclick = () => act(setup.action.key, button);
+            line.append(button);
+        }
+        if (setup.progress != null && setup.state !== 'failed') { const bar = el('span', 'fv-tb-job-bar'); bar.style.setProperty('--p', String(Math.max(0, Math.min(1, setup.progress)))); line.append(bar); }
+        if (!setup.report) return line;
+        const wrap = el('div', 'fv-tb-setup-wrap'), report = el('div', 'fv-tb-setup-report');
+        report.append(el('p', '', t('Send the report to us and we will optimise for your device.', '把报告发给我们，我们会针对你的设备专门优化。')),
+            issueButton(t, () => ({where: ['Video model download', '视频模型下载'], message: setup.sub, kind: 'setup'})));
+        wrap.append(line, report);
+        return wrap;
+    };
     const drawTasks = () => {
         const list = allJobs().filter(row => ACTIVE.has(row.status)).sort((a, b) => (b.status === 'running') - (a.status === 'running'));
         heading(tasks, t('Tasks', '任务'));
-        if (list.length) tasks.append(...list.map(taskRow)); else tasks.append(el('p', 'fv-tb-act-empty', t('Nothing is running.', '没有进行中的任务。')));
+        const setup = setupTask(machineInput(), t, Date.now() / 1000);
+        if (setup) tasks.append(setupRow(setup));
+        if (list.length) tasks.append(...list.map(taskRow)); else if (!setup) { const none = el('div', 'fv-tb-act-none'), mark = el('span', 'fv-tb-gchip is-ok'); withIcon(mark, 'check'); none.append(mark, el('span', '', t('Nothing is running', '没有进行中的任务'))); tasks.append(none); }
         // Assistant tasks the engine could not read are counted, not hidden.
         const unreadable = agentTasks.unreadable();
         if (unreadable) tasks.append(el('p', 'fv-tb-act-empty fv-tb-act-unreadable', (unreadable === 1 ? t('1 job could not be read', '另有 1 个任务无法读取') : t('{count} jobs could not be read', '另有 {count} 个任务无法读取', { count: unreadable }))));
         drawFoot();
     };
-    // 3 · This computer: video memory in large figures, then temperature, load and free disk, right-aligned.
-    const drawComputer = () => {
+    // 3 · Machines (topbar_machines.js): this computer and the servers, one row each, with the one button that moves
+    // each on (set up the card, pause, retry, reconnect); "+ Add device" opens the connect window.
+    const DOT = {on: 'is-run', busy: 'is-busy', off: 'is-off', warn: 'is-warn'};
+    const act = async (key, button) => {
+        if (key === 'add' || key === 'reconnect') {
+            close();
+            globalThis.dispatchEvent?.(new CustomEvent('freevideo-add-device', {detail: {reconnect: key === 'reconnect'}}));
+            return;
+        }
+        button.disabled = true;
+        try { await api.fetchApi(`/freevideo/local-gpu/${key}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}); }
+        catch { /* Read again below; the row says what happened. */ }
+        await readLocalGpu(true); syncCapsules(); if (isOpen()) drawComputer();
+        if (!localGpuTimer) pollLocalGpu();
+    };
+    const machineRow = row => {
+        // With a button the button stands on a line of its own under the words, so the words take the row's whole width.
+        const line = el('div', `fvm-row${row.action ? ' has-action' : ''}${row.progress != null ? ' has-bar' : ''}`); line.dataset.fvMachine = row.id;
+        const text = el('span', 'fvm-tx');
+        const second = el('span', `fvm-t2${row.subWarn ? ' is-warn' : ''}${row.card ? ' has-card' : ''}`);
+        if (row.card) {
+            // The card's name gives way first; the state stays whole. Cut, its hover card says it in full.
+            const card = el('span', 'fvm-card', row.card);
+            second.append(card, el('span', 'fvm-state', ` · ${row.sub}`));
+            requestAnimationFrame(() => { if (card.scrollWidth > card.clientWidth) card.dataset.fvTipName = row.card; else delete card.dataset.fvTipName; });
+        } else second.textContent = row.sub;
+        text.append(el('span', 'fvm-t1', row.title), second);
+        line.append(el('span', `fvm-dot ${DOT[row.dot] || ''}`), text);
+        if (row.action) {
+            const button = el('button', `fv-tb-act-btn fvm-btn${row.action.primary ? ' is-primary' : ''}`, row.action.label); button.type = 'button';
+            button.onclick = () => act(row.action.key, button);
+            line.append(button);
+        } else line.append(el('span'));
+        if (row.progress != null) { const bar = el('span', 'fvm-bar'); bar.style.setProperty('--p', String(Math.max(0, Math.min(1, row.progress)))); line.append(bar); }
+        return line;
+    };
+    // The multi-GPU queue could not start because not every card was read when FreeVideo started (why is in the report).
+    const cardsMissed = () => el('p', 'fv-tb-act-hint', t('Not every graphics card was detected when FreeVideo started, so it is using one card. Restart FreeVideo to detect them again.', '本次启动未能识别全部显卡，目前只使用一张显卡。重启 FreeVideo 后会重新识别。'));
+    // This computer with nothing else connected: video memory in large figures, then temperature, load and free disk.
+    const drawReadings = () => {
         const state = machineState || {}, gb = bytes => (bytes / 2 ** 30).toFixed(1);
-        card.textContent = [state.name, state.memory_total ? `${gb(state.memory_total)} GB` : ''].filter(Boolean).join(' · ');
-        card.hidden = !card.textContent;
+        card.hidden = true;
         heading(computer, t('This computer', '本机'));
-        // The multi-GPU queue could not start because not every card was read when FreeVideo started (why is in the report).
-        if (state.cards_missed) computer.append(el('p', 'fv-tb-act-hint', t('Not every graphics card was detected when FreeVideo started, so it is using one card. Restart FreeVideo to detect them again.', '本次启动未能识别全部显卡，目前只使用一张显卡。重启 FreeVideo 后会重新识别。')));
+        if (state.cards_missed) computer.append(cardsMissed());
         if (!machineState) { computer.append(el('p', 'fv-tb-act-empty', t('Reading…', '正在读取…'))); return; }
+        // One card for the graphics card: its name, video memory in large figures with the bar, then temperature and load side by side.
+        const gcard = el('div', 'fv-tb-gcard'), gname = el('div', 'fv-tb-gname'), chip = el('span', 'fv-tb-gchip'); withIcon(chip, 'chip');
+        gname.append(chip, el('span', '', state.name || t('Graphics card', '显卡')));
+        gcard.append(gname);
         if (state.memory_total) {
-            const big = el('div', 'fv-tb-mem'), value = el('span', 'fv-tb-mem-v', gb(state.memory_used)), unit = el('span', 'fv-tb-mem-u', ` / ${gb(state.memory_total)} GB ${t('video memory', '显存')}`);
-            big.append(value, unit);
+            const big = el('div', 'fv-tb-mem'), value = el('span', 'fv-tb-mem-v', gb(state.memory_used)), unit = el('span', 'fv-tb-mem-u', ` / ${gb(state.memory_total)} GB`);
+            big.append(value, unit, el('span', 'fv-tb-mem-n', t('video memory', '显存')));
             const fraction = state.memory_used / state.memory_total, bar = el('span', `fv-tb-bar${fraction >= 0.95 ? ' is-warn' : ''}`), fill = el('i'); fill.style.setProperty('--p', String(Math.min(1, fraction))); bar.append(fill);
-            computer.append(big, bar);
+            gcard.append(big, bar);
         }
         const meters = [];
-        const meter = (name, value, warn = false) => { const row = el('div', `fv-tb-meter${warn ? ' is-warn' : ''}`); row.append(el('span', '', name), el('b', '', value)); meters.push(row); };
-        if (state.temperature != null) meter(t('Temperature', '温度'), `${state.temperature} °C`, state.temperature >= 85);
-        if (state.utilization != null) meter(t('Graphics card load', '显卡占用'), `${state.utilization}%`);
-        if (state.disk_free != null) meter(t('Free disk', '硬盘剩余'), `${gb(state.disk_free)} GB`);
-        if (meters.length) { const list = el('div', 'fv-tb-meters'); list.append(...meters); computer.append(list); }
+        const meter = (name, value, unit, warn = false) => { const cell = el('div', `fv-tb-meter${warn ? ' is-warn' : ''}`), figure = el('b', '', value); figure.append(el('small', '', unit)); cell.append(el('span', '', name), figure); meters.push(cell); };
+        if (state.temperature != null) meter(t('Temperature', '温度'), String(state.temperature), '°C', state.temperature >= 85);
+        if (state.utilization != null) meter(t('Graphics card load', '显卡占用'), String(state.utilization), '%');
+        if (meters.length) { const split = el('div', 'fv-tb-meters'); split.append(...meters); gcard.append(split); }
+        if (state.memory_total || meters.length) computer.append(gcard);
         if (!state.memory_total && !meters.length) computer.append(el('p', 'fv-tb-act-empty', t('No graphics card readings.', '读不到显卡信息。')));
+    };
+    const drawComputer = () => {
+        const input = machineInput(), section = machineSection(input, t, Date.now() / 1000);
+        const plain = plainComputer(input, Date.now() / 1000);
+        computer.classList.toggle('is-plain', plain);
+        const task = setupTask(input, t, Date.now() / 1000), sig = JSON.stringify(task);
+        if (sig !== setupSig) { setupSig = sig; drawTasks(); }
+        // With only this computer the tasks come first, as the approved design has it; with other devices the machines stay first.
+        body.insertBefore(plain ? tasks : computer, plain ? computer : tasks);
+        if (plain) drawReadings();
+        else {
+            card.hidden = true;
+            heading(computer, t('Devices', '设备'));
+            for (const row of section.rows) {
+                const drawn = machineRow(row);
+                computer.append(drawn);
+                // With other devices, this computer's readings are one line under its row.
+                const readings = row.id === 'local' && input.servers.length ? localReadings(machineState || {}, t) : [];
+                if (readings.length) {
+                    drawn.classList.add('has-readings');
+                    const line = el('div', 'fvm-readings');
+                    line.append(...readings.map(item => el('span', `fvm-reading${item.warn ? ' is-warn' : ''}`, item.text)));
+                    computer.append(line);
+                }
+                if (row.id === 'local' && machineState?.cards_missed) computer.append(cardsMissed());
+            }
+        }
+        // Server mode's line sits after the machines and before "+ Add device" (Lane §4).
+        if (section.serverMode) {
+            const mode = el('button', 'fvm-link fvm-mode', section.serverMode.text); mode.type = 'button';
+            mode.onclick = () => { close(); globalThis.dispatchEvent?.(new CustomEvent('freevideo-open-settings', {detail: {section: 'server-mode'}})); };
+            computer.append(mode);
+        }
+        const add = el('button', section.add.primary ? 'fv-tb-act-btn fvm-btn is-primary fvm-add' : 'fvm-link fvm-add', `+ ${section.add.label}`); add.type = 'button';
+        add.onclick = () => act('add', add);
+        computer.append(add);
         drawFoot();
     };
     // 4 · Notices: the notification centre's list (finished, not finished, installs); its unread count is on the capsule.
@@ -467,12 +634,14 @@ function buildActivity(t) {
         clearTimeout(timer);
         try { const response = await api.fetchApi('/freevideo/monitor', {signal: AbortSignal.timeout(6000)}); if (response.ok) { machineState = await response.json(); machine = machineState; machineAt = Date.now(); } }
         catch { machineState ||= {}; }
+        await readLocalGpu();
         if (!isOpen()) return;
         drawComputer();
         timer = setTimeout(readNow, document.hidden ? 10000 : 2000);
     }
     const isOpen = () => { try { return box.matches(':popover-open'); } catch { return !box.hidden; } };
     jobs.subscribe(() => { if (isOpen()) drawTasks(); });
+    onDeviceChange(() => { if (isOpen()) drawComputer(); });
     agentTasks.subscribe(() => { if (isOpen()) drawTasks(); });
     box.addEventListener('toggle', async event => {
         anchor?.setAttribute('aria-expanded', String(event.newState === 'open'));

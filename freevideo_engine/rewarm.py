@@ -40,6 +40,19 @@ BUSY = ('busy', 'video_busy')
 _mutex = threading.Lock()
 _generation = {}
 _reloads = {}
+# The waits sleep on this between polls; nudge() wakes them (the task queue emptied).
+_wake = threading.Condition()
+
+
+def nudge():
+    """Look at the room now rather than at the next poll."""
+    with _wake:
+        _wake.notify_all()
+
+
+def _sleep(seconds):
+    with _wake:
+        _wake.wait(seconds)
 
 
 def after_release(model, reason, held=None, host_bytes=None):
@@ -75,7 +88,7 @@ def _count(model, now):
         _reloads.setdefault(model, []).append(now)
 
 
-def watch(probe, generation, *, clock=time.monotonic, sleep=time.sleep):
+def watch(probe, generation, *, clock=time.monotonic, sleep=_sleep):
     """Wait for quiet room, then load; returns why it ended: 'reloaded', 'replaced' (a newer release of the same
     model waits instead), 'off', 'loaded', 'skipped', 'expired'."""
     from .resident_process import OTHER_GPU_GROWTH
@@ -128,6 +141,7 @@ class Probe:
     def __init__(self, model, held=None, reason=None, host_bytes=None):
         self.model, self.held, self.reason = model, held, reason
         self.host_bytes = host_bytes if type(host_bytes) is int and host_bytes > 0 else 0
+        self.warned = False
 
     def services(self):
         from . import server_mode
@@ -142,13 +156,20 @@ class Probe:
         return server_mode.keeps_idle()
 
     def busy(self):
+        from .oom_guard import foreground_busy
         from .resident_process import OWNER
+        if foreground_busy():
+            return True
         videos, images = self.services()
         try:
             # A warm-up under way (either model) counts: two loads never measure the same free room.
             return bool(OWNER.active or (videos is not None and (videos.busy() or videos.alive()))
                         or (images is not None and (images.busy() or images.loading_full)))
         except Exception:
+            if not self.warned:   # once per wait: it is read every POLL_SECONDS
+                self.warned = True
+                logging.warning('[FreeVideo] Reading whether the card is busy failed; the %s model waits',
+                                self.model, exc_info=True)
             return True
 
     def loaded(self):
@@ -201,7 +222,7 @@ class Probe:
         if self.model == 'video':
             value = self.preload()
             if value:
-                from .resident_models import GiB
+                GiB = 1 << 30   # not imported from resident_models: the page process has no torch
                 # The video model's host weights beside the next encoder's start, as the worker settles after a video.
                 pinned = int(float(value['engine_options'].get('pin_host_gb') or 0) * 1e9)
                 return max(host_margin(), 8 * GiB + pinned)

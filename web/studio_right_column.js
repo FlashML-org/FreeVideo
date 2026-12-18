@@ -83,7 +83,7 @@ export function mountStudioColumn({slot, shell, onShow, onPick, onChange, onRun,
     }));
     const refresh = async () => { const rows = await works.refresh(); thumbs(); return rows; };
     return {
-        refresh, setFavorite: (row, value) => works.setFavorite(row.video, value), rows: () => works.rows(), index: () => works.index(), picked: () => works.picked(), clearPicks: opts => works.clearPicks(opts),
+        refresh, limit: works.limit, readFailed: () => works.readFailed(), setFavorite: (row, value) => works.setFavorite(row.video, value), rows: () => works.rows(), index: () => works.index(), picked: () => works.picked(), clearPicks: opts => works.clearPicks(opts),
         // The stage shows this video now.
         setRunning(value) {
             const was = Boolean(running); running = value || null; works.setRunning(value);

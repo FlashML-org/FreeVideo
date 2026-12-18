@@ -1,0 +1,1206 @@
+"""The canvas and the rest of FreeVideo: where a creation sits on a canvas, a sequence opened in Edit, and a short
+drama from Autopilot opened as a canvas sequence.
+
+Nothing here owns data of its own. Canvases stay in canvas_store (read here, and changed only through its operations
+by 'server'), edits stay in the editor's project files (written through agent/projects.py, the same save and checks
+the Edit view uses) and productions stay in the Agent's production files (only read). So a canvas never hides an old
+creation, and going back to an older FreeVideo leaves every file it reads as it was.
+
+- locate(ref): every card, on every canvas, whose versions or own object name a creation (work:, image:, cast:, ...).
+- A sequence's "Open this sequence in Edit": each shot card's current version, in the sequence's order, appended to a
+  new edit; each picture clip keeps the card it came from in its `ref` (a field the editor already keeps). The edit is
+  named as edit_names.edit_name names one from a canvas: "{canvas} · {group}" for a group sent whole, the canvas's
+  name for cards, the first card title when the canvas has none, '' (the edit says "Untitled edit") when nothing has.
+- A production's canvas: one sequence, one shot card per screenplay shot in order, each saved take a version, the
+  chosen take current; continuing shots linked by 'continue', shots opened from the previous shot's last frame by
+  'first'. Reshooting and making a shot a new cut stay the production's own actions (production.py); this only
+  mirrors what the production holds.
+"""
+from __future__ import annotations
+
+import asyncio
+from copy import deepcopy
+import hashlib
+import logging
+from pathlib import Path
+import threading
+
+from .edit_names import edit_name
+
+log = logging.getLogger(__name__)
+
+PREFIX = '/freevideo/canvas/v1'
+# Shot cards as the canvas lays them out: each at the size the page draws it (canvas_box), 24 apart when placed
+# automatically (key screens, section 0).
+from .canvas_box import card_box, card_size  # noqa: E402 (beside the sizes it replaces)
+GAP = 24
+ORIGIN_X, ORIGIN_Y = 80, 120
+DRAMA_PREFIX = 'drama-'
+DRAMA_SEGMENT = 'film'
+EDIT_CHUNK = 64          # operations per project change (agent/schema.py)
+WATCH_SECONDS = 2.0      # how often an open production canvas looks for a change in its production
+SYNC_TRIES = 3           # a production change worked out again on a canvas that changed meanwhile
+MAX_TITLE = 120
+SKIP_REASONS = ('no_version', 'not_saved', 'missing', 'not_video')
+
+
+def _versions(card):
+    return card.get('versions') or []
+
+
+def current_version(card):
+    """The version a card passes on: its current one, else its newest."""
+    versions = _versions(card)
+    return next((v for v in versions if v['id'] == card.get('current')), versions[-1] if versions else None)
+
+
+def _cards(document):
+    cards = document.get('cards') or {}
+    return list(cards.values()) if isinstance(cards, dict) else list(cards)
+
+
+# Where a creation sits ---------------------------------------------------------------------------------------------
+def places_in(document):
+    """{ref: [(card id, card title, version id or None, current)]} for the cards of one document (removed ones left out)."""
+    found = {}
+    for card in _cards(document):
+        current = card.get('current')
+        for version in _versions(card):
+            if version.get('ref'):
+                found.setdefault(version['ref'], []).append((card['id'], card.get('title'), version['id'], version['id'] == current))
+        if card.get('ref'):
+            found.setdefault(card['ref'], []).append((card['id'], card.get('title'), None, True))
+    return found
+
+
+class Places:
+    """locate() over every canvas, with each canvas's index kept until its revision changes."""
+
+    def __init__(self, store):
+        self.store = store
+        self.lock = threading.Lock()
+        self.kept = {}   # canvas id -> (revision, {ref: [...]})
+
+    def find(self, ref):
+        rows = self.store.list()
+        places = []
+        with self.lock:
+            for gone in set(self.kept) - {row['id'] for row in rows}:
+                del self.kept[gone]
+            for row in rows:
+                kept = self.kept.get(row['id'])
+                if kept is None or kept[0] != row['revision']:
+                    try:
+                        found = self.store.get(row['id'])
+                    except Exception:  # noqa: BLE001 - a canvas removed meanwhile or unreadable hides only itself
+                        log.warning('[FreeVideo] A canvas could not be read for locate', exc_info=True)
+                        continue
+                    kept = self.kept[row['id']] = (found['revision'], places_in(found['document']))
+                for card, title, version, current in kept[1].get(ref, ()):
+                    places.append(dict(canvas=row['id'], canvas_title=row.get('title'), card=card, card_title=title,
+                                       version=version, current=current, updated_at=row.get('updated_at')))
+        # A card whose current version is this creation first, then the canvas changed last.
+        places.sort(key=lambda p: (not p['current'], -(p['updated_at'] or 0)))
+        for place in places:
+            place.pop('updated_at')
+        return places
+
+
+# A sequence opened in Edit -----------------------------------------------------------------------------------------
+def segment_rows(document, segment, views, by_place=False, right_to_left=False):
+    """([{card, version, work}], [{card, reason}]) for the cards of `segment`, in its order, or with `by_place` in their
+    order on the canvas (top to bottom, then left to right: a group as the page draws it; with `right_to_left`, then right to
+    left: a group on a page that reads that way).
+
+    `views` maps the job refs among the current versions to their object views: a finished job names its work."""
+    found = next((s for s in document.get('segments') or () if s['id'] == segment), None)
+    if found is None:
+        return None, None
+    cards = {card['id']: card for card in _cards(document)}
+    order = list(found['cards'])
+    if by_place:
+        along = -1 if right_to_left else 1
+        at = lambda identity: (cards[identity]['rect']['y'], along * cards[identity]['rect']['x']) if identity in cards else (0, 0)
+        order.sort(key=at)
+    rows, skipped = [], []
+    for identity in order:
+        card = cards.get(identity)
+        if card is None:
+            continue
+        row, skip = shot_row(card, views)
+        if row is None:
+            skipped.append(skip)
+        else:
+            rows.append(row)
+    return rows, skipped
+
+
+def card_rows(document, identity, views):
+    """segment_rows for one card (a selected card's Send to edit); (None, None) when the canvas has no such card."""
+    card = next((c for c in _cards(document) if c['id'] == identity), None)
+    if card is None:
+        return None, None
+    row, skip = shot_row(card, views)
+    return ([row], []) if row is not None else ([], [skip])
+
+
+def saved_ref(ref, views):
+    """The saved object a version shows: a finished job's work (from its view), else the reference itself."""
+    if isinstance(ref, str) and ref.startswith('job:'):
+        view = views.get(ref) or {}
+        work = view.get('work') if view.get('state') == 'done' else None
+        return work if isinstance(work, str) and work.startswith('work:') else None
+    return ref
+
+
+def shot_row(card, views):
+    """({card, version, work}, None) for a shot card whose current version is a saved video, else (None, {card, reason})."""
+    identity = card['id']
+    if card['type'] != 'shot':
+        return None, dict(card=identity, reason='not_video')
+    version = current_version(card)
+    if version is None or not version.get('ref'):
+        return None, dict(card=identity, reason='no_version')
+    ref = saved_ref(version['ref'], views)
+    if not ref or not ref.startswith('work:'):
+        return None, dict(card=identity, reason='not_saved')
+    return dict(card=identity, version=version['id'], work=ref), None
+
+
+def edit_key(canvas, segment, key, *order):
+    """The project receipt for one press of the button: the same key gives the same edit. `order`: the cards in the
+    order they go in, when it is the canvas's (a group): the same key with the cards moved since is a new edit in
+    their new order, never the edit of the old one."""
+    digest = hashlib.sha256('\n'.join((canvas, segment, key, *order)).encode()).hexdigest()[:32]
+    return 'canvas-edit:' + digest
+
+
+def open_in_edit(projects, canvas, title, rows, skipped, key, sources):
+    """Create the edit for `rows` (or find it again by `key`) and return {project, created, clips, skipped}.
+
+    `sources(keys)` is comfy_editor.sources bound to the output folder: a creation whose file is gone is left out
+    and named, never inserted as a placeholder. The same key gives the same edit: a repeated press, a lost answer or a
+    restart between the steps finishes what the first press began (the clips not yet added, the cards not yet noted)
+    and adds nothing twice."""
+    rows, skipped = list(rows), list(skipped)
+    info = sources([row['work'] for row in rows]) if rows else {}
+    usable = []
+    for row in rows:
+        media = info.get(row['work']) or {}
+        if media.get('missing', True) or not media.get('frames'):
+            skipped.append(dict(card=row['card'], reason='missing'))
+        else:
+            usable.append(row)
+    if not usable:
+        return dict(project=None, created=False, clips=[], skipped=skipped)
+    first = info[usable[0]['work']]
+    # Named by the caller (edit_name, which keeps it to MAX_TITLE letters and an ellipsis); '' leaves it to the editor
+    # to say it has no name.
+    name = (title or '').strip()
+    try:
+        identity = projects.create(dict(project=dict(name=name, width=first['width'], height=first['height'])),
+                                   ref=edit_key(canvas, *key))['project']['id']
+    except Exception as error:  # noqa: BLE001 - only the replay of this same create is taken
+        # The same key after a restart: the editor's own create receipt finds the edit it made, which has clips by
+        # now (it changed since it was created), and answers with it.
+        if getattr(error, 'code', None) != 'project_changed' or not isinstance(getattr(error, 'project', None), dict):
+            raise
+        identity = error.project['id']
+    # A replayed create answers with the project as it was made; what it holds now is read again.
+    project = projects.get(identity)['project']
+    clips = _picture(project)
+    created = not clips
+    # The clips already there are the first cards' (an earlier press stopped part way); the rest are appended. An edit
+    # someone changed since is left as it is.
+    if all(_source_key(clip) == row['work'] for clip, row in zip(clips, usable)) and len(clips) <= len(usable):
+        rest = usable[len(clips):]
+        for start in range(0, len(rest), EDIT_CHUNK):
+            operations = [dict(op='insert', source=row['work']) for row in rest[start:start + EDIT_CHUNK]]
+            project = projects.operations(project['id'], dict(revision=project['revision'], operations=operations))['project']
+        clips = _picture(project)
+        marks = [dict(op='set_ref', clip_ids=[clip['id']], ref=row['card'])
+                 for clip, row in zip(clips, usable) if clip.get('ref') != row['card']]
+        for start in range(0, len(marks), EDIT_CHUNK):
+            project = projects.operations(project['id'], dict(revision=project['revision'],
+                                                              operations=marks[start:start + EDIT_CHUNK]))['project']
+    by_card = {clip.get('ref'): clip for clip in _picture(project) if clip.get('ref')}
+    done = [dict(row, clip=by_card[row['card']]['id']) for row in usable if row['card'] in by_card]
+    return dict(project=project['id'], created=created, clips=done, skipped=skipped)
+
+
+# A frame of a card's video kept as a picture -------------------------------------------------------------------
+# Only the video the card shows now is read, found from the canvas's own document: the request names a card, never a
+# file. The picture goes where the image editor keeps the pictures made here (editor_export.store_picture).
+FRAME_VIDEO = ('.mp4', '.mov', '.webm', '.mkv', '.m4v')
+MAX_AT = 24 * 3600.0
+
+
+def shown_ref(card):
+    """The object a card shows: its current version's, else its own (a creation or a file placed on the canvas)."""
+    version = current_version(card)
+    return version.get('ref') if version else card.get('ref')
+
+
+def video_file(ref, output_root, input_root):
+    """The video file of a saved creation, an Edit import or a video in the input folder; None for anything else.
+    FileNotFoundError when the file is gone, a link, or outside its folder."""
+    from .canvas_objects import ObjectError, parse
+    try:
+        kind, identity = parse(ref)
+    except ObjectError:
+        return None
+    if kind in ('work', 'import'):
+        from .comfy_editor import media_path
+        try:
+            path = media_path(output_root, ref)
+        except (OSError, ValueError, KeyError) as error:
+            raise FileNotFoundError(ref) from error
+        if path.suffix.lower() not in FRAME_VIDEO:
+            return None
+    elif kind == 'input':
+        if not identity.lower().endswith(FRAME_VIDEO):
+            return None
+        root = Path(input_root).resolve()
+        path = Path(input_root) / identity
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            raise FileNotFoundError(ref)
+    else:
+        return None
+    if not path.is_file():
+        raise FileNotFoundError(ref)
+    return path
+
+
+def read_frame(path, at=None):
+    """(RGB pixels, frame number from 1) of the frame shown at `at` seconds (the last one at or before it; the first
+    when `at` comes before every frame), or of the last frame when `at` is None. The container's rotation is applied."""
+    import av
+    from .editor_frames import display_frame
+    with av.open(str(path)) as container:
+        stream = container.streams.video[0]
+        rate = float(stream.average_rate or stream.guessed_rate or 24)
+        end = container.duration / av.time_base if container.duration else None
+        target = end if at is None else at
+        start = max(0.0, (target if target is not None else 0.0) - 2.0)
+        if start > 0:
+            try:
+                container.seek(int(start / stream.time_base), stream=stream, backward=True)
+            except av.FFmpegError:
+                container.seek(0)
+        chosen, shown = None, 0.0
+        for frame in container.decode(stream):
+            if frame.pts is None:
+                continue
+            seconds = float(frame.pts * frame.time_base)
+            if chosen is not None and target is not None and at is not None and seconds > target + 1e-6:
+                break
+            chosen, shown = frame, seconds
+        if chosen is None:
+            raise FileNotFoundError(str(path))
+        pixels = display_frame(chosen).to_ndarray(format='rgb24')
+    return pixels, int(round(shown * rate)) + 1
+
+
+def _source_key(clip):
+    source = clip.get('source') or {}
+    return '%s:%s' % (source.get('kind'), source.get('id'))
+
+
+def _picture(project):
+    tracks = project.get('tracks') or []
+    return sorted(tracks[0]['clips'], key=lambda c: c['start']) if tracks else []
+
+
+# A production as a canvas ------------------------------------------------------------------------------------------
+def drama_canvas_id(production):
+    return DRAMA_PREFIX + production
+
+
+def _shot_card_id(row):
+    return 's%d' % row['index']
+
+
+def _take_version(take):
+    return 't%d' % take['take']
+
+
+def _screenplay(view, shot_id):
+    return next((s for s in (view.get('screenplay') or {}).get('shots') or () if s.get('id') == shot_id), {})
+
+
+def _shot_title(source):
+    text = ' '.join(str(source.get('action') or source.get('idea') or '').split())
+    return text[:MAX_TITLE] or None
+
+
+def _drama_versions(row):
+    return [dict(id=_take_version(t), ref='work:' + t['library_id']) for t in row.get('takes') or () if t.get('library_id')]
+
+
+def _drama_link(view, row):
+    """The link into a shot from the shot before it: 'continue', 'first' (a new cut from its last frame) or None."""
+    if row['index'] <= 1:
+        return None
+    use = 'continue' if row.get('continues') else 'first' if row.get('opens_from') else None
+    if use is None:
+        return None
+    before = 's%d' % (row['index'] - 1)
+    return dict(id='drama-%d-%s' % (row['index'], use), use=use, order=0,
+                **{'from': dict(card=before, port='out')}, to=dict(card=_shot_card_id(row), port=use))
+
+
+def _chosen(row, versions):
+    if row.get('chosen') is None:
+        return None
+    identity = 't%d' % row['chosen']
+    return identity if any(v['id'] == identity for v in versions) else None
+
+
+def _drama_mark(view, row, chosen):
+    """What the canvas remembers of the production on a shot card: which take it last mirrored as chosen and which link
+    into the card it last made, so a later change of the production is told from a change the user made."""
+    link = _drama_link(view, row)
+    return dict(production=view['id'], shot=row['id'], chosen=chosen, link=link['use'] if link else None)
+
+
+def _drama_settings(view, row, chosen):
+    source = _screenplay(view, row['id'])
+    settings = dict(drama=_drama_mark(view, row, chosen))
+    prompt = source.get('prompt') or source.get('action') or source.get('idea')
+    if isinstance(prompt, str) and prompt.strip():
+        settings['prompt'] = prompt.strip()
+    if isinstance(source.get('seconds'), (int, float)) and not isinstance(source.get('seconds'), bool):
+        settings['seconds'] = source['seconds']
+    return settings
+
+
+def drama_document(view):
+    """The first canvas of a production: one sequence, its shots left to right in screenplay order."""
+    cards, links = [], []
+    rows = sorted(view.get('shots') or (), key=lambda r: r['index'])
+    left = ORIGIN_X
+    for column, row in enumerate(rows):
+        versions = _drama_versions(row)
+        chosen = _chosen(row, versions)
+        settings = _drama_settings(view, row, chosen)
+        size = card_size(dict(type='shot', settings=settings))
+        card = dict(id=_shot_card_id(row), type='shot', z=column + 1, locked=False,
+                    rect=dict(x=left, y=ORIGIN_Y, **size),
+                    ref='shot:%s/%s' % (view['id'], row['id']), versions=versions,
+                    current=chosen or (versions[-1]['id'] if versions else None),
+                    settings=settings)
+        left += size['w'] + GAP
+        title = _shot_title(_screenplay(view, row['id']))
+        if title:
+            card['title'] = title
+        cards.append(card)
+        link = _drama_link(view, row)
+        if link:
+            links.append(link)
+    title = (view.get('title') or '').strip()[:MAX_TITLE] or None
+    segments = [dict(id=DRAMA_SEGMENT, title=title, cards=[c['id'] for c in cards], production=view['id'])]
+    return dict(cards=cards, links=links, segments=segments)
+
+
+def _ids(area):
+    return set(area) if isinstance(area, dict) else {item['id'] for item in area or ()}
+
+
+def drama_operations(view, document):
+    """The operations that bring an open production canvas up to date with its production.
+
+    Only what the production decides changes, and only when the production changed it since the last time: a shot's
+    saved takes (as versions, the canvas's own versions kept after them), its current version when the chosen take
+    changed (a version the user picked to look at stays picked), the link into a shot when the shot was reshot as a
+    new cut. A card or a link the user removed stays removed; places, titles and anything the user added stay."""
+    cards = {card['id']: card for card in _cards(document)}
+    links = document.get('links') or {}
+    links = list(links.values()) if isinstance(links, dict) else list(links)
+    removed = _ids(document.get('trash'))
+    operations, added = [], []
+    rows = sorted(view.get('shots') or (), key=lambda r: r['index'])
+    # The right edge of what the page draws (a stored width may be an older size).
+    right = max((box['x'] + box['w'] for box in map(card_box, cards.values())), default=ORIGIN_X - GAP)
+    for row in rows:
+        identity = _shot_card_id(row)
+        versions = _drama_versions(row)
+        chosen = _chosen(row, versions)
+        card = cards.get(identity)
+        if card is None:
+            if identity in removed:
+                continue  # the user removed it; it comes back only from Recently deleted
+            settings = _drama_settings(view, row, chosen)
+            size = card_size(dict(type='shot', settings=settings))
+            add = dict(id=identity, type='shot', z=len(cards) + len(added) + 1, locked=False,
+                       rect=dict(x=right + GAP, y=ORIGIN_Y, **size),
+                       ref='shot:%s/%s' % (view['id'], row['id']), versions=versions,
+                       current=chosen or (versions[-1]['id'] if versions else None),
+                       settings=settings)
+            title = _shot_title(_screenplay(view, row['id']))
+            if title:
+                add['title'] = title
+            right += GAP + size['w']
+            operations.append(dict(op='add', card=add))
+            added.append(row)
+            continue
+        change = {}
+        ids = {v['id'] for v in versions}
+        held = {v['id']: v for v in _versions(card)}
+
+        def kept(version):
+            # A version the card already has keeps its review mark.
+            out = dict(id=version['id'], ref=version.get('ref'))
+            if held.get(version['id'], {}).get('flag'):
+                out['flag'] = held[version['id']]['flag']
+            return out
+        merged = [kept(v) for v in versions] + [kept(v) for v in _versions(card) if v['id'] not in ids]
+        if merged != [kept(v) for v in _versions(card)]:
+            change['versions'] = merged
+        settings = card.get('settings') or {}
+        mark = dict(settings.get('drama') or {})
+        wanted = _drama_mark(view, row, chosen)
+        current = card.get('current')
+        if chosen != mark.get('chosen') and chosen is not None:
+            current = chosen
+        present_ids = {v['id'] for v in merged}
+        if current not in present_ids:
+            current = chosen if chosen in present_ids else merged[-1]['id'] if merged else None
+        if current != card.get('current'):
+            change['current'] = current
+        before_link = mark['link'] if 'link' in mark else _present_link(links, identity)
+        if wanted['link'] != before_link:
+            prefix = 'drama-%d-' % row['index']
+            operations.extend(dict(op='unlink', id=l['id']) for l in links if l['id'].startswith(prefix) and l['to']['card'] == identity)
+            added.append(row)
+        if wanted != mark:
+            change['settings'] = dict(settings, drama=wanted)
+        if change:
+            operations.append(dict(op='update', id=identity, set=change))
+    # Links only for shots added now or whose link the production changed; the user's own links are never touched.
+    known = set(cards) | {op['card']['id'] for op in operations if op['op'] == 'add'}
+    present = {l['id'] for l in links} - {op['id'] for op in operations if op['op'] == 'unlink'}
+    for row in added:
+        link = _drama_link(view, row)
+        if link and link['id'] not in present and link['from']['card'] in known and link['to']['card'] in known:
+            operations.append(dict(op='link', link=link))
+    return operations
+
+
+def _present_link(links, card):
+    """The use of the link this mirrors into `card` (a canvas written before the card kept it), or None."""
+    return next((l['use'] for l in links if l['id'].startswith('drama-') and l['to']['card'] == card), None)
+
+
+def changed_refs(operations):
+    """Object refs an operation list adds to a canvas (their views go to the open pages with the change)."""
+    refs = set()
+    for op in operations:
+        card = op.get('card') if op['op'] == 'add' else op.get('set') if op['op'] == 'update' else None
+        if not card:
+            continue
+        if card.get('ref'):
+            refs.add(card['ref'])
+        refs.update(v['ref'] for v in card.get('versions') or () if v.get('ref'))
+    return refs
+
+
+def shot_actions(view, shot):
+    """What the canvas offers on a production's shot card: {shot, index, state, chosen, new_cut, editable}.
+
+    new_cut is true only when the production itself proposes making this shot a new shot from the last frame before
+    (its todo: a continuing shot past the parts a video may have, drama-reshoot-cut), so the card never offers a change
+    the production would refuse."""
+    row = next((r for r in view.get('shots') or () if r['id'] == shot), None)
+    if row is None:
+        return None
+    todo = view.get('todo') or ()
+    new_cut = any(t.get('action') == 'reshoot' and t.get('shot') == shot and t.get('changes') == {'continue': False} for t in todo)
+    return dict(shot=shot, index=row['index'], state=row.get('state'), chosen='t%d' % row['chosen'] if row.get('chosen') is not None else None,
+                new_cut=new_cut, editable=view.get('status') not in ('finished', 'cancelled', 'joining'))
+
+
+def production_ref(production, action, key):
+    """The production's own idempotency key for one press on the canvas (its pattern: letters, digits, . _ : -)."""
+    digest = hashlib.sha256('\n'.join((production, action, key)).encode()).hexdigest()[:32]
+    return 'canvas.%s.%s' % (action, digest)
+
+
+AUTOPILOT_CANVAS = '全自动 · '  # the name of a production's canvas starts with this
+
+
+class Dramas:
+    """Opens a production as a canvas and keeps the open ones in step with their productions."""
+
+    def __init__(self, store, canvases, productions):
+        self.store, self.canvases, self.productions = store, canvases, productions
+        self.lock = threading.Lock()
+        self.synced = {}   # canvas id -> production revision last mirrored
+
+    def _view(self, production):
+        productions = self.productions()
+        if productions is None:
+            from .agent.jobs import JobError
+            raise JobError('not_ready', 'Autopilot is off')
+        return productions.get(production, compact=False)
+
+    def open(self, production, saving=None):
+        """{canvas, segment, created}: the production's canvas, made the first time and brought up to date after.
+
+        `saving`: the canvas the user is on. The first time only, a copy of it is kept (its content and id are not
+        touched; the copy is not made again by a second open), so starting Autopilot never costs the user a canvas."""
+        from .canvas_store import CanvasError
+        view = self._view(production)
+        identity = drama_canvas_id(view['id'])
+        with self.lock:
+            try:
+                self.store.get(identity)
+            except CanvasError as error:
+                if error.code != 'not_found':
+                    raise
+                name = (view.get('title') or '').strip()
+                title = (AUTOPILOT_CANVAS + name)[:MAX_TITLE]
+                self.store.create(identity=identity, project='drama', title=title, document=drama_document(view))
+                self.synced[identity] = view['revision']
+                saved = self.save_copy(saving) if saving else None
+                return dict(canvas=identity, segment=DRAMA_SEGMENT, created=True, saved=saved)
+        self.sync(identity, view)
+        return dict(canvas=identity, segment=DRAMA_SEGMENT, created=False)
+
+    def save_copy(self, canvas):
+        """The id of a copy of the user's canvas (what is still being made left out), or None: failing to copy is logged only."""
+        try:
+            found = self.store.get(canvas)
+            if found['id'].startswith(DRAMA_PREFIX):
+                return None
+            running = ['job:' + job for job in self.canvases.running(found['document'])]
+            return self.store.copy(found['id'], None, without=running)['id']
+        except Exception:  # noqa: BLE001 - the production canvas is made either way
+            log.warning('[FreeVideo] The canvas the user was on could not be copied', exc_info=True)
+            return None
+
+    def sync(self, identity, view=None):
+        """Mirror the production into its open canvas; returns the operations applied (empty when nothing changed).
+
+        The change is made on the revision it was worked out from; when the canvas changed meanwhile it is worked out
+        again on the new one, so nothing anyone added in between is written over."""
+        from .canvas_store import CanvasError
+        production = identity[len(DRAMA_PREFIX):]
+        view = view or self._view(production)
+        with self.lock:
+            if self.synced.get(identity) == view['revision']:
+                return []
+            for _ in range(SYNC_TRIES):
+                found = self.store.get(identity)
+                operations = drama_operations(view, found['document'])
+                if not operations:
+                    break
+                key = 'server.production.%s.%d.%d' % (production, view['revision'], found['revision'])
+                try:
+                    result = self.store.apply(identity, found['revision'], key, operations, by='server')
+                except CanvasError as error:
+                    if error.code == 'stale_revision':
+                        continue
+                    raise
+                self.canvases.committed(identity, result, 'change', operations)
+                refs = changed_refs(operations)
+                if refs:
+                    views = self.canvases.resolve(refs) or {}
+                    if views:
+                        self.canvases.publish(identity, dict(type='objects', views=views))
+                break
+            else:
+                return []  # busy canvas: the next look tries again
+            self.synced[identity] = view['revision']
+            return operations
+
+    def shot(self, production, shot):
+        found = shot_actions(self._view(production), shot)
+        if found is None:
+            from .agent.jobs import JobError
+            raise JobError('not_found', 'The shot does not exist')
+        return found
+
+    def reshoot(self, production, shot, key, *, cut=False):
+        """The user's reshoot of a shot from its card; with cut, as a new shot from the last frame before."""
+        productions = self.productions()
+        if productions is None:
+            from .agent.jobs import JobError
+            raise JobError('not_ready', 'Autopilot is off')
+        values = dict(changes={'continue': False}) if cut else {}
+        productions.reshoot(production, shot, by='user', ref=production_ref(production, 'cut' if cut else 'reshoot', key), **values)
+        return self._after(production, shot)
+
+    def choose(self, production, shot, version, key):
+        """The user's choice of a take for the film, from a version on the card."""
+        productions = self.productions()
+        if productions is None:
+            from .agent.jobs import JobError
+            raise JobError('not_ready', 'Autopilot is off')
+        if not isinstance(version, str) or not version.startswith('t') or not version[1:].isdigit():
+            from .canvas_store import CanvasError
+            raise CanvasError('invalid', 'a take version of this card, such as t2', path='/version')
+        productions.choose(production, shot, int(version[1:]), by='user', ref=production_ref(production, 'choose', key))
+        return self._after(production, shot)
+
+    def _after(self, production, shot):
+        identity = drama_canvas_id(production)
+        try:
+            self.store.get(identity)
+            self.sync(identity)
+        except Exception:  # noqa: BLE001 - the production changed; its canvas follows at the next look
+            log.debug('[FreeVideo] A production canvas was not brought up to date at once', exc_info=True)
+        return self.shot(production, shot)
+
+    async def watch(self):
+        """While a production's canvas is open on a page, follow its production."""
+        while True:
+            await asyncio.sleep(WATCH_SECONDS)
+            for identity in [c for c in list(self.canvases.sockets) if c.startswith(DRAMA_PREFIX)]:
+                try:
+                    await asyncio.to_thread(self.sync, identity)
+                except Exception:  # noqa: BLE001 - a production gone or unreadable leaves its canvas as it was
+                    log.debug('[FreeVideo] A production canvas was not brought up to date', exc_info=True)
+
+
+# The resource rail's shelves -----------------------------------------------------------------------------------------
+# Each item is {ref, view}: the ref a card stores and the view it shows (app/API.md "Objects"), with URLs the page uses
+# as given. The old page builds these addresses itself; here they are built once, on the server.
+SHELF_PAGE, SHELF_MOST = 40, 100
+SEARCH_SCAN = 20          # library pages read at most for one search page (48 creations each)
+
+
+def view_url(subfolder, name, kind):
+    from urllib.parse import urlencode
+    return '/view?' + urlencode(dict(filename=name, subfolder=subfolder, type=kind))
+
+
+def work_item(row, title=None):
+    """A library row (comfy_library.list_videos) as a shelf item."""
+    from urllib.parse import urlencode
+    geometry = row.get('geometry') or {}
+    return dict(ref='work:' + row['id'], view=dict(
+        kind='video', title=title or '', state='done', favorite=bool(row.get('favorite')),
+        poster='/freevideo/library/thumbnail?' + urlencode(dict(id=row['id'])),
+        video=view_url('FreeVideo/' + row['id'], 'video.mp4', 'output'),
+        width=geometry.get('width') or 0, height=geometry.get('height') or 0,
+        seconds=geometry.get('seconds'), fps=geometry.get('fps'), created_at=row.get('created_at')))
+
+
+def _first_line(text, most=MAX_TITLE):
+    line = ' '.join(str(text or '').split())
+    return line[:most]
+
+
+def works_page(output, *, before=None, limit=SHELF_PAGE, favorite=None, q=None):
+    """Saved videos newest first, a page at a time; `q` keeps those whose prompt holds it (case does not matter).
+
+    A page ends at the last creation it shows: `next` points just past it, so nothing is skipped between pages."""
+    from . import comfy_library
+    root = Path(output).resolve() / 'FreeVideo'
+
+    def prompt(identity):
+        try:
+            return comfy_library.prompt_text(output, identity) or ''
+        except (OSError, ValueError):
+            return ''
+
+    def cursor_of(identity):
+        # The library's own order: the video's modification time, then its id.
+        return '%d:%s' % ((root / identity / 'video.mp4').stat().st_mtime_ns, identity)
+    needle = ' '.join((q or '').split()).casefold()
+    items, cursor = [], before
+    for _ in range(SEARCH_SCAN):
+        page = comfy_library.list_videos(output, before=cursor, limit=48, favorite=favorite)
+        for index, row in enumerate(page['items']):
+            text = prompt(row['id'])
+            typed = comfy_library.typed_prompt(output, row['id'], text)
+            # A search finds what the video is called by and what was sent.
+            if needle and not any(needle in ' '.join(words.split()).casefold() for words in (text, typed or '')):
+                continue
+            items.append(work_item(row, _first_line(typed or text)))
+            if len(items) == limit:
+                more = index + 1 < len(page['items']) or page['next'] is not None
+                try:
+                    return dict(items=items, next=cursor_of(row['id']) if more else None)
+                except OSError:
+                    return dict(items=items, next=page['next'])
+        cursor = page['next']
+        if cursor is None:
+            break
+    return dict(items=items, next=cursor)
+
+
+_PICTURE_NAMED = r'image-(\d{8})-(\d{6})-\d{2}\.(?:png|jpg)'
+_PICTURE_LEGACY = r'[0-9a-f]{32}\.png'
+
+
+def _pictures(input_root):
+    """The saved pictures (input/freevideo-image) as (named, stamp, name, made): `named` when the name carries the local
+    time it was made (`stamp` its digits), else an older picture named by a hash (`stamp` its modification time);
+    `made` is when it was made in ns since the epoch."""
+    import re
+    import time
+    named, legacy = re.compile(_PICTURE_NAMED), re.compile(_PICTURE_LEGACY)
+    folder = Path(input_root) / 'freevideo-image'
+    rows = []
+    try:
+        entries = list(folder.iterdir()) if folder.is_dir() and not folder.is_symlink() else []
+    except OSError:
+        entries = []
+    for entry in entries:
+        try:
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            found = named.fullmatch(entry.name)
+            if found:
+                try:
+                    made = int(time.mktime(time.strptime(found.group(1) + found.group(2), '%Y%m%d%H%M%S'))) * 10**9
+                except (ValueError, OverflowError):
+                    made = entry.stat().st_mtime_ns
+                rows.append((1, found.group(1) + found.group(2), entry.name, made))
+            elif legacy.fullmatch(entry.name):
+                mtime = entry.stat().st_mtime_ns
+                rows.append((0, '%020d' % (mtime // 10**9), entry.name, mtime))
+        except OSError:
+            continue
+    return rows
+
+
+def _picture_item(name):
+    from urllib.parse import urlencode
+    return dict(ref='image:' + name, view=dict(
+        kind='image', title='', state='done', width=0, height=0,
+        poster='/freevideo/library/picture-thumbnail?' + urlencode(dict(file='freevideo-image/' + name)),
+        image=view_url('freevideo-image', name, 'input')))
+
+
+def images_page(input_root, *, offset=0, limit=SHELF_PAGE):
+    """Saved pictures (input/freevideo-image) newest first, by the time in their names; older pictures named by a
+    hash come after them."""
+    rows = sorted((row[:3] for row in _pictures(input_root)), reverse=True)
+    items = [_picture_item(name) for _, _, name in rows[offset:offset + limit]]
+    return dict(items=items, next=offset + limit if offset + limit < len(rows) else None)
+
+
+# The lowest library id: a video cursor at a time with this id is past every video of that time.
+_VIDEO_FLOOR = '0000-00-00/' + '0' * 32
+VIDEO, PICTURE = 1, 0
+
+
+def _all_cursor(before):
+    """`made:kind:id` (kind 1 a video by its library id, 0 a picture by its file name) -> a key, or None."""
+    import re
+    from . import comfy_library
+    if not before:
+        return None
+    made, kind, identity = str(before).split(':', 2)
+    if not made.isdigit() or kind not in ('0', '1'):
+        raise ValueError('Invalid page cursor')
+    kind = int(kind)
+    pattern = comfy_library._ID if kind == VIDEO else re.compile('(?:%s)|(?:%s)' % (_PICTURE_NAMED, _PICTURE_LEGACY))
+    if not pattern.fullmatch(identity):
+        raise ValueError('Invalid page cursor')
+    return int(made), kind, identity
+
+
+def all_page(output, input_root, *, before=None, limit=SHELF_PAGE, q=None):
+    """Saved videos and pictures together, newest first by when each was made, a page at a time (the rail's All).
+
+    The order is (made, kind, id) from the highest: at the same moment a video comes before a picture, and each by its
+    id from the highest, so it never changes between reads. `next` is the key of the last item shown; the next page
+    holds what comes after it in that order, so an item added since (newer) or deleted (even the last one shown) moves
+    nothing. A search reads prompts, which only videos keep: while searching the pictures are left out here (the image
+    shelf, which takes no search, lists them all; the page finds the pictures among them by the names it gives them,
+    app/src/library/pictureSearch.ts)."""
+    from . import comfy_library
+    cursor = _all_cursor(before)
+    needle = ' '.join((q or '').split()).casefold()
+    if needle:
+        if cursor is not None and cursor[1] != VIDEO:
+            raise ValueError('Invalid page cursor')
+        page = works_page(output, before=None if cursor is None else '%d:%s' % (cursor[0], cursor[2]), limit=limit, q=q)
+        # works_page's cursor is the library's (made:id); here it carries the kind as every All cursor does.
+        nxt = page['next']
+        return dict(items=page['items'], next=None if nxt is None else '%s:%d:%s' % (nxt.split(':', 1)[0], VIDEO, nxt.split(':', 1)[1]))
+    pictures = sorted(((made, PICTURE, name) for _, _, name, made in _pictures(input_root)
+                       if cursor is None or (made, PICTURE, name) < cursor), reverse=True)
+    # Videos after the cursor, in the library's own order (its key is (made, id)): after a picture at a moment, every
+    # video of that moment was shown before it.
+    video_before = None if cursor is None else '%d:%s' % (cursor[0], cursor[2] if cursor[1] == VIDEO else _VIDEO_FLOOR)
+
+    root = Path(output).resolve() / 'FreeVideo'
+
+    def videos():
+        # The library's own key: the video's modification time, then its id (as its cursor and works_page's are).
+        page_cursor = video_before
+        while True:
+            page = comfy_library.list_videos(output, before=page_cursor, limit=48)
+            for row in page['items']:
+                try:
+                    made = (root / row['id'] / 'video.mp4').stat().st_mtime_ns
+                except OSError:
+                    continue  # deleted while being read
+                yield (made, VIDEO, row['id']), row
+            page_cursor = page['next']
+            if page_cursor is None:
+                return
+
+    def prompt(identity):
+        try:
+            return comfy_library.prompt_text(output, identity) or ''
+        except (OSError, ValueError):
+            return ''
+
+    stream, items, last, at = videos(), [], None, 0
+    video = next(stream, None)
+    while video is not None or at < len(pictures):
+        if len(items) == limit:
+            return dict(items=items, next='%d:%d:%s' % last)
+        if at >= len(pictures) or (video is not None and video[0] > pictures[at]):
+            key, row = video
+            text = prompt(row['id'])
+            items.append(work_item(row, _first_line(comfy_library.typed_prompt(output, row['id'], text) or text)))
+            video = next(stream, None)
+        else:
+            key = pictures[at]
+            items.append(_picture_item(key[2]))
+            at += 1
+        last = key
+    return dict(items=items, next=None)
+
+
+def _input_view(file):
+    path = str(file or '')
+    folder, _, name = path.rpartition('/')
+    return view_url(folder, name, 'input') if name else None
+
+
+CAST_KINDS = ('character', 'setting', 'prop')
+
+
+def _cast_poster(thumbnail):
+    """A cast card's picture: a file in the input folder, or a saved video's first frame."""
+    from urllib.parse import urlencode
+    if isinstance(thumbnail.get('file'), str):
+        return _input_view(thumbnail['file'])
+    if isinstance(thumbnail.get('library'), str):
+        return '/freevideo/library/thumbnail?' + urlencode(dict(id=thumbnail['library']))
+    return None
+
+
+def cast_page(cast, *, kind=None, q=None, limit=SHELF_MOST, environ=None):
+    """Cast cards (characters, scenes, props), the newest change first, from the Agent's cast library.
+
+    Without it, `unavailable` says why: 'agent_off' when FreeVideo was started with the Agent interface turned off
+    (FREEVIDEO_AGENT=0), 'agent_failed' when it is on but did not start."""
+    if cast is None:
+        from .agent import enabled
+        return dict(items=[], next=None, unavailable='agent_failed' if enabled(environ) else 'agent_off')
+    found = cast.list(q=q or None, kind=kind, limit=limit)
+    pictures = cast.pictures([row['id'] for row in found['cards']]) if hasattr(cast, 'pictures') else {}
+    items = []
+    for row in found['cards']:
+        if row['kind'] not in CAST_KINDS:
+            continue
+        # As the canvas's own cast view gives them (canvas_objects): the poster is the whole picture (the front, else
+        # the first), which the page crops from the top; face, when the card has one, is its close-up.
+        picture = pictures.get(row['id']) or {}
+        view = dict(kind=row['kind'], title=row['name'], state='done', width=0, height=0,
+                    poster=_cast_poster(picture.get('full') or row.get('thumbnail') or {}), voice=bool(row.get('voice')),
+                    description=row.get('description') or '', revision=row.get('revision'), created_at=row.get('updated_at'))
+        face = _cast_poster(picture['face']) if picture.get('face') else None
+        if face:
+            view['face'] = face
+        items.append(dict(ref='cast:' + row['id'], view=view))
+    return dict(items=items, next=None)
+
+
+def media_page(output, *, kind=None, offset=0, limit=SHELF_PAGE):
+    """Imported videos and sounds (the Edit view's imports), newest first; those still being prepared are left out."""
+    from . import comfy_editor
+    rows = [row for row in comfy_editor.list_imports(output) if row.get('state') == 'ready'
+            and (kind is None or row.get('kind') == kind)]
+    items = []
+    for row in rows[offset:offset + limit]:
+        fps = row.get('fps') or 24
+        items.append(dict(ref='import:' + row['id'], view=dict(
+            kind=row.get('kind') or 'video', title=row.get('name') or '', state='done', poster=row.get('thumbnail'),
+            video=row.get('preview'), width=row.get('width') or 0, height=row.get('height') or 0,
+            seconds=round(row['frames'] / fps, 3) if row.get('frames') else None, fps=row.get('fps'))))
+    return dict(items=items, next=offset + limit if offset + limit < len(rows) else None)
+
+
+# Routes -------------------------------------------------------------------------------------------------------------
+def register(server=None, *, output_root=None, projects=None):
+    """Add these routes to the canvas routes (canvas_routes.register must have run). Returns the bridge or None."""
+    from .agent import errors
+    from .agent.jobs import JobError
+    from .canvas_store import CanvasError
+    if server is None:
+        from . import host
+        server = host.server()  # ComfyUI's server, or FreeVideo's own page service
+    canvases = getattr(server, '_freevideo_canvas', None) if server is not None else None
+    if canvases is None or canvases.routes is None or getattr(server, '_freevideo_canvas_bridge', None) is not None:
+        return getattr(server, '_freevideo_canvas_bridge', None)
+    routes, guarded, reply, store = canvases.routes, canvases.guarded, canvases.reply, canvases.store
+
+    def root():
+        if output_root is not None:
+            return output_root
+        from . import host
+        return host.folders().get_output_directory()
+
+    def jobs():
+        return getattr(server, '_freevideo_agent', None)
+
+    kept = {}
+
+    def edit_projects():
+        if projects is not None:
+            return projects
+        agent = jobs()
+        if agent is not None:
+            return agent.projects
+        if 'projects' not in kept:
+            from .agent.projects import Projects
+            kept['projects'] = Projects(root())
+        return kept['projects']
+
+    places = Places(store)
+    dramas = Dramas(store, canvases, lambda: getattr(jobs(), 'productions', None))
+    bridge = server._freevideo_canvas_bridge = dict(places=places, dramas=dramas)
+
+    def refused(error):
+        status = getattr(error, 'status', None) or (errors.ERRORS[error.code][0] if error.code in errors.ERRORS else 400)
+        view = error.view() if hasattr(error, 'view') else dict(error=error.code, message=error.message)
+        # The reason in the page's two written languages (the page shows one of them as it is).
+        try:
+            words = errors.reasons(dict(view, code=error.code))
+            view = dict(view, error_en=words.get('error_en'), error_zh=words.get('error_zh'))
+        except Exception:  # noqa: BLE001 - the code and the English message still go
+            log.debug('[FreeVideo] No worded reason for %s', error.code, exc_info=True)
+        return reply(dict(view, error=error.code), status)
+
+    @routes.get(PREFIX + '/locate')
+    @guarded(False)
+    async def locate(request, body):
+        ref = request.query.get('ref', '')
+        if not 0 < len(ref) <= 300 or ':' not in ref:
+            raise CanvasError('invalid', 'an object reference such as work:<date>/<id>', path='/ref')
+        return reply(dict(ref=ref, places=await asyncio.to_thread(places.find, ref)))
+
+    @routes.post(PREFIX + '/canvases/{id}/segments/{segment}/edit')
+    @guarded(True)
+    async def segment_edit(request, body):
+        canvas, segment = request.match_info['id'], request.match_info['segment']
+        key = body.get('key')
+        if not isinstance(key, str) or not 0 < len(key) <= 128:
+            raise CanvasError('invalid', 'an idempotency key of 1-128 characters', path='/key')
+        order = body.get('order')
+        if order not in (None, 'canvas', 'canvas-rtl'):
+            raise CanvasError('invalid', "'canvas' (the cards in their order on the canvas, left to right), 'canvas-rtl' (right to left), or none (the sequence's order)", path='/order')
+        found = await asyncio.to_thread(store.get, canvas)
+        document = found['document']
+        jobs_refs = {v['ref'] for c in _cards(document) for v in [current_version(c)] if v and str(v.get('ref')).startswith('job:')}
+        views = (await asyncio.to_thread(canvases.resolve, jobs_refs) or {}) if jobs_refs else {}
+        rows, skipped = segment_rows(document, segment, views, by_place=order is not None, right_to_left=order == 'canvas-rtl')
+        if rows is None:
+            raise CanvasError('not_found', 'The sequence does not exist.', path='/segment')
+        group = next(s.get('title') for s in document['segments'] if s['id'] == segment)
+        titles = {c['id']: c.get('title') for c in _cards(document)}
+        title = edit_name(canvas=found.get('title') or '', group=group or '', shots=[titles.get(row['card']) or '' for row in rows])
+        from . import comfy_editor
+        output = root()
+        try:
+            # In the canvas's order, the order itself is part of the receipt (edit_key).
+            press = (segment, key) if order is None else (segment, key, 'canvas:' + ','.join(row['card'] for row in rows))
+            result = await asyncio.to_thread(open_in_edit, edit_projects(), canvas, title, rows, skipped, press,
+                                             lambda keys: comfy_editor.sources(output, keys))
+        except JobError as error:
+            return refused(error)
+        if result['project'] is None:
+            return reply(dict(error='nothing_to_edit', message='No card in this sequence has a saved video.',
+                              skipped=result['skipped']), 409)
+        return reply(result, 201 if result['created'] else 200)
+
+    async def card_of(request):
+        """The canvas's document and the card the path names (removed cards are not found)."""
+        canvas, identity = request.match_info['id'], request.match_info['card']
+        found = await asyncio.to_thread(store.get, canvas)
+        card = next((c for c in _cards(found['document']) if c['id'] == identity), None)
+        if card is None:
+            raise CanvasError('not_found', 'The card does not exist.', path='/card')
+        return canvas, found, card
+
+    async def views_of(refs):
+        refs = {ref for ref in refs if isinstance(ref, str) and ref.startswith('job:')}
+        return (await asyncio.to_thread(canvases.resolve, refs) or {}) if refs else {}
+
+    # The same as a sequence's, for one shot card: a new edit with its current version, never added to another.
+    @routes.post(PREFIX + '/canvases/{id}/cards/{card}/edit')
+    @guarded(True)
+    async def card_edit(request, body):
+        key = body.get('key')
+        if not isinstance(key, str) or not 0 < len(key) <= 128:
+            raise CanvasError('invalid', 'an idempotency key of 1-128 characters', path='/key')
+        canvas, found, card = await card_of(request)
+        version = current_version(card)
+        rows, skipped = card_rows(found['document'], card['id'], await views_of([version and version.get('ref')]))
+        title = edit_name(canvas=found.get('title') or '', shots=[card.get('title') or ''])
+        from . import comfy_editor
+        output = root()
+        try:
+            result = await asyncio.to_thread(open_in_edit, edit_projects(), canvas, title, rows, skipped,
+                                             ('card:' + card['id'], key), lambda keys: comfy_editor.sources(output, keys))
+        except JobError as error:
+            return refused(error)
+        if result['project'] is None:
+            return reply(dict(error='nothing_to_edit', message='The card has no saved video.', skipped=result['skipped']), 409)
+        return reply(result, 201 if result['created'] else 200)
+
+    # A frame of the card's video, kept as a picture: {at: seconds into the video, or null for the last frame}.
+    @routes.post(PREFIX + '/canvases/{id}/cards/{card}/frame')
+    @guarded(True)
+    async def card_frame(request, body):
+        at = body.get('at')
+        if at is not None and (isinstance(at, bool) or not isinstance(at, (int, float)) or not 0 <= at <= MAX_AT):
+            raise CanvasError('invalid', 'seconds into the video (0 to 86400), or null for the last frame', path='/at')
+        canvas, found, card = await card_of(request)
+        ref = saved_ref(shown_ref(card), await views_of([shown_ref(card)]))
+        if not ref:
+            return reply(dict(error='no_video', message='The card has no saved video yet.'), 409)
+        try:
+            path = await asyncio.to_thread(video_file, ref, root(), input_root())
+        except FileNotFoundError:
+            return reply(dict(error='missing', message='The video file is gone.'), 409)
+        if path is None:
+            return reply(dict(error='no_video', message='The card does not show a video.'), 409)
+        from .editor_export import store_picture
+        try:
+            pixels, number = await asyncio.to_thread(read_frame, path, None if at is None else float(at))
+        except (FileNotFoundError, IndexError):
+            return reply(dict(error='missing', message='The video has no frame to keep.'), 409)
+        saved = await asyncio.to_thread(store_picture, pixels)
+        return reply(dict(ref='image:' + saved['name'], frame=number, width=saved['width'], height=saved['height']), 201)
+
+    @routes.post(PREFIX + '/productions/{production}/canvas')
+    @guarded(True)
+    async def production_canvas(request, body):
+        try:
+            saving = body.get('canvas') if isinstance(body.get('canvas'), str) else None
+            result = await asyncio.to_thread(dramas.open, request.match_info['production'], saving)
+        except JobError as error:
+            return refused(error)
+        return reply(result, 201 if result['created'] else 200)
+
+    def press_key(body):
+        key = body.get('key')
+        if not isinstance(key, str) or not 0 < len(key) <= 128:
+            raise CanvasError('invalid', 'an idempotency key of 1-128 characters', path='/key')
+        return key
+
+    @routes.get(PREFIX + '/productions/{production}/shots/{shot}')
+    @guarded(False)
+    async def production_shot(request, body):
+        try:
+            return reply(await asyncio.to_thread(dramas.shot, request.match_info['production'], request.match_info['shot']))
+        except JobError as error:
+            return refused(error)
+
+    @routes.post(PREFIX + '/productions/{production}/shots/{shot}/reshoot')
+    @guarded(True)
+    async def production_reshoot(request, body):
+        cut = body.get('cut', False)
+        if not isinstance(cut, bool):
+            raise CanvasError('invalid', 'true or false', path='/cut')
+        try:
+            return reply(await asyncio.to_thread(dramas.reshoot, request.match_info['production'], request.match_info['shot'],
+                                                 press_key(body), cut=cut))
+        except JobError as error:
+            return refused(error)
+
+    @routes.post(PREFIX + '/productions/{production}/shots/{shot}/choose')
+    @guarded(True)
+    async def production_choose(request, body):
+        try:
+            return reply(await asyncio.to_thread(dramas.choose, request.match_info['production'], request.match_info['shot'],
+                                                 body.get('version'), press_key(body)))
+        except JobError as error:
+            return refused(error)
+
+    def number(request, name, default, low, high):
+        raw = request.query.get(name)
+        if raw is None or raw == '':
+            return default
+        if not raw.isdigit() or not low <= int(raw) <= high:
+            raise CanvasError('invalid', 'a whole number from %d to %d' % (low, high), path='/' + name)
+        return int(raw)
+
+    def text(request, name, most=200):
+        value = request.query.get(name) or None
+        if value is not None and len(value) > most:
+            raise CanvasError('invalid', 'text of up to %d characters' % most, path='/' + name)
+        return value
+
+    def input_root():
+        if output_root is not None:
+            return Path(output_root).parent / 'input'
+        from . import host
+        return host.folders().get_input_directory()
+
+    @routes.get(PREFIX + '/shelves/works')
+    @guarded(False)
+    async def shelf_works(request, body):
+        kind = request.query.get('kind') or 'video'
+        limit = number(request, 'limit', SHELF_PAGE, 1, SHELF_MOST)
+        if kind == 'image':
+            page = await asyncio.to_thread(images_page, input_root(), offset=number(request, 'before', 0, 0, 10**7), limit=limit)
+            page['next'] = None if page['next'] is None else str(page['next'])
+            return reply(page)
+        if kind == 'all':
+            # The rail's All: videos and pictures together by when each was made (all_page).
+            try:
+                page = await asyncio.to_thread(all_page, root(), input_root(), before=request.query.get('before') or None, limit=limit,
+                                               q=text(request, 'q'))
+            except ValueError:
+                raise CanvasError('invalid', 'a cursor from the previous page', path='/before') from None
+            return reply(page)
+        if kind != 'video':
+            raise CanvasError('invalid', 'video, image or all', path='/kind')
+        favorite = request.query.get('favorite')
+        if favorite not in (None, '', 'true', 'false'):
+            raise CanvasError('invalid', 'true or false', path='/favorite')
+        try:
+            page = await asyncio.to_thread(works_page, root(), before=request.query.get('before') or None, limit=limit,
+                                           favorite=None if not favorite else favorite == 'true', q=text(request, 'q'))
+        except ValueError:
+            raise CanvasError('invalid', 'a cursor from the previous page', path='/before') from None
+        return reply(page)
+
+    @routes.get(PREFIX + '/shelves/cast')
+    @guarded(False)
+    async def shelf_cast(request, body):
+        kind = request.query.get('kind') or None
+        if kind is not None and kind not in CAST_KINDS:
+            raise CanvasError('invalid', ', '.join(CAST_KINDS), path='/kind')
+        return reply(await asyncio.to_thread(cast_page, getattr(jobs(), 'cast', None), kind=kind, q=text(request, 'q'),
+                                             limit=number(request, 'limit', SHELF_MOST, 1, SHELF_MOST)))
+
+    @routes.get(PREFIX + '/shelves/media')
+    @guarded(False)
+    async def shelf_media(request, body):
+        kind = request.query.get('kind') or None
+        if kind is not None and kind not in ('video', 'audio'):
+            raise CanvasError('invalid', 'video or audio', path='/kind')
+        page = await asyncio.to_thread(media_page, root(), kind=kind, offset=number(request, 'before', 0, 0, 10**7),
+                                       limit=number(request, 'limit', SHELF_PAGE, 1, SHELF_MOST))
+        page['next'] = None if page['next'] is None else str(page['next'])
+        return reply(page)
+
+    loop = getattr(server, 'loop', None)
+    if loop is not None:
+        try:
+            loop.create_task(dramas.watch())
+        except RuntimeError:
+            log.debug('[FreeVideo] Production canvases follow their productions only when opened', exc_info=True)
+    return bridge

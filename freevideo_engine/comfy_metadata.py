@@ -339,18 +339,14 @@ def register():
     """Earlier videos get their workflow only when the user confirms it in Creations."""
     import asyncio
     from aiohttp import web
-    import folder_paths
-    from server import PromptServer
+    from . import host
+    folder_paths = host.folders()
     from .monitoring import save
-    server = PromptServer.instance
+    server = host.server()
     if server is None or getattr(server, '_freevideo_workflow_backfill', False):
         return
     server._freevideo_workflow_backfill = True
-    try:
-        from comfy.cli_args import args
-        disabled = bool(args.disable_metadata)
-    except (ImportError, AttributeError):
-        disabled = False
+    disabled = bool(getattr(getattr(server, 'args', None), 'disable_metadata', False))
 
     def run(output):
         try:

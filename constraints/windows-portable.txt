@@ -1,4 +1,4 @@
-# Native Windows portable runtime, including pinned ComfyUI dependencies.
+# Native Windows portable runtime.
 # Diffusers is built from the patched source in dependencies.json, never PyPI.
 accelerate==1.14.0
 aiohappyeyeballs==2.7.1
@@ -17,11 +17,6 @@ cffi==2.1.1
 charset-normalizer==3.5.1
 click==8.5.0
 colorama==0.4.6
-comfy-aimdo==0.5.3
-comfy-angle==0.1.1
-comfy-kitchen==0.2.33
-comfyui-embedded-docs==0.5.11
-comfyui-frontend-package==1.51.10
 cryptography==50.0.1
 diffusers==0.40.0.dev0
 einops==0.8.2

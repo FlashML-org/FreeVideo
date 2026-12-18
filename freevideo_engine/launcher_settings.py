@@ -69,7 +69,8 @@ def sanitize(value):
     extra = value.get('extra_model_dirs', []) if isinstance(value, dict) else []
     value = plain_data(value) if isinstance(value, dict) else {}
     result = {k: value[k] for k in TEXT if isinstance(value.get(k), str)}
-    for key in ('separate', 'new_comfy', 'sampling_caches', 'lan_access', 'image_model', 'prompt_model', 'prompt_hint_dismissed'):
+    for key in ('separate', 'new_comfy', 'sampling_caches', 'lan_access', 'image_model', 'prompt_model', 'prompt_hint_dismissed',
+                'auto_update', 'auto_update_asked'):
         if type(value.get(key)) is bool:
             result[key] = value[key]
     if value.get('model_method') in ('auto', 'manual', 'reuse'):
@@ -250,10 +251,11 @@ class Store:
         # A launcher form opened before a node-panel save does not own this
         # field. Preserve its current value when other preferences are saved.
         values = dict(values)
-        if 'extra_model_dirs' not in values:
-            current = self.read()
-            if 'extra_model_dirs' in current:
-                values['extra_model_dirs'] = current['extra_model_dirs']
+        for key in ('extra_model_dirs', 'auto_update', 'auto_update_asked'):
+            if key not in values:
+                current = self.read()
+                if key in current:
+                    values[key] = current[key]
         payload = sanitize(dict(values, language=language, installation=selection,
                                 setup=setup, saved_at_ns=time.time_ns()))
         failures, written = [], []
@@ -279,6 +281,17 @@ class Store:
             self.write_locked(saved, language, saved.get('installation'), saved.get('setup'))
         return language
 
+    def save_auto_update(self, on=None, asked=None):
+        """Whether updates install by themselves, and whether the one question about it has been answered."""
+        with self.exclusive():
+            saved = self.read()
+            for key, value in (('auto_update', on), ('auto_update_asked', asked)):
+                if type(value) is bool:
+                    saved[key] = value
+            self.write_locked(saved, saved.get('language', default_language()),
+                              saved.get('installation'), saved.get('setup'))
+        return auto_update_setting(saved)
+
     def save_model_directories(self, values):
         from .local_models import directory_choices
         choices = directory_choices(values)
@@ -288,6 +301,16 @@ class Store:
             self.write_locked(saved, saved.get('language', default_language()),
                               saved.get('installation'), saved.get('setup'))
         return choices
+
+
+def auto_update_setting(saved=None):
+    """{'on': bool, 'asked': bool}: updates install by themselves unless turned off; asked says the one question
+    about it has been shown."""
+    try:
+        saved = model_directory_store().read() if saved is None else saved
+    except (OSError, RuntimeError, ValueError, TypeError):
+        saved = {}
+    return dict(on=saved.get('auto_update') is not False, asked=saved.get('auto_update_asked') is True)
 
 
 def model_directory_store():

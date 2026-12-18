@@ -29,7 +29,7 @@ const query = new URLSearchParams(globalThis.location?.search || '');
 const t = translator(isChinese());
 const pick = value => Array.isArray(value) ? t(...value) : value;
 
-export const SHOW_DELAY = 500, HIDE_DELAY = 100, WARM_FOR = 700, GAP = 8, MARGIN = 8, LONG_PRESS = 500, MAX_WIDTH = 320;
+export const SHOW_DELAY = 500, HIDE_DELAY = 100, WARM_FOR = 700, GAP = 8, MARGIN = 8, LONG_PRESS = 500, MAX_WIDTH = 320, WIDE_WIDTH = 360;
 // A list of file paths (data-fv-tip-lines) is wider.
 const LIST_MAX_WIDTH = 480;
 const timing = {show: SHOW_DELAY, hide: HIDE_DELAY, warm: WARM_FOR};
@@ -363,11 +363,29 @@ function position(element) {
     if (!rect.width && !rect.height) return false;
     // Measure the real card: open but invisible, at the corner, at its final width limit.
     box.style.visibility = 'hidden'; box.style.left = '0px'; box.style.top = '0px';
-    box.style.maxWidth = `${Math.min(box.dataset.lines === undefined ? MAX_WIDTH : LIST_MAX_WIDTH, innerWidth - 2 * MARGIN)}px`;
+    // A wide tip (a whole device name) may take more room and keeps to the right edge of what it describes.
+    const wide = element.closest?.('[data-fv-tip-wide]');
+    box.toggleAttribute('data-wide', Boolean(wide));
+    // Its name breaks at " · " only: each part stays whole unless it is longer than a line by itself.
+    const named = box.querySelector('.fv-tip-name');
+    if (wide && named && !named.querySelector('.fv-tip-part')) {
+        const parts = named.textContent.split(' · ');
+        named.replaceChildren(...parts.flatMap((part, index) => {
+            const piece = document.createElement('span'); piece.className = 'fv-tip-part';
+            piece.textContent = index < parts.length - 1 ? `${part} ·` : part;
+            return index < parts.length - 1 ? [piece, ' '] : [piece];
+        }));
+    }
+    box.style.maxWidth = `${Math.min(wide ? WIDE_WIDTH : box.dataset.lines === undefined ? MAX_WIDTH : LIST_MAX_WIDTH, innerWidth - 2 * MARGIN)}px`;
     box.dataset.open = 'true';
     const size = box.getBoundingClientRect();
     placedSize = `${size.width}x${size.height}`;
     const place = placeTip(rect, {width: size.width, height: size.height}, {width: innerWidth, height: innerHeight}, surroundings(element));
+    // Kept to the right edge of what it describes; when that would run off the window's left, to its left edge instead.
+    if (wide && (place.side === 'above' || place.side === 'below')) {
+        const from = rect.right - size.width >= MARGIN ? rect.right - size.width : rect.left;
+        place.left = Math.max(MARGIN, Math.min(from, innerWidth - size.width - MARGIN));
+    }
     box.style.left = `${place.left}px`; box.style.top = `${place.top}px`; box.dataset.side = place.side;
     box.style.visibility = '';
     return true;

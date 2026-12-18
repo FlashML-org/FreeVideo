@@ -38,8 +38,8 @@ MESSAGES = {
                     '这台 Mac 的内存不足 16 GB，无法生成图片。'),
     'busy_video': ('A video is generating. Try again when it finishes.',
                   '视频正在生成，完成后再试。'),
-    'busy': ('The image queue is full. Wait for the earlier images to finish, then try again.',
-            '等待生成的图片已满，请等前面的图片完成后再试。'),
+    'busy': ('Another image task is running. Wait for it to finish, then try again.',
+            '还有图片任务在进行，完成后再试。'),
     'pack_missing': ('Download the image model in the launcher first.',
                     '请先在启动器中下载图片模型。'),
     'model_unavailable': ('The chosen image model needs an NVIDIA graphics card, which this computer does not have. Use Qwen-Image 2.1 instead.',
@@ -70,8 +70,8 @@ MESSAGES = {
                     '随机种子无效。请清空种子或改用较小的整数后重试。'),
     'too_many_images': ('There are more reference images than the chosen model supports. Remove some and try again.',
                        '参考图超过所选模型支持的数量。请减少参考图后重试。'),
-    'output_unwritable': ('The folder that keeps the images cannot be written (freevideo-image in the ComfyUI input folder). Check that it exists, is writable and has no file of the same name, then try again.',
-                         '无法写入保存图片的文件夹（ComfyUI 的 input 目录下的 freevideo-image）。请确认该目录存在、可写，且没有同名文件，然后重试。'),
+    'output_unwritable': ('The folder that keeps the images cannot be written (freevideo-image in FreeVideo’s input folder). Check that it exists, is writable and has no file of the same name, then try again.',
+                         '无法写入保存图片的文件夹（FreeVideo 的 input 目录下的 freevideo-image）。请确认该目录存在、可写，且没有同名文件，然后重试。'),
     'invalid_media': ('This image cannot be read or is larger than 4096×4096 pixels. Choose another image.',
                      '这张图片无法读取，或超过 4096×4096 像素。请换一张图片。'),
     'invalid_points': ('Choose 1 to 16 points inside the image, with at least one to select (1 selects, 0 excludes).',
@@ -299,8 +299,6 @@ class Context:
         # The part of the text stage spent loading the text encoder: when it began, and the seconds so far.
         self.encoder_load_since = None
         self.encoder_load_seconds = None
-        # ComfyUI's own models this request unloaded before its worker started (comfy_residency.release_native).
-        self.native_release = None
         # Readings taken every few seconds while the worker runs (service.MemorySampler): numbers and fixed words only.
         self.memory_sampler = None
         self.update_request(value)
@@ -452,10 +450,6 @@ class Context:
             seconds = (seconds or 0.) + max(0., self.timing.clock() - since)
         if seconds is not None:
             service['text_encoder_load_seconds'] = round(seconds, 3)
-        released = self.native_release
-        if isinstance(released, dict):
-            service['comfy_models_released'] = {key: released[key] for key in
-                ('models', 'reserved_bytes', 'reserved_after_bytes', 'released') if type(released.get(key)) in (int, bool)}
         # Numbers and fixed words only, taken by the service when it saw the worker end.
         reading = clean_reading(getattr(error, 'exit_reading', None))
         if reading:

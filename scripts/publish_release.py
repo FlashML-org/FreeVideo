@@ -140,7 +140,7 @@ OFFLINE_MODELSCOPE = 'https://modelscope.cn/models/BowenXue/FreeVideo-releases/t
 def stable_body(builds, tag):
     # Visitors come to download: the files come first, then what changed.
     rows = [LOGO, '## Download / 下载', ''] + downloads(PAGE + '/releases/download/' + tag + '/', builds)
-    rows += ['**Windows:** run FreeVideo.exe, choose an existing ComfyUI folder or install a new one, then click '
+    rows += ['**Windows:** run FreeVideo.exe, choose where to install, then click '
              '**Install & launch**. Offline packages are on [Quark](https://pan.quark.cn/s/c51235b84618) and [ModelScope](%s).' % OFFLINE_MODELSCOPE,
              '',
              '**macOS:** open the DMG and drag FreeVideo.app into Applications. If macOS asks you to confirm the first '
@@ -149,7 +149,7 @@ def stable_body(builds, tag):
              '**Linux:** make the AppImage executable (`chmod +x FreeVideo-Linux-x86_64.AppImage`) and open it, as on '
              'Windows. On a server or from a terminal, see [Linux](%s/blob/main/docs/Linux.md).' % PAGE,
              '',
-             '**Windows：** 运行 FreeVideo.exe，选择已有的 ComfyUI 或安装新的 ComfyUI，点击 **安装并启动**。'
+             '**Windows：** 运行 FreeVideo.exe，选择安装位置，点击 **安装并启动**。'
              '离线包见[夸克网盘](https://pan.quark.cn/s/c51235b84618)或[魔搭](%s)。' % OFFLINE_MODELSCOPE,
              '',
              '**macOS：** 打开 DMG，将 FreeVideo.app 拖入「应用程序」。首次打开如需确认，请参考'

@@ -1,0 +1,1 @@
+.fv-copy-ghost{pointer-events:none;position:fixed;top:0;left:0}.fv-copy-ghost>div{box-sizing:border-box;border:1px dashed var(--fv-ink);position:fixed;top:0;left:0;overflow:hidden}.fv-copy-ghost img{object-fit:cover;opacity:.5;width:100%;height:100%;display:block}.fv-stage.fv-copying,.fv-stage.fv-copying *{cursor:copy!important}

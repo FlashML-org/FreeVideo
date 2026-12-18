@@ -56,8 +56,6 @@ class PageCheck:
             lines += ['- ' + p for p in problems] or ['- ' + t('No details were sent.', '页面没有发送详情。')]
             if report.get('agent'):
                 lines.append(t('Browser: ', '浏览器：') + str(report['agent']))
-            if report.get('frontend'):
-                lines.append(t('ComfyUI frontend: ', 'ComfyUI 前端：') + str(report['frontend']))
             return '\n'.join(lines)
         now = time.monotonic() if now is None else now
         if not report.get('state') and opened_at is not None and now - opened_at >= SILENT_AFTER:

@@ -8,7 +8,7 @@ FreeVideo runs on x86_64 Linux with an NVIDIA GPU and driver 580 or newer. On a 
 
 1. [Download FreeVideo-Linux-x86_64.AppImage](https://github.com/FlashML-org/FreeVideo/releases/latest/download/FreeVideo-Linux-x86_64.AppImage).
 2. Make it executable, either in the file's properties (**Allow executing file as program**) or with `chmod +x FreeVideo-Linux-x86_64.AppImage`, then open it.
-3. Choose a folder for a new installation, or an existing ComfyUI, and click **Install & launch**. ComfyUI opens in the browser with the FreeVideo workspace.
+3. Choose a folder for the installation (to reuse models downloaded before, choose **Reuse models**), and click **Get started**. FreeVideo opens in the browser; models are downloaded when they are first needed.
 
 FreeVideo then appears in the application menu and on the desktop, and later versions update the launcher by themselves, as on Windows. The AppImage needs a distribution from 2022 or newer (Ubuntu 22.04, Debian 12, Fedora 36, RHEL 9 or later); on older systems, use the terminal installation below. If the computer lacks Git or a C++ compiler, FreeVideo downloads its own copies during the installation, without administrator rights.
 
@@ -19,22 +19,22 @@ git clone https://github.com/FlashML-org/FreeVideo.git && cd FreeVideo
 ./setup.sh
 ```
 
-Setup checks the GPU, memory and disk, shows the plan, and after you confirm it installs the runtime, the models and ComfyUI. It then starts ComfyUI and opens FreeVideo in the browser. Everything stays in the FreeVideo folder.
+Setup checks the GPU, memory and disk, shows the plan, and after you confirm it installs the runtime and the models. It then starts FreeVideo's service and opens FreeVideo in the browser. Everything stays in the FreeVideo folder.
 
-Afterwards, type `freevideo` in any terminal to open FreeVideo again. ComfyUI keeps running in the background until you stop it:
+Afterwards, type `freevideo` in any terminal to open FreeVideo again. FreeVideo keeps running in the background until you stop it:
 
 | Command | What it does |
 | --- | --- |
-| `freevideo` | Open FreeVideo; starts ComfyUI first if it is not running |
+| `freevideo` | Open FreeVideo; starts its service first if it is not running |
 | `freevideo status` | Show whether it runs, and its address |
-| `freevideo stop` | Stop ComfyUI; while a video is generating, only with `--force` |
-| `freevideo restart` | Restart ComfyUI |
+| `freevideo stop` | Stop the FreeVideo service; while a video is generating, only with `--force` |
+| `freevideo restart` | Restart the FreeVideo service |
 
-After `git pull`, `freevideo` restarts ComfyUI with the update; while a video is generating it leaves ComfyUI running and asks you to restart later. ComfyUI uses port 8188, or the next free one if another program has it; `freevideo open --port 8190` chooses another.
+After `git pull`, `freevideo` restarts the service with the update; while a video is generating it leaves it running and asks you to restart later. The service uses port 8188, or the next free one if another program has it; `freevideo open --port 8190` chooses another.
 
 ## Server: use FreeVideo from another computer
 
-On a server without a desktop, setup ends by printing the address and an SSH command. ComfyUI only accepts connections from the server itself, so other computers reach it through an SSH tunnel. On your own computer, run:
+On a server without a desktop, setup ends by printing the address and an SSH command. FreeVideo only accepts connections from the server itself, so other computers reach it through an SSH tunnel. On your own computer, run:
 
 ```bash
 ssh -N -L 8188:127.0.0.1:8188 you@server
@@ -54,7 +54,7 @@ To start FreeVideo with the server, add `--enable`; it becomes a systemd user se
 
 ## Command-line generation
 
-The engine also runs without ComfyUI:
+The engine can also run without the page:
 
 ```bash
 ./freevideo generate --prompt-file prompt.txt --out video.mp4
@@ -66,5 +66,5 @@ The engine also runs without ComfyUI:
 ## Troubleshooting
 
 - **The AppImage does not start.** Some systems lack FUSE. Run it with `--appimage-extract-and-run`, or install the `fuse3` package.
-- **ComfyUI does not start.** `freevideo status` names the last error. The logs are in the `launcher` folder of the installation (`service.log`, and `comfy-runs` for ComfyUI itself).
+- **FreeVideo does not start.** `freevideo status` names the last error. The logs are in the `launcher` folder of the installation (`service.log`, and `comfy-runs` for the service's own output).
 - **The address is in use.** Another program uses the port; start FreeVideo on another one with `freevideo open --port 8190`.

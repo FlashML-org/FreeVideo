@@ -75,7 +75,7 @@ def read(path):
                 raise ValueError('Invalid ' + field + ' entry')
             if field != 'references' and 'early_steps' in entry:
                 raise ValueError('early_steps is only allowed on video references')
-            allowed = ({'path', 'kind', 'early_steps', 'sound', 'guide', 'voice_only', 'keep_source_audio', 'use', 'range', 'segment'} if field == 'references'
+            allowed = ({'path', 'kind', 'early_steps', 'sound', 'guide', 'voice_only', 'keep_source_audio', 'use', 'range', 'segment', 'start'} if field == 'references'
                        else {'path', 'strength', 'alpha'})
             if set(entry) - allowed:
                 raise ValueError('Unknown ' + field + ' fields')
@@ -107,6 +107,11 @@ def read(path):
                         row['keep_source_audio'] = True
                 from .original_audio import fields
                 row.update(fields(entry))
+                if 'start' in entry:
+                    validate_start(entry)
+                    # 0 is the beginning, as before this field existed: not stored, same rows and cache key.
+                    if round(float(entry['start']), 3):
+                        row['start'] = round(float(entry['start']), 3)
             else:
                 if Path(row['path']).suffix.lower() != '.safetensors':
                     raise ValueError('LoRA requires safetensors; pickle adapters are not loaded')
@@ -232,6 +237,17 @@ def validate_keep_source_audio(row, path):
     from .guide_audio import has_audio
     if not has_audio(path):
         raise ValueError('keep_source_audio needs a guide clip with an audio stream')
+
+
+def validate_start(row):
+    """The second of a video or audio reference its used stretch begins at."""
+    value = row['start']
+    if row.get('kind') not in ('video', 'audio'):
+        raise ValueError('start is only allowed on video and audio references')
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1e9:
+        raise ValueError('Reference start must be a number of seconds, 0 or more')
+    if row.get('use') == 'original':
+        raise ValueError('Audio used as the soundtrack takes its part from range, not start')
 
 
 def reference_stages(media):

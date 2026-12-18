@@ -113,7 +113,7 @@ def page_views(description, kind='character'):
         raise ValueError('invalid_prompt')
     if kind not in ('character', 'setting', 'prop'):
         raise ValueError('invalid_request')
-    card = dict(name=description.strip()[:120], description=description.strip(), kind=kind)
+    card = dict(name=description.strip(), description=description.strip(), kind=kind)
     views = SETTING_VIEWS if kind == 'setting' else PROP_VIEWS if kind == 'prop' else VIEWS
     return dict(views=[dict(view=view, prompt=view_prompt(card, view), width=SIZES[view][0],
                             height=SIZES[view][1], from_front=uses_front(view)) for view in views])

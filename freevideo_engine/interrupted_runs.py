@@ -3,7 +3,10 @@
 Each video's run folder holds its record (comfy-request.json). A run that ended says how; one that was cut off still
 says 'starting' or 'running'. After ComfyUI starts, such a video of the creation panel gets its line in the finished-job
 record as interrupted, with the id of its diagnostic report, so the task list shows it and the report can be exported.
-Only ids, times and a fixed code go into that line.
+Only ids, times and a fixed code go into that line. A video already made and checked when the restart came (its record
+still says running but also that its file was saved and checked, and the file is there) gets its line as done, with its
+library id, never as interrupted. A record that says complete is never listed here: its line was written as it ended
+(and the finished-job record keeps only its last rows, so an old one without a line is not news).
 
 A picture (H3, Qwen) has no run folder of its own: while one is made, a folder under FreeVideo/.image-runs holds the
 same kind of record, the picture's report as it stood at the last stage, and the card's samples. It is removed when the
@@ -59,8 +62,23 @@ def _owner_alive(state, written):
         return False
 
 
+def _made(folder, state):
+    """Whether the run, cut off in its last steps, has its video in its folder, made: its record says the file was saved
+    and checked."""
+    if state.get('status') not in UNFINISHED or state.get('output_saved') is not True:
+        return False
+    output = state.get('output')
+    if not isinstance(output, str) or not output:
+        return False
+    try:
+        return os.stat(os.path.join(folder, os.path.basename(output.replace('\\', '/')))).st_size > 0
+    except OSError:
+        return False
+
+
 def _cut_off(folder, since, now):
-    """(id, report id, started) of the run in `folder` when it was cut off before `since`, else None."""
+    """(id, report id, started, kind, status, result) of the run in `folder` when it ended without its line before
+    `since`, else None. status: interrupted, or done (result: its library id) for a video made before the restart."""
     record = os.path.join(folder, RECORD)
     try:
         info = os.stat(record)
@@ -70,8 +88,12 @@ def _cut_off(folder, since, now):
             state = json.loads(stream.read(READ_BYTES))
     except (OSError, ValueError):
         return None
-    if not isinstance(state, dict) or state.get('status') not in UNFINISHED:
+    if not isinstance(state, dict):
         return None
+    kind = 'image' if state.get('kind') == 'image' else 'video'
+    if state.get('status') not in UNFINISHED:
+        return None
+    made = kind == 'video' and _made(folder, state)
     job = state.get('job')
     if not isinstance(job, dict) or job.get('origin') != 'page':
         return None
@@ -86,7 +108,9 @@ def _cut_off(folder, since, now):
         started = state.get('started_at') if state.get('kind') == 'image' else None
         if type(started) not in (int, float) or not started > 0:
             started = None
-    return identity, report, started, 'image' if state.get('kind') == 'image' else 'video'
+    if made:
+        return identity, report, started, kind, 'done', os.path.basename(os.path.dirname(folder)) + '/' + os.path.basename(folder)
+    return identity, report, started, kind, 'interrupted', None
 
 
 def _remove(folder):
@@ -151,13 +175,14 @@ def sweep(output_root, since):
         return 0
     known = {row['id'] for row in jobs_journal.read(root=root)}
     added = 0
-    for identity, report, started, kind in found:
+    for identity, report, started, kind, status, result in found:
         if identity in known:
             continue
         known.add(identity)
         # finished_at is when it was found: the task list shows lines from the last hours, and this one is news now.
-        jobs_journal.append(dict(id=identity, kind=kind, origin='page', status='interrupted', started_at=started,
-                                 finished_at=now, failure='engine_restarted', report=report), root=root)
+        row = dict(id=identity, kind=kind, origin='page', status=status, started_at=started, finished_at=now, report=report)
+        row.update(failure='engine_restarted') if status == 'interrupted' else row.update(result=result)
+        jobs_journal.append(row, root=root)
         added += 1
     return added
 

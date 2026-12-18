@@ -92,14 +92,10 @@ def oom_guard(kind, run, floor, *, server=None, steward=None, recognise=is_oom, 
             raise
         first = error
     if steward is None:
-        try:
-            from .steward import STEWARD as steward
-        except ImportError:   # the 0.6 line has no steward; the caller frees what it can itself
-            steward = None
+        from .steward import STEWARD as steward
     started = time.perf_counter()
     try:
-        if steward is not None:
-            steward.give_card(kind, server=server)
+        steward.give_card(kind, server=server)
     except BlockingIOError:
         raise first   # a video holds the card now; the caller waits as it always did
     except Exception:

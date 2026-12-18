@@ -1,4 +1,4 @@
-.fv-editor .fv-ed-adjust-host{grid-column:2;grid-row:2/5;justify-self:end;width:264px;min-height:0;overflow:auto;padding:12px;border-left:1px solid var(--fv-border);background:var(--fv-bg);z-index:8;scrollbar-width:thin;scrollbar-color:var(--fv-border) transparent}
+.fv-editor .fv-ed-adjust-host{grid-column:2;grid-row:2/5;justify-self:end;width:264px;min-height:0;overflow:auto;padding:12px;border-left:1px solid var(--fv-border);background:var(--fv-bg);z-index:8;scrollbar-width:thin;scrollbar-color:var(--fv-scroll) transparent}
 .fv-editor .fv-ed-library{background:var(--fv-bg)}
 .fv-ed-adjust{min-width:0}
 .fv-ed-adjust-status{margin:0 0 12px;color:var(--fv-muted);font-size:13px;line-height:1.6}

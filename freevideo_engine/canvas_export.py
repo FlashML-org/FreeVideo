@@ -1,0 +1,256 @@
+"""Export cards of a canvas as one .zip (canvas item 24).
+
+What a card exports is the file its current version shows (its object view's video, else its picture), as the page
+plays it from /view: a file under ComfyUI's output or input folder. A card with nothing to export (no result yet, a
+failed or running one, a text card, an import that has only a preview) is left out and named with its reason.
+
+The files go in the order they sit on the canvas, top to bottom and then left to right, named "{nn} {title}.{ext}",
+with manifest.json saying what each one is. The zip is written while it is sent (stored, not compressed: video and
+pictures are compressed already), never whole in memory, so an export holds any number of cards and bytes.
+An export names cards, or particular versions of them (item 14's review: several versions of one card); several
+versions of one card are told apart by the version after the title, and a version's review mark (its `flag` in the
+document) goes in the manifest.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import re
+import threading
+from urllib.parse import parse_qs, urlsplit
+import zipfile
+
+CHUNK = 1024 * 1024
+
+_UNSAFE = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]+')
+
+
+class ExportError(Exception):
+    def __init__(self, code, message, **fields):
+        super().__init__(message)
+        self.code, self.fields = code, fields
+
+
+def safe_name(text, fallback, *, most=80):
+    """A file name part from a title: no path separators, control or reserved characters, no dots or spaces at the
+    ends, at most `most` characters; `fallback` when nothing is left."""
+    value = _UNSAFE.sub(' ', text or '')
+    value = re.sub(r'\s+', ' ', value).strip(' .')
+    return value[:most].rstrip(' .') or fallback
+
+
+def served_file(url, roots):
+    """The file a /view address names (filename, subfolder, type output|input), inside that root; None otherwise."""
+    if not isinstance(url, str):
+        return None
+    parts = urlsplit(url)
+    if parts.path != '/view':
+        return None
+    query = parse_qs(parts.query)
+    root = roots.get((query.get('type') or [''])[0])
+    name, folder = (query.get('filename') or [''])[0], (query.get('subfolder') or [''])[0]
+    if root is None or not name:
+        return None
+    base = Path(root).resolve()
+    path = (base / folder / name).resolve()
+    if base not in path.parents or not path.is_file() or path.is_symlink():
+        return None
+    return path
+
+
+def current_ref(card):
+    versions = {v.get('id'): v.get('ref') for v in card.get('versions') or () if isinstance(v, dict)}
+    return versions.get(card.get('current')) if card.get('current') in versions else card.get('ref')
+
+
+def version_ref(card, version):
+    """The object of one version of a card (None: its current one, else its own); None when it has no such version."""
+    if version is None:
+        return current_ref(card)
+    return next((v.get('ref') for v in card.get('versions') or () if isinstance(v, dict) and v.get('id') == version), None)
+
+
+def chosen_items(document, items):
+    """[(card id, version or None)] of `items` ([{card, version?}]; None: every card's current version) that name a
+    card of the canvas, each once."""
+    table = cards_of(document)
+    if items is None:
+        return [(identity, None) for identity in table]
+    if not isinstance(items, list):
+        raise ExportError('invalid_items', 'items: a list of {card, version?}.')
+    found, seen = [], set()
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get('card'), str) or not isinstance(item.get('version', ''), str):
+            raise ExportError('invalid_items', 'items: a list of {card, version?}.')
+        key = (item['card'], item.get('version'))
+        if item['card'] in table and key not in seen:
+            seen.add(key)
+            found.append(key)
+    return found
+
+
+def version_flag(card, version):
+    """A version's review mark (item 14: 'pick' or 'reject'), kept on the version in the document; None without one."""
+    flag = next((v.get('flag') for v in card.get('versions') or () if isinstance(v, dict) and v.get('id') == version), None)
+    return flag if isinstance(flag, str) and flag else None
+
+
+def cards_of(document):
+    table = document.get('cards') or {}
+    return dict(table) if isinstance(table, dict) else {c['id']: c for c in table}
+
+
+def plan(document, items, views, roots):
+    """(entries, skipped): what an export of `items` holds, in canvas order (top to bottom, then left to right; a card's
+    versions in its own order). entries: [{card, version, flag (the version's review mark), file, path, bytes, view, ref, title}]; skipped:
+    [{card, version?, reason}] with reason no_result | not_ready | no_file."""
+    table = cards_of(document)
+    chosen = chosen_items(document, items)
+    rect = lambda c: table[c].get('rect') or {}
+    places = {}
+
+    def order(card, version):  # a card may hold any number of versions: read its list once
+        if card not in places:
+            places[card] = {v.get('id'): n for n, v in enumerate(table[card].get('versions') or ())}
+        return places[card].get(version, -1)
+    chosen.sort(key=lambda item: (rect(item[0]).get('y', 0), rect(item[0]).get('x', 0), item[0], order(item[0], item[1])))
+    found, skipped = [], []
+    for identity, version in chosen:
+        card = table[identity]
+        ref = version_ref(card, version)
+        view = views.get(ref) if ref else None
+        mark = dict(card=identity, **({'version': version} if version is not None else {}))
+        if not view:
+            skipped.append(dict(mark, reason='no_result'))
+            continue
+        if view.get('state') != 'done':
+            skipped.append(dict(mark, reason='not_ready'))
+            continue
+        path = served_file(view.get('video') or view.get('image'), roots)
+        if path is None:
+            skipped.append(dict(mark, reason='no_file'))
+            continue
+        shown = version if version is not None else card.get('current')
+        found.append(dict(card=identity, version=shown, flag=version_flag(card, shown), path=path,
+                          bytes=path.stat().st_size, view=view, ref=ref,
+                          title=(card.get('title') or view.get('title') or '').strip()))
+    several = {card for card, count in Counter(e['card'] for e in found).items() if count > 1}
+    digits = max(2, len(str(len(found))))
+    taken = set()
+    for number, entry in enumerate(found, 1):
+        stem = '%0*d %s' % (digits, number, safe_name(entry['title'], 'Card'))
+        if entry['card'] in several and entry['version']:
+            stem += ' ' + safe_name(entry['version'], '')
+        name = stem + entry['path'].suffix.lower()
+        while name.lower() in taken:  # two titles that clean to the same name (never after the number, kept safe)
+            stem += '_'
+            name = stem + entry['path'].suffix.lower()
+        taken.add(name.lower())
+        entry['file'] = name
+    return found, skipped
+
+
+def manifest(canvas, title, entries, skipped, document, *, now=None):
+    """What the zip holds, for a person or a tool reading it later."""
+    table = cards_of(document)
+    files = []
+    for entry in entries:
+        card, view = table[entry['card']], entry['view']
+        settings = card.get('settings') or {}
+        files.append({key: value for key, value in dict(
+            file=entry['file'], card=entry['card'], title=entry['title'] or None, type=card.get('type'),
+            version=entry['version'], ref=entry['ref'], flag=entry.get('flag'), prompt=settings.get('prompt') or None,
+            seconds=view.get('seconds'), width=view.get('width'), height=view.get('height'), bytes=entry['bytes']).items()
+            if value is not None})
+    when = (now or datetime.now(timezone.utc)).isoformat(timespec='seconds')
+    return dict(format='freevideo.canvas.export', version=1, canvas=canvas, title=title, exported_at=when, files=files,
+                skipped=skipped)
+
+
+class _Pipe:
+    """A file-like sink for zipfile that hands what it is given to `send` in chunks (no seeking: zipfile then writes
+    data descriptors after each file)."""
+
+    def __init__(self, send):
+        self.send, self.buffer, self.written = send, bytearray(), 0
+
+    def write(self, data):
+        self.buffer += data
+        self.written += len(data)
+        if len(self.buffer) >= CHUNK:
+            self.flush()
+        return len(data)
+
+    def tell(self):
+        return self.written
+
+    def flush(self):
+        if self.buffer:
+            self.send(bytes(self.buffer))
+            self.buffer = bytearray()
+
+    def seekable(self):
+        return False
+
+
+def write_zip(entries, info, send, *, stopped=lambda: False):
+    """Write the export to `send(bytes)`: the files in order, then manifest.json. `stopped()` ends it early (the page
+    went away)."""
+    pipe = _Pipe(send)
+    with zipfile.ZipFile(pipe, 'w', compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
+        for entry in entries:
+            if stopped():
+                return
+            member = zipfile.ZipInfo(entry['file'], date_time=_stamp(entry['path']))
+            member.compress_type = zipfile.ZIP_STORED
+            with open(entry['path'], 'rb') as source, archive.open(member, 'w', force_zip64=True) as target:
+                while True:
+                    block = source.read(CHUNK)
+                    if not block or stopped():
+                        break
+                    target.write(block)
+        archive.writestr('manifest.json', json.dumps(info, ensure_ascii=False, indent=2))
+    pipe.flush()
+
+
+def _stamp(path):
+    when = datetime.fromtimestamp(path.stat().st_mtime)
+    return (max(1980, when.year), when.month, when.day, when.hour, when.minute, when.second)
+
+
+def zip_name(name, title, now=None):
+    """The download's name: the page's own (the canvas's name and the date, in its language), else the canvas's title
+    and the date; always ending .zip."""
+    day = (now or datetime.now()).strftime('%Y-%m-%d')
+    stem = safe_name(name or '', '') or '%s %s' % (safe_name(title or '', 'Canvas'), day)
+    return stem if stem.lower().endswith('.zip') else stem + '.zip'
+
+
+def stream(entries, info, loop, queue):
+    """Write the zip on a worker thread, its chunks put on the loop's `queue` (an asyncio.Queue with a maxsize: the
+    thread waits while the page has not taken the last ones, so the zip is never held whole); None ends it, an
+    Exception says it failed. Returns an Event that stops the thread (the page went away)."""
+    import asyncio
+    stopped = threading.Event()
+
+    def put(item):
+        while not stopped.is_set():
+            waiting = asyncio.run_coroutine_threadsafe(queue.put(item), loop)
+            try:
+                waiting.result(timeout=1)
+                return
+            except TimeoutError:
+                if not waiting.cancel():  # it went in just as the wait ended: not again
+                    return
+
+    def work():
+        try:
+            write_zip(entries, info, put, stopped=stopped.is_set)
+            put(None)
+        except Exception as error:  # noqa: BLE001 - told to the route, which ends the download
+            put(error)
+
+    threading.Thread(target=work, name='canvas-export', daemon=True).start()
+    return stopped

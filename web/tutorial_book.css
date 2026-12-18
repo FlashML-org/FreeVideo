@@ -91,8 +91,10 @@ dialog.fv-book svg.fv-book-i.is-solid{fill:currentColor;stroke:none}
 .fv-book .fv-book-pair{display:grid;grid-template-columns:minmax(0,1fr) 20px minmax(0,1fr);align-items:center;gap:var(--fv-sp-8,8px)}
 .fv-book .fv-book-pair .fv-book-media,.fv-book .fv-book-quad figure,.fv-book .fv-book-tiles figure{border-radius:var(--fv-rad-sm,8px)}
 .fv-book .fv-book-to{display:grid;place-items:center;color:var(--fv-fg3)}
-.fv-book .fv-book-quad{display:grid;grid-template-columns:1fr 1fr;gap:var(--fv-sp-4,4px)}
+.fv-book .fv-book-quad{display:grid;grid-template-columns:repeat(6,1fr);gap:var(--fv-sp-4,4px)}
 .fv-book .fv-book-tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:var(--fv-sp-4,4px)}
+.fv-book .fv-book-quad figure{grid-column:span 3}
+.fv-book .fv-book-quad figure:first-child:nth-last-child(5),.fv-book .fv-book-quad figure:first-child:nth-last-child(5)~figure:nth-child(-n+3){grid-column:span 2}
 .fv-book :is(.fv-book-quad,.fv-book-tiles) figure{position:relative;margin:0;aspect-ratio:16/9;overflow:hidden;background:rgb(var(--fv-tint))}
 .fv-book .fv-book-tiles figure{aspect-ratio:3/4}
 .fv-book :is(.fv-book-quad,.fv-book-tiles) img{width:100%;height:100%;object-fit:cover;display:block}

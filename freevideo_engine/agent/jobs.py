@@ -25,13 +25,17 @@ import uuid
 from urllib.parse import parse_qs, urlsplit
 
 from . import spec as specs
-from . import schema, errors, assets
+from . import schema, errors, assets, restart
 from .length import limit_decides_parts, record_assumed, single_frame_limit
 from ..system import windows
 
 ACTIVE = ('waiting', 'queued', 'running', 'cancelling')
+OTHER_GPU = ('audio', 'encode', 'setup', 'other')  # dubbing registers as audio; music and separation yield
 CAST_AGAIN = 'POST /freevideo/agent/v1/cast/%s/generate to make the reference pictures again.'
 DONE = ('succeeded', 'failed', 'cancelled', 'interrupted')
+# The ways of running FreeVideo on this computer. One process runs one of them; a row the other one ran is taken
+# over at a restart (Jobs.switch_local), never left waiting for an executor that will not come back.
+LOCAL_EXECUTORS = ('comfy', 'engine')
 GPU_KINDS = ('vlm', 'enhance', 'image', 'music', 'stems', 'finish_sound', 'voice', 'voice_say')
 IMAGE_ERRORS = errors.IMAGE_ERRORS
 IMAGE_WAIT_ERRORS = ('busy', 'busy_video')
@@ -81,6 +85,17 @@ def user_stop_notice(row):
     return dict(cancelled_by='user', next=USER_STOP_NEXT) if stopped else {}
 
 
+def fast_files_ready():
+    """Whether the Fast level's files are downloaded and verified where the engine reads them (fast_pack.present).
+    True when that cannot be read here: the engine then names what is missing when the job starts."""
+    try:
+        from .. import fast_pack
+        return fast_pack.present(fast_pack.model_folder())
+    except Exception:
+        logging.getLogger(__name__).debug('The Fast level files could not be checked before queueing.', exc_info=True)
+        return True
+
+
 class JobError(Exception):
     def __init__(self, code, message, **details):
         super().__init__(message)
@@ -120,7 +135,7 @@ def single_block(spec, seconds=None):
     from ..chain_plan import PlanError, plan
     try:
         return plan(spec['seconds'] if seconds is None else seconds, max_frames=single_frame_limit(spec),
-                    continued=bool(spec.get('continue_from')))['single']
+                    continued=bool(spec.get('continue_from')), **specs.plan_options(spec))['single']
     except PlanError:
         return False  # Too long for one generation and it cannot be cut into parts: parts_problems says so.
 
@@ -243,7 +258,7 @@ def part_prompt_problems(spec, prefix=''):
     from ..chain_plan import PlanError, plan
     try:
         count = len(plan(spec['seconds'], max_frames=single_frame_limit(spec),
-                         continued=bool(spec.get('continue_from')))['blocks'])
+                         continued=bool(spec.get('continue_from')), **specs.plan_options(spec))['blocks'])
     except PlanError:
         return []  # parts_problems names the length.
     given = len(spec['part_prompts'])
@@ -269,15 +284,15 @@ def _continued_part_problem(seconds, chain):
 
 def length_problem(seconds, continued, prefix='', *, minimum=None, frames=None):
     """Suggest nearby whole-second lengths the same planner, device limit (`frames`) and minimum accept."""
-    from ..chain_plan import PlanError, plan
-    available = []
-    for candidate in range(max(1, int(seconds) - 30), int(seconds) + 31):
+    from ..chain_plan import MIN_TAIL_SECONDS, PlanError, plan
+
+    def fits(candidate):
         try:
             chain = plan(candidate, max_frames=frames, continued=continued)
         except PlanError:
-            continue
-        if not continued or not _continued_part_problem(candidate, chain):
-            available.append(candidate)
+            return False
+        return not continued or not _continued_part_problem(candidate, chain)
+    available = [s for s in range(max(1, int(seconds) - 30), int(seconds) + 31) if fits(s)]
     if minimum is not None and seconds >= minimum:
         minimum = None  # long enough on its own: the length only cannot be cut into parts that long
     nearby = [s for s in available if s < seconds][-2:] + [s for s in available if s > seconds][:2]
@@ -288,6 +303,10 @@ def length_problem(seconds, continued, prefix='', *, minimum=None, frames=None):
     problem = schema.diagnostic(prefix + '/seconds', allowed, seconds, nearest=nearby)
     if not nearby:
         problem['next'] = 'Try a smaller width and height.'
+    if minimum is None and not any(s >= seconds for s in available):
+        # Too long for this device at this size: the longest it does make, for pages to say in their own words.
+        longest = next((s for s in range(int(seconds), MIN_TAIL_SECONDS - 1, -1) if fits(s)), None)
+        problem.update(no_length=True) if longest is None else problem.update(most=longest)
     if minimum is not None:
         problem['message'] = ('Each continued part must be at least %d seconds. Make it longer. ' % minimum
                               + problem['message'])
@@ -304,7 +323,8 @@ def chain_after(spec, runner, earlier=(0, False)):
     of `earlier` (parts, short) it continues. The count parts_problems and the backend hold to the limit."""
     from ..chain_plan import FULL_PART_FRAMES, plan
     continued = bool(spec.get('continue_from'))
-    blocks = plan(spec['seconds'], max_frames=single_frame_limit(spec), continued=continued)['blocks']
+    blocks = plan(spec['seconds'], max_frames=single_frame_limit(spec), continued=continued,
+                  **specs.plan_options(spec))['blocks']
     parts, short = earlier if continued else (0, False)
     full = runner.full_part_frames if runner is not None else FULL_PART_FRAMES
     return parts + len(blocks), bool(short) or short_parts(blocks, continued, full)
@@ -333,7 +353,7 @@ def parts_problems(spec, runner, prefix='', *, editor=None, work=None, planned=N
     if editor is None:
         # Planning errors must not be swallowed by the source-depth fallback below.
         try:
-            chain = plan(spec['seconds'], max_frames=frames, continued=continued)
+            chain = plan(spec['seconds'], max_frames=frames, continued=continued, **specs.plan_options(spec))
         except PlanError:
             return [length_problem(spec['seconds'], continued, prefix, frames=frames)]
         if continued and _continued_part_problem(spec['seconds'], chain):
@@ -371,7 +391,7 @@ def parts_problems(spec, runner, prefix='', *, editor=None, work=None, planned=N
         # A length the planner refuses does not fit; a part that continues a video is at least MIN_PART_SECONDS.
         def fits(seconds):
             try:
-                blocks = plan(seconds, max_frames=frames, continued=continued)['blocks']
+                blocks = plan(seconds, max_frames=frames, continued=continued, **specs.plan_options(spec))['blocks']
             except ValueError:
                 return False
             return earlier + len(blocks) <= (short_limit if made_short or short_blocks(blocks) else limit)
@@ -381,7 +401,7 @@ def parts_problems(spec, runner, prefix='', *, editor=None, work=None, planned=N
             problem = schema.diagnostic(prefix + '/continue_from', 'a video of fewer than %d parts' % error.limit, None)
             got = 'a video of %d parts' % earlier
         else:
-            problem, got = schema.diagnostic(prefix + '/seconds', 'at most %d' % fit, spec['seconds']), None
+            problem, got = dict(schema.diagnostic(prefix + '/seconds', 'at most %d' % fit, spec['seconds']), most=fit), None
     message = problem['message'] if got is None else problem['message'].replace('received None', 'received ' + got)
     if isinstance(error, ChainShortPartsTooMany):
         # Say why, and which way out is open: the first frame is not locked when the audio is used as it is.
@@ -600,6 +620,23 @@ class _ReceiptWrites:
                 self.registered = False
 
 
+# Turn order: foreground (what the person just asked for) before background (batches) before draft. A job
+# without a priority (every Agent job, every job stored before priorities) is foreground, so on its own the
+# queue is first come, first served exactly as before. Within a tier, the stored order key, else the time.
+PRIORITIES = ('foreground', 'background', 'draft')
+
+
+def turn_key(row):
+    priority = row.get('priority')
+    rank = PRIORITIES.index(priority) if priority in PRIORITIES else 0
+    order = row.get('order')
+    return (rank, order if type(order) in (int, float) and math.isfinite(order) else row['created_at'], row['created_at'])
+
+
+GPU_ACTIVITY = dict(generate='video', image='image', image_edit='image', vlm='vlm', enhance='vlm', music='audio',
+                    stems='audio', finish_sound='audio', voice='audio', voice_say='audio')
+
+
 # A finished Agent task keeps what it asked for (prompts, lines, pictures, answers) only this long.
 RECORD_RETENTION = 30 * 24 * 3600
 _KEPT = ('id', 'kind', 'status', 'created_at', 'updated_at', 'started_at', 'finished_at', 'depends_on', 'parent', 'take')
@@ -633,16 +670,64 @@ def forget_record(row):
     return value
 
 
+def old_checks(activity, port):
+    """Put the old ways of telling the GPU is busy (ComfyUI's queue, the picture service, the prompt model) on a
+    register as its probes; returns their removers. The host adapter puts the same ones, by the same names, on the
+    server's register (gpu_probes.watch), so either may come first; each name is asked once. A process without
+    ComfyUI's queue (FreeVideo's own page service: port.has_queue() is False) has no queue to ask."""
+    queue = getattr(port, 'has_queue', None)
+    without = ('queue_busy',) if callable(queue) and not queue() else ()
+    return [activity.probe(kind, getattr(port, name), name=name)
+            for kind, name in (('video', 'queue_busy'), ('image', 'image_busy'), ('vlm', 'vlm_busy'))
+            if callable(getattr(port, name, None)) and name not in without]
+
+
 class Jobs:
-    def __init__(self, port, directory, *, clock=now):
+    # Defaults for a store made without __init__ (tests build one by hand): no feed listening, never paused.
+    # holds: a task's held mark is obeyed only while the queue feed (tasks/feed.py) is attached, which is also what
+    # can release it; without it (the task interface off) a task set aside earlier runs in its turn as before.
+    on_change = None
+    paused = False
+    holds = False
+
+    def __init__(self, port, directory, *, clock=now, activity=None, executors=(), executor=None):
         self.port = port
+        # What runs a dispatched generation (tasks/executor.py): ComfyUI, or `executor` (the engine executor when
+        # FreeVideo runs without ComfyUI); the store talks only to this.
+        from ..tasks.executor import ComfyExecutor
+        self.executor = executor if executor is not None else ComfyExecutor(self)
+        # Every executor by name; a row records the one that runs it ('comfy' when it says nothing).
+        self.executors = {self.executor.name: self.executor}
+        for executor in executors:   # other executors (a remote server), known before saved rows are read
+            self.executors[executor.name] = executor
+        for executor in self.executors.values():
+            if getattr(executor, 'owner', False) is None:   # an executor made before its job store (the engine)
+                executor.owner = self
+        # Who uses the GPU (tasks/activity.py): the executor's queue, the picture service and the prompt model are
+        # its probes, so the turns below are the ones they always were.
+        from ..tasks.activity import Activity
+        self.activity = activity if activity is not None else Activity()
+        # The old checks (ComfyUI's queue is the ComfyUI executor's), and every other executor on this computer's GPU
+        # (the engine); a remote server's queue is its own.
+        self._probes = old_checks(self.activity, port) + [
+            self.activity.probe('video', getattr(executor, 'at_work', executor.busy), name='executor:' + executor.name)
+            for executor in self.executors.values() if executor.local_gpu and not getattr(executor, 'comfy_rows', False)]
+        self._was_active = False
         self.ticks = 0
+        # The queue feed (tasks/feed.py) hears of every change here: on_change(row, or None for the queue as a
+        # whole), called on the changing thread, often under this queue's lock, so it must only take note.
+        # paused holds every waiting job back; a job with held set waits until it is released. Work already
+        # handed to the GPU or the CPU is never touched.
+        self.on_change = None
+        self.paused = False
         self.directory = Path(directory)
         self.clock = clock
         self.limit_record_root = None  # The installation folder, set by the server; None keeps no record.
         self.jobs = {}
         self.unreadable = 0
         self.lock = threading.RLock()
+        # Each chain's view as progress() last read it, for a read made while the runner writes a receipt.
+        self._chains_seen = {}
         self._receipts = _ReceiptWrites(self.directory) if windows() else None
         self.cpu = threading.Semaphore(1)
         # Optional executor hook: called as parent_allowed(row['parent']) before a
@@ -657,7 +742,23 @@ class Jobs:
         self.images = Images(self, self.directory.parent / 'images')
         from .whitebox import Whitebox
         self.whitebox = Whitebox(self.directory.parent / 'whitebox', port.output_root)
-        self.load()
+        # The job store's folder is shared by every FreeVideo process on this computer (ComfyUI, or FreeVideo's own
+        # page service): one of them owns it at a time (chain_lock), and only the owner loads, dispatches and takes
+        # over rows; the other answers that it cannot and tries again when asked.
+        from .. import chain_lock
+        if chain_lock.held_reason():
+            # Another process runs this computer's chains, so it runs the tasks too: never split the two between
+            # processes started at the same moment. Taken after the chains, when they are.
+            chain_lock.defer(self.directory, retry=self._take_ownership)
+            self.owned = False
+        else:
+            try:
+                chain_lock.acquire(self.directory, retry=self._take_ownership)
+                self.owned = True
+            except chain_lock.Held:
+                self.owned = False
+        if self.owned:
+            self.load()
         from .productions import Productions
         self.productions = Productions(self)
         from .cast import Cast
@@ -749,9 +850,11 @@ class Jobs:
         for row in records:
             if readable(row):
                 if row.get('status') == 'running' and row['kind'] in ('assemble', 'export', 'listen', 'voice_lines', 'image_edit') + GPU_KINDS:
-                    # This process restarted while the work ran in it; nothing continues it.
-                    self.finish(row, 'failed', error=dict(code='interrupted',
-                                message='ComfyUI restarted while this job ran; submit it again'), save=False)
+                    # The work ran in the process that stopped. Its request is whole, so it goes back in line
+                    # in its place; restart says when it ends instead.
+                    ended = restart.after_restart(row, self.clock(), self.port)
+                    if ended is not None:
+                        self.finish(row, ended[0], error=ended[1], save=False)
                 row['_restored'] = True
                 if row['kind'] == 'generate' and row['status'] in ACTIVE:
                     # Waiting, queued or running when the process restarted: this process runs it
@@ -765,14 +868,37 @@ class Jobs:
                 self.jobs[row['id']] = row
         self.unreadable = len(unreadable_batches) + len(unreadable_ids - self.jobs.keys())
         self.purge_records()
+        # Videos made, or waiting in their executor, when the process stopped: below they are read back, and the
+        # ones this restart interrupted continue by themselves afterwards.
+        # A page's video in parts is continued by the person, from the page or the task list.
+        stopped = {row['id']: row.get('started_at') for row in self.jobs.values()
+                   if row['kind'] == 'generate' and row['status'] in ('queued', 'running') and not row.get('page_chain')}
         for row in self.jobs.values():
-            if (row['kind'] != 'generate' or row['spec'].get('refine_from')
+            try:
+                self.switch_local(row)
+            except Exception as error:
+                self.poll_failure(row, error)
+        for row in self.jobs.values():
+            executor = self.executor_for(row) if row['kind'] == 'generate' else self.executor
+            if row['kind'] == 'generate' and self.own_run(row):
+                # Another executor's run (a remote server): ask it again after the restart; it may be unreachable
+                # now, which is waiting, never a failure decided here. Its second passes included.
+                recover, handle = getattr(executor, 'recover', None), self.run_handle(row)
+                if row['status'] not in DONE and callable(recover) and handle is not None:
+                    try:
+                        recover(handle)
+                    except Exception as error:
+                        self.log_poll_failure(row, error)
+                continue
+            # A second pass is read from ComfyUI's history as before, unless the canvas ran it (it ends here like any
+            # canvas run: ComfyUI's queue went with the restart).
+            if (row['kind'] != 'generate' or row['spec'].get('refine_from') and not row.get('adopted')
                     or row['status'] in DONE and not row.get('resume_pending')
                     or row.get('cancelled_in_jobs')):
                 continue
             try:
                 if row.get('chain_id') or row.get('chain_submission'):
-                    runner = self.port.chain_runner()
+                    runner = self.chain_runner()
                     if runner is not None and not row.get('chain_id'):
                         with runner.lock:
                             record = next((r for r in runner.records.values()
@@ -786,6 +912,11 @@ class Jobs:
                         'Generation stopped before its chain receipt could be recovered.',
                         'POST /freevideo/agent/v1/jobs/%s/resume to continue this job.' % row['id'],
                         retryable=True).view(), save=False)
+                elif row['status'] in ('queued', 'running', 'cancelling') and row.get('adopted'):
+                    # A canvas run belongs to the ComfyUI that restarted: nothing of it is kept to continue.
+                    self.finish(row, 'interrupted', error=chain_error('canvas_interrupted',
+                        'The generation service restarted during this run, and nothing from it was kept.',
+                        'Run it again.', retryable=False).view(), save=False)
                 elif row['status'] in ('queued', 'running', 'cancelling'):
                     self.finish(row, 'interrupted', error=chain_error('interrupted',
                         'This generation has no durable chain receipt.',
@@ -793,6 +924,19 @@ class Jobs:
                         retryable=True).view(), save=False)
             except Exception as error:
                 self.poll_failure(row, error)
+        for identity, running_since in stopped.items():
+            row = self.jobs[identity]
+            if not restart.video_again(row):
+                continue
+            try:
+                count = row.get('restarts', 0)
+                # Keys are one namespace for every job: this one is the job's and this restart's.
+                self.resume(identity, key='restart-%s-%d' % (identity, count + 1))
+                row = self.jobs[identity]
+                row.update(restarts=count + 1, restarted=dict(at=self.clock(), running_since=running_since))
+                self.save(row)
+            except Exception as error:  # it stays interrupted, with the resume it offers
+                self.log_poll_failure(row, error)
         for row in self.jobs.values():
             if row.get('_restored'):
                 row.pop('_restored')
@@ -800,10 +944,27 @@ class Jobs:
                     self.save(row)
                 except OSError as error:
                     self.log_poll_failure(row, error)
+        # A run that ended while this process was stopping may not have been given back to its executor
+        # (the result was kept first): give it back now. Only rows of a non-ComfyUI executor note this.
+        for row in list(self.jobs.values()):
+            if row['status'] in DONE and 'run' in row and row.get('released_at') is None:
+                try:
+                    self.release_run(row)
+                except Exception as error:  # the executor may be unreachable now; the next start tries again
+                    self.log_poll_failure(row, error)
+
+    def changed(self, row=None):
+        hook = self.on_change
+        if hook is not None:
+            try:
+                hook(row)
+            except Exception:  # noqa: BLE001 - a listener never fails the change it hears of
+                logging.getLogger(__name__).warning('A queue change listener failed', exc_info=True)
 
     def save(self, row):
         from .. import private_store
         from ..private_refs import uses
+        self.changed(row)
         if self._receipts is not None:
             with self.lock, private_store.LOCK:
                 self._receipts.save(row)
@@ -825,7 +986,20 @@ class Jobs:
         if self._receipts is not None:
             self._receipts.retry()
 
+    def leave_activity(self):
+        """Leave a shared activity register: take out this queue's old busy checks and end what it registered."""
+        while self._probes:
+            self._probes.pop()()
+        for row in self.rows():
+            self.release_gpu(row)
+
     def close(self):
+        self.leave_activity()
+        if getattr(self, 'owned', False):
+            # Another FreeVideo process (or a store made again in this one) may own the folder from now on.
+            from .. import chain_lock
+            chain_lock.release(self.directory)
+            self.owned = False
         self.productions.close()
         if self._receipts is not None:
             self._receipts.close()
@@ -836,6 +1010,14 @@ class Jobs:
             self.save(row)
 
     def finish(self, row, status, *, result=None, error=None, save=True):
+        try:
+            self._finish(row, status, result=result, error=error, save=save)
+        finally:
+            # Only once the row reads as ended: a registration racing this finish either came first (and is
+            # ended here) or sees the end and registers nothing (hold_gpu). Never a token left behind.
+            self.release_gpu(row)
+
+    def _finish(self, row, status, *, result=None, error=None, save=True):
         if error is not None:
             error = errors.capture_other_usage(error)
             code = error.get('code', 'internal_error')
@@ -889,8 +1071,24 @@ class Jobs:
             row['error'] = error
         else:
             row.pop('error', None)
+        if status == 'succeeded' and row['kind'] == 'generate':
+            self.keep_recipe(row)
         if save:
             self.save(row)
+
+    def keep_recipe(self, row):
+        """The work a generate job saved says how it was made (recipe.json beside the video, recipe.py). Not part of
+        the job's result: a work without a recipe is still a work."""
+        def work_of(identity):
+            return ((self.jobs.get(identity) or {}).get('result') or {}).get('library_id')
+
+        def text_of(identity):
+            return ((self.jobs.get(identity) or {}).get('result') or {}).get('text')
+        try:
+            from ..recipe import remember
+            return remember(self.port.output_root, row, work_of=work_of, text_of=text_of)
+        except Exception:  # noqa: BLE001
+            return None
 
     # Privacy: a conversation's finished jobs go with it, and the prompt and pictures of a job whose work was deleted
     # for good go with the work. Running and waiting jobs are never touched.
@@ -1095,9 +1293,11 @@ class Jobs:
                 assumed_single_seconds=single_seconds(None), requested_seconds=longest['seconds'],
                 width=longest['width'], height=longest['height'], jobs=len(unknown)))
 
-    def submit_request(self, value, *, client=None, key=None, parent=None, editor=None):
+    def submit_request(self, value, *, client=None, key=None, parent=None, editor=None, priority=None):
         batch = isinstance(value, dict) and 'jobs' in value
-        schema.validate(schema.batch_schema(local=True) if batch else schema.job_schema(local=True), value)
+        if priority is not None and priority not in PRIORITIES:
+            raise JobError('invalid_request', 'priority is one of %s' % ', '.join(PRIORITIES))
+        schema.validate(schema.batch_schema.shared(local=True) if batch else schema.job_schema.shared(local=True), value)
         schema.preflight_submission(value)
         if key is not None or value.get('ref') is not None:
             with self.lock:
@@ -1134,7 +1334,7 @@ class Jobs:
                         problems.append(schema.diagnostic(prefix + '/after', 'existing jobs or earlier batch refs', dependency))
                 problems.extend(original_audio_problems(normalized, self.port.input_root, prefix, editor=editor))
                 problems.extend(continuation_problems(normalized, prefix, editor=editor))
-                problems.extend(parts_problems(normalized, self.port.chain_runner(), prefix, editor=editor,
+                problems.extend(parts_problems(normalized, self.chain_runner(), prefix, editor=editor,
                                                work=self.continued_work(normalized),
                                                planned=self.planned_parts(normalized, rows)))
                 problems.extend(cut_problems(normalized, normalized.get('seconds'), prefix, editor=editor))
@@ -1144,6 +1344,9 @@ class Jobs:
                     self.port.check(normalized)
                 except specs.SpecError as error:
                     problems.extend(schema.prefix_diagnostic(e, prefix) for e in error.errors)
+                if normalized.get('fast_mode') and not fast_files_ready():
+                    # The page offers the download when Fast is chosen; here the level would only fail when it starts.
+                    raise JobError('fast_not_ready', 'The Fast level files are not downloaded on this machine')
                 takes = raw.get('takes', 1)
                 for take in range(takes):
                     spec = deepcopy(normalized)
@@ -1156,8 +1359,13 @@ class Jobs:
                                started_at=None, finished_at=None, depends_on=spec['depends_on'],
                                request_id=errors.request_id())
                     rows.append(row)
+                    if spec['kind'] == 'generate' and not getattr(self.executor, 'comfy_rows', False):
+                        # Rows that name no executor are ComfyUI's (switch_local): others name theirs.
+                        row['executor'] = self.executor.name
                     if errors.SESSION.get():
                         row['session'] = errors.SESSION.get()
+                    if priority is not None:
+                        row['priority'] = priority
                     if parent is not None:
                         row['parent'] = deepcopy(parent)
                     if editor is not None:
@@ -1165,8 +1373,9 @@ class Jobs:
                         row['editor'] = deepcopy(editor)
                     if ref and take == 0:
                         names[ref] = row['id']
-            if len(rows) > 64:
-                problems.append(schema.diagnostic('/jobs', 'at most 64 jobs after expanding takes', len(rows)))
+            if len(rows) > schema.MAX_BATCH:
+                problems.append(schema.diagnostic('/jobs', 'at most %d jobs after expanding takes' % schema.MAX_BATCH,
+                                                  len(rows)))
             if problems:
                 raise specs.SpecError(problems)
             chains = [r for r in rows if r['kind'] == 'generate' and not r['spec'].get('refine_from')]
@@ -1187,8 +1396,56 @@ class Jobs:
                 self.session_open(rows[0]['session'])  # Deleting a conversation checks for work under this same lock.
             self.save_batch(rows)
             self.jobs.update({r['id']: r for r in rows})
+            self.changed()
         self.note_assumed_limits(source, rows)
         return rows, False
+
+    def adopt(self, prompt_id, node, spec, *, client):
+        """Record a generation that ComfyUI is already running (a run started from the canvas) as a job.
+
+        Nothing is dispatched: the existing generation poll follows the prompt to its end, so the run is listed,
+        kept on disk, cancelled by its own id and survives a restart as a record. A prompt that is already one
+        of these jobs returns that job. spec is for reading only and never submitted."""
+        with self.lock:
+            for row in self.jobs.values():
+                if (row.get('comfy') or {}).get('prompt_id') == prompt_id:
+                    return row
+            stamp = self.clock()
+            row = dict(id=specs.new_id(), kind='generate', status='running', spec=dict(spec, depends_on=[]),
+                       client=client, take=None, created_at=stamp, updated_at=stamp, started_at=stamp,
+                       queued_at=stamp, finished_at=None, depends_on=[], request_id=errors.request_id(),
+                       comfy=dict(prompt_id=prompt_id, node=node), adopted=True)
+            self.save_batch([row])
+            self.jobs[row['id']] = row
+            return row
+
+    def adopt_chain(self, chain_id, spec):
+        """Record a video a page makes in parts (the chain routes) as a job, one row for one chain.
+
+        Nothing is dispatched: the chain runner already has it, and the chain poll follows it to its end. A chain
+        that has its row returns that row, taken up again if the page continued a stopped video. spec is for
+        reading only and never submitted."""
+        with self.lock:
+            row = next((r for r in self.jobs.values() if r.get('chain_id') == chain_id), None)
+            if row is None:
+                stamp = self.clock()
+                row = dict(id=specs.new_id(), kind='generate', status='queued', spec=dict(spec, depends_on=[]),
+                           client='task:page', take=None, created_at=stamp, updated_at=stamp, started_at=None,
+                           queued_at=stamp, finished_at=None, depends_on=[], request_id=errors.request_id(),
+                           chain_id=chain_id, chain_submission='linked', page_chain=True)
+                self.save_batch([row])
+                self.jobs[row['id']] = row
+                self.changed(row)
+            elif row.get('page_chain') and row['status'] in DONE:
+                self.take_up(row)
+            return row
+
+    def take_up(self, row):
+        """A page's stopped video is going on: its row is unfinished again."""
+        for key in ('error', 'result', '_cancel', 'cancelled_by', 'cancel_requested', 'cancelled_in_jobs'):
+            row.pop(key, None)
+        self.touch(row, status='queued', started_at=None, finished_at=None, queued_at=self.clock(),
+                   attempt=row.get('attempt', 1) + 1)
 
     def get(self, identity):
         row = self.jobs.get(identity) if isinstance(identity, str) else None
@@ -1217,7 +1474,10 @@ class Jobs:
             if by == 'user':
                 # Save before contacting an executor, including jobs still being dispatched.
                 self.touch(row, cancelled_by='user')
-            if row['kind'] == 'generate' and not row['spec'].get('refine_from'):
+            if row['kind'] == 'generate' and self.own_run(row):
+                return self.cancel_run(row)
+            # A canvas run (adopt) has no chain: it is cancelled in ComfyUI below, like a second pass.
+            if row['kind'] == 'generate' and not row['spec'].get('refine_from') and not row.get('adopted'):
                 row['_cancel'] = True
                 row['cancel_requested'] = True
                 if row['status'] == 'waiting' or not row.get('chain_id'):
@@ -1241,10 +1501,15 @@ class Jobs:
                 row['_cancel'] = True
                 if row['status'] == 'waiting' and not row.get('_dispatching'):
                     self.finish(row, 'cancelled', error=dict(code='cancelled', message='Cancelled before it started'))
+                elif row['kind'] != 'generate':
+                    self.touch(row, cancel_requested=True)
                 return row
             row['_cancel'] = True
+            if row['kind'] != 'generate':
+                # Saved before the work is told: a process that stops first must not start it again.
+                self.touch(row, cancel_requested=True)
         if row['kind'] == 'generate' and row.get('comfy'):
-            state = self.port.cancel(row['comfy']['prompt_id'], row['comfy']['node'])
+            state = self.executor.cancel(row['comfy'])
             if state == 'cancelled':
                 self.finish(row, 'cancelled', error=dict(code='cancelled', message='Removed from the queue'))
         elif row['kind'] == 'image' and row.get('_image'):
@@ -1255,7 +1520,7 @@ class Jobs:
 
     def continuation_ready(self):
         """Whether this backend can make a video longer than one block."""
-        runner = self.port.chain_runner()
+        runner = self.chain_runner()
         if runner is None:
             return False
         if getattr(runner.host, 'fake', False):
@@ -1268,8 +1533,12 @@ class Jobs:
             raise continuation_unavailable()
 
     def require_runner(self):
-        runner = self.port.chain_runner()
+        runner = self.chain_runner()
         if runner is None:
+            from ..chain_lock import held_reason
+            if held_reason():
+                raise chain_error('chain_unavailable', held_reason(),
+                                  'Close the other FreeVideo, then retry.', retryable=True)
             raise chain_error('chain_unavailable', 'The continuous generation backend is unavailable.',
                               'Start FreeVideo with the continuous generation backend enabled, then retry.',
                               retryable=True)
@@ -1281,6 +1550,26 @@ class Jobs:
             return runner.get(identity)
         except KeyError:
             return runner.load(identity)
+
+    def seen_chain(self, identity):
+        """The chain's view for a read of how far it has come: read now, or, while another thread holds the runner
+        (it writes a chain's receipts to disk under that lock), the view last read, or None if there is none. A page
+        reading the queue never waits on a receipt being written. Read only: the view is shared with later reads.
+        Only a chain still at work is kept; one that has ended is read afresh."""
+        runner = self.require_runner()
+        if not runner.lock.acquire(blocking=False):
+            return self._chains_seen.get(identity)
+        try:
+            view = self.chain(identity)
+            self._chains_seen.pop(identity, None)
+            from ..chain_store import ACTIVE as CHAIN_ACTIVE
+            if view.get('state') in CHAIN_ACTIVE:
+                self._chains_seen[identity] = view
+                while len(self._chains_seen) > 64:
+                    self._chains_seen.pop(next(iter(self._chains_seen)), None)
+        finally:
+            runner.lock.release()
+        return view
 
     def missing_chain(self, row):
         row['resume_pending'] = False
@@ -1333,21 +1622,140 @@ class Jobs:
                 self.log_poll_failure(row, failure)
 
     def runner_busy(self):
-        runner = self.port.chain_runner()
+        runner = self.chain_runner()
         if runner is None:
             return False
         with runner.lock:
             return any(r['state'] in ('queued', 'running', 'cancelling') or r['output_state'] == 'joining'
                        for r in runner.records.values())
 
+    def _take_ownership(self):
+        with self.lock:
+            if not self.owned:
+                self.owned = True
+                self.load()
+
+    def require_owner(self):
+        """Raise not_ready (503) with the reason and the next step while another process owns the job store; tries
+        to take it over first."""
+        if self.owned:
+            return
+        from .. import chain_lock
+        chain_lock.retry()
+        if not self.owned:
+            raise chain_error('elsewhere', chain_lock.held_reason() or 'Another FreeVideo process runs these tasks.',
+                              chain_lock.NEXT, retryable=True)
+
+    def chain_runner(self, *, retry=True):
+        """The chain runner of this process's local executor: the engine's own (it runs the parts), else ComfyUI's
+        (the port's). One process runs one local way, and switch_local moves the other way's rows to it, so a chain
+        row is always read and resumed by the runner of the executor it names. retry=False: only the runner there is
+        now, without trying again for chains another process held (that try waits for any other thread's try)."""
+        def current():
+            runner = getattr(self.local_executor(), 'runner', None)
+            return runner if runner is not None else self.port.chain_runner()
+        runner = current()
+        if runner is None and retry:
+            from ..chain_lock import held_reason, retry
+            # Another process held the chains when this one started; it may have ended since.
+            if held_reason():
+                retry()   # another thread may have taken them over meanwhile: read again either way
+                runner = current()
+        return runner
+
+    def local_executor(self):
+        """The executor that runs generations on this computer's GPU in this process, or None."""
+        if self.executor.local_gpu:
+            return self.executor
+        return next((executor for executor in self.executors.values() if executor.local_gpu), None)
+
+    def switch_local(self, row):
+        """At a restart: a generation the other local way of running FreeVideo ran (ComfyUI or the engine, the one
+        this process does not run) moves to this process's local executor. A chain goes on from its receipts, which
+        both share; a run of its own (a second pass) ended with that process and is interrupted, to be made again.
+        Rows written before executors were named are ComfyUI's."""
+        name = row.get('executor') or 'comfy'
+        here = self.local_executor()
+        if row['kind'] != 'generate' or name in self.executors or name not in LOCAL_EXECUTORS or here is None:
+            return
+        row['executor'] = here.name
+        handle = self.run_handle(row)
+        for key in ('run', 'comfy'):
+            row.pop(key, None)
+        row['_restored'] = True
+        if row['status'] in DONE or row.get('chain_id') or row.get('chain_submission'):
+            return   # ended, or a chain: the chain runner picks it up below
+        if handle is not None or row['status'] in ('queued', 'running', 'cancelling'):
+            self.finish(row, 'interrupted', error=chain_error('interrupted',
+                'FreeVideo restarted in another way of running while this was being made; nothing of it was kept.',
+                'POST /freevideo/agent/v1/jobs/%s/resume to make it again.' % row['id'], retryable=True).view(),
+                save=False)
+
+    def own_run(self, row):
+        """Whether a generation is a run its executor keeps by itself (a remote server's run, a second pass outside
+        ComfyUI: row 'run'), rather than a chain or a ComfyUI prompt, which the store reads as it always has."""
+        executor = self.executor_for(row)
+        # ComfyUI keeps its own row shape ('comfy'), whether or not it is the default executor here.
+        return not getattr(executor, 'comfy_rows', False) and not (getattr(executor, 'chains', False)
+                                                 and not row['spec'].get('refine_from'))
+
+    def executor_for(self, row):
+        """The executor that runs this row: the one it names, else ComfyUI."""
+        name = row.get('executor') or self.executor.name
+        if name == self.executor.name:
+            return self.executor
+        if name in self.executors:
+            return self.executors[name]
+        # Never hand another executor's run to ComfyUI: an unknown executor's runs wait as unreachable.
+        from ..tasks.executor import Unregistered
+        return Unregistered(name)
+
+    @staticmethod
+    def run_handle(row):
+        """A dispatched generation's handle in its executor: the neutral 'run' record of a non-ComfyUI executor,
+        or the 'comfy' record ComfyUI rows have always kept (chains keep chain_id and are read by poll_chain)."""
+        run = row.get('run')
+        if isinstance(run, dict) and isinstance(run.get('run'), dict):
+            return run['run']
+        return row.get('comfy')
+
+    def cancel_run(self, row):
+        """Cancel a generation another executor runs: before it started, here; afterwards, by that executor."""
+        row['_cancel'] = True
+        handle = self.run_handle(row)
+        if row['status'] == 'waiting' and not row.get('_dispatching') or handle is None and not row.get('_dispatching'):
+            self.finish(row, 'cancelled', error=dict(code='cancelled', message='Cancelled before it started'))
+            return row
+        if handle is None:
+            return row   # still being started: the start sees _cancel
+        self.touch(row, status='cancelling')
+        if self.executor_for(row).cancel(handle) == 'cancelled':
+            self.finish(row, 'cancelled', error=dict(code='cancelled', message='Removed from the queue'))
+            self.release_run(row)
+        return row
+
+    def task_handle(self, row):
+        """A generation's handle for reading it (progress, preview): its chain, or its run."""
+        if row.get('chain_id') and getattr(self.executor_for(row), 'chains', False):
+            return dict(chain_id=row['chain_id'])
+        return self.run_handle(row)
+
+    def release_run(self, row):
+        """Give the run back to its executor once its end is on disk, then note it; safe to repeat. The outcome
+        is the row's final status, so a release after a restart says the same as the first one."""
+        handle = self.run_handle(row)
+        if handle is None or row.get('released_at') is not None:
+            return
+        self.executor_for(row).release(handle, row['status'])
+        if 'run' in row:   # ComfyUI rows keep their saved shape: nothing to note for a no-op
+            self.touch(row, released_at=self.clock())
+
     def scheduler(self):
         get = getattr(self.port, 'scheduler', None)
         return get() if callable(get) else None
 
     def prompt_progress(self, node, prompt_id):
-        if self.scheduler() is not None:
-            return self.port.progress(node, prompt_id=prompt_id)
-        return self.port.progress(node)
+        return self.executor.progress(dict(prompt_id=prompt_id, node=node))
 
     def resume(self, identity, *, key=None, value=None, replay_result=False, client=None):
         value = value or {}
@@ -1368,6 +1776,47 @@ class Jobs:
             except KeyError:
                 raise chain_error('not_found', 'No job has this ID.',
                                   'GET /freevideo/agent/v1/jobs to find an existing job ID.') from None
+            if row.get('adopted'):
+                raise chain_error('not_resumable', 'A run started outside FreeVideo’s page is run again from there.',
+                                  'Send the request again.')
+            if row.get('page_chain'):
+                if row['status'] not in ('failed', 'interrupted', 'cancelled'):
+                    raise chain_error('not_resumable', 'Only failed, interrupted or cancelled generation jobs can resume.',
+                        'GET /freevideo/agent/v1/jobs/%s; wait for active jobs.' % identity,
+                        details=[dict(field='/status', allowed=['failed', 'interrupted', 'cancelled'], got=row['status'])])
+                runner = self.require_runner()
+                try:
+                    runner.resume(row['chain_id'], page=True)
+                except KeyError:
+                    raise chain_error('chain_missing', 'The saved chain receipt is unavailable.',
+                                      'Restore the chain receipt and retry resume, or make the video again.') from None
+                except ValueError:
+                    raise chain_error('not_resumable', 'This video cannot be continued.',
+                                      'Make the video again.') from None
+                if receipt:
+                    row.setdefault('receipts', []).append(dict(receipt, jobs=[identity]))
+                self.take_up(row)
+                return (row, False) if replay_result else row
+            executor = self.executor_for(row)
+            if row['kind'] == 'generate' and self.own_run(row):
+                # Another executor continues its own run (a remote server picks up where it was), or cannot.
+                resume, handle = getattr(executor, 'resume', None), self.run_handle(row)
+                if row['status'] in ('failed', 'interrupted', 'cancelled') and executor.local_gpu and not callable(resume):
+                    # A run of this computer's engine is made again from its request (a second pass from its preview).
+                    for key in ('run', 'released_at', '_cancel', 'cancelled_by', 'cancel_requested'):
+                        row.pop(key, None)
+                    self.touch(row, status='waiting', finished_at=None, error=None, attempt=row.get('attempt', 1) + 1)
+                    return (row, False) if replay_result else row
+                if row['status'] not in ('failed', 'interrupted', 'cancelled') or not callable(resume) or handle is None:
+                    raise chain_error('not_resumable', 'This generation cannot be continued where it runs.',
+                                      'POST /freevideo/agent/v1/jobs for a new generation.')
+                row['run'] = dict(row['run'], run=resume(handle))
+                row.pop('released_at', None)
+                # A run cancelled and then resumed is not cancelled any more: its end is read afresh.
+                for key in ('_cancel', 'cancelled_by', 'cancel_requested'):
+                    row.pop(key, None)
+                self.touch(row, status='queued', finished_at=None, error=None)
+                return (row, False) if replay_result else row
             if (row['kind'] != 'generate' or row['spec'].get('refine_from')
                     or row['status'] not in ('failed', 'interrupted', 'cancelled')):
                 raise chain_error('not_resumable', 'Only failed, interrupted or cancelled generation jobs can resume.',
@@ -1448,7 +1897,8 @@ class Jobs:
             if row['status'] not in ('failed', 'interrupted', 'cancelled'):
                 raise chain_error('not_resumable', 'This picture is already running.', 'Wait for it to finish.')
             # A picture has nothing finished to keep: its request, seed included, starts over.
-            dropped = ('error', 'result', '_cancel', 'cancelled_by', '_image', '_phase', 'waiting_for')
+            dropped = ('error', 'result', '_cancel', 'cancelled_by', 'cancel_requested', '_image', '_phase', 'waiting_for',
+                       'restarts', 'restarted')
             candidate = deepcopy({k: v for k, v in row.items() if k not in dropped})
             candidate.update(status='waiting', started_at=None, finished_at=None, updated_at=self.clock(),
                              attempt=row.get('attempt', 1) + 1)
@@ -1460,9 +1910,10 @@ class Jobs:
         """Describe ownership/order without exposing studio workflows or prompts.
 
         With wait=False the answer is None at once while another thread holds the chain runner (starting a chain
-        writes its receipts to disk under that lock), instead of waiting for it.
+        writes its receipts to disk under that lock), instead of waiting for it; nor does it wait to take over chains
+        another process held.
         """
-        runner = self.port.chain_runner()
+        runner = self.chain_runner(retry=wait)
         entries, chains, prompts = [], [], {}
         if runner is not None:
             if not runner.lock.acquire(blocking=wait):
@@ -1486,7 +1937,7 @@ class Jobs:
         for row in self.active():
             if row.get('comfy'):
                 prompts[row['comfy']['prompt_id']] = (row['id'], dict(owner='agent', job_id=row['id'], state=row['status']))
-        running, pending = self.port.snapshot()
+        running, pending = self.executor.snapshot()
         seen = set()
         for rows, state in ((running, 'running'), (pending, 'queued')):
             for prompt in rows:
@@ -1500,8 +1951,10 @@ class Jobs:
         # A joining chain still holds the generation turn without a ComfyUI prompt.
         entries = [entry for identity, entry in chains if identity not in seen] + entries
         known = {e.get('job_id') for e in entries}
+        listed = {identity for identity, _ in chains}
+        known |= {r['id'] for r in self.active() if r.get('page_chain') and r.get('chain_id') in listed}
         entries += [dict(owner='agent', job_id=r['id'], state=r['status'])
-                    for r in sorted(self.active(), key=lambda r: r['created_at'])
+                    for r in sorted(self.active(), key=turn_key)
                     if r['kind'] in GPU_KINDS + ('generate',) and r['id'] not in known]
         ahead = {e['job_id']: dict(count=i, agent=sum(x['owner'] == 'agent' for x in entries[:i]),
                                  ui=sum(x['owner'] == 'ui' for x in entries[:i]))
@@ -1564,9 +2017,17 @@ class Jobs:
                 note = one_pass_note(spec.get('base_steps', 8))
             if note:
                 result['notice'] = note
+            if row.get('prompt_fallback'):
+                result['prompt_fallback'] = True
+                result['prompt_fallback_code'] = row.get('prompt_fallback_code') or 'rewrite_failed'
+                said = 'The prompt rewrite did not finish, so the video was made from the original prompt.'
+                result['notice'] = said + (' ' + result['notice'] if result.get('notice') else '')
         if row['status'] == 'waiting':
             pending = [d for d in row.get('depends_on', ()) if self.jobs.get(d, {}).get('status') not in DONE]
             result['waiting_for'] = pending or row.get('waiting_for') or (['gpu'] if row['kind'] in GPU_KINDS + ('generate',) else [])
+            if result['waiting_for'] == ['model'] and not pending:
+                ask = getattr(self.port, 'video_model_wait', None)
+                result['waiting'] = ask() if ask is not None else None
             if row['kind'] == 'image' and not pending and row.get('waiting_for'):
                 # Only once it was really held back; a picture just submitted has not been looked at yet.
                 result['notice'] = IMAGE_WAIT_NOTICES[row['waiting_for'][0]]
@@ -1601,6 +2062,9 @@ class Jobs:
                     stage='terminal', resumable=not row['spec'].get('refine_from')).replace('{id}', row['id']))
         notice = user_stop_notice(row)
         result.update(notice)
+        restarted = restart.view(row)
+        if restarted is not None:
+            result['restarted'] = restarted
         if notice and result.get('error'):
             result['error'] = dict(result['error'], next=USER_STOP_NEXT)
         if detail:
@@ -1612,13 +2076,16 @@ class Jobs:
     def progress(self, row):
         if row.get('chain_id'):
             try:
-                chain = self.chain(row['chain_id'])
+                chain = self.seen_chain(row['chain_id'])
             except Exception as error:
                 if not isinstance(error, (KeyError, JobError)):
                     self.log_poll_failure(row, error)
                 if row['status'] in ACTIVE:
                     self.missing_chain(row)
                 return dict(phase='interrupted', last_heartbeat_at=None)
+            if chain is None:
+                # The runner is writing a receipt and this chain was not read before: its state, without a wait.
+                return dict(phase=row['status'], last_heartbeat_at=None)
             try:
                 message = chain.get('progress') or {}
                 current = next((b for b in chain['blocks'] if b['id'] == chain.get('current')), None)
@@ -1644,11 +2111,14 @@ class Jobs:
             except Exception as error:
                 self.poll_failure(row, error)
                 return dict(phase=row['status'], last_heartbeat_at=None)
-        if row['kind'] == 'generate' and row.get('comfy'):
-            position = self.port.position(row['comfy']['prompt_id'])
+        if row['kind'] == 'generate' and self.run_handle(row) is not None:
+            executor, handle = self.executor_for(row), self.run_handle(row)
+            position = executor.position(handle)
             if position:
-                return dict(phase='queued', label='Waiting in the ComfyUI queue', queue_position=position)
-            message = self.prompt_progress(row['comfy']['node'], row['comfy']['prompt_id'])
+                return dict(phase='queued', label='Waiting in the queue' if getattr(executor, 'comfy_rows', False)
+                            else 'Waiting in the queue' if executor.local_gpu
+                            else 'Waiting in the server queue', queue_position=position)
+            message = executor.progress(handle)
             if not message:
                 return dict(phase='starting', label='Starting')
             overall = message.get('overall') or {}
@@ -1659,7 +2129,8 @@ class Jobs:
             for key in ('fraction', 'elapsed_seconds', 'remaining_seconds', 'estimated'):
                 if overall.get(key) is not None:
                     value[key] = overall[key]
-            for key in ('retry', 'warning'):
+            # route_note: why an upscale used the quick route, a code the page puts into words.
+            for key in ('retry', 'warning', 'route_note'):
                 if message.get(key):
                     value[key] = message[key]
             return {k: v for k, v in value.items() if v is not None}
@@ -1710,6 +2181,11 @@ class Jobs:
         return stopped
 
     async def tick(self):
+        if not self.owned:
+            from .. import chain_lock
+            await asyncio.to_thread(chain_lock.retry)
+            if not self.owned:
+                return   # another process runs these tasks; nothing is dispatched twice
         rows = []
         def advance():
             self.retry_pending()
@@ -1729,10 +2205,81 @@ class Jobs:
         finally:
             for row in rows:
                 asyncio.ensure_future(self.dispatch(row))
+        active = bool(self.active())
+        if self._was_active and not active:
+            await asyncio.to_thread(self.activity.idle)
+        self._was_active = active
         # Picking frames for a card's reference pictures decodes video: done off the lock. A card that
         # cannot be landed records it on the card; it never fails the request that ticked.
         if pending:
             await asyncio.to_thread(self.cast.tick)
+
+    def move(self, identity, *, before=None, priority=None, line=None):
+        """Change a waiting job's place: just ahead of job `before`, taking its priority, or (before=None) to
+        the end of its priority tier, `priority` when given. Saved, so the order survives a restart.
+
+        line(row) names the line a job waits in (default: one line); `before` must be in the same line.
+        Only a job not yet handed to the GPU or the CPU moves; anything else raises JobError not_movable."""
+        if priority is not None and priority not in PRIORITIES:
+            raise JobError('invalid_request', 'priority is one of %s' % ', '.join(PRIORITIES))
+        line = line or (lambda row: None)
+        with self.lock:
+            row = self.get(identity)
+            if row['status'] != 'waiting' or row.get('_dispatching'):
+                raise JobError('not_movable', 'Only a job still waiting for its turn can move')
+            others = sorted((r for r in self.active() if r is not row and line(r) == line(row)), key=turn_key)
+            if before is not None:
+                target = self.jobs.get(before)
+                if target is None or target is row or target not in others:
+                    raise JobError('not_found', 'No waiting job in the same line has this ID')
+                if target['status'] != 'waiting' or target.get('_dispatching'):
+                    raise JobError('not_movable', 'A job can only move ahead of a job that is still waiting')
+                if priority is not None and priority != (target.get('priority') or PRIORITIES[0]):
+                    # Ahead of a job is in that job's tier; another tier asked at the same time cannot both hold.
+                    raise JobError('invalid_request', 'A job moved ahead of another takes its priority; send one or the other')
+                for attempt in range(2):
+                    index = others.index(target)
+                    previous = others[index - 1] if index and turn_key(others[index - 1])[0] == turn_key(target)[0] else None
+                    upper = turn_key(target)[1]
+                    lower = turn_key(previous)[1] if previous is not None else upper - 1.
+                    if upper - lower > 1e-6 * max(1., abs(upper)):
+                        break
+                    # Moved between the same two so often that halving runs out of precision: number this tier
+                    # 0, 1, 2... in its present order, then place the job between its new neighbours.
+                    tier = turn_key(target)[0]
+                    for place, other in enumerate(r for r in others if turn_key(r)[0] == tier):
+                        self.touch(other, order=float(place))
+                    others.sort(key=turn_key)
+                self.touch(row, priority=target.get('priority') or PRIORITIES[0], order=(lower + upper) / 2.)
+            else:
+                tier = priority or row.get('priority') or PRIORITIES[0]
+                same = [turn_key(r)[1] for r in others if turn_key(r)[0] == PRIORITIES.index(tier)]
+                self.touch(row, priority=tier, order=max(same + [turn_key(row)[1]]) + 1.)
+            return row
+
+    def hold_gpu(self, row):
+        """Register a job's GPU work in the activity register (once), after the steward had its say."""
+        kind = GPU_ACTIVITY.get(row['kind'])
+        if kind is None or row.get('_activity') is not None:
+            return
+        executor = self.executor_for(row) if row['kind'] == 'generate' else None
+        if executor is not None and not executor.local_gpu:
+            return   # a remote server's GPU is not this computer's
+        # With a card for each video (the pool) this queue does not know which card it will get: the pool registers
+        # the video on its card at dispatch, and this one, waiting, holds no picture or dubbing back on any of them.
+        from ..tasks.activity import UNPLACED
+        device = UNPLACED if executor is not None and getattr(executor, 'pooled', False) else None
+        self.activity.prepare(kind, row['id'])
+        with self.lock:
+            # A job that ended meanwhile (cancelled while the steward made room) holds nothing.
+            if row['status'] not in DONE and row.get('_activity') is None:
+                row['_activity'] = self.activity.begin(kind, task=row['id'], owner=self, device=device)
+
+    def release_gpu(self, row):
+        with self.lock:
+            token = row.pop('_activity', None)
+        if token is not None:
+            self.activity.end(token)
 
     def _tick(self):
         """Advance every unfinished job once, oldest first; safe to call often.
@@ -1743,43 +2290,54 @@ class Jobs:
         dispatches = []
         generation_ahead = vlm_ahead = False
         self.ticks += 1
-        for row in sorted(self.active(), key=lambda r: r['created_at']):
+        for row in sorted(self.active(), key=turn_key):
             try:
                 kind, status = row['kind'], row['status']
+                # A generation run by another executor (a remote server) is not on this computer's GPU.
+                local = kind != 'generate' or self.executor_for(row).local_gpu
                 if status in ('queued', 'running', 'cancelling') or row.get('_dispatching'):
-                    if kind == 'generate' and row.get('chain_id'):
+                    if kind == 'generate' and self.own_run(row):
+                        if self.run_handle(row) is not None:
+                            self.poll_generation(row)
+                    elif kind == 'generate' and row.get('chain_id'):
                         self.poll_chain(row)
-                    elif kind == 'generate' and row.get('comfy'):
+                    elif kind == 'generate' and self.run_handle(row) is not None:
                         self.poll_generation(row)
                     elif kind == 'image' and row.get('_image'):
                         self.poll_image(row)
                     elif kind in ('vlm', 'enhance') and row.get('_vlm'):
                         self.poll_vlm(row)
                     if row['status'] in ACTIVE:
-                        generation_ahead |= kind == 'generate'
+                        generation_ahead |= kind == 'generate' and local
                         vlm_ahead |= kind in GPU_KINDS
                     continue
                 if self.parent_refused(row):
                     continue
                 if self.ready(row) != 'ready':
                     continue
-                if kind == 'generate':
+                if self.paused or (self.holds and row.get('held') is True):
+                    continue   # held back by the person; it takes no turn, so what is behind it goes ahead
+                if kind == 'generate' and local and self.wait_model(row):
+                    continue   # the video model is still arriving: it takes no turn, what is behind it goes ahead
+                if kind == 'generate' and not local:
+                    pass   # its executor has its own queue: no local GPU turn to wait for
+                elif kind == 'generate':
                     scheduler = self.scheduler()
                     if (scheduler is None and generation_ahead or vlm_ahead
-                            or self.port.vlm_busy() or self.port.image_busy()):
+                            or self.activity.busy('vlm', 'image', *OTHER_GPU, exclude_owner=self)):
                         generation_ahead = True
                         continue
                     generation_ahead = True
                     if scheduler is not None:
                         if not scheduler.accepting():
                             continue
-                    elif not row['spec'].get('refine_from') and (self.runner_busy() or self.port.queue_busy()):
+                    elif not row['spec'].get('refine_from') and (self.runner_busy() or self.activity.busy('video', exclude_owner=self)):
                         continue
                 elif kind in GPU_KINDS:
                     chain_busy = self.runner_busy()
-                    video_busy = generation_ahead or chain_busy or self.port.queue_busy()
-                    image_busy = self.port.image_busy()
-                    busy = video_busy or vlm_ahead or image_busy or self.port.vlm_busy()
+                    video_busy = generation_ahead or chain_busy or self.activity.busy('video', exclude_owner=self)
+                    image_busy = self.activity.busy('image', exclude_owner=self)
+                    busy = video_busy or vlm_ahead or image_busy or self.activity.busy('vlm', *OTHER_GPU, exclude_owner=self)
                     vlm_ahead = True
                     if busy:
                         if kind == 'image':
@@ -1793,7 +2351,7 @@ class Jobs:
             except Exception as error:
                 self.poll_failure(row, error)
                 if row['status'] in ACTIVE:
-                    generation_ahead |= row['kind'] == 'generate'
+                    generation_ahead |= row['kind'] == 'generate' and self.executor_for(row).local_gpu
                     vlm_ahead |= row['kind'] in GPU_KINDS
         return dispatches
 
@@ -1807,12 +2365,22 @@ class Jobs:
         self.finish(row, 'cancelled', error=JobError('cancelled', 'Cancelled before it started').view())
         return True
 
+    @staticmethod
+    def prompt_fallback(row, dependency):
+        """Whether a job's prompt comes from `dependency` with words to fall back on when it fails."""
+        prompt = (row.get('spec') or {}).get('prompt')
+        return (isinstance(prompt, dict) and prompt.get('from_job') == dependency and isinstance(prompt.get('fallback'), str)
+                and row.get('kind') == 'generate')
+
     def ready(self, row):
         for dependency in row.get('depends_on', ()):
             other = self.jobs.get(dependency)
             status = other['status'] if other else 'failed'
             if status in ACTIVE:
                 return 'dependency'
+            if (status != 'succeeded' and status in DONE and other is not None and other['kind'] == 'enhance'
+                    and self.prompt_fallback(row, dependency)):
+                continue  # the rewrite did not finish; the video uses the words it was given to fall back on
             if status != 'succeeded':
                 self.finish(row, 'failed', error=dict(code='dependency_failed', job=dependency,
                             message='Job %s did not succeed (%s), so this job cannot run' % (dependency, status)))
@@ -1821,7 +2389,8 @@ class Jobs:
 
     async def dispatch(self, row):
         def check():
-            if row.get('_cancel'):
+            # A stop saved while it was being started, by this process or one before it.
+            if row.get('_cancel') or row['kind'] != 'generate' and row.get('cancel_requested'):
                 raise JobError('cancelled', 'Cancelled before it started')
             with self.lock:
                 # The scheduler reserved this row earlier (or the process restarted
@@ -1867,8 +2436,18 @@ class Jobs:
         result = None
         try:
             await asyncio.to_thread(check)
+            await asyncio.to_thread(self.hold_gpu, row)   # the steward may take a while to make room
             if row['kind'] == 'generate':
-                await self.start_generation(row)
+                executor = self.executor_for(row)
+                handle = await executor.start(row)
+                if handle is not None:
+                    # An executor that does not record its own run (a remote server) returns its handle.
+                    with self.lock:
+                        self.touch(row, status='queued', queued_at=self.clock(),
+                                   run=dict(executor=executor.name, run=handle))
+                        if row.get('_cancel'):
+                            # Cancelled while it was being started: now that it has a handle, cancel it there.
+                            self.cancel_run(row)
             elif row['kind'] == 'image':
                 await asyncio.to_thread(self.start_image, row)
             elif row['kind'] in ('vlm', 'enhance'):
@@ -1912,6 +2491,8 @@ class Jobs:
             return self.job_video(item['from_job'])
         if 'library' in item:
             return self.port.library_video(item['library'])
+        if 'output' in item:
+            return self.port.output_path(item['output'])
         return self.port.input_path(item['file'])
 
     def continued_work(self, spec):
@@ -1924,7 +2505,7 @@ class Jobs:
     def planned_parts(self, spec, rows=()):
         """Parts the unfinished job a request continues will have, from that job's own plan; None when not known."""
         from ..chain_plan import plan
-        runner, total, seen = self.port.chain_runner(), 0, set()
+        runner, total, seen = self.chain_runner(), 0, set()
         try:
             while True:
                 identity = (spec.get('continue_from') or {}).get('from_job')
@@ -1933,10 +2514,10 @@ class Jobs:
                     return None
                 seen.add(identity)
                 spec = source['spec']
-                if spec['kind'] != 'generate' or spec.get('refine_from') or source.get('editor'):
+                if spec['kind'] != 'generate' or spec.get('refine_from') or source.get('editor') or source.get('page_chain'):
                     return None
                 total += len(plan(spec['seconds'], max_frames=single_frame_limit(spec),
-                                  continued=bool(spec.get('continue_from')))['blocks'])
+                                  continued=bool(spec.get('continue_from')), **specs.plan_options(spec))['blocks'])
                 if not spec.get('continue_from'):
                     return total
                 work = self.continued_work(spec)
@@ -1987,6 +2568,9 @@ class Jobs:
         return None  # a damaged stored value gets no note; the row is judged where it is used
 
     async def start_generation(self, row):
+        """Prepare and start a generation in the row's executor. ComfyUI records its handle on the row; another
+        executor that runs it as one request (submit) gets its handle back to return from its start."""
+        executor = self.executor_for(row)
         def prepare():
             spec = row['spec']
             note = self.legacy_one_pass_note(spec)
@@ -2005,44 +2589,41 @@ class Jobs:
             if spec.get('refine_from'):
                 ref = spec['refine_from']
                 video = self.job_video(ref['from_job']) if 'from_job' in ref else self.port.library_video(ref['library'])
-                graph = specs.upscale_prompt(node, self.port.output_relative(video))
+                graph = (executor.upscale(node, self.port.output_relative(video), spec['upscale_to'])
+                         if 'upscale_to' in spec else executor.second_pass(node, self.port.output_relative(video)))
             else:
                 prompt = spec['prompt']
                 if isinstance(prompt, dict):
                     other = self.get(prompt['from_job'])
-                    prompt = (other.get('result') or {}).get('text')
-                    if other['kind'] != 'enhance' or not prompt:
-                        raise JobError('dependency_failed', 'Job %s produced no prompt text' % spec['prompt']['from_job'])
+                    words = (other.get('result') or {}).get('text') if other['status'] == 'succeeded' else None
+                    if other['kind'] != 'enhance' or not words:
+                        # Only a rewrite that did not come through falls back; a job that writes no prompt is an error.
+                        if other['kind'] != 'enhance' or not isinstance(prompt.get('fallback'), str):
+                            raise JobError('dependency_failed', 'Job %s produced no prompt text' % spec['prompt']['from_job'])
+                        # As the panel's rewrite made in its turn: the original words, and the result says so.
+                        words = prompt['fallback']
+                        with self.lock:
+                            row['prompt_fallback'] = True
+                            # Why, as the code the page puts into words (the rewrite job's own failure code).
+                            error = other.get('error')
+                            row['prompt_fallback_code'] = (error.get('code') if isinstance(error, dict) else None) or 'rewrite_failed'
+                    prompt = words
                 target = (spec['width'], spec['height'])
-                def resolve():
-                    assets = []
-                    for role in ('first', 'last'):
-                        if role in spec['media']:
-                            assets.append(dict(file=self.media_file(row, spec['media'][role], role, target=target),
-                                               role=role))
-                    for i, item in enumerate(spec['media'].get('middle', []), 1):
-                        assets.append(dict(file=self.media_file(row, item, 'middle-%02d' % i, target=target),
-                                           role='middle', seconds=item['at']))
-                    for i, item in enumerate(spec['media'].get('references', []), 1):
-                        asset = dict(file=self.media_file(row, item, 'reference-%02d' % i, target=target), role='reference')
-                        for key in ('early_steps', 'voice_only', 'use', 'range'):
-                            if key in item:
-                                asset[key] = item[key]
-                        assets.append(asset)
-                    return assets
-                assets = resolve()
-                graph = specs.comfy_prompt(spec, node, prompt=prompt, assets=assets)
-                prompt = graph[node]['inputs']['text']
+                assets = specs.asset_rows(spec['media'],
+                                          lambda item, name: self.media_file(row, item, name, target=target))
+                graph, prompt = executor.request(spec, node, prompt, assets)
                 with self.lock:
                     row['inputs'] = dict(media=assets, prompt_chars=len(prompt))
             if row.get('_cancel'):
                 raise JobError('cancelled', 'Cancelled before it started')
             extra = {'extra_pnginfo': {'freevideo_agent': dict(job=row['id'], label=spec.get('label'),
-                     project=spec.get('project'), client=row.get('client'), api_version=1)}}
+                     project=spec.get('project'), client=row.get('client'), api_version=1,
+                     # The caller's own bookkeeping goes with the work (the page keeps its full panel rows there).
+                     **({'metadata': spec['metadata']} if spec.get('metadata') is not None else {}))}}
             if spec.get('refine_from'):
                 return graph, extra, node
             else:
-                payload = dict(node=node, prompt=graph, seconds=spec['seconds'],
+                payload = dict(node=node, prompt=graph, seconds=spec['seconds'], **specs.plan_options(spec),
                                max_frames=single_frame_limit(spec),
                                client_id='agent:' + row['id'], extra_data=extra)
                 if row.get('editor'):
@@ -2052,7 +2633,12 @@ class Jobs:
                     # Planned as a continuation, so the new video is as long as the request says.
                     payload.update(after=dict(work=self.port.output_relative(self.source_video(spec['continue_from']))),
                                    text=prompt, seed=spec['seed'])
-                if spec.get('part_prompts') and 'seconds' in payload:
+                if spec.get('add_trigger_words') is False:
+                    from ..lora_triggers import AS_WRITTEN
+                    payload['extra_data'] = dict(payload['extra_data'], **{AS_WRITTEN: True})
+                    if spec.get('part_prompts') and 'seconds' in payload:
+                        payload['texts'] = list(spec['part_prompts'])
+                elif spec.get('part_prompts') and 'seconds' in payload:
                     # Each part plays its own description, with the same LoRA trigger words the whole prompt gets.
                     from ..lora_triggers import apply_triggers
                     payload['texts'] = [apply_triggers(text, spec.get('loras', [])) for text in spec['part_prompts']]
@@ -2068,7 +2654,9 @@ class Jobs:
             raise
         if submission is not None:
             graph, extra, node = submission
-            prompt_id = await self.port.submit(graph, extra)
+            if not getattr(executor, 'comfy_rows', False):
+                return dict(run_id=await executor.submit(graph, extra, node=node), node=node)
+            prompt_id = await executor.submit(graph, extra)
             def queued():
                 self.touch(row, status='queued', comfy=dict(prompt_id=prompt_id, node=node), queued_at=self.clock())
             await asyncio.to_thread(queued)
@@ -2091,7 +2679,7 @@ class Jobs:
                 return
             scheduler = self.scheduler()
             if (scheduler is None and (any(r['state'] in ('queued', 'running', 'cancelling') or r['output_state'] == 'joining'
-                    for r in runner.records.values()) or self.port.queue_busy())
+                    for r in runner.records.values()) or self.executor.busy() or self.executor_for(row).busy())
                     or scheduler is not None and not scheduler.accepting()
                     or self.port.vlm_busy() or self.port.image_busy()):
                 return
@@ -2178,7 +2766,8 @@ class Jobs:
         status = dict(queued='queued', running='running', cancelling='cancelling', cancelled='cancelled',
                       failed='failed', interrupted='interrupted', done='succeeded')[state]
         # A project generation fills each part from its own block; nothing is joined.
-        if state == 'done' and chain['output_state'] != 'done' and not (editor and chain['output_state'] == 'none'):
+        unjoined = (editor or row.get('page_chain')) and chain['output_state'] == 'none'
+        if state == 'done' and chain['output_state'] != 'done' and not unjoined:
             status = 'failed' if chain['output_state'] == 'failed' else 'running'
         if status in DONE:
             result = None
@@ -2204,6 +2793,11 @@ class Jobs:
                 elif chain.get('output') and chain['output_state'] == 'done':
                     self.saved_video(chain['output'])
                     result.update(self.generation_result(row, self.port.output_summary(chain['output'])))
+                elif unjoined:
+                    made = next((b['output'] for b in reversed(chain['blocks']) if b['output']), None)
+                    if made:
+                        self.saved_video(made)
+                        result.update(self.generation_result(row, self.port.output_summary(made)))
                 elif status == 'succeeded':
                     raise chain_error('invalid_output', 'The completed chain has no saved video.',
                                       'Restore its saved video and read this job again.')
@@ -2230,15 +2824,15 @@ class Jobs:
                                             and row.get('started_at') is None else {}))
 
     def poll_generation(self, row):
-        prompt_id, node = row['comfy']['prompt_id'], row['comfy']['node']
-        state = self.port.prompt_state(prompt_id)
+        executor, handle = self.executor_for(row), self.run_handle(row)
+        node = handle.get('node')
+        state = executor.state(handle)
         polled_at = self.clock()
         if state == 'running' and row['status'] == 'queued':
             self.touch(row, status='running', started_at=self.clock())
-        history = None if state in ('running', 'pending') else self.port.history(prompt_id)
-        status = (history or {}).get('status') or {}
-        outputs = ((history or {}).get('outputs') or {}).get(node) or {}
-        summary = (outputs.get('freevideo_summary') or [None])[0]
+        history = None if state in ('running', 'pending', 'unreachable') else executor.history(handle)
+        outcome = executor.result(handle, history)
+        summary = outcome['summary']
         diagnostics = row.setdefault('generation_poll_diagnostics', dict(count=0))
         previous = diagnostics.get('last')
         previous_state = tuple(previous.get(key) for key in
@@ -2246,20 +2840,9 @@ class Jobs:
         registered_before = diagnostics.get('video_registered_at')
         diagnostics['count'] += 1
         diagnostics['last'] = dict(time=polled_at, queue_state=state,
-            history_entry=history is not None, history_success=status.get('status_str') == 'success',
+            history_entry=outcome['present'], history_success=outcome['success'],
             freevideo_summary=bool(summary))
-        video = summary.get('video') if isinstance(summary, dict) else None
-        if not isinstance(video, str):
-            for entries in outputs.values():
-                for entry in entries if isinstance(entries, list) else ():
-                    if not isinstance(entry, dict) or not isinstance(entry.get('filename'), str):
-                        continue
-                    candidate = '/'.join(part for part in (entry.get('subfolder'), entry['filename']) if part)
-                    if candidate.startswith('FreeVideo/'):
-                        video = candidate
-                        break
-                if video:
-                    break
+        video = outcome['video']
         if isinstance(video, str) and not diagnostics.get('video_registered_at'):
             try:
                 if self.saved_video(video):
@@ -2276,7 +2859,8 @@ class Jobs:
         if should_publish:
             self.save(row)
             row['_generation_poll_saved_at'] = now
-        if state in ('running', 'pending'):
+        if state in ('running', 'pending', 'unreachable'):
+            # Unreachable: the executor cannot be asked now; the run may still finish, so keep waiting.
             if should_publish:
                 self.publish_generation_diagnostics(row, node)
             return
@@ -2284,26 +2868,29 @@ class Jobs:
             if state == 'missing' and self.clock() - row.get('queued_at', row['updated_at']) > 10:
                 self.finish(row, 'cancelled' if row.get('_cancel') else 'failed',
                             error=dict(code='cancelled' if row.get('_cancel') else 'lost',
-                                       message='The request left the ComfyUI queue without a result'))
+                                       message='The request left the queue without a result'))
+                self.release_run(row)
             if should_publish:
                 self.publish_generation_diagnostics(row, node)
             return
-        if status.get('status_str') == 'success' and summary:
+        if outcome['success'] and summary:
+            # The result is kept (on disk) before the executor may clear its copy.
             self.finish(row, 'succeeded', result=self.generation_result(row, summary))
+            self.release_run(row)
             if should_publish:
                 self.publish_generation_diagnostics(row, node)
             return
-        if status.get('completed') is False or status.get('status_str') == 'error' or not summary:
-            error = self.port.generation_error(history, node)
-            self.finish(row, 'cancelled' if error['code'] == 'cancelled' else 'failed', error=error)
+        if outcome['failed'] or not summary:
+            error = executor.error(history, handle)
+            self.finish(row, {'cancelled': 'cancelled', 'interrupted': 'interrupted'}.get(error['code'], 'failed'),
+                        error=error)
+            self.release_run(row)
         if should_publish:
             self.publish_generation_diagnostics(row, node)
 
     def publish_generation_diagnostics(self, row, node):
-        if not hasattr(self.port, 'run_output'):
-            return
         try:
-            output = self.port.run_output(node)
+            output = self.executor_for(row).output(node)
             if output is None:
                 return
             path = Path(output).parent / 'agent-generation-poll.json'
@@ -2346,6 +2933,8 @@ class Jobs:
             result.update(width=summary['preview_geometry'].get('width'),
                           height=summary['preview_geometry'].get('height'),
                           refine_hint='Submit {"refine_from": "%s"} for the full-resolution second pass' % row['id'])
+        if isinstance(summary.get('upscale_route'), str):
+            result['upscale_route'] = summary['upscale_route']
         return result
 
     def saved_video(self, relative):
@@ -2365,9 +2954,9 @@ class Jobs:
         reason = {}
         if block and block.get('prompt_id'):
             try:
-                history = self.port.history(block['prompt_id'])
+                history = self.executor.history(dict(prompt_id=block['prompt_id'], node=chain['node']))
                 if history:
-                    reason = self.port.generation_error(history, chain['node'])
+                    reason = self.executor.error(history, dict(prompt_id=block['prompt_id'], node=chain['node']))
             except Exception as error:
                 self.log_poll_failure(row, error)
         try:
@@ -2438,6 +3027,20 @@ class Jobs:
             person['image'] = picture['media']['file']
             person.setdefault('name', card['name'])
 
+    def wait_model(self, row):
+        """A video whose model is still being downloaded waits (status waiting, waiting_for ['model']) and starts by itself once
+        the model is there; False when nothing is pending. The figures are read again whenever the job is viewed."""
+        ask = getattr(self.port, 'video_model_wait', None)
+        info = ask() if ask is not None else None
+        if info is None:
+            if row.get('waiting_for') == ['model']:
+                row.pop('waiting_for', None)
+                self.touch(row)
+            return False
+        if row['status'] != 'waiting' or row.get('waiting_for') != ['model']:
+            self.touch(row, status='waiting', started_at=None, waiting_for=['model'])
+        return True
+
     def wait_image(self, row, code, *, waiting_for=None):
         if code not in IMAGE_WAIT_ERRORS:
             return False
@@ -2445,6 +3048,7 @@ class Jobs:
             self.finish(row, 'cancelled', error=dict(code='cancelled'))
             return True
         waiting_for = [waiting_for or ('video' if code == 'busy_video' else 'image')]
+        self.release_gpu(row)
         row.pop('_image', None)
         if row['status'] != 'waiting' or row.get('waiting_for') != waiting_for:
             self.touch(row, status='waiting', started_at=None, waiting_for=waiting_for)
@@ -2454,17 +3058,37 @@ class Jobs:
         spec = row['spec']
         row['_phase'] = 'preparing images'
         value = {k: spec[k] for k in ('width', 'height', 'seed', 'loras') if k in spec}
-        # People are placed by the Qwen composer when it is installed; every other request goes to the installed
-        # or chosen model, and a shape without width and height is sized for it (H3 Image starts at 4 MP).
-        model = self.port.image_model(spec.get('model'), prefer='qwen-image-2.1-turbo' if spec.get('people') else None)
-        if model != 'qwen-image-2.1-turbo' or spec.get('model'):
-            value['model'] = model
+        # People are placed by the Qwen composer when it is installed, and masks and LoRAs are Qwen-Image's; every other
+        # request goes to the installed or chosen model. A shape without width and height is sized for the model (H3
+        # Image starts at 4 MP).
+        prefer = 'qwen-image-2.1-turbo' if spec.get('people') or spec.get('mask') or spec.get('loras') else None
         from ..image_gen import image_model
+        # More pictures or more pixels than Qwen-Image takes goes to H3 Image when it is installed.
+        width, height = spec.get('width') or 0, spec.get('height') or 0
+        if not prefer and (len(spec.get('images') or ()) > 4
+                or width * height > image_model.MOST_PIXELS[image_model.QWEN]):
+            prefer = 'minimax-h3-image'
+        model = self.port.image_model(spec.get('model'), prefer=prefer)
+        if model == 'moss-image-sft' and not spec.get('model'):
+            # MOSS-Image makes pictures from words alone: pictures, people and LoRAs go to another installed model.
+            only_qwen = spec.get('people') or spec.get('mask') or spec.get('loras')
+            if only_qwen or spec.get('images'):
+                for other in ('qwen-image-2.1-turbo',) if only_qwen else ('minimax-h3-image', 'qwen-image-2.1-turbo'):
+                    model = self.port.image_model(None, prefer=other)
+                    if model != 'moss-image-sft':
+                        break
+                else:
+                    raise JobError('pack_missing', IMAGE_ERRORS['pack_missing'])
+        if (spec.get('mask') or spec.get('loras') and not spec.get('model')) and model != 'qwen-image-2.1-turbo':
+            # Changing a part of a picture and LoRAs are Qwen-Image's alone: without it installed, it is the model to
+            # install.
+            raise JobError('pack_missing', IMAGE_ERRORS['pack_missing'])
+        # Named whenever the service could choose another: a mask must reach Qwen-Image even when the page chose H3.
+        if model != 'qwen-image-2.1-turbo' or spec.get('model') or spec.get('mask'):
+            value['model'] = model
         if 'aspect' in spec:
             value.update(zip(('width', 'height'), image_model.size(model, spec['aspect'], spec.get('tier', 'standard')) or
                              (spec['width'], spec['height'])))
-        elif model == 'qwen-image-2.1-turbo' and max(value['width'], value['height']) > 2048:
-            raise JobError('invalid_request', IMAGE_ERRORS['invalid_request'])
         else:
             value.update(zip(('width', 'height'), image_model.at_least_four_megapixels(model, value['width'], value['height'])))
         if spec.get('people'):
@@ -2478,6 +3102,8 @@ class Jobs:
         else:
             action = 'generate'
             value.update(prompt=spec['prompt'], images=[image_reference(self.port, name) for name in spec['images']])
+            if spec.get('mask'):
+                value['mask'] = image_reference(self.port, spec['mask'])
             metadata = spec.get('metadata') or {}
             if metadata.get('cast_card') and metadata.get('cast_part') == 'back':
                 value['cast_view'] = 'back'
@@ -2506,6 +3132,10 @@ class Jobs:
                 width, height = picture.size
             result = dict(assets.view(relative, 'input'), width=width, height=height)
             result['thumbnail'] = result['url']
+            # Made smaller than asked (past the model's area, or the GPU memory): the result names both sizes.
+            asked = (state.get('fitted') or {}).get('requested')
+            if asked and (asked['width'], asked['height']) != (width, height):
+                result['requested'] = dict(width=asked['width'], height=asked['height'])
             seed = state.get('seed', row['spec'].get('seed'))
             if seed is not None:
                 result['seed'] = seed
@@ -2595,9 +3225,9 @@ class Jobs:
         for item in spec['clips']:
             clips.append(dict(path=str(self.source_video(item)), start=item.get('start', 0.), end=item.get('end')))
         # Every sequence is saved as a library work, so it shows in My works and has a library link.
-        # The identity comes from the job id, so it survives a process restart during assembly.
-        run = hashlib.sha256(row['id'].encode()).hexdigest()[:32]
-        relative = 'FreeVideo/%s/%s/video.mp4' % (iso(row['created_at'])[:10], run)
+        # The identity comes from the job id: a job that runs again after a restart writes the same place,
+        # which was cleared of its first attempt.
+        relative = restart.sequence_file(row)
         out = self.port.output_path(relative, create=True)
         row['_phase'] = 'assembling'
         def progress(value):

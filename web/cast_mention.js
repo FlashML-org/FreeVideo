@@ -2,11 +2,8 @@
 // While editing, the text keeps the character's name ("@Su Wan"); the character's pictures are ordinary reference rows
 // of the media list that carry `cast: {id, name, description}`, and so is the voice clip of a card that has one. When a request is made the names become <Subject N>
 // and the subject definitions go in front, the same wording the Agent's drama planner writes (agent/drama.py).
-export const MAX_PICTURES_EACH = 2;
-export const MAX_REFERENCES = 32;
-// The model takes three reference sounds (agent/drama.py MAX_VOICES). A fourth character comes with its pictures; its
-// voice goes into the media list switched off, where it can be switched on, and the page says so under the box.
-export const MAX_VOICES = 3;
+import {MAX_PICTURES_EACH, MAX_REFERENCES, MAX_VOICES} from './model_limits.js';
+export {MAX_PICTURES_EACH, MAX_REFERENCES, MAX_VOICES};
 // Which of a card's pictures stands for the person after the sheet; the others follow in the card's own order.
 // three_quarter stays though new cards no longer get that view: older cards, and cards whose pictures were taken from a
 // turning video, carry it; the engine picks the same way (agent/drama.py FACE_ORDER).

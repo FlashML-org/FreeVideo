@@ -7,7 +7,7 @@ import {loraMenu} from './lora_menu.js';
 import {userMessage} from './user_message.js';
 import {fieldNote} from './field_note.js';
 
-export const IMAGE_LORA_LIMIT = 8, IMAGE_LORA_STRENGTH = 2;
+export const IMAGE_LORA_LIMIT = 32, IMAGE_LORA_STRENGTH = 100;
 const STORE = 'freevideo_image_loras';
 const domEl = (tag, label, cls) => { const e = document.createElement(tag); if (label != null) e.textContent = label; if (cls) e.className = cls; return e; };
 
@@ -122,7 +122,7 @@ export function createImageLoras({t, fetchApi, el = domEl, getPrompt = () => '',
                 if (verdicts.peek(row.name)?.usable === false) row.enabled = true;
                 on.checked = row.enabled !== false; check(); changed();
             };
-            // A strength past ±2 becomes ±2 and the line under the row says so; an empty box goes back to the last strength, said the same way.
+            // A strength past ±100 becomes ±100 and the line under the row says so; an empty box goes back to the last strength, said the same way.
             const strengthNote = fieldNote(strength, {t, place: () => wrap});
             strength.onchange = () => {
                 if (!strengthNote.settle()) {

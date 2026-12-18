@@ -46,6 +46,7 @@ export function fastPackControl({t, api, onChange = () => {}, onResize = () => {
         meter.dataset.indeterminate = String(!total);
         fill.style.width = total ? `${Math.min(100, 100 * (install.done || 0) / total).toFixed(1)}%` : '';
         text.textContent = done ? t('The Fast level is ready.', '极速档已就绪。')
+            : running() && total && (install.done || 0) >= total ? t('Preparing Fast…', '正在准备极速档…')
             : running() ? (total ? t('Downloading Fast · {done} / {total}', '正在下载极速档 · {done} / {total}', { done: size(install.done), total: size(total) })
                 : t('Downloading Fast…', '正在下载极速档…'))
             : failed ? failureText(install.reason, t) : needsLine();

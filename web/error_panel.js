@@ -5,12 +5,11 @@ import {pageRepair, repairAction, repairButton} from './repair_hint.js';
 import {detectBrowserExtension, browserExtensionAdvice, extensionSteps, isNetworkTypeError, connectionLostText, engineNotRunning, engineNotRunningText, engineNotResponding, engineNotRespondingText, isRequestTimeout, requestTimeoutText, requestTimeoutAction} from './browser_extension.js';
 import {SAMPLING_EFFORTS, STEP_CACHES, UPSCALE_FACTORS, tableLevel} from './sampling_effort.js';
 import {failureIssue, failureStage} from './failure_issue.js';
-import {engineExitForReport, knownLoopStalls, stoppedFromLauncher, stoppedFromLauncherText} from './engine_exit.js';
+import {engineExitForReport, knownLoopStalls, stoppedFromLauncher, stoppedFromLauncherText, awayForKind, awayText} from './engine_exit.js';
 import {BUSY_TASKS, ownBusyTask} from './busy_tasks.js';
 import {focusReportTip, hideReportTip, reportIssue, showReportTip, reportFetchError, saveReport, REPORT_GONE} from './report_issue.js';
 import { skin } from './glass/library.js';
 import {MEDIA_ROW_OPTIONS, NODE_OPTIONS} from './node_options.js';
-import {reportAskElement} from './report_ask.js';
 const reports = new WeakSet();
 const captured = new WeakMap();
 const diagnosticReports = new WeakSet();
@@ -25,8 +24,8 @@ const PLAIN_ERRORS = [
         summary: ['Try again when it finishes. If nothing else is running, close duplicate FreeVideo instances, then try again.',
             '请在它完成后重试。若没有其他任务在进行，请关闭重复运行的 FreeVideo 后重试。']},
     {key: 'continuation-missing', message: 'The previous video lacks the data needed to extend it. Generate it again with this version of FreeVideo.',
-        title: ['This video cannot be extended', '这个视频暂时不能接续'],
-        summary: ['Generate the previous video again, then extend it.', '请重新生成上一段视频，再接续。']},
+        title: ['This video cannot be extended', '这个视频暂时不能接着生成'],
+        summary: ['Generate the previous video again, then extend it.', '请重新生成上一段视频，再接着生成。']},
     {key: 'continuation-short', message: 'The previous video is too short to extend; it needs to be at least 1.7 s long.',
         title: ['The previous video is too short', '上一段视频太短'],
         summary: ['Choose a video that is at least 1.7 seconds long.', '请选择至少 1.7 秒的视频。']},
@@ -40,24 +39,24 @@ const PLAIN_ERRORS = [
         title: ['The two videos have different aspect ratios', '两段视频的画面比例不同'],
         summary: ['Choose a video size with the same aspect ratio as the previous video.', '请选择与上一段视频比例相同的画面大小。']},
     {key: 'continuation-route', message: 'Extend from video cannot be used with these settings. Extending a video needs an NVIDIA GPU or a Mac. To make a new video, clear "Extend from video".',
-        title: ['This computer can\'t extend a video', '这台电脑无法接续视频'],
-        summary: ['Extending a video needs an NVIDIA GPU or a Mac. To make a new video, clear "Extend from video".', '接续视频需要 NVIDIA 显卡或 Mac。要生成新视频，请清空“接着生成”。']},
+        title: ['This computer can\'t extend a video', '这台电脑无法接着生成视频'],
+        summary: ['Extending a video needs an NVIDIA GPU or a Mac. To make a new video, clear "Extend from video".', '接着生成视频需要 NVIDIA 显卡或 Mac。要生成新视频，请清空“接着生成”。']},
     {key: 'continuation-passes', message: 'Extend from video cannot be used with these settings. Turn on "Faster second pass" and turn off the first-pass preview.',
-        title: ['Extending needs the faster second pass', '接续需要二采加速'],
-        summary: ['Turn on "Faster second pass" and turn off the first-pass preview.', '请打开“二采加速”，并关闭先出预览。']},
+        title: ['Extending needs the faster second pass', '接着生成需要第二遍加速'],
+        summary: ['Turn on "Faster second pass" and turn off the first-pass preview.', '请打开“第二遍加速”，并关闭先出预览。']},
     {key: 'continuation-refine', message: 'Extend from video cannot be used with these settings. Clear either "Second pass of preview" or "Extend from video".',
-        title: ['An extended part is made in full', '接续会完整生成这一段'],
-        summary: ['Clear either "Second pass of preview" or "Extend from video".', '请清空“继续二采”或“接着生成”其中一项。']},
+        title: ['An extended part is made in full', '接着生成时会完整生成这一段'],
+        summary: ['Clear either "Second pass of preview" or "Extend from video".', '请清空“继续第二遍”或“接着生成”其中一项。']},
     {key: 'continuation-media', message: 'Extend from video cannot be used with these settings. Use images as references, and remove video, audio and pre-encoded inputs.',
-        title: ['An extended part takes image references only', '接续段只能用图片参考'],
+        title: ['An extended part takes image references only', '接着生成时只能用图片参考'],
         summary: ['Use images as references, and remove video, audio and pre-encoded inputs.', '参考素材只用图片，请移除视频、音频参考和预编码输入。']},
     // Only the Mac engine still refuses keyframes next to references; elsewhere they become still guides.
     {key: 'media-mixed-layout', message: 'Reference and first/last keyframe layouts cannot be mixed in one request on this Mac; keep one of the two',
         title: ['Use references or first and last frames', '参考素材与首尾帧请选其一'],
         summary: ['On a Mac, keep one of the two: turn off the media cards or inputs you are not using, then generate again.', '在 Mac 上请保留其中一种：关闭本次不用的素材卡片或输入，再重新生成。']},
     {key: 'audio-original-passes', prefixes: ['audio_original_passes:'],
-        title: ['This audio needs the faster second pass', '这段音频需要二采加速'],
-        summary: ['Turn on "Faster second pass" or set the audio to "Reference".', '请打开“二采加速”，或把音频改选“参考”。']},
+        title: ['This audio needs the faster second pass', '这段音频需要第二遍加速'],
+        summary: ['Turn on "Faster second pass" or set the audio to "Reference".', '请打开“第二遍加速”，或把音频改选“参考”。']},
     {key: 'audio-original-route', prefixes: ['audio_original_route:'],
         title: ['"Use as is" is not available here', '这里还不能用“原样使用”'],
         summary: ['Set the audio to "Reference".', '请把音频改选“参考”。']},
@@ -163,19 +162,6 @@ function missingMedia(detail) {
     }
     return null;
 }
-
-// When a diagnostic report exists the card hides Export report; the same advice
-// then names Download report in the preview or node panel.
-const DOWNLOAD_ADVICE = ['If it still fails, use Download report in the preview and send it to us.',
-    '仍然失败时，可点预览区的“下载报告”，发给我们。'];
-const EXPORT_TO_DOWNLOAD = [
-    ['Export the report if it still fails.', DOWNLOAD_ADVICE[0]],
-    ['If it still fails, export the report and send it to us.', DOWNLOAD_ADVICE[0]],
-    ['仍失败时请导出报告。', DOWNLOAD_ADVICE[1]],
-    ['仍然失败时，请导出报告并发给我们。', DOWNLOAD_ADVICE[1]],
-    ['If it still fails, export the report.', DOWNLOAD_ADVICE[0]],
-    ['仍然失败时，请导出报告。', DOWNLOAD_ADVICE[1]],
-];
 
 // Precomputed tables installed with the video model: missing, truncated or damaged.
 export const modelTableDamaged = text => /AdaLN table integrity failure|AdaLN table (?:schedule length|shape or dtype) mismatch|(?:Truncated|Invalid) AdaLN tensor|Truncated or oversized AdaLN tensor payload|(?:Incomplete|Nonfinite) AdaLN model asset/i
@@ -501,7 +487,7 @@ function reportRedactor(detail, context) {
         let text = scalar(value);
         for (const secret of values) {
             // Short values (under 4 characters) must not erase fragments of the
-            // engine's own sentences or numbers ("2.00 GiB"): see hideShortInput.
+            // engine's own sentences or numbers ("2.00 GB"): see hideShortInput.
             if (secret.length >= 4 || NO_WORD_BOUNDARY.test(secret)) text = text.split(secret).join('<INPUT REMOVED>');
             else if (/[\p{L}\p{N}]/u.test(secret)) text = hideShortInput(text, secret);
         }
@@ -622,12 +608,17 @@ export function createErrorReport(detail, context = {}) {
     return report;
 }
 
+/** The plan failure's advice when the planner named what fits now. The failure dialog keeps only its first sentence (Iris 12-17: the line
+    says what to do, the rest repeats it); a card without the line keeps the other advice as before. */
+const PLAN_FITS = ['This computer can make {sizes} right now. Change the duration or resolution and generate again; closing other programs that use the GPU also frees memory.',
+    '现在可以生成：{sizes}。请调整时长或清晰度后重新生成；关闭其他占用显卡的程序也可以腾出显存。'];
+
 // Failures of turning a reference video into depth (freevideo_engine/depth_reference.py), most specific first.
-const RETRY_REPORT = ['Try again. If it happens again, choose "Report a problem" to send us the report.', '请重试。再次出现时，请点击“提交问题”，把报告发给我们。'];
+const RETRY_REPORT = ['Try again. Send us the report and we\'ll tune FreeVideo for your device.', '请重试。把报告发给我们，我们会针对你的设备专门优化。'];
 // The engine's refusal of a preview with other first-pass steps (preview.validate_flags).
 const PREVIEW_STEPS = [/A preview uses two-pass generation, which runs only with 8 first-pass steps/,
-    'preview-steps', ['Preview first needs 8 first-pass steps', '先出预览需一采 8 步'], ['', ''],
-    ['Set the first-pass steps to 8, or turn off Preview first, then generate again.', '请将一采步数改为 8，或关闭“先出预览”，再重新生成。']];
+    'preview-steps', ['Preview first needs 8 first-pass steps', '先出预览需第一遍 8 步'], ['', ''],
+    ['Set the first-pass steps to 8, or turn off Preview first, then generate again.', '请将第一遍步数改为 8，或关闭“先出预览”，再重新生成。']];
 // A redo whose name was already used with other settings (chain_errors.py redo_request_changed): what happened and where
 // to look first, instead of a plain "try again".
 const REDO_CHANGED = [/This redo was already submitted with the earlier settings\./,
@@ -663,7 +654,7 @@ const REFERENCE_FAILURES = [
         'reference-gpu', ['The GPU is not available for depth', '暂时无法用显卡提取深度'],
         // Raised when the depth step starts on a computer set up for the GPU, but the graphics driver offers none to it.
         ['When depth extraction started, the graphics driver did not make the GPU available.', '开始提取深度时，显卡驱动未提供可用的显卡。'],
-        ['Restart FreeVideo and try again. If it happens again, choose "Report a problem" to send us the report.', '请重启 FreeVideo 后重试。再次出现时，请点击“提交问题”，把报告发给我们。']],
+        ['Restart FreeVideo and try again. Send us the report and we\'ll tune FreeVideo for your device.', '请重启 FreeVideo 后重试。把报告发给我们，我们会针对你的设备专门优化。']],
     [/(?:Depth|Line) reference worker exited with|Depth reference worker exited with code|Depth reference cache unexpectedly contains|Depth reference output dimensions|Depth model returned invalid|Depth reference device must be/i,
         'reference-failed', ['The reference video could not be converted', '参考视频未能转换'],
         ['Converting the reference video stopped unexpectedly.', '参考视频转换时意外中止。'], RETRY_REPORT],
@@ -689,8 +680,8 @@ export function failureAdvice(value, t, known = knownError(value)) {
         const also = available.map((i, at) => at === available.length - 1 ? t('{level}', '“{level}”档', { level: t(...levels[i]) }) : t('{level}', '“{level}”', { level: t(...levels[i]) }));
         const list = also.length < 2 ? also[0] || '' : also.slice(0, -1).join(t(', ', '、')) + t(' or ', '或') + also.at(-1);
         const bytes = known.missing_bytes;
-        // As launcher_copy.size_text: one decimal for GiB, whole MiB; decimal units on macOS.
-        let size = bytes >= 2**30 ? (bytes / 2**30).toFixed(1) + ' GiB' : Math.floor(bytes / 2**20) + ' MiB';
+        // As launcher_copy.size_text: one decimal for GB, whole MB; decimal units on macOS.
+        let size = bytes >= 2**30 ? (bytes / 2**30).toFixed(1) + ' GB' : Math.floor(bytes / 2**20) + ' MB';
         if (known.decimal_sizes) {
             const unit = [[1e12, 'TB', 2], [1e9, 'GB', 2], [1e6, 'MB', 1]].find(([scale]) => bytes >= scale);
             size = unit ? Number((bytes / unit[0]).toFixed(unit[2])) + ' ' + unit[1] : Math.round(bytes / 1e3) + ' KB';
@@ -740,9 +731,16 @@ export function failureAdvice(value, t, known = knownError(value)) {
             }).join(t(', or ', '，或 '));
             return row('resources', ['Not enough GPU memory', '显存不足'],
                 ['Generation needs more GPU memory than is currently available.', '生成所需显存超过当前可用量。'],
-                ['This computer can make {sizes} right now. Change the duration or resolution and generate again; closing other programs that use the GPU also frees memory.',
-                 '现在可以生成：{sizes}。请调整时长或清晰度后重新生成；关闭其他占用显卡的程序也可以腾出显存。', { sizes }]);
+                [...PLAN_FITS, { sizes }]);
         }
+        // Nothing smaller fits: what to free, from the planner's own numbers. A smaller size would not help here.
+        const short = /Free VRAM needed: about ([\d.]+) GiB; free now: ([\d.]+) GiB of ([\d.]+) GiB/.exec(text);
+        if (short)
+            return row('resources', ['Not enough GPU memory', '显存不足'],
+                ['This GPU has {free}\u00a0GB of {total}\u00a0GB memory free. A generation needs about {needed}\u00a0GB to start.',
+                 '这块显卡共 {total}\u00a0GB 显存，当前空闲 {free}\u00a0GB，开始生成需要约 {needed}\u00a0GB。', { needed: short[1], free: short[2], total: short[3] }],
+                ['Other programs are using the GPU memory. Close games, other AI tools or other FreeVideo windows, then retry.',
+                 '显存正被其他程序占用。请关闭游戏、其他 AI 工具或其他 FreeVideo 窗口后重试。']);
         return row('resources', ['The request exceeds available memory', '当前任务的可用内存不足'],
             ['Generation did not start because there is not enough available RAM or GPU memory.', '可用内存或显存不足，本次生成未开始。'],
             ['Close memory-heavy applications, or lower the resolution or duration, then retry.', '可关闭占用内存较多的程序，或调低分辨率、缩短时长后重试。']);
@@ -759,18 +757,18 @@ export function failureAdvice(value, t, known = knownError(value)) {
             ['Choose a lower resolution or a shorter duration and retry.', '请降低分辨率或缩短时长后重试。']);
     // The start-of-request check does not depend on the settings, so lowering them is no advice here.
     if (/Native generation needs at least .* unified memory/i.test(text)) {
-        // The engine states what it saw ("2.2 GiB of 8.0 GiB is available and 4.0 GiB is required"); an older report has no numbers.
+        // The engine states what it saw ("2.2 GB of 8.0 GB is available and 4.0 GB is required"); an older report has no numbers.
         const seen = /(\d+(?:\.\d)?) GiB of (\d+(?:\.\d)?) GiB is available and (\d+(?:\.\d)?) GiB is required/.exec(text);
         return row('unified-memory', ['Not enough unified memory', '统一内存不足'],
-            seen ? ['This Mac has {free}\u00a0GiB of {total}\u00a0GiB memory available. A generation needs at least {needed}\u00a0GiB to start.',
-                    '这台 Mac 共 {total}\u00a0GiB 内存，当前可用 {free}\u00a0GiB，开始生成至少需要 {needed}\u00a0GiB。', { free: seen[1], total: seen[2], needed: seen[3] }]
+            seen ? ['This Mac has {free}\u00a0GB of {total}\u00a0GB memory available. A generation needs at least {needed}\u00a0GB to start.',
+                    '这台 Mac 共 {total}\u00a0GB 内存，当前可用 {free}\u00a0GB，开始生成至少需要 {needed}\u00a0GB。', { free: seen[1], total: seen[2], needed: seen[3] }]
                 : ['This Mac does not have enough free memory right now to start this generation.', '这台 Mac 当前可用的内存不足以开始这次生成。'],
-            ['Close other memory-heavy applications and retry. Export the report if it still fails.', '请关闭其他占用内存较多的程序后重试。仍然失败时，请导出报告。']);
+            ['Close other memory-heavy applications and retry. Send us the report and we\'ll tune FreeVideo for your device.', '请关闭其他占用内存较多的程序后重试。把报告发给我们，我们会针对你的设备专门优化。']);
     }
     if (/MPS backend out of memory|MPS (?:generation|encoding|decoding) reached|No unified-memory allowance/i.test(text))
         return row('unified-memory', ['Not enough unified memory', '统一内存不足'],
             ['Generation needed more memory than was available.', '生成所需内存超过当时可用量。'],
-            ['Close memory-heavy applications, or lower the resolution or duration, then retry. Export the report if it still fails.', '可关闭占用内存较多的程序，或调低分辨率、缩短时长后重试。仍然失败时，请导出报告。']);
+            ['Close memory-heavy applications, or lower the resolution or duration, then retry. Send us the report and we\'ll tune FreeVideo for your device.', '可关闭占用内存较多的程序，或调低分辨率、缩短时长后重试。把报告发给我们，我们会针对你的设备专门优化。']);
     if (/CUDA out of memory|torch\.OutOfMemoryError|cudaErrorMemoryAllocation/i.test(text))
         return row('vram', ['GPU memory unavailable', '显存暂不可用'],
             ['', ''],
@@ -779,11 +777,11 @@ export function failureAdvice(value, t, known = knownError(value)) {
     if (ramReasons.includes('system_or_commit_pressure') && !ramReasons.includes('working_memory_budget'))
         return row('ram', ['System memory headroom is too low', '系统可用内存不足'],
             ['Generation stopped because available memory was too low.', '可用内存不足，生成已停止。'],
-            ['Close memory-heavy applications and duplicate FreeVideo windows, then retry. Export the report if it still fails.', '关闭占用内存较多的程序及重复运行的 FreeVideo 后重试。仍失败时请导出报告。']);
+            ['Close memory-heavy applications and duplicate FreeVideo windows, then retry. Send us the report and we\'ll tune FreeVideo for your device.', '关闭占用内存较多的程序及重复运行的 FreeVideo 后重试。把报告发给我们，我们会针对你的设备专门优化。']);
     if (ramReasons.includes('working_memory_budget') && !ramReasons.includes('system_or_commit_pressure'))
         return row('ram', ['Memory limit reached', '已达到内存上限'],
             ['This generation exceeded the configured memory limit.', '本次生成超过了设置的内存上限。'],
-            ['Check the memory limit in Settings, or switch back to automatic. Export the report if it still fails.', '请在设置里检查内存上限，或改回自动。仍然失败时，请导出报告。']);
+            ['Check the memory limit in Settings, or switch back to automatic. Send us the report and we\'ll tune FreeVideo for your device.', '请在设置里检查内存上限，或改回自动。把报告发给我们，我们会针对你的设备专门优化。']);
     if (/RAM guard:|crossed its RAM budget|Insufficient currently available memory/i.test(text))
         return row('ram', ['Memory is low or its limit was reached', '内存不足或已达到上限'],
             ['Generation stopped because memory was low or its configured limit was reached.', '内存不足或已达到设置的上限，生成已停止。'],
@@ -817,8 +815,8 @@ export function failureAdvice(value, t, known = knownError(value)) {
     if (/The (?:4K )?upscale model (?:could not be downloaded|failed its size\/SHA-256 check)/.test(text))
         return row('upscale-download', ['The upscale model could not be downloaded', '放大模型未能下载'],
             ['Upscaling uses a small model (about 5 MB), which could not be downloaded or verified this time.', '放大要用一个约 5 MB 的小模型，这次未能下载，或下载后校验未通过。'],
-            ['Check the network connection or choose another download source in Settings, then try again. If it happens again, choose "Report a problem" to send us the report.',
-             '请检查网络，或在设置里换一个下载源，然后重试。再次出现时，请点击“提交问题”，把报告发给我们。']);
+            ['Check the network connection or choose another download source in Settings, then try again. Send us the report and we\'ll tune FreeVideo for your device.',
+             '请检查网络，或在设置里换一个下载源，然后重试。把报告发给我们，我们会针对你的设备专门优化。']);
     // A video the upscale refuses (frame_upscale.REASONS): the engine's own code picks the cause and the next step.
     const refused = /Cannot upscale this video \((outside|missing|no_request|unfinished|preview|streams|size_step|size_4k)\)/.exec(text)?.[1];
     if (refused) {
@@ -857,7 +855,7 @@ export function failureAdvice(value, t, known = knownError(value)) {
     if (/video decoder produced (?:invalid|nonfinite) pixels/i.test(text))
         return row('decode-pixels', ['The video could not be decoded', '视频未能解码'],
             ['Decoding produced invalid frames, so no video was saved.', '解码出的画面无效，本次没有保存视频。'],
-            ['Try again. If it still fails, export the report and send it to us.', '请重试。仍然失败时，请导出报告并发给我们。']);
+            ['Try again. Send us the report and we\'ll tune FreeVideo for your device.', '请重试。把报告发给我们，我们会针对你的设备专门优化。']);
     if (/No space left on device|WinError 112|disk (?:is )?full/i.test(text))
         return row('disk', ['Disk space is insufficient', '磁盘空间不足'],
             ['FreeVideo could not write a required file.', 'FreeVideo 无法写入所需文件。'],
@@ -867,8 +865,8 @@ export function failureAdvice(value, t, known = knownError(value)) {
         const names = /Required packages cannot be installed on this computer: ([^\r\n]+?)\.(?:\r?\n|$)/.exec(text);
         return row('package-resolution', ['No version of the required packages is available for this computer', '所需的软件包没有适用于这台电脑的版本'],
             names ? [names[1], names[1]] : ['', ''],
-            ['Switching the download source or connection mode gives the same result. Choose "Export report", then "Report a problem", and attach the report.',
-             '更换下载源或连接方式后结果相同。请先点击“导出报告”，再点击“提交问题”并附上报告。']);
+            ['Switching the download source or connection mode gives the same result. Send us the report and we\'ll tune FreeVideo for your device.',
+             '更换下载源或连接方式后结果相同。把报告发给我们，我们会针对你的设备专门优化。']);
     }
     if (/Model download paused|unexpected-transfer-size|ConnectionError|ConnectTimeout|ReadTimeout|Every download source failed|All Git sources failed|All package sources failed|curl-28/i.test(text))
         return row('download', ['Download needs attention', '下载未完成'],
@@ -891,9 +889,9 @@ export function failureAdvice(value, t, known = knownError(value)) {
     if (/ModuleNotFoundError|No module named|DLL load failed|operator torchvision::\w+ does not exist/i.test(text))
         return row('dependencies', ['A runtime component could not load', '运行组件无法加载'],
             ['A component needed to run FreeVideo could not load.', 'FreeVideo 所需的运行组件未能加载。'],
-            ['Select "Repair" in the launcher under Settings > Environment. If it still fails, export the report and send it to us.', '可在启动器“设置 → 环境”里点“修复”。仍然失败时，请导出报告并发给我们。']);
+            ['Select "Repair" in the launcher under Settings > Environment. Send us the report and we\'ll tune FreeVideo for your device.', '可在启动器“设置 → 环境”里点“修复”。把报告发给我们，我们会针对你的设备专门优化。']);
     // Multi-GPU executors stopped: every one of them, or twice under the same task
-    // (freevideo_engine/comfy_front.py NO_EXECUTOR, EXITED_AGAIN).
+    // (freevideo_engine/tasks/engine_pool.py NO_EXECUTOR, EXITED_AGAIN).
     if (/every GPU process has stopped|GPU process exited again while running this task/i.test(text))
         return row('executors', ['Generation stopped unexpectedly', '生成意外中断'],
             ['', ''],
@@ -909,29 +907,60 @@ export function failureAdvice(value, t, known = knownError(value)) {
         && /^FAST_MODE_FAILED: The fastest mode could not run\.$/m.test(text))
         return row('fast-mode-failed', ['The Fast level did not finish', '极速档未能完成生成'],
             ['Switch to the Light level and generate again.', '请改用轻量档后重新生成。'],
-            ['If it happens again, choose "Report a problem" to send us the report.', '再次出现时，请点击“提交问题”，把报告发给我们。']);
+            ['Send us the report and we\'ll tune FreeVideo for your device.', '把报告发给我们，我们会针对你的设备专门优化。']);
     if (exit) {
         return row('process-exit', ['Generation stopped unexpectedly', '生成意外中断'],
             killed ? ['The generation was ended by another program.', '生成已被其他程序结束。']
                    : ['FreeVideo closed unexpectedly while generating.', '生成过程中 FreeVideo 意外关闭。'],
-            killed ? ['Close cleaner or memory-limiting programs and generate again. Export the report if it still fails.',
-                      '请关闭清理类或限制内存的软件后重新生成。仍然失败时，请导出报告。']
-                   : ['Generate again. If it stops at the same step, export the report and send it to us.',
-                      '请重新生成。若仍停在同一步，请导出报告并发给我们。']);
+            killed ? ['Close cleaner or memory-limiting programs and generate again. Send us the report and we\'ll tune FreeVideo for your device.',
+                      '请关闭清理类或限制内存的软件后重新生成。把报告发给我们，我们会针对你的设备专门优化。']
+                   : ['Generate again. Send us the report and we\'ll tune FreeVideo for your device.',
+                      '请重新生成。把报告发给我们，我们会针对你的设备专门优化。']);
     }
     return row('unknown', ['Generation stopped', '生成已停止'],
         ['', ''], ['', '']);
 }
 
-// In a dialog without "Report a problem", the part of a card's advice that names it, and what it becomes.
-export const REPORT_ON_CARD = [
-    [['choose "Report a problem"', '请点击“提交问题”'],
-     ['choose "Report a problem" on the failure card in Create', '请在创作面板的失败卡上点“提交问题”']],
-    [['then "Report a problem"', '再点击“提交问题”'],
-     ['then "Report a problem" on the failure card in Create', '再在创作面板的失败卡上点击“提交问题”']],
-];
-
 let activeDialog = null;
+function walkText(root) {
+    const nodes = [], walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node);
+    return nodes;
+}
+function trimEnd(p) {
+    const nodes = walkText(p), last = nodes[nodes.length - 1];
+    if (last) last.data = last.data.replace(/[\s\u2060]+$/, '');
+}
+
+/** The failure dialog (s9 frames r3/r4): what happened and what to do end where they end, and the ask to send the report is a line of its own under them. */
+function reportAskLine(card, t) {
+    const ask = t('Send us the report and we\'ll tune FreeVideo for your device.', '把报告发给我们，我们会针对你的设备专门优化。');
+    const texts = [...card.querySelectorAll('p')].filter(p => !p.closest('details') && !p.hidden && p.textContent.trim()
+        && !p.matches('.fv-failure-location, .fv-failure-privacy, [role=status]'));
+    if (!texts.length || !texts.some(p => p.textContent.includes(ask)) && !card.querySelector('p.fv-failure-next')) return;
+    // The line of what fits now already says what to do: the sentence after it is cut in the dialog.
+    const marked = t(...PLAN_FITS, {sizes: '\u0001'}), at = marked.indexOf('\u0001'), stop = marked.slice(at).search(/[.。]/);
+    const tail = at >= 0 && stop >= 0 ? marked.slice(at + stop + 1).trim() : '';
+    // Only the text nodes are edited: a paragraph may hold other elements (a word-break, a held word) that textContent would wipe.
+    const cut = (p, text) => {
+        for (const node of walkText(p)) if (node.data.includes(text)) { node.data = node.data.replace(text, ''); return true; }
+        return false;
+    };
+    for (const p of texts) if (tail && p.textContent.includes(tail)) { cut(p, tail); trimEnd(p); }
+    for (const p of texts) if (p.textContent.includes(ask)) { cut(p, ask); trimEnd(p); if (!p.textContent.trim()) p.hidden = true; }
+    const shown = texts.filter(p => !p.hidden), last = shown[shown.length - 1];
+    // What is left of "Try again." after the ask is cut off joins the sentence before it, as one paragraph of the frame
+    // (a space between them where the language puts one).
+    if (shown.length > 1 && last.classList.contains('fv-failure-next') && last.textContent.trim() === t('Try again.', '请重试。')) {
+        const before = shown[shown.length - 2];
+        // The sentence before it already says to try again ("Try again once it is back."): not said twice.
+        if (!/try again|请重试/i.test(before.textContent)) before.append((/[\x21-\x7e]$/.test(before.textContent) ? ' ' : '') + last.textContent.trim());
+        last.hidden = true;
+    }
+    const line = document.createElement('p'); line.className = 'fv-failure-next fv-failure-ask'; line.textContent = ask;
+    (shown.filter(p => !p.hidden).pop() ?? card.firstElementChild).after(line);
+}
+
 function showFailureDialog(report, t) {
     // Both graph and Studio receive execution_error. Show one modal for that
     // event, above the Studio modal if it is open, with keyboard dismissal.
@@ -942,24 +971,10 @@ function showFailureDialog(report, t) {
     dialog.freevideoError = identity;
     dialog.setAttribute('aria-label', t('FreeVideo error', 'FreeVideo 错误'));
     const panel = createErrorPanel(t); panel.show(report, false);
+    reportAskLine(panel.element, t);
     // The dialog has no run's report to download; submitting stays on the failure card.
     const reportButton = diagnosticReports.has(report) ? panel.element.querySelector('.fv-failure-github:not([data-lora])') : null;
     reportButton?.remove();
-    // Advice that names "Report a problem": once this dialog has no such button, it names the failure card that does.
-    const next = panel.element.querySelector('.fv-failure-next');
-    if (reportButton && next) {
-        if (next.textContent === t('Try again. If it still fails, choose "Report a problem" to send us the report.', '请重试。仍然失败时，请点击“提交问题”发送报告。'))
-            next.textContent = t('Try again. If it still fails, choose "Report a problem" on the failure card in Create.', '请重试。仍然失败时，请在创作面板的失败卡上点“提交问题”发送报告。');
-        else {
-            // A card's own advice changes only where it names the button; the rest of the sentence stays. A language whose
-            // sentence does not hold the fragment's own translation keeps the sentence (tests/failure_dialog_fragments.mjs).
-            for (const [from, to] of REPORT_ON_CARD) {
-                const button = t(...from);
-                if (next.textContent.includes(button)) { next.textContent = next.textContent.replace(button, t(...to)); break; }
-            }
-        }
-        holdShortWordsIn(next);
-    }
     const close = document.createElement('button'); close.type = 'button'; close.className = 'fv-failure-primary';
     close.textContent = t('Close', '关闭'); close.onclick = () => dialog.close();
     // The title has its own line; the secondary buttons sit at the left of the bottom row, the main button at the right.
@@ -998,7 +1013,7 @@ export function showCutOffVideo(t, {report, fetchApi}) {
     // Chinese lines break between phrases, not inside a word (see the CSS).
     card.lang = pageLanguage();
     const status = document.createElement('p'); status.setAttribute('role', 'status'); status.hidden = true;
-    card.append(head, explanation, reportAskElement(t), status);
+    card.append(head, explanation, status);
     const footer = document.createElement('div'); footer.className = 'fv-failure-footer';
     const actions = document.createElement('div'); actions.className = 'fv-failure-actions fv-failure-buttons';
     const download = document.createElement('button'); download.type = 'button'; download.textContent = t('Export report', '导出报告');
@@ -1050,11 +1065,11 @@ export function adviceFor(report, t, value) {
     if (advice.kind === 'unknown' && isNetworkTypeError(value) && ['submission', 'queue'].includes(report.stage)) {
         const stopped = engineNotRunning(report.connection), silent = engineNotResponding(report.connection);
         Object.assign(advice, {kind: 'connection',
-            title: stopped ? t('FreeVideo has stopped', 'FreeVideo 已停止运行')
+            title: stopped && awayForKind() ? awayText(t) : stopped ? t('FreeVideo has stopped', 'FreeVideo 已停止运行')
                 : silent ? t('FreeVideo is not responding', 'FreeVideo 没有响应') : t('Lost the connection to FreeVideo', '与 FreeVideo 的连接已断开'),
             // Not answered: the engine may already hold the task, so the next step is the timeout card's own (look in the
             // queue first) and not the plain "try again", which could queue it twice.
-            summary: stopped ? (stoppedFromLauncher() ? stoppedFromLauncherText(t) : engineNotRunningText(t)) : silent ? engineNotRespondingText(t) : connectionLostText(t), action: silent ? requestTimeoutAction(t, report.stage) : ''});
+            summary: stopped && awayForKind() ? t('The page reconnects by itself.', '页面会自动恢复。') : stopped ? (stoppedFromLauncher() ? stoppedFromLauncherText(t) : engineNotRunningText(t)) : silent ? engineNotRespondingText(t) : connectionLostText(t), action: silent ? requestTimeoutAction(t, report.stage) : ''});
     }
     // A request that was not answered in time: the card says so and what to check, instead of a bare title.
     if (advice.kind === 'unknown' && ['submission', 'queue'].includes(report.stage)
@@ -1093,7 +1108,7 @@ function ensureFailureStyle() {
 .fv-failure[hidden],.fv-failure button[hidden]{display:none!important}.fv-failure-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:8px}.fv-failure-actions{display:flex;flex-wrap:wrap;gap:8px}
 .fv-failure textarea{box-sizing:border-box;width:100%;height:180px;min-height:100px;resize:vertical;border:1px solid var(--fv-border,#45454a);border-radius:var(--fv-r-sm,8px);background:var(--fv-bg,#202126);color:var(--fv-ink,#eee);font:12px/1.5 monospace;padding:9px;white-space:pre-wrap}
 .fv-failure button,.fv-failure-dialog>button{min-height:var(--fv-h-sm,32px);border:1px solid var(--fv-border,#45454a);border-radius:var(--fv-r-sm,8px);background:var(--fv-raised,#303138);color:var(--fv-ink,#eee);padding:5px 12px;font:inherit;font-weight:var(--fv-medium,500);cursor:pointer}
-.fv-failure p{font-size:14px;line-height:1.6;margin:8px 0}.fv-failure summary{cursor:pointer;margin-top:12px}.fv-failure .fv-failure-cause{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}.fv-failure .fv-failure-privacy,.fv-failure .fv-issue-ask{font-size:12px;color:var(--fv-muted,#bbb)}
+.fv-failure p{font-size:14px;line-height:1.6;margin:8px 0}.fv-failure summary{cursor:pointer;margin-top:12px}.fv-failure .fv-failure-cause{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}.fv-failure .fv-failure-privacy{font-size:12px;color:var(--fv-muted,#bbb)}
 .fv-failure code{display:inline-block;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:inherit;white-space:nowrap;background:var(--fv-raised);border-radius:var(--fv-r-xs,3px);padding:0 3px}
 .fv-failure-dialog{box-sizing:border-box;font-size:14px;width:min(560px,94vw);max-height:88vh;overflow:auto;padding:22px 24px;border:1px solid var(--fv-border,#45454a);border-radius:var(--fv-r-lg,16px);background:var(--fv-bg,#202126);color:var(--fv-ink,#eee);box-shadow:0 24px 80px #0008}
 .fv-failure-dialog::backdrop{background:#070a0db8;backdrop-filter:blur(6px)}.fv-failure-dialog>.fv-failure{border:0;margin:0 0 16px;padding:0}.fv-failure-dialog>button,.fv-failure-dialog .fv-failure-primary{display:block;margin-left:auto;background:var(--fv-accent,#6db8fa);border-color:var(--fv-accent,#6db8fa);color:var(--fv-bg,#111720);font-weight:var(--fv-semibold,600)}
@@ -1161,6 +1176,9 @@ export function createErrorPanel(t, route = null) {
     const detailCause = document.createElement('p'); detailCause.className = 'fv-failure-cause'; detailCause.hidden = true;
     const details = document.createElement('textarea'); details.readOnly = true;
     details.setAttribute('aria-label', t('Error details', '错误详情')); details.spellcheck = false;
+    // The details box is as tall as its text, up to 220 px (then it scrolls): no empty lines under a short text (s9-03b).
+    const fitDetails = () => { details.style.height = 'auto'; details.style.height = Math.min(220, details.scrollHeight + 2) + 'px'; };
+    disclosure.addEventListener('toggle', () => { if (disclosure.open) fitDetails(); });
     const copyDetails = async button => {
         let copied = false;
         try { await navigator.clipboard.writeText(plainText(details.value)); copied = true; } catch {
@@ -1228,9 +1246,7 @@ export function createErrorPanel(t, route = null) {
     };
     disclosure.append(summary, detailLocation, detailCause, details, copyInside, privacyInside);
     const occupancy = document.createElement('p'); occupancy.className = 'fv-muted fv-other-usage-failure'; occupancy.hidden = true;
-    // A failure that offers "Report a problem" ends with the ask to send it (after the cause and advice).
-    const ask = reportAskElement(t); ask.hidden = true;
-    head.append(title, actions); element.append(head, explanation, location, cause, action, ask, occupancy, disclosure, privacy, downloadStatus);
+    head.append(title, actions); element.append(head, explanation, location, cause, action, occupancy, disclosure, privacy, downloadStatus);
     return {element, show(value, popup = true, context = {}) {
         const report = createErrorReport(value, context); currentReport = report;
         const {advice, generated} = adviceFor(report, t, value);
@@ -1274,22 +1290,10 @@ export function createErrorPanel(t, route = null) {
         // The same text is already in the box below; showing it twice only repeats the Traceback.
         detailCause.textContent = ''; detailCause.hidden = true;
         details.value = (report.shown ?? report).details; disclosure.open = false; element.hidden = false;
+        fitDetails();
         downloadStatus.textContent = '';
         download.hidden = diagnosticReports.has(report);
-        if (internal && download.hidden)
-            action.textContent = t('Use Download report in the preview and send it to us.',
-                '请点预览区的“下载报告”，发给我们。');
-        else if (download.hidden) {
-            // Advice that ends with "export the report" points at the report this card does offer.
-            for (const [from, to] of EXPORT_TO_DOWNLOAD)
-                if (action.textContent.includes(from)) action.textContent = action.textContent.replace(from, holdNames(to));  // set as shown, as t() would
-            // The same for advice that names both buttons, in every language the sentence is translated into.
-            const both = t('Switching the download source or connection mode gives the same result. Choose "Export report", then "Report a problem", and attach the report.',
-                '更换下载源或连接方式后结果相同。请先点击“导出报告”，再点击“提交问题”并附上报告。');
-            if (action.textContent === both)
-                action.textContent = t('Switching the download source or connection mode gives the same result. Choose "Download report" in the preview, then "Report a problem", and attach the report.',
-                    '更换下载源或连接方式后结果相同。请先点击预览区的“下载报告”，再点击“提交问题”并附上报告。');
-        }
+        if (internal && download.hidden) action.textContent = t('Send us the report and we\'ll tune FreeVideo for your device.', '把报告发给我们，我们会针对你的设备专门优化。');
         action.hidden = !action.textContent;
         repair.hidden = !pageRepair(action.textContent);
         privacy.textContent = download.hidden
@@ -1313,12 +1317,9 @@ export function createErrorPanel(t, route = null) {
         }
         // Another task holding the engine is not a fault: its card says what to wait for, with no "try again" sentence.
         if (generated && !action.textContent && advice.kind !== 'engine-busy') {
-            action.textContent = github.hidden ? t('Try again. If it still fails, export the report and send it to us.', '请重试。仍然失败时，请导出报告并发给我们。')
-                : t('Try again. If it still fails, choose "Report a problem" to send us the report.', '请重试。仍然失败时，请点击“提交问题”发送报告。');
+            action.textContent = t('Try again. Send us the report and we\'ll tune FreeVideo for your device.', '请重试。把报告发给我们，我们会针对你的设备专门优化。');
             action.hidden = false;
         }
-        // Only a fault: a LoRA judgement ("Report a mistake"), another task holding the engine and a rejected input do not ask.
-        ask.hidden = github.hidden || lora || advice.kind === 'engine-busy' || [explanation, action].some(node => node.textContent.includes(ask.textContent));
         if (generated && typeof window !== 'undefined') loadIssueModules();
         if (popup) showFailureDialog(report, t);
         return report;

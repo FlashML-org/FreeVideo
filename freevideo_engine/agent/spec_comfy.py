@@ -6,9 +6,11 @@ generator's own inputs, its FreeVideoMedia and FreeVideoLoRAStack nodes, and Loa
 a generator fed by any other node (a community node, say) is not guessed at: the caller says to open it in ComfyUI.
 """
 import json
+from pathlib import Path
 
 from . import schema as contract
 from .spec import QUALITY, SpecError, fail, sampling
+from ..default_prompt import DEFAULT_PROMPT
 from ..workflow_repairs import repair_inputs
 
 GENERATOR = 'FreeVideoGenerate'
@@ -20,15 +22,23 @@ WIDGETS = ('text', 'width', 'height', 'seconds', 'seed', 'control_after_generate
            'refine_steps', 'force_regenerate', 'preview', 'refine_from', 'continue_from', 'frames',
            'first_frame_reference', 'voice_reference', 'hide_tail', 'step_cache', 'upscale_factor', 'allow_empty_prompt',
            'upscale_from', 'upscale_to', 'fast_mode')
+# What ComfyUI gives each of those widgets when a save holds fewer of them (an older save, or the bundled template,
+# which keeps only the first seven): the node's own defaults, as it loads such a save. Kept equal to the node by
+# tests/test_spec_from_comfy.py, as WIDGETS is.
+WIDGET_DEFAULTS = dict(text=DEFAULT_PROMPT, width=1344, height=768, seconds=10., seed=2026090903, control_after_generate='randomize',
+                       two_pass=True, base_steps=8, refine_steps=3, force_regenerate=False, preview=False, refine_from='',
+                       continue_from='', frames=0, first_frame_reference=False, voice_reference=False, hide_tail=False,
+                       step_cache='none', upscale_factor='2', allow_empty_prompt=False, upscale_from='', upscale_to='',
+                       fast_mode='none')
 MEDIA_WIDGETS = ('assets', 'audio_use')
 LORA_WIDGETS = ('adapters',)
 IMAGE_WIDGETS = ('image',)
 PRIMITIVES = {'PrimitiveNode', 'PrimitiveString', 'PrimitiveStringMultiline', 'PrimitiveInt', 'PrimitiveFloat',
               'PrimitiveBoolean'}
 # Changes whenever what a request or its notes hold for the same graph changes; every result carries it.
-FROM_COMFY_VERSION = 2
-OPEN_IN_COMFY = ('This workflow uses nodes that FreeVideo cannot read. Open it in Nodes.',
-                 '这个工作流用到了 FreeVideo 无法读取的节点，请在节点视图中打开。')
+FROM_COMFY_VERSION = 3
+OPEN_IN_COMFY = ('This file was made with a custom workflow, so FreeVideo cannot restore its settings.',
+                 '这个文件是用自定义工作流生成的，FreeVideo 无法还原它的设置。')
 
 
 class OpenInComfy(SpecError):
@@ -69,6 +79,11 @@ def _from_workflow(workflow):
         names = {GENERATOR: WIDGETS, 'FreeVideoMedia': MEDIA_WIDGETS, 'FreeVideoLoRAStack': LORA_WIDGETS,
                  'LoadImage': IMAGE_WIDGETS}.get(kind)
         inputs = {}
+        if kind == GENERATOR and isinstance(values, list) and len(values) < len(WIDGETS):
+            # The widgets after the last one saved hold what ComfyUI gives them on load: the node's defaults.
+            values = list(values) + [WIDGET_DEFAULTS[name] for name in WIDGETS[len(values):]]
+        elif kind == GENERATOR and isinstance(values, dict):
+            values = {**{k: v for k, v in WIDGET_DEFAULTS.items() if k != 'control_after_generate'}, **values}
         if isinstance(values, list):
             if names:
                 inputs.update((name, value) for name, value in zip(names, values) if name != 'control_after_generate')
@@ -265,6 +280,20 @@ def _strip_triggers(prompt, loras):
     return prompt
 
 
+def _video_switches(row, item):
+    """What of a reference video the model follows (depth only, lines only) and whether its sound is used, copied from
+    a media row onto the request's reference. Off is not written."""
+    from ..comfy_assets import EXTENSIONS
+    if Path(row['file']).suffix.lower() not in EXTENSIONS['video']:
+        return
+    followed = next((key for key in ('depth', 'lines') if row.get(key) is True), None)
+    if followed:
+        item[followed] = True
+        item.pop('early_steps', None)   # the switch itself means the first three steps
+    if row.get('sound') is False and row.get('voice_only') is not True:
+        item['sound'] = False
+
+
 def from_comfy(source, *, resolve=None):
     """A generate request from a FreeVideo graph (API prompt, saved workflow, or a video's tags).
 
@@ -332,7 +361,9 @@ def from_comfy(source, *, resolve=None):
                     # The source video of Replace person: a request has no field for it, so it is noted, not referenced.
                     guides.append(dict(replace_person=dict(source=row['file'], keep_sound=row.get('keep_source_audio') is True)))
                 else:
-                    references.append(dict(ref, **{k: row[k] for k in ('early_steps', 'voice_only', 'use', 'range') if k in row}))
+                    item = dict(ref, **{k: row[k] for k in ('early_steps', 'voice_only', 'use', 'range', 'start') if k in row})
+                    _video_switches(row, item)
+                    references.append(item)
     if middle:
         media['middle'] = middle
     if references:

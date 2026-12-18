@@ -1,0 +1,1 @@
+var e=e=>e&&e>0?Math.min(e,15):15,t=(e,t)=>typeof e==`number`&&Number.isFinite(e)&&e>t+.05,n=(e,t)=>Math.max(0,e-t);function r(e,t,r){let i=Math.min(Math.max(0,Number(r)||0),n(e,t));return{from:i,to:i+Math.min(t,e)}}var i=e=>String(Math.round(e*10)/10);export{e as a,r as i,n,i as r,t};

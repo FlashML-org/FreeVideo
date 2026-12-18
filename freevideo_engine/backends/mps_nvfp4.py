@@ -38,7 +38,7 @@ def row_storage(weight, row_range):
     Unblock the intersecting complete row tiles, then take the requested rows.
     This also supports unaligned ranges and padded original shapes.
     """
-    from comfy_kitchen.float_utils import from_blocked
+    from ..text_encoder.formats import unswizzle_block_scales
     packed, params = weight._qdata, weight._params
     start, stop = row_range
     if not (type(start) is int and type(stop) is int
@@ -48,14 +48,14 @@ def row_storage(weight, row_range):
     first, last = start // 128, (stop + 127) // 128
     tile_size = 128 * ((columns // 16 + 3) // 4 * 4)
     blocked = params.block_scale.reshape(-1)[first * tile_size:last * tile_size]
-    scales = from_blocked(blocked, num_rows=(last - first) * 128, num_cols=columns // 16)
+    scales = unswizzle_block_scales(blocked, (last - first) * 128, columns // 16)
     return packed[start:stop], scales[start - first * 128:stop - first * 128].float()
 
 
 def decode_weight(weight, dtype, device, *, row_range=None):
     """Match nvfp4_weight's nibble order, scale order and padded output view."""
     import torch
-    from comfy_kitchen.float_utils import from_blocked
+    from ..text_encoder.formats import unswizzle_block_scales
     if torch.device(device).type != 'mps' or dtype != torch.float32:
         raise ValueError('Metal NVFP4 decoding requires FP32 output on MPS')
     # Torch 2.13 compiles shaders with safe math when this is unset or "0".
@@ -77,7 +77,7 @@ def decode_weight(weight, dtype, device, *, row_range=None):
     # Unblocking the small scale plane is CPU work; the expanded weight never
     # occupies a full CPU FP32 matrix. Preserve the reference's two multiplies.
     if row_range is None:
-        scales = from_blocked(params.block_scale, num_rows=rows, num_cols=columns // 16).float()
+        scales = unswizzle_block_scales(params.block_scale, rows, columns // 16).float()
     else:
         packed, scales = row_storage(weight, row_range)
         rows = row_range[1] - row_range[0]

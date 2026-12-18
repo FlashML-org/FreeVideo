@@ -24,16 +24,15 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-from . import execution_paths
 from .comfy_bridge import installation
 from . import disk_space, launch_view
 from .comfy_environment import isolated_environment
 from .comfy_setup import Setup, SetupRunner
-from .comfy_source import RECEIPT, SOURCE_DISK_BYTES, new_layout, validate_target
 from .desktop_runtime import materialize_source, source_release
 from .monitoring import save
-from .long_paths import io_path, resolved, plain, plain_text, plain_error, plain_errors
-from . import engine_binding, processes, lan_password, uv_restore
+from .long_paths import io_path, resolved, plain, plain_error, plain_errors
+from .app_entry import base_url, page_url
+from . import engine_binding, engine_install, installed_files, page_environment, processes, lan_password, uv_restore
 
 PROTOCOL = 1
 TEMPLATE = 'FreeVideo-All-in-One.json'
@@ -50,11 +49,11 @@ START_WAIT_LIMIT_SECONDS = 600
 SHUTDOWN_POLL_SECONDS = .1
 
 
-def announce_stop(url):
+def announce_stop(url, reason=None):
     """Tell the open pages that this end is the user's, so they do not report a crash. A server that does not answer
     is stopped all the same."""
     try:
-        request = Request(loopback_url(url) + '/freevideo/launcher/stopping', data=b'{}',
+        request = Request(loopback_url(url) + '/freevideo/launcher/stopping', data=json.dumps({'reason': reason} if reason else {}).encode(),
                           headers={'Content-Type': 'application/json'}, method='POST')
         with build_opener(ProxyHandler({})).open(request, timeout=2):
             pass
@@ -156,150 +155,27 @@ def check_source_release(source, installed):
 
 @plain_errors
 def check_installed_sources(source, root, engine):
-    """Either the node receipt or machine record can identify the installed code."""
-    for receipt in (io_path(node_target(root)) / 'freevideo-launcher.json', io_path(engine) / 'machine.json'):
-        try:
-            value = json.loads(receipt.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            continue
-        if isinstance(value, dict):
-            check_source_release(source, value.get('source'))
+    """Either the installation's record or the machine record can identify the installed code."""
+    found = installed_files.recorded(engine, root)
+    if found:
+        check_source_release(source, found['source'])
+    try:
+        value = json.loads((io_path(engine) / 'machine.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return
+    if isinstance(value, dict):
+        check_source_release(source, value.get('source'))
 
 
 @plain_errors
-def disk_review(plan, engine, comfy, *, separate, new_comfy):
-    """Add frontend costs to the right volume, including cross-drive installs."""
-    frontend = plan.get('frontend')
-    if frontend and frontend['root'] == plain(resolved(comfy)) and frontend['separate'] == separate:
-        from .install_disk import errors
-        disks = [dict(disk, paths=list(disk['paths']), free_bytes=disk_space.free_bytes(disk['paths'][0]))
-                 for disk in plan.get('disks', [])]
-        return 0, disks, errors(disks)  # Already included before automatic mode selection.
-    disks = {}
-    for disk in plan.get('disks', []):
-        disks[disk_space.disk_key(disk['paths'][0])] = dict(disk, paths=list(disk['paths']))
-    extra = 0
-    from .install_disk import frontend_gib
-    frontend_bytes = frontend_gib(engine, comfy, sys.platform == 'darwin', sys.platform.startswith('linux')) * 2**30
-    for path, amount in ((engine, frontend_bytes if separate else 0), (comfy, SOURCE_DISK_BYTES if new_comfy else 0)):
-        if not amount:
-            continue
-        parent = disk_space.existing(path)
-        disk = disks.setdefault(disk_space.disk_key(parent), dict(paths=[plain(parent)], needed_bytes=0))
-        disk['free_bytes'] = disk_space.free_bytes(parent)
-        disk['needed_bytes'] += amount
-        extra += amount
-    from .install_disk import errors
-    return extra, list(disks.values()), errors(disks.values())
-
-
-def _is_comfy_root(path):
-    return (path / 'main.py').is_file() and (path / 'folder_paths.py').is_file()
-
-
-def nearby_comfy(selected):
-    """Name of a ComfyUI folder just above or one level below the chosen one, else ''.
-
-    Only a name is returned: the launcher hides absolute paths in its messages.
-    """
-    try:
-        for parent in (selected, *list(selected.parents)[:3]):
-            if _is_comfy_root(parent) or _is_comfy_root(parent / 'ComfyUI'):
-                return parent.name
-        for child in sorted(p for p in selected.iterdir() if p.is_dir())[:200]:
-            if _is_comfy_root(child) or _is_comfy_root(child / 'ComfyUI'):
-                return child.name
-    except OSError:
-        pass
-    return ''
-
-
-def layout(path):
-    try:
-        selected = resolved(Path(path).expanduser())
-        root = selected / 'ComfyUI' if (selected / 'ComfyUI' / 'main.py').is_file() else selected
-        if not _is_comfy_root(root):
-            found = nearby_comfy(selected)
-            raise ValueError('Select the ComfyUI folder, or the portable folder containing ComfyUI.'
-                             + (f' Found one at "{found}"; select that folder.' if found else ''))
-        if not (root / 'comfy_api' / 'latest').is_dir():
-            raise ValueError('This ComfyUI is too old for native VIDEO / V3 nodes. Update ComfyUI first; its files have not been changed.')
-        candidates = []
-        for parent in (root, root.parent):
-            for name in ('python_embeded', 'python_embedded', '.venv', 'venv', 'env', 'python'):
-                directory = parent / name
-                candidates.extend([directory / 'python.exe', directory / 'Scripts/python.exe', directory / 'bin/python'])
-        python = next((p.resolve() for p in candidates if p.is_file()), None)
-        return dict(root=plain(root), python=plain(python) if python else None,
-                    portable=bool(python and python.parent.name in ('python_embeded', 'python_embedded')))
-    except (OSError, ValueError) as error:
-        plain_error(error)
-        raise
-
-
-def host_repair_pending(python):
-    """A host repair started in this environment and has not finished (comfy_host's marker)."""
-    return bool(python) and (io_path(python).parent.parent / 'freevideo-host-repair.json').exists()
-
-
-def _managed_environment(engine, comfy):
-    """(python, recorded identity) of our previously completed frontend, or None."""
-    from .comfy_requirements import requirements_content
-    engine, comfy = io_path(engine), io_path(comfy)
-    try:
-        record = json.loads((engine / 'launcher/comfy-host.json').read_text(encoding='utf-8'))
-        identity = record['identity']
-        environment, python = io_path(record['environment']), io_path(record['python'])
-        machine = json.loads((engine / 'machine.json').read_text(encoding='utf-8'))
-        if (identity['comfy'] != plain(comfy) or identity['engine_python'] != machine['python']
-                or identity['requirements'] != hashlib.sha256(requirements_content(comfy / 'requirements.txt')).hexdigest()
-                or environment.resolve().parent != (engine / 'envs').resolve()
-                or python != environment / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-                or json.loads((environment / 'freevideo-host.json').read_text(encoding='utf-8')) != identity
-                or not python.is_file()):
-            return None
-        return plain(python), identity
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-
-
-def managed_python(engine, comfy):
-    """Find our previously completed frontend without requiring its full disk budget again.
-
-    Packages our own nodes gained since (node_packages_pending) do not make it unusable:
-    ComfyUI and generation run without them, and only what needs them is not offered.
-    """
-    found = _managed_environment(engine, comfy)
-    return found and found[0]
-
-
-NODE_PACKAGES_RETRY = 6 * 3600
-
-
-def node_packages_pending(engine, comfy, *, now=None):
-    """Our frontend runs, but lacks packages our nodes gained in an update, and it is time to try adding them.
-
-    A failed attempt (offline, say) is tried again after NODE_PACKAGES_RETRY, not at every start.
-    """
-    from .comfy_host import NODE_PACKAGES
-    found = _managed_environment(engine, comfy)
-    if not found or found[1].get('nodes', []) == list(NODE_PACKAGES):
-        return False
-    try:
-        failed = json.loads((io_path(engine) / 'launcher/node-packages.json').read_text(encoding='utf-8'))
-        recent = failed['nodes'] == list(NODE_PACKAGES) and 0 <= (now or time.time()) - failed['failed'] < NODE_PACKAGES_RETRY
-    except (OSError, ValueError, KeyError, TypeError):
-        recent = False
-    return not recent
-
-
-def node_packages_failed(engine):
-    """Remember that adding the node packages failed just now; the rest of FreeVideo carries on."""
-    from .comfy_host import NODE_PACKAGES
-    try:
-        save(io_path(engine) / 'launcher/node-packages.json', dict(nodes=list(NODE_PACKAGES), failed=time.time()))
-    except OSError:
-        pass
+def kept_python(files, engine, saved, machine=None):
+    """The Python the launcher's settings name. FreeVideo's page runs in its own environment whatever this says
+    (Controller._page_python); in a ComfyUI it stays the one ComfyUI ran in, which an earlier FreeVideo reads when the
+    user goes back to it, and is '' when that is not known (it looks for it then)."""
+    page = page_environment.python(engine)
+    if installed_files.is_comfyui(files):
+        return plain(saved) if saved and plain(saved) != page and io_path(saved).is_file() else ''
+    return page or (plain(machine['python']) if machine else page_environment.base_python(engine) or '')
 
 
 @plain_errors
@@ -312,55 +188,8 @@ def managed_frontend(selected):
     python = io_path(os.path.abspath(selected['python']))
     environment = python.parent.parent
     return (python.parent.name in ('Scripts', 'bin')
-            and environment.name.startswith('comfyui-')
+            and (environment.name == page_environment.NAME or environment.name.startswith('comfyui-'))
             and environment.parent.resolve() == (io_path(selected['engine']) / 'envs').resolve())
-
-
-# Run with the host's Python, without importing Torch or creating __pycache__.
-# Reading the same folder registry supports extra_model_paths.yaml correctly.
-HOST_PROBE = r'''
-import importlib.util, json, pathlib, sys
-root = pathlib.Path(sys.argv[1]); sys.path.insert(0, str(root))
-needed = ('aiohttp', 'yaml', 'numpy', 'torch', 'safetensors', 'comfyui_frontend_package')
-missing = [n for n in needed if importlib.util.find_spec(n) is None]
-libraries = [str(root / 'models')]; error = None
-try:
- import folder_paths
- from utils.extra_config import load_extra_path_config
- extra = root / 'extra_model_paths.yaml'
- if extra.is_file(): load_extra_path_config(str(extra))
- for name in ('diffusion_models', 'unet', 'checkpoints', 'text_encoders', 'clip', 'vae'):
-  try: libraries.extend(folder_paths.get_folder_paths(name))
-  except KeyError: pass
-except Exception as e: error = str(e)
-print('FREEVIDEO_HOST=' + json.dumps(dict(python=sys.executable, version=list(sys.version_info[:2]), missing=missing, libraries=list(dict.fromkeys(libraries)), library_error=error)))
-'''
-
-
-def probe_host(descriptor, python=None):
-    python = python or descriptor.get('python')
-    if not python:
-        return dict(ready=False, python=None, libraries=[str(Path(descriptor['root']) / 'models')],
-                    reason='No ComfyUI Python found; prepare a separate environment.')
-    from .linux_bundle import child_environment
-    env = dict(child_environment(), PYTHONUTF8='1', PYTHONDONTWRITEBYTECODE='1')
-    # SystemRoot and Windows crypto variables must survive even an isolated test.
-    for name in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'CONDA_PREFIX'):
-        env.pop(name, None)
-    try:
-        from .windows_ux import external_python
-        with external_python():
-            result = execution_paths.run([str(python), '-I', '-B', '-c', HOST_PROBE, descriptor['root']],
-                                    cwd=descriptor['root'], env=env, capture_output=True, text=True,
-                                    encoding='utf-8', errors='replace', timeout=45,
-                                    **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
-        line = next(s for s in reversed(result.stdout.splitlines()) if s.startswith('FREEVIDEO_HOST='))
-        data = json.loads(line.split('=', 1)[1])
-        data['ready'] = result.returncode == 0 and not data['missing'] and tuple(data['version']) >= (3, 10)
-        return data
-    except (OSError, subprocess.SubprocessError, ValueError, StopIteration) as error:
-        return dict(ready=False, python=str(python), libraries=[str(Path(descriptor['root']) / 'models')],
-                    reason='ComfyUI Python could not start: ' + str(error))
 
 
 def local_url(value):
@@ -376,7 +205,7 @@ def local_url(value):
         raise ValueError('Enter localhost or an IP address of this computer, for example http://127.0.0.1:8188.')
     port = parsed.port if parsed.port is not None else 80
     if not 1 <= port <= 65535:
-        raise ValueError('Invalid ComfyUI port')
+        raise ValueError('Invalid port')
     return urlunsplit(('http', parsed.netloc, '', '', ''))
 
 
@@ -544,35 +373,25 @@ def next_free_address(url, count=12):
 
 
 @plain_errors
-def launcher_comfy(selected, info):
-    """Whether the launcher downloaded this ComfyUI and runs it in its own environment, and the
-    server at its address is not this ComfyUI. Such a server belongs to someone else, so this
-    ComfyUI can move to another port instead of asking for that server to be closed."""
-    root = io_path(selected['root'])
-    if not (selected.get('python') and managed_frontend(selected) and (root / RECEIPT).is_file()):
-        return False
-    if info['status'] == 'freevideo':
-        return resolved(info['comfy_root']) != root.resolve()
-    if info['status'] == 'offline':
-        return True
-    main = info.get('main') or ''
-    if Path(main).is_absolute():
-        return resolved(main) != (root / 'main.py').resolve()
-    try:
-        # ComfyUI answers {kind: [absolute folders]}; its custom_nodes folder names its installation.
-        folders = get_json(selected['url'] + '/internal/folder_paths', timeout=1)
-        nodes = folders.get('custom_nodes') if isinstance(folders, dict) else None
-        if (not isinstance(nodes, list) or not nodes
-                or not all(isinstance(path, str) and Path(path).is_absolute() for path in nodes)):
-            return False
-        return all(resolved(path) != (root / 'custom_nodes').resolve() for path in nodes)
-    except (OSError, ValueError):
-        return False
+def same_installation(info, selected):
+    """Whether the server answering at an address is FreeVideo on this very installation (its engine folder), however it
+    was started: an earlier version's, or another launcher's. Anything else there is another program's."""
+    return (info.get('status') == 'freevideo' and bool(info.get('engine_root'))
+            and resolved(info['engine_root']) == resolved(selected['engine']))
 
 
-ENGINE_UPDATE_WAITS = 'ComfyUI is running a job, so the engine update waits'
+ENGINE_UPDATE_WAITS = 'FreeVideo is running a job, so the engine update waits'
 # Setup or Repair never starts beside a job; the launcher continues it when the queue is empty.
-SETUP_WAITS_FOR_JOB = 'ComfyUI is running a job. Try again after it finishes; the job is left running.'
+SETUP_WAITS_FOR_JOB = 'FreeVideo is running a job. Try again after it finishes; the job is left running.'
+RUNNING_ELSEWHERE = ('FreeVideo is already running on this computer and does not use this address. '
+                     'After its jobs finish, close it and choose "Connect again".')
+RUNNING_EARLIER = ('FreeVideo is already running from another launcher or an earlier version. '
+                   'After its jobs finish, close it and choose "Connect again". Existing jobs are left running.')
+RUNNING_JOB = ('FreeVideo is still running a job. Choose "Connect again" after it finishes to restart with the update; '
+               'the job is left running.')
+PORT_TAKEN = 'This port is in use by another application. Set a different local server address.'
+START_FAILED = 'FreeVideo could not start.'
+START_UNANSWERED = 'FreeVideo is still starting or could not load; choose "Retry launch".'
 
 
 def _refused(error):
@@ -580,8 +399,10 @@ def _refused(error):
 
 
 def _chain_working(row):
-    """A listed chain that is being made or is about to be."""
-    return row.get('joining') is True or row.get('state') in ('queued', 'running', 'cancelling')
+    """A listed chain that is being made or is about to be; not one that waits for a paused queue."""
+    state = row.get('state')
+    return (row.get('joining') is True or state in ('running', 'cancelling')
+            or state == 'queued' and row.get('waiting_for') != 'queue_paused')
 
 
 def chains_state(url, timeout=3):
@@ -619,6 +440,41 @@ def queue_state(url, timeout=3):
     return chains_state(url, timeout)
 
 
+def _paused_queue(url, timeout):
+    """/queue's running and waiting rows, and the prompt ids among the waiting ones that a paused queue holds back (the
+    videos the task interface lists as waiting in ComfyUI). Nothing is held when the queue is not paused or either
+    cannot be read."""
+    from .tasks.model import PREFIX
+    try:
+        value = get_json(loopback_url(url) + '/queue', timeout=timeout)
+        running, pending = value.get('queue_running'), value.get('queue_pending')
+        if not pending:
+            return running, [], set()
+        queue = get_json(loopback_url(url) + PREFIX + '/queue', timeout=timeout)['queue']
+        if queue['paused'] is not True:
+            return running, pending, set()
+        listed = {entry.get('prompt_id') for line in queue['lines'].values() for entry in line
+                  if entry.get('origin') == 'comfy'}
+        return running, pending, {row[1] for row in pending if row[1] in listed}
+    except Exception:  # noqa: BLE001 - a question about the queue that raises is not asked; the busy one stays
+        return None, [], set()
+
+
+def held_waiting(url, timeout=3):
+    """How many videos a paused queue holds back, whether or not one is being made: whatever waits for the queue to
+    empty (an update, a model switch) waits until a resume."""
+    return len(_paused_queue(url, timeout)[2])
+
+
+def paused_waiting(url, timeout=3):
+    """How many videos wait in a paused queue with none being made: all that /queue holds is held back and no video in
+    parts is under way, so nothing starts before a resume. 0 in every other case."""
+    running, pending, held = _paused_queue(url, timeout)
+    if running or not pending or len(held) != len(pending):
+        return 0
+    return len(held) if chains_state(url, timeout) == 'idle' else 0
+
+
 RETIRE_IDLE_SECONDS = 30.
 
 
@@ -645,6 +501,12 @@ def matches_server(info, root, engine, source):
     return (info.get('status') == 'freevideo'
             and all(info.get(k) and resolved(info[k]) == resolved(p)
                     for k, p in (('comfy_root', root), ('engine_root', engine), ('source', source))))
+
+
+def page_service_command(selected, hostname, port):
+    """FreeVideo's own page service on the installation's folders."""
+    return [selected['python'], '-u', '-B', '-m', 'freevideo_engine.page_service', '--base', str(selected['root']),
+            '--listen', ','.join(listen_hosts(hostname)), '--port', str(port)]
 
 
 def node_target(root):
@@ -674,56 +536,6 @@ GIT_IGNORE = ('# FreeVideo engine: environments, models and caches, not part of 
               '# Keeps an update of a surrounding ComfyUI from copying, moving or deleting them.\n*\n')
 
 
-
-def launcher_downloaded(root):
-    """Whether this ComfyUI folder is the copy the launcher itself downloaded (its source receipt)."""
-    try:
-        value = json.loads((io_path(root) / RECEIPT).read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return False
-    return isinstance(value, dict) and bool(value.get('url')) and bool(value.get('commit'))
-
-
-def _plugin_names(root):
-    try:
-        return sorted(p.name for p in (io_path(root) / 'custom_nodes').iterdir() if p.name != '__pycache__')
-    except OSError:
-        return []
-
-
-SCOPED_RECORD = 'launcher/scoped-nodes.json'
-
-
-def remembered_scope(engine, root):
-    """The user's plugins stopped FreeVideo from loading with this very set of plugins before."""
-    try:
-        value = json.loads((io_path(engine) / SCOPED_RECORD).read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return False
-    return (isinstance(value, dict) and value.get('root') == plain(resolved(root))
-            and value.get('nodes') == _plugin_names(root))
-
-
-def remember_scope(engine, root):
-    try:
-        save(Path(engine) / SCOPED_RECORD, dict(root=plain(resolved(root)), nodes=_plugin_names(root)))
-    except OSError:
-        pass
-
-
-def freevideo_import_failed(path, name, offset):
-    """(failed, new offset): ComfyUI's own import failure line for exactly our node folder, read incrementally."""
-    pattern = re.compile(r'[\\/]custom_nodes[\\/]' + re.escape(name) + r'(?![\w.\-])')
-    try:
-        with io_path(path).open('rb') as handle:
-            handle.seek(offset)
-            data = handle.read(1 << 20)
-    except OSError:
-        return False, offset
-    for line in data.decode('utf-8', 'replace').splitlines():
-        if ('Cannot import' in line or 'IMPORT FAILED' in line) and pattern.search(line):
-            return True, offset + len(data)
-    return False, offset + len(data)
 
 def shield_engine(engine):
     """Keep a surrounding git checkout's operations away from the engine.
@@ -786,7 +598,10 @@ def workflow_template(source):
     A saved source that lost the file (security software, a cleaner, an earlier
     interrupted copy) must not stop the installation: the complete source this
     launcher runs holds the same file, and the engine source is replaced by it
-    on the next update."""
+    on the next update.
+
+    Only used when going back to a version that ran inside ComfyUI: that version's source carries the file. FreeVideo
+    0.7 ships none (the template is a test fixture), so for a damaged older source there is nothing to fall back on."""
     relative = Path('example_workflows') / TEMPLATE
     try:
         found = (io_path(source) / relative).read_bytes()
@@ -799,17 +614,25 @@ def workflow_template(source):
         return (io_path(materialize_source()) / relative).read_bytes()
     except OSError:
         raise FileNotFoundError(errno.ENOENT, 'The FreeVideo workflow template is missing from the engine source '
-                                'and from this launcher. Run Update or Install / repair in the launcher to restore it',
+                                'and from this launcher. Run Update or Repair in the launcher to restore it',
                                 TEMPLATE) from None
 
 
+def running_files():
+    """The files this launcher runs from: the executable, and on Linux the AppImage itself (the interpreter runs from
+    its temporary mount, so the executable alone does not name the file that must stay)."""
+    from .linux_bundle import appimage
+    image = appimage()
+    return [sys.executable] + ([os.path.abspath(image)] if image else [])
+
+
 def deploy(root, source, engine):
-    """Update only our entry point; preserve source edits, libraries and templates."""
+    """Put an earlier version's entry point back into the ComfyUI it ran in: going back to a version that runs inside
+    ComfyUI is the one use (switch_source). Only that entry is changed; source edits, libraries and templates stay."""
     root, source, engine = map(resolved, (root, source, engine))
     target = io_path(node_target(root))
     receipt = target / 'freevideo-launcher.json'
     previous = json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() else {}
-    check_source_release(source, previous.get('source'))
     shield_engine(engine)
     target.mkdir(parents=True, exist_ok=True)
     entry = target / '__init__.py'
@@ -839,10 +662,14 @@ def deploy(root, source, engine):
     temporary.write_bytes(code)
     os.replace(temporary, entry)
     install_prestartup(target, engine)
-    template = workflow_template(source)
-    digest = hashlib.sha256(template).hexdigest()[:12]
+    # FreeVideo 0.7 ships no workflow template: a source without one deploys its node and places no workflow.
+    try:
+        template = workflow_template(source)
+    except FileNotFoundError:
+        template = None
+    digest = hashlib.sha256(template or b'').hexdigest()[:12]
     saved = []
-    for parent in (target / 'example_workflows', root / 'user' / 'default' / 'workflows' / 'FreeVideo'):
+    for parent in (target / 'example_workflows', root / 'user' / 'default' / 'workflows' / 'FreeVideo') if template else ():
         parent.mkdir(parents=True, exist_ok=True)
         file = parent / TEMPLATE
         if file.exists() and file.read_bytes() != template:
@@ -853,21 +680,14 @@ def deploy(root, source, engine):
     return dict(node=plain(target), workflows=saved)
 
 
-class LauncherRunner(SetupRunner):
-    def command(self, root, arguments):
-        if arguments and arguments[0] == 'comfy-host':
-            _, machine = installation(self.source, {'FREEVIDEO_HOME': str(root)})
-            from .installed_entry import INSTALLED_ONLY
-            code = INSTALLED_ONLY + "import runpy;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('freevideo_engine.comfy_host',run_name='__main__')"
-            return [machine['python'], '-B', '-c', code, str(self.source), '--root', str(root), *arguments[1:]]
-        return super().command(root, arguments)
-
-
 # One value per launcher process (see Controller.launcher_session).
 LAUNCHER_SESSION = secrets.token_hex(16)
 
 
 class Controller:
+    # An offline package brings the Python its page runs in and changes nothing in it (portable.connect).
+    own_page_environment = True
+
     def __init__(self, source, *, child_environment=None):
         self.source = Path(source)
         self.child_environment = child_environment
@@ -910,7 +730,6 @@ class Controller:
         # it was asked to serve.
         self.move_when_taken = True
         self.port_move = None
-        self._scope_retry = False
 
     def retire_old_versions(self, selected):
         """Once ComfyUI runs this version, earlier FreeVideo copies are no longer read."""
@@ -926,7 +745,7 @@ class Controller:
             from .version_cleanup import run
             try:
                 result = run(launcher_root=launcher_root(), launcher_source=self.source, launcher_build=current_build(),
-                             running=[sys.executable] if getattr(sys, 'frozen', False) else [],
+                             running=running_files() if getattr(sys, 'frozen', False) else [],
                              engine=selected['engine'], comfy_root=selected['root'],
                              engine_source=selected['source'], server_source=server_info(selected['url']).get('source'))
             except Exception as error:  # Cleanup never affects using ComfyUI.
@@ -935,36 +754,6 @@ class Controller:
                                      download_bytes=self.old_versions.get('download_bytes', 0) + result.get('download_bytes', 0))
         self._old_versions_thread = threading.Thread(target=work, name='freevideo-old-versions', daemon=True)
         self._old_versions_thread.start()
-
-    @plain_errors
-    def _prepare_frontend(self, selected, *, download=False, repair=False):
-        """Bring the separate ComfyUI environment up to date with this ComfyUI.
-
-        After ComfyUI itself is updated, its requirements change; the same
-        environment is updated in place and keeps its PyTorch. Our own idle
-        server is stopped first: Windows cannot replace packages it has loaded.
-        """
-        if self.setup is None:
-            folders = SimpleNamespace(base_path=selected['root'], models_dir=str(Path(selected['root']) / 'models'),
-                                      get_folder_paths=lambda _: [])
-            self.setup = Setup(Path(selected['source']), folders, LauncherRunner)
-        # Anything that installs into this environment stops our idle server first
-        # and never runs beside a job, including a host repair resumed here.
-        if (repair or host_repair_pending(selected.get('python'))
-                or managed_python(Path(selected['engine']), Path(selected['root'])) is None
-                or node_packages_pending(Path(selected['engine']), Path(selected['root']))):
-            self._stop_server_for_setup(selected['url'])
-        self.setup.state = dict(status='running', action='comfy-host')
-        self.setup.events.reset()
-        arguments = ['comfy-host', '--comfy', selected['root']]
-        if download:
-            arguments.append('--download-comfy')
-        if repair:
-            arguments.append('--repair')
-        self.setup.runner.start('comfy-host', selected['engine'], arguments)
-        self._wait_setup()
-        descriptor = json.loads((io_path(selected['engine']) / 'launcher' / 'comfy-host.json').read_text(encoding='utf-8'))
-        selected['python'] = plain(descriptor['python'])
 
     def owns_server(self):
         return self.server is not None and self.server.poll() is None
@@ -1147,38 +936,28 @@ class Controller:
         record = values.get('installation') or {}
         try:
             if record:
-                selected_root, selected_engine = record['root'], record['engine']
+                files, engine = record['root'], record['engine']
             elif values.get('new_comfy'):
-                selected_root = str(Path(values['destination']) / 'ComfyUI')
-                selected_engine = values.get('engine') or str(Path(values['destination']) / 'FreeVideo-engine')
+                files, engine = installed_files.chosen(values['destination'])
+                engine = values.get('engine') or engine
             else:
-                selected_root = values.get('comfy')
-                if not selected_root:
+                if not values.get('comfy'):
                     return False
-                selected_engine = values.get('engine') or str(Path(layout(selected_root)['root']) / 'FreeVideo-engine')
-            descriptor = layout(selected_root)
-            engine = Path(plain(resolved(Path(selected_engine).expanduser())))
-            receipt_path = io_path(node_target(descriptor['root'])) / 'freevideo-launcher.json'
-            receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
-            source = Path(plain(resolved(receipt['source'])))
-            if (receipt.get('protocol') != PROTOCOL or Path(plain(resolved(receipt['engine_root']))) != engine
-                    or not io_path(source / 'freevideo_engine/comfy_nodes.py').is_file()
-                    or not io_path(source / '__init__.py').is_file()):
+                files = installed_files.existing(values['comfy'])
+                engine = values.get('engine') or installed_files.engine_beside(files)
+            engine = Path(plain(resolved(Path(engine).expanduser())))
+            found = installed_files.recorded(engine, files)
+            if found is None:
                 return False
-            entry = receipt_path.parent / '__init__.py'
-            if hashlib.sha256(entry.read_bytes()).hexdigest() != receipt.get('entry_sha256'):
-                logging.getLogger(__name__).warning('The managed FreeVideo entry point (%s) differs from '
-                    'entry_sha256; continuing with the saved installation.', plain(entry))
-            installation(source, {'FREEVIDEO_HOME': str(engine)})
-            python = (record.get('python') or values.get('python') or
-                      managed_python(engine, Path(descriptor['root'])) or descriptor.get('python'))
-            if not python or not io_path(python).is_file():
+            source = Path(found['source'])
+            if not io_path(source / 'freevideo_engine/bootstrap.py').is_file():
                 return False
-            self.selection = dict(descriptor, source=str(source), engine=str(engine), python=plain(python),
+            _, machine = installation(source, {'FREEVIDEO_HOME': str(engine)})
+            self.selection = dict(root=found['files'], source=str(source), engine=str(engine),
+                python=kept_python(found['files'], engine, record.get('python') or values.get('python'), machine),
                 url=local_url(record.get('url') or values.get('url', '')), ready=True,
                 lan_access=record.get('lan_access', values.get('lan_access', False)) is True,
-                lan_port=record.get('lan_port'),
-                separate=record.get('separate', values.get('separate', False)))
+                lan_port=record.get('lan_port'))
             from .desktop_runtime import matching_source
             self.state = dict(status='ready', engine_update_available=not matching_source(self.source, source),
                               selection=dict(self.selection))
@@ -1192,6 +971,10 @@ class Controller:
             return True
         except (OSError, ValueError, KeyError, TypeError):
             return False
+
+    def needs_update_first(self):
+        """Whether the installed FreeVideo is one that ran inside ComfyUI: it opens only once this version is installed."""
+        return bool(self.selection) and not installed_files.runs_alone(self.selection['source'])
 
     def _launch(self, values):
         if not self.restore(values):
@@ -1229,7 +1012,7 @@ class Controller:
             raise RuntimeError('The launcher is closing')
         if self.busy:
             raise ValueError('A launcher task is already running')
-        if operation not in ('inspect', 'install', 'connect', 'launch', 'shortcut', 'configure_access', 'stop_engine'):
+        if operation not in ('inspect', 'install', 'connect', 'launch', 'shortcut', 'configure_access', 'stop_engine', 'first_use'):
             raise ValueError('Unknown launcher action')
         if operation == 'install' and (self.state.get('status') != 'review' or self.state.get('errors')):
             raise ValueError('Inspect and review a valid installation plan first')
@@ -1241,7 +1024,7 @@ class Controller:
         self.stop_reason = 'stop'
         self.state = dict(self.state, status='running', action=operation, error=None, exception=None, denied=None, task={}, overall={},
                           model_groups=[] if operation == 'inspect' else self.state.get('model_groups', []))
-        if operation in ('connect', 'launch', 'configure_access'):
+        if operation in ('connect', 'launch', 'configure_access', 'first_use'):
             self.sections = [('open', 1)]
         def work():
             try:
@@ -1252,7 +1035,7 @@ class Controller:
                 if operation == 'configure_access':
                     # The address change may already have stopped the old server.
                     # A remembered URL alone cannot prove the local page is usable.
-                    opened = bool(self.state.get('url')) and server_info(self.state['url'].split('/?')[0])['status'] == 'freevideo'
+                    opened = bool(self.state.get('url')) and server_info(base_url(self.state['url']))['status'] == 'freevideo'
                 status = 'open' if opened else 'failed'
                 from .denied_access import describe
                 # Inspection fails before a selection exists, so the requested folder stands in.
@@ -1316,26 +1099,19 @@ class Controller:
         self.selection = None
         self.sections, self.section = [], None
         self.state = dict(status='running', action='inspect')
-        fresh = values.get('new_comfy', False)
-        descriptor = new_layout(values.get('destination', '')) if fresh else layout(values['comfy'])
-        default_parent = Path(descriptor['root']).parent if fresh else Path(descriptor['root'])
-        engine = Path(plain(resolved(Path(values.get('engine') or default_parent / 'FreeVideo-engine').expanduser())))
-        check_installed_sources(self.source, descriptor['root'], engine)
-        if fresh and Path(descriptor['root']) in engine.parents:
-            raise ValueError('Place the engine beside the new ComfyUI folder, so ComfyUI can be downloaded atomically.')
-        cached_python = managed_python(engine, Path(descriptor['root']))
-        host = (dict(ready=False, python=None, libraries=[str(Path(descriptor['root']) / 'models')])
-                if fresh and not cached_python else probe_host(descriptor, values.get('python') or descriptor.get('python') or cached_python))
-        descriptor.update(python=host.get('python'), separate=values.get('separate', False) or not host.get('ready'))
-        # A repair also reinstalls the packages of the ComfyUI environment this
-        # launcher made, in place; a user's own ComfyUI Python is never changed.
-        repair_pending = host_repair_pending(cached_python)
-        repair_comfy = bool((values.get('repair') or repair_pending) and cached_python and host.get('python')
-                            and Path(host['python']) == Path(cached_python))
+        if values.get('new_comfy', False):
+            files, engine = installed_files.chosen(values.get('destination', ''))
+        else:
+            files = installed_files.existing(values['comfy'])
+            engine = installed_files.engine_beside(files)
+        files = plain(files)
+        engine = Path(plain(resolved(Path(values.get('engine') or engine).expanduser())))
+        check_installed_sources(self.source, files, engine)
+        python = page_environment.python(engine) or page_environment.base_python(engine)
         # Validate before copying even the small launcher payload.
-        folders = SimpleNamespace(base_path=descriptor['root'], models_dir=str(Path(descriptor['root']) / 'models'),
-                                  get_folder_paths=lambda _: host.get('libraries', []))
-        validator = Setup(self.source, folders, LauncherRunner)
+        libraries = installed_files.model_folders(files, python)
+        folders = SimpleNamespace(base_path=files, models_dir=str(Path(files) / 'models'), get_folder_paths=lambda _: libraries)
+        validator = Setup(self.source, folders, SetupRunner)
         validator.validate_root(str(engine))
         try:
             source = materialize_source(self.source, engine / 'launcher' / 'source')
@@ -1345,12 +1121,12 @@ class Controller:
             if explained is None:
                 raise
             raise explained from error
-        self.setup = Setup(source, folders, LauncherRunner)
+        self.setup = Setup(source, folders, SetupRunner)
         from .hf_auth import validate
         self.setup.runner.token = validate(values.get('token', ''))
         url = local_url(values.get('url', ''))
         ready = False
-        if not values.get('repair') and not repair_comfy:
+        if not values.get('repair'):
             try:
                 _, machine = installation(source, {'FREEVIDEO_HOME': str(engine)})
                 # With every quality level requested, set up again only while some are missing.
@@ -1358,7 +1134,7 @@ class Controller:
                 ready = (not values.get('sampling_caches') or machine.get('video_model') is False
                          or sampling_installed(machine))
                 # An installation without the video model sets up again when the video model is asked for.
-                if machine.get('video_model') is False and values.get('only') != 'image':
+                if machine.get('video_model') is False and values.get('only') not in ('image', 'engine'):
                     ready = False
                 # The same when the other image model is chosen and its files are not here yet.
                 choice = values.get('install_image')
@@ -1371,9 +1147,10 @@ class Controller:
                             ready = False
             except (OSError, ValueError, KeyError):
                 pass
-        self.selection = dict(descriptor, engine=str(engine), source=str(source), url=url, ready=ready,
-                              repair_comfy=repair_comfy, lan_access=values.get('lan_access') is True)
-        self.state = dict(self.state, selection=dict(self.selection), host=host)
+        self.selection = dict(root=files, engine=str(engine), source=str(source), url=url, ready=ready,
+                              python=kept_python(files, engine, values.get('python')),
+                              repair_page=bool(values.get('repair')), lan_access=values.get('lan_access') is True)
+        self.state = dict(self.state, selection=dict(self.selection))
         # Third-party downloads (manual models, no offline packages) are checked
         # file by file, so files the user downloaded are found on a ready engine too.
         checked = bool(values.get('download_list') or (
@@ -1390,9 +1167,9 @@ class Controller:
             self.setup.inspect(dict(root=str(engine), extra_libraries=extra, copy=False,
                 skip_libraries=[p for p in values.get('skip_libraries') or [] if isinstance(p, str)],
                 sampling_caches=bool(values.get('sampling_caches')), prepared_format=values.get('prepared_format'),
-                **({'download_list': True} if checked else {}), **(dict(only='image', image_choice=values.get('install_image')) if values.get('only') == 'image' else {}),
-                frontend=dict(root=descriptor['root'], separate=descriptor['separate'], download=fresh,
-                              repair_python=host['python'] if repair_comfy else None)))
+                **({'download_list': True} if checked else {}),
+                **(dict(only='image', image_choice=values.get('install_image')) if values.get('only') == 'image'
+                   else {'only': values['only']} if values.get('only') == 'engine' else {})))
             row = self._wait_setup()
             self.state = dict(self.state, plan=row['plan'])
             # A ready receipt covers the engine, not every model file: when the
@@ -1403,70 +1180,130 @@ class Controller:
                     plan.get('download_files') or (plan.get('local_models') or {}).get('matches')):
                 self.selection = dict(self.selection, ready=False)
                 self.state = dict(self.state, selection=dict(self.selection))
-        extra_disk, disks, disk_errors = disk_review(self.state.get('plan', {}), engine, descriptor['root'],
-            separate=descriptor['separate'], new_comfy=fresh and not io_path(descriptor['root']).exists())
+        from .install_disk import errors as disk_errors
+        disks = [dict(disk, paths=list(disk['paths']), free_bytes=disk_space.free_bytes(disk['paths'][0]))
+                 for disk in self.state.get('plan', {}).get('disks', [])]
         errors = list(self.state.get('plan', {}).get('errors', []))
-        self.state = dict(self.state, status='review', extra_disk_bytes=extra_disk, disks=disks,
-                          errors=list(dict.fromkeys(errors + disk_errors)))
+        self.state = dict(self.state, status='review', disks=disks, errors=list(dict.fromkeys(errors + disk_errors(disks))))
 
     def _install(self, accepted):
         if not accepted or not self.selection:
             raise ValueError('Review and accept the current installation plan first')
         selected = dict(self.selection)
         check_installed_sources(self.source, selected['root'], selected['engine'])
-        frontend = selected['separate'] or selected.get('repair_comfy')
-        self.sections = ([('engine', 8)] if not selected['ready'] else []) + (
-            [('comfy', 6 if selected.get('new_comfy') else 5)] if frontend else []) + [('nodes', 1), ('open', 1)]
-        if self.cancelled.is_set():
-            raise RuntimeError('Stopped; files retained')
-        if selected.get('new_comfy'):
-            validate_target(selected['root'])
+        self.sections = ([('engine', 8)] if not selected['ready'] else []) + [('files', 1), ('open', 1)]
+
+        def stopped():
+            if self.cancelled.is_set():
+                raise RuntimeError(STOPPED)
+        stopped()
         if not selected['ready']:
             self.stage('engine', label='Prepare FreeVideo')
             self._stop_server_for_setup(selected['url'])
             current = self.setup.status()
             self.setup.install(dict(plan_id=current.get('plan_id'), accept_licenses=True))
             self._wait_setup()
-        if frontend:
-            if self.cancelled.is_set():
-                raise RuntimeError('Stopped; files retained')
-            self.stage('comfy', label='Prepare ComfyUI')
-            self._prepare_frontend(selected, download=bool(selected.get('new_comfy')), repair=bool(selected.get('repair_comfy')))
-        if self.cancelled.is_set():
-            raise RuntimeError('Stopped; files retained')
+        stopped()
         # The engine's Python imports the source its editable install names (commands, direct runs):
-        # move it to this source too. Only a real switch stops our idle ComfyUI first.
+        # move it to this source too. Only a real switch stops our idle service first.
         machine = json.loads((io_path(selected['engine']) / 'machine.json').read_text(encoding='utf-8'))
-        running_job = None
-        def job_running():
-            nonlocal running_job
-            if running_job is None:
-                running_job = queue_busy(loopback_url(self.server_address or self.selection['url']))
-            return running_job
-        switching = bool(engine_binding.pending(machine, selected['source']))
-        av_only = not switching and bool(engine_binding.av_pending(selected['engine'], machine))
-        if switching or av_only:
-            # Whoever started it (another launcher, the freevideo command), a ComfyUI of this installation
-            # that is generating keeps its packages: the switch waits for the job. A newer media library
-            # alone is not worth stopping it: it is added at a later start.
-            if job_running() and switching:
+        if engine_binding.pending(machine, selected['source']):
+            # Whoever started it (another launcher, the freevideo command), a FreeVideo of this installation
+            # that is generating keeps its packages: the switch waits for the job.
+            if queue_busy(loopback_url(self.server_address or self.selection['url'])):
                 raise RuntimeError(ENGINE_UPDATE_WAITS + '. Try again after it finishes; the job is left running.')
-            if not job_running():
-                self._stop_server_for_setup(selected['url'])
-        self.stage('nodes', label='Connecting workflow nodes')
-        def stopped():
-            if self.cancelled.is_set():
-                raise RuntimeError('Stopped; files retained')
+            self._stop_server_for_setup(selected['url'])
+        self.stage('files', label='Finishing the installation')
         # A uv that security software removed is downloaded again, as the installer does.
-        engine_binding.rebind(selected['engine'], machine, selected['source'], av=not (switching or av_only) or not job_running(),
-                              out=lambda text: self.stage('nodes', label=text), cancelled=self.cancelled.is_set,
+        engine_binding.rebind(selected['engine'], machine, selected['source'],
                               restore=lambda root, system: uv_restore.restore(root, system, cancelled=stopped))
-        self.stage('nodes', label='Install FreeVideo workflow')
-        deployed = deploy(selected['root'], selected['source'], selected['engine'])
+        if selected.pop('repair_page', False) and self.own_page_environment:
+            # Windows cannot replace packages an open page has loaded.
+            self._stop_server_for_setup(selected['url'])
+            page_environment.ensure(selected['engine'], repair=True, cancelled=stopped)
+        selected['python'] = kept_python(selected['root'], selected['engine'], selected.get('python'), machine)
+        shield_engine(selected['engine'])
+        installed_files.record(selected['root'], selected['source'], selected['engine'])
         selected['ready'] = True
         self.selection = selected
-        self.state = dict(self.state, selection=dict(selected), deployed=deployed)
+        self.state = dict(self.state, selection=dict(selected))
         self._connect()
+
+    def first_use_supported(self):
+        return True
+
+    def adopt_first_use(self):
+        """The engine of a first start finished installing behind the page: the selection becomes a ready one, as it does
+        after a restart, once the video model is in place too. True when it changed."""
+        selected = self.selection
+        if not selected or not selected.get('page_only') or selected.get('ready'):
+            return False
+        engine = selected['engine']
+        if engine_install.read(engine)['state'] != 'ready':
+            return False
+        try:
+            machine = json.loads((io_path(engine) / 'machine.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(machine, dict) or machine.get('ready') is not True or machine.get('video_model') is False:
+            return False
+        selected = dict(selected, ready=True, python=kept_python(selected['root'], engine, selected.get('python'), machine))
+        selected.pop('page_only', None)
+        self.selection = selected
+        self.state = dict(self.state, selection=dict(selected))
+        return True
+
+    def _first_use(self, values):
+        """Open FreeVideo's page on a new installation before its engine is there. `values`: destination, engine (or
+        None), url, lan_access, and what the page's Python is made with: base (a Python), uv (the download tool)."""
+        files, engine = installed_files.chosen(values.get('destination', ''))
+        files, engine = plain(files), Path(plain(resolved(Path(values.get('engine') or engine).expanduser())))
+        check_installed_sources(self.source, files, engine)
+        source = materialize_source(self.source, engine / 'launcher' / 'source')
+        def stopped():
+            if self._closed or self.cancelled.is_set():
+                raise RuntimeError('FreeVideo startup cancelled')
+        python = page_environment.ensure(engine, base=values.get('base'), uv=values.get('uv'), cancelled=stopped)
+        shield_engine(engine)
+        installed_files.record(files, source, engine)
+        # The engine installs behind the page: the page's own small Python runs it (the engine environment is what
+        # it builds and replaces), with the copied source on its path.
+        engine_install.start(engine, python, source=source)
+        self.selection = dict(root=files, engine=str(engine), source=str(source), python=python,
+                              url=local_url(values.get('url', '')), ready=False, page_only=True,
+                              lan_access=values.get('lan_access') is True)
+        self.state = dict(self.state, selection=dict(self.selection))
+        self._connect()
+
+    def adopt_finished_first_use(self):
+        """The engine installed behind the page is finished: the selection is a completed installation from now on
+        (Launch, the models and Repair work on it). True when this call changed it."""
+        selection = self.selection
+        if not selection or not selection.get('page_only') or selection.get('ready'):
+            return False
+        if engine_install.read(selection['engine'])['state'] != 'ready':
+            return False
+        self.selection = {key: value for key, value in dict(selection, ready=True).items() if key != 'page_only'}
+        self.state = dict(self.state, selection=dict(self.selection))
+        return True
+
+    def switch_source(self, selected, source):
+        """Make the installation use `source` (another version's engine source, possibly an older one): the
+        engine's own packages are bound to it, then the installation's record names it. Used only when going
+        back to the previous version (update_rollback); a running generation is left alone and refuses."""
+        alone = installed_files.runs_alone(source)
+        if not alone and not installed_files.is_comfyui(selected['root']):
+            raise ValueError('The other version runs inside ComfyUI, and this installation has none. Nothing was changed.')
+        machine = json.loads((io_path(selected['engine']) / 'machine.json').read_text(encoding='utf-8'))
+        if engine_binding.pending(machine, source):
+            if queue_busy(loopback_url(self.server_address or selected['url'])):
+                raise RuntimeError(ENGINE_UPDATE_WAITS + '. Try again after it finishes; the job is left running.')
+            self._stop_server_for_setup(selected['url'])
+        engine_binding.rebind(selected['engine'], machine, source, restore=lambda root, system: uv_restore.restore(root, system))
+        if not alone:
+            deploy(selected['root'], source, selected['engine'])
+        # Last: a step that fails leaves the record naming the version that still runs.
+        installed_files.record(selected['root'], source, selected['engine'])
 
     def _move_address(self, selected):
         """Take the next free port for this ComfyUI and keep it in the selection the launcher saves."""
@@ -1502,7 +1339,7 @@ class Controller:
         self.state = dict(self.state, status='open' if previous_status == 'open' else 'ready')
 
     def _configure_access(self, values, *, connect=False):
-        if not self.selection or not self.selection.get('ready'):
+        if not self.selection or not (self.selection.get('ready') or self.selection.get('page_only')):
             raise ValueError('Choose a completed installation first')
         enabled = values.get('lan_access') is True
         url = local_url(values.get('url') or self.selection['url'])
@@ -1514,7 +1351,7 @@ class Controller:
         if changed:
             self.stop_access_proxy()
         if changed or connect:
-            self._connect_comfy()
+            self._connect_pages()
         if self.state.get('status') not in ('open', 'running'):
             return
         if enabled:
@@ -1547,7 +1384,7 @@ class Controller:
             info = server_info(selected['url'])
             hosts = (info.get('listen') or '').split(',')
             if not hosts or not all(loopback_host(host) for host in hosts):
-                raise lan_error('comfy_on_network', 'The ComfyUI already running is open to the network directly. After its jobs finish, restart it on 127.0.0.1, then turn on LAN access.')
+                raise lan_error('comfy_on_network', 'The FreeVideo already running is open to the network directly. After its jobs finish, restart it on 127.0.0.1, then turn on LAN access.')
         configuration = tuple(selected[k] for k in ('root', 'engine', 'source', 'python', 'url'))
         if (self.access_configuration != configuration or
                 self.access_proxy is not None and self.access_proxy.poll() is not None):
@@ -1582,48 +1419,39 @@ class Controller:
         self.state = dict(self.state, selection=dict(self.selection))
         self.refresh_access_links()
 
-    def _stop_without_cuda_devices(self, command, env, directory, context, source=None):
-        """Stop before ComfyUI starts when the CUDA driver is there and shows no device.
+    def _page_python(self, selected):
+        """The Python the page service runs in: FreeVideo's own page environment, made or updated now when needed. When
+        it cannot be (no network, say), the page runs in an earlier version's, or in the Python this installation ran on
+        before, as it did."""
+        engine = selected['engine']
+        if self.own_page_environment and os.environ.get(page_environment.ENV) != 'off':
+            ready = page_environment.python(engine, current=True)
+            if ready:
+                return ready
+            def stopped():
+                if self._closed or self.cancelled.is_set():
+                    raise RuntimeError('FreeVideo startup cancelled')
+            try:
+                return page_environment.ensure(engine, cancelled=stopped)
+            except Exception as error:
+                stopped()
+                failure = error
+                logging.getLogger(__name__).warning('[FreeVideo] The page environment could not be prepared: %s', error)
+            earlier = page_environment.python(engine)
+            if earlier:
+                return earlier
+        else:
+            failure = None
+        saved = selected.get('python') or page_environment.base_python(engine)
+        if saved and io_path(saved).is_file():
+            return saved
+        raise ValueError('Python is missing from this installation. Use Repair in the launcher settings to restore it.') from failure
 
-        ComfyUI would import Torch and quit on the same fact ("No CUDA GPUs are available") before it
-        loads any node, and the launcher could only report that it quit. The count is read in a child
-        with the environment ComfyUI gets, so a CUDA_VISIBLE_DEVICES that hides every card counts too.
-        A machine without the CUDA driver library (AMD, Intel, Mac), a read that fails, a CPU-only
-        control process and a started device executor all go on as before.
-        The child is ComfyUI's own Python (command[0]) with the installed engine (source): the packaged
-        Windows launcher cannot run a module itself.
-        """
-        if sys.platform == 'darwin' or '--cpu' in command or env.get('FREEVIDEO_EXECUTOR_DEVICE'):
-            return
-        from . import cuda_inventory
-        child = dict(python=command[0], source=source) if source is not None else {}
-        found = cuda_inventory.count_devices(env, **child)
-        visible = env.get('CUDA_VISIBLE_DEVICES')
-        if found is not None:
-            cuda_inventory.remember(found, visible)
-        if not cuda_inventory.has_no_devices(found):
-            return
-        lines = ['[CUDA_NO_DEVICES] CUDA found no usable NVIDIA graphics card; ComfyUI was not started.',
-                 cuda_inventory.report_line(found, visible)]
-        if visible is not None:
-            # Only the variable is the cause when the driver shows a card without it: the card says so then.
-            free = cuda_inventory.count_devices({name: value for name, value in env.items() if name != 'CUDA_VISIBLE_DEVICES'}, **child)
-            if free and free.get('library') is True and free.get('init') == 0 and (free.get('count') or 0) > 0:
-                lines.append('CUDA devices without CUDA_VISIBLE_DEVICES: %d' % free['count'])
-        card = cuda_inventory.named_card()
-        if card:
-            lines.append('nvidia-smi lists: ' + card)
-        log = io_path(self.server_log)
-        log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-        from .failure_details import startup_failure
-        raise RuntimeError(startup_failure('ComfyUI could not start.', directory / 'comfy.log', context=context))
-
-    def _connect_comfy(self):
-        retry, self._scope_retry = self._scope_retry, False
-        self.state = {key: value for key, value in self.state.items()
-                      if key not in ('moved_from', 'engine_exit') and (retry or key != 'plugin_scoped')}
-        if not self.selection or not self.selection['ready']:
-            raise ValueError('Choose and inspect ComfyUI first')
+    def _connect_pages(self):
+        """Open FreeVideo's own page service on the selected installation, or join the one already open on it."""
+        self.state = {key: value for key, value in self.state.items() if key not in ('moved_from', 'engine_exit')}
+        if not self.selection or not (self.selection['ready'] or self.selection.get('page_only')):
+            raise ValueError('Choose a completed installation first')
         selected = self.selection
         from .desktop_runtime import matching_source
         self.state = dict(self.state, engine_update_available=not matching_source(self.source, selected['source']))
@@ -1632,51 +1460,17 @@ class Controller:
         self.ensure_shortcut()
         shield_engine(selected['engine'])
         url = loopback_url(selected['url'])
-        frontend_error = None
-        managed = bool(selected.get('python') and managed_frontend(selected))
-        if managed and (managed_python(Path(selected['engine']), Path(selected['root'])) is None
-                        or host_repair_pending(selected['python'])):
-            # Requirements changed, or a previous host repair was interrupted.
-            self.sections = [('comfy', 5), ('open', 1)]
-            self.stage('comfy', label='Update ComfyUI packages')
-            try:
-                self._prepare_frontend(selected)
-            except Exception as error:
-                if self.cancelled.is_set():
-                    raise
-                # Offline, say: the previous environment may still run this ComfyUI.
-                frontend_error = str(error)
-        elif (managed and node_packages_pending(Path(selected['engine']), Path(selected['root']))
-              # Never beside a running job: adding the package stops our idle server first.
-              and not matches_server(server_info(url), selected['root'], selected['engine'], selected['source'])):
-            # An update gave our nodes a package. Without it everything but what needs it still works,
-            # so a failure (offline, say) is not an error here and is tried again later.
-            self.sections = [('comfy', 5), ('open', 1)]
-            self.stage('comfy', label='Update ComfyUI packages')
-            try:
-                self._prepare_frontend(selected)
-            except Exception:
-                if self.cancelled.is_set():
-                    raise
-                node_packages_failed(Path(selected['engine']))
-        if engine_binding.binding_unfinished(selected['engine']) and not server_info(url):
+        if engine_binding.binding_unfinished(selected['engine']) and server_info(url)['status'] == 'offline':
             # A power loss or crash in the middle of an update: put back what is not intact before starting.
             try:
                 engine_binding.recover_binding(selected['engine'])
             except Exception:
                 pass
-        if engine_binding.av_pending_at(selected['engine']) and not server_info(url):
-            # PyAV of the engine's environments follows the pinned one at an ordinary start too (an update that
-            # was offline, or stopped midway): nothing of ours is running, and a failure never stops the start.
-            self.sections = [('comfy', 5), ('open', 1)]
-            self.stage('comfy', label=engine_binding.AV_LABEL)
-            engine_binding.update_idle_av(selected['engine'], cancelled=self.cancelled.is_set)
-        self.stage('open', label='Open ComfyUI')
+        self.stage('open', label='Open FreeVideo')
         info = server_info(url)
         matched = matches_server(info, selected['root'], selected['engine'], selected['source'])
         if matched and not self.owns_server() and not matches_listener(info, selected['url']):
-            self.state = dict(self.state, status='restart-required', url=url,
-                error='The ComfyUI already running does not use this address. After its jobs finish, restart it with this address and connect again.')
+            self.state = dict(self.state, status='restart-required', url=url, error=RUNNING_ELSEWHERE)
             return
         if (self.owns_server() and self.server_address is not None
                 and self.server_address != selected['url']):
@@ -1688,34 +1482,36 @@ class Controller:
         if matched:
             self.attach_console(info)
             self.stage('open', done=1, label='Ready')
-            self.state = dict(self.state, status='open', url=url + '/?freevideo=launch')
+            self.state = dict(self.state, status='open', url=page_url(url))
             if self.port_move is not None:
                 self.state = dict(self.state, moved_from=self.port_move)
                 self.port_move = None
             return
         stopped_own = False
         if info['status'] == 'offline' and self.unanswered_owned():
-            # The ComfyUI the last start left running never answered, so nothing can be running on it: stop that one
+            # The service the last start left running never answered, so nothing can be running on it: stop that one
             # tree and start again, rather than find the port taken by it. Shown as any start.
             self.stop_owned_server(grace=3)
             stopped_own = True
-        movable = self.move_when_taken and not self.owns_server() and launcher_comfy(selected, info)
+        # Another program's server at this address (a ComfyUI the user runs, say) keeps it: FreeVideo takes the next
+        # port. A FreeVideo of this same installation is asked to be closed instead: two must not share its engine.
+        movable = self.move_when_taken and not self.owns_server() and not same_installation(info, selected)
         moves = 0
         if info['status'] != 'offline':
             if movable:
                 url, selected = self._move_address(selected)
                 moves += 1
                 info = dict(status='offline')
+            elif not self.owns_server() and same_installation(info, selected):
+                self.state = dict(self.state, status='restart-required', url=url, error=RUNNING_EARLIER)
+                return
             elif not self.owns_server():
-                self.state = dict(self.state, status='restart-required', url=url,
-                    error='ComfyUI is already running. Restart it once to load the installed FreeVideo nodes, then choose "Connect again". Existing jobs are left running.')
-                return
+                raise ValueError(PORT_TAKEN)
             if queue_busy(loopback_url(self.server_address or self.selection['url'])):
-                self.state = dict(self.state, status='restart-required', url=url,
-                    error='ComfyUI is still running a job. Click Connect after it finishes to restart with the update; the job is left running.')
+                self.state = dict(self.state, status='restart-required', url=url, error=RUNNING_JOB)
                 return
-            # Our own idle server still runs the previous source: restart it.
-            self.stage('open', label='Restart ComfyUI')
+            # Our own idle service still runs the previous source: restart it.
+            self.stage('open', label='Open FreeVideo')
             self.stop_owned_server()
         parsed = urlsplit(selected['url'])
         deadline = time.monotonic() + 10
@@ -1728,17 +1524,19 @@ class Controller:
                 if (info['status'] != 'offline' or stopped_own) and time.monotonic() < deadline:
                     self.cancelled.wait(.5)
                     continue
+                if error.errno == errno.EADDRNOTAVAIL:
+                    raise ValueError('This address does not belong to this computer. Enter one of its IP addresses or 0.0.0.0.') from error
                 if movable and moves < 12:
-                    # A program that is not ComfyUI holds the address.
+                    # A program that answers no request holds the address.
                     url, selected = self._move_address(selected)
                     moves += 1
                     parsed = urlsplit(selected['url'])
                     continue
-                if error.errno == errno.EADDRNOTAVAIL:
-                    raise ValueError('This address does not belong to this computer. Enter one of its IP addresses or 0.0.0.0.') from error
-                raise ValueError('This port is in use by another application. Set a different local server address.') from error
-        if not selected.get('python') or not io_path(selected['python']).is_file():
-            raise ValueError('ComfyUI Python is missing. Inspect again to prepare a separate environment.')
+                raise ValueError(PORT_TAKEN) from error
+        # Before anything is started: a folder Windows needs a short name for and cannot give one stops here.
+        view = launch_view.for_engine(selected['engine'])
+        python = self._page_python(selected)
+        managed = managed_frontend(dict(selected, python=python))
         directory = io_path(selected['engine']) / 'launcher' / 'comfy-runs' / (time.strftime('%Y%m%dT%H%M%S') + '-' + secrets.token_hex(4))
         directory.mkdir(parents=True)
         prune_runs(directory.parent, keep=directory)
@@ -1747,9 +1545,9 @@ class Controller:
              dict(log=str(self.server_log.relative_to(Path(selected['engine']) / 'launcher'))))
         env = (self.child_environment() if self.child_environment is not None else
                isolated_environment(selected['engine'], selected['source']))
-        env.pop('PYTHONPATH', None)
         from .installed_entry import SAFE_PATH
-        env.pop(SAFE_PATH, None)  # ComfyUI's main.py imports from its own folder
+        env.pop(SAFE_PATH, None)
+        env['PYTHONPATH'] = str(selected['source'])
         env['PYTHONDONTWRITEBYTECODE'] = '1'
         env.update(PYTHONUNBUFFERED='1', PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
         from .proxy import bypass_local
@@ -1765,96 +1563,40 @@ class Controller:
         env.pop(BRIDGE, None)
         if self.update_bridge:
             env[BRIDGE] = str(self.update_bridge)
-        command = [selected['python'], '-u', '-B', str(Path(selected['root']) / 'main.py'), '--listen', ','.join(listen_hosts(parsed.hostname)),
-                   '--port', str(parsed.port or 80), '--disable-auto-launch']
-        managed = managed_frontend(selected)
-        from .comfy_logging import MANAGED_HOST_ENV
-        # Set only for our host Python, including service launches through this Controller.
-        # An inherited marker must never silence logs in a user's own ComfyUI.
-        env.pop(MANAGED_HOST_ENV, None)
-        if managed:
-            env[MANAGED_HOST_ENV] = '1'
-        # Only the ComfyUI this launcher downloaded loads FreeVideo alone. The user's own ComfyUI keeps
-        # every plugin, unless they stopped FreeVideo from loading (retry below, or remembered).
-        ours = launcher_downloaded(selected['root'])
-        scoped = ours or retry or remembered_scope(selected['engine'], selected['root'])
-        if scoped and not ours:
-            self.state = dict(self.state, plugin_scoped=True)
-        if scoped:
-            # Scope both prestartup scripts and imports; a plugin can otherwise run pip,
-            # replace Torch, or call sys.exit.
-            command += ['--disable-all-custom-nodes', '--whitelist-custom-nodes', node_target(selected['root']).name]
-        if managed and not scoped:
-            # The user's plugins run in our environment: they may not install into it or replace Torch.
-            env.update(PIP_NO_INDEX='1', UV_OFFLINE='1', PIP_DISABLE_PIP_VERSION_CHECK='1')
-        context = dict(environment='freevideo-managed' if managed else 'existing-comfyui',
-                       custom_nodes='FreeVideo' if scoped else 'all')
-        if selected.get('portable') and not selected['separate']:
-            command.append('--windows-standalone-build')
-        from .comfy_environment import configure_control, drop_unwritable_ssl_keylog
-        command, env = configure_control(command, env)
+        command = page_service_command(dict(selected, python=python), parsed.hostname, parsed.port or 80)
+        context = dict(environment='freevideo-managed' if managed else 'existing-comfyui', custom_nodes='none',
+                       host='freevideo-pages')
+        from .comfy_environment import configure_pages, drop_unwritable_ssl_keylog
+        env = configure_pages(env)   # several cards: a worker per card under this process
         ignored_keylog = drop_unwritable_ssl_keylog(env)
-        view = launch_view.for_engine(selected['engine'])
-        started = command
-        if view.used:
-            # ComfyUI otherwise finds its folders from its own resolved file,
-            # which leads back to the long path.
-            command += ['--base-directory', selected['root']]
-            from . import runtime_alias
-            # Its main imports a library that loads by a resolved path before any FreeVideo node.
-            started = (execution_paths.engine_first(command, selected['source'])
-                       if runtime_alias.system_long_paths() else command)
         env = launch_view.environment_view(env, view)
         from .windows_ux import external_python
-        if managed:
-            self._stop_without_cuda_devices(command, env, directory, context,
-                                            source=launch_view.value(selected['source'], view) if view.used else selected['source'])
         with self._server_lock, external_python(), io_path(self.server_log).open('wb') as log:
             if self._closed or self.cancelled.is_set():
-                raise RuntimeError('ComfyUI startup cancelled')
+                raise RuntimeError('FreeVideo startup cancelled')
             if ignored_keylog:
                 log.write(('[FreeVideo] SSLKEYLOGFILE points to a file that cannot be written (%s): '
-                           'ignored for this ComfyUI.\n' % ignored_keylog).encode('utf-8', 'replace'))
-                log.flush()
-            if scoped:
-                log.write(b'[FreeVideo] Separate environment: loading FreeVideo custom nodes only. '
-                          b'Use your original ComfyUI launcher for other plugins.\n' if ours else
-                          b'[FreeVideo] Your other plugins stopped FreeVideo from loading: '
-                          b'loading FreeVideo custom nodes only this time.\n')
+                           'ignored for this start.\n' % ignored_keylog).encode('utf-8', 'replace'))
                 log.flush()
             # Keep durable embedded output, but own the whole tree: Windows
             # Job / Linux supervisor also reclaim independently grouped model
             # workers when the launcher dies without running Python cleanup.
-            server = processes.popen(started, cwd=selected['root'], env=env, stdin=subprocess.DEVNULL,
+            server = processes.popen(command, cwd=selected['source'], env=env, stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True, supervise=True)
             self.server = server
             self.unanswered_start = None
             # When it was started, so a crash record of Windows can be matched to this run (crash_event).
             self.server_started_at = time.time()
             from .engine_exit import oom_baseline
-            # The kernel's out-of-memory counts when this ComfyUI started: its own cgroup's, and the whole computer's.
+            # The kernel's out-of-memory counts when the service started: its own cgroup's, and the whole computer's.
             self.server_oom_kills = oom_baseline(server.pid)
             self.server_url = url
             self.server_address = selected['url']
         save(directory / 'launch.json', dict(command=command, pid=server.pid, root=selected['root'], url=url, **context))
-        self.state = dict(self.state, task=dict(progress=dict(label='Starting ComfyUI', detail='Loading nodes and the web interface'), log=plain(directory)))
+        self.state = dict(self.state, task=dict(progress=dict(label='Starting FreeVideo', detail=''), log=plain(directory)))
         waiting_since = time.monotonic()
-        log_offset = 0
-        plugin_name = node_target(selected['root']).name
-        # What the checks found, so a start that runs out says whether ComfyUI ever answered (launch.json, details).
+        # What the checks found, so a start that runs out says whether the service ever answered (launch.json, details).
         checks, answered = {}, False
-
-        def fall_back():
-            # Once: the user's other plugins stopped FreeVideo; start again with FreeVideo's nodes only.
-            with self._server_lock:
-                if self.server is server:
-                    self.stop_owned_server(grace=3)
-            self._scope_retry = True
-            result = self._connect_comfy()
-            # Only a start that worked with FreeVideo alone says the plugins were the cause.
-            if self.state.get('status') == 'open':
-                remember_scope(selected['engine'], selected['root'])
-            return result
         extended = False
         shown = 0.
         # Start-up has no countable steps. The bar creeps through the last section and stays below the
@@ -1865,34 +1607,26 @@ class Controller:
             fraction = round(ceiling * (1 - 1 / (1 + (now - waiting_since) / 30)), 2)
             if self.section == 'open' and fraction >= shown + .02:
                 shown = fraction
-                self.stage('open', done=fraction, label=(self.state.get('overall') or {}).get('label', 'Open ComfyUI'))
+                self.stage('open', done=fraction, label=(self.state.get('overall') or {}).get('label', 'Open FreeVideo'))
             if self.cancelled.is_set():
                 with self._server_lock:
                     if self.server is server:
                         self.stop_owned_server(grace=3)
-                raise RuntimeError('ComfyUI startup cancelled')
-            if not scoped:
-                failed, log_offset = freevideo_import_failed(self.server_log, plugin_name, log_offset)
-                if failed:
-                    return fall_back()
+                raise RuntimeError('FreeVideo startup cancelled')
             if server.poll() is not None:
-                if not scoped:
-                    return fall_back()
                 from .failure_details import startup_failure
                 from . import crash_event
                 crash = None
                 if os.name == 'nt' and crash_event.native(server.returncode):
                     crash = crash_event.read(getattr(self, 'server_started_at', time.time() - 600), pids={server.pid},
                                              roots=[selected['engine'], selected['root']])
-                message = startup_failure('ComfyUI could not start.', directory / 'comfy.log',
+                message = startup_failure(START_FAILED, directory / 'comfy.log',
                                           exit_code=server.returncode, context=context, crash=crash)
-                if frontend_error:
-                    message += '\n\nComfyUI packages could not be updated first: ' + frontend_error
                 if managed:
                     # Only on this failure path: it reads every package's RECORD.
                     from .failure_details import ENVIRONMENT_FILES
                     from .runtime_libraries import incomplete
-                    changed = incomplete(selected['python'])
+                    changed = incomplete(python)
                     if changed:
                         message += '\n\n' + ENVIRONMENT_FILES + ', '.join(changed)
                 raise RuntimeError(message)
@@ -1902,20 +1636,18 @@ class Controller:
             answered = answered or info.get('status') != 'offline'
             if matches_server(info, selected['root'], selected['engine'], selected['source']):
                 self.stage('open', done=1, label='Ready')
-                self.state = dict(self.state, status='open', url=url + '/?freevideo=launch')
+                self.state = dict(self.state, status='open', url=page_url(url))
                 if self.port_move is not None:
                     self.state = dict(self.state, moved_from=self.port_move)
                     self.port_move = None
                 return
             if now - waiting_since >= START_WAIT_SECONDS:
                 if now - waiting_since >= START_WAIT_LIMIT_SECONDS:
-                    if not scoped:
-                        return fall_back()
                     break
                 if not extended:
                     extended = True
                     self.state = dict(self.state, task=dict(progress=dict(
-                        label='Starting ComfyUI', detail='Still loading. This may take a few more minutes.'), log=plain(directory)))
+                        label='Starting FreeVideo', detail='Still loading. This may take a few more minutes.'), log=plain(directory)))
             self.cancelled.wait(.5)
         if not answered:
             self.unanswered_start = dict(server=server, pid=server.pid, started=processes.started_at(server.pid))
@@ -1923,5 +1655,4 @@ class Controller:
         save(directory / 'launch.json', dict(command=command, pid=server.pid, root=selected['root'], url=url, **context,
                                              start_checks=summary))
         from .failure_details import startup_failure
-        raise RuntimeError(startup_failure('ComfyUI is still starting or could not load FreeVideo; choose "Retry launch".', directory / 'comfy.log',
-                                           checks=summary))
+        raise RuntimeError(startup_failure(START_UNANSWERED, directory / 'comfy.log', checks=summary))

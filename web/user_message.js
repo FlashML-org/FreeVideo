@@ -42,22 +42,3 @@ export function userMessage(error, t, fallback = t('Did not finish. Try again.',
     if (said && !isRawErrorText(said)) return said;
     return status ? t('FreeVideo returned an error (HTTP {status}). ', 'FreeVideo 返回了错误（HTTP {status}）。', { status }) + fallback : fallback;
 }
-
-// The cause a failed request gave, as one sentence for the middle of another ('' when it said nothing a person can read):
-// what userMessage says for a caught error, or the HTTP status of a reply (a Response, or {ok, status}) that was not OK.
-export function causeSentence(value, t) {
-    const reply = value && typeof value === 'object' && !(value instanceof Error) && 'ok' in value && 'status' in value;
-    const said = (reply ? value.ok || !Number.isInteger(Number(value.status)) ? ''
-        : t('FreeVideo returned an error (HTTP {status}). ', 'FreeVideo 返回了错误（HTTP {status}）。', { status: Number(value.status) })
-        : userMessage(value, t, '')).trim();
-    return said && !/[.。!?！？]$/.test(said) ? said + t('.', '。') : said;
-}
-
-// "Could not stop", with the cause when there is one. `again`: 'click' where the same key is pressed again, else "Try again".
-export function stopFailedText(value, t, again = 'try') {
-    const cause = causeSentence(value, t);
-    if (again === 'click') return cause ? t('Could not stop: {cause} Click again; if it keeps failing, report the problem.', '未能停止：{cause}请再点一次；仍然失败时，请提交问题。', { cause })
-        : t('Could not stop. Click again; if it keeps failing, report the problem.', '未能停止。请再点一次；仍然失败时，请提交问题。');
-    return cause ? t('Could not stop: {cause} Try again; if it keeps failing, report the problem.', '没有停止成功：{cause}请重试；仍然失败时，请提交问题。', { cause })
-        : t('Could not stop. Try again; if it keeps failing, report the problem.', '没有停止成功。请重试；仍然失败时，请提交问题。');
-}

@@ -33,6 +33,14 @@ _failed = False  # request-level: one failure turns previews off for every later
 _serial = 0      # request-level: numbers pictures across passes so the page never mistakes a new one for the old
 
 
+def first_step(total):
+    """The first step that draws a picture: the third, or the first on a pass of two steps or fewer (the fastest mode
+    samples two), so that the shortest pass shows a picture too."""
+    if not isinstance(total, int) or isinstance(total, bool):
+        return FIRST_STEP
+    return 1 if total <= 2 else FIRST_STEP
+
+
 def disabled(environ=None):
     value = (os.environ if environ is None else environ).get(ENV, '')
     return value.strip().lower() in ('0', 'off', 'false', 'no')
@@ -189,7 +197,7 @@ class _Preview:
             return
         self.calls += 1
         step = self.step_offset + self.calls
-        if step < FIRST_STEP:
+        if step < first_step(self.total):
             return
         from PIL import Image
         directory, emit = _sink

@@ -5,7 +5,7 @@ import subprocess
 from contextlib import nullcontext
 from .hardware import detect, installed_backends
 from .log_tail import tail as log_tail
-from .paths import vdn_root, base_path, checkpoint_path, comfy_root
+from .paths import vdn_root, base_path, checkpoint_path
 from .locking import LOCK_ENV, runtime_lock
 from .kernel_capabilities import identity, package_versions, readiness, receipt_path, view_root, temp_root
 from .monitoring import save
@@ -16,6 +16,24 @@ def missing_required_paths(result, *, video_models=True):
     """Names of required directories that do not exist; an image-only installation has no video model to check."""
     skipped = () if video_models else ('base', 'checkpoint')
     return [k for k, row in result['paths'].items() if k not in skipped and not row['exists']]
+
+
+# A kernel check that does not finish is run again with a longer wait: on a card another program is using
+# (a game, a browser, another AI tool compiling its own kernels) the same check takes several times longer, and
+# the cache it filled makes the next attempt shorter. Only a check that never finishes fails the step.
+PROBE_TIMEOUTS = (180, 420, 600)
+
+
+def run_probe(command, env, descriptor, timeouts=PROBE_TIMEOUTS):
+    """The finished child process; the last ``subprocess.TimeoutExpired`` (with ``attempts``) when no attempt finished."""
+    for attempt, wait in enumerate(timeouts, 1):
+        try:
+            return subprocess_output.run_python(command, capture_output=True, timeout=wait, env=env,
+                                                pass_fds=(descriptor,), runner=processes.run)
+        except subprocess.TimeoutExpired as error:
+            error.attempts, error.waited = attempt, sum(timeouts[:attempt])
+            if attempt == len(timeouts):
+                raise
 
 
 def doctor(*, probe=False, hardware=None, backends=None, progress=None, lease=None):
@@ -31,7 +49,7 @@ def doctor(*, probe=False, hardware=None, backends=None, progress=None, lease=No
     versions = package_versions()
     hardware = hardware or detect()
     backends = set(installed_backends() if backends is None else backends)
-    paths = {'vdn': vdn_root(), 'base': base_path(), 'checkpoint': checkpoint_path(), 'comfy': comfy_root()}
+    paths = {'vdn': vdn_root(), 'base': base_path(), 'checkpoint': checkpoint_path()}
     result = {'hardware': hardware.to_dict(), 'versions': versions,
             'cuda_compatibility': hardware.cuda_compatibility(),
             'installed_attention_packages': sorted(backends),
@@ -50,8 +68,7 @@ def doctor(*, probe=False, hardware=None, backends=None, progress=None, lease=No
                 # loads the engine by file location and starts without PYTHONPATH.
                 command = processes.module_command('freevideo_engine.probe', backend)
                 try:
-                    child = subprocess_output.run_python(command, capture_output=True, timeout=180, env=env,
-                                                         pass_fds=(descriptor,), runner=processes.run)
+                    child = run_probe(command, env, descriptor)
                     try:
                         row = json.loads(child.stdout.strip().splitlines()[-1])
                         if not isinstance(row, dict) or row.get('backend') != backend:
@@ -66,7 +83,8 @@ def doctor(*, probe=False, hardware=None, backends=None, progress=None, lease=No
                 except subprocess.TimeoutExpired as error:
                     def tail(value):
                         return log_tail(subprocess_output.decode_output(value, 'utf-8') or '', 8000)
-                    row = {'backend': backend, 'status': 'error', 'error': 'Kernel probe exceeded 180 seconds',
+                    row = {'backend': backend, 'status': 'error', 'attempts': error.attempts,
+                           'error': f'Kernel probe exceeded {error.waited} seconds in {error.attempts} attempts',
                            'stdout_tail': tail(error.stdout), 'stderr_tail': tail(error.stderr)}
                 except OSError as error:
                     row = {'backend': backend, 'status': 'error', 'error': 'Could not start kernel probe: ' + str(error)}

@@ -21,7 +21,7 @@
 .fv-ed-track-view .fv-ed-track-heads .fv-ed-add-audio[aria-disabled=true]::before{opacity:.4}
 .fv-ed-track-view .fv-ed-track-head{position:absolute;left:0;width:100%;display:flex;align-items:center;justify-content:center;gap:6px;font-size:13px;color:var(--fv-ink)}
 .fv-ed-track-view .fv-ed-track-head svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linejoin:round;stroke-linecap:round}
-.fv-ed-track-scroll{position:absolute;left:var(--fv-ed-head-width);top:0;right:0;bottom:40px;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--fv-border) transparent;overscroll-behavior:contain}
+.fv-ed-track-scroll{position:absolute;left:var(--fv-ed-head-width);top:0;right:0;bottom:40px;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--fv-scroll) transparent;overscroll-behavior:contain}
 .fv-ed-track-content{position:relative;min-height:134px;touch-action:none;user-select:none}
 .fv-ed-ruler{position:absolute;left:0;top:0;right:0;height:24px;overflow:hidden;border-bottom:1px solid var(--fv-border);cursor:crosshair;touch-action:none}
 .fv-ed-track-view[data-vertical-overflow=true] .fv-ed-ruler{position:sticky;left:auto;right:auto;background:var(--fv-bg);z-index:6}

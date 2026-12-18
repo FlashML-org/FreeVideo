@@ -1781,7 +1781,7 @@ def describe():
                 'mode': {'enum': ['cover', 'contain'], 'default': 'cover'}, 'color': {'type': 'string'}},
         'adjust': {'layer': {'type': 'string', 'default': 'base', 'about': "'base', 'last' or a layer name"},
                    **{k: dict(number, minimum=RANGES[k][0], maximum=RANGES[k][1], default=0) for k in ADJUSTMENTS}},
-        'overlay': {'image': {'type': 'string', 'about': 'media file (ComfyUI input path)'},
+        'overlay': {'image': {'type': 'string', 'about': 'media file (path inside the input folder)'},
                     'width': dict(number, exclusiveMinimum=0), 'height': dict(number, exclusiveMinimum=0),
                     'scale': dict(number, exclusiveMinimum=0, about="multiplies the image's own pixel size"),
                     **place, **look},

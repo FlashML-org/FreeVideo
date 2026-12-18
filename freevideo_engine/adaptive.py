@@ -774,7 +774,7 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
         raise ValueError('Resource retries must be an integer between zero and two.')
     report.setdefault('resource_attempts', [])
     evidence = {'reason': 'Initial automatic placement' if automatic else 'Explicit reproducible profile'}
-    rescue, failure_kind = False, None
+    rescue, failure_kind, first_oom = False, None, None
     index = -1
     while True:
         index += 1
@@ -821,6 +821,8 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                              and decode_resumable(error, failure, metrics, report['resource_attempts']))
             resume = decode_resume or (automatic and index < max_retries and not failure['retryable']
                                        and second_pass_resumable(error, failure, metrics, report['resource_attempts']))
+            if first_oom is None and failure['kind'] in ('gpu_oom', 'ram_pressure'):
+                first_oom = failure['kind']
             last = index >= max_retries + rescue
             if (last and automatic and max_retries and not rescue and failure['kind'] in ('gpu_oom', 'ram_pressure')
                     and failure['retryable'] and not resume):
@@ -884,9 +886,13 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
             report.setdefault('compatibility', {}).update(settlement['compatibility'])
         if 'compatibility_error' in settlement:
             row['compatibility_error'] = settlement['compatibility_error']
-        if rescue:
+        if rescue or first_oom:
             from .oom_guard import record
-            report.setdefault('oom_recovered', []).append(record('video', 'request', failure_kind, attempts=index + 1))
+            # The admission gap belongs to the first placement: a later one is rebuilt without it.
+            started_with = report['resource_attempts'][0].get('profile')
+            gap = (started_with.get('policy') or {}).get('capacity_gap') if isinstance(started_with, dict) else None
+            report.setdefault('oom_recovered', []).append(record('video', 'request', failure_kind or first_oom, attempts=index + 1,
+                                                                 **({} if gap is None else dict(admission_gap=gap))))
         row.update(state='success', phase='complete', observation=observation, resources=telemetry,
                    seconds=time.perf_counter() - started, metrics=attempt_metrics(metrics))
         report['profile'] = current

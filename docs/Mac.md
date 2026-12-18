@@ -8,7 +8,7 @@ FreeVideo runs MiniMax H3 locally on Apple silicon Macs with macOS 14 or later a
 
 1. [Download FreeVideo-Mac-arm64.dmg](https://github.com/FlashML-org/FreeVideo/releases/latest/download/FreeVideo-Mac-arm64.dmg) and drag FreeVideo into Applications.
 2. Open FreeVideo. The preview needs your approval the first time; see [First open](#first-open).
-3. Choose an install location, optionally add existing model folders, and click **Install & launch**. The Mac environment and missing models are downloaded automatically.
+3. Choose an install location (to reuse models downloaded before, choose **Reuse models**), and click **Get started**. The Mac environment is prepared automatically and missing models are downloaded when they are first needed.
 
 ## First open
 

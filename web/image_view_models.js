@@ -8,7 +8,7 @@ import { localized } from './i18n_tables.js';
 import { holdNames, holdNamesIn } from './i18n.js';
 
 export const IMAGE_MODELS = Object.freeze([
-    {id: 'minimax-h3-image', name: 'MiniMax H3 Image', short: 'H3 Image'},
+    {id: 'minimax-h3-image', name: 'H3 Image', short: 'H3 Image'},
     {id: 'qwen-image-2.1-turbo', name: 'Qwen-Image 2.1', short: 'Qwen-Image 2.1'},
     {id: 'moss-image-sft', name: 'MOSS-Image', short: 'MOSS-Image'},
 ]);
@@ -36,7 +36,7 @@ export function modelState(info, id) {
     return {state: 'missing', row, total, done, fraction, resume: done > 0};
 }
 
-const gb = bytes => (bytes / 1e9).toFixed(1);
+const gb = bytes => (bytes / 2 ** 30).toFixed(1);
 // Why a download waits, as the engine reports it: only a video or a picture being made pauses it, and the user can
 // continue it at once.
 // What pressing Continue download does: the download runs now, beside the video or picture being made.
@@ -67,7 +67,7 @@ export function statusLine(state) {
 }
 
 const ICON_OF = {ready: 'check', failed: 'warn', downloading: 'down', unavailable: 'info', missing: 'cloud', checking: 'clock'};
-const gbOf = state => state.total ? (state.total / 1e9).toFixed(1) : '';
+const gbOf = state => state.total ? (state.total / 2 ** 30).toFixed(1) : '';
 function useOf(model, state) {
     const shared = model.id !== 'moss-image-sft';
     const size = state.total ? shared ? t('about {size} GB, files shared with video are not downloaded again', '约 {size} GB，和视频共用的文件不重复下载', { size: gbOf(state) })

@@ -18,6 +18,8 @@ from .jobs import JobError
 from .spec import SpecError
 
 MAX_EVENT_BYTES = 16 * 1024
+MAX_LINE_TEXT = 8000  # Characters of a message's text in a line of the conversation file.
+MAX_LINE_TITLE = 120  # Characters of a conversation's name in a line of the file.
 
 
 # Folders under input/freevideo/agent that a conversation names: uploads and media-tool results (a 32-hex folder under
@@ -41,6 +43,19 @@ def _check(shape, value):
         raise SessionError('invalid_request', 'Invalid session fields', details=error.errors) from None
 
 
+def _saved_shapes():
+    """What a saved file is read with. A newer FreeVideo may save longer messages and names than this one writes;
+    they are read in full, so a conversation does not disappear after going back a version."""
+    meta, event = deepcopy(schema.session_metadata()), deepcopy(schema.session_event(stored=True, line=True))
+    meta['properties']['title'] = schema.nullable(dict(type='string'))
+    for variant in event['oneOf']:
+        kind = variant['properties']['type']['const']
+        name = dict(message='text', control='title').get(kind)
+        if name:
+            variant['properties'][name] = dict(type='string')
+    return meta, event
+
+
 def _invalid(field, allowed):
     return SessionError('invalid_request', 'Invalid session event',
                         details=[schema.diagnostic(field, allowed, None)])
@@ -52,6 +67,14 @@ def _stamp(seconds):
 
 def _line(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
+
+
+def _opening(row):
+    """What a line holds of a message too long for it: as much of its start as fits, marked as cut."""
+    kept = MAX_LINE_TEXT - 1
+    while kept and len(_line(dict(row, text=row['text'][:kept] + '…'))) > MAX_EVENT_BYTES:
+        kept = kept * 7 // 8
+    return row['text'][:kept] + '…'
 
 
 STAGE_SECONDS = 120
@@ -82,12 +105,96 @@ class Sessions:
         self._waiters = {}
         self._partial = set()
         self._closing = set()  # Being deleted: no new work may start in them.
+        self._contexts = {}  # sid -> ({seq: context}, {seq: whole text}), read from the side file on first use.
         self.root.mkdir(parents=True, exist_ok=True)
         self._load()
 
     def _path(self, sid):
         _check(schema.obj(dict(id=schema.SESSION), ('id',)), dict(id=sid))
         return self.root / (sid + '.jsonl')
+
+    # What a message from the canvas is about (canvas, selected cards, proposal), and the whole of a message or a name
+    # too long for a line, are kept beside the conversation, in context/<sid>.jsonl, never in the conversation's own lines:
+    # FreeVideo 0.6.18 checks every line against its event schema and drops a line with a field it does not know or a
+    # text too long, and every line after it. Readers get them merged in.
+    def _context_path(self, sid):
+        return self.root / 'context' / (sid + '.jsonl')
+
+    def _beside(self, sid):
+        found = self._contexts.get(sid)
+        if found is None:
+            found = {}, {}, {}
+            place = dict(seq=schema.number(1, integer=True), mid=schema.CHAT_ID)
+            try:
+                with self._context_path(sid).open('rb') as stream:
+                    for line in stream:
+                        try:
+                            row = json.loads(line)
+                            if isinstance(row, dict) and 'title' in row:
+                                _check(schema.obj(dict(seq=place['seq'], title=dict(type='string')), ('seq', 'title')), row)
+                                found[2][row['seq']] = row['title']
+                                continue
+                            kind = 'text' if isinstance(row, dict) and 'text' in row else 'context'
+                            _check(schema.obj(dict(place, **{kind: dict(type='string') if kind == 'text'
+                                                             else schema.CHAT_CONTEXT}), ('seq', 'mid', kind)), row)
+                        except (ValueError, UnicodeDecodeError, SessionError):
+                            continue
+                        found[kind == 'text'][row['seq']] = (row['mid'], row[kind])
+            except OSError:
+                pass
+            self._contexts[sid] = found
+        return found
+
+    def _keep_beside(self, sid, row, *, durable=False):
+        side = self._context_path(sid)
+        side.parent.mkdir(parents=True, exist_ok=True)
+        with side.open('ab') as stream:
+            # A line cut by a crash is skipped on reading; the newline first keeps the next one whole.
+            stream.write(b'\n' + _line(row) + b'\n')
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
+
+    def _whole_title(self, sid, row):
+        """The name a renamed event gives, whole: its line holds only the opening of a long one."""
+        line = row['title']
+        if len(line) == MAX_LINE_TITLE and line.endswith('…'):
+            whole = self._beside(sid)[2].get(row.get('seq'))
+            if whole is not None and whole.startswith(line[:-1]):
+                return whole
+        return line
+
+    def _with_context(self, sid, rows):
+        # Only onto the very message it was written for: same place and same message id. A conversation an older
+        # FreeVideo continued, or whose number a new one took, does not borrow another message's context or words.
+        contexts, texts, _ = self._beside(sid)
+
+        def merged(row):
+            if row.get('type') == 'control' and 'title' in row:
+                return dict(row, title=self._whole_title(sid, row))
+            if row.get('type') != 'message':
+                return row
+            mid, whole = texts.get(row.get('seq'), (None, None))
+            if whole is not None and mid == row.get('mid') and whole.startswith(row['text'][:-1]):
+                row = dict(row, text=whole)
+            mid, context = contexts.get(row.get('seq'), (None, None))
+            if context is not None and mid == row.get('mid'):
+                row = dict(row, context=deepcopy(context))
+            return row
+        return [merged(row) for row in rows]
+
+    def _forget_orphan_contexts(self):
+        # An older FreeVideo deletes only the files it knows: what a deleted conversation was about goes now.
+        try:
+            sides = list((self.root / 'context').glob('s*.jsonl'))
+        except OSError:
+            return
+        for side in sides:
+            if side.stem not in self._meta and not (self.root / (side.stem + '.jsonl')).exists():
+                try:
+                    side.unlink()
+                except OSError:
+                    pass
 
     def _get(self, sid):
         self._path(sid)
@@ -118,6 +225,7 @@ class Sessions:
                 if not isinstance(error, FileNotFoundError):
                     self._unreadable.add(sid)
                     logging.getLogger(__name__).warning('Skipped an unreadable session file')
+        self._forget_orphan_contexts()
 
     def _load_file(self, path, sid):
         with path.open('rb') as stream:
@@ -127,7 +235,8 @@ class Sessions:
             meta = json.loads(first)
             if meta.get('session') != sid:
                 raise _invalid('/session', 'the session id of the saved file')
-            _check(schema.session_metadata(), meta)
+            saved_meta, saved_event = _saved_shapes()
+            _check(saved_meta, meta)
             self._meta[sid] = dict(id=sid, title=meta['title'], created_at=meta['created_at'],
                 updated_at=meta['created_at'], client=meta['client'], last_seq=0, stopped=False)
             self._ids[sid] = {}
@@ -141,7 +250,7 @@ class Sessions:
                     break
                 try:
                     event = json.loads(row)
-                    _check(schema.session_event(stored=True), event)
+                    _check(saved_event, event)
                     # A row that cannot be read is skipped alone; only a number already read is not read again.
                     if event['seq'] <= self._meta[sid]['last_seq']:
                         continue
@@ -162,9 +271,10 @@ class Sessions:
         if event['type'] == 'control' and event['action'] == 'renamed' and event['by'] == 'user':
             # Naming a conversation is not activity in it: it keeps its place in the list and gives the agent nothing to read.
             meta['last_seq'] = event['seq']
-            if event['title'].strip():
-                meta['title'] = event['title']
-                self._titles[sid] = event['title'].strip()
+            title = self._whole_title(sid, event)
+            if title.strip():
+                meta['title'] = title
+                self._titles[sid] = title.strip()
             else:
                 self._titles.pop(sid, None)
             return
@@ -260,6 +370,8 @@ class Sessions:
                 text = ''
             self.folders_of_deleted = sorted(set(FOLDER_NAMED.findall(text)))
             self._path(sid).unlink(missing_ok=True)
+            self._context_path(sid).unlink(missing_ok=True)
+            self._contexts.pop(sid, None)
             self._closing.discard(sid)
             waiters = self._waiters.pop(sid, ())
             for kept in (self._meta, self._ids, self._clients, self._initial_seq, self._user_seq, self._turn, self._stage, self._acted, self._said, self._titles):
@@ -302,7 +414,7 @@ class Sessions:
         with self.lock:
             return deepcopy(self._get(sid))
 
-    def append(self, sid, event: dict, *, by, client=None) -> dict:
+    def append(self, sid, event: dict, *, by, client=None, context=None) -> dict:
         _check(schema.obj(dict(by=schema.enum(('user', 'agent', 'builtin', 'system'))), ('by',)), dict(by=by))
         _check(schema.obj(dict(client=schema.nullable(schema.string(80)))), dict(client=client))
         if not isinstance(event, dict):
@@ -325,6 +437,10 @@ class Sessions:
                     event = inherited | event
                 elif previous is not None:
                     raise _invalid('/id', 'a new event ID')
+            # The user's own words from the page may be of any length (their message id places the whole text), and so may
+            # the name they give a conversation.
+            long = by == 'user' and kind == 'message' and isinstance(event.get('mid'), str)
+            named = by == 'user' and kind == 'control' and event.get('action') == 'renamed'
             _check(schema.session_event(), event)
             if kind == 'step' and by == 'user':
                 raise SessionError('forbidden', 'Steps are written by the server')
@@ -337,15 +453,42 @@ class Sessions:
             result = dict(event, seq=meta['last_seq'] + 1, at=_stamp(self.clock()), by=by)
             if client is not None:
                 result['client'] = client
+            whole = name = None
+            if named and len(result['title']) > MAX_LINE_TITLE:
+                name = result['title']
+                result['title'] = name[:MAX_LINE_TITLE - 1] + '…'
             try:
                 size = len(_line(result))
+                if long and (size > MAX_EVENT_BYTES or len(result['text']) > MAX_LINE_TEXT):
+                    whole = result['text']
+                    result['text'] = _opening(result)
+                    size = len(_line(result))
             except (ValueError, TypeError, UnicodeEncodeError):
                 raise _invalid('/', 'finite UTF-8 JSON') from None
             if size > MAX_EVENT_BYTES:
                 raise SessionError('too_large', 'Session event exceeds the byte limit', limit_bytes=MAX_EVENT_BYTES)
             if meta['last_seq'] >= self.max_events:
                 raise SessionError('session_full', 'Session event limit reached')
+            if context is not None:
+                if kind != 'message' or by != 'user' or not isinstance(event.get('mid'), str):
+                    raise _invalid('/context', 'only on a message the user sends from the page (with its message id)')
+                _check(schema.CHAT_CONTEXT, context)
+            if whole is not None:
+                # Before the line: a line must never be saved without the words it stands for.
+                self._keep_beside(sid, dict(seq=result['seq'], mid=result['mid'], text=whole), durable=True)
+            if name is not None:
+                self._keep_beside(sid, dict(seq=result['seq'], title=name), durable=True)
             self._write(sid, result)
+            if name is not None:
+                self._beside(sid)[2][result['seq']] = name
+                result['title'] = name
+            if whole is not None:
+                self._beside(sid)[1][result['seq']] = (result['mid'], whole)
+                result['text'] = whole
+            if context is not None:
+                self._keep_beside(sid, dict(seq=result['seq'], mid=result.get('mid'), context=context))
+                self._beside(sid)[0][result['seq']] = (result.get('mid'), deepcopy(context))
+                result = dict(result, context=deepcopy(context))
             self._fold(sid, result)
             if kind in ('message', 'plan', 'step'):
                 self._stage.pop(sid, None)
@@ -367,6 +510,7 @@ class Sessions:
     def _events(self, sid, after, limit):
         rows = []
         last = 0
+        _, saved_event = _saved_shapes()
         with self._path(sid).open('rb') as stream:
             stream.readline()
             for line in stream:
@@ -374,7 +518,7 @@ class Sessions:
                     break
                 try:
                     row = json.loads(line)
-                    _check(schema.session_event(stored=True), row)
+                    _check(saved_event, row)
                     if row['seq'] <= last:
                         continue
                 except (ValueError, UnicodeDecodeError, SessionError):
@@ -390,7 +534,7 @@ class Sessions:
         _check(schema.session_schema('events'), dict(after=after, limit=limit))
         with self.lock:
             self._get(sid)
-            return self._events(sid, after, limit)
+            return self._with_context(sid, self._events(sid, after, limit))
 
     async def wait(self, sid, *, after, seconds, types=None, by=None, leave=None) -> list[dict]:
         """Events after a cursor, waiting up to some seconds. leave, when given, ends an empty wait early
@@ -414,7 +558,7 @@ class Sessions:
             with self.lock:
                 if sid not in self._meta:
                     return [], None  # Deleted while waiting.
-                rows = self._events(sid, cursor, self.max_events)
+                rows = self._with_context(sid, self._events(sid, cursor, self.max_events))
                 found = [row for row in rows if (types is None or row['type'] in types)
                          and (by is None or row['by'] == by)]
                 return found[:500], rows[-1]['seq'] if rows else cursor
@@ -555,7 +699,7 @@ class Sessions:
             self._readers[key] = meta['last_seq']
             if self._user_seq.get(sid, 0) <= after:
                 return []
-            rows = self._events(sid, after, self.max_events)
+            rows = self._with_context(sid, self._events(sid, after, self.max_events))
             return [row for row in rows if row['by'] == 'user' and (row['type'] == 'message'
                     or row['type'] == 'confirm' and row['state'] in ('approved', 'declined')
                     or row['type'] == 'control' and row['action'] in ('abandoned', 'retried'))]

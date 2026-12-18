@@ -51,7 +51,7 @@ export function menuItems(context) {
     ];
     // Only a whole preview part offers its second pass; it replaces the part in place.
     const preview = context.where === 'part' && context.actions.secondPassTarget?.(context.state.selection);
-    if (preview && context.actions.runSecondPass) items.push({group: 'generate', label: t('Run second pass', '继续二采'), shortcut: '',
+    if (preview && context.actions.runSecondPass) items.push({group: 'generate', label: t('Run second pass', '继续第二遍'), shortcut: '',
         enabled: !context.actions.generationSending?.(), run: () => context.actions.runSecondPass(context.state.selection)});
     const value = field => typeof field === 'function' ? field(context) : field;
     for (const item of registered) if (item.where === context.where && (!item.visible || item.visible(context))) items.push({...item,

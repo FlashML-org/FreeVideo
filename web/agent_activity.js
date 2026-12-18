@@ -1,7 +1,6 @@
 import { setTip } from './tip_words.js';
 import {retryAgentPost} from './agent_session.js';
-import {issueWithAsk} from './issue_button.js';
-import {stopFailedText} from './user_message.js';
+import {issueButton} from './issue_button.js';
 import {tip} from './autopilot_tips.js';
 import {failureAdvice} from './error_panel.js';
 import {engineReason} from './other_usage.js';
@@ -138,13 +137,11 @@ function row(job, t, api, refresh, open, cancellationErrors) {
     if (failed && error.message) setTip(details, {name: error.message});
     foot.append(details);
     // A failed task carries what the engine said, so the report can be acted on.
-    const issue = issueWithAsk(t, () => cancellationErrors.has(job.id) || !failed
+    const issue = issueButton(t, () => cancellationErrors.has(job.id) || !failed
         ? {where: ['Assistant tasks', '助手任务'], message: cancellationErrors.get(job.id) || said}
         : {where: ['Assistant tasks', '助手任务'], message: error.message || said,
            kind: [error.code, error.report_id && `report ${error.report_id}`].filter(Boolean).join(' · ') || null});
-    // The foot marks a shown report line (data-fv-ask), which lays it out on two rows (agent_activity.css; no :has()).
-    const showIssue = shown => { issue.hidden = !shown; if (shown) foot.setAttribute('data-fv-ask', ''); else foot.removeAttribute('data-fv-ask'); };
-    showIssue(failed || cancellationErrors.has(job.id)); foot.append(issue);
+    issue.hidden = !failed && !cancellationErrors.has(job.id); foot.append(issue);
     if (['waiting', 'queued', 'running'].includes(job.status)) {
         const stop = el('button', 'fv-agent-stop', t('Stop', '停止')); stop.type = 'button';
         stop.setAttribute('aria-label', t('Stop ', '停止 ') + title(job, t)); tip(stop, 'stop', t);
@@ -153,11 +150,11 @@ function row(job, t, api, refresh, open, cancellationErrors) {
             try {
                 const response = await retryAgentPost(api, '/freevideo/agent/activity/cancel', {id: job.id});
                 if (!response?.ok) {
-                    const message = stopFailedText(response, t, 'click');
+                    const message = t('Could not stop. Click again; if it keeps failing, report the problem.', '未能停止。请再点一次；仍然失败时，请提交问题。');
                     details.textContent = message;
                     cancellationErrors.set(job.id, message);
-                    showIssue(true);
-                } else { cancellationErrors.delete(job.id); showIssue(false); }
+                    issue.hidden = false;
+                } else { cancellationErrors.delete(job.id); issue.hidden = true; }
             } finally { refresh(); }
             stop.disabled = false; stop.textContent = t('Stop', '停止');
         };

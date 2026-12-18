@@ -8,7 +8,7 @@ const uploadRunning = active => { try { globalThis.dispatchEvent?.(new CustomEve
 export const MAX_UPLOAD_BYTES = 2 * 1024 ** 3;
 // name: the user's own name for the file, so a refused one says which file it was and why.
 const failures = (name = '') => ({
-    too_large: text('This file is over 2 GiB. Trim or compress it, then try again.', '文件超过 2 GiB，请先剪短或压缩后再上传。'),
+    too_large: text('This file is over 2 GB. Trim or compress it, then try again.', '文件超过 2 GB，请先剪短或压缩后再上传。'),
     empty: text('This file is empty. Choose another file.', '这个文件是空的，请换一个文件。'),
     // A file with no name of its own (a Blob) cannot be named: the plain request for a kind it takes.
     unsupported: name ? text('FreeVideo cannot use "{name}": this file type is not supported. Use a PNG, JPEG or WebP image, an MP4, MOV or WebM video, or WAV or MP3 audio.',
@@ -20,7 +20,7 @@ const failures = (name = '') => ({
     not_writable: text('The upload stopped: the input folder cannot be written to. Check its write permission, then try again.', '上传中断：输入文件夹无法写入，请检查它的写入权限后重试。'),
 });
 const generic = () => text('The upload did not finish. Try again.', '上传未完成，请重试。');
-// A request that never answers is cut off, so the pickers unlock and the failure line shows: two minutes plus four seconds per MiB, so a slow link is not mistaken for a hang.
+// A request that never answers is cut off, so the pickers unlock and the failure line shows: two minutes plus four seconds per MB, so a slow link is not mistaken for a hang.
 export const uploadTimeoutMs = size => 120000 + Math.ceil(size / 1024 ** 2) * 4000;
 // With a progress callback the body goes through XMLHttpRequest, whose upload events report the bytes sent; fetch has none.
 function sendWithProgress(api, body, onProgress, timeoutMs) {

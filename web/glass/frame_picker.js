@@ -214,20 +214,21 @@ export function createFramePicker({t = translatorFor(null, false), shapes = [], 
         dispose() { element.remove(); }};
 }
 
-// Where a panel goes: right at the button that opened it. Its lower edge 8 px over the button (its upper edge 8 px under
-// it when there is more room there, or when asked 'below'); its left edge on the button's (moved left where the window
+// Where a panel goes: right at the button that opened it, by the rule of every option window (core/layers place(),
+// CEO 12-18 "和其他的选项一样靠近选项弹出"): its upper edge 4 px under the button, or, only when it does not fit there and
+// there is more room over the button, its lower edge 4 px over it; its left edge on the button's (moved left where the window
 // ends), or, for the keys at the right end of the console's row, its right edge on the button's; kept 16 px inside the
 // window (12 on a phone). It may cover the description, never the button itself or a Generate key (a panel that would
-// reach over one ends 8 px above it), and never the top bar: where the room is too short, the panel takes the room there
+// reach over one, up or down, ends 4 px short of it), and never the top bar: where the room is too short, the panel takes the room there
 // is and scrolls inside. (Exported for every panel of the console's row, the trays shown as panels and the image view,
 // so they all open the same way.)
-export function placePop(element, pop, placement = 'auto') {
-    const a = element.getBoundingClientRect(), edge = innerWidth <= 520 ? 12 : 16, gap = 8;
+export function placePop(element, pop) {
+    const a = element.getBoundingClientRect(), edge = innerWidth <= 520 ? 12 : 16, gap = 4;
     const scope = element.closest('dialog') || document;
     const bar = scope.querySelector('.fv-topbar')?.getBoundingClientRect().bottom || 0;
     // In the editor's borrowed bar the window also stays under the project row (the title and Export, above the picture), as under the top bar.
     const project = element.closest('.fv-ed-genbar-borrowed')?.closest('dialog')?.querySelector('.fv-ed-project-row'), under = project?.getClientRects().length ? project.getBoundingClientRect().bottom : 0;
-    const roof = Math.max(edge, bar + gap, under ? under + gap : 0);
+    const roof = Math.max(edge, bar + 8, under ? under + 8 : 0);
     pop.style.maxHeight = '';
     const w = pop.offsetWidth, h = pop.offsetHeight;
     // The keys after the row's spacer (LoRA and Advanced, at the right of the console's row) line up their right edges.
@@ -239,13 +240,17 @@ export function placePop(element, pop, placement = 'auto') {
         .map(key => key.getBoundingClientRect()).filter(k => k.width && k.left < x + w && k.right > x);
     let bottom = a.top - gap;
     for (const k of keys) if (k.top < bottom && k.bottom > bottom - h) bottom = Math.min(bottom, k.top - gap);
-    const above = bottom - roof, below = innerHeight - edge - (a.bottom + gap);
-    const up = placement === 'below' ? below < Math.min(h, 160) && above > below : above >= h || above >= below || placement === 'above' && above >= 160;
+    // Opening downwards it stops short of a Generate key under the button, as upwards it stops over one.
+    const top = a.bottom + gap;
+    let floor = innerHeight - edge;
+    for (const k of keys) if (k.top >= top && k.top < floor) floor = Math.min(floor, k.top - gap);
+    const above = bottom - roof, below = floor - top;
+    const up = below < h && above > below;
     const height = Math.max(0, Math.min(h, up ? above : below));
     if (height < h) pop.style.maxHeight = `${Math.floor(height)}px`;
     pop.dataset.side = up ? 'above' : 'below';
     pop.style.left = `${x}px`;
-    pop.style.top = `${Math.round(up ? bottom - height : a.bottom + gap)}px`;
+    pop.style.top = `${Math.round(up ? bottom - height : top)}px`;
 }
 // A bar that asks before going on (a download, a licence: prompt_enhance.js's consent) sends this event from where it
 // shows; every open panel of the toolbars closes for it (these, and the trays shown as panels: tray_pop.js), so none
@@ -264,7 +269,7 @@ function pointerMarks(pop) {
 // beside it with both: Frame (every shape in one segmented strip), Size (the sizes in another), and under them a
 // quiet row for a typed width × height with the ratio lock.
 //
-//   const chip = createFrameChip({...the picker's options, placement: 'above' | 'below' | 'auto', host, extra, onClose});
+//   const chip = createFrameChip({...the picker's options, host, extra, onClose});  (`placement` is accepted and ignored: placePop decides)
 //   row.append(chip.element); chip.set({...as the picker});
 //
 // host:  where the panel lives from the start (else it is added to the view when first opened).
@@ -296,9 +301,30 @@ export function createFrameChip({placement = 'auto', host = null, extra = null, 
             if (on) Object.assign(strip.glide.style, {width: `${on.offsetWidth}px`, height: `${on.offsetHeight}px`, transform: `translate(${on.offsetLeft}px, ${on.offsetTop}px)`});
         }
     }
-    const place = () => placePop(element, pop, placement);
+    // The panel is placed once, when it opens, and then stays where it is on the screen while it is open: choosing
+    // another frame may move the button (a card on the canvas grows or shrinks under its box), but the panel holds
+    // still and only the picture's frame changes. It moves again only to stay inside the window, or when the window
+    // itself changes size; closing and opening places it afresh.
+    let pinned = null, follow = 0, probe = null;
+    // Where the panel's own frame starts on the screen (its parent may be moved or scaled with a card on the canvas):
+    // a fixed, empty mark beside the panel, which the panel's opening animation does not move.
+    function origin() {
+        if (!probe) { probe = document.createElement('span'); probe.setAttribute('aria-hidden', 'true'); probe.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;visibility:hidden'; }
+        if (probe.parentNode !== pop.parentNode) pop.before(probe);
+        const r = probe.getBoundingClientRect(); return {x: r.left, y: r.top};
+    }
+    const place = () => { placePop(element, pop); const o = origin(); pinned = {left: o.x + (parseFloat(pop.style.left) || 0), top: o.y + (parseFloat(pop.style.top) || 0)}; };
+    function hold() {
+        if (!open || !pinned) return;
+        const o = origin(), edge = innerWidth <= 520 ? 12 : 16;
+        const left = Math.max(edge, Math.min(pinned.left, innerWidth - edge - pop.offsetWidth)), top = Math.max(edge, Math.min(pinned.top, innerHeight - edge - pop.offsetHeight));
+        const x = `${Math.round(left - o.x)}px`, y = `${Math.round(top - o.y)}px`;
+        if (pop.style.left !== x) pop.style.left = x;
+        if (pop.style.top !== y) pop.style.top = y;
+    }
+    const keep = () => { cancelAnimationFrame(follow); if (open) { hold(); follow = requestAnimationFrame(keep); } };
     function close(refocus = false) {
-        if (!open) return; open = false;
+        if (!open) return; open = false; cancelAnimationFrame(follow); probe?.remove();
         element.setAttribute('aria-expanded', 'false'); pop.dataset.open = 'false';
         clearTimeout(timer); timer = setTimeout(() => { pop.hidden = true; }, 130);
         document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', escape, true); document.removeEventListener('cancel', escape, true);
@@ -316,6 +342,9 @@ export function createFrameChip({placement = 'auto', host = null, extra = null, 
         if (!host) (element.closest('dialog') || document.body).append(pop);
         clearTimeout(timer); pop.hidden = false; delete pop.dataset.pointer; place(); glide();
         void pop.offsetWidth; pop.dataset.open = 'true'; element.setAttribute('aria-expanded', 'true'); open = true;
+        // The tiles' final widths are known only once the page's own rules have applied: the glide is set again then.
+        requestAnimationFrame(() => { if (open) glide(); });
+        follow = requestAnimationFrame(keep);
         document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', escape, true); document.addEventListener('cancel', escape, true);
         document.addEventListener(ASKING, asked);
         (picker.parts.frame.querySelector('[aria-checked=true]:not(:disabled)') || pop.querySelector('button:not(:disabled)'))?.focus({preventScroll: true});
@@ -340,19 +369,19 @@ export function createFrameChip({placement = 'auto', host = null, extra = null, 
         const preset = picker.sizes.find(s => { const d = (options.sizeFor || ((r, p) => frameSize(r, p)))(state.ratio, s.pixels); return d.width === state.width && d.height === state.height; });
         sizeLabel.textContent = state.empty ? '' : preset ? sizeName(preset) : state.width > 0 ? pixelsText(state.width, state.height) : '';
         element.disabled = Boolean(state.disabled);
-        glide(); if (open) place();
+        glide(); hold();
     }
     sync();
     return {element, pop, state: picker.state, picker, close, place: () => { if (open) place(); },
         set(next) { picker.set(next); },
-        dispose() { close(); clearTimeout(timer); pop.remove(); element.remove(); picker.dispose(); }};
+        dispose() { close(); clearTimeout(timer); probe?.remove(); pop.remove(); element.remove(); picker.dispose(); }};
 }
 
 // The same kind of button and panel for another setting (quality): the button says the current value after
 // a small drawing; the panel beside it holds whatever the caller puts in `body`. It lives in `host` from the start (so
 // what is in it is always part of the page) and is shown or hidden; a press outside or Escape closes it.
 //
-//   const chip = createPopChip({host, name, icon: '<svg path d>', placement, width, onOpen, onClose});
+//   const chip = createPopChip({host, name, icon: '<svg path d>', width, onOpen, onClose});
 //   chip.body.append(...); chip.setLabel('5 s'); row.append(chip.element);
 export function createPopChip({host = null, name = '', icon = '', placement = 'auto', kind = '', onOpen = () => {}, onClose = () => {}} = {}) {
     loadStyle();
@@ -363,7 +392,21 @@ export function createPopChip({host = null, name = '', icon = '', placement = 'a
     const pop = el('div', 'fvp fvp-pop fvp-pop-plain'); pop.dataset.open = 'false'; pop.dataset.kind = kind; pop.hidden = true; pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', name);
     const body = el('div', 'fvp-pop-body'); pop.append(el('span', 'fvp-title', name), body);
     (host || document.body).append(pop); pointerMarks(pop);
-    const place = () => placePop(element, pop, placement);
+    // The panel is placed once, when it opens, and then stays where it is on the screen while it is open: choosing
+    // another frame may move the button (a card on the canvas grows or shrinks under its box), but the panel holds
+    // still and only the picture's frame changes. It moves again only to stay inside the window, or when the window
+    // itself changes size; closing and opening places it afresh.
+    let pinned = null, follow = 0;
+    const place = () => { placePop(element, pop); const r = pop.getBoundingClientRect(); pinned = {left: r.left, top: r.top}; };
+    function hold() {
+        if (!open || !pinned) return;
+        const r = pop.getBoundingClientRect(), edge = innerWidth <= 520 ? 12 : 16;
+        const left = Math.max(edge, Math.min(pinned.left, innerWidth - edge - r.width)), top = Math.max(edge, Math.min(pinned.top, innerHeight - edge - r.height));
+        const dx = left - r.left, dy = top - r.top;
+        if (Math.abs(dx) < .5 && Math.abs(dy) < .5) return;
+        pop.style.left = `${Math.round((parseFloat(pop.style.left) || 0) + dx)}px`; pop.style.top = `${Math.round((parseFloat(pop.style.top) || 0) + dy)}px`;
+    }
+    const keep = () => { cancelAnimationFrame(follow); if (open) { hold(); follow = requestAnimationFrame(keep); } };
     function close(refocus = false) {
         if (!open) return; open = false;
         element.setAttribute('aria-expanded', 'false'); pop.dataset.open = 'false';

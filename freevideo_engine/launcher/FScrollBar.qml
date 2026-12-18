@@ -16,7 +16,8 @@ ScrollBar {
     contentItem: Rectangle {
         implicitWidth: 6; implicitHeight: 6; radius: 3
         color: bar.pressed ? theme.muted : bar.hovered ? theme.disabled : theme.border
-        opacity: bar.size < 1 && bar.policy !== ScrollBar.AlwaysOff ? 1 : 0
+        opacity: bar.size < 1 && bar.policy !== ScrollBar.AlwaysOff && (bar.active || bar.hovered) ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 180 } }
     }
     background: null
 }

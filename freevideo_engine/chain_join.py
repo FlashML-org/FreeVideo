@@ -762,13 +762,17 @@ def _replace_target(root, replace, identity, sources):
 
 
 def join_outputs(outputs, identity, cancelled=None, frames=None, replace=None, leads=None, expected_seams=None,
-                 speaking=None, *, original_audio=None, progress=None, allow_unrepaired=False, result=None):
+                 speaking=None, *, original_audio=None, progress=None, allow_unrepaired=False, result=None,
+                 output_root=None):
     """Join relative block outputs into a saved video, replacing only this chain's earlier join.
 
     A join that repaired fewer seams than `expected_seams` raises, unless `allow_unrepaired`: then the seams
-    are joined the ordinary way and named in the report and in `result` (repaired, expected, notes)."""
-    import folder_paths
-    root = Path(folder_paths.get_output_directory()).resolve()
+    are joined the ordinary way and named in the report and in `result` (repaired, expected, notes).
+    output_root: the output folder; the host's when not given."""
+    if output_root is None:
+        from . import host
+        output_root = host.folders().get_output_directory()
+    root = Path(output_root).resolve()
     sources = []
     for output in outputs:
         if not isinstance(output, str) or not output:
