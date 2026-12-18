@@ -1,1 +1,0 @@
-export{ic as productVersion}from"./opening-CMB63CKY.js";
