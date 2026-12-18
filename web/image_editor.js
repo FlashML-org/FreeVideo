@@ -439,7 +439,7 @@ async function openImageEditorNow({source = null, name = source || '', target = 
     function preview(next) { doc = next; refresh(false); }
     function step(direction) {
         if (direction < 0 ? history.length <= 1 : !future.length) {
-            message(direction < 0 ? t('Nothing to undo.', '没有可撤销的步骤。') : t('Nothing to redo.', '没有可重做的步骤。'));
+            message(direction < 0 ? t('Nothing to undo', '没有可撤销的步骤') : t('Nothing to redo', '没有可重做的步骤'));
             return;
         }
         const next = (direction < 0 ? commands.undoStep : commands.redoStep)({history, future, doc, selection});

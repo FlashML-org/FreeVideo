@@ -819,7 +819,7 @@ export async function openSetup(options) {
             const listed = keyed(button(t('Download older versions', '下载旧版本'), {kind: 'fill'}), 'older');
             listed.onclick = () => window.open(releaseList, '_blank', 'noopener');
             versionCard.append(row({iconName: 'undo', title: t('Previous version', '上一个版本'),
-                sub: supported ? t('No earlier version is kept yet.', '还没有保留的旧版本。') : t('This type of installation cannot switch to an earlier version yet', '这种安装方式还不能切换到旧版本'), end: [listed]}).element);
+                sub: supported ? t('No earlier version is kept yet', '还没有保留的旧版本') : t('This type of installation cannot switch to an earlier version yet', '这种安装方式还不能切换到旧版本'), end: [listed]}).element);
             refocus();
             return;
         }

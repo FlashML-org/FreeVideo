@@ -19,7 +19,7 @@ ACTION_COPY = {
     'installation_missing': ('There is no installation information yet. Complete installation first.',
                              '尚无安装信息，请先完成安装'),
     # An engine update the user clicked found the engine already up to date: said, not silent.
-    'engine_current': ('The engine is already up to date.', '引擎已是最新版本。'),
+    'engine_current': ('The engine is already up to date', '引擎已是最新版本'),
     'installation_unavailable': ('FreeVideo’s folder could not be opened. It may have been moved or renamed, or its drive may be disconnected. Connect the drive, or choose the folder’s current location below.',
                                  '无法打开 FreeVideo 的文件夹。它可能已被移动或改名，或所在磁盘没有连接。请连接磁盘，或在下方选择文件夹现在的位置。'),
     'checking_update': ('Checking for updates. Please wait.', '正在检查更新，请稍候'),

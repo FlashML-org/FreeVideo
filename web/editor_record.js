@@ -217,7 +217,7 @@ export function createEditorRecord({state, player, library, t, error = () => {},
         if (disposed || mine !== session) return;
         phase = 'idle'; say(''); paint();
         const asked = leaving; leaving = false;
-        if (!file) { notify(t('Nothing was recorded.', '没有录到声音。')); if (asked) { bar.hidden = true; release(); paint(); } return; }
+        if (!file) { notify(t('Nothing was recorded', '没有录到声音')); if (asked) { bar.hidden = true; release(); paint(); } return; }
         placing = true; bar.hidden = true; release(); paint();
         const before = new Set(state.record.tracks.flatMap(item => item.clips.map(clip => clip.id)));
         const track = landingTrack(state.record, selection, range.start, frames) ?? undefined, replace = track === 'a3' && replacesTake(state.record, range.start, frames);

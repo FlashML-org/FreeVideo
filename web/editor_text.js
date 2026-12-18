@@ -230,7 +230,7 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
             if(full.backing==='outline')apply_.style.textShadow=light?'0 0 2px #000, 0 0 2px #000':'0 0 2px #fff, 0 0 2px #fff';
             // A deleted look comes back from the notice it leaves (E24: the × deleted at once, with no way back).
             const remove=button('×',{onClick:()=>{const next=readPresets(),[gone]=next.splice(index,1);writePresets(next);renderPresets(host,current);
-                actions.notify?.(t('Style deleted.','已删除样式。'),null,null,{label:t('Undo','撤销'),use:t('Put the style back','把这套样式放回去'),run:()=>{const list=readPresets();list.splice(Math.min(index,list.length),0,gone);writePresets(list);renderPresets(host,current);}});}});
+                actions.notify?.(t('Style deleted','已删除样式'),null,null,{label:t('Undo','撤销'),use:t('Put the style back','把这套样式放回去'),run:()=>{const list=readPresets();list.splice(Math.min(index,list.length),0,gone);writePresets(list);renderPresets(host,current);}});}});
             remove.classList.add('fv-ed-preset-remove');remove.setAttribute('aria-label',t('Delete style {number}','删除样式 {number}', { number: index+1 }));
             tip(remove,{name:t('Delete style','删除样式'),use:t('Remove this saved look (can be undone)','删掉这套保存的样式（可撤销）')});
             tip(apply_,{name:t('Style {number}','样式 {number}', { number: index+1 }),use:t('Use this look on every subtitle','把这套样式用到所有字幕')});

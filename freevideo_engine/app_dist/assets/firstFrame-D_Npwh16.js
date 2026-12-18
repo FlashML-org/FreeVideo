@@ -1,0 +1,1 @@
+export{i as videoFromPicture}from"./firstFrame-BpDiySs_.js";

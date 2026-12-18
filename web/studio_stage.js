@@ -18,7 +18,7 @@ export function createStageBar(t, {details = [], onStep = () => {}}) {
     infoButton.setAttribute('aria-label', t('Details', '详情'));
     tip(infoButton, t('Details', '详情'), t('Time, memory and notes for this video', '用时、显存和这条视频的说明'), 'I');
     const panel = el('div', 'fvs-info-panel'); panel.setAttribute('role', 'group'); panel.setAttribute('aria-label', t('Details', '详情'));
-    const empty = el('p', 'fvs-info-empty', t('No details for this video.', '这条视频没有详情。'));
+    const empty = el('p', 'fvs-info-empty', t('No details for this video', '这条视频没有详情'));
     panel.append(...details, empty);
     info.append(infoButton, panel);
     const outside = event => { if (info.open && !info.contains(event.target)) info.open = false; };

@@ -616,7 +616,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
     searchBox.autocomplete = 'off'; searchBox.spellcheck = false; tip(searchBox, 'search', t, {title: false});
     const slashKey = el('kbd', 'fv-chat-key', '/'); slashKey.setAttribute('aria-hidden', 'true');
     searchRow.append(glyph(ICON.search, 2), searchBox, slashKey);
-    const noMatch = el('p', 'fv-chat-rail-empty fv-chat-no-match', t('No chat matches.', '没有匹配的对话。')); noMatch.hidden = true;
+    const noMatch = el('p', 'fv-chat-rail-empty fv-chat-no-match', t('No chat matches', '没有匹配的对话')); noMatch.hidden = true;
     const railEmpty = el('p', 'fv-chat-rail-empty', t('No chats yet. Say what you want to make; the chat is kept here.', '暂无对话。说一句想做什么，对话会留在这里。'));
     const railFoot = el('footer', 'fv-chat-rail-foot');
     searchBox.addEventListener('input', () => renderConversations());

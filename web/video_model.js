@@ -24,4 +24,4 @@ export async function addVideoModel(fetchApi, t) {
 }
 
 export const addVideoLabel = t => t('Download models', '下载模型');
-export const missingVideoText = t => t('Video model not installed.', '视频模型未安装。');
+export const missingVideoText = t => t('Video model not installed', '视频模型未安装');
