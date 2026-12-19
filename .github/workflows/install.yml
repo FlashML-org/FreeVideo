@@ -427,9 +427,21 @@ jobs:
           gh api "repos/${{ github.repository }}/actions/runs/$RUN" --jq '[.path, .event, .status, .conclusion, .head_sha] | @tsv' > run.tsv
           IFS=$'\t' read -r path event status conclusion head < run.tsv
           if [ "$path" != .github/workflows/install.yml ] || [ "$event" != workflow_dispatch ] || [ "$status" != completed ] \
-             || [ "$conclusion" != success ] || [ "$head" != "${{ github.sha }}" ]; then
-            echo "::error::Run $RUN is not a finished run of this workflow on ${{ github.sha }}: $path $event $status $conclusion $head"
+             || [ "$conclusion" != success ]; then
+            echo "::error::Run $RUN is not a finished run of this workflow: $path $event $status $conclusion $head"
             exit 1
+          fi
+          # A release is one pull request: its stage run built the release branch, and merging that branch made main a
+          # merge commit whose second parent is the commit the run built, with the same tree. Any other commit stops here.
+          if [ "$head" != "${{ github.sha }}" ]; then
+            gh api "repos/${{ github.repository }}/commits/${{ github.sha }}" \
+              --jq '[(.parents | length), (.parents[1].sha // "none"), .commit.tree.sha] | @tsv' > main.tsv
+            IFS=$'\t' read -r parents second main_tree < main.tsv
+            head_tree=$(gh api "repos/${{ github.repository }}/commits/$head" --jq .commit.tree.sha)
+            if [ "$parents" != 2 ] || [ "$second" != "$head" ] || [ -z "$head_tree" ] || [ "$main_tree" != "$head_tree" ]; then
+              echo "::error::Run $RUN built $head (tree $head_tree); main ${{ github.sha }} (tree $main_tree, $parents parents, second $second) is neither that commit nor its merge"
+              exit 1
+            fi
           fi
       # stage-sums exists only in a stage run.
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
