@@ -1,1 +1,0 @@
-export{Vi as goTo,Hi as placeOf,Ui as placeWord}from"./opening-ky9llXeW.js";

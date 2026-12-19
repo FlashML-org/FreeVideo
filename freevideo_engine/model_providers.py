@@ -136,13 +136,24 @@ def fast_provider(base, engine_root=None):
 
 
 def swap_provider(base, engine_root=None):
-    """The Replace-person LoRA (swap_lora.json), in the loras folder under `base`/models."""
+    """The Replace-person LoRA (swap_lora.json), in the first LoRA folder the page service and the engine read (the files
+    folder's models/loras); 0.7.0 downloaded it to <base>/loras, which they do not read (swap_lora.claim moves it)."""
     from . import swap_lora
     spec = swap_lora.catalog()
-    folder = lambda: Path(base) / 'loras'
+
+    def folder(wait=False):
+        folders = swap_lora.installation_folders(engine_root)
+        if folders is None:
+            return Path(base) / 'loras'
+        found = Path(folders.get_folder_paths('loras')[0])
+        swap_lora.claim(found, spec, wait=wait)
+        return found
 
     def names():
         found = folder()
+        folders = swap_lora.installation_folders(engine_root)
+        if folders is not None:
+            return folders.get_filename_list('loras')
         return [str(p.relative_to(found)) for p in found.rglob('*') if p.is_file()] if found.is_dir() else []
 
     def remove():
@@ -153,7 +164,8 @@ def swap_provider(base, engine_root=None):
         'swap', 'swap-lora', size=lambda: sum(row['bytes'] for row in spec['files']),
         missing=lambda: 0 if swap_lora.present(names(), spec) else sum(row['bytes'] for row in spec['files']),
         ready=lambda: swap_lora.present(names(), spec),
-        run=lambda progress, check: swap_lora.install(folder(), names(), progress, check, engine_root=engine_root, spec=spec),
+        run=lambda progress, check: swap_lora.install(folder(wait=True), names(), progress, check, engine_root=engine_root,
+                                                      spec=spec),
         remove=remove)
 
 
@@ -162,7 +174,9 @@ def subtitle_provider(base, engine_root=None, language=False):
     from . import subtitle_pack
     spec = subtitle_pack.catalog()
     groups = ('language',) if language else ('runtime', 'speech')
-    root = lambda: Path(base) / 'subtitles'
+    # The folder the pages, recognition and activate read (subtitle_pack.base() under paths.model_root): `base` is the
+    # engine's model folder, which they do not look in (0.7.0 downloaded to <base>/subtitles/subtitles; claim moves it).
+    root = lambda: None
     return PackProvider(
         'subtitles', 'subtitles-language' if language else 'subtitles-ears',
         size=lambda: sum(row['bytes'] for group in groups for row in subtitle_pack.rows(group, spec)),
@@ -197,13 +211,20 @@ def prompt_provider(base, engine_root=None):
 
 
 def dubbing_provider(base, engine_root=None):
-    """The voice model for dubbing (dubbing/cosyvoice3_pack.json)."""
+    """The voice model for dubbing (dubbing/cosyvoice3_pack.json), in the installation folder the dubbing service reads
+    (<installation>/dubbing; 0.7.0 downloaded it to <base>/dubbing, which pack.claim moves)."""
     from .dubbing import pack
-    return PackProvider('dubbing', 'dubbing-voice', size=lambda: pack.status(base)['total'],
-                        missing=lambda: pack.status(base)['bytes'], ready=lambda: pack.ready(base),
-                        run=lambda progress, check: pack.install(base, progress, check),
-                        remove=lambda: shutil.rmtree(str(pack.base(base)), ignore_errors=True),
-                        unsupported=lambda: None if pack.status(base)['supported'] else 'unsupported')
+
+    def home():
+        if engine_root is not None:
+            return Path(engine_root)
+        from .comfy_bridge import installation_root
+        return installation_root()
+    return PackProvider('dubbing', 'dubbing-voice', size=lambda: pack.status(home())['total'],
+                        missing=lambda: pack.status(home())['bytes'], ready=lambda: pack.ready(home()),
+                        run=lambda progress, check: pack.install(home(), progress, check),
+                        remove=lambda: shutil.rmtree(str(pack.base(home())), ignore_errors=True),
+                        unsupported=lambda: None if pack.status(home())['supported'] else 'unsupported')
 
 
 def music_provider(base, engine_root=None):

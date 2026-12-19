@@ -1,0 +1,1 @@
+import{Cu as e}from"./opening-DOXgUbkc.js";var t=e(),n=0,r=new Set,i=e=>(r.add(e),()=>{r.delete(e)}),a=()=>{for(let e of[...r])e()};function o(){n++,a();let e=!1;return()=>{e||(e=!0,n--,a())}}function s(){return(0,t.useSyncExternalStore)(i,()=>n>0)}export{s as n,o as t};

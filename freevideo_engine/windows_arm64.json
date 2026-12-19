@@ -22,7 +22,9 @@
     "executable_bytes": 48860672,
     "sources": {
       "official": "https://files.pythonhosted.org/packages/1a/7e/d9b4df434081e883eefb0e975e4dd40de210596c28cf8a88ec5783ae593b/uv-0.9.0-py3-none-win_arm64.whl",
-      "tuna": "https://pypi.tuna.tsinghua.edu.cn/packages/1a/7e/d9b4df434081e883eefb0e975e4dd40de210596c28cf8a88ec5783ae593b/uv-0.9.0-py3-none-win_arm64.whl"
+      "tuna": "https://pypi.tuna.tsinghua.edu.cn/packages/1a/7e/d9b4df434081e883eefb0e975e4dd40de210596c28cf8a88ec5783ae593b/uv-0.9.0-py3-none-win_arm64.whl",
+      "aliyun": "https://mirrors.aliyun.com/pypi/packages/1a/7e/d9b4df434081e883eefb0e975e4dd40de210596c28cf8a88ec5783ae593b/uv-0.9.0-py3-none-win_arm64.whl",
+      "huawei": "https://repo.huaweicloud.com/repository/pypi/packages/1a/7e/d9b4df434081e883eefb0e975e4dd40de210596c28cf8a88ec5783ae593b/uv-0.9.0-py3-none-win_arm64.whl"
     },
     "legacy_url": "https://github.com/astral-sh/uv/releases/download/0.9.0/uv-aarch64-pc-windows-msvc.zip",
     "legacy_bytes": 19394974,

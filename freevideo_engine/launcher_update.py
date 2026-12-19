@@ -740,30 +740,53 @@ def authenticode(path):
     executable = system / 'System32/WindowsPowerShell/v1.0/powershell.exe'
     script = ("$ErrorActionPreference='Stop'; try {"
               "$s=Get-AuthenticodeSignature -LiteralPath $env:FREEVIDEO_SIGNATURE_PATH;"
+              "if ($s.Status -eq 'UnknownError') {exit 2};"
               "if ($s.Status -eq 'Valid' -and $s.SignerCertificate -and "
               "$s.SignerCertificate.Subject -cmatch '(^|,\\s*)CN=FlashML LLC(,|$)' -and "
               "$s.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -ceq 'FlashML LLC') "
               "{exit 0}; exit 1} catch {exit 2}")
-    env = dict(os.environ, FREEVIDEO_SIGNATURE_PATH=str(io_path(resolved(path))))
+    # A launcher started from PowerShell 7 inherits its PSModulePath, and Windows PowerShell 5.1 then loads 7's modules
+    # and fails at once: it gets only its own module folder, as when started from Explorer.
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ('PSMODULEPATH', 'PSMODULEANALYSISCACHEPATH')}
+    env.update(FREEVIDEO_SIGNATURE_PATH=str(io_path(resolved(path))),
+               PSModulePath=str(system / 'System32/WindowsPowerShell/v1.0/Modules'))
     try:
         with external_python():
             result = execution_paths.run([str(executable), '-NoLogo', '-NoProfile', '-NonInteractive',
                                           '-Command', script], env=env, stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, **hidden_console())
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, **hidden_console())
         return {0: True, 1: False}.get(result.returncode)  # None: the check itself could not be completed
     except (OSError, subprocess.SubprocessError):
         return None
 
 
-def _signature_verifier(candidate, provenance):
+def _signature_verifier(candidate, provenance, root=None):
+    """For a launcher from the mirror only: its Authenticode publisher, checked after its sha256 matched the signed
+    manifest. A file Windows finds not signed by FlashML is refused (the next source is tried). When the check cannot be
+    made (no network for the revocation list, PowerShell timed out or failed: authenticode() is None), the file is
+    taken: its sha256 is the one the release key signed in the mirror manifest, so it is the released file."""
     if not windows() or build_target(candidate) != 'windows-x86_64' or provenance.get('github', True):
         return None
-    current = authenticode(sys.executable)
-    enforced = current is not False  # A check that could not run is treated as signed: fail closed, switch source.
     def verify(path):
-        valid = authenticode(path) is True
+        began = time.monotonic()
+        valid = authenticode(path)
+        if valid is None:
+            log.warning('Launcher Authenticode could not be checked; the file matches the signed manifest')
+            log_source_failures(root, 'download', [dict(source='mirror', route='publisher', error_class='not-checked',
+                                                        message='taken: sha256 matches the signed manifest',
+                                                        elapsed_seconds=time.monotonic() - began)])
+            return True
+        # This launcher's own signature only matters for a file found not signed by FlashML (one check, not two, after
+        # the download in the usual case): an unsigned build of our own takes it, anything else refuses it. A check
+        # that could not run is treated as signed: fail closed, switch source.
+        current = None if valid else authenticode(sys.executable)
+        enforced = current is not False
         (log.info if valid else log.warning)('Launcher Authenticode: current=%s enforced=%s valid=%s',
                                              current, enforced, valid)
+        if not valid and enforced:
+            log_source_failures(root, 'download', [dict(source='mirror', route='publisher', error_class='refused',
+                                                        message='not signed by FlashML LLC; the next source is tried',
+                                                        elapsed_seconds=time.monotonic() - began)])
         return valid or not enforced
     return verify
 
@@ -801,7 +824,7 @@ def download(candidate, root, token='', *, progress=None, cancel=None, language=
         if cancel is not None and cancel.is_set():
             raise InterruptedError('Update stopped before activation')
     cancelled()
-    verify_signature = _signature_verifier(candidate, provenance)
+    verify_signature = _signature_verifier(candidate, provenance, root)
     if verified(target, asset) and (verify_signature is None or verify_signature(target)):
         cancelled()
         return target
@@ -968,18 +991,23 @@ def handoff(candidate, root, source, *, pages=False):
 NEXT_START = 'install-next.json'
 
 
-def remember_next_start(root, candidate):
-    """Note that a downloaded update was held: it is installed at the next launcher start."""
+def remember_next_start(root, candidate, *, automatic=False):
+    """Note that a downloaded update was held: it is installed at the next launcher start. `automatic`: it was downloaded
+    by itself (the automatic-update setting), not put off by the person, so it goes in only while that setting is on."""
     found = manifest(candidate)
     save(Path(root) / 'updates' / NEXT_START, dict(revision=found['revision'], built_at=found['built_at'],
-                                                   product_version=found.get('product_version'), at=time.time()))
+                                                   product_version=found.get('product_version'), at=time.time(),
+                                                   **({'automatic': True} if automatic else {})))
 
 
-def next_start_candidate(root, available):
-    """`available` when the held-update note names exactly it, else None."""
+def next_start_candidate(root, available, *, automatic_on=True):
+    """`available` when the held-update note names exactly it, else None; one downloaded by itself only while the
+    automatic-update setting is on (turned off since: it is not installed, and the note stays for when it is on again)."""
     try:
         note = json.loads((io_path(root) / 'updates' / NEXT_START).read_text(encoding='utf-8'))
         found = manifest(available)
+        if note.get('automatic') is True and not automatic_on:
+            return None
         if note['revision'] == found['revision'] and note['built_at'] == found['built_at']:
             return available
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -1036,6 +1064,68 @@ def resumed_update(current, root, *, seconds=600):
         pass
     save(updates / 'resumed.json', dict(revision=current['revision'], at=time.time()))
     return result
+
+
+def started_by_update(current, root, *, seconds=600):
+    """Whether an update hand-over started this build: the approved receipt names it and was written just before it started.
+    Read only (resumed_update keeps its own once-only marker); asked once, when the launcher opens."""
+    try:
+        receipt = io_path(root) / 'updates' / 'active.json'
+        value = json.loads(receipt.read_text(encoding='utf-8'))
+        candidate = manifest(value.get('candidate'))
+        age = time.time() - receipt.stat().st_mtime
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+    return (value.get('approved') is True and candidate['revision'] == current['revision']
+            and candidate['built_at'] == current['built_at'] and -60 <= age <= seconds)
+
+
+# A launcher started by another one (an update hand-over) quit a start with no output from the page service (#1493:
+# exit code 5, fine again once the launcher was opened afresh): it opens itself afresh once and starts again.
+RELAUNCH = 'relaunch.json'
+RELAUNCH_SECONDS = 120
+
+
+def relaunch_self(root, reason, *, popen=None):
+    """Start this packaged launcher again as a new, independent process (as if opened from the desktop) and leave a note
+    that the new one starts FreeVideo once. Returns the process; raises OSError when it cannot be started."""
+    save(Path(root) / RELAUNCH, dict(reason=reason, at=time.time(), pid=os.getpid()))
+    env = {name: value for name, value in os.environ.items()
+           if not name.upper().startswith(('_PYI_', '_MEI', 'PYINSTALLER_'))}
+    from .linux_bundle import child_environment
+    env = dict(child_environment(env), FREEVIDEO_LAUNCHER_HOME=plain(resolved(root)))
+    # A onefile launcher started with its parent's PyInstaller variables would take that parent's unpacked files.
+    env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
+    executable = Path(sys.executable)
+    kwargs = dict(cwd=executable.parent, env=env, close_fds=True)
+    if os.name == 'nt':
+        kwargs['creationflags'] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs['start_new_session'] = True
+    try:
+        return (popen or execution_paths.popen)([str(executable)], **kwargs)
+    except BaseException:
+        try:
+            (io_path(root) / RELAUNCH).unlink()
+        except OSError:
+            pass
+        raise
+
+
+def take_relaunch(root, *, seconds=RELAUNCH_SECONDS):
+    """The note relaunch_self left for this launcher, at most once: its reason, or None (none, or too old)."""
+    path = io_path(root) / RELAUNCH
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    try:
+        path.unlink()
+    except OSError:
+        return None   # another launcher took it
+    if not isinstance(value, dict) or not -60 <= time.time() - value.get('at', 0) <= seconds:
+        return None
+    return str(value.get('reason') or 'relaunch')
 
 
 class UpdateClient:
@@ -1122,6 +1212,7 @@ class UpdateClient:
             log_source_failures(self.root, 'check', [failure_row(name, error, seconds)])
         def work():
             selected = candidate
+            began = time.monotonic()
             try:
                 if operation == 'check':
                     def noticed(value):
@@ -1158,10 +1249,19 @@ class UpdateClient:
                         staged = mac_app_update.prepare(dmg, app, dmg.parent)
                         (dmg.parent / 'staged.txt').write_text(str(staged), encoding='utf-8')
                     def progress(value):
-                        self.state = dict(status='downloading', candidate=selected, progress=value)
+                        # Every byte is in: what follows (sha256, the publisher check) is checking, not downloading.
+                        # A file refused after that (its publisher) is fetched again from the next source: the bar
+                        # shows the real bytes again and says the source changed.
+                        # network.download holds the count at size - 1 until the file is checked and in place:
+                        # that is "every byte is in".
+                        whole = bool(value.get('total')) and (value.get('done') or 0) >= value['total'] - 1
+                        stage = 'verifying' if whole else 'switching' if self.state.get('stage') in ('verifying', 'switching') else None
+                        self.state = dict(status='downloading', candidate=selected, progress=value,
+                                          **({'stage': stage} if stage else {}))
                     target = download(selected, self.root, self.token, progress=progress, cancel=self.cancelled, language=self.language)
                     # An incremental overlay comes back instead of the DMG; only the DMG is mounted.
                     if self.current.get('packaging') == 'app' and Path(target) == executable_path(self.root, selected):
+                        self.state = dict(self.state, status='downloading', candidate=selected, stage='preparing')
                         prepare_app(target)
                     self.state = dict(status='ready', candidate=selected)
                 self.failures = 0
@@ -1171,6 +1271,12 @@ class UpdateClient:
                 row = dict(status='cancelled' if stopped else 'error', candidate=selected or self.available)
                 if not stopped:
                     row['error_code'] = failure_kind(error)
+                    # The diagnostic report carries this log (diagnostics: launcher/update-sources.log): the update's
+                    # own outcome, not only each source's, and the step it stopped at.
+                    log_source_failures(self.root, operation, [dict(
+                        source='update', route=self.state.get('stage') or self.state.get('status'),
+                        error_class=row['error_code'], message='%s: %s' % (type(error).__name__, error),
+                        elapsed_seconds=time.monotonic() - began)])
                     if isinstance(error, UpdateUnavailable) and error.need > 0:
                         row['need_bytes'] = error.need
                     if row['error_code'] == 'unexpected':

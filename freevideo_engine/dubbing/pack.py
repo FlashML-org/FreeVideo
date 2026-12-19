@@ -70,6 +70,24 @@ def directory(root=None):
     return base(root) / NAME
 
 
+def claim(root=None, wait=False):
+    """Move what 0.7.0's model table downloaded to <engine models>/dubbing into the installation's folder (pack_claim).
+
+    Only for the installation folder the dubbing service reads (comfy_bridge.installation()[0])."""
+    if root is None:
+        return []
+    from .. import pack_claim
+    models = pack_claim.engine_models()
+    try:
+        from ..comfy_bridge import installation_root
+        home = installation_root()
+    except Exception:  # noqa: BLE001 - no installation here (tests, the CLI)
+        return []
+    if models is None or not pack_claim._same(root, home):
+        return []
+    return pack_claim.claim(base(root), models / 'dubbing', ledger=LEDGER, wait=wait)
+
+
 def _ledger(folder):
     try:
         value = json.loads((folder / LEDGER).read_text(encoding='utf-8'))
@@ -145,6 +163,7 @@ def activate(path):
 def ready(root=None, spec=None):
     """Cheap and safe on a UI thread: sizes and the identity stamps of the last content check."""
     try:
+        claim(root)
         spec = spec or catalog()
         folder = directory(root)
         ledger = _ledger(folder)
@@ -175,6 +194,7 @@ def settle(root=None, spec=None):
 
 
 def missing_bytes(root=None, spec=None):
+    claim(root)
     spec = spec or catalog()
     folder = directory(root)
     ledger = _ledger(folder)
@@ -184,6 +204,7 @@ def missing_bytes(root=None, spec=None):
 
 def status(root=None):
     """What a page may show: the size of the download and whether the model is in place."""
+    claim(root)
     spec = catalog()
     wheels = wheel_rows(spec)
     total = sum(row['bytes'] for row in rows(spec)) + sum(row['bytes'] for row in wheels or ())
@@ -292,6 +313,7 @@ def install(root=None, progress=None, check=None):
     from .. import network, provision
     from ..adaln_assets import _download_plan
     from ..monitoring import save
+    claim(root, wait=True)
     spec = catalog()
     progress = progress or (lambda value: None)
     check = check or (lambda: None)

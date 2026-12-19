@@ -963,7 +963,7 @@ def _no_cuda_devices_card(summary, zh):
 
 
 def _startup_cause(summary, zh):
-    """What ComfyUI said when it quit: the exit code, the custom node that last failed to load and, when it is a
+    """What the page service said when it quit: the exit code, the custom node that last failed to load and, when it is a
     known one, the last error as a sentence. The raw error line is not shown on the card."""
     code = re.search(r'^Process exit code: (-?\d+)', summary, re.M)
     errors = [line.strip() for line in summary.splitlines() if re.match(r'^[\w.]+(?:Error|Exception)\b', line.strip())]
@@ -981,11 +981,11 @@ def _startup_cause(summary, zh):
         # A Windows crash status reads as Windows writes it (0xC0000409); the number stays in the details.
         shown = '0x%08X' % (int(shown) & 0xFFFFFFFF)
     if zh:
-        return ('ComfyUI 在启动时退出' + ('（退出码 %s）' % shown if code else '')
+        return ('FreeVideo 在启动时退出' + ('（退出码 %s）' % shown if code else '')
                 + ('，自定义节点“%s”未能加载' % node if node else '')
                 + ('，最后一条错误：%s。' % known if known else '。')
                 + ('Windows 记录的出错模块为 %s。' % module if module else ''))
-    return ('ComfyUI quit while starting' + (' (exit code %s)' % shown if code else '')
+    return ('FreeVideo quit while starting' + (' (exit code %s)' % shown if code else '')
             + ('. The custom node "%s" did not load' % node if node else '')
             + ('. Last error: %s.' % known if known else '.')
             + (' Windows recorded %s as the module that failed.' % module if module else ''))
@@ -1131,6 +1131,9 @@ _SOURCE_LINE = re.compile(r'^\s*- (?P<source>[^/\s]+)/(?P<route>[^\s:(]+)(?: \((
                           r'(?P<cls>[\w-]+)(?P<rest>.*)$')
 
 
+SETUP_TOOL_DOWNLOAD = 'setup-tool-download'
+
+
 def _sources_block(text):
     """(text without the "Sources tried" block, its source lines)."""
     found = re.search(r'\nSources tried(?: for [^\n:]{1,80})?:\n', text)
@@ -1241,7 +1244,7 @@ def launcher_failure(value, *, zh=False, **options):
     if any((found := _SOURCE_LINE.match(line)) and found['cls'] == 'disk-full' for line in lines):
         text += '\nNot enough disk space'
     failure = _launcher_failure(text, zh=zh, **options)
-    sources = source_lines(lines, zh)
+    sources = source_lines(lines, zh) if failure.get('kind') != SETUP_TOOL_DOWNLOAD else []
     if sources:
         failure['sources'] = '\n'.join(sources)
     found = [m for m in map(_SOURCE_LINE.match, lines) if m and m['route'] == 'inherited']
@@ -1249,6 +1252,29 @@ def launcher_failure(value, *, zh=False, **options):
         failure['detail'] = PROXY_NOT_RUNNING[zh] + ('\n' + failure['detail'] if failure.get('detail') else '')
     return failure
 
+
+# The title of every card for a start that did not come up ("could not" is "未能" in every launcher card).
+START_FAILED_TITLE = ('FreeVideo could not start', 'FreeVideo 未能启动')
+# FreeVideo's own files for its page could not be prepared after every automatic repair (comfy_launcher_runtime
+# PAGE_PREPARE_FAILED; the kind is page_environment.failure_kind). One sentence and the Retry launch key: no package,
+# path or cause on the card, those stay in the details and the report.
+PAGE_PREPARE_FAILED = re.compile(r'^FreeVideo could not prepare its files \((disk|permission|network|other)\)\.')
+PAGE_CARDS = {
+    'disk': ('The disk is full, so FreeVideo could not finish preparing its files. Free some space and choose Retry launch; '
+             'files already downloaded are kept.',
+             '磁盘空间不足，FreeVideo 未能准备好所需的文件。请腾出空间后点“重试启动”，已下载的文件会保留。'),
+    'permission': ('FreeVideo cannot write to its install location, so it could not finish preparing its files. Choose Retry '
+                   'launch; if this happens again, use Repair in the launcher settings.',
+                   'FreeVideo 没有写入安装位置的权限，未能准备好所需的文件。请点“重试启动”；如果仍然出现，请在启动器设置中使用“修复”。'),
+    'network': ('FreeVideo could not download the files it needs from any source. Check the network connection and choose '
+                'Retry launch; files already downloaded are kept.',
+                'FreeVideo 未能从任何下载源获取所需的文件。请检查网络连接后点“重试启动”，已下载的文件会保留。'),
+    'other': ('FreeVideo could not finish preparing its files. Choose Retry launch. If this happens again, choose Report a '
+              'problem to send a diagnostic report.',
+              'FreeVideo 未能准备好所需的文件。请点“重试启动”；如果仍然出现，请点“提交问题”发送诊断报告。'),
+}
+# A start that ended with no output even in a launcher opened afresh (launcher_session._recover_silent_start): one sentence.
+SILENT_START_CARD = ('FreeVideo has already tried once more and still could not start. Click "Retry launch"; if this happens again, click "Report a problem".', 'FreeVideo 已自动重试一次，仍未能启动。请点“重试启动”；如果仍然出现，请点“提交问题”。')
 
 # Starting an installed or offline FreeVideo: the launcher's button is "Retry launch", not "Retry installation".
 LAUNCH_ACTIONS = {
@@ -1442,6 +1468,9 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                       if zh else 'Need %s; %s available. Free another %s, then click “Check again”.' % sizes)
         return dict(title='磁盘空间不足' if zh else 'Not enough disk space', kind='disk', detail=detail,
                     action='重新检查' if zh else 'Check again')
+    found = PAGE_PREPARE_FAILED.match(text)
+    if found:
+        return dict(title=START_FAILED_TITLE[zh], detail=PAGE_CARDS[found.group(1)][zh], action='', kind='page-files')
     # A block by Windows' application control is not a missing file: its own card applies (rules below).
     if text.startswith('FreeVideo could not start.') and not _stopped_on_application_control(summary):
         if re.search(NO_CUDA_DEVICES, summary, re.M):
@@ -1452,7 +1481,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                   '完整日志在详情里；把报告发给我们，我们会针对你的设备专门优化。')[zh]
         # The cause and the next step are one text, as for every card: the card and the settings page show the
         # detail when the action is empty.
-        return dict(title='FreeVideo 启动失败' if zh else 'FreeVideo could not start',
+        return dict(title=START_FAILED_TITLE[zh],
                     detail=_startup_cause(summary, zh) + '\n' + action, action='', kind='comfy-startup')
     # A file Windows refused to load is no GPU result: the app-control guidance below applies, and the
     # code the engine adds to the message makes it recognisable in any system language.
@@ -1667,6 +1696,13 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
          ('No version of the required packages is available for this computer', '所需的软件包没有适用于这台电脑的版本'),
          ('Switching the download source or connection mode gives the same result. Send us the report and we\'ll tune FreeVideo for your device.',
           '更换下载源或连接方式后结果相同。把报告发给我们，我们会针对你的设备专门优化。')),
+        # uv_bootstrap.DOWNLOAD_FAILED: every PyPI mirror and GitHub failed, round after round for minutes. One sentence and
+        # Retry installation; the sources tried stay in the details and the report.
+        (r'^FreeVideo could not download its installation tool from any source', SETUP_TOOL_DOWNLOAD,
+         ('Download interrupted', '下载已中断'),
+         ('FreeVideo could not download a tool it needs for installation from any source. Check the network connection and '
+          'click "Retry installation"; files already downloaded are kept.',
+          'FreeVideo 未能从任何下载源获取安装所需的工具。请检查网络连接后点“重试安装”，已下载的文件会保留。')),
         (r'Model download paused|unexpected-transfer-size|ConnectionError|ConnectTimeout|ReadTimeout|HTTP probe failed|Could not resolve host|SSL certificate|Every download source failed|All Git sources failed|All package sources failed|Python download failed on every route', 'download',
          ('Download interrupted', '下载已中断'),
          ('Check your network or change the source or connection mode in Settings → Downloads, then retry.', '检查网络，或在“设置 → 下载”中切换下载源、连接模式后重试。')),

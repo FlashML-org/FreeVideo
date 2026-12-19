@@ -172,7 +172,7 @@ def kept_python(files, engine, saved, machine=None):
     """The Python the launcher's settings name. FreeVideo's page runs in its own environment whatever this says
     (Controller._page_python); in a ComfyUI it stays the one ComfyUI ran in, which an earlier FreeVideo reads when the
     user goes back to it, and is '' when that is not known (it looks for it then)."""
-    page = page_environment.python(engine)
+    page = page_environment.python(engine, borrowed=True)
     if installed_files.is_comfyui(files):
         return plain(saved) if saved and plain(saved) != page and io_path(saved).is_file() else ''
     return page or (plain(machine['python']) if machine else page_environment.base_python(engine) or '')
@@ -391,7 +391,22 @@ RUNNING_JOB = ('FreeVideo is still running a job. Choose "Connect again" after i
                'the job is left running.')
 PORT_TAKEN = 'This port is in use by another application. Set a different local server address.'
 START_FAILED = 'FreeVideo could not start.'
+# What could not be made, by page_environment.failure_kind: the first line picks the launcher card (failure_details.PAGE_CARDS,
+# one sentence in both languages), the cause follows for the details and the report only.
+PAGE_PREPARE_FAILED = 'FreeVideo could not prepare its files (%s).\nCause: %s'
+# While no download source answers: the start waits and goes on by itself when the network is back.
+PAGE_NETWORK_WAIT = 'FreeVideo needs an internet connection once to finish preparing. It continues by itself when the connection is back.'
+PAGE_PREPARING = "Preparing FreeVideo's files"
+NETWORK_WAIT_SECONDS = 30 * 60
+NETWORK_CHECK_SECONDS = 10
+
+
 START_UNANSWERED = 'FreeVideo is still starting or could not load; choose "Retry launch".'
+
+
+class SilentStartExit(RuntimeError):
+    """The page service ended with a non-zero code before writing a single line (#1493: exit code 5 in a launcher an update
+    started; the same start succeeded once the launcher was opened afresh)."""
 
 
 def _refused(error):
@@ -504,9 +519,17 @@ def matches_server(info, root, engine, source):
 
 
 def page_service_command(selected, hostname, port):
-    """FreeVideo's own page service on the installation's folders."""
-    return [selected['python'], '-u', '-B', '-m', 'freevideo_engine.page_service', '--base', str(selected['root']),
-            '--listen', ','.join(listen_hosts(hostname)), '--port', str(port)]
+    """FreeVideo's own page service on the installation's folders.
+
+    The engine's folder is put on the path by the command itself (processes.module_command), not by PYTHONPATH: when the
+    page runs in the Python of a portable Windows ComfyUI (its own page environment could not be made), that Python's
+    ._pth file ignores PYTHONPATH and the working folder, and it imported an older freevideo_engine of its own, or none
+    ("No module named freevideo_engine.page_service"). -u for the same reason: PYTHONUNBUFFERED is ignored there too."""
+    command = processes.module_command('freevideo_engine.page_service', '--base', str(selected['root']),
+                                       '--listen', ','.join(listen_hosts(hostname)), '--port', str(port),
+                                       python=selected['python'], source=selected.get('source'))
+    command.insert(1, '-u')
+    return command
 
 
 def node_target(root):
@@ -1022,7 +1045,8 @@ class Controller:
             poll.join()
         self.cancelled.clear()
         self.stop_reason = 'stop'
-        self.state = dict(self.state, status='running', action=operation, error=None, exception=None, denied=None, task={}, overall={},
+        self.state = dict(self.state, status='running', action=operation, error=None, exception=None, denied=None, silent_exit=None,
+                          task={}, overall={},
                           model_groups=[] if operation == 'inspect' else self.state.get('model_groups', []))
         if operation in ('connect', 'launch', 'configure_access', 'first_use'):
             self.sections = [('open', 1)]
@@ -1044,9 +1068,17 @@ class Controller:
                 roots = [('INSTALL', engine)] if engine else []
                 self.state = dict(self.state, status='cancelled' if self.cancelled.is_set() else status,
                                   error=str(error).strip() or type(error).__name__,
-                                  exception=exception_details(error), denied=describe(error, roots))
+                                  exception=exception_details(error), denied=describe(error, roots),
+                                  silent_exit=isinstance(error, SilentStartExit) or None)
         self.thread = threading.Thread(target=work, daemon=True)
         self.thread.start()
+
+    def _service_wrote(self, log):
+        """Whether the page service wrote anything to its log, beyond the launcher's own first lines."""
+        try:
+            return io_path(log).stat().st_size > getattr(self, 'server_log_start', 0)
+        except OSError:
+            return True   # unknown: not taken for a silent exit
 
     def _stop_engine(self):
         """The ready page's Stop: end the ComfyUI this launcher started, as exiting does, and stay open.
@@ -1107,7 +1139,7 @@ class Controller:
         files = plain(files)
         engine = Path(plain(resolved(Path(values.get('engine') or engine).expanduser())))
         check_installed_sources(self.source, files, engine)
-        python = page_environment.python(engine) or page_environment.base_python(engine)
+        python = page_environment.python(engine, borrowed=True) or page_environment.base_python(engine)
         # Validate before copying even the small launcher payload.
         libraries = installed_files.model_folders(files, python)
         folders = SimpleNamespace(base_path=files, models_dir=str(Path(files) / 'models'), get_folder_paths=lambda _: libraries)
@@ -1420,32 +1452,44 @@ class Controller:
         self.refresh_access_links()
 
     def _page_python(self, selected):
-        """The Python the page service runs in: FreeVideo's own page environment, made or updated now when needed. When
-        it cannot be (no network, say), the page runs in an earlier version's, or in the Python this installation ran on
-        before, as it did."""
+        """The Python the page service runs in: FreeVideo's own page environment, made or repaired now when needed (never
+        a Python of the person's own). Without a network it waits for one and goes on, unless an environment an earlier
+        version made is there: the page runs in that one meanwhile."""
         engine = selected['engine']
-        if self.own_page_environment and os.environ.get(page_environment.ENV) != 'off':
-            ready = page_environment.python(engine, current=True)
-            if ready:
-                return ready
-            def stopped():
-                if self._closed or self.cancelled.is_set():
-                    raise RuntimeError('FreeVideo startup cancelled')
+        if not self.own_page_environment or os.environ.get(page_environment.ENV) == 'off':
+            saved = selected.get('python') or page_environment.base_python(engine)
+            if saved and io_path(saved).is_file():
+                return saved
+            raise ValueError('Python is missing from this installation. Use Repair in the launcher settings to restore it.')
+        ready = page_environment.python(engine, current=True)
+        if ready:
+            return ready
+
+        def stopped():
+            if self._closed or self.cancelled.is_set():
+                raise RuntimeError('FreeVideo startup cancelled')
+        waited = time.monotonic()
+        while True:
+            self.stage('open', label=PAGE_PREPARING)
             try:
                 return page_environment.ensure(engine, cancelled=stopped)
             except Exception as error:
                 stopped()
-                failure = error
-                logging.getLogger(__name__).warning('[FreeVideo] The page environment could not be prepared: %s', error)
-            earlier = page_environment.python(engine)
+                failure, kind = error, page_environment.failure_kind(error)
+                logging.getLogger(__name__).warning('[FreeVideo] The page environment could not be prepared (%s): %s', kind, error)
+            # Meanwhile an environment an earlier version made runs the page, also one it made from the person's own Python
+            # (kept or put back when the new one could not be made); that one is made again at the next start.
+            earlier = page_environment.python(engine, borrowed=True)
             if earlier:
                 return earlier
-        else:
-            failure = None
-        saved = selected.get('python') or page_environment.base_python(engine)
-        if saved and io_path(saved).is_file():
-            return saved
-        raise ValueError('Python is missing from this installation. Use Repair in the launcher settings to restore it.') from failure
+            if kind != 'network' or time.monotonic() - waited > NETWORK_WAIT_SECONDS:
+                break
+            self.stage('open', label=PAGE_NETWORK_WAIT)
+            while time.monotonic() - waited <= NETWORK_WAIT_SECONDS and not page_environment.online():
+                for _ in range(NETWORK_CHECK_SECONDS * 2):
+                    stopped()
+                    time.sleep(.5)
+        raise RuntimeError(PAGE_PREPARE_FAILED % (kind, str(plain_error(failure)))) from failure
 
     def _connect_pages(self):
         """Open FreeVideo's own page service on the selected installation, or join the one already open on it."""
@@ -1578,6 +1622,8 @@ class Controller:
                 log.write(('[FreeVideo] SSLKEYLOGFILE points to a file that cannot be written (%s): '
                            'ignored for this start.\n' % ignored_keylog).encode('utf-8', 'replace'))
                 log.flush()
+            # What the launcher itself wrote: the service's own output starts after it (a start that ends with none is told apart).
+            self.server_log_start = log.tell()
             # Keep durable embedded output, but own the whole tree: Windows
             # Job / Linux supervisor also reclaim independently grouped model
             # workers when the launcher dies without running Python cleanup.
@@ -1629,6 +1675,8 @@ class Controller:
                     changed = incomplete(python)
                     if changed:
                         message += '\n\n' + ENVIRONMENT_FILES + ', '.join(changed)
+                if server.returncode != 0 and not self._service_wrote(directory / 'comfy.log'):
+                    raise SilentStartExit(message)
                 raise RuntimeError(message)
             info = server_info(url)
             check = start_check(info, selected['root'], selected['engine'], selected['source'])

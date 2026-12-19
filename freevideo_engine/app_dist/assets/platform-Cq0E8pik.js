@@ -1,0 +1,1 @@
+import"./opening-DOXgUbkc.js";var e={press:100,pop:150,popOut:110,cross:160,panel:200,view:220,shared:280};export{e as t};

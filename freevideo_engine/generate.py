@@ -991,11 +991,19 @@ def _run(args):
                 # not that the video model is loading.
                 print(json.dumps(dict(event='lora_prepare_start', **({'tier': 'fast2'} if fast_spec is not None else {}))),
                       flush=True)
-                report['lora_resources'] = child([sys.executable, '-m', 'freevideo_engine.fast_tier' if fast_spec is not None
-                                                  else 'freevideo_engine.lora_cache', '--request', str(lora_request)],
-                    lora_env, descriptor, destination.with_suffix('.lora.log'),
-                    ram_budget_bytes=profile['inference_ram_budget_gb'] * 1e9)
-                prepared = json.loads(lora_result.read_text(encoding='utf-8'))
+                # The fastest level's adapter folder already built: read here, without the child's Torch import.
+                prepared = fast_tier.built(json.loads(lora_request.read_text(encoding='utf-8'))) if fast_spec is not None else None
+                if prepared is not None:
+                    with destination.with_suffix('.lora.log').open('w', encoding='utf-8') as stream:
+                        stream.writelines(json.dumps(row) + '\n' for row in prepared.pop('removed'))
+                    report['lora_resources'] = dict(in_process=True)
+                    save(lora_result, prepared)
+                else:
+                    report['lora_resources'] = child([sys.executable, '-m', 'freevideo_engine.fast_tier' if fast_spec is not None
+                                                      else 'freevideo_engine.lora_cache', '--request', str(lora_request)],
+                        lora_env, descriptor, destination.with_suffix('.lora.log'),
+                        ram_budget_bytes=profile['inference_ram_budget_gb'] * 1e9)
+                    prepared = json.loads(lora_result.read_text(encoding='utf-8'))
                 args.cache = Path(prepared['cache'])
                 report['lora'] = prepared['report']
                 args._lora_max_block_bytes = prepared['report'].get('max_block_bytes', 0)

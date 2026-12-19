@@ -43,12 +43,13 @@ def restore(engine_root, system, *, cancelled=None):
         networking['resource_check'] = cancelled
 
     def fetch(url, path, sha, *, size=None, candidates=None, category=None, low_speed_limit=1024,
-              max_seconds=None, cycles=2):
+              max_seconds=None, cycles=2, patient=False, skip_unresolved=False):
         if candidates is None:
             return bootstrap.download(url, path, sha, networking=networking, env=env)
         return network.download(candidates, path, sha, None, network=networking, env=env, size=size,
                                 category=category or 'download', low_speed_limit=low_speed_limit,
-                                max_seconds=max_seconds, cycles=cycles)
+                                max_seconds=max_seconds, cycles=cycles, patient=patient,
+                                skip_unresolved=skip_unresolved)
 
     bootstrap.prepare_uv(system, root, versions['uv'], networking, env, fetch)
     if not tool.is_file():

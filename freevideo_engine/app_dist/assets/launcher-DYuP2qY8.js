@@ -1,0 +1,1 @@
+export{oc as productVersion}from"./opening-DOXgUbkc.js";

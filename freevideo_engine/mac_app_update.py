@@ -3,6 +3,8 @@
 The DMG is checked and copied next to the running app while the old version
 keeps working. Only the final swap waits for the old process to exit, and it
 puts the old app back whenever any step of it fails."""
+import errno
+import logging
 import os
 from pathlib import Path
 import plistlib
@@ -73,6 +75,8 @@ fi
 # The old app stays until the new launcher has run well; it removes it (settle).
 '''
 
+_LOG = logging.getLogger(__name__)
+
 
 class MacUpdateUnavailable(ValueError):
     """The app cannot be replaced from here; the release page stays the way to update."""
@@ -98,7 +102,13 @@ def replaceable(app=None):
     return os.access(app.parent, os.W_OK | os.X_OK) and os.access(app, os.W_OK)
 
 
-def _run(command, run, timeout=1800):
+# What each step takes on a working Mac is seconds (a 270 MB app: the image mounts in about a second, the copy 1-2 s, the
+# signature check under 1 s). A step that has not finished in these is stuck (a disk image the system keeps checking, a
+# volume that does not come back), and the update tries again rather than wait with nothing on the screen.
+ATTACH_SECONDS, COPY_SECONDS, VERIFY_SECONDS = 120, 300, 120
+
+
+def _run(command, run, timeout=COPY_SECONDS):
     return run(command, check=True, capture_output=True, timeout=timeout)
 
 
@@ -125,7 +135,19 @@ def settle(app):
 
 
 def prepare(dmg, app, directory, *, run=subprocess.run):
-    """Copy and check the app inside dmg next to `app`; returns the staged path.
+    """Copy and check the app inside dmg next to `app`; returns the staged path. A step that is stuck or fails on the
+    system's side (a timeout, an I/O error) is let go of and the whole preparation made once more before it raises."""
+    for attempt in (1, 2):
+        try:
+            return _prepare_once(dmg, app, directory, run=run)
+        except (subprocess.SubprocessError, OSError) as stuck:
+            if attempt == 2 or (isinstance(stuck, OSError) and stuck.errno == errno.ENOSPC):
+                raise
+            _LOG.warning('Preparing the Mac update failed (%s); trying once more', type(stuck).__name__)
+
+
+def _prepare_once(dmg, app, directory, *, run=subprocess.run):
+    """One preparation: copy and check the app inside dmg next to `app`; returns the staged path.
 
     Nothing here touches the running app. Every failure raises and leaves the
     old version as it was."""
@@ -136,7 +158,15 @@ def prepare(dmg, app, directory, *, run=subprocess.run):
     mount = Path(tempfile.mkdtemp(prefix='freevideo-update-mount-'))
     attached = False
     try:
-        _run([HDIUTIL, 'attach', '-readonly', '-nobrowse', '-noautoopen', '-mountpoint', str(mount), str(dmg)], run)
+        try:
+            _run([HDIUTIL, 'attach', '-readonly', '-nobrowse', '-noautoopen', '-noverify', '-mountpoint', str(mount), str(dmg)], run, ATTACH_SECONDS)
+        except (subprocess.SubprocessError, OSError):
+            # An attach that timed out may still complete behind us: let go of the mount point before trying again.
+            try:
+                _run([HDIUTIL, 'detach', '-force', str(mount)], run, 60)
+            except (subprocess.SubprocessError, OSError):
+                pass
+            raise
         attached = True
         apps = sorted(p for p in mount.iterdir() if p.suffix == '.app')
         if len(apps) != 1 or apps[0].name != app.name:
@@ -164,7 +194,7 @@ def prepare(dmg, app, directory, *, run=subprocess.run):
             raise ValueError('The downloaded app has no executable')
         if sys.platform == 'darwin':
             _run([XATTR, '-dr', 'com.apple.quarantine', str(staged)], run, 120)
-        _run([CODESIGN, '--verify', '--deep', '--strict', str(staged)], run, 300)
+        _run([CODESIGN, '--verify', '--deep', '--strict', str(staged)], run, VERIFY_SECONDS)
     except BaseException:
         shutil.rmtree(staged, ignore_errors=True)
         raise

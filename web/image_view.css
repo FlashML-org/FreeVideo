@@ -575,7 +575,8 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 :is(.fv-iv,.fv-work-column) .fv-iv-qthumb .fv-iv-icon{width:16px;height:16px}
 :is(.fv-iv,.fv-work-column) .fv-iv-qtx{min-width:0;display:flex;flex-direction:column;gap:4px}
 :is(.fv-iv,.fv-work-column) .fv-iv-qtx b{font-size:var(--fv-fs-2,13px);font-weight:500;color:var(--fv-fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-:is(.fv-iv,.fv-work-column) .fv-iv-qtx small{font-size:var(--fv-fs-1,12px);color:var(--fv-fg3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+:is(.fv-iv,.fv-work-column) .fv-iv-qtx small{font-size:var(--fv-fs-1,12px);color:var(--fv-fg3)}
+:is(.fv-iv,.fv-work-column) .fv-iv-qpart{display:inline-block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:top}
 :is(.fv-iv,.fv-work-column) .fv-iv-qrow[data-status=failed] .fv-iv-qtx small,:is(.fv-iv,.fv-work-column) .fv-iv-qrow[data-status=interrupted] .fv-iv-qtx small{color:var(--fv-warn)}
 :is(.fv-iv,.fv-work-column) .fv-iv-qrow[data-status=running] .fv-iv-qtx small{color:var(--fv-accent-ink)}
 :is(.fv-iv,.fv-work-column) .fv-iv-qbar{position:absolute;left:68px;right:12px;bottom:4px;height:2px;border-radius:var(--fv-r-xs);background:var(--fv-line2);overflow:hidden}

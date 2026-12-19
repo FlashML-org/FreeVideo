@@ -212,27 +212,36 @@ class Releases:
         return {a['name']: a for a in self.api('Read %s assets' % tag, 'releases/%d' % release['id'])['assets']}
 
 
-def fitted(value, name):
-    """The update metadata as uploaded, within what every released launcher reads.
+# A launcher stops reading update metadata at MAX_MANIFEST_BYTES (64 KiB) and then cannot update at all. The file is kept
+# well under that: earlier notes are left out down to MANIFEST_TARGET_BYTES, and no file over MANIFEST_LIMIT_BYTES is
+# published (this version's own notes would have to be shortened).
+MANIFEST_TARGET_BYTES = 40 * 1024
+MANIFEST_LIMIT_BYTES = 48 * 1024
 
-    A launcher stops reading at MAX_MANIFEST_BYTES and then cannot update at
-    all. While the file would be larger, the notes of the oldest earlier
-    version are left out, and the log names each one."""
+
+def fitted(value, name):
+    """The update metadata as uploaded, well within what every released launcher reads.
+
+    While the file would be over MANIFEST_TARGET_BYTES, the notes of the oldest earlier version are left out, and the
+    log names each one; a file still over MANIFEST_LIMIT_BYTES with no earlier notes left stops the release."""
     value = dict(value)
     data, left_out = json.dumps(value, indent=2).encode('utf-8'), []
-    while len(data) > MAX_MANIFEST_BYTES:
+    while len(data) > min(MANIFEST_TARGET_BYTES, MAX_MANIFEST_BYTES):
         earlier = sorted(value.get('release_history') or [], key=lambda row: version_key(row['product_version']))
         if not earlier:
-            raise SystemExit('::error::%s is %d bytes, more than the %d that released launchers read. '
-                             'Shorten the release notes of this version.' % (name, len(data), MAX_MANIFEST_BYTES))
+            break
         left_out.append(earlier[0]['product_version'])
         value['release_history'] = earlier[:0:-1]
         if not value['release_history']:
             del value['release_history']
         data = json.dumps(value, indent=2).encode('utf-8')
+    limit = min(MANIFEST_LIMIT_BYTES, MAX_MANIFEST_BYTES)
+    if len(data) > limit:
+        raise SystemExit('::error::%s is %d bytes, more than the %d allowed (released launchers read %d). '
+                         'Shorten the release notes of this version.' % (name, len(data), limit, MAX_MANIFEST_BYTES))
     if left_out:
         print('%s: left out the notes of %s to stay within %d bytes (now %d)'
-              % (name, ', '.join(left_out), MAX_MANIFEST_BYTES, len(data)))
+              % (name, ', '.join(left_out), MANIFEST_TARGET_BYTES, len(data)))
     if manifest(json.loads(data))['asset'].get('url') != value['asset']['url']:
         raise SystemExit('::error::%s names a download address that launchers do not accept' % name)
     # The picture or video above the notes (url, poster, sha256) travels only when release_notes.json names one.
