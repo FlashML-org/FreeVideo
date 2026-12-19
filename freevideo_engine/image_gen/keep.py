@@ -33,6 +33,17 @@ HOST_YIELD_BYTES = 1 << 30
 RESERVE_BYTES = 8 << 30
 RESERVE_FRACTION = .15
 HOST_LEAST_BYTES = 3 << 30
+# Host memory the request takes beyond the locked weights: the read-ahead staging, the unlocked layers' direct-read
+# buffers and the encoder worker. Measured on a 31.7 GiB Windows machine under an 8 GiB card limit at 3.9-4.8 GiB
+# outside the locked weights, on top of the 8 GiB working headroom the lock capacity already keeps.
+HOST_STAGING_RESERVE = 5 * 2**30
+
+
+def host_floor():
+    """Host memory that must stay available beside a kept H3 DiT: the working headroom plus the staging reserve. Here,
+    not in h3_pipeline, so the page's own process (no torch) reads it when it decides whether the model fits again."""
+    from ..system import HOST_WEIGHT_HEADROOM
+    return HOST_WEIGHT_HEADROOM + HOST_STAGING_RESERVE
 POLL_SECONDS = .5
 # How long a worker the page warmed waits after the page's last warm-up call (the page calls again while it is used).
 WARM_SECONDS = 120.

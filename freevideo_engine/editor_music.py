@@ -265,7 +265,8 @@ class MusicQueue:
                     raise MusicFailed('music_failed')
                 spent = numbers.get('load_s', 0) + numbers.get('generate_s', 0) if numbers.get('generate_s') else self.clock() - began
                 with self.lock:
-                    self.pace = max(.05, spent / (job['request']['frames'] / FPS))
+                    if not numbers.get('retried'):
+                        self.pace = max(.05, spent / (job['request']['frames'] / FPS))
                     job.update(state='done', phase=None, fraction=1., result=dict(
                         source=source, frames=int(found['frames']), seed=job['request']['seed'],
                         style=job['request']['style'], mood=job['request']['mood']))

@@ -27,6 +27,9 @@ class Hardware:
     driver_version: str = ''
     ram_physical_available: int | None = None
     ram_commit_available: int | None = None
+    # Memory other programs hold that the system can move to its page file or swap for us: the page file room
+    # (commit headroom beyond physical) on Windows, free swap on Linux. None where unknown or not measured.
+    ram_pageable: int | None = None
 
     @property
     def architecture(self):
@@ -82,7 +85,11 @@ class Hardware:
                     validation='Actual linear and attention kernel probes are required before readiness.', error=error)
 
     def to_dict(self):
-        return dict(asdict(self), architecture=self.architecture)
+        value = dict(asdict(self), architecture=self.architecture)
+        if value['ram_pageable'] is None:
+            # Unmeasured: left out, so readings saved before the field load and compare as they were.
+            del value['ram_pageable']
+        return value
 
     @classmethod
     def from_dict(cls, value):
@@ -371,7 +378,66 @@ def detect():
     return replace(observed, ram_total=memory['total_bytes'],
                    ram_available=min(memory['available_bytes'], available) if available is not None else memory['available_bytes'],
                    cgroup_ram_limit=limit, ram_physical_available=memory.get('physical_available_bytes'),
-                   ram_commit_available=memory.get('commit_available_bytes'))
+                   ram_commit_available=memory.get('commit_available_bytes'), ram_pageable=pageable(memory))
+
+
+def pageable(memory):
+    """What the system can page out of other programs' memory to make room (see Hardware.ram_pageable)."""
+    if platform.system() == 'Windows':
+        commit, physical = memory.get('commit_available_bytes'), memory.get('physical_available_bytes')
+        if type(commit) is int and type(physical) is int:
+            return max(0, commit - physical)
+        return None
+    if platform.system() == 'Linux':
+        swap = memory.get('swap_free_bytes')
+        if type(swap) is not int or swap < 0:
+            return None
+        room = cgroup_swap_room()
+        return swap if room is None else min(swap, room)
+    return None
+
+
+def cgroup_swap_room(proc=Path('/proc')):
+    """The swap this process's control groups still allow (memory.swap.max - memory.swap.current at every level of
+    its cgroup v2 path, the smallest), None where no level limits it, 0 where it cannot be read or a v1 memory
+    controller (whose swap limit is not read here) holds the process."""
+    try:
+        groups = (proc / 'self/cgroup').read_text(encoding='utf-8').splitlines()
+        if any(line.split(':', 2)[1] and 'memory' in line.split(':', 2)[1].split(',') for line in groups):
+            return 0
+        path = next((line.split(':', 2)[2] for line in groups if line.startswith('0::')), None)
+        if path is None:
+            return None
+        mount = None
+        for line in (proc / 'self/mountinfo').read_text(encoding='utf-8').splitlines():
+            before, after = line.split(' - ', 1)
+            if after.split()[0] == 'cgroup2':
+                fields = before.split()
+                mount = (Path(fields[3]), Path(fields[4]))
+                break
+        if mount is None:
+            return None
+        mount_root, mounted_at = mount
+        group = Path(path)
+        relative = group.relative_to(mount_root) if group == mount_root or mount_root in group.parents else \
+            Path(str(group).lstrip('/'))
+        current = mounted_at / relative
+        room = None
+        for directory in (current, *current.parents):
+            if directory != mounted_at and mounted_at not in directory.parents:
+                break
+            limit_file = directory / 'memory.swap.max'
+            if not limit_file.is_file():
+                continue
+            raw = limit_file.read_text(encoding='utf-8').strip()
+            if raw == 'max':
+                continue
+            used = int((directory / 'memory.swap.current').read_text(encoding='utf-8'))
+            left = max(0, int(raw) - used)
+            room = left if room is None else min(room, left)
+        return room
+    except (OSError, ValueError, IndexError):
+        return 0
 
 
 DRIVER_MISSING = 'NVIDIA driver/nvidia-smi is missing. Install NVIDIA driver 580+ and restart before setup.'
@@ -402,7 +468,7 @@ def driver_reading():
 def driver_too_old(reading):
     """The classified line for a driver older than CUDA 13 needs, or ''."""
     if isinstance(reading, tuple) and int(reading[1].split('.')[0]) < 580:
-        return ('NVIDIA driver %s (%s) is older than 580, the minimum for the CUDA 13 encoder; update the driver first.'
+        return ('NVIDIA driver %s (%s) is older than 580, the minimum for the FreeVideo GPU runtime; update the driver first.'
                 % (reading[1], reading[0]))
     return ''
 

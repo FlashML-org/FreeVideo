@@ -229,8 +229,8 @@ class Probe:
             return host_margin()
         from .image_gen import image_model, keep
         if self.held == image_model.H3:
-            from .image_gen.h3_pipeline import host_floor
-            return max(host_margin(), host_floor())
+            # keep's floor, not h3_pipeline's: this runs in the page's process, which has no torch.
+            return max(host_margin(), keep.host_floor())
         return max(host_margin(), keep.HOST_LEAST_BYTES)
 
     def room(self):

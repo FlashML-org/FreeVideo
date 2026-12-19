@@ -304,6 +304,16 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
             row['system_memory'] = system_memory()
         except (OSError, RuntimeError):
             pass
+        from .host_pressure import sample as host_pressure
+        pressure = host_pressure()
+        # RAM in use by everything, this process tree included: with the own-memory figures a report already keeps
+        # (resource_attempts, idle_cache.memory) it gives what other programs held. Own memory is not read here, since
+        # that walks the process tree and an admitted request does not pay for it.
+        memory = row.get('system_memory') or {}
+        if type(memory.get('physical_available_bytes')) is int and type(memory.get('total_bytes')) is int:
+            pressure['in_use_bytes'] = max(0, memory['total_bytes'] - memory['physical_available_bytes'])
+        if pressure:
+            row['host_pressure'] = pressure
         evidence.append(row)
         try:
             # What this machine has demonstrably held, for the weight cache
@@ -972,6 +982,16 @@ def _run(args):
     from .device_index import card_report
     report['gpu_card'] = card_report(hardware)
     report['runtime_code'] = code_identity()
+    from .page_state import read as page_read
+    page = page_read(Path(args.out).expanduser().resolve().parent)
+    if page is not None:
+        # Whether the page's last preview moved when this request was sent (page_state).
+        report['page'] = page
+    from .page_state import prompt_as_written
+    as_written = prompt_as_written(Path(args.out).expanduser().resolve().parent)
+    if as_written is not None:
+        # Parts of a canvas shot's prompt sent in the script's language, and why (page_state.prompt_as_written).
+        report['prompt_as_written'] = as_written
     started = time.perf_counter()
     applied = None
     def interrupted(signum, frame):

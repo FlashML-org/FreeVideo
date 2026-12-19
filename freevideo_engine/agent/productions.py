@@ -31,6 +31,11 @@ SHEET_LEAST, SHEET_MOST = 6, 24  # frames per take when the caller gives no coun
 
 MAX_GENERATION = 4  # Generations are zero-based: original 0, reshoots 1 through 4.
 MAX_CHILDREN = 60   # Includes assembly, rejected submissions and resumed attempts.
+# The longest a film's start (or a reshoot's changes) waits for the English of its prompt texts (prompt_english), and
+# the whole call at most: well under an agent client's 60 s answer time. Less than ENGLISH_LEAST left: asked behind.
+ENGLISH_WAIT = 40
+CALL_SECONDS = 50
+ENGLISH_LEAST = 10
 MAX_WAITERS = 32    # Long GET waits served at once; more callers receive the current state.
 MAX_WAIT = 25
 READY_SECONDS = 20.  # A long shot that needs the first table after a start waits this long more, then is asked to retry.
@@ -709,7 +714,9 @@ class Productions:
         if ref and alias and ref != alias:
             raise JobError('idempotency_conflict', 'Conflicting keys')
         ref = ref or alias
+        began = time.monotonic()
         single_seconds = self._single_seconds(request)  # May wait, so not under the lock.
+        self._english(request.get('screenplay'), began)  # May wait too, within the call's time.
         with self.changed:
             digest, replay = self._receipt('start', dict(request=request, by=by), ref, client)
             if replay is not None:
@@ -751,6 +758,44 @@ class Productions:
                 self.jobs.cast.used(sorted(cards), identity)
             self._run(identity)
             return deepcopy(result)
+
+    def _english(self, screenplay, began=None):
+        """Put the screenplay's prompt texts that are not English into English through the local model (prompt_english),
+        before its shots are scheduled. Asked here only when the local model is installed and nothing else is queued (so
+        the question is answered at once), for at most ENGLISH_WAIT seconds and within CALL_SECONDS of the call that
+        `began`; else asked behind the film, for its later takes. A text left without English goes into the prompt as written. Never fails the call."""
+        try:
+            from .. import prompt_english
+            texts = prompt_english.play_texts(screenplay) if isinstance(screenplay, dict) else []
+            if not texts or not self._english_model():
+                return
+            names = prompt_english.play_names(screenplay)
+            about = {p.get('name'): p.get('look') for p in (screenplay.get('characters') or {}).values()
+                     if isinstance(p, dict) and isinstance(p.get('name'), str)}
+            left = min(ENGLISH_WAIT, CALL_SECONDS - (time.monotonic() - began)) if began is not None else ENGLISH_WAIT
+            now = not self.jobs.active() and left >= ENGLISH_LEAST
+            from . import builtin_director
+            deadline = time.monotonic() + (left if now else 3600)
+            stop = lambda: time.monotonic() > deadline or self._closed.is_set()
+            ask = builtin_director.JobAsk(_JobTools(self.jobs, 'production:english', stop, self._closed),
+                                          timeout=left if now else 3600, stop=stop)
+            if now:
+                prompt_english.translate(texts, ask, names=names, about=about)
+            else:
+                threading.Thread(target=prompt_english.translate, args=(texts, ask), kwargs=dict(names=names, about=about),
+                                 daemon=True, name='production-english').start()
+        except Exception:
+            logging.getLogger(__name__).debug('No English for this screenplay', exc_info=True)
+
+    @staticmethod
+    def _english_model():
+        """Whether the local model is installed (as the canvas's script breakdown asks it)."""
+        try:
+            from .. import host
+            from ..canvas_script_routes import model_installed
+            return model_installed(host.server())
+        except Exception:
+            return False
 
     @staticmethod
     def _context_next(record, join=False):
@@ -956,7 +1001,11 @@ class Productions:
         return self._mutate('choose', identity, shot=shot, take=take, by=by, ref=ref, **kwargs)
 
     def reshoot(self, identity, shot, *, by='agent', ref=None, **kwargs):
+        began = time.monotonic()
         seconds = self._reshoot_seconds(identity, shot, kwargs.get('changes'))
+        changes = kwargs.get('changes')
+        if isinstance(changes, dict):
+            self._english(dict(shots=[changes]), began)   # new words for the shot: their English first (may wait)
         return self._mutate('reshoot', identity, shot=shot, by=by, ref=ref, limit=dict(single_seconds=seconds), **kwargs)
 
     def finish(self, identity, *, by='agent', ref=None, **kwargs):

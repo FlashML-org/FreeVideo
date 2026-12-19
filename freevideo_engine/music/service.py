@@ -17,6 +17,12 @@ import time
 MIN_SECONDS, MAX_SECONDS = 10, 600
 WORKER_SECONDS = 1800
 POLL_SECONDS = .2
+# A worker that fails runs the piece once more in the mode that needs the least of the card and of memory: DiT
+# blocks stream from the files one at a time, the same samples as staged and resident, only slower. Memory failures
+# take it after the card is given over (oom_guard); a crash or any other failure of the model takes it too, since on
+# Windows a card short of memory also fails as a driver or cuBLAS error or as a worker that just exits.
+RETRY_MODE = 'stream'
+RETRIED = ('inference_failed', 'worker_exit')
 
 
 class MusicError(Exception):
@@ -129,8 +135,20 @@ def compose(out, caption, frames, *, seed, quiet=(), fps=24, server=None, cancel
         # Listed while it composes; a video that starts stops it, so it never makes the GPU busy for others.
         with ACTIVITY.using('audio', task='music', owner='music', yields=True):
             from ..oom_guard import oom_guard
-            return oom_guard('audio', lambda floor: _run(out, caption, frames, seconds, seed, quiet, fps, server, cancelled,
-                                                         root, machine, avoid), None, server=server, label='music')
+            modes = []
+
+            def run(mode):
+                modes.append(mode)
+                return _run(out, caption, frames, seconds, seed, quiet, fps, server, cancelled, root, machine, avoid, mode)
+            try:
+                value = oom_guard('audio', run, RETRY_MODE, server=server, label='music')
+            except MusicError as error:
+                if error.reason not in RETRIED or RETRY_MODE in modes or cancelled():
+                    raise
+                logging.warning('[FreeVideo] Music worker failed (%s); composing again in %s mode', error.reason, RETRY_MODE)
+                value = run(RETRY_MODE)
+            # A second run's times are not this machine's pace (the page's estimate for the next piece).
+            return dict(value, retried=True) if len(modes) > 1 and isinstance(value, dict) else value
     except BlockingIOError:
         raise Preempted() from None  # other GPU work holds engine.lock; the caller waits and tries again
     finally:
@@ -139,7 +157,7 @@ def compose(out, caption, frames, *, seed, quiet=(), fps=24, server=None, cancel
             ACTIVE.idle.set()
 
 
-def _run(out, caption, frames, seconds, seed, quiet, fps, server, cancelled, root, machine, avoid=()):
+def _run(out, caption, frames, seconds, seed, quiet, fps, server, cancelled, root, machine, avoid=(), mode=None):
     from ..image_gen import image_pack
     from ..locking import runtime_lock
     from .. import processes, resident_process
@@ -159,7 +177,8 @@ def _run(out, caption, frames, seconds, seed, quiet, fps, server, cancelled, roo
             'freevideo_engine.music.worker', '--root', image_pack.base(machine['model_root']) / 'music',
             '--out', out, '--caption', caption, '--seconds', max(MIN_SECONDS, seconds), '--seed', seed,
             '--frames', frames, '--fps', fps, '--quiet', json.dumps([list(span) for span in quiet]),
-            '--device', machine.get('device_backend', 'cuda'), *(('--avoid', json.dumps(list(avoid))) if avoid else ()))
+            '--device', machine.get('device_backend', 'cuda'), *(('--avoid', json.dumps(list(avoid))) if avoid else ()),
+            *(('--mode', mode) if mode else ()))
         command[0] = machine['comfy_python']
         env['FREEVIDEO_RUNTIME_LOCK_FD'] = str(descriptor)
         with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
@@ -193,8 +212,9 @@ def _run(out, caption, frames, seconds, seed, quiet, fps, server, cancelled, roo
             if not value.get('ok'):
                 errors.seek(0, 2)
                 errors.seek(max(0, errors.tell() - 4000))
-                logging.warning('[FreeVideo] Music worker failed (exit %s, %s): %s', process.returncode,
-                                value.get('error') or 'no result', errors.read().decode('utf-8', 'replace'))
+                logging.warning('[FreeVideo] Music worker failed (exit %s, %s, %s mode): %s', process.returncode,
+                                value.get('error') or 'no result', value.get('mode') or mode or 'auto',
+                                errors.read().decode('utf-8', 'replace'))
                 code = value.get('error')
                 raise MusicError('out_of_memory' if code == 'out_of_memory' else 'music_failed',
                                  code if isinstance(code, str) else 'timeout' if timed_out else 'worker_exit')

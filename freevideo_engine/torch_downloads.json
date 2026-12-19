@@ -10,7 +10,9 @@
       "bytes": 1915519202,
       "sources": {
         "official": "https://download.pytorch.org/whl/cu130/torch-2.13.0%2Bcu130-cp312-cp312-win_amd64.whl",
-        "nju": "https://mirrors.nju.edu.cn/pytorch/whl/cu130/torch-2.13.0%2Bcu130-cp312-cp312-win_amd64.whl"
+        "nju": "https://mirrors.nju.edu.cn/pytorch/whl/cu130/torch-2.13.0%2Bcu130-cp312-cp312-win_amd64.whl",
+        "sjtu": "https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/torch-2.13.0%2Bcu130-cp312-cp312-win_amd64.whl",
+        "aliyun": "https://mirrors.aliyun.com/pytorch-wheels/cu130/torch-2.13.0%2Bcu130-cp312-cp312-win_amd64.whl"
       }
     },
     {
@@ -22,7 +24,9 @@
       "bytes": 9091113,
       "sources": {
         "official": "https://download.pytorch.org/whl/cu130/torchvision-0.28.0%2Bcu130-cp312-cp312-win_amd64.whl",
-        "nju": "https://mirrors.nju.edu.cn/pytorch/whl/cu130/torchvision-0.28.0%2Bcu130-cp312-cp312-win_amd64.whl"
+        "nju": "https://mirrors.nju.edu.cn/pytorch/whl/cu130/torchvision-0.28.0%2Bcu130-cp312-cp312-win_amd64.whl",
+        "sjtu": "https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/torchvision-0.28.0%2Bcu130-cp312-cp312-win_amd64.whl",
+        "aliyun": "https://mirrors.aliyun.com/pytorch-wheels/cu130/torchvision-0.28.0%2Bcu130-cp312-cp312-win_amd64.whl"
       }
     },
     {
@@ -34,7 +38,9 @@
       "bytes": 1722734,
       "sources": {
         "official": "https://download.pytorch.org/whl/cu130/torchaudio-2.11.0%2Bcu130-cp312-cp312-win_amd64.whl",
-        "nju": "https://mirrors.nju.edu.cn/pytorch/whl/cu130/torchaudio-2.11.0%2Bcu130-cp312-cp312-win_amd64.whl"
+        "nju": "https://mirrors.nju.edu.cn/pytorch/whl/cu130/torchaudio-2.11.0%2Bcu130-cp312-cp312-win_amd64.whl",
+        "sjtu": "https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/torchaudio-2.11.0%2Bcu130-cp312-cp312-win_amd64.whl",
+        "aliyun": "https://mirrors.aliyun.com/pytorch-wheels/cu130/torchaudio-2.11.0%2Bcu130-cp312-cp312-win_amd64.whl"
       }
     }
   ]

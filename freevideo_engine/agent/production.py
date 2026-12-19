@@ -68,7 +68,14 @@ def _compiled(play, shot):
     shot = deepcopy(shot)
     if not shot.get('action') and not shot.get('prompt'):
         shot['action'] = shot.get('idea', '')
-    return drama.prompt(play, shot)
+    return drama.prompt(*_english(play, shot))
+
+
+def _english(play, shot):
+    """The prompt is written in English (CEO 12-19): the screenplay's texts as put into English when the film started
+    (prompt_english; Productions.start asks the local model), the words said as written. Only looked up here."""
+    from ..prompt_english import in_english
+    return in_english(play, shot)
 
 
 # What a screenplay shot and a line may say; anything else would be ignored without a word.
@@ -176,7 +183,9 @@ def corrected_prompt(play, shot, note=None):
     shot = deepcopy(shot)
     # A unique marker prevents cast name expansion from rewriting the note.
     marker = '\x00'
-    shot['action'] = (shot.get('action') or shot.get('idea') or '').rstrip() + ' ' + marker
+    shot['action'] = (shot.get('action') or shot.get('idea') or '').rstrip()
+    play, shot = _english(play, shot)
+    shot['action'] = shot['action'] + ' ' + marker
     return drama.prompt(play, shot).replace(marker, correction)
 
 

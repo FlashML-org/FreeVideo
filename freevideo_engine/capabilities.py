@@ -348,6 +348,33 @@ def _request(width, height, frames, steps, two_pass, task='t2va', refine=3,
     return canvas, sampling, request
 
 
+# The smallest videos FreeVideo makes (one second, either way round, Fast): when none fits, the card's graphics memory is
+# the reason, whatever its driver.
+SMALLEST = ((544, 960), (960, 544))
+
+
+def too_little_gpu_memory(hardware, system=None):
+    """Whether not even the smallest video fits this NVIDIA card's graphics memory, in the leanest prepared format.
+
+    `hardware` is setup's snapshot (Hardware.to_dict). Anything the planner cannot read says False: the other checks
+    (architecture, driver) give their own reason."""
+    if not isinstance(hardware, dict) or not positive(hardware.get('vram_total')):
+        return False
+    machine = _machine(dict(system=system or hardware.get('system'), prepared_format='int8', gpu_uuid='setup',
+                            hardware=dict(hardware, capability=list(hardware.get('capability') or ()))))
+    if machine is None:
+        return False
+    frames = geometry(SMALLEST[0][0], SMALLEST[0][1], seconds=1)['frames']
+    for width, height in SMALLEST:
+        for steps, two_pass, fast_mode in ((2, False, 'fast2'), (8, True, None)):
+            try:
+                if _admit(machine, width, height, frames, steps, two_pass, fast_mode=fast_mode)[0] is not None:
+                    return False
+            except Exception:  # noqa: BLE001 - a request the planner cannot judge is no answer
+                return False
+    return True
+
+
 def _admit(machine, width, height, frames, steps, two_pass, task='t2va', refine=3,
            references=None, reference_rows=None, step_cache=None, upscale=2, fast_mode=None):
     """Admission of one request; `step_cache` asks the planner for a first-pass cache.

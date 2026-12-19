@@ -61,7 +61,7 @@ def install_weight_reader(encoder, backend, checkpoint, *, decoder=nvfp4_weight,
     """Adapt only this encoder instance; never patch shared encoder code."""
     import torch
     from .text_encoder.layers import DenseLinear, Embedding, NVFP4Linear
-    from .macos_encoder_linear import nvfp4_source, smooth
+    from .macos_encoder_linear import linear_bias, nvfp4_source, smooth
     from .encoder_checkpoint import release_mapped_pages
     from .system import system_memory
     handles, restores = [], []
@@ -81,7 +81,7 @@ def install_weight_reader(encoder, backend, checkpoint, *, decoder=nvfp4_weight,
             weight = decoder(nvfp4_source(module), input.dtype, input.device)
         else:
             weight = module.weight.data.to(device=input.device, dtype=input.dtype)
-        bias = module.bias.data.to(device=input.device, dtype=input.dtype) if module.bias is not None else None
+        bias = linear_bias(module, input.device, input.dtype)
         stats['weight_decode_seconds'] += time.monotonic() - tick
         stats['largest_weight_bytes'] = max(stats['largest_weight_bytes'], weight.numel() * weight.element_size())
         try:

@@ -103,13 +103,14 @@ class PromptQueue:
         except NeedsComfyUI as error:
             raise Refused(str(error), {node: self._node_error(prompt, node, str(error))}) from None
         except ValueError as error:
-            raise Refused(str(error), {node: self._node_error(prompt, node, str(error))}) from None
+            raise Refused(str(error), {node: self._node_error(prompt, node, str(error), getattr(error, 'input_name', ''))}) from None
         checked = generation.validate_inputs(**{key: values[key] for key in (
             'text', 'width', 'height', 'seconds', 'seed', 'continue_from', 'frames', 'two_pass', 'preview',
             'refine_from', 'base_steps', 'refine_steps', 'step_cache', 'upscale_factor', 'allow_empty_prompt',
             'upscale_from', 'upscale_to', 'fast_mode') if key in values})
         if checked is not True:
-            raise Refused('Prompt outputs failed validation', {node: self._node_error(prompt, node, str(checked))})
+            raise Refused('Prompt outputs failed validation',
+                          {node: self._node_error(prompt, node, str(checked), getattr(checked, 'input_name', ''))})
         identity = body.get('prompt_id') if isinstance(body.get('prompt_id'), str) and body['prompt_id'] else uuid.uuid4().hex
         client = body.get('client_id') if isinstance(body.get('client_id'), str) else None
         extra = deepcopy(body.get('extra_data')) if isinstance(body.get('extra_data'), dict) else {}
@@ -298,8 +299,10 @@ class PromptQueue:
         return nodes[0]
 
     @staticmethod
-    def _node_error(prompt, node, message):
-        return dict(errors=[dict(type='value_not_valid', message=message, details='', extra_info={})],
+    def _node_error(prompt, node, message, input_name=''):
+        # input_name (input_error): the request's key the page names on its card; none when the refusal names no input.
+        return dict(errors=[dict(type='value_not_valid', message=message, details='',
+                                 extra_info=dict(input_name=input_name) if input_name else {})],
                     dependent_outputs=[node], class_type=prompt[node].get('class_type'))
 
     @staticmethod

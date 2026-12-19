@@ -29,6 +29,7 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 import json
+import logging
 import math
 import re
 import secrets
@@ -37,6 +38,8 @@ import unicodedata
 from .canvas_script_prompt import (SPEAKING, SPEAKING_HOW, SPEAKING_TO, SPEAKING_TO_AFTER, SPEAKING_TO_HOW, SPEAKING_TWO,
                                     SPEAKING_VOICE)
 from .canvas_box import CARD_SIZE, card_box, card_size
+
+log = logging.getLogger(__name__)
 from .chain_plan import MAX_SECONDS
 from .geometry import SHORTEST_SECONDS
 from .i18n import fill
@@ -653,13 +656,15 @@ def rows_from_shots(shots, beats, names):
     return rows
 
 
-def plan_parts(text, ask, *, progress=None, stop=None, limit=None, skip=0, met=()):
+def plan_parts(text, ask, *, progress=None, stop=None, limit=None, skip=0, met=(), also=(), english=True):
     """Break a script that is not a table into rows, one question to the local model per part.
 
     progress(done, total, rows) is called after each part with that part's rows. skip: parts already broken down
     (continuing after a part that did not finish); met: names the earlier parts found. Returns (rows, people,
     problem): people is {name: {'look'}} from where the script introduces them; problem is None, or the Problem of
-    the first part the model could not turn into shots (rows before it are kept)."""
+    the first part the model could not turn into shots (rows before it are kept). also: other texts of the script that
+    go into its shots' prompts (its style), put into English with the first part asked. english=False: nothing is put
+    into English here (the canvas does it once the rows are placed, canvas_script_routes)."""
     beats = parse_beats(text)
     names = list(dict.fromkeys([*met, *speakers(beats)]))
     people = {name: dict(look=look) for name, look in looks(beats, names).items()}
@@ -677,10 +682,38 @@ def plan_parts(text, ask, *, progress=None, stop=None, limit=None, skip=0, met=(
             if problem is not None:
                 return rows, people, problem
             found = rows_from_shots(shots, part, names)
+            # The English for the video model's prompt (prompt_english): the shot cards show the script's language.
+            if english:
+                english_for(found, people, names, ask, also)
+                also = ()
         rows += found
         if progress is not None:
             progress(index + 1, len(parts), found)
     return rows, people, None
+
+
+def prompt_texts(rows, people=None, names=()):
+    """What a breakdown wrote that goes into a shot's prompt and is not English yet: descriptions, camera moves, how a
+    line is said, the names and the people's looks."""
+    from .prompt_english import needs
+    texts = list(names)
+    for row in rows:
+        texts += [row.get('action') or '', row.get('camera') or '']
+        texts += [line.get('how') or '' for line in row.get('lines') or []]
+        texts += [line.get('who') or '' for line in row.get('lines') or []]
+    texts += [person.get('look') or '' for person in (people or {}).values()]
+    return [t for t in dict.fromkeys(texts) if needs(t)]
+
+
+def english_for(rows, people, names, ask, also=()):
+    """Put a part's prompt texts into English (prompt_english), one more question to the local model; never fails the
+    breakdown (a text left without English goes into the prompt as written)."""
+    try:
+        from .prompt_english import translate
+        translate([*prompt_texts(rows, people, names), *also], ask, names=[n for n in names if not is_voice(n)],
+                  about={n: (p or {}).get('look') for n, p in (people or {}).items()})
+    except Exception:
+        log.debug('[FreeVideo] No English for the prompt of this part', exc_info=True)
 
 
 def _problem(code):
@@ -1012,6 +1045,14 @@ def shot_request(document, card_id, cast_views):
     style = script_settings(script_of(document, card_id) or {}).get('style')
     if style:
         play['style'] = _text(style)
+    return in_english(play, shot)
+
+
+def in_english(play, shot):
+    """The play and shot with what the prompt says in English where it is known (prompt_english.in_english)."""
+    from .prompt_english import in_english as english_play
+    play, shot = english_play(play, shot)
+    play['shots'] = [shot]
     return play, shot
 
 

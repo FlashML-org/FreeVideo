@@ -9,8 +9,8 @@ import zipfile
 
 from . import network
 
-# The uv download keeps going for at least this long, round after round, before the installation stops: PyPI and its
-# mirrors, then GitHub. Each round gives every source a few tries with longer waits for the first byte (patient).
+# The uv download keeps going for at least this long, round after round, before the installation stops (download_rounds).
+# Each round gives every source a few tries with longer waits for the first byte (patient).
 PATIENCE_SECONDS = 180
 ROUND_WAITS = (5, 15, 30, 60)
 CYCLES = 3
@@ -19,6 +19,30 @@ REQUEST_SECONDS = 300
 # The first line names what failed (failure_details picks one sentence and Retry for it); every source tried follows
 # for the details and the report.
 DOWNLOAD_FAILED = 'FreeVideo could not download its installation tool from any source. Partial files retained'
+
+
+def linux_wheel(uv):
+    """The PyPI wheel row of the Linux uv (uv_downloads.json linux_<processor>, the processor of the pinned GitHub
+    archive); its uv is the archive's, byte for byte."""
+    catalog = json.loads(Path(__file__).with_name('uv_downloads.json').read_text(encoding='utf-8'))
+    found = re.search(r'/uv-(x86_64|aarch64)-unknown-linux-gnu\.tar\.gz$', uv.get('url', ''))
+    if not found or catalog['version'] != uv['version']:
+        raise ValueError('The Linux uv wheel row does not match the pinned bootstrap version')
+    return catalog['linux_' + found[1]]
+
+
+def unpack_wheel(wheel_path, folder, wheel):
+    """Write the wheel's uv and uvx into folder (a new staging folder), checked by size, executable."""
+    folder.mkdir(parents=True)
+    with zipfile.ZipFile(wheel_path) as source:
+        for member in (wheel['executable'], wheel['executable'][:-2] + 'uvx'):
+            info = source.getinfo(member)
+            if member == wheel['executable'] and info.file_size != wheel['executable_bytes']:
+                raise ValueError('Unexpected uv executable size in the verified wheel')
+            target = folder / member.rsplit('/', 1)[1]
+            with source.open(info) as incoming, target.open('wb') as outgoing:
+                shutil.copyfileobj(incoming, outgoing, 1024 * 1024)
+            target.chmod(0o755)
 
 
 def wheel_spec(uv):
@@ -102,33 +126,57 @@ def prepare_windows(root, uv, networking, env, fetch):
                 if verified(candidate, artifact['sha256'], artifact['bytes']):
                     return extract(candidate, destination, member, artifact.get('executable_bytes'))
 
+    attempts = [
+        (wheel, root / 'downloads' / wheel['filename'], wheel_sources(wheel, networking, env), 'pypi'),
+        (dict(bytes=wheel['legacy_bytes'], sha256=uv['sha256']), root / 'downloads' / 'uv-windows.zip',
+         network.urls(networking, 'github', uv['url'], env), 'github'),
+    ]
+    artifact, archive, _, family = attempts[download_rounds(attempts, networking, fetch, wheel['filename'])]
+    member = wheel['executable'] if family == 'pypi' else uv['executable']
+    return extract(archive, destination, member, artifact.get('executable_bytes'))
+
+
+def pypi_names(networking, wheel):
+    """The PyPI sources a pinned uv wheel is fetched from: the probed and chosen ones, then the pinned mirror addresses
+    (a custom index keeps its place first); only the official one when the official sources were chosen."""
     names = network.ordered(networking, 'pypi')
     if networking.get('mode') != 'official':
-        # The pinned mirror addresses come after the probed and chosen sources; a custom index keeps its place first.
         names += [name for name in wheel['sources'] if name not in names]
-    wheel_sources = []
-    github = network.urls(networking, 'github', uv['url'], env)
-    # The last failure of each source, route and host across both formats and all rounds, for the details and the report.
-    failures, last, started, round_number = {}, None, time.monotonic(), 0
+    return names
+
+
+def wheel_sources(wheel, networking, env):
+    """A function giving the (source, address) pairs of a pinned uv wheel; download_rounds asks it again in a round
+    while it gives none (an index that did not answer)."""
+    return lambda: _wheel_sources(wheel, pypi_names(networking, wheel), networking, env)
+
+
+def download_rounds(attempts, networking, fetch, file):
+    """Download the first attempt any source can give, round after round; return its index.
+
+    Each attempt is (artifact with sha256 and bytes, archive path, sources, family): sources is a list of (name,
+    address) or a function giving one. Every source gets patient tries (longer waits for the first byte) and a host that
+    does not resolve is left for the rest of a call. While sources cannot be reached, rounds repeat with growing waits
+    for at least PATIENCE_SECONDS; wrong bytes are not retried. The error then lists the last failure of each source,
+    route and host across all attempts and rounds, for the details and the report.
+    """
+    failures, last, started, round_number, listed = {}, None, time.monotonic(), 0, {}
     while True:
-        if not wheel_sources:  # an index that did not answer is asked again in the next round
-            wheel_sources = _wheel_sources(wheel, names, networking, env)
-        attempts = [
-            (wheel, root / 'downloads' / wheel['filename'], wheel['executable'], wheel_sources, 'pypi'),
-            (dict(bytes=wheel['legacy_bytes'], sha256=uv['sha256']), root / 'downloads' / 'uv-windows.zip',
-             uv['executable'], github, 'github'),
-        ]
         connection = False
-        for artifact, archive, member, sources, family in attempts:
+        for index, (artifact, archive, sources, family) in enumerate(attempts):
+            if callable(sources):
+                if not listed.get(index):
+                    listed[index] = sources()
+                sources = listed[index]
             if not sources:
                 continue
             # Retain an invalid completed tool archive rather than blocking repair.
-            # Wheel and release ZIP partials never share a path or a hash.
+            # Archives of different attempts never share a path or a hash.
             if archive.exists():
                 network.retain_partial(archive, 'hash-rejected')
             try:
                 # A slow line resumes the kept part in the next try (max_seconds bounds one request, not the file).
-                fetch(sources[0][1], archive, artifact['sha256'], size=artifact['bytes'], candidates=sources,
+                fetch(sources[0][1], archive, artifact['sha256'], size=artifact.get('bytes'), candidates=sources,
                       category=family, low_speed_limit=LOW_SPEED_BYTES, max_seconds=REQUEST_SECONDS,
                       cycles=CYCLES, patient=True, skip_unresolved=True)
             except network.DownloadError as error:
@@ -140,11 +188,11 @@ def prepare_windows(root, uv, networking, env, fetch):
                 # Only sources that could not be reached are worth another round; wrong bytes stay wrong.
                 connection = connection or bool(tried) and not getattr(error, 'integrity', False)
                 continue
-            return extract(archive, destination, member, artifact.get('executable_bytes'))
+            return index
         if not connection or time.monotonic() - started >= PATIENCE_SECONDS:
             break
-        network.retry_wait(networking, round_number, delays=ROUND_WAITS, category='pypi',
-                           file=wheel['filename'], reason='every-source-failed')
+        network.retry_wait(networking, round_number, delays=ROUND_WAITS, category=attempts[0][3],
+                           file=file, reason='every-source-failed')
         round_number += 1
     if last is None:
         raise network.DownloadError('No uv download source is available; cached files retained')

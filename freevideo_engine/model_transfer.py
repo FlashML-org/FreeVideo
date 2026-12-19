@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -741,6 +742,80 @@ def download(row, path, plan, progress_callback, headers_for, *, transfer_comple
 # connection wait, so a healthy source is as fast as before; when every source failed, the next round waits a few
 # seconds and gives each connection, the redirected one included, 15 s instead of 5 (network.PATIENT_CONNECT_SECONDS).
 def _download(row, path, plan, progress_callback, headers_for, *, transfer_complete=None):
+    """Downloads one model file. A retained prefix that no source can continue (the server ignores Range, the provider
+    has no resume data) does not stop the setup: the prefix is set aside and the file is downloaded once more from the
+    start, through the same source choice and the same digest check (the set-aside copies go once the file passes,
+    network.forget_failed). Only when that fresh download pauses too does the setup stop, with the pause's sentence."""
+    try:
+        return _download_round(row, path, plan, progress_callback, headers_for, transfer_complete=transfer_complete)
+    except network.ResumePaused:
+        if plan.get('allow_model_restart'):
+            raise
+        networking = plan.get('network', {})
+        network.event(networking, category=network.model_family(row), file=path.name, action='restart-auto',
+                      reason='resume-unavailable', retained_bytes=set_aside_partials(row, path, networking))
+        try:
+            _download_round(row, path, plan, progress_callback, headers_for, transfer_complete=transfer_complete)
+        except network.ResumePaused as again:
+            raise RuntimeError('Model download paused: %s could not be continued and stopped again after downloading it '
+                               'from the start. Temporary files retained. Retry setup.' % path.name) from again
+        # The file passed its digest: the prefixes set aside for it go, whichever way it came.
+        for stage in _stages(row, path):
+            network.forget_failed(stage, networking, category=network.model_family(row))
+        network.forget_failed(path, networking, category=network.model_family(row))
+
+
+def _stages(row, path):
+    """Each source's staging folder for this file, named also by the copies set aside from it (the folder itself may be
+    gone once a fresh download has finished)."""
+    stages = stage_directory('x', row, path).parent
+    prefix = (row.get('sha256') or row['git_blob'])[:16] + '-'
+    names = {entry.name.split('.', 1)[0] for entry in stages.glob(prefix + '*')} if stages.is_dir() else set()
+    return [stages / name for name in sorted(names)]
+
+
+# Room kept free beyond the whole file before a set-aside prefix may stay on the disk during the fresh download.
+RESTART_SPARE_BYTES = 2 * 1024 ** 3
+
+
+def _free_bytes(path):
+    for folder in (path, *path.parents):
+        if folder.is_dir():
+            try:
+                return shutil.disk_usage(folder).free
+            except OSError:
+                return None
+    return None
+
+
+def set_aside_partials(row, path, networking):
+    """Moves every unfinished copy of this file out of the way (each source's staging folder and the curl prefix), kept
+    as restart-approved copies until the file passes its digest; returns the bytes set aside. When the disk could not
+    hold the whole file and a margin next to them, they are deleted instead: nothing can continue them, and keeping
+    them would make the fresh download fail for room."""
+    stages = [stage for stage in _stages(row, path) if stage.is_dir() and retained_payload(stage, row)]
+    partial = path.with_suffix(path.suffix + '.partial')
+    partials = [partial] if partial.is_file() else []
+    total = sum(retained_payload(stage, row) for stage in stages) + sum(item.stat().st_size for item in partials)
+    free = _free_bytes(path.parent)
+    discard = free is not None and free < row['bytes'] + RESTART_SPARE_BYTES
+    family = network.model_family(row)
+    for item in stages + partials:
+        if discard:
+            try:
+                shutil.rmtree(item) if item.is_dir() else item.unlink()
+                continue
+            except OSError:
+                pass  # held open (Windows) or not ours to delete: set aside as when there is room
+        network.retain_partial(item, 'restart-approved', network=networking, category=family,
+                               **({'source': item.name.split('-', 1)[1]} if item.is_dir() else {}))
+    if discard and total:
+        network.event(networking, category=family, file=path.name, action='partial-discarded', reason='low-disk',
+                      discarded_bytes=total, free_bytes=free)
+    return total
+
+
+def _download_round(row, path, plan, progress_callback, headers_for, *, transfer_complete=None):
     networking = dict(plan.get('network', {}), allow_model_restart=plan.get('allow_model_restart', False))
     candidates = network.model_urls(networking, row)
     family = network.model_family(row)
@@ -814,7 +889,7 @@ def _download(row, path, plan, progress_callback, headers_for, *, transfer_compl
                             plan = dict(plan, manual_ranges=fragments['ranges'])
                         elif not plan.get('allow_model_restart'):
                             network.pause_download(networking, name, path, retained, 'xet-or-legacy-resume-unavailable' if unresumable else reason,
-                                                   details=getattr(error, 'details', None))
+                                                   details=getattr(error, 'details', None), restartable=unresumable)
                         else:
                             network.event(networking, category=family, source=name, file=path.name,
                                       action='restart-approved', retained_bytes=retained, reason=reason)

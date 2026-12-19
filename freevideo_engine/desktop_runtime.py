@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import queue
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -248,9 +249,11 @@ def materialize_source(bundle=None, destination=None):
     target = parent / (__version__ + '-' + identity)
 
     def complete(path):
+        # A module the record does not name is another version's (source_damaged): that folder is not reused.
         try:
             return path.is_dir() and all((path / p).is_file() and
-                hashlib.sha256((path / p).read_bytes()).hexdigest() == digest for p, digest in rows.items())
+                hashlib.sha256((path / p).read_bytes()).hexdigest() == digest for p, digest in rows.items()
+            ) and not _unrecorded_module(path, rows)
         except OSError:
             return False
 
@@ -390,6 +393,66 @@ def restore_missing_files(source):
     except Exception:
         pass
     return restored, failed
+
+
+def _source_record(source):
+    """The files a deployed source folder was written with ({name: sha256}), or None when it has no readable record."""
+    try:
+        rows = json.loads((io_path(source) / 'launcher-source.json').read_text(encoding='utf-8'))['sha256']
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return rows if isinstance(rows, dict) and rows and all(isinstance(key, str) for key in rows) else None
+
+
+def _unrecorded_module(source, rows):
+    """Whether the package in a source folder holds a .py file that `rows` (its record) does not name. Raises OSError."""
+    root = str(source)
+    for directory, folders, files in os.walk(os.path.join(root, 'freevideo_engine'), onerror=_raise):
+        folders[:] = [name for name in folders if name != '__pycache__']
+        prefix = os.path.relpath(directory, root).replace(os.sep, '/') + '/'
+        for name in files:
+            if name.endswith('.py') and prefix + name not in rows:
+                return True
+    return False
+
+
+def _raise(error):
+    raise error
+
+
+def source_damaged(source, reference=None):
+    """Whether a deployed source folder no longer holds one version's code: a recorded file is gone or has another
+    size, or a module that version does not have sits in its package. An update that stopped part way left such a
+    folder, with new modules beside old ones, and its page could not start.
+
+    Only names and sizes are compared; no file is read. Sizes are known when `reference` (the launcher's own deployed
+    source) was written from the same files. A folder without a record, such as a source checkout, is never damaged,
+    and a file another program holds says nothing either way."""
+    rows = _source_record(source)
+    if rows is None:
+        return False
+    names = [name for name in rows if _inside(name)]
+    root = str(io_path(source))
+    sizes = {}
+    if reference is not None and _source_record(reference) == rows:
+        other = str(io_path(reference))
+        try:
+            sizes = {name: os.stat(os.path.join(other, name.replace('/', os.sep))).st_size for name in names}
+        except OSError:
+            sizes = {}
+    try:
+        for name in names:
+            # An extended-length (long path) Windows folder takes no forward slashes.
+            found = os.stat(os.path.join(root, name.replace('/', os.sep)))
+            if not stat.S_ISREG(found.st_mode) or (sizes and found.st_size != sizes[name]):
+                return True
+        if _unrecorded_module(root, rows):
+            return True
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return False
 
 
 def preflight_json(output):

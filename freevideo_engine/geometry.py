@@ -3,6 +3,8 @@ import inspect
 import math
 import types
 
+from .input_error import InputError
+
 SHORTEST_LATENT_FRAMES = 12
 # The shortest video in seconds: the fewest frames that give SHORTEST_LATENT_FRAMES on the 17*n+5 grid, at 24 fps.
 SHORTEST_FRAMES = (SHORTEST_LATENT_FRAMES - 2) // 5 * 17 + 5
@@ -16,11 +18,11 @@ def aligned_frames(requested):
 
 def geometry(width=1344, height=768, frames=None, seconds=None, *, shortest=False):
     if any(not isinstance(n, int) or n < 256 or n % 32 for n in (width, height)):
-        raise ValueError('Width and height must be multiples of 32, at least 256 pixels.')
+        raise InputError('width', 'Width and height must be multiples of 32, at least 256 pixels.')
     if frames is not None and seconds is not None:
         raise ValueError('Specify frames or seconds, not both.')
     if seconds is not None and (not math.isfinite(seconds) or seconds <= 0):
-        raise ValueError('Duration must be a positive finite number.')
+        raise InputError('seconds', 'Duration must be a positive finite number.')
     requested = math.ceil(seconds * 24) if seconds is not None else (243 if frames is None else frames)
     if not isinstance(requested, int) or requested < 1:
         raise ValueError('Frame count must be a positive integer.')
@@ -29,7 +31,7 @@ def geometry(width=1344, height=768, frames=None, seconds=None, *, shortest=Fals
     aligned = aligned_frames(max(requested, SHORTEST_FRAMES) if shortest and frames is not None else requested)
     latent_frames = (aligned - 5) // 17 * 5 + 2
     if latent_frames < SHORTEST_LATENT_FRAMES:
-        raise ValueError('The video must be at least %g s long.' % SHORTEST_SECONDS)
+        raise InputError('seconds', 'The video must be at least %g s long.' % SHORTEST_SECONDS)
     return dict(width=width, height=height, fps=24, requested_frames=requested,
                 requested_seconds=seconds, frames=aligned, seconds=aligned / 24,
                 latent_frames=latent_frames, video_tokens=latent_frames * (height // 32) * (width // 32),

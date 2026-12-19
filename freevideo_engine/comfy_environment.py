@@ -109,6 +109,9 @@ def isolated_environment(root, source, environ=None):
                 ('FREEVIDEO_PYTHON', 'FREEVIDEO_FORCE_BOOTSTRAP', 'FREEVIDEO_RUNTIME_LOCK_FD',
                  'FREEVIDEO_RUNTIME_LOCK_HANDLE')):
             env.pop(name, None)
+    # A CUDA_VISIBLE_DEVICES that hides every card would only stop FreeVideo; one that chooses cards stays.
+    from .cuda_visible import repair
+    repair(env)
     env.update(FREEVIDEO_HOME=str(root), FREEVIDEO_PROXY_MODE=proxy_mode, PYTHONPATH=str(source), PYTHONNOUSERSITE='1',
                PYTHONUTF8='1', PYTHONIOENCODING='utf-8', NO_COLOR='1', FREEVIDEO_UI_EVENTS='1')
     with_private_compiler(root, env)

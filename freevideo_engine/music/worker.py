@@ -93,16 +93,25 @@ def main(argv=None):
             error = "bad_request"
         elif isinstance(exc, FileNotFoundError) and phase == "load":
             error = "model_missing"
-        elif isinstance(exc, torch.cuda.OutOfMemoryError):
+        elif isinstance(exc, torch.cuda.OutOfMemoryError) or _card_memory(exc):
             error = "out_of_memory"
         elif isinstance(exc, OSError) and phase == "write":
             error = "write_failed"
         else:
             error = "inference_failed"
-        result = dict(ok=False, error=error, detail=str(exc)[:2000])
+        result = dict(ok=False, error=error, detail=str(exc)[:2000], mode=locals().get("mode"))
         code = 1
     print(json.dumps(result, ensure_ascii=False), flush=True)
     return code
+
+
+# A card short of memory, as CUDA, cuBLAS and cuDNN say it outside torch's own OutOfMemoryError (Windows drivers).
+_MEMORY_WORDS = ("out of memory", "CUBLAS_STATUS_ALLOC_FAILED", "CUDNN_STATUS_ALLOC_FAILED", "CUDNN_STATUS_NOT_ENOUGH_WORKSPACE")
+
+
+def _card_memory(exc):
+    text = str(exc)
+    return isinstance(exc, RuntimeError) and any(word in text for word in _MEMORY_WORDS)
 
 
 def _quiet(text):

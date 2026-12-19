@@ -163,8 +163,12 @@ class Engine:
             if manifest.get('precision') != 'int8' or steps != STEPS:
                 raise ValueError('The fastest mode runs two steps on the int8 model')
             fast, self.raw_grid = Runtime(self.device_backend.device), RAW_GRID
+        from .long_paths import io_path
         for group in manifest['groups']:
-            if (self.cache / group['file']).stat().st_size != group['bytes']:
+            # Through the long-path form, as the manifest was read: a deep install path is not a missing file. One
+            # that is missing stops the run with FileNotFoundError, which the page answers by downloading the
+            # model's missing files again (comfy_bridge.repair_model_files).
+            if io_path(self.cache / group['file']).stat().st_size != group['bytes']:
                 raise ValueError('Incomplete prepared weights')
         self.attention = WindowAttention(attention, query_chunk, window_batch,
                                          window_varlen=window_varlen,

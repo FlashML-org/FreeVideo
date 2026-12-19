@@ -1,5 +1,6 @@
 """Small Windows desktop helpers; no admin rights or persistent settings."""
 from contextlib import contextmanager
+import os
 import sys
 import threading
 from .system import windows
@@ -73,6 +74,47 @@ def open_browser(url):
         import webbrowser
         return webbrowser.open(url, new=2)
 
+
+
+# Browsers started by their own program when the default one does not open a page: Windows registers each one's program
+# under App Paths whether or not it is the default (Edge is part of Windows 10 and 11).
+DIRECT_BROWSERS = ('msedge.exe', 'chrome.exe')
+
+
+def browser_program(name):
+    """The program Windows registers for browser `name` (App Paths), or None."""
+    import winreg
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, 'Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\' + name) as key:
+                value = winreg.QueryValue(key, None)
+        except OSError:
+            continue
+        value = value.strip().strip('"')
+        if value and os.path.isfile(value):
+            return value
+    return None
+
+
+def open_browser_directly(url):
+    """Start a browser's own program on url, Edge first, on Windows. The default browser's open command can be broken
+    (a removed or damaged default browser): os.startfile then returns without error and no page opens. True when a
+    program was started."""
+    if not windows():
+        return False
+    import subprocess
+    with external_python():
+        for name in DIRECT_BROWSERS:
+            program = browser_program(name)
+            if not program:
+                continue
+            try:
+                subprocess.Popen([program, '--new-window', url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, close_fds=True)
+            except OSError:
+                continue
+            return True
+    return False
 
 
 def _viewer_path(path, engine):

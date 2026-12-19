@@ -24,7 +24,7 @@ ERRORS = frozenset(('no_memory', 'small_memory', 'busy_video', 'busy', 'pack_mis
                     'invalid_request', 'invalid_prompt', 'invalid_dimensions', 'invalid_seed', 'too_many_images', 'output_unwritable',
                     'invalid_media', 'invalid_points', 'segment_not_installed', 'generation_failed')) | LORA_ERRORS
 NO_REPORT = frozenset(('small_memory', 'busy', 'invalid_request', 'invalid_prompt', 'invalid_dimensions', 'invalid_seed',
-                       'too_many_images', 'output_unwritable', 'invalid_media', 'invalid_points', 'segment_not_installed', 'cancelled',
+                       'too_many_images', 'invalid_media', 'invalid_points', 'segment_not_installed', 'cancelled',
                        'disk_full', 'invalid_layout')) | LORA_ERRORS
 STAGES = ('start', 'load', 'text', 'encode', 'denoise', 'decode')
 KINDS = ('generate', 'edit', 'cast', 'compose', 'download', 'install')
@@ -70,8 +70,8 @@ MESSAGES = {
                     '随机种子无效。请清空种子或改用较小的整数后重试。'),
     'too_many_images': ('There are more reference images than the chosen model supports. Remove some and try again.',
                        '参考图超过所选模型支持的数量。请减少参考图后重试。'),
-    'output_unwritable': ('The folder that keeps the images cannot be written (freevideo-image in FreeVideo’s input folder). Check that it exists, is writable and has no file of the same name, then try again.',
-                         '无法写入保存图片的文件夹（FreeVideo 的 input 目录下的 freevideo-image）。请确认该目录存在、可写，且没有同名文件，然后重试。'),
+    # The engine's sentence names no key: the image view's card, which has Retry and Report a problem, says its own.
+    'output_unwritable': ('FreeVideo could not save this image. Try again.', 'FreeVideo 未能保存这张图片，请重试。'),
     'invalid_media': ('This image cannot be read or is larger than 4096×4096 pixels. Choose another image.',
                      '这张图片无法读取，或超过 4096×4096 像素。请换一张图片。'),
     'invalid_points': ('Choose 1 to 16 points inside the image, with at least one to select (1 selects, 0 excludes).',

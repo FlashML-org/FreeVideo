@@ -312,7 +312,8 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
     const source = {
         // request: what client.generate takes; options.meta.withImages says whether reference pictures went along.
         // A refusal because the worker is full drops the row and rejects with that code; the page says so in place.
-        async submit(request, {view = 'image', meta = {}, client: own = null} = {}) {
+        // wait: told when the request waits for FreeVideo to come back, and the signal that gives it up (B1); given up, the row goes.
+        async submit(request, {view = 'image', meta = {}, client: own = null, wait = {}} = {}) {
             const id = newId(), mine = own || client;
             if (own && own !== client) clients.set(id, own);
             store.upsert({id, kind: 'image', source: 'image', status: 'submitting', prompt: meta.text ?? request.prompt ?? '', model: request.model || null,
@@ -329,8 +330,10 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
                 return Object.assign(value instanceof Error ? value : new Error(code), {code, ...(value instanceof Error ? {} : value), jobId: id});
             };
             let reply;
-            try { reply = await mine.generate(request); }
-            catch (error) { throw refuse(error?.code || 'generation_failed', stepped(error, error?.code)); }
+            try { reply = await mine.generate(request, wait); }
+            catch (error) {
+                if (error?.name === 'StoppedWaiting') { clients.delete(id); store.drop(id); throw error; }
+                throw refuse(error?.code || 'generation_failed', stepped(error, error?.code)); }
             if (!reply?.job) throw refuse(reply?.error || 'generation_failed', stepped(reply, reply?.error));
             // The batch it is one of (a short random word) is kept too, so a reload does not take the batch apart.
             keys[id] = {job: reply.job, model: request.model || null, withImages: Boolean(meta.withImages), created_at: store.get(id)?.created_at || now(), view,

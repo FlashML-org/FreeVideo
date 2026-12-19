@@ -311,10 +311,8 @@ def denoise_floor_bytes(copies, width, height):
 
 
 
-# Host memory the request takes beyond the locked weights: the read-ahead staging, the unlocked layers' direct-read
-# buffers and the encoder worker. Measured on a 31.7 GiB Windows machine under an 8 GiB card limit at 3.9-4.8 GiB
-# outside the locked weights, on top of the 8 GiB working headroom the lock capacity already keeps.
-HOST_STAGING_RESERVE = 5 * 2**30
+# The staging reserve and the floor beside a kept DiT live in keep.py, which the page's process (no torch) reads too.
+from .keep import HOST_STAGING_RESERVE, host_floor  # noqa: E402,F401
 
 
 def host_free_bytes():
@@ -325,12 +323,6 @@ def host_free_bytes():
         return int(memory.get('physical_available_bytes') or memory['available_bytes'])
     except Exception:
         return None
-
-
-def host_floor():
-    """Host memory that must stay available beside a kept DiT: the working headroom plus the staging reserve."""
-    from ..system import HOST_WEIGHT_HEADROOM
-    return HOST_WEIGHT_HEADROOM + HOST_STAGING_RESERVE
 
 
 def host_pin_budget(free_bytes=None, reserve=HOST_STAGING_RESERVE):

@@ -314,3 +314,58 @@ def restore_kept(root, kept, ledger=None, owned=None):
         except (OSError, ValueError):
             pass
     return restored, left
+
+
+STAGED_SUFFIX = '.replacing'
+
+
+def _drop(staged):
+    try:
+        os.unlink(io_path(staged))
+    except OSError:
+        pass                    # not there, or held by another program for now: the next replace_now writes it again
+
+
+def replace_now(root, path, row, fetch):
+    """A model file that differs from the tested version, repaired without asking (12-19: FreeVideo repairs first and
+    asks only when it cannot). `fetch(staged)` downloads and verifies the tested version to <name>.replacing beside the
+    file; only once it is there at the tested size is the original renamed and kept, as the review would keep it
+    (<name>.replaced-<date>), and the new file put in its place. Nothing of the person's is deleted: a fetch that fails
+    leaves the original where it was, and a rename that fails puts it back.
+
+    On every failure (fetch raises, the download is not the tested size, the original changed meanwhile, the new file
+    cannot be moved in) <name>.replacing is deleted, so no second copy of a large model stays beside it. What fetch
+    keeps to resume a transfer (network.download's own .partial) is fetch's, and the next call resumes from it.
+
+    The launcher calls this for the file a MODEL_MISMATCH_PATH line names, then starts again. Returns the kept
+    original's path, or None when there is nothing to replace: no file at path, or a file of the tested size with no
+    record of a mismatch (a same-size file is replaced only after record() noted it). Raises what `fetch` raises, and
+    ValueError when the fetched file is not the tested size or the file changed meanwhile."""
+    path = Path(path)
+    records = read(root)
+    approved = replacement(path, row, records, set())
+    if approved is None:
+        return None
+    prior = records.get(str(path))
+    staged = path.with_name(path.name + STAGED_SUFFIX)
+    try:
+        fetch(staged)
+        try:
+            fetched = os.stat(io_path(staged)).st_size
+        except OSError:
+            fetched = None
+        if fetched != row['bytes']:
+            raise ValueError('The downloaded replacement for %s is not the tested size.' % plain(path))
+        kept = retain(root, path, approved)
+        try:
+            rename_noreplace(staged, path)
+        except BaseException:
+            try:
+                restore(root, path, kept, approved, prior)
+            except (OSError, ValueError):
+                pass
+            raise
+    except BaseException:
+        _drop(staged)
+        raise
+    return kept

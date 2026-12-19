@@ -151,6 +151,7 @@ ZH = dict([
     ('HF Xet', 'Hugging Face'), ('HF HTTP', 'Hugging Face'), ('Parallel HTTP', '并行下载'),
     ('Custom source', '自定义源'), ('Model source', '模型下载源'),
     ('official source', '官方源'), ('Nanjing University mirror', '南京大学镜像'),
+    ('SJTU mirror', '上海交通大学镜像'), ('Aliyun mirror', '阿里云镜像'),
     ('Tsinghua mirror', '清华镜像'), ('GitHub mirror', 'GitHub 镜像'),
     ('your Python mirror', '自定义 Python 镜像'), ('your configured source', '自定义源'),
     ('Retrying same source', '正在重试'),

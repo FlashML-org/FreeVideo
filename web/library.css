@@ -565,7 +565,9 @@ dialog.fv-studio.fv-library::backdrop{background:var(--lib-page)}
 .fv-library[data-layout=stage] .fv-library-body{grid-template-columns:var(--lib-side) minmax(0,1fr) 320px}
 .fv-library[data-layout=stage] .fv-library-side{grid-column:1;grid-row:1}
 .fv-library[data-layout=stage] .fv-library-viewer{position:relative;inset:auto;z-index:auto;grid-column:2;grid-row:1;min-width:0;min-height:0;animation:none}
-.fv-library[data-layout=stage] .fv-library-collection{--lib-pad:12px;grid-column:3;grid-row:1;border-left:1px solid var(--fv-line)}
+/* The thumbnails' column has no side insets of its own: below 1180 px the grid's centring insets (--lib-left/right = the places'
+   width, 200 px here) would leave the 320 px column 0 px of room, the thumbnails gone and its keys crushed. */
+.fv-library[data-layout=stage] .fv-library-collection{--lib-pad:12px;--lib-left:0px;--lib-right:0px;grid-column:3;grid-row:1;border-left:1px solid var(--fv-line)}
 .fv-library[data-layout=stage] .fv-library-body>.fv-library-detail{display:none}
 .fv-library[data-layout=stage] .fv-library-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--fv-sp-8,8px)}
 .fv-library[data-layout=stage][data-dense=true] .fv-library-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--fv-sp-4,4px)}

@@ -250,13 +250,22 @@ export function openAnchor({owner, target = null, keep = [], level = 2, shapes =
     };
     const ownerClosed = () => close('now', 'leave');
     // Another dialog (settings, the command panel, a confirmation) is a higher layer; this one has nothing to say there.
+    // A pop-up of the page opened over the card (a tray, a menu: by a key, where no press outside put the card away) is
+    // the person's own action: the card makes way and comes another time (browser-reds-6f07 c3 #21).
+    const overCard = node => {
+        if (!pop || layer.contains(node) || !node.matches?.(LAYER) || !shownLayer(node)) return false;
+        const a = node.getBoundingClientRect(), b = pop.getBoundingClientRect();
+        return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    };
     const dialogs = new MutationObserver(rows => {
         for (const row of rows) {
             const node = row.target;
             if (node instanceof HTMLDialogElement && node.open && node !== owner && !layer.contains(node) && !node.matches('.fv-tip')) { close('fade', 'dialog'); return; }
         }
+        const opened = rows.map(row => row.target).filter(node => node instanceof Element && !(node instanceof HTMLDialogElement));
+        if (opened.length) requestAnimationFrame(() => { if (!closed && opened.some(overCard)) close('fade', 'dialog'); });
     });
-    dialogs.observe(document.documentElement, {subtree: true, attributes: true, attributeFilter: ['open']});
+    dialogs.observe(document.documentElement, {subtree: true, attributes: true, attributeFilter: ['open', 'hidden']});
     const sizeWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(follow) : null;
     if (pop) sizeWatch?.observe(pop);
     document.addEventListener('pointerdown', outside, true);

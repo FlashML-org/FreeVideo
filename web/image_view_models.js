@@ -36,7 +36,8 @@ export function modelState(info, id) {
     return {state: 'missing', row, total, done, fraction, resume: done > 0};
 }
 
-const gb = bytes => (bytes / 2 ** 30).toFixed(1);
+// Decimal GB (1 GB = 10^9 bytes), as Settings › Models and the image page write the same pack (交互官 12-18).
+const gb = bytes => (bytes / 1e9).toFixed(1);
 // Why a download waits, as the engine reports it: only a video or a picture being made pauses it, and the user can
 // continue it at once.
 // What pressing Continue download does: the download runs now, beside the video or picture being made.
@@ -67,7 +68,7 @@ export function statusLine(state) {
 }
 
 const ICON_OF = {ready: 'check', failed: 'warn', downloading: 'down', unavailable: 'info', missing: 'cloud', checking: 'clock'};
-const gbOf = state => state.total ? (state.total / 2 ** 30).toFixed(1) : '';
+const gbOf = state => state.total ? gb(state.total) : '';
 function useOf(model, state) {
     const shared = model.id !== 'moss-image-sft';
     const size = state.total ? shared ? t('about {size} GB, files shared with video are not downloaded again', '约 {size} GB，和视频共用的文件不重复下载', { size: gbOf(state) })

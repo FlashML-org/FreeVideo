@@ -12,7 +12,9 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 :root[data-theme=light] .fv-image{color-scheme:light;--iv-well:rgb(20 24 32 / .045);--iv-pic-sh:0 2px 6px rgb(30 40 60 / .1),0 30px 60px -30px rgb(30 40 60 / .3);--iv-hair:rgb(0 0 0 / .06)}
 :is(.fv-iv,.fv-work-column) [hidden]{display:none!important}
 /* the studio's own button and field faces stop at this page; its controls draw themselves */
-:is(.fv-iv,.fv-work-column) button,:is(.fv-iv,.fv-work-column) a{min-height:0;border:0;border-radius:0;background:none;padding:0;color:inherit;font-weight:inherit;gap:0;box-shadow:none}
+/* Each key with a class of its own keeps its look on the picture page (0,0,1). Inside the old pages (the studio dialog,
+   its works column) the reset keeps its old weight (0,1,1), as their own sheets count on it. */
+:where(.fv-iv) button,:where(.fv-iv) a,.fv-studio :where(.fv-iv) button,.fv-studio :where(.fv-iv) a,.fv-work-column button,.fv-work-column a{min-height:0;border:0;border-radius:0;background:none;padding:0;color:inherit;font-weight:inherit;gap:0;box-shadow:none}
 .fv-iv{position:relative;flex:1;min-height:0;overflow:hidden;background:var(--fv-shell-bg);color:var(--fv-fg);font-size:var(--fv-fs-2,13px);line-height:1.45;
   -webkit-user-select:none;user-select:none;
   --iv-gut:12px;--iv-sbar:32px;--iv-lw:var(--fv-col-w,300px);--iv-rw:var(--fv-col-w,300px);--iv-rail:56px;--iv-l:var(--iv-lw);--iv-r:var(--iv-rw);
@@ -21,7 +23,7 @@ dialog.fv-studio.fv-image:not([open]){display:none!important}
 .fv-iv[data-right=rail]{--iv-r:var(--iv-rail)}
 :is(.fv-iv,.fv-work-column) :is(input,textarea){-webkit-user-select:text;user-select:text}
 :is(.fv-iv,.fv-work-column) img{-webkit-user-drag:none}
-:is(.fv-iv,.fv-work-column) button{font:inherit;color:inherit}
+:where(.fv-iv) button,.fv-studio :where(.fv-iv) button,.fv-work-column button{font:inherit;color:inherit}
 :is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-icon{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 :is(.fv-iv,.fv-work-column,.fv-sc-col) .fv-iv-grow{flex:1;min-width:0}
 

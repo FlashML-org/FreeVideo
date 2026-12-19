@@ -104,9 +104,14 @@ const PLAIN_ERRORS = [
         title: ['This LoRA cannot be used', '此 LoRA 无法使用'],
         summary: ['The int8 version cannot merge the layers this LoRA changes yet. Turn it off or remove it, then generate again.',
             'int8 版本暂时无法合并此 LoRA 修改的层。请关闭或移除后重新生成。']},
-    {key: 'fa4-update', message: 'The attention speed-up component on this computer needs an update. Run freevideo setup --fa4-guard in a terminal, then restart FreeVideo.',
+    {key: 'fa4-update', message: 'The attention speed-up component on this computer could not be prepared.',
+        // The sentence before the engine prepared the component by itself (0.7.1 and earlier).
+        aliases: ['The attention speed-up component on this computer needs an update. Run freevideo setup --fa4-guard in a terminal, then restart FreeVideo.'],
         title: ['Runtime components need updating', '运行组件需要更新'],
-        summary: ['The attention speed-up component on this computer needs an update. Run freevideo setup --fa4-guard in a terminal, then restart FreeVideo.', '注意力加速组件需要更新。请在终端运行 freevideo setup --fa4-guard，然后重新启动 FreeVideo。']},
+        // No terminal command on the card (CEO 12-19), as the 0.7 card (app/src/failure/advice.ts). This page has no Retry
+        // key; like every card here without a next step of its own, it ends with the page's line to try again or send the
+        // report (交互官 12-19 16:4xZ: by the keys this page has).
+        summary: ['Runtime components need updating, and FreeVideo could not finish.', '运行组件需要更新，FreeVideo 未能完成。']},
     {key: 'duration-too-short', message: 'The video must be at least 1.625 s long.',
         title: ['The video is too short', '视频时长太短'],
         summary: ['The video must be at least 1.625 s long.', '视频时长不能短于 1.625 秒。']},
@@ -660,6 +665,9 @@ const REFERENCE_FAILURES = [
         ['Converting the reference video stopped unexpectedly.', '参考视频转换时意外中止。'], RETRY_REPORT],
 ];
 
+// The disk card's errors; a model download that found no room (model_manifest.repair) is one.
+const DISK_FULL = /No space left on device|WinError 112|disk (?:is )?full|Not enough disk space to download them again/i;
+
 // Match explicit failure signatures, not a guessed GPU/RAM capacity. Keep the
 // original error separately so an explanation never replaces diagnostic data.
 // known: a report's known_error. Pass null when the report has none, so an
@@ -796,6 +804,12 @@ export function failureAdvice(value, t, known = knownError(value)) {
         return row('output-folder', ['The output folder cannot be written to', '输出目录不可写'],
             ['The video could not be saved.', '视频未能保存。'],
             ['Check that the output folder can be written to, then retry.', '请检查输出文件夹的写入权限后重试。']);
+    // The prepared model's missing files were downloaded again before the run and that did not finish (model_manifest.repair):
+    // Retry runs the download and the generation again. Lack of room is the disk card's (below).
+    if (/MODEL_FILES_MISSING:/.test(text) && !DISK_FULL.test(text))
+        return row('model-files-incomplete', ['Model files could not be completed', '模型文件未能补齐'],
+            ['FreeVideo tried to download the missing model files again but did not finish.', 'FreeVideo 已自动重新下载缺失的模型文件，但没有完成。'],
+            ['Check the network connection, then click "Retry".', '请检查网络连接后点“重试”。']);
     if (/ENCODER_MODEL_MISSING:|MODEL_MANIFEST_MISSING:|Model in folder ['"]text_encoders['"] with filename ['"][^\r\n]+?['"] not found\./i.test(text)
             || /manifest\.json/i.test(text) && /No such file|FileNotFoundError|\[Errno 2\]/i.test(text))
         return row('model-files', ['The model is not fully installed', '模型没有装全'],
@@ -856,7 +870,7 @@ export function failureAdvice(value, t, known = knownError(value)) {
         return row('decode-pixels', ['The video could not be decoded', '视频未能解码'],
             ['Decoding produced invalid frames, so no video was saved.', '解码出的画面无效，本次没有保存视频。'],
             ['Try again. Send us the report and we\'ll tune FreeVideo for your device.', '请重试。把报告发给我们，我们会针对你的设备专门优化。']);
-    if (/No space left on device|WinError 112|disk (?:is )?full/i.test(text))
+    if (DISK_FULL.test(text))
         return row('disk', ['Disk space is insufficient', '磁盘空间不足'],
             ['FreeVideo could not write a required file.', 'FreeVideo 无法写入所需文件。'],
             ['Free space on the installation/output drive and retry. Keep model downloads and retained outputs if you want to resume or inspect them.', '清理安装目录或输出目录所在磁盘的空间后重试；保留模型下载和输出文件，便于续传或排查。']);
@@ -1265,12 +1279,6 @@ export function createErrorPanel(t, route = null) {
         knownAdvice = advice.plain && PLAIN_ERRORS.some(error => error.key === advice.kind) ? advice.summary : ''; adviceShown = false;
         hideReportTip(head);
         element.freevideoKind = advice.kind; reload.hidden = advice.kind !== 'browser-extension';
-        if (advice.kind === 'fa4-update') {
-            const command = 'freevideo setup --fa4-guard';
-            const [before, after] = advice.summary.split(command);
-            const code = document.createElement('code'); code.textContent = command;
-            explanation.replaceChildren(document.createTextNode(before), code, document.createTextNode(after));
-        }
         action.hidden = !advice.action;
         const stage = report.stage === 'submission' ? t('Submitting task', '提交任务')
             : report.stage === 'queue' ? t('Queue operation', '队列操作') : t('Generating', '正在生成');

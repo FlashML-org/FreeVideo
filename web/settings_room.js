@@ -777,11 +777,16 @@ export async function openSetup(options) {
     // so a keyboard or screen-reader user is not thrown out of the row once a minute.
     const keyed = (node, key) => { node.dataset.versionKey = key; return node; };
     // Going back asks in a dialog (restart, nothing of the creations changes, the generation under way stops first).
-    const askSwitch = (version, download, size) => new Promise(resolve => {
+    const askSwitch = (version, download, bytes) => new Promise(resolve => {
+        // Shown in MB, from 1000 MB on in GB with one decimal (the site's one rule for download sizes).
+        const gb = bytes >= 1e9 ? (bytes / 1e9).toFixed(1) : '';
+        const size = !bytes ? '' : gb || Math.max(1, Math.round(bytes / 1e6));
         const sheet = el('dialog', 'st-dlg st-ask fv-glass fv-g3'); sheet.setAttribute('aria-labelledby', 'fv-set-switch-title');
         const head = el('header'), mark = el('span', 'st-hic is-accent'); mark.append(icon('undo', 'fv-i'));
         const text = el('div'), title = el('h2', '', t('Go back to {version}?', '回到 {version}？', { version })); title.id = 'fv-set-switch-title';
-        const line = holdAmounts(el('p', '', (download ? (size ? t('FreeVideo downloads {version} (about {size} MB), then restarts and opens it; creations and settings are not affected. A generation under way stops first.',
+        const line = holdAmounts(el('p', '', (download ? (gb ? t('FreeVideo downloads {version} (about {size} GB), then restarts and opens it; creations and settings are not affected. A generation under way stops first.',
+            'FreeVideo 会先下载 {version}（约 {size} GB），再重启并打开它，作品和设置不受影响。正在进行的生成会先停止。', { version, size })
+            : size ? t('FreeVideo downloads {version} (about {size} MB), then restarts and opens it; creations and settings are not affected. A generation under way stops first.',
             'FreeVideo 会先下载 {version}（约 {size} MB），再重启并打开它，作品和设置不受影响。正在进行的生成会先停止。', { version, size })
             : t('FreeVideo downloads {version}, then restarts and opens it; creations and settings are not affected. A generation under way stops first.',
             'FreeVideo 会先下载 {version}，再重启并打开它，作品和设置不受影响。正在进行的生成会先停止。', { version }))
@@ -833,9 +838,10 @@ export async function openSetup(options) {
             go.disabled = busy;
             const ends = [go];
             // info.bytes is the disk the kept versions use; the download size is info.back_download_bytes (0 when nothing is downloaded).
-            const dlBytes = Number(info.back_download_bytes) > 0 ? megabytes(info.back_download_bytes) : 0;
-            const needsDownload = direction === 'back' && info.back_download === true;
-            let sub = busy && !mine || !needsDownload ? '' : dlBytes ? t('Download about {size} MB', '需下载约 {size} MB', { size: dlBytes }) : t('Needs a download first', '需要先下载');
+            const sizeOf = direction === 'back' ? info.back_download_bytes : info.forward_download_bytes;
+            const dlBytes = Number(sizeOf) > 0 ? Math.max(1, Math.round(sizeOf / 1e6)) : 0;
+            const needsDownload = direction === 'back' ? info.back_download === true : info.forward_download === true;
+            let sub = busy && !mine || !needsDownload ? '' : dlBytes ? (Number(sizeOf) >= 1e9 ? t('Download about {size}', '需下载约 {size}', { size: `${(Number(sizeOf) / 1e9).toFixed(1)} GB` }) : t('Download about {size} MB', '需下载约 {size} MB', { size: dlBytes })) : t('Needs a download first', '需要先下载');
             const r = row({iconName, title: `${title} · ${target}`, sub, end: ends});
             holdAmounts(r.sub);
             if (mine) {
@@ -865,7 +871,7 @@ export async function openSetup(options) {
             } else {
                 go.onclick = async () => {
                     versionFailed = '';
-                    if (direction === 'back' && !await askSwitch(target, info.back_download === true, Number(info.back_download_bytes) > 0 ? megabytes(info.back_download_bytes) : 0)) return;
+                    if (direction === 'back' && !await askSwitch(target, info.back_download === true, Number(info.back_download_bytes) > 0 ? info.back_download_bytes : 0)) return;
                     go.disabled = true;
                     try { await changeVersion(direction); } catch { versionFailed = sameWords; }
                     showVersion();

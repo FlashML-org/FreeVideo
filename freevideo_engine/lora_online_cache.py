@@ -48,6 +48,62 @@ def _tidy(output, identity):
         pass
 
 
+def _link_or_copy(source, destination, sha256):
+    """The model's file beside the LoRA files: a hardlink, or where the volume cannot link a verified copy.
+
+    A copy that stops half way (disk full, a cancel, power loss, a FAT32 file over 4 GB) leaves nothing behind, and an
+    earlier half-copy of ours is removed first, so the next run starts again instead of failing for good."""
+    import shutil
+    if destination.exists():
+        if not os.path.samefile(source, destination) and digest(destination) != sha256:
+            raise ValueError('Adapter base weights changed: ' + str(destination))
+        return
+    try:
+        os.link(source, destination)
+        return
+    except OSError:
+        pass
+    partial = destination.with_name(destination.name + '.partial')
+    partial.unlink(missing_ok=True)
+    try:
+        shutil.copyfile(source, partial)
+        if digest(partial) != sha256:
+            raise ValueError('Adapter base weights copy failed verification')
+        partial.replace(destination)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+
+
+def _place_base_files(cache, output, manifest):
+    """Every base group (and AdaLN table) of the model in the LoRA folder. When the volume cannot hardlink, the copies
+    needed are checked against the free space once, before the first one, so a full disk never leaves half a set."""
+    import errno
+    import shutil
+    from .export_slim import share
+    wanted = []
+    for group in manifest['groups']:
+        source, destination = cache / group['file'], output / group['file']
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if source.stat().st_size != group['bytes']:
+            raise ValueError('Prepared source group is incomplete')
+        wanted.append((source, destination, group['sha256']))
+    pending = [row for row in wanted if not row[1].exists()]
+    if pending:
+        _link_or_copy(*pending[0])
+        rest = [row for row in pending[1:] if not row[1].exists()]
+        if rest and not os.path.samefile(pending[0][0], pending[0][1]):
+            need = sum(row[0].stat().st_size for row in rest) + 1024**3
+            if shutil.disk_usage(output).free < need:
+                # The words the page's disk-space card recognises.
+                raise OSError(errno.ENOSPC, 'No space left on device: the LoRA needs room for a copy of the model files')
+    for row in wanted:
+        _link_or_copy(*row)
+    for table in manifest.get('adaln_tables', []):
+        for row in table['files']:
+            share(cache / row['file'], output / row['file'], row['sha256'])
+
+
 @torch.no_grad()
 def prepare(cache, adapters, output_root=None):
     cache = Path(cache).resolve()
@@ -140,23 +196,7 @@ def prepare(cache, adapters, output_root=None):
         specs[str(block)] = dict(file=relative, modules=modules)
         del values, a, b
         print(json.dumps(dict(event='lora_prepare', done=len(records), total=len(groups), **EVENT_EXTRA)), flush=True)
-    from .export_slim import share
-    for group in manifest['groups']:
-        source, destination = cache / group['file'], output / group['file']
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if source.stat().st_size != group['bytes']:
-            raise ValueError('Prepared source group is incomplete')
-        if destination.exists():
-            if not os.path.samefile(source, destination):
-                raise ValueError('Adapter base weights changed: ' + str(destination))
-        else:
-            try:
-                os.link(source, destination)
-            except OSError as error:
-                raise RuntimeError('Store LoRA preparation beside the model on a volume supporting hardlinks') from error
-    for table in manifest.get('adaln_tables', []):
-        for row in table['files']:
-            share(cache / row['file'], output / row['file'], row['sha256'])
+    _place_base_files(cache, output, manifest)
     verify_files({'loras': adapters})
     root_bytes = block_bytes.get('root', 0)
     summary = dict(targets=sum(len(spec['modules']) for spec in specs.values()),

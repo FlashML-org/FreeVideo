@@ -3,6 +3,7 @@ import hashlib
 import importlib
 import importlib.metadata
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -61,9 +62,28 @@ def validate(root):
         raise RuntimeError('FA4 overlay failed its source check')
 
 
+def prepared_by_itself():
+    """The overlay that check_selected asks for, made here on this computer before FA4 is imported: no download, the
+    installed package unchanged. Only for the verified FA4 4.0.0b26 (prepare checks its source); anything else, or a
+    data folder that cannot be written, leaves things as they were and check_selected still refuses the faulty kernel."""
+    try:
+        version = importlib.metadata.distribution('flash-attn-4').version
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    if version != '4.0.0b26':
+        return None
+    try:
+        root = prepare()
+    except Exception as error:  # the run goes on; check_selected decides whether FA4 may be used
+        logging.getLogger(__name__).warning('FA4 guard: could not prepare the overlay by itself: %s', error)
+        return None
+    logging.getLogger(__name__).info('FA4 guard: overlay prepared by itself at %s', root)
+    return root
+
+
 def activate():
     root = location()
-    if not root.exists():
+    if not root.exists() and prepared_by_itself() is None:
         return None
     validate(root)
     if 'flash_attn.cute' in sys.modules:
@@ -86,4 +106,6 @@ def check_selected():
     module = importlib.import_module('flash_attn.cute.flash_fwd')
     digest = hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
     if digest == ORIGINAL:
-        raise RuntimeError('The attention speed-up component on this computer needs an update. Run freevideo setup --fa4-guard in a terminal, then restart FreeVideo.')
+        # FreeVideo prepares it by itself when the engine starts (activate); this is when that could not be done. No
+        # command to run: the card says try again, then report (CEO 12-19).
+        raise RuntimeError('The attention speed-up component on this computer could not be prepared.')

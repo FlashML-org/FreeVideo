@@ -19,6 +19,7 @@ from collections import deque
 from .long_paths import io_path, resolved, plain, plain_data, plain_errors
 from . import processes
 from .geometry import geometry
+from .input_error import InputError
 from .comfy_environment import isolated_environment
 from .monitoring import save
 from . import interrupted_runs
@@ -1125,14 +1126,14 @@ def validate_request(prompt, width, height, seconds, seed, *, continue_from=None
                      allow_empty_prompt=False):
     # Only a request the user sent on purpose without a description may leave it empty.
     if not isinstance(prompt, str) or not (prompt.strip() or allow_empty_prompt is True):
-        raise ValueError('Enter a prompt describing the video and its audio.')
+        raise InputError('text', 'Enter a prompt describing the video and its audio.')
     if type(seed) is not int or not 0 <= seed <= 2**53 - 1:
-        raise ValueError('Seed must be an integer between 0 and 9007199254740991.')
+        raise InputError('seed', 'Seed must be an integer between 0 and 9007199254740991.')
     if frames is not None:
         from .continuation import part_frames
         part_frames(frames)
     elif isinstance(seconds, bool) or not isinstance(seconds, (float, int)) or not math.isfinite(seconds):
-        raise ValueError('Duration must be a positive number of seconds.')
+        raise InputError('seconds', 'Duration must be a positive number of seconds.')
     canvas = geometry(width, height, frames=frames, seconds=None if frames is not None else seconds,
                       shortest=frames is not None and continue_from is not None)
     if continue_from is not None:
@@ -1683,6 +1684,50 @@ def _same_request(run, prompt, seed, canvas):
         return False
 
 
+def model_file_not_found(machine, run):
+    """Whether the worker of `run` stopped because a file or folder of the prepared video model was not found
+    (model_manifest.missing_in). Its error crosses processes as text: the report's message and the tails of its logs.
+    Read only after a failed run."""
+    cache = machine.get('cache')
+    if not cache:
+        return False   # an image-only installation
+    from . import model_manifest
+    from .failure_details import _read
+    texts = []
+    try:
+        report = json.loads(_read(run / 'video.request.json', 512 * 1024) or '{}')
+        if isinstance(report, dict):
+            texts += [value for value in (report.get('error_message'), report.get('error')) if isinstance(value, str)]
+    except ValueError:
+        pass
+    texts += [_read(run / name, 64 * 1024, tail=True) for name in ('generate.log', 'video.engine.log')]
+    return model_manifest.missing_in(cache, '\n'.join(texts))
+
+
+def repair_model_files(machine, *, root, environ, interrupted, send):
+    """After a run stopped on a missing file of the prepared video model (model_file_not_found): download the model's
+    missing or incomplete files again (model_manifest.repair) and return what was done, so the caller makes the same
+    request once more. None for a folder FreeVideo did not download or nothing to fetch. A download that cannot be
+    made raises the model-files error; a stop raises as it is. A generation that works never comes here."""
+    from . import model_manifest
+    try:
+        missing = model_manifest.incomplete(machine['cache'])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        logging.warning('[FreeVideo] Could not check the model files: %s', error)
+        return None
+    if not missing:
+        return None
+    logging.warning('[FreeVideo] The run stopped on a missing model file; downloading %d missing or incomplete model '
+                    'files again (for example %s).', len(missing), sorted(missing)[0])
+
+    def progress(done, total, speed):
+        event = dict(event='model_file_restore', done_bytes=done, total_bytes=total, bytes_per_second=speed)
+        send(progress_message(event), event)
+    done = model_manifest.repair(machine['cache'], progress=progress, interrupted=interrupted, root=root,
+                                 environ=environ, missing=missing)
+    return dict(done, names=sorted(missing)[:10])
+
+
 def _finished(output):
     try:
         report = json.loads(output.with_suffix('.request.json').read_text(encoding='utf-8'))
@@ -1893,6 +1938,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         from .prompt_vlm.receipt import attach
         attach(root, prompt_rewrite_report, run)
     (run / 'prompt.txt').write_text(prompt, encoding='utf-8')
+    from .page_state import write as page_write
+    page_write(run)
     if metadata is not None:
         save(run / 'workflow.json', metadata)
     command = [machine['python'], '-B', '-m', 'freevideo_engine.managed', '--root', str(root),
@@ -2231,43 +2278,76 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 # fv2 12-18 loaded in 0.1-0.3 s.
                 kept.discard('engine')
             whole_progress.configure(kept=kept)
-        send_progress({'label': 'Preparing %.3f s video + audio · %d × %d' %
-                       (canvas['seconds'], width, height)})
-        if resident:
-            if environment.get('FREEVIDEO_KEEP_MODELS', 'auto').lower() in ('0', 'off', 'false'):
-                OWNER.close()
-                environment.pop(ENV, None)
-            else:
-                environment[ENV] = OWNER.start(root, source, machine['python'], environment, busy=True)
-        # A task of this server that holds the GPU-work lock and gives it back (a picture worker still stopping or started
-        # again since, a prompt rewrite under way, a preload asked to stop) is waited for a bounded time, with the task
-        # named, instead of failing at once.
-        from .locking import wait_for_own_holders
-        state['own_lock_wait'] = wait_for_own_holders(
-            said=lambda task: send_progress({'label': 'Waiting for another FreeVideo task', 'waiting_task': task}),
-            stopped=lambda: bool(interrupted and interrupted()))
-        with _device_generation_lease(environment) as held, (run / 'generate.log').open('wb') as log:
-            process = processes.popen(command, env=environment, cwd=source, stdin=subprocess.DEVNULL,
-                stdout=log, stderr=subprocess.STDOUT, start_new_session=True, supervise=True, pass_fds=held)
-            state.update(status='running', pid=process.pid)
-            save(run / 'comfy-request.json', state)
-            while process.poll() is None:
+        # One more run only when the first stopped on a prepared model's file or folder that was not found and those
+        # files were downloaded again (repair_model_files); a second failure is reported as it is.
+        for attempt in (1, 2):
+            send_progress({'label': 'Preparing %.3f s video + audio · %d × %d' %
+                           (canvas['seconds'], width, height)})
+            if resident:
+                if environment.get('FREEVIDEO_KEEP_MODELS', 'auto').lower() in ('0', 'off', 'false'):
+                    OWNER.close()
+                    environment.pop(ENV, None)
+                else:
+                    environment[ENV] = OWNER.start(root, source, machine['python'], environment, busy=True)
+            # A task of this server that holds the GPU-work lock and gives it back (a picture worker still stopping or
+            # started again since, a prompt rewrite under way, a preload asked to stop) is waited for a bounded time,
+            # with the task named, instead of failing at once.
+            from .locking import wait_for_own_holders
+            state['own_lock_wait'] = wait_for_own_holders(
+                said=lambda task: send_progress({'label': 'Waiting for another FreeVideo task', 'waiting_task': task}),
+                stopped=lambda: bool(interrupted and interrupted()))
+            with _device_generation_lease(environment) as held, (run / 'generate.log').open('wb') as log:
+                process = processes.popen(command, env=environment, cwd=source, stdin=subprocess.DEVNULL,
+                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True, supervise=True, pass_fds=held)
+                state.update(status='running', pid=process.pid)
+                save(run / 'comfy-request.json', state)
+                while process.poll() is None:
+                    poll()
+                    try:
+                        process.wait(timeout=.25)
+                    except subprocess.TimeoutExpired:
+                        pass
                 poll()
-                try:
-                    process.wait(timeout=.25)
-                except subprocess.TimeoutExpired:
-                    pass
-            poll()
-            if process.returncode:
-                from .comfy_launcher_api import repair_hint, request_repair
-                from .failure_details import generation_failure, runtime_explanation
-                hint = repair_hint()
-                changed = runtime_explanation(run, hint)
-                if changed:
-                    # The launcher shows its Repair card when it next reads the page check.
-                    request_repair(changed)
-                from .locking import own_holders
-                raise RuntimeError(generation_failure(run, process.returncode, repair=hint, own_holders=own_holders()))
+                # Only a failed run is looked at, and only once: the second run's failure is reported as it is.
+                repairable = bool(process.returncode) and attempt == 1 and model_file_not_found(machine, run)
+                if process.returncode and not repairable:
+                    from .comfy_launcher_api import repair_hint, request_repair
+                    from .failure_details import generation_failure, runtime_explanation
+                    hint = repair_hint()
+                    changed = runtime_explanation(run, hint)
+                    if changed:
+                        # The launcher shows its Repair card when it next reads the page check.
+                        request_repair(changed)
+                    from .locking import own_holders
+                    raise RuntimeError(generation_failure(run, process.returncode, repair=hint,
+                                                          own_holders=own_holders()))
+            if not process.returncode:
+                break
+            # Outside the device lease: a download does not hold the GPU from other work.
+            repaired = repair_model_files(machine, root=root, environ=environment, interrupted=interrupted,
+                                          send=send_progress)
+            if not repaired:
+                from .comfy_launcher_api import repair_hint
+                from .failure_details import generation_failure
+                raise RuntimeError(generation_failure(run, process.returncode, repair=repair_hint()))
+            state['model_files_repaired'] = repaired
+            started += repaired['seconds']
+            if fast_mode is None:
+                # A model folder that was gone had no manifest to choose this request's sampling tables by: they
+                # are fetched now, as before the first run (present ones are only looked at).
+                again = prepare_sampling_assets(root, machine, dict(planned, step_cache=step_cache) if step_cache
+                                                else planned, asset_task, progress=asset_progress,
+                                                interrupted=interrupted, environ=environment)
+                started += again['seconds']
+            # The same run folder goes on (as a stopped run does); the first run's log stays beside it.
+            if '--resume-run' not in command:
+                command.append('--resume-run')
+            state['command'] = command
+            os.replace(run / 'generate.log', run / 'generate.before-repair.log')
+            for tail in tails:
+                tail.reset()
+            save(run / 'comfy-request.json', state)
+            send_progress({'reset': True, 'label': 'Preparing video'})
         _LAST_ENGINE.update(settings=engine_settings, early=early_settings, plan=planned, sampled=sampled)
         try:
             # The next request's first estimate starts from this video's own times.

@@ -198,7 +198,7 @@ export function imagePackMessage(info, t) {
     // the exact platform-specific label (macOS uses decimal sizes).
     const bytes = info?.[IMAGE_GEN_PROTOCOL.bytes];
     // A non-breaking space keeps the number and its unit on one line.
-    const size = (info?.pack_size || (bytes > 0 ? (bytes / 2 ** 30).toFixed(1) + ' GB' : '17.3 GB'))
+    const size = (info?.pack_size || (bytes > 0 ? (bytes / 1e9).toFixed(1) + ' GB' : '17.3 GB'))
         .replace(/ (?=[KMGT]i?B$)/, '\u00a0');
     return t('Download "{name}" in the launcher first, {size}.', '先在启动器里下载“{name}”，{size}。', { name, size });
 }
@@ -208,7 +208,7 @@ export function packView(info, t) {
     // Another process (the launcher) is fetching or re-checking them: nothing to press here.
     if (!own && (info?.[IMAGE_GEN_PROTOCOL.downloading] || info?.[IMAGE_GEN_PROTOCOL.checking])) return null;
     const total = install.total || info?.[IMAGE_GEN_PROTOCOL.bytes] || 0;
-    const gb = bytes => (bytes / 2 ** 30).toFixed(1);
+    const gb = bytes => (bytes / 1e9).toFixed(1);   // decimal GB, as Settings › Models (12-18)
     const size = total > 0 ? gb(total) + '\u00a0GB' : '17.3\u00a0GB';
     const rate = install.bytes_per_second || info?.bytes_per_second || 0;
     const left = Math.max(0, total - (install.done || 0));
@@ -292,8 +292,7 @@ export function imageGenError(code, info, t) {
         invalid_dimensions: ['The image size is outside what the chosen model supports. Change the size and try again.', '图片尺寸超出所选模型支持的范围。请调整尺寸后重试。'],
         invalid_seed: ['The seed is not valid. Clear it or use a smaller whole number, then try again.', '随机种子无效。请清空种子或改用较小的整数后重试。'],
         too_many_images: ['There are more reference images than the chosen model supports. Remove some and try again.', '参考图超过所选模型支持的数量。请减少参考图后重试。'],
-        output_unwritable: ['The folder that keeps the images cannot be written (freevideo-image in FreeVideo’s input folder). Check that it exists, is writable and has no file of the same name, then try again.',
-            '无法写入保存图片的文件夹（FreeVideo 的 input 目录下的 freevideo-image）。请确认该目录存在、可写，且没有同名文件，然后重试。'],
+        output_unwritable: ['FreeVideo could not save this image. Try again.', 'FreeVideo 未能保存这张图片，请重试。'],
         invalid_layout: ['A layout box cannot be used. Draw it larger or change its words, then generate again.', '有一个布局框无法使用。请把它画大一些或修改文字，再生成。'],
         invalid_media: ['This image cannot be read or is larger than 4096×4096 pixels. Choose another image.', '这张图片无法读取，或超过 4096×4096 像素。请换一张图片。'],
         invalid_points: ['Choose 1 to 16 points inside the image, with at least one to select (1 selects, 0 excludes).',
@@ -351,8 +350,13 @@ export function imageGenError(code, info, t) {
         const [again, retried] = FAILED_IN[step];
         return say(...(info?.retried ? retried : again));
     }
+    // A card that shows Retry and Report a problem (the image view's) names them; elsewhere the sentence names no key.
+    if (info?.keys && Object.hasOwn(KEYED, known)) return say(...KEYED[known]);
     return say(...(info?.retried && Object.hasOwn(RETRIED, known) ? RETRIED[known] : reasons[known]));
 }
+const KEYED = Object.freeze({
+    output_unwritable: ['FreeVideo could not save this image. Click "Retry"; if it happens again, click "Report a problem".', 'FreeVideo 未能保存这张图片。请点“重试”；如果仍然出现，请点“提交问题”。'],
+});
 const RETRIED = Object.freeze({
     worker_exit: ['Image generation stopped unexpectedly.', '图像生成意外停止。'],
     timeout: ['This image took too long and was stopped.', '本次生成用时过长，已停止。'],
@@ -486,7 +490,7 @@ export function pageImageReport({error, stage, step, memory, error_type} = {}, v
 export const NO_REPORT = new Set([
     'busy', 'cancelled', 'disk_full', 'duplicate_lora', 'invalid_dimensions', 'invalid_layout', 'invalid_lora_model',
     'invalid_lora_strength', 'invalid_loras', 'invalid_media', 'invalid_points', 'invalid_prompt', 'invalid_request',
-    'invalid_seed', 'lora_not_found', 'output_unwritable', 'segment_not_installed', 'small_memory',
+    'invalid_seed', 'lora_not_found', 'segment_not_installed', 'small_memory',
     'too_many_images', 'too_many_loras'
 ]);
 

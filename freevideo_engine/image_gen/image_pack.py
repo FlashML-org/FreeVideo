@@ -79,6 +79,25 @@ def _step(name):
         raise
 
 
+class _LeaseWait:
+    """What an Installer's task does while another task holds a lease it needs: say so, sleep one poll, and stop at once
+    on a cancel. The words are those of a download waiting for an installation, update or cleanup (it resumes by
+    itself, no "continue now"): the holders it waits for are those and the same pack's task in another FreeVideo
+    window. waiting_for names which ('pack' or 'setup') for the failure report."""
+    def __init__(self, installer, stop):
+        self.installer, self.stop = installer, stop
+
+    def wait(self, error=None):
+        name = Path(getattr(error, 'busy_lock_path', '') or '').name
+        self.installer._set(state='paused_for_generation', reason='busy_setup',
+                            waiting_for='pack' if name == 'pack.lock' else 'setup')
+        if self.stop.wait(SETUP_POLL_SECONDS):
+            raise InterruptedError('cancelled')
+
+    def resumed(self):
+        self.installer._set(state='running', reason=None, waiting_for=None)
+
+
 class _GenerationPause(Exception):
     """Unwind the transfer so curl is stopped before waiting for generation."""
 
@@ -679,6 +698,22 @@ def downloading(root=None, engine_root=None) -> bool:
 
 
 LEASE_WAIT_SECONDS = 1.0
+# A pack task the launcher or the page runs (Installer) whose lease is held by an installation, update or cleanup,
+# or whose pack is held by a task outside this process (the launcher and the page each have their own), waits for it,
+# showing that it waits, up to SETUP_WAIT_SECONDS; a cancel ends the wait. A running video or picture (engine.lock)
+# and a second task of this process on the same pack are still answered at once, as is a direct call after
+# LEASE_WAIT_SECONDS.
+_LEASE_WAITER = threading.local()
+_WAITED_LOCKS = ('setup.lock', 'host-setup.lock')
+_RUNNING = {}            # pack folder -> Installer tasks of this process running on it
+_RUNNING_GUARD = threading.Lock()
+
+
+def _waits_for(error, folder):
+    with _RUNNING_GUARD:
+        if _RUNNING.get(folder, 0) > 1:
+            return False  # another task of this process holds this pack's leases: it answers at once, as before
+    return Path(getattr(error, 'busy_lock_path', '') or '').name in (*_WAITED_LOCKS, 'pack.lock')
 
 
 def _lease_held(path):
@@ -729,6 +764,9 @@ def _lease(root, engine_root=None, destructive=False):
     # The status probe in downloading() takes the same lease for an instant; a holder that short is waited out,
     # a real one still ends in 'busy' after LEASE_WAIT_SECONDS.
     deadline = time.monotonic() + LEASE_WAIT_SECONDS
+    waiter = getattr(_LEASE_WAITER, 'value', None)
+    patience = deadline + SETUP_WAIT_SECONDS
+    waited = False
     while True:
         stack = ExitStack()
         try:
@@ -743,11 +781,18 @@ def _lease(root, engine_root=None, destructive=False):
             break
         except BlockingIOError as error:
             stack.close()
-            if time.monotonic() >= deadline:
-                # Another pack task holds the pack lease too; a setup or cleanup holds only the others.
-                error.pack_lock_held = _lease_held(folder / 'pack.lock')
-                raise
-            time.sleep(0.05)
+            if time.monotonic() < deadline:
+                time.sleep(0.05)
+                continue
+            if waiter is not None and time.monotonic() < patience and _waits_for(error, folder):
+                waiter.wait(error)
+                waited = True
+                continue
+            # Another pack task holds the pack lease too; a setup or cleanup holds only the others.
+            error.pack_lock_held = _lease_held(folder / 'pack.lock')
+            raise
+    if waited:
+        waiter.resumed()
     with stack:
         yield folder
 
@@ -886,7 +931,7 @@ def _transfer(plan, row, path, progress, check, background=None, diagnostic=None
             network.download(network.model_urls(plan, row), path, row['sha256'], progress,
                              network=plan, size=row['bytes'], category=FAMILY,
                              keep_partial=True, stall_seconds=30,
-                             slow_seconds=15, low_speed_limit=64 * 1024)
+                             slow_seconds=15, low_speed_limit=64 * 1024, cycles=4, patient=True)
             return
         except SwitchRequested:
             if background is None:
@@ -910,12 +955,29 @@ def _transfer(plan, row, path, progress, check, background=None, diagnostic=None
 
 
 WRITE_CHECK_PREFIX = '.freevideo-write-check-'
+# A check file another program holds for a moment (Windows: a scanner opening every new file) is deleted again a few
+# times before it is left to the next run; FreeVideo removes its own leftovers, the person need not (12-19 #25).
+WRITE_CHECK_TRIES, WRITE_CHECK_WAIT = 4, .15
+
+
+def _clear_write_checks(folder):
+    """Remove the check files an earlier run could not delete; any that are still held stay for the next time."""
+    from ..long_paths import io_path
+    try:
+        found = list(io_path(folder).glob(WRITE_CHECK_PREFIX + '*'))
+    except OSError:
+        return
+    for old in found:
+        try:
+            old.unlink()
+        except OSError:
+            pass
 
 
 def _write_answer(partial):
     """(answer, left): what the system answers when FreeVideo itself opens the download's partial file for writing
     (or, without one, makes a new file beside it), None when it can; and the check's own file when it could be made
-    but not deleted again. That is no answer about the write: the write's reason stays, and the card names the file."""
+    but not deleted again after a few tries. That is no answer about the write: the write's reason stays."""
     from ..long_paths import io_path
     left = None
     try:
@@ -924,17 +986,18 @@ def _write_answer(partial):
                 pass
         else:
             io_path(partial.parent).mkdir(parents=True, exist_ok=True)
-            for old in io_path(partial.parent).glob(WRITE_CHECK_PREFIX + '*'):
-                try:
-                    old.unlink()            # an earlier check's file that could not be deleted then
-                except OSError:
-                    pass
+            _clear_write_checks(partial.parent)     # an earlier check's file that could not be deleted then
             handle, name = tempfile.mkstemp(prefix=WRITE_CHECK_PREFIX, dir=io_path(partial.parent))
             os.close(handle)
-            try:
-                os.unlink(name)
-            except OSError:
-                left = name
+            for attempt in range(WRITE_CHECK_TRIES):
+                try:
+                    os.unlink(name)
+                    break
+                except OSError:
+                    if attempt + 1 == WRITE_CHECK_TRIES:
+                        left = name
+                    else:
+                        time.sleep(WRITE_CHECK_WAIT)
     except OSError as answer:
         return answer, None
     return None, left
@@ -954,8 +1017,10 @@ def _download_write_failure(path, size, error):
         failure = PackError('disk_space', needed_bytes=size - have, free_bytes=free)
         failure.__cause__ = error
         return failure
-    answer, left = _write_answer(partial)
-    failure = PackError('write_failed', step='download', path=str(partial), curl=23, **(dict(check_left=left) if left else {}))
+    # A check file still held after the tries is FreeVideo's to remove (the next install clears it): the card does
+    # not ask the person to delete it.
+    answer, _left = _write_answer(partial)
+    failure = PackError('write_failed', step='download', path=str(partial), curl=23)
     if answer is not None:
         answer.__cause__ = error
     failure.__cause__ = answer or error
@@ -1089,6 +1154,9 @@ def install(root=None, progress=None, check=None, *, engine_root=None, repair=Fa
     transfer_check = _background.check if _background is not None else check
     try:
         with _install_lease(root, engine_root, repair, _background) as folder:
+            # Check files an earlier failed write could not delete go now, wherever this install writes.
+            for where in {_side(folder, row, root, '.partial').parent for row in rows(group=group)}:
+                _clear_write_checks(where)
             replacing = repair or confirm is not None
             for row in rows(group=group):
                 if replacing and row.get('shared') and not os.path.lexists(target(row, root)):
@@ -1484,7 +1552,18 @@ class Installer:
                 options['engine_root'] = self.engine_root
             if action != 'remove':
                 options['progress'] = self._progress
-            result = globals()[action](**options)
+            folder = base(self.root)
+            with _RUNNING_GUARD:
+                _RUNNING[folder] = _RUNNING.get(folder, 0) + 1
+            _LEASE_WAITER.value = _LeaseWait(self, stop)
+            try:
+                result = globals()[action](**options)
+            finally:
+                _LEASE_WAITER.value = None
+                with _RUNNING_GUARD:
+                    _RUNNING[folder] -= 1
+                    if not _RUNNING[folder]:
+                        del _RUNNING[folder]
             check()
             if action == 'verify' and not result['ready']:
                 raise PackError('integrity_failed' if any(v.get('verification') == 'mismatch'

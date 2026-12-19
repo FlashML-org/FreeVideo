@@ -58,7 +58,7 @@ def launcher_view(status):
         view['held'] = held   # videos a paused queue holds back: the update or model switch waits for a resume
     # Going back to the previous version: present only with a launcher that keeps a way back.
     if isinstance(status.get('rollback'), dict):
-        view['rollback'] = {k: status['rollback'].get(k) for k in ('back', 'forward', 'skipped', 'bytes', 'switching', 'back_download', 'back_download_bytes')}
+        view['rollback'] = {k: status['rollback'].get(k) for k in ('back', 'forward', 'skipped', 'bytes', 'switching', 'back_download', 'back_download_bytes', 'forward_download', 'forward_download_bytes')}
         view['skipped'] = status.get('skipped') if isinstance(status.get('skipped'), str) else ''
     auto = status.get('auto_update')
     if isinstance(auto, dict):

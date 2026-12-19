@@ -15,6 +15,7 @@ from . import network
 from .storage import record_download, compact_sources, fingerprint
 from . import model_transfer
 from . import model_repair
+from . import disk_space
 from .install_activity import byte_progress, step
 
 
@@ -69,6 +70,8 @@ NETWORK_GIVE_UP_SECONDS = 120.
 # A file no source could give while the network was down is tried again at the end of the step, once bytes have
 # arrived since it failed (the network is back): up to this many more rounds, then the step fails naming it.
 UNREACHABLE_ROUNDS = 2
+# Room left beside the tested copy when a file that failed its check is replaced at once (#24).
+REPLACE_RESERVE = 256 * 2**20
 # What a source says when the connection itself is gone (network.download's classes); an HTTP answer, a wrong size or
 # a damaged file is not tried again.
 CONNECTION_LOST = frozenset(('dns', 'connect', 'timeout', 'reset', 'no-progress', 'proxy'))
@@ -202,6 +205,46 @@ def _models(plan, retained):
                  verification=stamp.get('method'), operation=operation)
         model_progress.update(row, phase='ready', done=row['bytes'], local=operation != 'download')
 
+    def replace_mismatch(row, path, before):
+        """Download the tested version of a local file that failed its check and put it in place (model_repair.
+        replace_now). True when done; False when it cannot be (no room for a second copy, every source failed, the
+        file changed meanwhile), and then nothing of the person's has changed. A stop is not swallowed."""
+        if space_saver:
+            return False            # the space saver keeps no second copy; the review decides there
+        try:
+            if disk_space.free_bytes(path.parent) < row['bytes'] + REPLACE_RESERVE:
+                return False
+        except OSError:
+            return False
+        emit('download_model', file=str(path), bytes=row['bytes'], name=NAMES[family(row)][0], replacing=True)
+        model_progress.update(row, phase='downloading')
+        last = [0.]
+        def progress(done, total, speed, **extra):
+            check()
+            if time.monotonic() - last[0] >= 1:
+                emit('download_progress', description=path.name, done_bytes=done, name=NAMES[family(row)][0],
+                     total_bytes=total, bytes_per_second=speed, **extra)
+                model_progress.update(row, phase='downloading', done=done, rate=speed)
+                last[0] = time.monotonic()
+        networking = dict(plan.get('network', {}))
+        try:
+            kept = model_repair.replace_now(root, path, row, lambda staged: model_transfer.download(
+                row, staged, dict(plan, network=dict(networking, quiet=True)), progress, model_headers))
+        except (CancelledError, KeyboardInterrupt):
+            raise
+        except Exception as error:
+            if stopped.is_set():
+                raise           # another worker stopped the step: that error is the one reported
+            emit('model_repair_failed', file=str(path), reason=type(error).__name__)
+            return False
+        if kept is None:
+            return False
+        emit('model_retained', file=str(path), keep_as=kept.name, retained=str(kept), bytes=before['bytes'])
+        stamps.pop(str(path), None)
+        complete(row, path, dict(file_identity(path, row), method='full_content_hash_resumable_download'),
+                 'download', 'download')
+        return True
+
     def verify_local():
         try:
             for index, (row, path, hf_directory, local) in enumerate(local_files):
@@ -226,9 +269,13 @@ def _models(plan, retained):
                     if before is None:
                         raise ValueError('Existing model failed integrity check; preserved without overwrite: ' + str(path))
                     model_repair.record(root, path, row, before)
-                    raise ValueError(model_repair.MISMATCH + ': ' + path.name + '\n' +
-                                     model_repair.MISMATCH_PATH + ': ' + str(path) + '\n' +
-                                     model_repair.CLI_FAILURE.format(file=path.name))
+                    # FreeVideo repairs it first (12-19 #24): the tested version is downloaded beside it and takes its
+                    # place, the original kept as .replaced-<date>. Only when that cannot be done does the step stop
+                    # with the card, the file left as it was.
+                    if not replace_mismatch(row, path, before):
+                        raise ValueError(model_repair.MISMATCH + ': ' + path.name + '\n' +
+                                         model_repair.MISMATCH_PATH + ': ' + str(path) + '\n' +
+                                         model_repair.CLI_FAILURE.format(file=path.name))
                 elif local:
                     def local_progress(value):
                         check()

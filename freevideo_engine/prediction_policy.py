@@ -281,7 +281,10 @@ def select(base, canvas, hardware, history_rows, identity, *, reject=None, text_
     gpu_limit = max(0, min(base['gpu_budget_gb'] * 1e9, observed['vram_free'] - gpu_reserve))
     if current.get('benchmark_allocator_limit_bytes') is not None:
         gpu_limit = min(gpu_limit, current['benchmark_allocator_limit_bytes'])
-    ram_limit = max(0, min(base['inference_ram_budget_gb'] * 1e9, observed['ram_available'] - ram_reserve))
+    # Other programs' memory the plan counted (policy.memory_take) is room here too: without it every measured
+    # placement would look short of memory against a budget that includes it.
+    taken = policy.get('ram_taken_bytes') or 0
+    ram_limit = max(0, min(base['inference_ram_budget_gb'] * 1e9, observed['ram_available'] + taken - ram_reserve))
     # Live memory below the budget the plan was built against is the one case
     # where an unmeasured placement is genuinely suspect: the arithmetic behind
     # it no longer holds. A byte of slack absorbs the GB float round trip.

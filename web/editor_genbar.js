@@ -156,7 +156,8 @@ export function createEditorGenbar(host, {state, t, actions, text = ''}) {
     const presets = music ? el('div', 'fv-ed-music-presets') : null;
     const musicAssets = music ? el('div', 'fv-request-assets fv-muted') : null;
     let musicBytes = null, musicBytesAt = 0;
-    const size = bytes => bytes >= 2 ** 30 ? (bytes / 2 ** 30).toFixed(1) + '\u00a0GB' : Math.max(1, Math.round(bytes / 2 ** 20)) + '\u00a0MB';
+    // Decimal units, as Settings and the model page write a download (GB = 10^9 bytes, MB = 10^6).
+    const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + '\u00a0GB' : Math.max(1, Math.round(bytes / 1e6)) + '\u00a0MB';
     const pickers = {};
     if (music) {
         for (const [key, label, options] of [['style', t('Style', '风格'), music.styles()], ['mood', t('Mood', '情绪'), music.moods()]]) {

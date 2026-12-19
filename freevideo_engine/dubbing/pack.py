@@ -363,7 +363,7 @@ def install(root=None, progress=None, check=None):
             progress(dict(phase='download', done=done + current, total=total))
         network.download(network.model_urls(plan, remote_row), path, row['sha256'], moved,
                          network=plan, size=row['bytes'], category=FAMILY, keep_partial=True,
-                         stall_seconds=30, slow_seconds=15, low_speed_limit=64 * 1024)
+                         stall_seconds=30, slow_seconds=15, low_speed_limit=64 * 1024, cycles=4, patient=True)
         stamps[str(path)] = provision.file_identity(path, row)
         save(ledger_file, stamps)
         done += row['bytes']

@@ -95,8 +95,9 @@ def identity(machine, hardware):
     stamps = {}
     required = required_models(json.loads((package / 'model_files.json').read_text(encoding='utf-8')), machine['cache'])
     extra = [model_target(row, Path(machine['model_root']), Path(machine['encoder_model_root'])) for row in required]
+    from .long_paths import io_path
     for path in [encoder, *(Path(machine['cache']) / g['file'] for g in weights['groups']), *extra]:
-        status = path.stat()
+        status = io_path(path).stat()
         stamps[str(path.resolve())] = [status.st_size, status.st_mtime_ns, status.st_ctime_ns]
     specs = json.loads((package / 'dependencies.json').read_text(encoding='utf-8'))
     # The text encoder is FreeVideo's own code (text_encoder/, fingerprinted through COMPUTE_FILES and ENCODING_FILES),
@@ -403,6 +404,8 @@ def retired_failure(error):
     text=str(error).lower()
     from .adaptive import classify_failure
     return ('durable local attempt history' in text or 'attemptblocked' in text
+            # A model file that was not there says nothing about the tuned settings (the page downloads it again).
+            or isinstance(error, FileNotFoundError) or 'filenotfounderror:' in text or 'model_manifest_missing:' in text
             or classify_failure(error)['outcome']=='discarded')
 
 
