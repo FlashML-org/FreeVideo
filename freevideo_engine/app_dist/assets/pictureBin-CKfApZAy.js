@@ -1,1 +1,0 @@
-export{a as removePictures}from"./pictureBin-kaiFMVht.js";

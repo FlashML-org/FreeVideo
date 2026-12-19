@@ -1,1 +1,0 @@
-export{t as createSearch}from"./search-BaWovHfm.js";

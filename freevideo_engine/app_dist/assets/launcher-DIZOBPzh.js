@@ -1,1 +1,0 @@
-export{ac as productVersion}from"./opening-DYJ1vTUG.js";
