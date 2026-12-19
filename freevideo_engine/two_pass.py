@@ -12,14 +12,15 @@ UPSCALER = dict(
 
 
 def validate_steps(base_steps=8, refine_steps=3, enabled=True):
+    from .input_error import InputError
     if type(enabled) is not bool:
         raise ValueError('Two-pass generation must be a boolean')
     if type(base_steps) is not int or not 1 <= base_steps <= 32:
-        raise ValueError('First-pass steps must be an integer between 1 and 32')
+        raise InputError('base_steps', 'First-pass steps must be an integer between 1 and 32')
     if type(refine_steps) is not int or not 1 <= refine_steps <= 31:
-        raise ValueError('Second-pass steps must be an integer between 1 and 31')
+        raise InputError('refine_steps', 'Second-pass steps must be an integer between 1 and 31')
     if enabled and refine_steps != 3 and refine_steps >= base_steps:
-        raise ValueError('Second-pass steps must be fewer than first-pass steps')
+        raise InputError('refine_steps', 'Second-pass steps must be fewer than first-pass steps')
 
 
 # The learned latent lift and the three refinement steps were built and checked

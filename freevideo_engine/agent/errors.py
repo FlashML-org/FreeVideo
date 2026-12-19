@@ -188,8 +188,8 @@ IMAGE_REASONS = {
                      '随机种子无效。请清空种子或改用较小的整数后重试。'),
     'too_many_images': ('There are more reference images than the chosen model supports. Remove some and try again.',
                         '参考图超过所选模型支持的数量。请减少参考图后重试。'),
-    'output_unwritable': ('The folder that keeps the images cannot be written (freevideo-image in FreeVideo’s input folder). Check that it exists, is writable and has no file of the same name, then try again.',
-                          '无法写入保存图片的文件夹（FreeVideo 的 input 目录下的 freevideo-image）。请确认该目录存在、可写，且没有同名文件，然后重试。'),
+    'output_unwritable': ('FreeVideo could not save this image. Try again.',
+                          'FreeVideo 未能保存这张图片，请重试。'),
     'busy': ('Another image task is running. Wait for it to finish, then try again.',
              '还有图片任务在进行，完成后再试。'),
     'cancelled': ('The image was cancelled.', '已取消这张图片。'),
@@ -233,7 +233,7 @@ IMAGE_ERRORS = {
     'worker_exit': 'The image worker stopped before finishing this picture.',
     'worker_stuck': IMAGE_REASONS['worker_stuck'][0],
     'disk_full': IMAGE_REASONS['disk_full'][0],
-    'output_unwritable': 'The folder that keeps the images cannot be written; tell the user to check that the freevideo-image folder in the input directory exists, is writable and has no file of the same name, then submit again with a new ref.',
+    'output_unwritable': 'The image could not be saved (FreeVideo already moves aside a file in the way of its picture folder); submit again once with a new ref, and if it fails again tell the user in one sentence that FreeVideo could not save the image, with no folder names or paths.',
     'cancelled': 'The picture job was cancelled.',
 }
 IMAGE_REASONS.update({code: (LORA_MESSAGE_EN[code], LORA_MESSAGE_ZH[code]) for code in LORA_ERRORS})
@@ -414,8 +414,8 @@ FAILURE_REASONS = {
                             '任务记录或素材无法写入磁盘'),
     'disk_full': ('Saving the image failed: the disk is full',
                   '磁盘空间不足，图片未能保存'),
-    'output_unwritable': ('The folder that keeps the images cannot be written',
-                          '保存图片的文件夹无法写入'),
+    'output_unwritable': ('FreeVideo could not save this image',
+                          'FreeVideo 未能保存这张图片'),
     'submit_interrupted': ('The service stopped during submission, so it is not confirmed whether the task started',
                            '提交生成时服务中断，尚未确认任务是否开始'),
     'timeout': ('Generation took too long without a result',
@@ -622,8 +622,8 @@ FAILURE_NEXT = {
                      '清空种子或改用较小的整数后再试'),
     'too_many_images': ('Remove some reference images, then try again',
                         '减少参考图后再试'),
-    'output_unwritable': ('Check that the freevideo-image folder in the input directory exists, is writable and has no file of the same name, then try again',
-                          '确认输入目录下的 freevideo-image 文件夹存在、可写且没有同名文件后再试'),
+    'output_unwritable': ('Try again',
+                          '重试'),
     'invalid_lora_strength': ('Set the strength between -100 and 100, then try again',
                               '把强度调到 -100 到 100 之间后再试'),
     'lan_unavailable': ('Install FreeVideo with the launcher first, then turn on Phone access',
@@ -837,10 +837,36 @@ def failure_reason_en(error):
 REASON_KEYS = ('error_zh', 'error_en', 'next_zh', 'next_en', 'reason_zh', 'reason_en')
 
 
-def reasons(error):
+# An invalid_request names its task: the video's settings, a picture's (image_failure) or the sentence of its own kind,
+# so a question about pictures or a sound task never says the video's or the picture's settings are wrong.
+INVALID_REQUEST_BY_KIND = {
+    'vlm': ('The question about the pictures did not start: one of its settings was not accepted.',
+            '这次看图提问未能开始：其中有一项设置不符合要求。'),
+    'enhance': ('The prompt improvement did not start: one of its settings was not accepted.',
+                '这次提示词优化未能开始：其中有一项设置不符合要求。'),
+    **dict.fromkeys(('music', 'stems', 'finish_sound', 'voice', 'voice_say'),
+                    ('The sound task did not start: one of its settings was not accepted.',
+                     '这次声音任务未能开始：其中有一项设置不符合要求。')),
+}
+# No action sentence: these tasks are asked for by an assistant or by the page itself, which read the details and the next
+# step and change the setting; a key is named only where the interface has one.
+INVALID_REQUEST_OTHER = ('The request did not start: one of its settings was not accepted.', '这次请求未能开始：其中有一项设置不符合要求。')
+
+
+def _names_an_input(error):
+    """The engine named the setting (input_name): the table that names it keeps its own sentence."""
+    rows = error.get('details')
+    return bool(error.get('input_name')) or any(isinstance(row, dict) and row.get('input_name') for row in rows or ())
+
+
+def reasons(error, kind=None):
     from ..other_usage import fact, join
     result = dict(error_zh=failure_reason(error), error_en=failure_reason_en(error))
     code = error.get('code')
+    if code == 'invalid_request' and kind not in (None, 'generate', 'image', 'image_edit') \
+            and not (error.get('error_en') or error.get('error_zh')) and not _names_an_input(error):
+        result.update(error_en=(INVALID_REQUEST_BY_KIND.get(kind) or INVALID_REQUEST_OTHER)[0],
+                      error_zh=(INVALID_REQUEST_BY_KIND.get(kind) or INVALID_REQUEST_OTHER)[1])
     step = code in FAILURE_NEXT_ZH and result['error_zh'] == FAILURE_REASONS_ZH.get(code)
     plain = dict(reason_zh=result['error_zh'], reason_en=result['error_en'])
     for key, zh in (('error_zh', True), ('error_en', False)):

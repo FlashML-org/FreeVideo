@@ -113,12 +113,15 @@ def validate_inputs(text, width, height, seconds, seed, continue_from='', frames
     """True, or why the All-in-One node's widgets make no request (the text ComfyUI marks on the node). ComfyUI calls it
     through the node; FreeVideo's own service calls it on a request it is given (engine_prompt.py)."""
     from .comfy_continuation import optional_text
+    from .input_error import InputError, message
     # step_cache and upscale_factor are taken as given: an older saved workflow puts '' there, and the run uses no
     # cache and the 2x upscale for a value that is not an option.
     refine_from = optional_text(refine_from)
     if optional_text(upscale_from):
         # The bridge reads the finished video's own request; the node's widgets do not apply.
-        return True if optional_text(upscale_to) in (None, '', '4k', 'fast') else 'Upscale size must be empty, 4k or fast'
+        if optional_text(upscale_to) in (None, '', '4k', 'fast'):
+            return True
+        return message(InputError('upscale_to', 'Upscale size must be empty, 4k or fast'))
     try:
         options = request_options(continue_from, node_frames(frames))
         if fast_mode_option(fast_mode):
@@ -141,7 +144,7 @@ def validate_inputs(text, width, height, seconds, seed, continue_from='', frames
             from .two_pass import validate_steps
             validate_steps(base_steps, refine_steps, two_pass)
             if preview and not two_pass:
-                return 'Preview first needs the faster second pass.'
+                return message(InputError('preview', 'Preview first needs the faster second pass.'))
         comfy_bridge.installation()
     except (OSError, ValueError, KeyError) as error:
         from .continuation import UNSUPPORTED
@@ -149,7 +152,7 @@ def validate_inputs(text, width, height, seconds, seed, continue_from='', frames
             # A refusal of the whole route (device, refine) is not one input's fault: the run stops
             # at this node with the same guidance instead of marking every widget.
             return True
-        return str(error)
+        return message(error)  # a str; it keeps the input it names (input_error) for the page's card
     return True
 
 

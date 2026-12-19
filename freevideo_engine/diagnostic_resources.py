@@ -849,6 +849,16 @@ def planning(rows):
             item[key] = numbers(row.get(key), HARDWARE_MEMORY)
         item['system_memory'] = numbers(row.get('system_memory'),
             ('total_bytes', 'available_bytes', 'physical_available_bytes', 'commit_available_bytes'))
+        pressure = mapping(row.get('host_pressure'))
+        if pressure:
+            item['host_pressure'] = numbers(pressure, ('standby_bytes', 'modified_bytes', 'hard_faults_per_second',
+                'swap_in_per_second', 'memory_pressure_avg10', 'in_use_bytes'))
+            page_file = mapping(pressure.get('page_file'))
+            if page_file:
+                item['host_pressure']['page_file'] = dict(
+                    numbers(page_file, ('current_bytes', 'free_bytes', 'max_bytes')),
+                    **({'system_managed': page_file['system_managed']}
+                       if type(page_file.get('system_managed')) is bool else {}))
         from .exit_diagnostics import OWN_MEMORY_KEYS
         own = numbers(row.get('own_memory'), OWN_MEMORY_KEYS)
         if own:

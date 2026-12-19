@@ -13,7 +13,7 @@ ApplicationWindow {
     // Controls take the window's font; plain text items bind the same list (FText and the few below).
     font.family: backend.fontFamily
     // The web page's settings change the same interface language; take it when the launcher comes back to the front.
-    onActiveChanged: if (active) backend.followSavedLanguage()
+    onActiveChanged: if (active) { backend.followSavedLanguage(); if (driverCard) backend.recheckDriver() }
     readonly property var downloads: backend.downloadList
     // Keep expansion by family across language changes and new checked lists.
     property var downloadExpanded: ({})
@@ -346,8 +346,8 @@ ApplicationWindow {
     function reportOpened(error, title) { return s.report_opened === plainText(error) + "\u0001" + plainText(title) }
     function versionIncompleteTitle() {
         return s.failure.version
-            ? t("{version} is no longer complete on this computer, so FreeVideo cannot switch to it.", "{version} 在本机已不完整，无法切换。", {version: s.failure.version})
-            : t("That version is no longer complete on this computer, so FreeVideo cannot switch to it.", "这个版本在本机已不完整，无法切换。")
+            ? t("FreeVideo could not download {version} again, so the current version is unchanged. Try switching again later.", "未能重新下载 {version}，当前版本保持不变。请稍后再切换一次。", {version: s.failure.version})
+            : t("FreeVideo could not download that version again, so the current version is unchanged. Try switching again later.", "未能重新下载这个版本，当前版本保持不变。请稍后再切换一次。")
     }
     readonly property bool notAFault: s.failure.kind === "setup-busy" || s.failure.kind === "update-busy" || s.failure.kind === "busy" || s.failure.kind === "version-incomplete"
     // A stopped installation is no fault either, but it keeps "Export report" and its button resumes.
@@ -355,6 +355,10 @@ ApplicationWindow {
     // No NVIDIA card, or one below the supported generation: a report cannot change it, so no "Report a problem" (the
     // export stays). Driver problems keep it.
     readonly property bool unsupportedGpu: s.failure.kind === "gpu-vendor" || s.failure.kind === "gpu-architecture"
+    // #1479: a driver that is too old is fixed on NVIDIA's page, and the card checks again by itself when the window comes
+    // back; a card whose memory holds no video cannot be helped by retrying. Neither has the retry key.
+    readonly property bool driverCard: !!s.retry_kind && s.failure.kind === "gpu-driver-old"
+    readonly property bool noRetryCard: !!s.retry_kind && (s.failure.kind === "gpu-memory" || s.failure.kind === "gpu-driver-old")
     readonly property bool diskFailure: !!disk && (s.failure.kind || "").indexOf("disk") === 0
     readonly property bool updateOffered: s.update.engine || (!!s.update.candidate && ["available", "downloading", "ready", "error", "cancelled"].indexOf(s.update.status) >= 0)
     // An engine update needs no download; offer it as the way to launch.
@@ -892,7 +896,7 @@ ApplicationWindow {
                         FButton { objectName: "offlinePackagesLink"; visible: s.failure.kind === "bundled-git-start" && !!s.offline.runtime_supported; link: true; flat: true; flushLeft: true; Layout.maximumWidth: parent.width
                                   text: t("Or use the offline packages, no Git needed ↗", "也可以改用离线安装包，不需要 Git ↗"); onClicked: backend.link("https://github.com/FlashML-org/FreeVideo" + (win.uiLanguage.indexOf("zh") === 0 ? "/blob/main/README.zh-CN.md" : "") + "#windows") }
                         // Every failure that offers a report says what the report is for, in the words the web pages use.
-                        FText { objectName: "failureReportInvite"; visible: !diskFailure && !notAFault && s.failure.kind !== "model-folder-crowded"; Layout.fillWidth: true
+                        FText { objectName: "failureReportInvite"; visible: !diskFailure && !notAFault && !driverCard && s.failure.kind !== "model-folder-crowded"; Layout.fillWidth: true
                                 color: theme.muted; font.pixelSize: theme.micro
                                 text: t("Send us the report and we'll tune FreeVideo for your device.", "把报告发给我们，我们会针对你的设备专门优化。") }
                         Flow {
@@ -926,11 +930,14 @@ ApplicationWindow {
                                       text: t("Open folder location", "打开所在位置"); onClicked: backend.openDeniedFolder() }
                             FButton { objectName: "latestLauncherLink"; visible: s.failure.kind === "older-launcher" || (s.failure.kind === "update-start-blocked" && !updateStartRefused); flat: true
                                       text: t("Download the latest ↗", "下载最新版 ↗"); onClicked: backend.link("https://github.com/FlashML-org/FreeVideo/releases/latest") }
+                            FButton { objectName: "driverDownloadPage"; visible: driverCard; primary: true
+                                      text: t("Open driver download page ↗", "打开驱动下载页 ↗")
+                                      onClicked: backend.link(uiLanguage.indexOf("zh") === 0 ? "https://www.nvidia.cn/Download/index.aspx?lang=cn" : "https://www.nvidia.com/Download/index.aspx") }
                             // A missing Visual C++ runtime: Microsoft's page, not the installer file itself; the person can fix it, so no report.
                             FButton { objectName: "vcRuntimeLink"; visible: s.failure.kind === "vc-runtime"
                                       text: t("Download runtime ↗", "下载运行库 ↗"); onClicked: backend.link("https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist") }
-                            FButton { objectName: "exportError"; visible: !diskFailure && !notAFault && s.failure.kind !== "model-folder-crowded"; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: startReportExport() }
-                            FButton { id: reportKey; objectName: "reportProblem"; visible: s.failure.kind !== "model-folder-crowded" && !diskFailure && !notAFault && !setupStopped && !unsupportedGpu && s.failure.kind !== "port-taken" && s.failure.kind !== "comfy-restart" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
+                            FButton { objectName: "exportError"; visible: !diskFailure && !notAFault && !driverCard && s.failure.kind !== "model-folder-crowded"; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: startReportExport() }
+                            FButton { id: reportKey; objectName: "reportProblem"; visible: s.failure.kind !== "model-folder-crowded" && !diskFailure && !notAFault && !setupStopped && !unsupportedGpu && !driverCard && s.failure.kind !== "port-taken" && s.failure.kind !== "comfy-restart" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
                         }
                         FButton {
                             objectName: "showError"; visible: !notAFault; text: t("Technical details", "技术详情"); flat: true
@@ -949,7 +956,13 @@ ApplicationWindow {
                             visible: errorDetailsOpen && !notAFault; Layout.fillWidth: true; Layout.preferredHeight: Math.min(160, errorText.implicitHeight+10); clip: true
                             TextArea { id: errorText; objectName: "failureDetails"; text: s.error; readOnly: true; selectByMouse: true; wrapMode: Text.Wrap; color: theme.muted; font.family: theme.mono; font.pixelSize: theme.micro; background: null; textFormat: TextEdit.PlainText }
                         }
-                        FButton { objectName: "copyError"; visible: errorDetailsOpen && !diskFailure && !notAFault; text: t("Copy details", "复制详情"); onClicked: backend.copy(s.error) }
+                        Flow {
+                            visible: errorDetailsOpen && !notAFault && (!diskFailure || driverCard); Layout.fillWidth: true; spacing: 8
+                            FButton { objectName: "copyError"; visible: errorDetailsOpen && !diskFailure && !notAFault; text: t("Copy details", "复制详情"); onClicked: backend.copy(s.error) }
+                            // An old driver is the person's own one-step fix: the card shows the card, the driver, the way and the
+                            // download page; no report invite or issue key, the report only among the technical details (Parker 12-19).
+                            FButton { objectName: "driverExportReport"; visible: driverCard && errorDetailsOpen; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: startReportExport() }
+                        }
                     }
                 }
 
@@ -1328,13 +1341,15 @@ ApplicationWindow {
                     ColumnLayout {
                         visible: s.status === "review"; Layout.fillWidth: true; spacing: 12
                         GridLayout {
-                            Layout.fillWidth: true; columns: win.narrow ? 1 : 2; columnSpacing: 16; rowSpacing: win.narrow ? 2 : 8
-                            FText { text: t("Creations and media", "作品和素材"); color: theme.muted; font.pixelSize: theme.micro + 1 }
-                            FText { text: s.review.comfy; font.pixelSize: theme.micro + 1; Layout.fillWidth: true; elide: Text.ElideMiddle; maximumLineCount: 1; wrapMode: Text.NoWrap }
-                            FText { text: "FreeVideo"; color: theme.muted; font.pixelSize: theme.micro + 1 }
-                            FText { text: s.review.engine; font.pixelSize: theme.micro + 1; Layout.fillWidth: true; elide: Text.ElideMiddle; maximumLineCount: 1; wrapMode: Text.NoWrap }
+                            objectName: "reviewFolders"; visible: !!(s.review.comfy || s.review.engine); Layout.fillWidth: true; columns: win.narrow ? 1 : 2; columnSpacing: 16; rowSpacing: win.narrow ? 2 : 8
+                            // Narrow: one column, each label tight over its folder and the pairs 8 px apart, so a label never reads as the
+                            // value above it. A folder not known yet shows neither its label nor an empty line.
+                            FText { objectName: "reviewComfyLabel"; visible: !!s.review.comfy; text: t("Creations and media", "作品和素材"); color: theme.muted; font.pixelSize: theme.micro + 1 }
+                            FText { objectName: "reviewComfy"; visible: !!s.review.comfy; text: s.review.comfy; font.pixelSize: theme.micro + 1; Layout.fillWidth: true; elide: Text.ElideMiddle; maximumLineCount: 1; wrapMode: Text.NoWrap }
+                            FText { objectName: "reviewEngineLabel"; visible: !!s.review.engine; text: "FreeVideo"; color: theme.muted; font.pixelSize: theme.micro + 1; Layout.topMargin: win.narrow && !!s.review.comfy ? 8 : 0 }
+                            FText { objectName: "reviewEngine"; visible: !!s.review.engine; text: s.review.engine; font.pixelSize: theme.micro + 1; Layout.fillWidth: true; elide: Text.ElideMiddle; maximumLineCount: 1; wrapMode: Text.NoWrap }
                         }
-                        Rectangle { Layout.fillWidth: true; height: 1; color: theme.border }
+                        Rectangle { visible: !!(s.review.comfy || s.review.engine); Layout.fillWidth: true; height: 1; color: theme.border }
                         ColumnLayout {
                             objectName: "replaceModels"
                             visible: s.review.replace_models.length > 0; Layout.fillWidth: true; spacing: 8
@@ -1719,7 +1734,7 @@ ApplicationWindow {
                 FButton { visible: s.busy && !s.cleanup.busy && !s.stopping; text: t("Cancel", "取消"); onClicked: backend.action("stop", false) }
                 FButton { objectName: win.narrow ? "" : "launchInstalledButton"; visible: updateFirst && s.retry_kind !== "launch"; flat: true; text: t("Launch current version", "启动当前版本"); onClicked: backend.action("primary", accepted) }
                 FButton {
-                    objectName: win.narrow ? "" : "primaryButton"; primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard && !deviceCheck; implicitWidth: Math.max(160, contentItem.implicitWidth+40); implicitHeight: theme.heightLg; waiting: !!s.setup_job_wait
+                    objectName: win.narrow ? "" : "primaryButton"; visible: !noRetryCard; primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard && !deviceCheck; implicitWidth: Math.max(160, contentItem.implicitWidth+40); implicitHeight: theme.heightLg; waiting: !!s.setup_job_wait
                     text: s.setup_pending ? s.setup_wait_text : s.busy ? t("Working…", "正在处理…") : primaryText()
                     enabled: !s.busy && !s.setup_pending && !needsRuntime && !(s.page === "launcher" && s.needs_consent && !accepted)
                              && !(s.page === "progress" && s.status === "review" && !s.retry_kind && (!accepted || !!s.error))
@@ -1754,7 +1769,7 @@ ApplicationWindow {
                     visible: updateFirst && s.retry_kind !== "launch"; flat: true; text: t("Launch current version", "启动当前版本"); onClicked: backend.action("primary", accepted)
                 }
                 FButton {
-                    id: primaryButton; objectName: win.narrow ? "primaryButton" : ""
+                    id: primaryButton; objectName: win.narrow ? "primaryButton" : ""; visible: !noRetryCard
                     anchors.right: parent.right; y: narrowActions.twoRows ? parent.height - height - 10 : (parent.height - height) / 2
                     primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard && !deviceCheck
                     leftPadding: 12; rightPadding: 12

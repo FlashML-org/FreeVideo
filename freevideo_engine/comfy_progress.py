@@ -460,13 +460,13 @@ def own_queue(server):
 
 
 def preview_style():
-    """How the preview while generating is shown (see preview_style.py); the default sheet when unreadable."""
+    """How the preview while generating is shown (see preview_style.py); the default auto when unreadable."""
     try:
         from .comfy_bridge import installation_root
         from .preview_style import read
         return read(installation_root())
     except Exception:
-        return dict(style='sheet', chosen=False)
+        return dict(style='auto', chosen=False)
 
 
 def register():

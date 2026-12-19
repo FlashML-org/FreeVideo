@@ -2053,7 +2053,7 @@ class Jobs:
                     memory=row['error'].get('memory'), image_stage=row['error'].get('stage'),
                     other_usage=row['error'].get('other_usage'))
             else:
-                result['error'] = dict(result['error'], **errors.reasons(row['error']))
+                result['error'] = dict(result['error'], **errors.reasons(row['error'], kind=row['kind']))
                 report_id = row['error'].get('report_id')
                 if isinstance(report_id, str) and re.fullmatch(r'[a-f0-9]{32}', report_id):
                     result['error']['report_id'] = report_id

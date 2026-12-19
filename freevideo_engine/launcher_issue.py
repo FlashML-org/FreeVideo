@@ -16,7 +16,8 @@ MAX_PROBLEM = 600
 MAX_REPORT = 2500
 # The update failure card: the report page carries the last lines of the per-source failure log.
 UPDATE_TITLES = ('Update', '更新')
-UPDATE_SOURCE_LINES = 5
+# Ten: a finished download also writes a line (launcher_update.fetch), the failures before it stay in view.
+UPDATE_SOURCE_LINES = 10
 UPDATE_SOURCE_LINE_CHARS = 240
 # IPv4 first (so ::ffff:192.0.2.1 leaves no part of the address), then IPv6 in the full form (four groups or more,
 # so a time such as 23:00:00 stays) and in the compressed form (::).

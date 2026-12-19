@@ -996,8 +996,14 @@ class Controller:
             return False
 
     def needs_update_first(self):
-        """Whether the installed FreeVideo is one that ran inside ComfyUI: it opens only once this version is installed."""
-        return bool(self.selection) and not installed_files.runs_alone(self.selection['source'])
+        """Whether the installed FreeVideo opens only once this version is installed: one that ran inside ComfyUI, or
+        a folder an interrupted update left with modules of two versions (source_damaged). The update writes this
+        version's whole source to a fresh folder before the page starts."""
+        if not self.selection:
+            return False
+        from .desktop_runtime import source_damaged
+        source = self.selection['source']
+        return not installed_files.runs_alone(source) or source_damaged(source, self.source)
 
     def _launch(self, values):
         if not self.restore(values):
@@ -1460,7 +1466,7 @@ class Controller:
             saved = selected.get('python') or page_environment.base_python(engine)
             if saved and io_path(saved).is_file():
                 return saved
-            raise ValueError('Python is missing from this installation. Use Repair in the launcher settings to restore it.')
+            raise ValueError(PAGE_PREPARE_FAILED % ('missing', 'Python is missing from this installation.'))
         ready = page_environment.python(engine, current=True)
         if ready:
             return ready

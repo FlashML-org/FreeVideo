@@ -37,7 +37,8 @@ OWN_BUSY_DETAIL = ('FreeVideo is {task}. Try again when it finishes.', 'FreeVide
 IMAGE_PACK_FAILURES = {
     'disk_space': ('Not enough disk space to install the image model.', '磁盘空间不足，无法安装图像模型。'),
     'offline': ('The network is unavailable; the image model could not be downloaded.', '网络不通，无法下载图像模型。'),
-    'source_failed': ("The image model download didn't finish. Check your network and try again.", '图像模型未能下载完成，请检查网络后重试。'),
+    'source_failed': ('The image model could not be downloaded completely. Click "Retry"; the part already downloaded is kept.',
+                      '图像模型未能下载完成。请点“重试”，已下载的部分会保留。'),
     'integrity_failed': ('The image model files are incomplete or damaged. Repair them in the launcher.', '图像模型文件不完整或已损坏，请在启动器里修复。'),
     'write_failed': ('The image model files are in use or cannot be written or deleted. Close programs that may be using them (for example an antivirus scan), check that the model folder can be written to, then try again.',
                      '图像模型文件被占用，或无法写入／删除。请关闭可能正在使用它们的程序（例如杀毒软件扫描），确认模型文件夹可以写入，然后重试。'),
@@ -61,10 +62,10 @@ IMAGE_PACK_FAILURES = {
 }
 
 
-VERSION_INCOMPLETE = ('{version} is no longer complete on this computer, so FreeVideo cannot switch to it.',
-                      '{version} 在本机已不完整，无法切换。')
-VERSION_INCOMPLETE_UNNAMED = ('That version is no longer complete on this computer, so FreeVideo cannot switch to it.',
-                              '这个版本在本机已不完整，无法切换。')
+VERSION_INCOMPLETE = ('FreeVideo could not download {version} again, so the current version is unchanged. Try switching again later.',
+                      '未能重新下载 {version}，当前版本保持不变。请稍后再切换一次。')
+VERSION_INCOMPLETE_UNNAMED = ('FreeVideo could not download that version again, so the current version is unchanged. Try switching again later.',
+                              '未能重新下载这个版本，当前版本保持不变。请稍后再切换一次。')
 
 
 def _busy_chain(error):
@@ -124,9 +125,8 @@ def image_pack_error_code(error):
 # A file the video install shares differs from the tested version, shown where there is no Repair button (the picture
 # page): the file and how it is renamed are on the confirmation page, so this says only where to go.
 SHARED_MISMATCH_ELSEWHERE = (
-    'A model file differs from the tested version and was left unchanged. '
-    'Select "Repair" in the launcher under Settings > Environment and confirm.',
-    '一个模型文件与测试过的版本不同，这次没有改动它。请在启动器“设置 → 环境”中点击“修复”并确认。')
+    'A model file needs to be downloaded again, and FreeVideo could not finish it. Click "Retry".',
+    '一个模型文件需要重新下载，FreeVideo 未能完成。请点“重试”。')
 # A portable (offline package) installation has no Repair in its launcher.
 SHARED_MISMATCH_PORTABLE = (
     'A model file differs from the tested version and was left unchanged. '
@@ -198,8 +198,6 @@ IMAGE_PACK_WRITE_NEXT = {
            '请关闭可能正在使用模型文件的程序（例如杀毒软件扫描），确认模型文件夹可以写入，然后重试。'),
 }
 # FreeVideo's own check after curl 23 made a file it could not delete again (image_pack._write_answer).
-IMAGE_PACK_WRITE_CHECK_LEFT = ('While checking, FreeVideo left an empty file, {file}; you can delete it.',
-                               'FreeVideo 检查时留下了一个空文件 {file}，可以删除。')
 # What is kept, where a retry continues from it.
 IMAGE_PACK_WRITE_KEPT = {
     'download': ('The downloaded part is kept, and the download resumes from it when you try again.',
@@ -289,17 +287,12 @@ def image_pack_write_text(write, *, zh=False):
     language = 1 if zh else 0
     kind = _write_answer_kind(write)
     said = []
-    if write.get('file'):
-        said.append(('文件：' if zh else 'file: ') + write['file'])
+    # The card does not name the file (the report does): a person gets what happened and what to do.
     answer = []
     if kind:
         answer.append(IMAGE_PACK_WRITE_ANSWERS[kind][language])
-    if write.get('errno'):
-        answer.append(write['errno'])
-    if write.get('winerror') is not None:
-        answer.append(('Windows 错误 %d' if zh else 'Windows error %d') % write['winerror'])
-    if not answer and write.get('curl'):
-        answer.append(('curl 错误 %d' if zh else 'curl error %d') % write['curl'])
+    # The codes the system answered (errno name, Windows error, curl's exit) are not on the card: only the plain reason,
+    # and no bracket at all when there is none; the codes go to the report (image_pack_report_line).
     if answer:
         said.append(('原因：' if zh else 'reason: ') + (('，' if zh else ', ').join(answer)))
     text = IMAGE_PACK_WRITE_STEPS[write.get('step')][language]
@@ -309,8 +302,6 @@ def image_pack_write_text(write, *, zh=False):
     kept = IMAGE_PACK_WRITE_KEPT['kept_new' if write.get('kept_new') else write.get('step')] \
         if write.get('kept_new') or write.get('step') in IMAGE_PACK_WRITE_KEPT else None
     parts = [text, IMAGE_PACK_WRITE_NEXT[kind][language]] + ([kept[language]] if kept else [])
-    if write.get('check_left'):
-        parts.append(IMAGE_PACK_WRITE_CHECK_LEFT[language].replace('{file}', write['check_left']))
     return ('' if zh else ' ').join(parts)
 
 
@@ -380,8 +371,8 @@ def sampling_table_failure(value, *, zh=False):
         else:
             title = '“%s”尚未下载' % QUALITY_LEVELS[index][1]
             what = '这一档需要的文件'
-        detail = ('这次生成要先下载%s（约 %s），但未能下载完成。'
-                  '请确认网络连接后再生成一次，FreeVideo 会自动下载。') % (what, size)
+        detail = ('这次生成要先下载%s（约 %s），FreeVideo 已自动重试一次，仍未能下载完成。'
+                  '请检查网络连接后再生成一次。') % (what, size)
         if available:
             detail += '也可以改用已经可以使用的%s档。' % available
     else:
@@ -391,8 +382,8 @@ def sampling_table_failure(value, *, zh=False):
         else:
             title = "The %s quality level's sampling table is not downloaded yet" % QUALITY_LEVELS[index][0]
             what = "that level's sampling table"
-        detail = ('This video first needs %s (about %s), and it could not be downloaded this time. '
-                  'Check the network connection and generate again; FreeVideo downloads it automatically.') % (what, size)
+        detail = ('This video first needs %s (about %s). FreeVideo tried the download again by itself, and it still did not finish. '
+                  'Check the network connection, then generate again.') % (what, size)
         if available:
             detail += ' You can also switch to a quality level that is already available: %s.' % available
     return dict(kind='sampling-table', title=title, detail=detail, action='')
@@ -718,16 +709,11 @@ PLACE_RULES = (
 )
 
 
-from .model_repair import (UNCHANGED as MODEL_UNCHANGED, OFFLINE as MODEL_OFFLINE, BUSY as MODEL_BUSY,  # noqa: E402
-                           FIRST_INSTALL as MODEL_FIRST_INSTALL, CHANGED_WHY, CHANGED_WAYS)
+from .model_repair import CHANGED_WHY, CHANGED_WAYS  # noqa: E402
 
 
 def _joined(head, tail):
     return tuple(first + (' ' if zh == 0 else '') + rest for zh, (first, rest) in enumerate(zip(head, tail)))
-
-
-def _model_unchanged(tail):
-    return _joined(MODEL_UNCHANGED, tail)
 
 
 
@@ -752,14 +738,22 @@ RESTORE_UNCONFIRMED = ('The previous version could not be confirmed as restored,
 _BUNDLED_TAIL = ('The portable package cannot be repaired in one step. ' + _EXTRACT[0], '整合包版不能一键修复。' + _EXTRACT[1])
 _OFFLINE_TAIL = ('An imported offline environment cannot be repaired in one step. ' + _IMPORT[0],
                  '离线导入的运行环境不能一键修复。' + _IMPORT[1])
+# A model file that differs from the tested one and that FreeVideo could not repair by itself: one sentence and one key,
+# without the file name, its path or the package it comes from.
+MODEL_INCOMPLETE = ('A model file is incomplete, and FreeVideo could not repair it automatically.',
+                    '有一个模型文件不完整，FreeVideo 未能自动修复。')
+MODEL_MISMATCH_RETRY = _joined(MODEL_INCOMPLETE, ('Click "Retry launch"; if it still appears, use "Repair" in the launcher settings.',
+                                                  '请点“重试启动”；如果仍然出现，请在启动器设置中使用“修复”。'))
 WITHOUT_REPAIR = {
-    # A model file that differs from the tested one; FreeVideo leaves it in place.
+    'page-files-missing': dict.fromkeys(('busy', 'bundled', 'offline', 'none'), ('', '')),
     'model-mismatch': dict(
-        busy=_model_unchanged(MODEL_BUSY),
-        bundled=_model_unchanged(('The portable package cannot switch back in one step. ' + _EXTRACT[0],
-                                  '整合包版不能一键换回。' + _EXTRACT[1])),
-        offline=_model_unchanged(MODEL_OFFLINE),
-        none=MODEL_FIRST_INSTALL),
+        busy=_joined(MODEL_INCOMPLETE, ('When the current task ends, use "Repair" in the launcher settings.',
+                                        '当前任务结束后，请在启动器设置中使用“修复”。')),
+        bundled=_joined(MODEL_INCOMPLETE, ('Extract the portable package again into a new folder and start FreeVideo from there.',
+                                           '请把整合包重新解压到一个新文件夹，再从新文件夹启动 FreeVideo。')),
+        offline=_joined(MODEL_INCOMPLETE, ('On the launcher\'s "Models" page, select "Offline packages" and import the offline package again.',
+                                           '请在启动器“模型”页选择“离线包安装”，重新导入离线包。')),
+        none=_joined(MODEL_INCOMPLETE, ('Click "Retry installation".', '请点“重试安装”。'))),
     # Confirmed, then something changed: setup stops.
     **{kind: dict(busy=_joined(CHANGED_WHY[why], CHANGED_WAYS['busy']),
                   **dict.fromkeys(('bundled', 'offline', 'none'), _joined(CHANGED_WHY[why], CHANGED_WAYS['none'])))
@@ -933,21 +927,17 @@ NO_CUDA_DEVICES_CARD = (
     ('Restart the computer and open FreeVideo again. Update the NVIDIA driver to version 580 or newer. '
      'On a laptop, make sure the NVIDIA graphics card is enabled and not switched off by the graphics mode of the laptop. '
      'If you are connected through Remote Desktop, open FreeVideo on the computer itself instead. Send us the report and we\'ll tune FreeVideo for your device.',
-     '请重启电脑后重新打开 FreeVideo。请将 NVIDIA 显卡驱动更新到 580 或更新版本。'
+     '请重启电脑后重新打开 FreeVideo。请将 NVIDIA 显卡驱动更新到 580 或以上版本。'
      '笔记本电脑请确认 NVIDIA 显卡已启用，没有被笔记本的显卡模式关闭。'
      '通过远程桌面连接时，请在这台电脑本机上打开 FreeVideo。把报告发给我们，我们会针对你的设备专门优化。'))
 
 
-# The variable names a list of devices, and one that matches none hides every card: the steps above cannot help then.
+# A setting on this computer that matches no device hides every card: the steps above cannot help then. The card does
+# not name the setting or its value; both stay in the log and the report.
 NO_CUDA_DEVICES_HIDDEN = (
-    ('The environment variable CUDA_VISIBLE_DEVICES is set to "{value}" and hides every graphics card from CUDA. '
-     'Remove it from the environment variables of the system, then open FreeVideo again. Send us the report and we\'ll tune FreeVideo for your device.',
-     '已设置环境变量 CUDA_VISIBLE_DEVICES，值为“{value}”，它把所有显卡都对 CUDA 隐藏了。'
-     '请在系统的环境变量中删除它，然后重新打开 FreeVideo。把报告发给我们，我们会针对你的设备专门优化。'),
-    ('The environment variable CUDA_VISIBLE_DEVICES is set to an empty value and hides every graphics card from CUDA. '
-     'Remove it from the environment variables of the system, then open FreeVideo again. Send us the report and we\'ll tune FreeVideo for your device.',
-     '已设置环境变量 CUDA_VISIBLE_DEVICES，值为空，它把所有显卡都对 CUDA 隐藏了。'
-     '请在系统的环境变量中删除它，然后重新打开 FreeVideo。把报告发给我们，我们会针对你的设备专门优化。'))
+    'A setting on this computer hides every graphics card from FreeVideo, and FreeVideo could not bypass it automatically. '
+    'Send us the report and we\'ll tune FreeVideo for your device.',
+    '这台电脑上的一项设置把所有显卡都对 FreeVideo 隐藏了，FreeVideo 未能自动绕过它。把报告发给我们，我们会针对你的设备专门优化。')
 
 
 def _no_cuda_devices_card(summary, zh):
@@ -955,10 +945,10 @@ def _no_cuda_devices_card(summary, zh):
     found = re.search(r'NVIDIA driver ([\w.]+) \(([^)]*)\)', summary)
     seen = fill(DETECTED_DRIVER[zh], dict(model=found[2], version=found[1])) + '\n' if found else ''
     # The launcher's own check names the variable it saw and whether the driver shows a card without it; the Torch
-    # sentence in a log does neither. The value may hold spaces ("0, 1"): it runs to the closing bracket of the line.
+    # sentence in a log does neither. The card says neither the name nor the value.
     hidden = re.search(r'^CUDA devices: .*CUDA_VISIBLE_DEVICES (.+)\)[ \t\r]*$', summary, re.M)
     if hidden and hidden[1] != 'unset' and re.search(r'^CUDA devices without CUDA_VISIBLE_DEVICES: [1-9]', summary, re.M):
-        steps = NO_CUDA_DEVICES_HIDDEN[1][zh] if hidden[1] == 'empty' else fill(NO_CUDA_DEVICES_HIDDEN[0][zh], dict(value=hidden[1][:60]))
+        steps = NO_CUDA_DEVICES_HIDDEN[zh]
     return dict(title=title, detail=seen + cause + '\n' + steps, action='', kind='gpu-no-cuda-devices')
 
 
@@ -1069,17 +1059,17 @@ UNSUPPORTED_VENDOR = (
 DRIVER_FOR_LISTED_CARD = (
     ('No driver is installed for the NVIDIA graphics card', 'NVIDIA 显卡未安装驱动'),
     ('Install the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry installation".',
-     '请安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。'),
+     '请安装 580 或以上版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。'),
     ('Install the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry launch".',
-     '请安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试启动”。'))
+     '请安装 580 或以上版本的 NVIDIA 显卡驱动，重启电脑后点击“重试启动”。'))
 
 # Windows lists the card under the model name its NVIDIA driver wrote, so a driver is installed, yet none answers.
 DRIVER_NOT_WORKING = (
     ('The NVIDIA graphics driver is not working', 'NVIDIA 显卡驱动未正常工作'),
     ('Reinstall the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry installation".',
-     '请重新安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。'),
+     '请重新安装 580 或以上版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。'),
     ('Reinstall the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry launch".',
-     '请重新安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试启动”。'))
+     '请重新安装 580 或以上版本的 NVIDIA 显卡驱动，重启电脑后点击“重试启动”。'))
 
 
 def card_text(card, zh, launch=False):
@@ -1121,9 +1111,8 @@ SOURCE_PROXY_FROM = {'proxy from environment variables': ('proxy environment var
                      'proxy from system settings': ('system proxy', '系统代理'),
                      'proxy from Git settings': ('Git proxy setting', 'Git 代理设置')}
 # Every try through the current connection failed reaching a proxy on this computer itself: nothing listens there.
-PROXY_NOT_RUNNING = ('The proxy set on this computer does not respond and may not be running. Start the program that provides it, '
-                     'then try again.',
-                     '这台电脑设置的代理没有响应，可能未在运行。请先启动提供这个代理的程序，然后重试。')
+PROXY_NOT_RUNNING = ('FreeVideo could not connect to the network. Check the network connection, then click "Retry".',
+                     'FreeVideo 无法连接网络。请检查网络连接后点“重试”。')
 _LOCAL_PROXY = re.compile(r'\b(?:via|connect to) \[?(?:127(?:\.\d{1,3}){3}|localhost|::1)\]?(?![\w.-])', re.I)
 SOURCE_CUSTOM = ('custom source', '自定义源')
 SOURCE_CARD_LINES = 6
@@ -1189,7 +1178,7 @@ NVIDIA_DEVICE_CARDS = {
     'failed': (
         ('The NVIDIA graphics driver is not working', 'NVIDIA 显卡驱动未正常工作'),
         ('Reinstall the NVIDIA driver, version 580 or newer, restart the computer, then click "Retry installation".',
-         '请重新安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。')),
+         '请重新安装 580 或以上版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。')),
     'absent': (
         ('The NVIDIA graphics card is not available right now', 'NVIDIA 显卡当前不可用'),
         ('Windows does not detect the NVIDIA graphics card right now. If the computer maker\'s control app sets a graphics '
@@ -1216,7 +1205,7 @@ DETECTED_DRIVER = ('Detected: {model}, driver {version}', '检测到：{model}�
 DETECTED = ('Detected: {model}', '检测到：{model}')
 DETECTED_TWO = ('Detected: {first}, {second}', '检测到：{first}、{second}')
 INSTALLED_DRIVER = ('Installed driver: {version}', '当前驱动版本：{version}')
-VALUE_LINES = (DETECTED_DRIVER, DETECTED, DETECTED_TWO, INSTALLED_DRIVER, NO_CUDA_DEVICES_HIDDEN[0])
+VALUE_LINES = (DETECTED_DRIVER, DETECTED, DETECTED_TWO, INSTALLED_DRIVER)
 # A card found only in the PCI list has no model name: the line names it in words of the interface language.
 DETECTED_NVIDIA = ('Detected: NVIDIA graphics card', '检测到：NVIDIA 显卡')
 
@@ -1258,7 +1247,7 @@ START_FAILED_TITLE = ('FreeVideo could not start', 'FreeVideo 未能启动')
 # FreeVideo's own files for its page could not be prepared after every automatic repair (comfy_launcher_runtime
 # PAGE_PREPARE_FAILED; the kind is page_environment.failure_kind). One sentence and the Retry launch key: no package,
 # path or cause on the card, those stay in the details and the report.
-PAGE_PREPARE_FAILED = re.compile(r'^FreeVideo could not prepare its files \((disk|permission|network|other)\)\.')
+PAGE_PREPARE_FAILED = re.compile(r'^FreeVideo could not prepare its files \((disk|permission|network|other|missing)\)\.')
 PAGE_CARDS = {
     'disk': ('The disk is full, so FreeVideo could not finish preparing its files. Free some space and choose Retry launch; '
              'files already downloaded are kept.',
@@ -1273,28 +1262,22 @@ PAGE_CARDS = {
               'problem to send a diagnostic report.',
               'FreeVideo 未能准备好所需的文件。请点“重试启动”；如果仍然出现，请点“提交问题”发送诊断报告。'),
 }
+# The installation's own Python is gone (the offline package path): where Repair can run, the card offers it and says so;
+# where it cannot, the same sentence as any other preparation failure.
+PAGE_MISSING_REPAIR = ('FreeVideo could not prepare the files it needs. Click "Repair".',
+                       'FreeVideo 未能准备好所需的文件。请点“修复”。')
 # A start that ended with no output even in a launcher opened afresh (launcher_session._recover_silent_start): one sentence.
 SILENT_START_CARD = ('FreeVideo has already tried once more and still could not start. Click "Retry launch"; if this happens again, click "Report a problem".', 'FreeVideo 已自动重试一次，仍未能启动。请点“重试启动”；如果仍然出现，请点“提交问题”。')
 
 # Starting an installed or offline FreeVideo: the launcher's button is "Retry launch", not "Retry installation".
 LAUNCH_ACTIONS = {
-    'gpu-driver-old': ('Update the NVIDIA driver to version 580 or newer, restart the computer, then click "Retry launch".',
-                       '请将 NVIDIA 显卡驱动更新到 580 或更新版本，重启电脑后点击“重试启动”。'),
+    # The card has no retry key: its driver page opens NVIDIA's site and the window checks again when it comes back.
+    'gpu-driver-old': ('Click "Open driver download page" and update the NVIDIA driver to version 580 or newer. When you come back to this window, FreeVideo checks again by itself.',
+                       '请点“打开驱动下载页”，将 NVIDIA 显卡驱动更新到 580 或以上版本。回到这个窗口后，FreeVideo 会自动重新检查。'),
     'gpu-driver-missing': ('If this computer has an NVIDIA graphics card, install NVIDIA driver 580 or newer, '
                            'restart the computer, then click "Retry launch".',
-                           '如果这台电脑有 NVIDIA 显卡，请安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试启动”。'),
+                           '如果这台电脑有 NVIDIA 显卡，请安装 580 或以上版本的 NVIDIA 显卡驱动，重启电脑后点击“重试启动”。'),
 }
-
-# The installation check found the problem before anything was installed: the launcher stays on the check and its button is
-# "Check again". The check is not kept, so after a restart the launcher opens on another page; {button} is that page's
-# button (Session.restart_button), filled in after the sentence is translated.
-CHECK_ACTIONS = {
-    'gpu-driver-old': ('Update the NVIDIA driver to version 580 or newer, then click "Check again". If the computer has '
-                       'restarted, open FreeVideo and click "{button}".',
-                       '请将 NVIDIA 显卡驱动更新到 580 或更高版本，然后点击“重新检查”。如果电脑已经重启，请打开 FreeVideo，'
-                       '再点击“{button}”。'),
-}
-
 
 # A setup that was stopped is no failure: this launcher stopped it (the Stop button, or closing the launcher), Windows signed
 # out or shut down, or something else sent it a stop signal. Completed files are kept and "Check & resume" continues.
@@ -1322,7 +1305,7 @@ def setup_stopped(text):
 
 
 def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_repair=False, repairs_page=False,
-                      unavailable='none', model_package='', exception=None, launch=False, check=False, reuse_folders=(), crowded_folder='', offline=False):
+                      unavailable='none', model_package='', exception=None, launch=False, reuse_folders=(), crowded_folder='', offline=False):
     """Short guidance for known failures; callers retain the full error separately.
 
     other_disk: the launcher can offer another disk with enough room (macOS).
@@ -1417,18 +1400,12 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         title = PYTHON_FILE_BLOCKED_TITLE.get(reason, PYTHON_FILE_BLOCKED_TITLE['default'])
         return dict(title=title[zh], detail=PYTHON_FILE_BLOCKED[reason][zh] + '\n' + PYTHON_FILE_BLOCKED_NEXT[reason][zh],
                     action='', kind='python-file-blocked', reason=reason)
-    from .model_repair import MISMATCH, MISMATCH_PATH, FAILURE_TITLE, FAILURE, CHANGED_TITLE, CHANGED_REPAIR
+    from .model_repair import MISMATCH, FAILURE_TITLE, CHANGED_TITLE, CHANGED_REPAIR
     mismatches = re.findall(MISMATCH + r': ([^\r\n]+)', text)
     bundled_models = re.findall(r'Bundled (?:file failed verification|model file has incorrect size): (models/[^\r\n]+)', summary)
     if mismatches or bundled_models:
-        from .offline_packages import pack_title
-        paths = re.findall(MISMATCH_PATH + r': ([^\r\n]+)', text)
-        path = bundled_models[-1] if bundled_models else paths[-1] if paths else 'models/encoder/' + mismatches[-1]
-        file = path.replace('\\', '/').split('/')[-1] if bundled_models else mismatches[-1]
         rows = WITHOUT_REPAIR['model-mismatch']
-        action = (FAILURE[zh].format(file=file, entry='修复' if zh else 'Repair') if can_repair else
-                  rows.get(unavailable, rows['none'])[zh].format(
-                      file=file, package=pack_title(path, zh) if bundled_models else model_package or pack_title(path, zh)))
+        action = MODEL_MISMATCH_RETRY[zh] if can_repair else rows.get(unavailable, rows['none'])[zh]
         failure = dict(title=FAILURE_TITLE[zh], detail='', kind='model-mismatch', action=action)
         if not can_repair and unavailable in ('offline', 'bundled'):
             # The way out is by hand (import again, or extract again): retrying the start does not help.
@@ -1470,6 +1447,10 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                     action='重新检查' if zh else 'Check again')
     found = PAGE_PREPARE_FAILED.match(text)
     if found:
+        if found.group(1) == 'missing':
+            # Repair is on this card only where the launcher can run it (REPAIR_KINDS); elsewhere the general sentence.
+            detail = (PAGE_MISSING_REPAIR if can_repair else PAGE_CARDS['other'])[zh]
+            return dict(title=START_FAILED_TITLE[zh], detail=detail, action='', kind='page-files-missing')
         return dict(title=START_FAILED_TITLE[zh], detail=PAGE_CARDS[found.group(1)][zh], action='', kind='page-files')
     # A block by Windows' application control is not a missing file: its own card applies (rules below).
     if text.startswith('FreeVideo could not start.') and not _stopped_on_application_control(summary):
@@ -1621,7 +1602,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
          ('No NVIDIA driver was found', '未找到 NVIDIA 显卡驱动'),
          ('If this computer has an NVIDIA graphics card, install NVIDIA driver 580 or newer, '
           'restart the computer, then click "Retry installation".',
-          '如果这台电脑有 NVIDIA 显卡，请安装 580 或更新版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。')),
+          '如果这台电脑有 NVIDIA 显卡，请安装 580 或以上版本的 NVIDIA 显卡驱动，重启电脑后点击“重试安装”。')),
         # Setup reports an unsupported card and an old driver together; the first match is shown, and
         # a driver update cannot help a card below the hardware floor, so that card comes first.
         (r'CUDA_ARCH_UNSUPPORTED', 'gpu-architecture',
@@ -1631,10 +1612,16 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
           'memory, and a driver update cannot change it.',
           'FreeVideo 需要 NVIDIA RTX 30 系列或更新的显卡（含同代专业卡），或 Apple 芯片的 Mac（预览版）。'
           '这一要求与显存大小无关，更新驱动也无法改变。')),
+        # bootstrap.GPU_MEMORY_TOO_SMALL: not even the smallest video fits; a driver update would not help, so only the memory
+        # is said, and setup reports no driver line with it.
+        (r'This graphics card has \d+ GB of graphics memory, which is not enough for FreeVideo', 'gpu-memory',
+         ('Not enough graphics memory', '显存不足'),
+         ('This graphics card has {size} of graphics memory; FreeVideo needs at least 8 GB.',
+          '这张显卡只有 {size} 显存，FreeVideo 至少需要 8 GB。')),
         (r'NVIDIA driver(?: [\w.]+)?(?: \([^)]*\))? is older than 580', 'gpu-driver-old',
          ('The NVIDIA driver is too old', 'NVIDIA 显卡驱动版本过低'),
-         ('Update the NVIDIA driver to version 580 or newer, restart the computer, then click "Retry installation".',
-          '请将 NVIDIA 显卡驱动更新到 580 或更新版本，重启电脑后点击“重试安装”。')),
+         ('Click "Open driver download page" and update the NVIDIA driver to version 580 or newer. When you come back to this window, FreeVideo checks again by itself.',
+          '请点“打开驱动下载页”，将 NVIDIA 显卡驱动更新到 580 或以上版本。回到这个窗口后，FreeVideo 会自动重新检查。')),
         (r"GPU detection failed\. nvidia-smi: .*(?:exit status 9|couldn.t communicate)|cuInit failed", 'gpu-driver-not-loaded',
          ('The NVIDIA driver is installed but not running', 'NVIDIA 显卡驱动已安装但未运行'),
          ('Restart the computer, then click "Retry installation". If it still fails after the restart, reinstall the NVIDIA driver.',
@@ -1768,12 +1755,12 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         # older retained error does not, and then the card names none.
         free = re.search(r'At least ([\d.]+) GiB of RAM must be free', text)
         if free:
-            action = ('Close other applications until at least %s GiB of RAM is free, then click "Retry installation". Downloaded files are retained.' % free.group(1),
-                      '请关闭其他程序，直到至少有 %s GiB 内存空闲，然后点击“重试安装”。已下载的文件会保留。' % free.group(1))
+            action = ('Close other applications until at least %s GB of memory is free; installation will continue by itself. Downloaded files are kept.' % free.group(1),
+                      '请关闭其他程序，空出至少 %s GB 内存，安装会自动继续。已下载的文件会保留。' % free.group(1))
         else:
-            action = ('Close other applications to free memory, then click "Retry installation". Downloaded files are retained.',
-                      '请关闭其他程序以空出内存，然后点击“重试安装”。已下载的文件会保留。')
-        return dict(title=('There is not enough free memory to continue installing', '可用内存不足，无法继续安装')[zh],
+            action = ('Close other applications to free memory; installation will continue by itself. Downloaded files are kept.',
+                      '请关闭其他程序以空出内存，安装会自动继续。已下载的文件会保留。')
+        return dict(title=('Not enough free memory; installation paused', '可用内存不足，安装已暂停')[zh],
                     detail='', action=action[zh], kind='memory-budget')
     # The Linux setup script names the missing basic tools and the command that installs them; without a terminal
     # that sentence is the whole next step, so it stays on the card with the command under it.
@@ -1798,8 +1785,6 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                 action = WITHOUT_REPAIR[kind].get(unavailable) or WITHOUT_REPAIR[kind].get('none', WITHOUT_REPAIR_NONE)
             if launch and kind in LAUNCH_ACTIONS:
                 action = LAUNCH_ACTIONS[kind]
-            elif check and kind in CHECK_ACTIONS:
-                action = CHECK_ACTIONS[kind]
             detail = ''
             if kind == 'gpu-driver-old':
                 version, model = re.search(r'NVIDIA driver(?: ([\w.]+))?(?: \(([^)]*)\))? is older than 580', text, re.I).groups()
@@ -1815,6 +1800,9 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                 # The launcher's failure card shows the action only when there is no detail, so the
                 # instruction goes under the detected driver instead of being hidden by it.
                 return dict(title=title[zh], detail=(detail + '\n' if detail else '') + action[zh], action='', kind=kind)
+            if kind == 'gpu-memory':
+                found = re.search(r'This graphics card has (\d+) GB of graphics memory', text)
+                return dict(title=title[zh], detail=fill(action[zh], dict(size='%s GB' % found[1])), action='', kind=kind)
             if kind == 'gpu-architecture':
                 # The card names the model only; its compute capability stays in the exported report.
                 found = re.search(r'\[CUDA_ARCH_UNSUPPORTED\]\s+(.+?)\s+\(SM\w+; compute capability ([\d.]+);', text)
@@ -2349,6 +2337,7 @@ def generation_failure(run, exit_code=None, *, repair=None, own_holders=()):
     encoder_missing = missing_encoder('\n'.join(lines))
     if encoder_missing:
         lines.insert(1, 'ENCODER_MODEL_MISSING: The encoder model file is missing. ' + REPAIR_MARK)
+    # Model files a run could not download again (MODEL_FILES_MISSING) have their own card, with Retry: no Repair line.
     manifest_missing = 'MODEL_MANIFEST_MISSING:' in '\n'.join(lines)
     if manifest_missing:
         # A portable installation has no Repair; its package is extracted again.

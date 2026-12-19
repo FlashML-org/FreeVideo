@@ -192,6 +192,9 @@ class EngineExecutor:
                       client=((extra or {}).get('extra_pnginfo') or {}).get('freevideo_agent', {}).get('client'))
         if isinstance(extra, dict) and extra.get('client_id'):
             record['client'] = extra['client_id']
+        if isinstance(extra, dict):
+            from .. import page_state
+            record['page'] = page_state.clean(extra.get('freevideo_page'))
         if named:
             agent = str(record['client'] or '').startswith('agent:')
             record['job'] = dict(id=run_id, origin='agent' if agent else 'page')
@@ -395,7 +398,8 @@ class EngineExecutor:
     def _execute(self, record):
         host = EngineHost(self, record)
         try:
-            with job_record.naming(record.get('job')):
+            from .. import page_state
+            with job_record.naming(record.get('job')), page_state.during(record.get('page')):
                 done = self._run(dict(record['inputs'], chain=self._chain(record)), host)
         except BaseException as error:   # noqa: BLE001 - every run ends with a reason
             cancelled = record['cancel'].is_set() or isinstance(error, KeyboardInterrupt) or \

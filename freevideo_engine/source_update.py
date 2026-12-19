@@ -99,15 +99,14 @@ def try_download(candidate, home, token='', *, progress=None, cancel=None, langu
         sources = {'github': update.asset_url('v' + candidate['product_version'], delta['name']),
                    'mirror': update.mirror_url('releases/v' + candidate['product_version'] + '/' + delta['name'])}
         candidates = [(name, sources[name]) for name in update.source_order(language)]
-        def report(done, total, speed):
+        def report(done, total, speed, switching=False):
             cancelled()
             if progress:
-                progress(dict(done=done, total=total, bytes_per_second=speed,
+                progress(dict(done=done, total=total, bytes_per_second=speed, **({'switching': True} if switching else {}),
                               remaining_seconds=(total-done)/speed if speed > 0 else 0))
-        network.download(candidates, target, delta['sha256'], report,
-                         network=dict(quiet=True, resource_check=cancelled), size=delta['bytes'],
-                         category='launcher-update', cycles=1, stall_seconds=update.UPDATE_STALL_SECONDS,
-                         low_speed_limit=0, validate_url=update._trusted_url)
+        # The same way as the full package: fastest source first, slow sources left with the bytes kept.
+        update.fetch(candidates, target, delta['sha256'], delta['bytes'], report, home, 'source-update',
+                     cancelled=cancelled)
         cancelled()
         folder = source.prepare(value, previous, bundle, current_source, target, home, base)
         cancelled()

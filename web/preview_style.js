@@ -1,9 +1,11 @@
-// How the preview while generating is shown: a still sheet of frames (default), or a loop of the video in progress.
+// How the preview while generating is shown: automatic (default; the creation page loops it, and shows four of its frames
+// when the loop would not be seen moving), always a loop of the video in progress, or always a still sheet of frames.
+// The phone page shows anything but the loop as the sheet.
 // The choice is kept by the server, so the desktop page and the phone page follow the same one. Whether the
 // first-time hint has been seen is each browser's own.
 const HINT_KEY = 'freevideo.preview-hint-seen';
 export const SHEET_FRAMES = 4;
-let style = 'sheet', chosen = false, loaded = false, loading = null;
+let style = 'auto', chosen = false, loaded = false, loading = null;
 const listeners = new Set();
 const notify = () => { for (const listener of [...listeners]) { try { listener(); } catch { /* A listener never blocks the others. */ } } };
 
@@ -12,15 +14,15 @@ export const previewChosen = () => chosen;
 export const previewStyleKnown = () => loaded;
 export function onPreviewStyle(listener) { listeners.add(listener); return () => listeners.delete(listener); }
 
-// The value as the server (or the phone's progress poll) gave it; anything else leaves the sheet.
+// The value as the server (or the phone's progress poll) gave it; anything else is the default auto.
 export function applyPreviewStyle(value, wasChosen = chosen) {
-    const next = value === 'loop' ? 'loop' : 'sheet';
+    const next = value === 'loop' || value === 'sheet' ? value : 'auto';
     const same = loaded && next === style && wasChosen === chosen;
     style = next; chosen = wasChosen === true; loaded = true;
     if (!same) notify();
 }
 
-// Reads the server's choice; a page that cannot reach it keeps the default sheet.
+// Reads the server's choice; a page that cannot reach it keeps the default auto.
 export function loadPreviewStyle(api) {
     loading ??= (async () => {
         try {

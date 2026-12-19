@@ -170,6 +170,28 @@ class VersionSwitchFailed(Exception):
         self.reason = reason
 
 
+def _recorded_source(selected):
+    """The engine source the installation in `selected` names now (installed_files.recorded), or None."""
+    engine = (selected or {}).get('engine') if isinstance(selected, dict) else None
+    if not engine:
+        return None
+    from . import installed_files
+    try:
+        return (installed_files.recorded(engine, selected.get('root')) or {}).get('source')
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def _running_overlay():
+    """The source-update folder this launcher runs on top of its executable, or None."""
+    try:
+        import freevideo_source_bootstrap
+        active = freevideo_source_bootstrap.ACTIVE
+        return str(active['folder']) if active else None
+    except (ImportError, KeyError, TypeError):
+        return None
+
+
 class Session:
     # A launcher started from an offline package (portable_launcher.PortableSession).
     bundled = False
@@ -196,9 +218,13 @@ class Session:
     update_force = False
     # Windows refused to start the downloaded launcher: how many times so far, when to try again, and the file.
     update_start_failures, update_start_retry_at, update_blocked_path = 0, 0., ''
-    engine_updating = engine_autoinstall = reload_expected = resume_pages = fresh_install_session = retry_continues = False
+    engine_updating = engine_autoinstall = reload_expected = resume_pages = fresh_install_session = retry_continues = resume_checked = False
+    resume_opened = None
     # #1493: started by an update hand-over; opened afresh by itself after a silent start; that start still to make; tried.
     handed_off = relaunched = relaunch_start = relaunch_tried = False
+    # #1505: a start ended because an environment's Python lost the interpreter it forwards to; its one repair was
+    # started; that repair's plan installs without a review.
+    lost_python_tried = lost_python_install = False
     # A page this launcher opened (it may still be open in the browser when FreeVideo starts again).
     page_opened = False
     # The controller's status and address when an engine update began (its inspection replaces the state): what a
@@ -317,6 +343,7 @@ class Session:
         from .page_check import PageCheck
         self.page_check = PageCheck()
         self.browser_opened = None
+        self.browser_direct = False   # the one direct start after a silent page (_tick_page_check)
         self.page_error = ''
         self.started = None
         self.closing = False
@@ -334,6 +361,9 @@ class Session:
         # 'check', 'launcher' or 'engine'. Other defaults are class attributes.
         self.update_snoozed = {}
         self.installed_versions = {}
+        # Before this start binds the engine to this build's source, the installation still names the source of the
+        # build that ran here last: on a build's first start that is where it came from (update_rollback.note_replaced).
+        replaced = _recorded_source(self.selected)
         if self.controller.restore(dict(saved, engine=self.form['engine'])):
             self.remember(self.controller.selection, persist=False)
             self.page = 'launcher'
@@ -363,6 +393,12 @@ class Session:
             self.updater.run('download', candidate)
         elif self.updater and not self.updater.busy:
             self.updater.run('check')
+        if self.updater and replaced and not smoke:
+            from . import update_rollback
+            try:
+                update_rollback.note_replaced(self.updater.root, self.updater.current, replaced)
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
         self.update_checked = time.monotonic()
         if self.updater and not smoke:
             # A restart from an explicit update finishes by updating the engine.
@@ -385,6 +421,58 @@ class Session:
             if (root / 'portable.json').is_file():
                 self.activate_offline(root)
         self.inspect_compatibility()
+
+    # An installation that Windows signing out or restarting stopped goes on by itself once the launcher is open again
+    # (the plan was agreed to before; completed files are kept and checked). A little after opening, so a computer just
+    # started is not asked for its disk and network at once.
+    RESUME_DELAY = 20.
+
+    def _resume_interrupted_setup(self):
+        if self.resume_checked:
+            return
+        if self.resume_opened is None:
+            self.resume_opened = time.monotonic()
+        if time.monotonic() - self.resume_opened < self.RESUME_DELAY:
+            return
+        self.resume_checked = True
+        if (self.smoke or self.page != 'progress' or self.saved_setup.get('status') != 'running'
+                or self.saved_setup.get('action') != 'install' or self.selected or self.task_busy()):
+            return
+        self.persist()
+        self.controller.run('inspect', self.setup_values(self.repair_request or self.form))
+        self.retry_continues = True
+        self.started = time.monotonic()
+    MEMORY_POLL = 5.
+    memory_polled, memory_tries, memory_request = 0., 0, None
+
+    def _continue_when_memory_is_free(self, row, busy):
+        """An installation that stopped on its memory budget waits as paused (the card says so) and goes on by itself once the
+        free memory it named is there: downloaded files are kept and the plan agreed to stands, as in a retry."""
+        if busy or self.smoke or self.memory_tries >= 5 or row.get('action') != 'install' or row.get('status') != 'failed':
+            self.memory_request = None
+            return
+        found = re.search(r'Installation crossed its RAM budget.*?At least ([\d.]+) GiB of RAM must be free',
+                          str(row.get('error') or ''), re.S)
+        # Only the request that stopped goes on: the card must still be what the person sees, and the form as it was.
+        request = json.dumps(self.form, sort_keys=True, default=str)
+        if not found or self.page != 'progress':
+            self.memory_request = None
+            return
+        if self.memory_request is None:
+            self.memory_request = request
+        if request != self.memory_request:
+            return
+        now = time.monotonic()
+        if now - self.memory_polled < self.MEMORY_POLL:
+            return
+        self.memory_polled = now
+        from .system import effective_available
+        if effective_available() >= float(found.group(1)) * 2**30:
+            self.memory_tries += 1   # a few times, so a budget the machine keeps missing does not loop
+            self.persist()
+            self.controller.run('inspect', self.setup_values(self.repair_request or self.form))
+            self.retry_continues = True
+            self.started = time.monotonic()
 
     def t(self, en, zh, values=None):
         """The interface text for a pair in the interface language ({name} placeholders filled from values)."""
@@ -1304,6 +1392,28 @@ class Session:
         return self.page == 'progress' and (self.offline_review_page is not None
                                             or self.importer.state.get('status') == 'review')
 
+    def recheck_driver(self):
+        """#1479: the old-driver card has no "Check again"; when the window comes back (perhaps from the driver's installer)
+        nvidia-smi is read once in the background. A driver new enough now retries (tick); an old one leaves the card as
+        it is, with nothing shown meanwhile."""
+        check = getattr(self, '_driver_check', None)
+        if check is not None and check.is_alive():
+            return
+
+        def read():
+            from .hardware import driver_reading, driver_too_old
+            reading = driver_reading()
+            self._driver_ready = isinstance(reading, tuple) and not driver_too_old(reading)
+        self._driver_check = threading.Thread(target=read, name='freevideo-driver-check', daemon=True)
+        self._driver_check.start()
+
+    def _retry_after_driver(self):
+        if not getattr(self, '_driver_ready', False):
+            return
+        self._driver_ready = False
+        if self.retry_kind() and not getattr(self.controller, 'busy', False):
+            self.action('retry')
+
     def nvidia_device_state(self):
         """device_status.nvidia_state, read again at most every few seconds: the view is built many times a second, and
         a card enabled in Device Manager meanwhile shows on the next reading."""
@@ -1363,33 +1473,6 @@ class Session:
             if self.page == 'progress':
                 return 'install'
         return ''
-
-    def restart_button(self):
-        """(English, Chinese) of the main button the launcher shows when it opens again after a restart, as Main.qml names
-        it: an installation it can open starts it; a kept installation run resumes; a new installation starts on its first
-        page, which asks for the environment package first when one is needed."""
-        if self.selected:
-            return ('Update & launch', '更新并启动') if self._engine_update_after_restart() else ('Launch FreeVideo', '启动 FreeVideo')
-        if self.saved_setup.get('status') in ('running', 'failed', 'cancelled'):
-            return ('Check & resume', '检查并继续')
-        if self.runtime_needed():
-            return ('Choose environment package', '选择运行环境包')
-        return ('Continue', '继续')
-
-    def _engine_update_after_restart(self):
-        """What engine_update_pending() will say when a restart has read the installation again: restore marks an
-        engine update when this launcher's source differs from the installed one, and an older bundle is never offered."""
-        source = (self.selected or {}).get('source')
-        if not source:
-            return False
-        from .desktop_runtime import matching_source
-        from .release_notes import older
-        try:
-            if matching_source(self.source, Path(source)):
-                return False
-        except (OSError, ValueError):
-            return False
-        return not older(self.stamped(self.source, self.bundled_identity)[1], self.stamped(source, self.engine_identity)[1])
 
     def cleanup_downloads(self, remove=False):
         if not self.can_manage() or self.updater and self.updater.busy:
@@ -1980,9 +2063,20 @@ class Session:
         # from the operating system. Keep the controller's canonical URL
         # unchanged so saved installations and existing integrations remain
         # compatible; only the browser hint is added at launch time.
+        self.browser_direct = False
         try:
-            if not open_browser(address):
-                raise BrowserRefused
+            refused = None
+            try:
+                opened = open_browser(address)
+            except OSError as error:
+                opened, refused = False, error
+            if not opened:
+                from .windows_ux import open_browser_directly
+                # No URL association (or a refused one): a browser started by its own program, once. Without one,
+                # what the system said stays the failure.
+                if not open_browser_directly(address):
+                    raise refused or BrowserRefused()
+                self.browser_direct = True
             if moved_from:
                 self.port_notice_url = self.browser_url
             self.browser_error = ''
@@ -2510,6 +2604,27 @@ class Session:
             import traceback
             log_error('Opening the launcher afresh after a silent start failed:\n' + traceback.format_exc())
 
+    def _repair_lost_python(self):
+        """#1505: a start that ended with Windows' "No Python at ..." (an environment's python.exe whose interpreter was
+        removed, often by security software) sets the installation up again once, as Setup does for that environment
+        (bootstrap.environment_python_orphaned), and FreeVideo opens when it is done; the files that are still in place
+        are kept. When the repair cannot be made, its own failure card says so, with Retry."""
+        row = self.controller.state
+        if (self.lost_python_tried or self.closing or self.page != 'launcher' or getattr(self.controller, 'busy', False)
+                or row.get('status') != 'failed' or row.get('action') not in ('launch', 'connect')):
+            return
+        from .failure_details import ORPHANED_PYTHON
+        if not re.search(ORPHANED_PYTHON, str(row.get('error') or '')) or not self.can_repair():
+            return
+        self.lost_python_tried = self.lost_python_install = True
+        self.remember(self.selected, persist=False)
+        self.repair_request = self.installed_form(dict(self.form, repair=True))
+        self.persist()
+        self.controller.run('inspect', self.setup_values(self.repair_request))
+        self.page = 'progress'
+        self.model_groups = []
+        self.started = time.monotonic()
+
     def _start_after_relaunch(self):
         """The start the launcher that opened this one could not make: made once, as the person's own click would."""
         if (not self.relaunch_start or self.closing or getattr(self.controller, 'busy', False) or self.page != 'launcher'
@@ -2896,7 +3011,8 @@ class Session:
             update_rollback.claim_previous(self.updater.root, build, engine=(self.selected or {}).get('engine'))
         except (OSError, ValueError, TypeError, KeyError):
             pass
-        update_rollback.note_run(self.updater.root, build, exe, source, candidate=self._cached_candidate())
+        update_rollback.note_run(self.updater.root, build, exe, source, candidate=self._cached_candidate(),
+                                 overlay=_running_overlay())
 
     def running_executable(self):
         """The file this launcher was started from: the AppImage itself on Linux (the interpreter runs from its
@@ -3009,7 +3125,7 @@ class Session:
         if update_rollback.noted(root, build) is None:
             return  # not offered before this version is noted (rollback_view), so nothing to say
         row = (update_rollback.previous(root, build, fetch=True) if direction == 'back'
-               else update_rollback.forward(root, build))
+               else update_rollback.forward(root, build, fetch=True))
         if row is None:
             # The failure card names the version and offers the release page (failure_details, VERSION_INCOMPLETE).
             self.error = '[VERSION_INCOMPLETE %s]' % (update_rollback.aimed(root, build, direction) or '-')
@@ -3078,8 +3194,12 @@ class Session:
         updater = self.updater
         if updater.busy:
             raise VersionSwitchFailed('busy')
+        # A version no longer whole keeps its package under 'package' (update_rollback._settled).
+        package = row['candidate'] if 'candidate' in row else row.get('package')
+        if package is None:
+            raise VersionSwitchFailed('manual')
         try:
-            updater.run('download', row['candidate'])
+            updater.run('download', package)
         except ValueError:
             raise VersionSwitchFailed('manual')
         show('downloading')
@@ -3307,6 +3427,7 @@ class Session:
             self.page = 'launcher'
 
     def tick(self):
+        self._retry_after_driver()
         if isinstance(self.controller, Controller) and not self.controller.busy:
             self.controller.check_server_exit()
             self.controller.poll_access_proxy()
@@ -3315,7 +3436,9 @@ class Session:
                 self.first_use_run = False
                 self._first_use_done()
         self._recover_silent_start()
+        self._repair_lost_python()
         self._start_after_relaunch()
+        self._resume_interrupted_setup()
         if self.page in ('comfy', 'models') and self.first_use_failure() and not self.first_use_failure_shown:
             # The first install ended in failure behind the page: its failure card is the page, not the first page again.
             self.first_use_failure_shown = True
@@ -3391,6 +3514,15 @@ class Session:
             if row.get('status') == 'review' and not row.get('errors'):
                 self.controller.run('install', True)   # the failed step's retry: no second confirmation, the consent stands
                 row, busy = self.controller.state, self.controller.busy
+        if self.lost_python_install and not busy and row.get('action') == 'inspect' and row.get('status') != 'running':
+            # The repair after a lost Python (_repair_lost_python): it restores what was installed and accepted, so its plan
+            # installs at once; a plan with errors stays on its review, as any other.
+            self.lost_python_install = False
+            if row.get('status') == 'review' and not row.get('errors'):
+                self.controller.run('install', True)
+                row, busy = self.controller.state, self.controller.busy
+        if self.lost_python_tried and not busy and row.get('status') == 'open':
+            self.lost_python_tried = False   # opened again: a later loss is repaired again
         if self.engine_autoinstall and not busy and row.get('action') == 'inspect' and row.get('status') != 'running':
             self.engine_autoinstall = False
             selection = row.get('selection') or {}
@@ -3407,6 +3539,7 @@ class Session:
             self.setup_job_wait = True
             self.queue_state = None
             self.controller.state = row = dict(row, status='review', action='inspect', error=None, exception=None)
+        self._continue_when_memory_is_free(row, busy)
         if self.setup_job_wait and row.get('status') != 'review':
             self.setup_job_wait = False
         if self.setup_job_wait and not self.task_busy() and self._queue_busy(any_server=True) is False:
@@ -3508,6 +3641,7 @@ class Session:
         from .app_entry import base_url
         address = base_url(row['url'])
         self.page_check.poll(address)
+        self._open_silent_page_directly()
         self.page_error = self.page_check.text(self.t, self.browser_opened, address)
         request = self.page_check.report.get('add_video')
         at = request.get('at') if isinstance(request, dict) else None
@@ -3519,6 +3653,21 @@ class Session:
             elif self.can_repair() and self.page != 'progress':
                 self.add_video_seen = at
                 self.action('add-video', False)
+
+    def _open_silent_page_directly(self, now=None):
+        """The default browser said yes but no page has reported: start a browser's own program once (Windows), and
+        give it the full wait again before the card says the browser has not opened FreeVideo."""
+        from .page_check import DIRECT_AFTER
+        now = time.monotonic() if now is None else now
+        if (self.browser_direct or self.browser_opened is None or self.page_check.report.get('state')
+                or now - self.browser_opened < DIRECT_AFTER or not self.browser_url):
+            return
+        self.browser_direct = True
+        if self._clients_connected():
+            return
+        from .windows_ux import open_browser_directly
+        if open_browser_directly(self._browser_url(self.browser_url)):
+            self.browser_opened = now
 
     def engine_exit_text(self, row):
         """The sentence for a ComfyUI that stopped by itself while it was open; empty otherwise."""
@@ -4053,16 +4202,12 @@ class Session:
         crowded = re.search(MODEL_FOLDER_CROWDED, str(raw_error or ''), re.M)
         failure = self.both(lambda zh: launcher_failure(error, zh=zh, **repair_state, model_package=model_mismatch_package(raw_error, zh),
                                                         exception=row.get('exception') if own else None, launch=launch,
-                                                        check=retry == 'check', reuse_folders=self.form.get('model_dirs') or (),
+                                                        reuse_folders=self.form.get('model_dirs') or (),
                                                         crowded_folder=crowded.group(1).strip() if crowded else '',
                                                         offline=retry in ('import', 'prepare')))
         if failure.get('kind') == 'model-folder-crowded':
             # Translated with the placeholder; the path is shown whole, as found.
             failure['detail'] = failure['detail'].replace('{folder}', failure['folder'])
-        if retry == 'check' and '{button}' in failure.get('detail', ''):
-            # The sentence was translated with the placeholder; the button keeps its own name in the interface language.
-            from .i18n import fill
-            failure['detail'] = fill(failure['detail'], dict(button=self.t(*self.restart_button())))
         if failure.get('kind') == 'gpu-driver-missing':
             from .display_adapters import adapters, line, nvidia_driver_listed, only_other_vendors
             names = adapters()

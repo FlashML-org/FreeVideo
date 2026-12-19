@@ -1,0 +1,1 @@
+export{Pr as productVersion}from"./opening-C-vbiQxx.js";

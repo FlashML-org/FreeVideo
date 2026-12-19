@@ -15,5 +15,31 @@
     },
     "legacy_bytes": 20742706,
     "legacy_sha256": "4bad2c47dafb52ad774072fb7a260e5c9f3dbf73441658db1128eb2aec5818eb"
+  },
+  "linux_x86_64": {
+    "filename": "uv-0.9.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+    "bytes": 21216943,
+    "sha256": "8fcd2f0d52ab16faa055ca2969d1d94ae1b1397ba5a0962332c500dd81b0f893",
+    "executable": "uv-0.9.0.data/scripts/uv",
+    "executable_bytes": 52704864,
+    "sources": {
+      "official": "https://files.pythonhosted.org/packages/6f/92/7d491ede63c70e237168d7c6a53aa6353420414fa29e5ee06e0c130cfa35/uv-0.9.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "tuna": "https://pypi.tuna.tsinghua.edu.cn/packages/6f/92/7d491ede63c70e237168d7c6a53aa6353420414fa29e5ee06e0c130cfa35/uv-0.9.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "aliyun": "https://mirrors.aliyun.com/pypi/packages/6f/92/7d491ede63c70e237168d7c6a53aa6353420414fa29e5ee06e0c130cfa35/uv-0.9.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "huawei": "https://repo.huaweicloud.com/repository/pypi/packages/6f/92/7d491ede63c70e237168d7c6a53aa6353420414fa29e5ee06e0c130cfa35/uv-0.9.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+    }
+  },
+  "linux_aarch64": {
+    "filename": "uv-0.9.0-py3-none-manylinux_2_28_aarch64.whl",
+    "bytes": 20105222,
+    "sha256": "5ff5954dc403b408d30470d499a40286bc549e2f9623dc05c93d5bb05af80340",
+    "executable": "uv-0.9.0.data/scripts/uv",
+    "executable_bytes": 45374200,
+    "sources": {
+      "official": "https://files.pythonhosted.org/packages/4a/52/25a5dcfccb7a905f9fde93acd0a6c6bb6d1a14333d2f696e64d33ec108df/uv-0.9.0-py3-none-manylinux_2_28_aarch64.whl",
+      "tuna": "https://pypi.tuna.tsinghua.edu.cn/packages/4a/52/25a5dcfccb7a905f9fde93acd0a6c6bb6d1a14333d2f696e64d33ec108df/uv-0.9.0-py3-none-manylinux_2_28_aarch64.whl",
+      "aliyun": "https://mirrors.aliyun.com/pypi/packages/4a/52/25a5dcfccb7a905f9fde93acd0a6c6bb6d1a14333d2f696e64d33ec108df/uv-0.9.0-py3-none-manylinux_2_28_aarch64.whl",
+      "huawei": "https://repo.huaweicloud.com/repository/pypi/packages/4a/52/25a5dcfccb7a905f9fde93acd0a6c6bb6d1a14333d2f696e64d33ec108df/uv-0.9.0-py3-none-manylinux_2_28_aarch64.whl"
+    }
   }
 }

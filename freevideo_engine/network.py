@@ -32,7 +32,8 @@ from .system import curl_executable, curl_ca_arguments, missing_curl_message, wi
 
 SOURCES = {
     'pypi': {'official': 'https://pypi.org/simple', 'tuna': 'https://pypi.tuna.tsinghua.edu.cn/simple'},
-    'torch': {'official': 'https://download.pytorch.org/whl', 'nju': 'https://mirrors.nju.edu.cn/pytorch/whl'},
+    'torch': {'official': 'https://download.pytorch.org/whl', 'nju': 'https://mirrors.nju.edu.cn/pytorch/whl',
+              'sjtu': 'https://mirror.sjtu.edu.cn/pytorch-wheels', 'aliyun': 'https://mirrors.aliyun.com/pytorch-wheels'},
     'models': {'official': 'https://huggingface.co', 'hf-mirror': 'https://hf-mirror.com'},
     'vdn-models': {'official': 'https://huggingface.co', 'hf-mirror': 'https://hf-mirror.com',
                    'modelscope': 'https://www.modelscope.cn'},
@@ -46,6 +47,10 @@ SOURCES = {
     'cuda': {'official': 'https://developer.download.nvidia.com/compute/cuda/redist',
              'nvidia-cn': 'https://developer.download.nvidia.cn/compute/cuda/redist'},
 }
+# PyTorch mirrors that publish a flat folder of wheels per CUDA build (<base>/<cuda>/<wheel>) instead of an index with a
+# folder per package: they serve the Windows wheels torch_download fetches by address, but are no package index for
+# uv, so other systems leave them out.
+FLAT_TORCH_SOURCES = ('aliyun',)
 # Public mirror of the python-build-standalone release files, used only for the
 # Python runtime download (uv's UV_PYTHON_INSTALL_MIRROR layout). Every file uv
 # fetches from it is still checked against the SHA-256 uv pins for that release.
@@ -247,7 +252,22 @@ def sample(url, timeout=5, limit=SAMPLE_BYTES, *, ranged=True, env=None, headers
         process.stdout.close()
 
 
-def speed_sample(url, timeout=5, limit=SPEED_SAMPLE_BYTES, duration=SPEED_SAMPLE_SECONDS, *, env=None, headers=()):
+class _RevocationUnknown(RuntimeError):
+    pass
+
+
+def speed_sample(url, timeout=5, limit=SPEED_SAMPLE_BYTES, duration=SPEED_SAMPLE_SECONDS, *, env=None, headers=(),
+                 follow=True):
+    """_sample_speed, tried once more without a revocation answer where a download would be (REVOCATION_UNKNOWN):
+    networks that block the revocation servers otherwise leave every sample on Windows unmeasured."""
+    try:
+        return _sample_speed(url, timeout, limit, duration, env=env, headers=headers, follow=follow)
+    except _RevocationUnknown:
+        return _sample_speed(url, timeout, limit, duration, env=env, headers=headers, follow=follow, revocation=True)
+
+
+def _sample_speed(url, timeout=5, limit=SPEED_SAMPLE_BYTES, duration=SPEED_SAMPLE_SECONDS, *, env=None, headers=(),
+                  follow=True, revocation=False):
     """Time a bounded body transfer separately from connection/redirect startup.
 
     Retain only the first chunk for content validation. Curl bounds startup;
@@ -258,9 +278,14 @@ def speed_sample(url, timeout=5, limit=SPEED_SAMPLE_BYTES, duration=SPEED_SAMPLE
                                        '--range', '0-' + str(limit - 1)]
     if url.startswith('https://'):
         command += ['--proto-redir', '=https']
+    if not follow:
+        command += ['--max-redirs', '0']   # `url` is already where redirects lead (a caller's checked resolve_url)
+    if revocation:
+        command.append(REVOKE_BEST_EFFORT)
     started = time.monotonic()
+    # curl's error is one short line (--silent --show-error): read once it has ended, it cannot fill the pipe.
     process = curl_process(command, env=proxy_environment(env), stdin=subprocess.PIPE,
-                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     timer = None
     stopped = []
 
@@ -297,6 +322,10 @@ def speed_sample(url, timeout=5, limit=SPEED_SAMPLE_BYTES, duration=SPEED_SAMPLE
             stop('byte-limit')
         code = process.wait(timeout=2)
         if not prefix or (code and not stopped and code != 28):
+            if (code == 35 and not revocation
+                    and REVOCATION_UNKNOWN.search(process.stderr.read(8192).decode('utf-8', errors='replace'))
+                    and revoke_best_effort_supported(command[0], proxy_environment(env))):
+                raise _RevocationUnknown('HTTP speed probe failed (curl 35, revocation status unavailable)')
             raise RuntimeError('HTTP speed probe failed (curl %s)' % code)
         ended = min(finished, stopped[0][1]) if stopped else finished
         seconds = max(0., ended - body_started)
@@ -319,6 +348,7 @@ def speed_sample(url, timeout=5, limit=SPEED_SAMPLE_BYTES, duration=SPEED_SAMPLE
         if not process.stdin.closed:
             process.stdin.close()
         process.stdout.close()
+        process.stderr.close()
 
 
 def wheel_link(index, pattern, timeout, env):
@@ -341,7 +371,8 @@ def probe(family, name, spec, versions, timeout, env, *, measure_speed=False):
             _, cuda, version = family.split('-')
             target = (r'win_amd64' if versions.get('target_system') == 'Windows'
                       else r'(?:manylinux[^/]*|linux)_' + ('aarch64' if versions.get('target_machine') == 'aarch64' else 'x86_64'))
-            url = wheel_link(base + '/' + cuda + '/torch/', r'^torch-' + re.escape(version + '+' + cuda) + r'-cp312-cp312-' + target + r'\.whl$', timeout, env)
+            index = base + '/' + cuda + ('/' if name in FLAT_TORCH_SOURCES else '/torch/')
+            url = wheel_link(index, r'^torch-' + re.escape(version + '+' + cuda) + r'-cp312-cp312-' + target + r'\.whl$', timeout, env)
         elif family == 'models':
             settings = spec['models']
             url = model_url({'repo': settings['encoder_repo'], 'revision': settings['encoder_revision'],
@@ -474,6 +505,8 @@ def plan(spec, versions, layout='unified', *, mode='auto', timeout=5, offline=Fa
             selections[family] = []
             continue
         names = ['official'] if mode == 'official' else list(SOURCES[group])
+        if group == 'torch' and versions.get('target_system') != 'Windows':
+            names = [name for name in names if name not in FLAT_TORCH_SOURCES]
         if mode != 'official' and configured_source(group, env):
             names.insert(0, 'user')
         selections[family] = []
@@ -1180,14 +1213,20 @@ def retry_wait(network, attempt, *, delays=RETRY_DELAYS, **details):
         time.sleep(min(.2, max(0, deadline-time.monotonic())))
 
 
-def pause_download(network, name, path, retained, reason, *, details=None):
+class ResumePaused(RuntimeError):
+    """A download paused because no source can continue its retained prefix: starting the file over can still finish it."""
+
+
+def pause_download(network, name, path, retained, reason, *, details=None, restartable=False):
+    """Stops a model download with its temporary files kept. `restartable`: what stopped it is a prefix no source can
+    continue (the server ignores Range, the provider has no resume data), which a fresh download of the file can get past."""
     event(network, category='models', source=name, file=Path(path).name, action='paused',
           retained_bytes=retained, reason=reason, **({'size_error': details} if details else {}))
     explanation = ''
     if details:
         explanation = '%s: observed %d bytes; allowed %d bytes; complete model %d bytes. ' % (
             details['file'], details['observed_bytes'], details['allowed_bytes'], details['expected_model_bytes'])
-    raise RuntimeError('Model download paused: %s (%s). Temporary files retained. '
+    raise (ResumePaused if restartable else RuntimeError)('Model download paused: %s (%s). Temporary files retained. '
         '%s'
         'Retry setup to continue the same source. If resume is unavailable, run setup '
         'with --allow-model-restart to download the file again from the start.' %
@@ -1219,9 +1258,11 @@ def _faster_source(compare, now, started, offset, done, size, alternatives, time
         def measure(row):
             name, url, route = row
             try:
+                if network.get('resolve_url'):
+                    url = network['resolve_url'](url, direct=route == 'direct')
                 headers = headers_for(name) if headers_for else ()
                 _, result = speed_sample(url, timeout, env=route_environment(network, category, name, env, route),
-                                         headers=headers)
+                                         headers=headers, follow=not network.get('resolve_url'))
                 value = result.get('bytes_per_second') if result.get('speed_measured') else None
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 value = None
@@ -1438,8 +1479,10 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
     observed = {}
 
     def reject(candidate, reason):
+        nonlocal high_water
         if updating:
             candidate.unlink(missing_ok=True)
+            high_water = 0  # the bytes are gone: the bar starts again instead of waiting at the end
         else:
             retain_partial(candidate, reason, observed=observed.pop('digest', None) if reason == 'hash-rejected' else None,
                            algorithm=algorithm + ('-git-blob' if git_blob else ''), network=network, category=category,
@@ -1511,7 +1554,11 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
     if updating:
         # Every source's own address on its first route comes before any other
         # route or alternate address, so a slow source is left after one attempt.
-        candidates.sort(key=lambda row: row[4])
+        # Routes timed before the download (launcher_update.route_rates) go fastest first: a slow system proxy
+        # is not where the download starts when going direct is faster.
+        rates = network.get('route_rates') or {}
+        candidates.sort(key=lambda row: (row[4][0], (row[0], row[2]) not in rates, -rates.get((row[0], row[2]), 0),
+                                         row[4][1]))
     candidates = [row[:4] for row in candidates]
     if not candidates:
         raise RuntimeError('No download sources configured; existing files retained')
@@ -1618,7 +1665,10 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 slow = False
                 faster = None
                 compare = dict(thread=None, rates={}, checks=0, at=started + SWITCH_AFTER_SECONDS, current=0.)
-                alternatives_ahead = [row[:3] for row in candidates[candidate_index+1:] if row[0] != name]
+                # An update also weighs the same source on its other route (a working but slow system proxy
+                # against going direct); models keep comparing other sources only.
+                alternatives_ahead = list({(row[0], row[2]): row[:3] for row in candidates[candidate_index+1:]
+                                           if row[0] != name or (updating and row[2] != route)}.values())
                 last_body, previous_done = started, offset
                 reported_done = offset
                 recent = deque([(started, offset)])
@@ -1661,7 +1711,10 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                             break
                         # Speed samples follow redirects themselves; guarded updates
                         # must keep every request inside the caller's URL policy.
-                        if (not validate_url and cycle == 0 and size and alternatives_ahead and compare['checks'] < SWITCH_MAX_CHECKS
+                        # A caller with a URL policy samples through network['resolve_url'], which follows only approved
+                        # redirects; without it the samples' own redirects are not checked, so none are taken.
+                        if ((not validate_url or network.get('resolve_url')) and cycle == 0 and size and alternatives_ahead
+                                and compare['checks'] < SWITCH_MAX_CHECKS
                                 and not network.get('manual_source_switch')):
                             faster = _faster_source(compare, now, started, offset, done, size, alternatives_ahead,
                                                     timeout, env, network, category, headers_for)
@@ -1813,7 +1866,8 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
         if (model and resume_refused and (not retryable or cycle + 1 == cycles)
                 and partial.exists() and partial.stat().st_size):
             if not network.get('allow_model_restart'):
-                pause_download(network, name, path, partial.stat().st_size, 'sources could not continue the retained prefix')
+                pause_download(network, name, path, partial.stat().st_size, 'sources could not continue the retained prefix',
+                               restartable=True)
             if cycle + 1 < cycles:
                 event(network, category=category, source=name, file=path.name, action='restart-approved',
                       retained_bytes=partial.stat().st_size, reason='resume-unavailable')

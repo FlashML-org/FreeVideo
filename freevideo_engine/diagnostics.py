@@ -781,7 +781,9 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
         # What the browser page found (web/health.js), and the page files of the
         # source ComfyUI served: a missing or changed file explains a page
         # without FreeVideo's styles or workspace.
-        for name in ('page-check.json', 'page-checks.jsonl', 'workflow-repairs.jsonl'):
+        # The last PyTorch installs (torch_download.RECEIPT): whether a repair or rebuild downloaded the GPU wheels,
+        # from which source and how long that took, or installed them from the local cache.
+        for name in ('page-check.json', 'page-checks.jsonl', 'workflow-repairs.jsonl', 'torch-install.json'):
             if installed and (root / 'logs' / name).is_file():
                 add_path('logs/' + name, root / 'logs' / name)
         if installed:

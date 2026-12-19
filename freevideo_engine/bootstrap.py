@@ -95,6 +95,8 @@ def setup_memory_status(row, verbose=False, *, system=None):
 # free when planning minus the 2 GiB reserve, so on a machine with 2 GiB or
 # less free it was 0 and the first sample stopped the install.
 WINDOWS_SETUP_MIN_PROCESS_BUDGET = 2 * GiB
+# failure_details reads the size back from this sentence; 8 GB is the published minimum (README).
+GPU_MEMORY_TOO_SMALL = 'This graphics card has %d GB of graphics memory, which is not enough for FreeVideo; it needs at least 8 GB.'
 MACOS_SETUP_MIN_PROCESS_BUDGET = 2 * GiB
 
 
@@ -713,11 +715,19 @@ def plan(args, *, local_progress=None, stage=None):
         # A card below the hardware floor is the reason, and a driver update cannot help it: only that is said (its own line
         # names the driver too). An unknown capability keeps the driver line, as an old driver can be why it is unknown.
         below_floor = compatibility['status'] == 'CUDA_ARCH_UNSUPPORTED'
-        if not below_floor and (cuda_api < 13000 if cuda_api is not None else (major and int(major.group()) < 580)):
+        # Likewise a card whose graphics memory holds not even the smallest video: a new driver would not make it run, so
+        # only its memory is said (#1479: a 4 GB card was sent to update its driver first).
+        from .capabilities import too_little_gpu_memory
+        below_memory = not below_floor and too_little_gpu_memory(snapshot['hardware'], hardware.system)
+        if below_memory:
+            errors.append(GPU_MEMORY_TOO_SMALL % max(1, round(hardware.vram_total / GiB)))
+        if not below_floor and not below_memory and (
+                cuda_api < 13000 if cuda_api is not None else (major and int(major.group()) < 580)):
             # The card names the graphics card too; brackets would end its pattern early.
             model = re.sub(r'[()\r\n]', '', str(snapshot['selected_gpu'].get('name') or '')).strip()
-            # The CUDA fallback reads no driver version; leave it out instead of printing a gap.
-            errors.append('NVIDIA driver%s%s is older than 580, the minimum for the CUDA 13 encoder; update the driver first.'
+            # The CUDA fallback reads no driver version; leave it out instead of printing a gap. The minimum is the
+            # engine's PyTorch (CUDA 13), whatever runs it.
+            errors.append('NVIDIA driver%s%s is older than 580, the minimum for the FreeVideo GPU runtime; update the driver first.'
                           % (' ' + driver if driver else '', ' (%s)' % model if model else ''))
         if compatibility['error']:
             errors.append(compatibility['error'])
@@ -1356,8 +1366,25 @@ def prepare_uv(system, root, uv_spec, networking, env, fetch):
             os.link(previous, archive)
         except OSError:
             shutil.copyfile(previous, archive)
-    fetch(uv_spec['url'], archive, uv_spec['sha256'])
-    unpack_folder(archive, root / 'tools', uv_folder())
+    from . import uv_bootstrap
+    if archive.is_file() and digest(archive) == uv_spec['sha256']:
+        family = 'github'  # a verified archive is used as it is, without the network
+    else:
+        wheel = uv_bootstrap.linux_wheel(uv_spec)
+        package = root / 'downloads' / wheel['filename']
+        if uv_bootstrap.verified(package, wheel['sha256'], wheel['bytes']):
+            family = 'pypi'
+        else:
+            # GitHub's release archive first, as always; the same uv from the PyPI wheel and its mirrors when it cannot
+            # be had.
+            attempts = [(dict(sha256=uv_spec['sha256']), archive, network.urls(networking, 'github', uv_spec['url'], env),
+                         'github'),
+                        (wheel, package, uv_bootstrap.wheel_sources(wheel, networking, env), 'pypi')]
+            family = attempts[uv_bootstrap.download_rounds(attempts, networking, fetch, wheel['filename'])][3]
+    if family == 'github':
+        unpack_folder(archive, root / 'tools', uv_folder())
+    else:
+        replace_folder(root / 'tools', uv_folder(), lambda folder: uv_bootstrap.unpack_wheel(package, folder, wheel))
     return root / 'tools' / uv_folder() / 'uv'
 
 
@@ -1370,15 +1397,23 @@ def unpack_folder(archive, destination, name):
     a new folder instead, then replace only the link or folder at destination/name,
     never what a link points to.
     """
+    def fill(folder):
+        unpack(archive, folder.parent)
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError('Archive has no folder ' + name)
+    replace_folder(destination, name, fill)
+
+
+def replace_folder(destination, name, fill):
+    """Make destination/name anew: fill(folder) writes it in a staging folder, which then replaces only the link or
+    folder at destination/name (unpack_folder, and the uv taken from its PyPI wheel)."""
     destination.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix='.unpack-', dir=destination))
     present = lambda path: path.is_symlink() or path.exists()
     keep = False
     try:
-        unpack(archive, staging)
         unpacked = staging / name
-        if unpacked.is_symlink() or not unpacked.is_dir():
-            raise ValueError('Archive has no folder ' + name)
+        fill(unpacked)
         target, previous = destination / name, staging / (name + '.previous')
         try:
             # Renaming a link moves the link itself, never what it points to.
@@ -1400,7 +1435,7 @@ def unpack_folder(archive, destination, name):
 
 def setup_task(label):
     """Describe the work independently of internal command IDs and log paths."""
-    routes = {'official': 'official source', 'nju': 'Nanjing University mirror',
+    routes = {'official': 'official source', 'nju': 'Nanjing University mirror', 'sjtu': 'SJTU mirror', 'aliyun': 'Aliyun mirror',
               'tuna': 'Tsinghua mirror', 'ghfast': 'GitHub mirror',
               'npmmirror': 'npm mirror', 'user-python': 'your Python mirror', 'user': 'your configured source'}
     # Python route retries append the route after the source.

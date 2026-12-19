@@ -372,7 +372,13 @@ def environments(engine, current):
 
 
 def torch_wheels(engine, pythons):
-    """Downloaded PyTorch wheels, once every environment has exactly those versions installed."""
+    """Downloaded PyTorch wheels that no environment can use any more.
+
+    The wheels of the pinned versions stay: an environment rebuilt or repaired later (its interpreter gone, a changed
+    cuDNN file, a startup repair) installs from them instead of downloading 2.5 GB again. A wheel goes once it is
+    outside the pinned catalog and no environment here has its version installed: an earlier release's wheels.
+    The "smallest disk" setup mode releases the whole folder itself (torch_download.release_cache).
+    """
     try:
         engine = checked_real_path(engine)
         pythons = [checked_real_path(path) for path in pythons]
@@ -381,24 +387,43 @@ def torch_wheels(engine, pythons):
     engine = resolved_io(engine)
     if not windows():
         return []  # Other systems install PyTorch from the package cache.
-    from .torch_download import catalog, installed_versions
+    from .torch_download import REJECTED, catalog, installed_versions
     directory = io_path(engine) / 'downloads' / 'torch-wheels'
     if not pythons or not directory.is_dir() or not local_path(engine, directory):
         return []
-    rows = catalog()
+    keep = {row['filename'] for row in catalog()}
+    installed = set()
     for python in pythons:
-        installed = installed_versions(python)
-        if any(installed.get(row['package']) != row['version'] for row in rows):
-            return []
+        for package, version in installed_versions(python).items():
+            installed.add((package.lower().replace('_', '-'), version))
     found = []
-    for row in rows:
-        for path in (directory / row['filename'], *directory.glob(row['filename'] + '.partial*')):
+    for path in directory.iterdir():
+        name = path.name
+        if REJECTED in name and name.split(REJECTED)[0].endswith('.whl'):
+            # A damaged copy set aside by an install that stopped before it could remove it.
             try:
                 info = path.lstat()
             except OSError:
                 continue
             if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                 found.append(Path(plain(path)))
+            continue
+        wheel = name.split('.partial')[0]
+        if wheel in keep or not wheel.endswith('.whl'):
+            continue
+        # torch-2.13.0+cu130-cp312-cp312-win_amd64.whl -> ('torch', '2.13.0+cu130')
+        # Only the PyTorch family's own wheels are judged; any other file here is left as it is.
+        parts = wheel.split('-')
+        if len(parts) < 5 or parts[0].lower() not in ('torch', 'torchvision', 'torchaudio'):
+            continue
+        if (parts[0].lower(), parts[1]) in installed:
+            continue
+        try:
+            info = path.lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            found.append(Path(plain(path)))
     return found
 
 
@@ -656,4 +681,12 @@ def run(*, launcher_root=None, launcher_source=None, launcher_build=None, runnin
             result['kept'].append(dict(kind='installation', reason=type(error).__name__))
         if receipt and result['removed']:
             save(engine / 'logs' / ('cleanup-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '.json'), result)
+    if launcher_root:
+        # Last, after the engine's copies of earlier sources went too: earlier versions must not offer one whose
+        # files are gone (update_rollback._settled).
+        try:
+            from . import update_rollback
+            update_rollback.settle(launcher_root)
+        except Exception:
+            pass
     return plain_data(result)

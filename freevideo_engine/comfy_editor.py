@@ -1395,8 +1395,11 @@ def transcode(root, identity):
     original = _import_path(root, identity, 'source.bin')
     partial = _import_path(root, identity, 'preview.partial')
     poster = _import_path(root, identity, 'thumbnail.partial')
+    # The step under way, for a failure's report: which part could not read the file (see _failure_detail).
+    step = ['open']
     try:
         with _TRANSCODING, av.logging.Capture(local=True), av.open(str(original)) as reader:
+            step[0] = 'streams'
             original_info = dict(width=0, height=0)
             vin = next(iter(reader.streams.video), None)
             ain = next(iter(reader.streams.audio), None)
@@ -1412,7 +1415,9 @@ def transcode(root, identity):
                     vin.thread_count = 1
                     if min(vin.width, vin.height) < 2 or vin.width * vin.height > 64_000_000:
                         raise ValueError('Invalid video dimensions')
+                    step[0] = 'probe'
                     original_info = probe(original)
+                    step[0] = 'setup'
                     scale = min(1., 1920 / max(original_info['width'], original_info['height']))
                     width, height = (max(2, int(side * scale) // 2 * 2) for side in (original_info['width'], original_info['height']))
                     vout = writer.add_stream('libx264', rate=FPS)
@@ -1456,6 +1461,7 @@ def transcode(root, identity):
 
                 packets = reader.demux([s for s in (vin, ain) if s is not None])
                 while True:
+                    step[0] = 'read'
                     try:
                         packet = next(packets)
                     except StopIteration:
@@ -1464,6 +1470,7 @@ def transcode(root, identity):
                         # A file cut off or damaged part-way keeps what was read before the damage.
                         damaged += 1
                         break
+                    step[0] = 'decode'
                     try:
                         frames = packet.decode()
                     except av.error.InvalidDataError:
@@ -1472,6 +1479,7 @@ def transcode(root, identity):
                     for frame in frames:
                         frame_time = Fraction(frame.pts) * frame.time_base - origin if frame.pts is not None else 0.
                         if packet.stream == vin:
+                            step[0] = 'video'
                             picture = display_frame(frame)
                             if previous is not None:
                                 emit_video(max(previous_time, frame_time))
@@ -1482,6 +1490,7 @@ def transcode(root, identity):
                             previous_time = max(Fraction(0), frame_time)
                             previous_end = last_frame_end(previous_time, frame, vin.average_rate or vin.guessed_rate or FPS)
                         else:
+                            step[0] = 'audio'
                             if audio_pos is None:
                                 audio_pos = round(frame_time * 32000)
                             frame.pts = None  # Normalize the retained preview clock.
@@ -1492,6 +1501,7 @@ def transcode(root, identity):
                         if progress > fraction + .02 and now - last_update > .2:
                             _import_update(root, identity, fraction=progress)
                             last_update, fraction = now, progress
+                step[0] = 'finish'
                 if vout is not None:
                     emit_video(previous_end)
                     if not next_video:
@@ -1524,6 +1534,12 @@ def transcode(root, identity):
             if damaged:
                 _LOG.warning('Editor import kept the readable part of a damaged file (%d unreadable packets).', damaged)
             _import_update(root, identity, **info, state='ready', fraction=1., reason=None)
+    except Exception as error:
+        try:
+            error.freevideo_step = step[0]
+        except (AttributeError, TypeError):
+            pass  # An exception that takes no attributes is reported by its class alone.
+        raise
     finally:
         partial.unlink(missing_ok=True)
         poster.unlink(missing_ok=True)
@@ -1535,11 +1551,18 @@ _UNREADABLE_CAUSES = {'No media': 'no_media', 'Media has no playable streams': '
                       'No decoded audio': 'no_decoded_audio', 'Media duration unavailable': 'no_duration'}
 
 
+_STEPS = frozenset(('open', 'streams', 'probe', 'setup', 'read', 'decode', 'video', 'audio', 'finish'))
+
+
 def _failure_detail(error):
     """The error's class, and for one of this module's own fixed sentences also its short name ("ValueError/no_media");
-    never any other message, which can name a path."""
+    never any other message, which can name a path. Any other error also names the step of the import it stopped
+    ("ValueError@decode", "ArgumentError@video"), so a report says which part could not read the file."""
     cause = _UNREADABLE_CAUSES.get(str(error)) if type(error) is ValueError else None
-    return f'{type(error).__name__}/{cause}' if cause else type(error).__name__
+    if cause:
+        return f'{type(error).__name__}/{cause}'
+    step = getattr(error, 'freevideo_step', None)
+    return f'{type(error).__name__}@{step}' if step in _STEPS else type(error).__name__
 
 
 class ImportManager:

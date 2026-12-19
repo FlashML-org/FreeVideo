@@ -51,12 +51,44 @@ def apply_rope(x, cos, sin):
     return (xf * cos.unsqueeze(1).to(torch.float32) + rotate_half(xf) * sin.unsqueeze(1).to(torch.float32)).to(x.dtype)
 
 
+# {(device, dtype): whether grouped heads must be expanded before SDPA there}; see expand_kv_heads.
+_EXPAND = {}
+
+
+def expand_kv_heads(q):
+    """True when SDPA would serve grouped-query attention on q's card with the math kernel.
+
+    With enable_gqa only the flash kernel takes a grouped call. A build without it (PyTorch's Windows builds
+    have none) runs the math kernel, which holds the whole FP32 score matrix: heads x L x L x 4 bytes, 9.3 GiB
+    for 64 heads and 6244 tokens (five reference images), more than a 12 GB card has beside the weights. With
+    the key/value heads expanded first, the memory-efficient and cuDNN kernels serve the same call in memory
+    proportional to L. Where flash serves it nothing changes. Read once per card and dtype from PyTorch's own
+    check on a tiny grouped call (it respects the build, the card, the dtype and the switches)."""
+    if not q.is_cuda:
+        return False
+    key = (q.device, q.dtype)
+    if key not in _EXPAND:
+        try:
+            query = torch.zeros(1, 4, 16, q.shape[-1], dtype=q.dtype, device=q.device)
+            kv = torch.zeros(1, 2, 16, q.shape[-1], dtype=q.dtype, device=q.device)
+            params = torch.backends.cuda.SDPAParams(query, kv, kv, None, 0., True, True)
+            _EXPAND[key] = not torch.backends.cuda.can_use_flash_attention(params, False)
+        except (AttributeError, TypeError, RuntimeError):
+            _EXPAND[key] = False    # a torch without this check keeps the call as it was
+    return _EXPAND[key]
+
+
 def causal_attention(q, k, v, chunk=None):
     """Causal attention with grouped K/V heads. q [B, H, L, D], k and v [B, Hkv, L, D].
 
     Whole sequence at once, or per block of ``chunk`` queries against all earlier keys (lower-right causal
     bias, one K/V group at a time as an expanded view), so memory stays proportional to the block."""
     if chunk is None or q.shape[2] <= chunk:
+        if q.shape[1] != k.shape[1] and expand_kv_heads(q):
+            # Query head h reads key/value head h // (H / Hkv), as enable_gqa does.
+            per_group = q.shape[1] // k.shape[1]
+            return F.scaled_dot_product_attention(q, k.repeat_interleave(per_group, dim=1),
+                                                  v.repeat_interleave(per_group, dim=1), is_causal=True)
         return F.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=q.shape[1] != k.shape[1])
     from torch.nn.attention.bias import causal_lower_right
     batch, heads, length, width = q.shape

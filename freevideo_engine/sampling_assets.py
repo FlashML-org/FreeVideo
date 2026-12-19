@@ -18,6 +18,8 @@ COMMUNITY_PREFIX = 'community-sigma3-'
 UPSCALE_PREFIX = 'upscale-sigma3-'
 WORKERS = 6
 UNAVAILABLE = 'SAMPLING_TABLE_UNAVAILABLE: '
+# A file every source failed for is tried once more, starting from another source, before the card (12-19 #29).
+RETRIES = 1
 
 
 class SamplingTableUnavailable(RuntimeError):
@@ -364,14 +366,21 @@ def prepare(root, machine, sampling, task, *, progress, interrupted=None, enviro
         def moved(current, size, speed, **_):
             done[index], speeds[index] = current, speed or 0.
             emit()
-        try:
-            network.download(network.model_urls(networking, spec, environ), path, row['sha256'], moved,
-                network=networking, size=row['bytes'], category=network.model_family(spec), headers_for=headers,
-                keep_partial=True, stall_seconds=30, slow_seconds=15, low_speed_limit=64*1024)
-        except Exception as error:
-            if _cancel_or_disk(error):
-                raise
-            raise _DownloadFailure(error) from error
+        urls = network.model_urls(networking, spec, environ)
+        for attempt in range(1 + RETRIES):
+            try:
+                network.download(urls, path, row['sha256'], moved,
+                    network=networking, size=row['bytes'], category=network.model_family(spec), headers_for=headers,
+                    keep_partial=True, stall_seconds=30, slow_seconds=15, low_speed_limit=64*1024)
+                break
+            except Exception as error:
+                if _cancel_or_disk(error):
+                    raise
+                if attempt == RETRIES:
+                    raise _DownloadFailure(error) from error
+                # Every source failed this round: once more, the next source first, from what was already received.
+                check()
+                urls = urls[1:] + urls[:1]
         # network.download already verified the SHA-256.
         assets.check_table(path, row, table['identity'], verify_hash=False)
         save(path.with_suffix('.json'), dict(bytes=row['bytes'], sha256=row['sha256']))

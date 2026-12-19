@@ -1,1 +1,0 @@
-function e(e){let t=Math.round(e/60);return t>=60?{hours:Math.floor(t/60),minutes:t%60}:null}export{e as t};

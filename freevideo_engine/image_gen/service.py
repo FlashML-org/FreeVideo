@@ -56,6 +56,8 @@ H3_GROUP = 'h3-image:' + image_pack.default_tier()
 REMOVE_LEAST = 2 ** 30 // 10
 MOSS_GROUP = image_pack.MOSS_GROUP
 REPORT_LIMIT = 16
+# How many of the page's request ids are kept to give a request sent again its first job (admit).
+REQUESTS_KEPT = 64
 # A point selection's picture stays this long after its last use, and at most this many at once.
 SEGMENT_KEEP = 900.
 SEGMENT_INPUTS = 8
@@ -426,6 +428,9 @@ class Service:
         self.uploads = OrderedDict()
         self.batch_of = {}
         self.batches = {}
+        # The page's own id of each request it sent, to its job: a request sent again after the connection dropped
+        # (the page did not hear the first answer) gets the same job instead of a second one. The newest REQUESTS_KEPT.
+        self.request_jobs = OrderedDict()
         self.closed = False
         self.yielding = False
         self.reports = OrderedDict()
@@ -935,9 +940,15 @@ class Service:
         if output.is_symlink() or output.resolve().parent != directory:
             raise ValueError('invalid_media')
         try:
+            # A file where the folder goes (left by a copy, a sync tool or an old version) is moved aside, kept under
+            # another name, and the folder made: the person is not asked to find it.
+            if output.exists() and not output.is_dir():
+                aside = output.with_name('freevideo-image.' + time.strftime('%Y%m%d-%H%M%S') + '-' + uuid.uuid4().hex[:6] + '.moved')
+                output.rename(aside)
+                logging.getLogger(__name__).warning('image folder: a file was in its place, moved to %s', aside.name)
             output.mkdir(parents=True, exist_ok=True)
         except OSError as error:
-            # A full disk is its own answer; a missing, read-only or occupied folder is not a wrong setting.
+            # A full disk is its own answer; a read-only folder is not a wrong setting.
             raise ValueError('disk_full' if ran_out(error) else 'output_unwritable') from None
         return output
 
@@ -1975,6 +1986,12 @@ class Service:
     def admit(self, action, value):
         if action not in ('generate', 'compose'):
             raise ValueError('invalid_request')
+        request = value.get('request') if isinstance(value, dict) else None
+        request = request if isinstance(request, str) and 0 < len(request) <= 64 else None
+        if request is not None:
+            with self.mutex:
+                if request in self.request_jobs:
+                    return dict(job=self.request_jobs[request])
         context = Context(action, value)
         context.work_record = (self.work_record(value, PURPOSE_ORIGIN.get(value.get('purpose'), 'generate'))
                                if isinstance(value, dict) else None)
@@ -2018,6 +2035,10 @@ class Service:
                     self.queue_thread.start()
             else:
                 self.begin(key, root, machine, prepared, context)
+            if request is not None:
+                self.request_jobs[request] = key
+                while len(self.request_jobs) > REQUESTS_KEPT:
+                    self.request_jobs.popitem(last=False)
             return dict(job=key)
 
     def prepare(self, action, value, context, *, waiting=False):
@@ -3432,7 +3453,9 @@ class Service:
                         record('image', 'picture', 'no_memory')
                     self.keep_forecast(context)
                     self.note_model(path, value.get('model') or image_model.QWEN)
-                    self.note_record(path, getattr(context, 'work_record', None))
+                    # How long this computer took to make it, kept with the picture: its card says it wherever it is put.
+                    record = getattr(context, 'work_record', None)
+                    self.note_record(path, dict(record, seconds=round(seconds, 1)) if isinstance(record, dict) else record)
                     self.copy_to_output(path)
                     receipts = row.get('receipts')
                     from ..private_refs import hold

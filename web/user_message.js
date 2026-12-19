@@ -16,13 +16,6 @@ const RAW = [
 ];
 export const isRawErrorText = text => RAW.some(pattern => pattern.test(String(text).trim()));
 
-const statusOf = error => {
-    const status = Number(error?.status ?? error?.response?.status);
-    if (Number.isInteger(status) && status >= 100 && status < 600) return status;
-    const said = /\bHTTP\s*(\d{3})\b/.exec(typeof error === 'string' ? error : String(error?.message ?? ''));
-    return said ? Number(said[1]) : null;
-};
-
 export function userMessage(error, t, fallback = t('Did not finish. Try again.', '未完成，请重试。')) {
     if (error == null || error === '') return fallback;
     const network = isNetworkTypeError(error) || error?.notEngineReply === true;
@@ -31,14 +24,12 @@ export function userMessage(error, t, fallback = t('Did not finish. Try again.',
     const extension = detectBrowserExtension(error, network ? {} : {logs: []});
     if (extension && !wrappedFetchOnly(extension)) return browserExtensionAdvice(extension, t).summary;
     if (network) return connectionLostText(t);
-    const status = statusOf(error);
     if (error?.name === 'SyntaxError') {
-        return status ? t('FreeVideo sent a reply this page could not read (HTTP {status}). Try again; if it still fails, report the problem.',
-            'FreeVideo 的回复无法读取（HTTP {status}）。请重试；仍然失败时，请提交问题。', { status })
-            : t('FreeVideo sent a reply this page could not read. Try again; if it still fails, report the problem.',
-                'FreeVideo 的回复无法读取。请重试；仍然失败时，请提交问题。');
+        // The status goes with the report, not onto the card.
+        return t('FreeVideo sent a reply this page could not read. Try again; if it still happens, click "Report a problem".',
+            'FreeVideo 的回复无法读取。请重试；如果仍然出现，请点“提交问题”。');
     }
     const said = (typeof error === 'string' ? error : typeof error?.message === 'string' ? error.message : '').trim();
     if (said && !isRawErrorText(said)) return said;
-    return status ? t('FreeVideo returned an error (HTTP {status}). ', 'FreeVideo 返回了错误（HTTP {status}）。', { status }) + fallback : fallback;
+    return fallback;
 }

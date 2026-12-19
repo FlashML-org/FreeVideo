@@ -217,7 +217,11 @@ class CapabilityCache:
                 if done is not None:
                     key = None
                 else:
-                    key, _ = self.pending.popitem(last=False)
+                    # The key asked last first (pending follows the entries' order, the one asked last at the end): after
+                    # a restart the page's own size is ready before the size-less grid seeded for the agent and command
+                    # line (DEFAULT_QUERY, about 5x the work: 1.5 s against 0.3 s on an RTX PRO 6000 host, 12-18), and
+                    # while a size is changed, the size now shown before the ones passed on the way.
+                    key, _ = self.pending.popitem(last=True)
                     generation = self.generation
                     machine, records = self.snapshot
             if done is not None:

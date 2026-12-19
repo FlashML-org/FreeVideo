@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import threading
 import time
@@ -398,6 +399,49 @@ def windows_shared_unlock(descriptor):
     windows_byte_lock_call('UnlockFileEx', descriptor, 0)
 
 
+def windows_open_error(path):
+    """The Windows error code of opening the file for writing, as Python's open() reports only errno 13 for both a
+    sharing violation (32) and a refused access (5); None when it opens (and is closed again) or cannot be asked."""
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        kernel32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+                                         ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        # FILE_APPEND_DATA, shared for read, write and delete, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL
+        handle = kernel32.CreateFileW(str(path), 0x0004, 0x7, None, 4, 0x80, None)
+        if handle in (None, ctypes.c_void_p(-1).value):
+            return ctypes.get_last_error()
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+    except (AttributeError, OSError, ValueError):
+        pass
+    return None
+
+
+def open_lease_file(path, shared=False):
+    """Open a lease's file for appending. Two Windows refusals of the open mend themselves or wait: a file marked
+    read-only (copied from a read-only folder, or set by a sync tool) gets its write permission back and is opened
+    again; a file another program has open without sharing (an antivirus or backup scan) is refused as busy, so a
+    caller that waits for the lease tries again, as for any other holder."""
+    try:
+        return path.open('a+b')
+    except PermissionError as error:
+        if not windows():
+            raise
+        if windows_open_error(path) == 32:  # ERROR_SHARING_VIOLATION: open in another program for now
+            busy = BlockingIOError(ENGINE_BUSY)
+            name_busy_lock(busy, path, shared, 0)
+            raise busy from error
+        try:
+            mode = path.stat().st_mode
+        except OSError:
+            raise error from None
+        if mode & stat.S_IWRITE:
+            raise
+        os.chmod(path, mode | stat.S_IWRITE)
+        return path.open('a+b')
+
+
 @contextmanager
 def runtime_lock(path=None, *, inherit=True, shared=False, wait_seconds=0):
     """Take a lease, optionally waiting a bounded time for acquisition only."""
@@ -407,8 +451,18 @@ def runtime_lock(path=None, *, inherit=True, shared=False, wait_seconds=0):
     path.parent.mkdir(parents=True, exist_ok=True)
     task = _own_task()
     inherited = inherited_fd() if inherit else None
+    # One deadline for the whole acquisition: a lease file another program has open for a moment is waited for too.
+    deadline = time.monotonic() + wait_seconds
     if inherited is None:
-        stream = path.open('a+b')
+        while True:
+            try:
+                stream = open_lease_file(path, shared)
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                time.sleep(min(0.075, remaining))
     else:
         descriptor = int(inherited)
         actual, expected = os.fstat(descriptor), path.stat()
@@ -419,7 +473,6 @@ def runtime_lock(path=None, *, inherit=True, shared=False, wait_seconds=0):
     try:
         # An inherited descriptor shares the parent's open-file description.
         # Close our descriptor on exit; do not unlock the parent's live work.
-        deadline = time.monotonic() + wait_seconds
         while True:
             try:
                 if windows():

@@ -103,6 +103,22 @@ def picture_poster_bytes(path):
     return target.getvalue()
 
 
+def seconds_value(value):
+    """A length of time worth saying: a positive finite number of seconds."""
+    return type(value) in (int, float) and 0 < value < float('inf')
+
+
+def picture_seconds(input_root, name):
+    """How long a picture FreeVideo made took (image_gen keeps it in image-records.json beside it), or None."""
+    try:
+        rows = json.loads((Path(input_root) / IMAGE_FOLDER / 'image-records.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    row = rows.get(name) if isinstance(rows, dict) else None
+    took = row.get('seconds') if isinstance(row, dict) else None
+    return round(took, 1) if seconds_value(took) else None
+
+
 def first_frame_poster(path):
     """A video's first picture as a small JPEG, made in memory (nothing is written)."""
     import io
@@ -152,6 +168,9 @@ def readable(text):
     return _SHOT_MARK.sub('', rest[:end.start()] if end else rest)
 
 
+# The longest a run waits for the English of its shots' texts being asked now (prompt_english.waiting); after it, a text
+# still on the way goes in as written and the request says so.
+ENGLISH_WAIT = 120
 TYPED_KEPT = 2000  # characters of a typed prompt kept with a run, within the request's metadata limit
 
 
@@ -287,6 +306,10 @@ class Objects:
         if value['state'] == 'done' and view.get('prompt_fallback') and isinstance(view.get('prompt_fallback_code'), str):
             value['enhance_fallback'] = view['prompt_fallback_code']
         library = result.get('library_id')
+        if value['state'] == 'done':
+            took = self.job_seconds(row, library, result)
+            if took is not None:
+                value['took_s'] = took
         if value['state'] == 'done' and isinstance(library, str) and WORK_ID.match(library):
             value.update(work_urls(library), work='work:' + library)
         elif value['state'] == 'done' and kind == 'image' and isinstance(result.get('file'), str):
@@ -307,6 +330,22 @@ class Objects:
         if changed:
             value['cast_updated'] = changed
         return value
+
+    def job_seconds(self, row, library, result):
+        """How long a finished job took this computer, as its work says it (the video's report, the picture's record), else
+        from its start to its end; None when not known."""
+        took = None
+        if isinstance(library, str) and WORK_ID.match(library):
+            try:
+                took = self.work_summary(self.output_root, library).get('request_seconds')
+            except (OSError, ValueError, KeyError, TypeError):
+                took = None
+        elif isinstance(result.get('file'), str):
+            took = picture_seconds(self.input_root, Path(result['file']).name)
+        if not seconds_value(took):
+            started, finished = row.get('started_at'), row.get('finished_at')
+            took = finished - started if type(started) in (int, float) and type(finished) in (int, float) else None
+        return round(took, 1) if seconds_value(took) else None
 
     def frame_preview(self, identity, row):
         """The newest picture of a run being made, as the task interface gives it (the same picture the creation page
@@ -383,7 +422,7 @@ class Objects:
         value.update({key: geometry[key] for key in ('frames', 'fps') if key in geometry})
         # How long this computer took to make it (the card says it beside its name).
         took = summary.get('request_seconds')
-        if type(took) in (int, float) and 0 < took < float('inf'):
+        if seconds_value(took):
             value['took_s'] = round(took, 1)
         if summary.get('preview'):
             value['preview_only'] = True
@@ -400,8 +439,13 @@ class Objects:
             raise FileNotFoundError(name)
         created = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
         url = view_url(IMAGE_FOLDER, name, 'input')
-        return dict(kind='image', state='done', title=title_of(Path(name).stem, 'Picture'), poster=self.picture_poster(IMAGE_FOLDER + '/' + name, url), image=url,
+        value = dict(kind='image', state='done', title=title_of(Path(name).stem, 'Picture'), poster=self.picture_poster(IMAGE_FOLDER + '/' + name, url), image=url,
                     created_at=created)
+        # How long this computer took to make it, kept with a picture FreeVideo made (image_gen: image-records.json).
+        took = picture_seconds(self.input_root, name)
+        if took is not None:
+            value['took_s'] = took
+        return value
 
     def picture_poster(self, relative, url):
         """A picture card's poster, never the full picture (that stays the view's `image`): a picture of the history
@@ -1439,7 +1483,13 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
             if source is not None and source['type'] == 'text' and source.get('text'):
                 request['prompt'] = source['text']
     if (card.get('settings') or {}).get('shot') and shot_prompt is not None:
-        request['prompt'] = shot_prompt(document, card['id'], cast_views)
+        from .prompt_english import noted
+        with noted() as as_written:
+            request['prompt'] = shot_prompt(document, card['id'], cast_views)
+        if as_written:
+            # Parts of the prompt went in the script's language (their English failed, came too late or was never
+            # asked): kept with the request, so the diagnostic report shows it.
+            request['metadata'] = dict(request.get('metadata') or {}, prompt_as_written=as_written)
     else:
         if 'prompt' not in request and isinstance(settings.get('prompt'), str):
             request['prompt'] = settings['prompt'].strip()
@@ -1913,7 +1963,10 @@ class Runner:
         if base_revision is not None and base_revision != found['revision']:
             raise self.stale(found['revision'])
         document = found['document']
-        requests, rows, skipped = self.compiled(canvas, cards, scope, document)
+        from .prompt_english import waiting
+        # A shot whose texts are being put into English now waits for them (a few seconds), as its prompt is sent once.
+        with waiting(ENGLISH_WAIT):
+            requests, rows, skipped = self.compiled(canvas, cards, scope, document)
         if not requests:
             return dict(revision=found['revision'], runs=[], skipped=skipped)
         requests, rows = repeat_batch(document, requests, rows, repeat, canvas=canvas, key=key)

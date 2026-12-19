@@ -1,8 +1,10 @@
 """Going back to the previous version, and forward again.
 
-Each start notes the build that runs (its executable and the engine source it deployed) in updates/versions.json.
-The previous version is the newest earlier product version in that ledger whose executable and engine source are
-still complete. Going back keeps the works and settings (they are not part of either), switches the engine source
+Each start notes the build that runs (its executable and the engine source it deployed) in updates/versions.json,
+and a build's first start also notes the build that ran before it ("from"). The previous version is the one the person
+used before updating: the first earlier product version along those "from" notes (a rebuild of the same version is
+passed over). When that one is not known or no longer complete, it is the newest earlier product version in the
+ledger whose executable and engine source are still complete. Going back keeps the works and settings (they are not part of either), switches the engine source
 the installation points at, makes the next start open the previous executable, and skips the version that was left
 (updates/rollback.json) so it is not reinstalled at once. A later release is offered as usual. Standard library only.
 """
@@ -55,8 +57,17 @@ def _tree_bytes(path):
     return total
 
 
-def note_run(root, build, exe, source, *, candidate=None):
-    """Remember that this build ran from `exe` with the engine source in `source`; the last KEEP builds stay."""
+def _last(root):
+    """The revision of the build noted as running last (note_run with ran), or None."""
+    value = _read(_updates(root) / LEDGER)
+    last = value.get('last') if isinstance(value, dict) else None
+    return last if isinstance(last, str) else None
+
+
+def note_run(root, build, exe, source, *, candidate=None, ran=True, overlay=None):
+    """Remember that this build ran from `exe` with the engine source in `source`; the last KEEP builds stay. On its
+    first start the build that ran before it is noted as where it came from. `ran=False` notes a build found on disk
+    (claim_previous) without counting it as the one running now."""
     from .monitoring import save
     exe = os.path.abspath(exe)
     try:
@@ -69,9 +80,30 @@ def note_run(root, build, exe, source, *, candidate=None):
         row['product_version'] = build['product_version']
     if candidate:
         row['candidate'] = candidate
+    if overlay:
+        # A source update runs the same executable with a newer source on top (freevideo_source_bootstrap): this
+        # build is that executable together with its overlay folder.
+        row['overlay'] = str(overlay)
+    before = _last(root)
+    known = next((r for r in entries(root) if r['revision'] == row['revision']), None)
+    if known is not None and isinstance(known.get('from'), str):
+        row['from'] = known['from']          # where it came from stays what its first start found
+    elif known is None and ran:
+        came = _ran_before(root, entries(root), row)
+        if came:
+            row['from'] = came
     # One file holds one build: a file replaced in place under the same name (an AppImage, say) is the new build now,
     # so an older row naming it would start this build while switching the engine to the older one.
-    rows = [r for r in entries(root) if r['revision'] != row['revision'] and not _same_file(r['exe'], exe)]
+    replaced = [r for r in entries(root) if r['revision'] != row['revision'] and _same_file(r['exe'], exe)
+                and r.get('overlay') == row.get('overlay')]
+    # A build that replaced the one that ran before it in the same file came from where that one came from.
+    for gone in replaced:
+        if row.get('from') == gone['revision']:
+            row['from'] = gone['from'] if isinstance(gone.get('from'), str) else None
+            if row['from'] is None:
+                del row['from']
+    rows = [r for r in entries(root) if r['revision'] != row['revision']
+            and not (_same_file(r['exe'], exe) and r.get('overlay') == row.get('overlay'))]
     rows = sorted(rows + [row], key=lambda r: r['built_at'])
     # Several builds of one version (test builds, a re-published release) must not push the way back out: the newest
     # earlier product version stays whatever else is trimmed, preferring a row whose files are still whole.
@@ -80,14 +112,153 @@ def note_run(root, build, exe, source, *, candidate=None):
                                                                             key=lambda r: r['built_at'])
     try:
         _updates(root).mkdir(parents=True, exist_ok=True)
-        save(_updates(root) / LEDGER, dict(entries=rows))
+        save(_updates(root) / LEDGER, dict(entries=[_settled(r) for r in rows], **({'last': row['revision']} if ran else
+                                                                                  {'last': before} if before else {})))
     except OSError:
         pass
 
 
-def _way_back(rows, build):
-    """The row previous() would offer from these rows: the newest earlier product version, a whole one first."""
+def _package(row):
+    """The update a row's version came from, so its package can be fetched again; None when there is none."""
+    value = (row.get('candidate') or row.get('package')) if isinstance(row, dict) else None
+    return value if isinstance(value, dict) else None
+
+
+def _settled(row):
+    """The row as it is saved: a version no longer whole keeps its package under 'package', which only versions that
+    switch the engine to the fetched version's source read. Earlier versions read 'candidate' and would open the
+    fetched launcher on the engine source of the version they run."""
+    if isinstance(row.get('candidate'), dict) and not _complete(row):
+        row = dict({k: v for k, v in row.items() if k != 'candidate'}, package=row['candidate'])
+    return row
+
+
+def settle(root):
+    """After the cleanup removed files of saved versions: rewrite the ledger so earlier versions do not offer to
+    download one that is no longer whole (see _settled). Nothing changes when every row is as saved."""
+    from .monitoring import save
+    value = _read(_updates(root) / LEDGER)
+    if not isinstance(value, dict) or not isinstance(value.get('entries'), list):
+        return
+    rows = [_settled(r) if isinstance(r, dict) else r for r in value['entries']]
+    if rows != value['entries']:
+        try:
+            save(_updates(root) / LEDGER, dict(value, entries=rows))
+        except OSError:
+            pass
+
+
+REPLACED = 'replaced.json'
+
+
+def note_replaced(root, build, source):
+    """On the first start of `build`, before it binds the engine to its own source: `source` is the engine source the
+    installation ran with until now, so the ledger row deployed there is the build that ran before this one. Kept in
+    updates/replaced.json for _ran_before; versions that note nothing themselves (0.7.1 and earlier) are found too."""
+    from .monitoring import save
+    rows = entries(root)
+    if not build.get('revision') or any(r['revision'] == build['revision'] for r in rows):
+        return None                         # not its first start: where it came from is in its row
+    row = next((r for r in rows if r.get('source') and _same_file(r['source'], source)), None)
+    if row is None:
+        return None
+    try:
+        _updates(root).mkdir(parents=True, exist_ok=True)
+        save(_updates(root) / REPLACED, dict(revision=build['revision'], came=row['revision']))
+    except OSError:
+        return None
+    return row
+
+
+def _replaced(root, build):
+    value = _read(_updates(root) / REPLACED)
+    if isinstance(value, dict) and value.get('revision') == build.get('revision') and isinstance(value.get('came'), str):
+        return value['came'] if value['came'] != build.get('revision') else None
+    return None
+
+
+def _ran_before(root, rows, build):
+    """The revision of the build that ran before `build` started for the first time, or None: the build whose engine
+    source the installation named when `build` first started (note_replaced); else the one noted as running last;
+    when no build noted that (versions before this one did not), the one that the last going back opened (never the
+    version it left). The same answer before and after `build` notes itself, so a cleanup that runs first keeps the
+    same way back."""
+    replaced = _replaced(root, build)
+    if replaced:
+        return replaced
+    before = _last(root)
+    if before:
+        return before if before != build.get('revision') else None
+    went = _went_back_to(root, rows, build)
+    return went['revision'] if went is not None else None
+
+
+def _went_back_to(root, rows, build):
+    """When the last switch went back from a version (rollback.json: left, and skipped is its version): the version that
+    going back opened, as previous() chose it then (the newest earlier whole version below the one left), else None."""
     from .release_notes import older
+    value = state(root)
+    left = value.get('left')
+    if not (isinstance(left, dict) and left.get('product_version') and value.get('skipped') == left['product_version']):
+        return None
+    below = _release(left)
+    try:
+        noted_at = os.stat(io_path(_updates(root) / STATE)).st_mtime_ns
+    except OSError:
+        return None
+    # A version as new as the one left that came onto this computer after going back (0.6.29 went back, then updated
+    # to 0.7.1, then to this): the note is older than that start, so it says nothing about where this build came from.
+    # One that was here before going back (0.7.1, back to 0.7.0, back to 0.6.29) does not count.
+    if any(r['revision'] not in (left.get('revision'), build.get('revision')) and r.get('product_version')
+           and not older(_release(r), below) and not _here_before(r, noted_at) for r in rows):
+        return None
+    for row in sorted(rows, key=lambda r: r['built_at'], reverse=True):
+        if (row['revision'] not in (left.get('revision'), build.get('revision')) and row.get('product_version')
+                and row.get('product_version') != left['product_version'] and older(_release(row), below)
+                and _complete(row)):
+            return row
+    return None
+
+
+def _here_before(row, moment):
+    """The row's executable and deployed engine source are both older than `moment` (st_mtime_ns); unknown is not."""
+    times = []
+    for path in (row.get('exe'), (Path(row['source']) / 'launcher-source.json') if row.get('source') else None):
+        try:
+            times.append(os.stat(io_path(path)).st_mtime_ns)
+        except (OSError, TypeError):
+            return False
+    return bool(times) and max(times) < moment
+
+
+def _came_from(rows, build, root=None):
+    """The version the person used before this build: along the "from" notes, the first row of an earlier product
+    version (rebuilds of this version are passed over), or None when that is not known. With `root`, a build that has
+    not noted itself yet counts as coming from the build that ran before it."""
+    from .release_notes import older
+    now = _release(build)
+    by_revision = {r['revision']: r for r in rows}
+    row, seen = by_revision.get(build.get('revision')), set()
+    if row is None and root is not None:
+        came = _ran_before(root, rows, build)
+        row = dict(revision=build.get('revision'), **({'from': came} if came else {}))
+    while row is not None and isinstance(row.get('from'), str) and row['from'] not in seen:
+        seen.add(row['from'])
+        row = by_revision.get(row['from'])
+        if row is None:
+            return None
+        if row.get('product_version') and row.get('product_version') != build.get('product_version'):
+            return row if older(_release(row), now) else None
+    return None
+
+
+def _way_back(rows, build):
+    """The row previous() would offer from these rows: the version used before this one when it is known, else the
+    newest earlier product version, a whole one first."""
+    from .release_notes import older
+    came = _came_from(rows, build)
+    if came is not None and (_complete(came) or fetchable(came)):
+        return came                         # kept only when previous() can use it, else the row it would choose
     now = _release(build)
     earlier = [r for r in sorted(rows, key=lambda r: r['built_at'], reverse=True)
                if r.get('product_version') and r.get('product_version') != build.get('product_version')
@@ -153,7 +324,7 @@ def claim_previous(root, build, *, engine=None):
         claimed = dict(identity, product_version=identity.get('product_version') or stamp.get('product_version'))
         if not older(_release(claimed), now) or claimed.get('product_version') == build.get('product_version'):
             continue
-        note_run(root, claimed, exe, source)
+        note_run(root, claimed, exe, source, ran=False)
         row = next((r for r in entries(root) if r['revision'] == claimed['revision']), None)
         if row is not None and _complete(row):
             return row
@@ -179,7 +350,41 @@ def _complete(row):
     if found.st_size != row.get('size') or (type(row.get('mtime_ns')) is int and found.st_mtime_ns != row['mtime_ns']):
         return False
     source = row.get('source')
+    overlay = row.get('overlay')
+    if overlay is not None and not (isinstance(overlay, str) and (io_path(overlay) / 'receipt.json').is_file()):
+        return False
     return bool(source) and (io_path(source) / 'launcher-source.json').is_file()
+
+
+OVERLAYS = 'overlay/active.json'
+
+
+def _point_overlays(root, target):
+    """Make the executable start `target`'s own source: its overlay when it ran with one, else the executable's own
+    (an older executable picks any newer overlay named in overlay/active.json). Returns a function that puts the file
+    back as it was."""
+    from .monitoring import save
+    path = Path(root) / OVERLAYS
+    try:
+        before = io_path(path).read_bytes()
+    except OSError:
+        before = None
+    overlay = target.get('overlay')
+    entries = [Path(overlay).name] if isinstance(overlay, str) else []
+    if before is None and not entries:
+        return lambda: None
+    io_path(path.parent).mkdir(parents=True, exist_ok=True)
+    save(path, dict(entries=entries))
+
+    def restore():
+        try:
+            if before is None:
+                io_path(path).unlink(missing_ok=True)
+            else:
+                io_path(path).write_bytes(before)
+        except OSError:
+            pass
+    return restore
 
 
 def state(root):
@@ -206,15 +411,26 @@ def clear_skip(root):
 
 
 def fetchable(row):
-    """A version that is no longer whole on this computer but came from an update, so its package can be fetched again."""
-    candidate = row.get('candidate') if isinstance(row, dict) else None
-    return isinstance(candidate, dict) and isinstance(candidate.get('asset'), dict) and not _complete(row)
+    """A version whose executable is gone but that came from an update, so its package can be fetched again. Its engine
+    source must still be here: a fetched package does not put an older engine source back when it starts, so without
+    it going back would open the older launcher on this version's engine."""
+    candidate = _package(row)
+    return (isinstance(candidate, dict) and isinstance(candidate.get('asset'), dict) and not _complete(row)
+            and _source_whole(row))
+
+
+def _source_whole(row):
+    source = row.get('source') if isinstance(row, dict) else None
+    try:
+        return bool(source) and (io_path(source) / 'launcher-source.json').is_file()
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 def downloaded(root, row):
     """The package of a fetchable version is here and checked, so it can be started."""
     from . import launcher_update as update, source_update
-    candidate = row.get('candidate') if isinstance(row, dict) else None
+    candidate = _package(row)
     if not isinstance(candidate, dict):
         return False
     try:
@@ -225,22 +441,28 @@ def downloaded(root, row):
 
 
 def previous(root, build, fetch=False):
-    """The version going back would open, or None: the newest earlier product version that is still complete (with
-    `fetch`, also one whose package can be downloaded again)."""
+    """The version going back would open, or None: the version used before this one (its "from" notes) when it is
+    still complete, else the newest earlier product version that is (with `fetch`, also one whose package can be
+    downloaded again)."""
     from .release_notes import older
     now = _release(build)
-    for row in sorted(entries(root), key=lambda r: r['built_at'], reverse=True):
+    rows = entries(root)
+    came = _came_from(rows, build, root)
+    if came is not None and (_complete(came) or (fetch and fetchable(came))):
+        return came
+    for row in sorted(rows, key=lambda r: r['built_at'], reverse=True):
         if (row.get('product_version') and row.get('product_version') != build.get('product_version')
                 and older(_release(row), now) and (_complete(row) or (fetch and fetchable(row)))):
             return row
     return None
 
 
-def forward(root, build):
-    """After going back: the newer version it left, when it is still complete."""
+def forward(root, build, fetch=False):
+    """After going back: the newer version it left, when it is still complete (with `fetch`, also when its package can be
+    downloaded again, as going back does)."""
     from .release_notes import older
     left = state(root).get('left')
-    if isinstance(left, dict) and older(_release(build), _release(left)) and _complete(left):
+    if isinstance(left, dict) and older(_release(build), _release(left)) and (_complete(left) or (fetch and fetchable(left))):
         return left
     return None
 
@@ -253,7 +475,11 @@ def aimed(root, build, direction):
         value = left.get('product_version') if isinstance(left, dict) else None
         return value if isinstance(value, str) else ''
     now = _release(build)
-    for row in sorted(entries(root), key=lambda r: r['built_at'], reverse=True):
+    rows = entries(root)
+    came = _came_from(rows, build, root)
+    if came is not None and (_complete(came) or fetchable(came)):
+        return came['product_version']
+    for row in sorted(rows, key=lambda r: r['built_at'], reverse=True):
         if row.get('product_version') and row.get('product_version') != build.get('product_version') and older(_release(row), now):
             return row['product_version']
     return ''
@@ -262,7 +488,13 @@ def aimed(root, build, direction):
 def kept(root, build):
     """What the cleanup after an update must leave alone so the way back and the way forward stay: the executables
     and engine sources of the previous version and of the one just left, as paths."""
-    rows = [row for row in (previous(root, build), forward(root, build)) if row]
+    # The version used before this one, whole or downloadable again, is the one the version page offers
+    # (previous with fetch): keep its source even when an older whole version is there too (an AppImage replaced in
+    # place leaves no earlier file). Otherwise a whole version first, then one that can be fetched.
+    came = _came_from(entries(root), build, root)
+    back = (came if came is not None and (_complete(came) or fetchable(came))
+            else previous(root, build) or previous(root, build, fetch=True))
+    rows = [row for row in (back, forward(root, build) or forward(root, build, fetch=True)) if row]
     return dict(exes=[Path(row['exe']) for row in rows], sources=[Path(row['source']) for row in rows if row.get('source')])
 
 
@@ -277,13 +509,33 @@ def view(root, build):
     """What the version page shows: {'back': version or None, 'forward': version or None, 'skipped': version}.
     Nothing is offered until this build is noted."""
     here = noted(root, build) is not None
-    back, ahead = (previous(root, build, fetch=True), forward(root, build)) if here else (None, None)
+    back, ahead = (previous(root, build, fetch=True), forward(root, build, fetch=True)) if here else (None, None)
     loaded = [r for r in (back, ahead) if r and not fetchable(r)]
     return dict(back=back.get('product_version') if back else None, forward=ahead.get('product_version') if ahead else None,
                 skipped=skipped(root), back_download=bool(back and fetchable(back)),
-                back_download_bytes=(back['candidate']['asset'].get('bytes') if back and fetchable(back)
-                                     and type(back['candidate']['asset'].get('bytes')) is int else 0),
+                back_download_bytes=(_package(back)['asset'].get('bytes') if back and fetchable(back)
+                                     and type(_package(back)['asset'].get('bytes')) is int else 0),
+                forward_download=bool(ahead and fetchable(ahead)),
+                forward_download_bytes=(_package(ahead)['asset'].get('bytes') if ahead and fetchable(ahead)
+                                        and type(_package(ahead)['asset'].get('bytes')) is int else 0),
                 bytes=sum(r['size'] + (r.get('source_bytes') if type(r.get('source_bytes')) is int else 0) for r in loaded))
+
+
+# The first release whose way forward puts overlay/active.json back (_point_overlays). Earlier ones go forward by
+# starting the left row's executable with its engine source only.
+OVERLAY_FORWARD = '0.7.2'
+
+
+def _left_note(mine, target):
+    """The row of the version being left, as rollback.json keeps it for the way forward. Going back from a source
+    update (an overlay) to a release before OVERLAY_FORWARD, that release's own version page would offer the way forward
+    and then start itself again without the overlay, silently. Without the executable the row is not whole there, so
+    that page offers no such button; the update check still offers the version that was left."""
+    from .release_notes import older
+    if mine.get('overlay') and target.get('product_version') and older(
+            _release(target), dict(product_version=OVERLAY_FORWARD, built_at=None)):
+        return {key: value for key, value in mine.items() if key != 'exe'}
+    return mine
 
 
 def go(root, build, target, *, switch_engine, launch):
@@ -298,6 +550,7 @@ def go(root, build, target, *, switch_engine, launch):
     if mine is None:
         raise RuntimeError('This version is not noted yet, so a switch could not come back to it')
     back = target['built_at'] < build['built_at']
+    left = _left_note(mine, target) if back else mine
 
     def stay():
         # This version keeps running: its own engine source goes back in place, however far the switch went.
@@ -306,16 +559,19 @@ def go(root, build, target, *, switch_engine, launch):
         except Exception:
             pass
     try:
-        if whole:
-            switch_engine(target['source'])     # a fetched package brings its own engine source when it starts
+        # A fetched package does not put its older engine source back when it starts: its source is still here
+        # (fetchable), so the engine points at it now, as for a version whose files are whole.
+        switch_engine(target['source'])
     except BaseException:
         stay()
         raise
     # From here the engine points at the other version: anything that fails before it has started (writing the
     # note of the switch, a full disk, the launch itself) puts this version back as it was.
     withdraw, withdrawn = _updates(root) / 'active.json', None
+    overlays = lambda: None
     try:
-        save(_updates(root) / STATE, dict(left=mine, skipped=build.get('product_version') or '' if back else ''))
+        save(_updates(root) / STATE, dict(left=left, skipped=build.get('product_version') or '' if back else ''))
+        overlays = _point_overlays(root, target)
         try:
             record = _read(withdraw) or {}
             if record.get('next_start') is True:
@@ -340,6 +596,7 @@ def go(root, build, target, *, switch_engine, launch):
     except BaseException:
         # The other version did not start: this one stays, with its own engine source and no note of a switch.
         stay()
+        overlays()
         try:
             io_path(_updates(root) / STATE).unlink()
         except OSError:
@@ -359,7 +616,7 @@ def launch_row(row, root, *, popen=None):
     from . import execution_paths, launcher_update as update
     from .monitoring import save
     active = _updates(root) / 'active.json'
-    candidate = row.get('candidate')
+    candidate = _package(row)
     if candidate:
         process = update.launch_download(candidate, root, popen=popen)
         save(active, dict(approved=True, candidate=update.manifest(candidate), rollback=True))

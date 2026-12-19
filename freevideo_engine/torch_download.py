@@ -40,8 +40,41 @@ def installed_versions(python):
             if dist.metadata['Name']}
 
 
-def fetch(row, root, family, networking, env, ui, check):
+# The last installs of the PyTorch family, for diagnostic reports: whether a wheel came from the local cache or was
+# downloaded, from which source, and how long that took.
+RECEIPT = Path('logs') / 'torch-install.json'
+RECEIPT_KEEP = 8
+# A kept wheel that failed its digest, set aside while it is downloaded again (fetch); version cleanup removes any left.
+REJECTED = '.rejected-'
+
+
+def record(root, row):
+    """Append one install to the receipt; a receipt that cannot be written never stops the install."""
+    path = Path(root) / RECEIPT
+    try:
+        rows = json.loads(io_path(path).read_text(encoding='utf-8')) if io_path(path).is_file() else []
+        if not isinstance(rows, list):
+            rows = []
+    except (OSError, ValueError):
+        rows = []
+    rows = (rows + [row])[-RECEIPT_KEEP:]
+    try:
+        io_path(path.parent).mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + '.tmp')
+        io_path(temporary).write_text(json.dumps(rows, indent=1), encoding='utf-8')
+        os.replace(io_path(temporary), io_path(path))
+    except OSError:
+        pass
+
+
+def fetch(row, root, family, networking, env, ui, check, receipt=None):
     path = Path(root) / 'downloads' / 'torch-wheels' / row['filename']
+    started = time.monotonic()
+    local = io_path(path).is_file()
+    entry = dict(package=row['package'], version=row.get('version'), local=local, source='local' if local else None,
+                 downloaded_bytes=0, seconds=None)
+    if receipt is not None:
+        receipt.append(entry)
     names = network.ordered(networking, family)
     if not networking.get('sources', {}).get(family) and networking.get('mode') != 'official':
         names = list(row['sources'])
@@ -57,7 +90,10 @@ def fetch(row, root, family, networking, env, ui, check):
 
     def feedback(event):
         nonlocal source
-        source = {'official': 'PyTorch', 'nju': 'Nanjing University mirror', 'nvidia': 'NVIDIA'}.get(event.get('source'), '')
+        if event.get('source'):
+            entry['source'] = event['source']
+        source = {'official': 'PyTorch', 'nju': 'Nanjing University mirror', 'sjtu': 'SJTU mirror',
+                  'aliyun': 'Aliyun mirror', 'nvidia': 'NVIDIA'}.get(event.get('source'), '')
         if event['action'] == 'retry':
             # A patient round is about to start: the same notice the Python and package retries show.
             ui.update(key, activity='resume', name=name, detail=network.PATIENT_DOWNLOAD_NOTICE)
@@ -75,14 +111,36 @@ def fetch(row, root, family, networking, env, ui, check):
                   detail='%s · %.2f / %.2f %s · %s%s' % (row['package'], done/divisor, total/divisor,
                       unit, rate, ' · Source: ' + source if source else ''))
 
-    try:
-        check()
+    def download():
         network.download(candidates, path, row['sha256'], progress,
             network=dict(networking, event_callback=feedback, resource_check=check), env=env,
             size=row['bytes'], category=family, low_speed_limit=256 * 1024,
             slow_seconds=30, stall_seconds=30, keep_partial=True, cycles=4, patient=True)
+
+    try:
+        check()
+        try:
+            download()
+        except ValueError as error:
+            # A kept wheel that no longer matches its pinned digest (a damaged disk, an interrupted copy) is set
+            # aside and the wheel downloaded again, rather than stopping the install for good.
+            if not local or 'Existing file failed integrity check' not in str(error):
+                raise
+            aside = path.with_name(path.name + REJECTED + time.strftime('%Y%m%dT%H%M%S'))
+            os.replace(io_path(path), io_path(aside))
+            entry.update(local=False, source=None, rejected_local=True)
+            download()
+            # The new wheel matched its digest: the damaged copy is of no use and would hold about 2 GB.
+            try:
+                os.remove(io_path(aside))
+            except OSError:
+                pass
+        if not entry['local']:
+            entry['downloaded_bytes'] = row['bytes']
         success = True
     finally:
+        entry['seconds'] = round(time.monotonic() - started, 1)
+        entry['complete'] = success
         ui.end(key, success=success, detail='Verified and ready' if success else None)
     return path
 
@@ -107,11 +165,19 @@ def install(uv, python, pins, cuda, *, root, networking, env, ui, run, constrain
 
     def install_packages(present, fresh):
         requirements = []
-        for row in selected:
-            if present.get(row['package']) == row['version'] and row['package'] not in fresh:
-                requirements.append(row['package'] + '==' + row['version'])
-            else:
-                requirements.append(fetch(row, root, family, networking, env, ui, check))
+        wheels = []
+        reason = ('repair' if fresh else 'version' if any(present.get(row['package']) for row in selected)
+                  else 'new environment')
+        try:
+            for row in selected:
+                if present.get(row['package']) == row['version'] and row['package'] not in fresh:
+                    requirements.append(row['package'] + '==' + row['version'])
+                else:
+                    requirements.append(fetch(row, root, family, networking, env, ui, check, receipt=wheels))
+        finally:
+            if wheels:
+                record(root, dict(at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), reason=reason,
+                                  repaired=sorted(fresh), wheels=wheels))
         command = [uv, 'pip', 'install', '--python', python, *reinstall_arguments(fresh), *requirements, *constraints]
         # The large CUDA wheels are now local. Small ordinary dependencies use the
         # measured PyPI mirrors, without accidentally selecting a different torch.

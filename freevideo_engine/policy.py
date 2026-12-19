@@ -200,6 +200,59 @@ SMALL_NO_WEIGHTS_PEAK = int(7.8 * GiB)
 SMALL_HOST_OUTPUT_PEAK = int(6.7 * GiB)
 SMALL_ACTIVATION_RESERVE = SMALL_ACTIVATION_RESERVES[-1][1]
 
+def memory_take():
+    """Whether planning may count memory other programs hold as room for this request (FREEVIDEO_MEMORY_TAKE=1).
+
+    Off by default until measured. When on, the system is left to move other programs' memory to its page file or
+    swap, up to what that can hold (Hardware.ram_pageable), so weights that would be read from disk every step stay
+    in RAM; programs keep a floor of their memory (memory_take_floor). Where memory was taken, the RAM reserve drops to
+    its minimum and the host allowance under an 8 GiB budget follows the measured line instead of the fixed 8 GiB.
+    """
+    import os
+    return os.environ.get('FREEVIDEO_MEMORY_TAKE', '0').strip().lower() in ('1', 'true', 'on', 'yes')
+
+
+def memory_take_floor(ram_total):
+    """Memory left to the system and other programs when taking: FREEVIDEO_MEMORY_TAKE_FLOOR_GIB, else the larger of
+    6 GiB and a fifth of the machine's RAM."""
+    import os
+    try:
+        value = float(os.environ.get('FREEVIDEO_MEMORY_TAKE_FLOOR_GIB', ''))
+        if math.isfinite(value) and value >= 0:
+            return int(value * GiB)
+    except ValueError:
+        pass
+    return max(6 * GiB, ram_total // 5)
+
+
+def memory_taken(hardware, ram_total, free_ram):
+    """Bytes of other programs' memory this request may count on (0 unless memory_take())."""
+    pageable = getattr(hardware, 'ram_pageable', None)
+    if not memory_take() or type(pageable) is not int or shared_pool(hardware):
+        return 0
+    return max(0, min(ram_total - free_ram - memory_take_floor(ram_total), pageable - GiB))
+
+
+def windows_no_weights():
+    """Whether Windows takes the no-weights route of the small band (outputs on the card, see below), as Linux does.
+
+    It was Linux-only because WDDM backs an over-full card with system memory instead of failing. Windows requests
+    now run under an allocator ceiling at the live local budget (gpu_budget.allocator_ceiling), so a step that does not
+    fit should fail as an out-of-memory error, which the retry ladder (adaptive.next_placement) recovers from, instead
+    of spilling. That has not been measured on a Windows card yet, so the route stays off there unless
+    FREEVIDEO_WINDOWS_NO_WEIGHTS=1 turns it on, for those measurements.
+    """
+    import os
+    if _WINDOWS_NO_WEIGHTS_OFF.get():
+        return False
+    return os.environ.get('FREEVIDEO_WINDOWS_NO_WEIGHTS', '0').strip().lower() in ('1', 'true', 'on', 'yes')
+
+
+# Set while choose() asks again without the Windows no-weights routes (see choose).
+import contextvars
+_WINDOWS_NO_WEIGHTS_OFF = contextvars.ContextVar('windows_no_weights_off', default=False)
+
+
 # Residency ceiling. Blocks held on the GPU do not buy time, and past a
 # point they cost it. Measured at the same cap and geometry, changing only
 # how many blocks are held:
@@ -915,12 +968,16 @@ class Policy:
     adaln_extra_bytes: int = 0
     preview_decoder_bytes: int = 0
     commit_gpu_limit_bytes: int | None = None
+    # Other programs' memory the RAM budget counts (memory_take); 0 when none was taken.
+    ram_taken_bytes: int = 0
 
     def to_dict(self):
-        # Saved policies of machines without a commit limit keep their shape.
+        # Saved policies of machines without a commit limit, or that took no memory, keep their shape.
         value = asdict(self)
         if value['commit_gpu_limit_bytes'] is None:
             del value['commit_gpu_limit_bytes']
+        if not value['ram_taken_bytes']:
+            del value['ram_taken_bytes']
         return value
 
     def legacy_profile(self):
@@ -1003,6 +1060,8 @@ def resource_budget(hardware: Hardware, *, vram_gib=None, ram_gib=None,
     # physical memory or pagefile capacity.
     free_gpu = max(0, min(gpu_total, hardware.vram_free))
     free_ram = max(0, min(ram_total, hardware.ram_available))
+    taken = memory_taken(hardware, ram_total, free_ram)
+    free_ram += taken
     if hardware.cgroup_ram_limit is not None:
         free_ram = min(free_ram, hardware.cgroup_ram_limit)
     unified = shared_pool(hardware)
@@ -1012,7 +1071,8 @@ def resource_budget(hardware: Hardware, *, vram_gib=None, ram_gib=None,
         free_gpu = free_ram = min(free_gpu, free_ram)
     reserve_gpu = (gpu_reserve_gib if gpu_reserve_gib is not None else
                    automatic_gpu_reserve_gib(desktop, free_gpu))
-    reserve_ram = ram_reserve_gib if ram_reserve_gib is not None else max(2. if desktop else 1., min(4., free_ram / GiB * .05))
+    reserve_ram = (ram_reserve_gib if ram_reserve_gib is not None else MIN_RAM_RESERVE_GIB if taken else
+                   max(2. if desktop else 1., min(4., free_ram / GiB * .05)))
     if not math.isfinite(reserve_ram) or reserve_ram < 0:
         raise ValueError('System RAM headroom must be finite and nonnegative.')
     gpu_budget = free_gpu - int(reserve_gpu * GiB)
@@ -1027,7 +1087,8 @@ def resource_budget(hardware: Hardware, *, vram_gib=None, ram_gib=None,
                 gpu_available_bytes=free_gpu, ram_available_bytes=free_ram,
                 gpu_system_reserve_bytes=int(reserve_gpu * GiB),
                 ram_system_reserve_bytes=int(reserve_ram * GiB),
-                gpu_budget_bytes=gpu_budget, ram_budget_bytes=ram_budget)
+                gpu_budget_bytes=gpu_budget, ram_budget_bytes=ram_budget,
+                **({'ram_taken_bytes': taken} if taken else {}))
 
 
 def decoder_workspace(canvas=None):
@@ -1284,6 +1345,40 @@ def choose(hardware: Hardware, *, canvas=None, stage='generation', **options):
     when charging them leaves the placement exactly as it was; otherwise the
     request keeps the per-pixel preview and the placement of a request without it.
     """
+    try:
+        return _choose_routes(hardware, canvas=canvas, stage=stage, **options)
+    except ResourceBudgetError as error:
+        # A request every placement above refuses is offered to the slower fallbacks registered here, in order
+        # (REFUSAL_FALLBACKS); the first plan one returns is used, and the original refusal stands when none does.
+        for fallback in REFUSAL_FALLBACKS:
+            plan = fallback(hardware, error, canvas=canvas, stage=stage, **options)
+            if plan is not None:
+                return plan
+        raise
+
+
+# fallback(hardware, refusal, *, canvas, stage, **options) -> Plan | None, tried after a refusal (choose).
+REFUSAL_FALLBACKS = []
+
+
+def _choose_routes(hardware: Hardware, *, canvas=None, stage='generation', **options):
+    if hardware.system == 'Windows' and windows_no_weights():
+        # Where the no-weights route ends in a refusal the staged placement would not have made, plan the request as
+        # before instead: the route may only make plans faster, never refuse one.
+        try:
+            return _choose_plan(hardware, canvas=canvas, stage=stage, **options)
+        except ResourceBudgetError as error:
+            token = _WINDOWS_NO_WEIGHTS_OFF.set(True)
+            try:
+                return _choose_plan(hardware, canvas=canvas, stage=stage, **options)
+            except ResourceBudgetError:
+                raise error from None
+            finally:
+                _WINDOWS_NO_WEIGHTS_OFF.reset(token)
+    return _choose_plan(hardware, canvas=canvas, stage=stage, **options)
+
+
+def _choose_plan(hardware: Hardware, *, canvas=None, stage='generation', **options):
     from dataclasses import replace
     try:
         plan = choose_placement(hardware, canvas=canvas, stage=stage, **options)
@@ -1730,10 +1825,28 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
         # below, although live VRAM already satisfies that route's gate. The
         # route is taken at every smaller budget, so a card with a little more
         # free memory must not be handed the slower one.
-        outputs_would_leave_gpu = (int8 and not desktop and selected is not None and selected[0] < 8
+        # Windows reaches the same choice at every precision: there a four-head selection whose outputs do not fit
+        # beside it ends in host outputs and residual staging, which the no-weights route beats on any card that
+        # passes its gate (outputs on the card, nothing staged).
+        outputs_would_leave_gpu = ((int8 or desktop) and selected is not None and selected[0] < 8
                                    and gpu_budget < selected[1] + GPU_ATTENTION_OUTPUT_BYTES)
-        if ((selected is None or outputs_would_leave_gpu) and not desktop
-                and free_gpu - placement_workspace >= SMALL_NO_WEIGHTS_PEAK + small_adjustment):
+        # Windows takes the routes only under the automatic reserve: a reserve the user set is kept, not spent.
+        no_weights_route = not desktop or (windows_no_weights() and gpu_reserve_gib is None)
+        # What the route's peak is checked against: live VRAM, and on Windows also what the commit headroom lets
+        # sampling allocate (commit_limit), since card allocations are charged to commit there. Windows also keeps
+        # its automatic VRAM reserve beside the peak: memory outside the PyTorch allocator (the CUDA context, library
+        # workspaces) is not under the allocator ceiling, and the compositor can take VRAM during the run.
+        no_weights_room = free_gpu - placement_workspace
+        if desktop:
+            no_weights_room -= int(automatic_gpu_reserve_gib(True, free_gpu) * GiB)
+            if commit_limit is not None:
+                no_weights_room = min(no_weights_room, commit_limit)
+            # The route's peak was measured at 243 frames; longer requests must also fit the activation table's
+            # four-head figure (measured with the residual and the outputs on the card, as this route keeps them).
+            if effective_tokens is None or activation_bytes(4, effective_tokens) > no_weights_room:
+                no_weights_route = False
+        if ((selected is None or outputs_would_leave_gpu) and no_weights_route
+                and no_weights_room >= SMALL_NO_WEIGHTS_PEAK + small_adjustment):
             # Hold no weights at all rather than move the residual stream to
             # the host. The card can take the whole activation path; what it
             # cannot take is that path plus a resident block. On an 8 GiB card
@@ -1755,6 +1868,9 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
             # same trade the reserve reduction below makes, for 2.6x instead
             # of for admission.
             #
+            # Windows can take it too where FREEVIDEO_WINDOWS_NO_WEIGHTS=1 (windows_no_weights): the allocator ceiling
+            # should turn the spill described below into an error the retries recover from; off until measured.
+            #
             # Linux only. This is a measured whole-device peak with 0.20 to
             # 0.32 GiB of margin, not an arithmetic bound, and three things
             # stop that margin transferring to Windows: PyTorch has no
@@ -1767,9 +1883,12 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
             # with no error to catch needs a margin it has measured.
             selected = (4, SMALL_ACTIVATION_RESERVE + small_adjustment)
             no_weights = True
+        # Linux only. With the outputs in host memory every branch of this band now stages the residual as well (see
+        # `residual_offload or cpu_outputs` below), so on Windows this route would only move the outputs of the staged
+        # placement it replaces to the host: the same staging plus 19-36% for the host outputs.
         if (selected is None and not desktop
                 and reserve_gpu == original_reserve_gpu
-                and free_gpu - placement_workspace >= SMALL_HOST_OUTPUT_PEAK + small_adjustment
+                and no_weights_room >= SMALL_HOST_OUTPUT_PEAK + small_adjustment
                 and gpu_budget < SMALL_HOST_OUTPUT_PEAK + GPU_ATTENTION_OUTPUT_BYTES):
             # The same no-weights path one card size down, where the budget
             # cannot also cover the attention outputs, so they stay in host
@@ -2150,7 +2269,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
         # of pinning it could have used, about four blocks it re-read instead.
         host_headroom = (weight_cache_headroom(system=hardware.system, streamed=True,
                                                cpu_outputs=cpu_outputs, canvas=canvas)
-                         if ram_budget >= 8 * GiB else HOST_WEIGHT_HEADROOM)
+                         if ram_budget >= 8 * GiB or budget.get('ram_taken_bytes') else HOST_WEIGHT_HEADROOM)
         host_headroom += residual_host + fast_host
         pin = max(0, min((50 - resident) * block_bytes, retention_budget - host_headroom)) / 1e9
     if small and not streamed_weights and pin * 1e9 < (50 - resident) * block_bytes:
@@ -2360,4 +2479,4 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
                   'Architecture-specific candidate; validate this exact policy on the target GPU.', notes,
                   capacity_trial=capacity_trial, lora_max_block_bytes=lora_max_block_bytes,
                   lora_root_bytes=lora_root_bytes, adaln_extra_bytes=table_workspace,
-                  commit_gpu_limit_bytes=commit_limit)
+                  commit_gpu_limit_bytes=commit_limit, ram_taken_bytes=budget.get('ram_taken_bytes', 0))

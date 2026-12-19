@@ -126,6 +126,7 @@ class Breakdowns:
         table = None if resume else scripts.parse_table(text)
         if table is not None:
             revision, unknown = self._apply(canvas, card, table, key, by)
+            self._english_later(canvas, table, script)
             value = dict(state='done', rows=len(table), unknown=unknown, revision=revision, source='table')
             with self.lock:
                 self.finished[(canvas, card)] = value
@@ -148,15 +149,43 @@ class Breakdowns:
             if (canvas, card) in self.running:
                 return self._public(self.running[(canvas, card)])
             value = self.running[(canvas, card)] = dict(state='running', done=skip, total=total, source='model', _stop=stop)
-        threading.Thread(target=self._run, args=(canvas, card, text, key, by, stop, skip, met, resume), daemon=True,
+        threading.Thread(target=self._run, args=(canvas, card, text, key, by, stop, skip, met, resume, script), daemon=True,
                          name='breakdown-' + card).start()
         return self._public(value)
+
+    def _english_later(self, canvas, rows, script, people=None):
+        """A breakdown's rows (a table written by hand, or the model's): their prompt texts put into English once they
+        are on the canvas (prompt_english), when the local model is there; nothing waits for it, so the breakdown takes
+        no longer for it. A shot generated before it is done has its prompt as written."""
+        style = scripts.script_settings(script).get('style')
+        names = [n for n in (people or {}) if not scripts.is_voice(n)]
+        texts = scripts.prompt_texts(rows, people, names) + ([style] if isinstance(style, str) and style.strip() else [])
+        if not texts or self.ask_for is None or not self.has_model():
+            return
+        from .prompt_english import expect
+        expect(texts)   # now, so a shot generated before the thread asks waits for these
+
+        def run():
+            try:
+                from .prompt_english import translate
+                said = [l['who'] for row in rows for l in row.get('lines') or [] if l.get('who')]
+                translate(texts, self.ask_for(canvas, lambda: False), names=list(dict.fromkeys(names + said)),
+                          about={n: (p or {}).get('look') for n, p in (people or {}).items()})
+            except Exception:
+                log.debug('[FreeVideo] No English for the prompt of this table', exc_info=True)
+            finally:
+                # Whatever stopped it (ask_for failing before translate asks anything included), no run waits for
+                # these any longer; those without English are counted as failed.
+                from .prompt_english import memory, settled
+                settled(texts, failed=[t for t in texts if memory().get(t.strip()) is None])
+        threading.Thread(target=run, daemon=True, name='english-' + canvas).start()
 
     def _tell(self, canvas, card, value):
         self.publish(canvas, dict(type='breakdown', card=card, **self._public(value)))
 
-    def _run(self, canvas, card, text, key, by, stop, skip, met, resume):
+    def _run(self, canvas, card, text, key, by, stop, skip, met, resume, script=None):
         value = self.running[(canvas, card)]
+        placed = None
 
         def progress(done, total, rows):
             value.update(done=done, total=total)
@@ -164,7 +193,8 @@ class Breakdowns:
 
         try:
             ask = self.ask_for(canvas, stop.is_set)
-            rows, people, problem = scripts.plan_parts(text, ask, progress=progress, stop=stop.is_set, skip=skip, met=met)
+            rows, people, problem = scripts.plan_parts(text, ask, progress=progress, stop=stop.is_set, skip=skip, met=met,
+                                                       english=False)
             stopped = stop.is_set()
             done, total = value['done'], value['total']
             if not rows:
@@ -179,6 +209,7 @@ class Breakdowns:
                              looks={n: people[n]['look'] for n in unknown if people.get(n, {}).get('look')})
                 if unfinished and not stopped:
                     final.update(partial=True, error=_why(problem))
+                placed = rows, people
         except BreakdownError as error:
             final = dict(state='failed', error=error.code)
         except Exception:
@@ -190,6 +221,8 @@ class Breakdowns:
             if final['state'] == 'done':
                 self._remember(self.answers, (canvas, card, key), final)
         self._tell(canvas, card, final)
+        if placed is not None:
+            self._english_later(canvas, placed[0], script or {}, placed[1])
 
     def cancel(self, canvas, card):
         """Stop after the part being asked; the parts done so far land on the canvas."""
@@ -281,6 +314,13 @@ def register(server=None):
     breakdowns = server._freevideo_canvas_script = Breakdowns(
         canvases.store, canvases.publish, ask_for=job_ask(server), has_model=lambda: model_installed(server),
         cast_rows=cast_rows)
+    # The English of breakdowns' prompt texts is kept beside the settings (prompt_english), so it outlives the engine.
+    try:
+        from .comfy_bridge import installation_root
+        from .prompt_english import keep_in
+        keep_in(installation_root())
+    except Exception:
+        log.debug('[FreeVideo] The prompt English is kept in memory only', exc_info=True)
 
     def answer(work):
         async def handler(request, body):

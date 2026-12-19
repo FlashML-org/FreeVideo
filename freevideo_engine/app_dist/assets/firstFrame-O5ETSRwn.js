@@ -1,0 +1,1 @@
+export{c as videoFromPicture}from"./creation-BgV7M8BM.js";

@@ -35,7 +35,7 @@ def ask_older_version(old, new):
 
         words = dict(
             title=say('FreeVideo has been updated to {new}', 'FreeVideo 已更新到 {new}'),
-            text=say('You opened the older version {old}.', '你打开的是旧版本 {old}。'),
+            text=say('You opened the older version {old}.', '当前打开的是旧版本 {old}。'),
             check=say("Don't ask again", '不再提示'),
             accept=say('Continue with {new}', '继续使用 {new}'),
             reject=say('Launch {old}', '启动 {old}'))
@@ -398,6 +398,11 @@ def create_ui(session, *, show=True, instance=None):
                         raise
                     session.field_error = dict(key=key, message=str(exc))
             self.invoke(edit_field)
+
+        @Slot()
+        def recheckDriver(self):
+            # The window came to the front on the old-driver card: the driver may have been installed meanwhile.
+            self.invoke(session.recheck_driver)
 
         @Slot()
         def followSavedLanguage(self):

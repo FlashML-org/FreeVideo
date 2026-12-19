@@ -6,7 +6,7 @@ forwards to a newer, explicitly approved download on subsequent starts.
 import errno
 import hashlib
 import logging
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout, as_completed
 from email.utils import parsedate_to_datetime
 import json
 import os
@@ -43,6 +43,8 @@ UPDATE_STALL_SECONDS = 30
 UPDATE_SLOW_SECONDS = 15
 UPDATE_SLOW_BYTES_PER_SECOND = 256 * 1024
 MANIFEST_CHECK_SECONDS = 20
+# How long past MANIFEST_CHECK_SECONDS a check waits for a request that does not end by itself (a hung name lookup).
+CHECK_GRACE_SECONDS = 5
 _metadata_budget = threading.local()
 log = logging.getLogger(__name__)
 
@@ -269,7 +271,7 @@ def log_source_failures(root, operation, rows):
         message = ' '.join(message.split())[:160]
         line = '%s %s %s: %s' % (stamp, operation, head, ', '.join(parts)) + (': ' + message if message else '')
         lines.append(line)
-        log.info('Update source failed: %s', line[len(stamp) + 1:])
+        log.info('Update source %s: %s', 'finished' if row.get('error_class') == 'ok' else 'failed', line[len(stamp) + 1:])
     if not lines or root is None:
         return
     try:
@@ -676,19 +678,31 @@ def latest_release(token='', *, channel=CHANNEL, track='stable', language=None, 
             del _metadata_budget.deadline
             elapsed[name] = time.monotonic() - started
     found, failures = {}, {}
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix='launcher-manifest') as pool:
+    # Every request has its own deadline, but a name lookup that hangs is not bounded by socket timeouts: the check
+    # returns when the whole budget is spent and leaves such a request behind instead of waiting for it.
+    pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='launcher-manifest')
+    try:
         pending = {pool.submit(fetch, name): name for name in order}
-        for future in as_completed(pending):
-            name = pending[future]
-            try:
-                found[name] = future.result()
-            except (OSError, ValueError, TypeError, AttributeError) as error:
-                failures[name] = error
-                failed(name, error, elapsed.get(name, 0.))
-            if found and on_candidate:
-                on_candidate(_choose_release(found, order))
+        try:
+            for future in as_completed(pending, timeout=MANIFEST_CHECK_SECONDS + CHECK_GRACE_SECONDS):
+                name = pending[future]
+                try:
+                    found[name] = future.result()
+                except (OSError, ValueError, TypeError, AttributeError) as error:
+                    failures[name] = error
+                    failed(name, error, elapsed.get(name, 0.))
+                if found and on_candidate:
+                    on_candidate(_choose_release(found, order))
+        except FuturesTimeout:
+            for future, name in pending.items():
+                if not future.done():
+                    error = TimeoutError('Update check exceeded its time limit')
+                    failures[name] = error
+                    failed(name, error, MANIFEST_CHECK_SECONDS + CHECK_GRACE_SECONDS)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     if not found:
-        raise failures['github']
+        raise failures.get('github') or next(iter(failures.values()))
     return _choose_release(found, order)
 
 
@@ -801,6 +815,104 @@ def download_sources(candidate, language=None):
     return [(name, sources[name]) for name in source_order(language) if name in sources]
 
 
+# Before an update download, each source's first bytes are timed for this long and the fastest goes first, as for
+# models (network.plan); a source that cannot be timed keeps the order of source_order().
+PROBE_SECONDS = 3
+# Below this size the timing would take about as long as the download (a source update is a few MB): no probe.
+PROBE_MIN_BYTES = 20 * 2**20
+
+
+def resolved_url(url, *, timeout=5, direct=False):
+    """Where `url` leads, following only redirects the update policy approves (_trusted_url), so a speed sample of
+    the answer never contacts an unchecked address. `direct` asks without the system proxy, as the direct route
+    downloads."""
+    _trusted_url(url)
+    opener = urllib.request.build_opener(*([urllib.request.ProxyHandler({})] if direct else []), UpdateRedirect())
+    request = urllib.request.Request(url, headers={'User-Agent': 'FreeVideo-launcher', 'Range': 'bytes=0-0'})
+    with opener.open(request, timeout=timeout) as response:
+        final = response.geturl()
+    _trusted_url(final)
+    return final
+
+
+def _probe(url, env=None, direct=False):
+    try:
+        _, result = network.speed_sample(resolved_url(url, direct=direct), timeout=5, duration=PROBE_SECONDS,
+                                         follow=False, env=env)
+        if result.get('speed_measured'):
+            return result.get('bytes_per_second')
+        # Too short a sample for a model's speed figure, still enough to tell which source answers faster.
+        seconds, measured = result.get('transfer_seconds') or 0, result.get('measured_bytes') or 0
+        return measured / seconds if seconds > 0 and measured > 0 else None
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, urllib.error.URLError):
+        return None
+
+
+def route_rates(candidates, settings):
+    """{(source, route): bytes per second} from a short timed sample of every source on every route it may take (over
+    the system proxy and directly), for network.download to start on the fastest pair; {} when there is nothing to
+    choose or timing is off. A pair that cannot be timed is left out."""
+    if os.environ.get('FREEVIDEO_UPDATE_PROBE') == 'off':
+        return {}
+    pairs = [(name, url, route) for name, url in candidates
+             for route in network.route_order(settings, 'launcher-update', name)]
+    if len(pairs) < 2:
+        return {}
+    def sample(row):
+        name, url, route = row
+        return _probe(url, network.route_environment(settings, 'launcher-update', name, None, route),
+                      direct=route == 'direct')
+    with ThreadPoolExecutor(max_workers=len(pairs), thread_name_prefix='update-probe') as pool:
+        rates = list(pool.map(sample, pairs))
+    return {(name, route): rate for (name, _, route), rate in zip(pairs, rates) if rate}
+
+
+def fastest_first(candidates, rates=None):
+    """`candidates` [(name, url)] in language order, the source with the fastest timed route first (route_rates);
+    the ones that could not be timed after, in their order."""
+    if rates is None:
+        rates = route_rates(candidates, {})
+    best = {name: max((rate for (source, _), rate in rates.items() if source == name), default=None)
+            for name, _ in candidates}
+    ranked = sorted(range(len(candidates)), key=lambda i: (best[candidates[i][0]] is None,
+                                                           -(best[candidates[i][0]] or 0), i))
+    return [candidates[i] for i in ranked]
+
+
+def fetch(candidates, target, sha256, size, report, root, operation, *, cancelled, verify=None, fallbacks=None):
+    """Download one update file the way model files are downloaded: fastest source first, every source over the
+    system proxy and directly, a slow or stalled source left for a faster one with the bytes kept, and the source
+    that finished noted in the update log (log_source_failures)."""
+    started, attempts = time.monotonic(), []
+    switch = dict(on=False, done=None)
+
+    def on_event(row):
+        if row.get('action') == 'attempt':
+            if attempts and (row.get('source'), row.get('route')) != attempts[-1]:
+                switch.update(on=True, done=None)      # another source: shown until it delivers bytes
+            attempts.append((row.get('source'), row.get('route')))
+
+    def progress(done, total, speed):
+        if switch['on']:
+            if switch['done'] is None:
+                switch['done'] = done
+            elif done > switch['done']:
+                switch['on'] = False
+        report(done, total, speed, switching=switch['on'])
+    settings = dict(quiet=True, resource_check=cancelled, event_callback=on_event, resolve_url=resolved_url)
+    rates = route_rates(candidates, settings) if size >= PROBE_MIN_BYTES else {}
+    if rates:
+        settings['route_rates'] = rates   # network.download starts on the fastest source and route
+    network.download(fastest_first(candidates, rates), io_path(target), sha256, progress, network=settings,
+        size=size, stall_seconds=UPDATE_STALL_SECONDS, slow_seconds=UPDATE_SLOW_SECONDS,
+        low_speed_limit=UPDATE_SLOW_BYTES_PER_SECOND, cycles=2, category='launcher-update',
+        validate_url=_trusted_url, verify=verify, fallbacks=fallbacks or {})
+    source, route = attempts[-1] if attempts else (None, None)
+    log_source_failures(root, operation, [dict(source=source, route=route, error_class='ok',
+                                               elapsed_seconds=time.monotonic() - started,
+                                               message='%d bytes, %d attempt(s)' % (size, len(attempts)))])
+
+
 def download_fallbacks(candidate, token=''):
     if time.time() < _api_retry_at:
         return {}
@@ -838,18 +950,14 @@ def download(candidate, root, token='', *, progress=None, cancel=None, language=
     free = disk_space.free_bytes(target.parent)
     if free < wanted:
         raise UpdateUnavailable('disk', need=wanted - free)
-    def report(done, total, speed):
+    def report(done, total, speed, switching=False):
         cancelled()
         if progress:
-            progress(dict(done=done, total=total, bytes_per_second=speed,
+            progress(dict(done=done, total=total, bytes_per_second=speed, **({'switching': True} if switching else {}),
                           remaining_seconds=(total-done)/speed if speed > 0 else 0))
     try:
-        network.download(download_sources(candidate, language), io_path(target), asset['sha256'], report,
-            network=dict(quiet=True, resource_check=cancelled), size=asset['bytes'],
-            stall_seconds=UPDATE_STALL_SECONDS, slow_seconds=UPDATE_SLOW_SECONDS,
-            low_speed_limit=UPDATE_SLOW_BYTES_PER_SECOND, cycles=2,
-            category='launcher-update', validate_url=_trusted_url, verify=verify_signature,
-            fallbacks=download_fallbacks(candidate, token))
+        fetch(download_sources(candidate, language), target, asset['sha256'], asset['bytes'], report, root, 'download',
+              cancelled=cancelled, verify=verify_signature, fallbacks=download_fallbacks(candidate, token))
     except network.DownloadError as error:
         log_source_failures(root, 'download', getattr(error, 'package_attempts', None))
         if getattr(error, 'integrity', False):
@@ -1255,7 +1363,8 @@ class UpdateClient:
                         # network.download holds the count at size - 1 until the file is checked and in place:
                         # that is "every byte is in".
                         whole = bool(value.get('total')) and (value.get('done') or 0) >= value['total'] - 1
-                        stage = 'verifying' if whole else 'switching' if self.state.get('stage') in ('verifying', 'switching') else None
+                        stage = ('switching' if value.get('switching') else 'verifying' if whole else
+                                 'switching' if self.state.get('stage') in ('verifying', 'switching') else None)
                         self.state = dict(status='downloading', candidate=selected, progress=value,
                                           **({'stage': stage} if stage else {}))
                     target = download(selected, self.root, self.token, progress=progress, cancel=self.cancelled, language=self.language)

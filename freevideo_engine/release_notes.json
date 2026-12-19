@@ -1,31 +1,68 @@
 {
   "schema": 1,
-  "product_version": "0.7.1",
+  "product_version": "0.7.2",
   "en": {
-    "summary": "Fixes FreeVideo not opening after an update for some Windows users, downloads failing on a new installation, and subtitle and dialogue recognition and dubbing in Edit not working; problems at start are now repaired automatically, with some refinements to the canvas and Images.",
+    "summary": "Manage characters right in the creation panel, select cards with a box and find your way with a minimap on the canvas; on Mac, video generation no longer fails while encoding the prompt; more problems are repaired automatically, and going back to the previous version is more reliable.",
     "changes": [
-      "Start: For some Windows users with an existing ComfyUI installation, FreeVideo did not open after an update. The launcher now prepares the files it needs by itself and starts normally. When a download is needed it switches download sources by itself, and files already downloaded are kept and not downloaded again; without a network it waits and continues by itself once the connection is back.",
-      "Subtitle and dialogue recognition: The speech model in Edit works once it is downloaded, and no longer reports that the download failed; a model already downloaded does not need to be downloaded again. Dubbing and some exports in Edit no longer fail.",
-      "Install and start: On a new installation, the tool needed to install is downloaded from another source by itself and tried several times. When FreeVideo does not open on the first start after an update, the launcher opens itself again once and starts it. New versions download in the background and install at the next start; on a Mac, an update no longer stops at the last step.",
-      "Fast quality: On Linux, warm-up prepares the files the Fast quality needs, so the first Fast video no longer waits for this step; each later Fast video also gets ready sooner.",
-      "Infinite canvas: On a picture card, Choose from creations turns the same menu into the works page instead of opening the side panel; a card picked far away from the panel stays in view.",
-      "Images: Long size names wrap onto a second line; the queue's delete key can be seen on touch screens; the highlight from View in Queue is back; a picture card's LoRA list matches the canvas; the placeholder for an arriving image no longer flickers.",
-      "Details: Queue rows break between parts instead of cutting off their state."
+      "Characters: the Characters cell in the creation panel's media lets you add, use and delete characters; faces in the @ list are small and round again, and pictures in media tiles are shown whole instead of cropped; characters, scenes and props used in media are named, and leave the media when they are deleted from the library.",
+      "Infinite canvas: drag on empty space to box-select cards, hold Space or drag with the middle or right button to pan (Settings can switch back); a minimap in the lower left; @ in a text card reaches media connected through other cards; a card's prompt can be written in a large window; a generating video card loops what it has made so far, or shows four frames when set to do so in Settings; finished cards always show how long they took; files dragged in from a folder drop onto the canvas again; a picture card in Batch mode makes several pictures, each a version of the card.",
+      "Prompts: descriptions written in Chinese or another language in canvas shots and films are translated into English by the local text model, when it is installed, before generation; names are transliterated, and people keep their gender and identity.",
+      "Automatic repair: a local model file that fails its check is replaced with a checked copy; a failed sampling cache download continues from another source; when another task is using the image model, FreeVideo waits for it instead of failing; a missing built-in Python is set up again at start; a generation that fails for missing model files downloads them and runs once more; program files left incomplete by an update are repaired before start; a model download that cannot resume starts that file over.",
+      "Error messages: missing files are reported in one sentence, with Repair offered where it can run; when one setting of a request is not accepted, the message says the task did not start and which setting it was; a failed editor import says which step it stopped at; a request in the creation panel or image view whose connection dropped is sent again once FreeVideo answers, and can be cancelled while it waits.",
+      "Graphics: when the driver is too old, the driver download page opens directly and the check runs again by itself; when graphics memory is too small for video, the card says so; FreeVideo still uses the graphics card when a system setting hides every card. On Windows, encoding the prompt no longer fails for lack of graphics memory; on Mac, video generation no longer fails at the prompt-encoding step.",
+      "Downloads and installation: two more PyTorch download sources (Alibaba Cloud and Shanghai Jiao Tong University); repairs keep the PyTorch already downloaded instead of downloading it again; updates measure the download sources first and start with the fastest; an installation stopped by signing out, a restart or low memory continues by itself without downloading again what it already has; subtitle, dubbing and separation model downloads retry and resume by themselves when the connection drops.",
+      "Going back: going back opens the version used before the update, downloading it if needed, and cleanup keeps that version; going forward again after going back downloads the newer version if its files are gone.",
+      "LoRA: when models are on a FAT32/exFAT volume or another drive, LoRA files are copied and checked instead of the generation failing; the LoRA list shows that it is loading.",
+      "Music: a piece that fails is generated once more another way.",
+      "Autopilot: when rendering the white model or opening the canvas fails, it is tried once more automatically; if it still fails, the message gives the reason and offers Retry.",
+      "Details: the first page opens faster; the library grid can select, delete and undo too; download sizes are shown the same way everywhere; picture details can be copied in one click; an interrupted page load is retried automatically; on Windows, if the default browser opens no page, FreeVideo opens it in Edge or Chrome."
     ]
   },
   "zh": {
-    "summary": "修复部分 Windows 用户更新后打不开、新安装时下载失败，以及剪辑里字幕、台词识别和配音不能使用的问题；启动时遇到问题会先自动修复，并改进了画布和图像的一些细节。",
+    "summary": "可以在创作面板里直接管理角色，画布支持框选和小地图；Mac 上生成视频不再在编码提示词时失败；遇到问题时更多情况会自动修复，回到上一版本更可靠。",
     "changes": [
-      "启动：已有 ComfyUI 安装的部分 Windows 用户更新后 FreeVideo 打不开，现在启动器会自动准备好所需的文件并正常启动。需要下载时会自动换下载源，已下载的文件会保留，不会重复下载；没有网络时会等待，网络恢复后自动继续。",
-      "字幕和台词识别：剪辑里的语音模型下载完成后可以正常使用，不再提示“未能下载”，已经下载过的不需要重新下载。剪辑里的配音和部分导出不再出错。",
-      "安装与启动：首次安装时，下载安装所需的工具会自动换下载源并多次重试。更新后第一次启动没有打开时，启动器会自动重新打开一次再启动。新版本会在后台下载，下次启动时自动安装；Mac 上更新不再停在最后一步。",
-      "极速档：在 Linux 上，预热时会提前准备极速档所需的文件，第一条极速视频不必再等这一步；之后每条极速视频的准备也更快。",
-      "无限画布：图片卡“从作品库选择”在同一个框里换成作品页，不再打开侧栏；从面板选中远处的卡片后，它会保持在视野里。",
-      "图像视图：尺寸名称过长时换行显示；触屏上也能看到队列的删除键；“在队列中查看”的高亮恢复；图片卡的 LoRA 列表与画布一致；新作品到来时占位不再闪动。",
-      "细节：队列行的状态在分隔处换行，不再被截断。"
+      "角色：创作面板素材里的“角色”格可以直接新建、使用和删除角色；@ 列表里的头像恢复为小圆图，素材格里的图片完整显示、不再被裁掉；素材里用到的角色、场景和道具会标出名字，在角色库删除后也会从素材中移除。",
+      "无限画布：在空白处拖动框选卡片，按住空格或用中键、右键拖动平移，设置里可以改回平移；左下角加入小地图；文字卡里 @ 可以选到间接连接的素材；卡片上的提示词可以在大窗口里写；生成中的视频卡循环播放已生成的画面，也可在设置里改成四宫格；生成好的卡片下方始终显示用时；从文件夹拖进画布的图片、视频和声音可以正常放入；图片卡选“批量”时一次生成多张，每张成为这张卡的一个版本。",
+      "提示词：画布分镜和成片里用中文或其他语言写的描述，在装有本地文字模型时会自动译成英文再生成，人名按读音转写，人物保留性别和身份。",
+      "自动修复：本地模型文件核对不通过时，自动换成核对过的文件；采样缓存下载失败时，换一个下载源接着已下载的部分再试一次；图像模型正被另一个任务使用时，等它用完后继续，不再直接失败；启动时找不到自带的 Python，会自动重新准备后打开；生成因模型文件缺失失败时，自动补回缺的文件并重跑一次；更新后程序文件不完整时，启动前自动修复；安装时模型文件无法续传，会从头重新下载该文件。",
+      "报错：缺少所需文件时只给一句话，能修复的地方直接提供“修复”；请求里有一项设置不被接受时，说明任务没有开始、是哪一项；剪辑导入失败时说明停在哪一步；连接断开时，创作面板和图片页的请求会在 FreeVideo 恢复后自动重发，等待时可以取消。",
+      "显卡：驱动过旧时可以直接打开驱动下载页，装好后自动重新检查；显存不足以生成视频时直接说明；系统设置把显卡全部隐藏时，FreeVideo 仍能使用显卡。Windows 上编码提示词时不再因显存不足而失败；Mac 上生成视频时不再在编码提示词这一步失败。",
+      "下载和安装：PyTorch 增加阿里云和上海交通大学两个下载源；修复时保留已下载的 PyTorch，不再重新下载；更新时先测各下载源的速度，从最快的开始下载；安装因注销、重启或内存不足停下后，会自动继续安装，已下载的文件不会重新下载；字幕、配音和分离模型下载断开时自动重试并接着下载。",
+      "回到上一版本：回退打开的是更新前用的那个版本，需要时会重新下载；清理旧版本时会保留它；回退后再回到新版本时，文件不在也会重新下载。",
+      "LoRA：模型放在 FAT32/exFAT 或另一个磁盘上时，LoRA 会复制并核对文件，不再生成失败；LoRA 列表加载时显示加载中。",
+      "音乐：某一段生成失败时自动换一种方式再生成一次。",
+      "AI 全自动：白模渲染或打开画布失败时，先自动重试一次；仍然失败时，说明原因并提供“重试”。",
+      "细节：首次打开页面更快；作品库在网格里也能选中、删除和撤销；各处显示的下载大小保持一致；图片信息可以一键复制；页面加载中断时自动重试；Windows 上默认浏览器没有打开页面时，会改用 Edge 或 Chrome 打开。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.7.1",
+      "en": {
+        "summary": "Fixes FreeVideo not opening after an update for some Windows users, downloads failing on a new installation, and subtitle and dialogue recognition and dubbing in Edit not working; problems at start are now repaired automatically, with some refinements to the canvas and Images.",
+        "changes": [
+          "Start: For some Windows users with an existing ComfyUI installation, FreeVideo did not open after an update. The launcher now prepares the files it needs by itself and starts normally. When a download is needed it switches download sources by itself, and files already downloaded are kept and not downloaded again; without a network it waits and continues by itself once the connection is back.",
+          "Subtitle and dialogue recognition: The speech model in Edit works once it is downloaded, and no longer reports that the download failed; a model already downloaded does not need to be downloaded again. Dubbing and some exports in Edit no longer fail.",
+          "Install and start: On a new installation, the tool needed to install is downloaded from another source by itself and tried several times. When FreeVideo does not open on the first start after an update, the launcher opens itself again once and starts it. New versions download in the background and install at the next start; on a Mac, an update no longer stops at the last step.",
+          "Fast quality: On Linux, warm-up prepares the files the Fast quality needs, so the first Fast video no longer waits for this step; each later Fast video also gets ready sooner.",
+          "Infinite canvas: On a picture card, Choose from creations turns the same menu into the works page instead of opening the side panel; a card picked far away from the panel stays in view.",
+          "Images: Long size names wrap onto a second line; the queue's delete key can be seen on touch screens; the highlight from View in Queue is back; a picture card's LoRA list matches the canvas; the placeholder for an arriving image no longer flickers.",
+          "Details: Queue rows break between parts instead of cutting off their state."
+        ]
+      },
+      "zh": {
+        "summary": "修复部分 Windows 用户更新后打不开、新安装时下载失败，以及剪辑里字幕、台词识别和配音不能使用的问题；启动时遇到问题会先自动修复，并改进了画布和图像的一些细节。",
+        "changes": [
+          "启动：已有 ComfyUI 安装的部分 Windows 用户更新后 FreeVideo 打不开，现在启动器会自动准备好所需的文件并正常启动。需要下载时会自动换下载源，已下载的文件会保留，不会重复下载；没有网络时会等待，网络恢复后自动继续。",
+          "字幕和台词识别：剪辑里的语音模型下载完成后可以正常使用，不再提示“未能下载”，已经下载过的不需要重新下载。剪辑里的配音和部分导出不再出错。",
+          "安装与启动：首次安装时，下载安装所需的工具会自动换下载源并多次重试。更新后第一次启动没有打开时，启动器会自动重新打开一次再启动。新版本会在后台下载，下次启动时自动安装；Mac 上更新不再停在最后一步。",
+          "极速档：在 Linux 上，预热时会提前准备极速档所需的文件，第一条极速视频不必再等这一步；之后每条极速视频的准备也更快。",
+          "无限画布：图片卡“从作品库选择”在同一个框里换成作品页，不再打开侧栏；从面板选中远处的卡片后，它会保持在视野里。",
+          "图像视图：尺寸名称过长时换行显示；触屏上也能看到队列的删除键；“在队列中查看”的高亮恢复；图片卡的 LoRA 列表与画布一致；新作品到来时占位不再闪动。",
+          "细节：队列行的状态在分隔处换行，不再被截断。"
+        ]
+      }
+    },
     {
       "product_version": "0.7.0",
       "en": {
@@ -380,43 +417,6 @@
           "作品库：作品因被剪辑使用而不能删除时，提示会写出是哪个剪辑，并能打开它。",
           "手机版式：创作视图“⋯”菜单里的“提示词写法”有了图标。",
           "俄语和乌克兰语：创作视图的详情和进度说明里，一两个字母的短词和后面的词保持在同一行。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.19",
-      "en": {
-        "summary": "0.6.19 fixes the error window and the wait of about 15 seconds each time the single-file Windows version started ComfyUI, and improves model reuse, how the first video starts, the edit view, character pictures, settings, the access link, and Russian and Ukrainian line breaks.",
-        "changes": [
-          "Windows: With the single-file FreeVideo.exe, starting ComfyUI no longer shows \"Unhandled exception in script\" and no longer takes about 15 seconds longer.",
-          "Launcher and opening screen: When Windows Smart App Control blocks a file, the card says what it blocked, what you can do and what turning it off costs. Refreshing the tab the launcher opened brings back FreeVideo's workflow instead of ComfyUI's default one. Before installing, when the chosen folder cannot be written while you pick the connection or download source or test the speed, the launcher asks you to choose another folder. A launch whose workflow opens late is no longer reported as failed; the opening screen stays, and the card goes away by itself when the page reports in.",
-          "Reusing models: Older sampling tables in a model library no longer stop setup, and many small files of the same size no longer make the check give up. When one folder holds too much to check, the launcher names it and offers to skip it for this check and download instead, or to remove it under Reuse models. Only a checkpoint's own weight files are read; other .safetensors files beside them are left alone.",
-          "Starting a video: After a warm-up, the video model is loaded first when a video was made last, so the next video starts sooner. A video started while that model is still loading waits for it and shows the model loading, instead of stopping the load and starting over. A run no longer stops when only a model file's change time moved, for example after a backup or a virus scan, while its content is the same.",
-          "Character pictures: New character cards get one sheet of four views: a face close-up, front, side and back. The three-quarter view is no longer made. A photo saved as .jfif or with no extension can now be used for a character, and a file type FreeVideo cannot use is named with the reason.",
-          "Creation panel: The quality levels you can choose look ready to press, and the one in use stands out in dark and light; only a level that cannot be used is grey. A rewrite that your own edit made out of date says so instead of disappearing, and the keys under the prompt stay on one line while a rewrite runs. Hover tips sit next to their control, feature cards keep one layout instead of switching back and forth, and a two-line notice puts its icon beside the first line.",
-          "Edit view, saving: Closing or reloading the page asks first while changes are neither saved nor kept on this computer. Every Not saved state shows in the caution colour with the reason below it, and restored changes say up to when they were kept, in words such as \"yesterday\".",
-          "Edit view, tracks: Remove Audio 2 also removes the empty separated tracks, and Reattach audio adds Audio 2 back; when Audio 2 cannot be removed yet, the key says why. While a part generates, Cancel is no longer hidden under the creation bar. The recording bar keeps the microphone you chose when it is opened again.",
-          "Settings: On This computer, a value still being read shows a thin placeholder, and one this computer does not give says Not detected instead of an empty bar. The models card's title wraps instead of being cut off. On a Mac, the performance measurement is not offered, and Preload ahead says it uses unified memory.",
-          "Saved data: The words typed in a saved edit, its queued parts and unsent feedback are also kept in FreeVideo's user data.",
-          "Access link: When FreeVideo is used through the access link, only the page opened with that link can make changes. Large downloads through the link are split so they complete, and a change refused because the connection expired says what to do next.",
-          "Languages and narrow windows: In Russian and Ukrainian, one- and two-letter words stay on the line of the word that follows them, and in Russian, taking something out of a list or a queue no longer says Delete. Long names in quotation marks are no longer matched with the wrong quotes. In narrow windows, tutorial steps put Take me there under their words and feature card buttons stay on screen."
-        ]
-      },
-      "zh": {
-        "summary": "0.6.19 修复了 Windows 单文件版每次启动 ComfyUI 时弹出的错误提示和约 15 秒的等待，并改进了模型复用、第一个视频的启动、剪辑视图、人物图、设置、访问链接，以及俄语和乌克兰语的换行。",
-        "changes": [
-          "Windows：使用单文件版 FreeVideo.exe 时，启动 ComfyUI 不再弹出 “Unhandled exception in script”，也不再多等约 15 秒。",
-          "启动器和开场画面：Windows 的“智能应用控制”拦下文件时，卡片会写明拦下了什么、可以怎么做、关掉它的代价。刷新启动器打开的标签页时，会恢复 FreeVideo 的工作流，而不是 ComfyUI 的默认工作流。安装前选择连接方式、下载源或测速时，所选文件夹写不进去，启动器会提示换一个文件夹。工作流打开得晚的启动不再被报为失败：开场画面保留，页面报到后卡片自动消失。",
-          "复用模型：模型库里旧版本的采样表不再让安装停下，大量大小相同的小文件也不再让检查放弃。某个文件夹内容太多、检查不过来时，启动器会写出这个文件夹，可以在这次检查中跳过它改为下载，或在“复用已有模型”里移除它。只读取检查点自己的权重文件，旁边其他的 .safetensors 文件不再读取。",
-          "开始生成视频：上次生成的是视频时，预热会先载入视频模型，下一个视频开始得更快。在这个模型还在载入时开始的视频会等它载完，并显示正在载入模型，不再打断载入重新开始。模型文件内容没变、只是修改时间变了（例如备份或杀毒软件扫描之后），生成不再因此中止。",
-          "人物图：新建人物卡时生成一张四视角的图：面部特写、正面、侧面和背面，不再生成四分之三侧面。扩展名是 .jfif 或没有扩展名的照片现在也能用来建人物；FreeVideo 用不了的文件类型，会写出文件名和原因。",
-          "创作面板：能选的画质档位看起来就能按，正在用的那一档在深色和浅色下都突出；只有用不了的档位是灰色。你自己的修改让改写结果过时时，会写明这一点，不再直接消失；改写进行中，提示词下方的按键保持一行。悬停提示贴着对应的按钮出现；功能卡片的版面固定，不再来回跳；两行的提示条，图标和第一行文字对齐。",
-          "剪辑视图·保存：改动既没保存、也没存在本机时，关闭或刷新页面前会先确认。所有“未保存”状态都用提醒色，原因写在下方；恢复的改动会写明保存到什么时候，用“昨天”这样的说法。",
-          "剪辑视图·轨道：“移除声音 2”会一并移除空的分离轨，“放回原声”会把声音 2 加回来；声音 2 暂时不能移除时，按钮会说明原因。片段生成中，“取消”不再被创作栏盖住。录音条再次打开时，保留之前选的麦克风。",
-          "设置：“本机”里还在读取的数值显示一条细的占位，本机提供不了的数值写“未检测到”，不再显示空的条。模型卡片的标题会换行，不再被截断。在 Mac 上不再提供性能测量，“积极预加载”写明用的是统一内存。",
-          "保存的内容：剪辑里打的字、排队的片段和还没发送的反馈，也会保存到 FreeVideo 的用户数据中。",
-          "访问链接：通过访问链接使用 FreeVideo 时，只有用这个链接打开的页面才能做改动。通过链接下载大文件时会分段进行，能够下载完成；连接过期导致改动被拒时，提示会写明下一步。",
-          "语言和窄窗口：俄语和乌克兰语里，一两个字母的短词和后面的词保持在同一行；俄语里从列表或队列中移出时，不再写成“删除”。引号里的长名字不再和错误的引号配对。窄窗口下，教程步骤把“带我去”放在文字下方，功能卡片的按钮留在屏幕内。"
         ]
       }
     }

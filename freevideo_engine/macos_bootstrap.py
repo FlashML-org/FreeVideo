@@ -15,13 +15,16 @@ import sys
 
 from . import network
 from .log_tail import tail as log_tail
-from .uv_bootstrap import extract, verified, wheel_url
+from .uv_bootstrap import download_rounds, extract, verified, wheel_sources
 
 PYTHON_VERSION = '3.12.3'
 UV = dict(version='0.9.0', filename='uv-0.9.0-py3-none-macosx_11_0_arm64.whl',
     sha256='b900e84d992a657e16371426dbb030ab031c0322a604b632dada34401ebe7145',
     bytes=18207114, executable='uv-0.9.0.data/scripts/uv', executable_bytes=41368656,
-    sources=dict(official='https://files.pythonhosted.org/packages/8e/06/f5e38314e318bfaa20ccce966f6d0a69b093854648d31085b2d8b2097aab/uv-0.9.0-py3-none-macosx_11_0_arm64.whl'))
+    sources=dict(official='https://files.pythonhosted.org/packages/8e/06/f5e38314e318bfaa20ccce966f6d0a69b093854648d31085b2d8b2097aab/uv-0.9.0-py3-none-macosx_11_0_arm64.whl',
+                 tuna='https://pypi.tuna.tsinghua.edu.cn/packages/8e/06/f5e38314e318bfaa20ccce966f6d0a69b093854648d31085b2d8b2097aab/uv-0.9.0-py3-none-macosx_11_0_arm64.whl',
+                 aliyun='https://mirrors.aliyun.com/pypi/packages/8e/06/f5e38314e318bfaa20ccce966f6d0a69b093854648d31085b2d8b2097aab/uv-0.9.0-py3-none-macosx_11_0_arm64.whl',
+                 huawei='https://repo.huaweicloud.com/repository/pypi/packages/8e/06/f5e38314e318bfaa20ccce966f6d0a69b093854648d31085b2d8b2097aab/uv-0.9.0-py3-none-macosx_11_0_arm64.whl'))
 
 
 def require_native():
@@ -263,23 +266,8 @@ def prepare_uv(root, networking, env, fetch):
             archive = cached
             break
     else:
-        sources = []
-        for name in network.ordered(networking, 'pypi'):
-            for route in network.route_order(networking, 'pypi', name, env):
-                try:
-                    address = wheel_url(UV, name, networking.get('timeout_seconds', 5),
-                        network.route_environment(networking, 'pypi', name, env, route))
-                    sources.append((name, address))
-                    break
-                except (OSError, ValueError, RuntimeError):
-                    network.event(networking, category='pypi', source=name, route=route,
-                        file=UV['filename'], action='fallback', reason='wheel-index-unavailable')
-        if not sources:
-            raise network.DownloadError('No Mac uv source is available; cached files retained')
-        if archive.exists():
-            network.retain_partial(archive, 'hash-rejected')
-        fetch(sources[0][1], archive, UV['sha256'], size=UV['bytes'],
-            candidates=sources, category='pypi', low_speed_limit=32 * 1024, max_seconds=180, cycles=1)
+        # PyPI and its mirrors (the same pinned wheel), patient and round after round (uv_bootstrap.download_rounds).
+        download_rounds([(UV, archive, wheel_sources(UV, networking, env), 'pypi')], networking, fetch, UV['filename'])
     # Always revalidate before extraction, including the fetch callback's output.
     if not verified(archive, UV['sha256'], UV['bytes']):
         raise ValueError('Mac uv archive failed integrity verification')

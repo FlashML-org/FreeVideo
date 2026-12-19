@@ -24,6 +24,15 @@ REFERENCE_POOL_BYTES = 3 * 2**30
 MIN_SLICE_ROWS = 256
 
 
+def linear_bias(module, device=None, dtype=None):
+    """A linear layer's bias, or None: the FreeVideo encoder's NVFP4 layers have no bias attribute at all (#1525)."""
+    bias = getattr(module, 'bias', None)
+    if bias is None:
+        return None
+    bias = getattr(bias, 'data', bias)
+    return bias if device is None and dtype is None else bias.to(device=device, dtype=dtype)
+
+
 def nvfp4_source(module):
     """The stored NVFP4 weight of a text encoder ``NVFP4Linear`` in the shape the host and Metal decoders read.
 
@@ -217,7 +226,7 @@ def install(linears, layers, *, decoder, quantized_type, backend, guard, release
                 release()
 
             stats['linear_sliced_calls'] += 1
-            bias = None if module.bias is None else module.bias.data
+            bias = linear_bias(module)
             result = sliced_linear(input, module.out_features, selected['output_rows'], load,
                                    bias, synchronize=backend.synchronize, release=cleanup)
             reader_stats['linear_calls'] += 1
