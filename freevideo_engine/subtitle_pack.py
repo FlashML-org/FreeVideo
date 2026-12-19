@@ -57,6 +57,21 @@ def base(root=None):
     return Path(root) / 'subtitles'
 
 
+def claim(root=None, wait=False):
+    """Move what 0.7.0's model table downloaded to <engine models>/subtitles/subtitles here (pack_claim).
+
+    Only the folder every reader uses (root None: the pages, recognition, activate and the model table) takes them."""
+    if root is not None:
+        return []
+    from . import pack_claim
+    models = pack_claim.engine_models()
+    if models is None:
+        return []
+    # 0.7.0's table left them one level too deep (<models>/subtitles/subtitles); a single level is taken as well.
+    moved = pack_claim.claim(base(), models / 'subtitles' / 'subtitles', ledger=LEDGER, wait=wait)
+    return moved + pack_claim.claim(base(), models / 'subtitles', ledger=LEDGER, exclude=('subtitles',), wait=wait)
+
+
 def wheel_row(spec=None):
     """This machine's runtime wheel row, or None (other platform, Python or not built yet)."""
     spec = spec or catalog()
@@ -115,6 +130,7 @@ def _unpacked(root, spec=None):
 
 
 def ready(group, root=None, spec=None):
+    claim(root)
     spec = spec or catalog()
     folder = base(root)
     if group == 'runtime' and wheel_row(spec) is None:
@@ -126,6 +142,7 @@ def ready(group, root=None, spec=None):
 
 
 def missing_bytes(group, root=None, spec=None):
+    claim(root)
     spec = spec or catalog()
     folder = base(root)
     ledger = _ledger(folder)
@@ -151,6 +168,7 @@ def status(root=None):
 def activate(root=None):
     """Put the unpacked runtime on sys.path (once). True when sherpa_onnx can be imported from it."""
     try:
+        claim(root)
         spec = catalog()
         if not _unpacked(root, spec):
             return False
@@ -210,6 +228,7 @@ def install(groups=GROUPS, root=None, progress=None, check=None):
     from . import network, provision
     from .adaln_assets import _download_plan
     from .monitoring import save
+    claim(root, wait=True)
     spec = catalog()
     progress = progress or (lambda value: None)
     check = check or (lambda: None)

@@ -499,6 +499,12 @@ ApplicationWindow {
     }
     function updateHeadline() {
         var phase = s.update.phase
+        // This start failed and a newer version is known: it is fetched and started by itself (no button to press).
+        if (phase === "downloading" && s.update.after_failure) return t("Downloading v{version}; it installs and starts by itself when done", "正在下载新版本 v{version}，下载后会自动安装并重新启动", {version: s.update.candidate ? s.update.candidate.product_version || "" : ""})
+        if (phase === "downloading" && s.update.background) return t("Downloading v{version} in the background", "正在后台下载 v{version}", {version: s.update.candidate ? s.update.candidate.product_version || "" : ""})
+        if (phase === "downloading" && s.update.stage === "verifying") return t("Checking the update", "正在校验更新")
+        if (phase === "downloading" && s.update.stage === "preparing") return t("Preparing to install", "正在准备安装")
+        if (phase === "downloading" && s.update.stage === "switching") return t("Switching download source {percent}", "正在切换下载源 {percent}", {percent: percent(s.update.progress)})
         if (phase === "downloading") return t("Downloading update {percent}", "正在下载更新 {percent}", {percent: percent(s.update.progress)})
         if (phase === "waiting") return s.update.held ? t("Updates once you resume the queue and it finishes", "队列继续并完成后自动更新")
                                                        : t("Updating after the current video finishes", "当前视频生成完成后自动更新")
@@ -511,11 +517,13 @@ ApplicationWindow {
     }
     function updateExplanation() {
         var phase = s.update.phase
+        if (phase === "downloading" && s.update.background) return ""   // installs at the next start; nothing restarts now
         if (phase === "downloading") return t("FreeVideo restarts when the download finishes. Models and settings are kept.", "下载完成后自动重启，模型和设置都会保留。")
         if (phase === "waiting") return s.update.held ? heldUpdateText(s.update.held)
                                                        : t("Running videos are not interrupted. FreeVideo restarts on its own afterwards.", "不会中断正在生成的视频，完成后自动重启更新。")
         if (phase === "restarting" || phase === "engine") return t("FreeVideo restarts once; open pages refresh automatically.", "FreeVideo 会重启一次，已打开的页面会自动刷新。")
         if (phase === "checking") return ""
+        if (s.update.status === "error" && s.update.after_failure) return t("The new version could not be downloaded either. Check the network, then click \"Retry launch\".", "新版本也未能下载，请检查网络后点“重试启动”。")
         if (s.update.status === "error" && s.update.error) return s.update.error
         if (s.update.candidate && s.update.manual) return t("Current version {version}. Download it and replace this version; models and settings are kept.",
             "当前版本 {version}。下载新版后替换当前版本，模型和设置会保留。", {version: releaseVersion(currentRelease)})

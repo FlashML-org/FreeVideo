@@ -24,7 +24,12 @@ export function queuePanel({jobs, confirmStop, pictureURL, onOpen}) {
         const title = (row.meta?.text || row.prompt || '').trim() || (row.kind === 'image' ? t('Image', '图片') : t('Video', '视频'));
         const rewrite = queuedRewriteWords(row, t);
         const status = rewrite || t(...(STATUS_WORDS[row.status] || STATUS_WORDS.running)) + (row.status === 'running' && Number.isFinite(row.percent) ? ` ${Math.floor(row.percent * 100)}%` : '');
-        tx.append(el('b', '', title), el('small', '', [t(...(VIEW_WORDS[row.view] || VIEW_WORDS.studio)), status].join(' · ')));
+        // The second line breaks only between its parts, each kept whole (as the 0.7 Queue tab, QueueTab.tsx Parts): a long
+        // state ("Rewriting prompt") goes to a line of its own rather than being cut with an ellipsis.
+        const small = el('small');
+        // The dot goes with the part after it, so a broken line starts with it rather than ending on it.
+        [t(...(VIEW_WORDS[row.view] || VIEW_WORDS.studio)), status].forEach((part, i) => { if (i) small.append(' '); small.append(el('span', 'fv-iv-qpart', i ? `· ${part}` : part)); });
+        tx.append(el('b', '', title), small);
         open.append(th, tx);
         // A rewritten waiting prompt shows the new prompt on hover.
         const rewritten = row.status === 'queued' && row.meta?.enhance?.state === 'rewritten' ? rewrittenTip(row.meta.enhance.rewritten) : '';

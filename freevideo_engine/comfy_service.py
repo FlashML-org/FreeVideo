@@ -115,7 +115,7 @@ def prepare_page(root, out=say):
     try:
         page_environment.ensure(root)
     except Exception as error:
-        if page_environment.python(root) is None:
+        if page_environment.python(root, borrowed=True) is None:
             raise RuntimeError('The FreeVideo page could not be prepared: %s\nRun the same command again; downloaded '
                                'files are kept. %s' % (error, DIAGNOSE)) from error
 
@@ -262,7 +262,7 @@ def start_proxy(record, *, listen, port, upstream, token_file, tls, hop_secret=N
     from .installed_entry import INSTALLED_ONLY
     code = (INSTALLED_ONLY + "import runpy;sys.path.insert(0,sys.argv.pop(1));"
             "runpy.run_module('freevideo_engine.access_proxy',run_name='__main__')")
-    python = page_environment.python(record['engine']) or record['python']
+    python = page_environment.python(record['engine'], borrowed=True) or record['python']
     command = [python, '-B', '-c', code, record['source'], '--listen', listen, '--port', str(port),
                '--upstream', upstream, '--token-file', str(token_file)]
     if tls:

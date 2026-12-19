@@ -13,7 +13,8 @@ from urllib.parse import unquote, urlsplit
 TABLE = Path(__file__).with_name('windows_arm64.json')
 HASH = re.compile(r'[0-9a-f]{64}')
 # Where a pinned file may come from; the installer's mirrors keep these paths.
-HOSTS = ('github.com', 'files.pythonhosted.org', 'pypi.tuna.tsinghua.edu.cn', 'download.pytorch.org', 'pypi.nvidia.com')
+HOSTS = ('github.com', 'files.pythonhosted.org', 'pypi.tuna.tsinghua.edu.cn', 'mirrors.aliyun.com',
+         'repo.huaweicloud.com', 'download.pytorch.org', 'pypi.nvidia.com')
 
 
 def _file(row, name, *, executable=None):

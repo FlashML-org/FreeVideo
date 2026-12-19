@@ -23,7 +23,6 @@ from pathlib import Path
 
 from .. import comfy_editor
 from .jobs import JobError
-from ..app_control import scipy_module
 
 FOLDER = 'freevideo-sound'
 RATE = 48000
@@ -496,7 +495,7 @@ def score_like(samples, rate):
     some effects with the music; shots, explosions and crowds are broadband, so they fail the tonal test, and short
     stings fail the sounding one."""
     import numpy as np
-    median_filter = scipy_module('scipy.ndimage').median_filter
+    from ..signal_numpy import median_filter_rows  # the page environment has no SciPy
     mono = np.asarray(samples, np.float64).mean(axis=0)
     rms = float(np.sqrt(np.mean(mono ** 2))) if mono.size else 0.
     half = rate // 2
@@ -510,7 +509,7 @@ def score_like(samples, rate):
         power = np.abs(np.fft.rfft(frames, axis=1)) ** 2 + 1e-14
         frequency = np.fft.rfftfreq(size, 1 / rate)
         band = power[:, (frequency > 60) & (frequency < 5000)]
-        lines = (band * (band > 10 * median_filter(band, size=(1, 15)))).sum(axis=1) / band.sum(axis=1)
+        lines = (band * (band > 10 * median_filter_rows(band, 15))).sum(axis=1) / band.sum(axis=1)
         loud = np.sqrt(np.mean(frames ** 2, axis=1) / np.mean(window ** 2)) > SCORE_RMS
         tonal = float(np.mean(lines[loud] >= TONAL_LINE)) if loud.any() else 0.
     found = rms >= SCORE_RMS and sounding > SCORE_SOUNDING and tonal > SCORE_TONAL

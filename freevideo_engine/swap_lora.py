@@ -127,6 +127,30 @@ def lora_folder():
     return Path(folder_paths.get_folder_paths('loras')[0])
 
 
+def installation_folders(engine_root=None):
+    """The LoRA folders the page service and the engine read: its own when it is the host here, else those of the
+    installation's files folder (installed_files), the folder the launcher starts the page service on. None without a
+    recorded installation (a checkout, the CLI, tests)."""
+    from . import host
+    if host.own():
+        return host.folders()
+    from . import installed_files
+    from .comfy_bridge import installation_root
+    engine = Path(engine_root) if engine_root is not None else installation_root()
+    found = installed_files.recorded(engine)
+    return host.Folders(found['files']) if found is not None else None
+
+
+def claim(folder, spec=None, wait=False):
+    """Move the LoRA that 0.7.0's model table downloaded to <engine models>/loras into `folder` (pack_claim)."""
+    from . import pack_claim
+    spec = spec or catalog()
+    models = pack_claim.engine_models()
+    if models is None:
+        return []
+    return pack_claim.claim(folder, models / 'loras', names=[row['target'] for row in spec['files']], wait=wait)
+
+
 def lora_names():
     from . import host
     folder_paths = host.folders()
@@ -153,6 +177,10 @@ class Installer:
 
     def status(self):
         spec = catalog()
+        try:
+            claim(self.folder(), spec)
+        except Exception:  # noqa: BLE001 - a file that could not move is looked for where it is
+            pass
         try:
             found = present(self.names(), spec)
         except Exception:

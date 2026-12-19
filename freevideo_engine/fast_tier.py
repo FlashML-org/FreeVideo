@@ -170,6 +170,77 @@ def factor_patches(row, targets):
     return result
 
 
+def built(value):
+    """The child's answer ({'cache', 'report'}) for an online request whose adapter folder is already built and
+    unchanged, read here without starting the child (its Torch import is most of a warm Fast video's "Loading LoRAs");
+    None for anything else, which the child then checks, builds or refuses as before.
+
+    The same steps as lora_online_cache.prepare when its folder is there: the adapters' files and sizes against their
+    sha256, the folder named by the same identity (which hashes lora_online_cache.py, lora_cache.py and lora_names.py,
+    so a change to how folders are built never reads an older one as current), its saved identity equal, every file's
+    stamp the receipt's or its sha256 the manifest's (a stamp alone renewed in the manifest), then the use recorded and
+    stale folders beside it removed. A test keeps the two in step on a folder prepare built.
+
+    Only the fastest level's adapter alone (user LoRAs keep the child) and only the online placement."""
+    import hashlib
+    from .media_request import digest, verify_files
+    from .monitoring import save
+    from . import online_lora_folders
+    from . import fast_pack
+    from .storage import fingerprint
+    adapters = [row for row in value.get('adapters') or [] if row.get('strength') != 0]
+    if (value.get('mode') != 'online' or len(adapters) != 1 or not adapters[0].get('only_factors')
+            or adapters[0].get('sha256') != FILES[ADAPTER][1]):
+        return None
+    try:
+        cache = Path(value['cache']).resolve()
+        # The adapter as fast_pack received it (its exact receipt) is not hashed again; otherwise as the child does.
+        row = adapters[0]
+        if not (Path(row['path']).stat().st_size == row['bytes'] and fast_pack.verified(row['path'], row['sha256'])):
+            verify_files({'loras': adapters})
+        manifest = json.loads((cache / 'manifest.json').read_text(encoding='utf-8'))
+        precision = manifest.get('precision')
+        if manifest.get('online_lora') or precision not in ('fp8', 'int8'):
+            return None
+        here = Path(__file__)
+        identity = dict(source_manifest_sha256=digest(cache / 'manifest.json'),
+            implementation_sha256=digest(here.with_name('lora_online_cache.py')),
+            index_sha256=digest(here.with_name('lora_cache.py')), names_sha256=digest(here.with_name('lora_names.py')),
+            adapters=[{k: v for k, v in row.items() if k != 'path'} for row in adapters],
+            arithmetic=('FP8' if precision == 'fp8' else 'ConvRot int8') + ' base plus independent BF16 low-rank branches')
+        key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+        output = cache.parent / ('vdn-online-lora-' + key[:24])
+        marker = output / 'manifest.json'
+        if not marker.is_file():
+            return None
+        saved = json.loads(marker.read_text(encoding='utf-8'))
+        if saved.get('lora_identity') != identity:
+            return None
+        refreshed = False
+        for group in saved['groups']:
+            path = output / group['file']
+            stamp = fingerprint(path)
+            if stamp != saved['lora_file_stamps'].get(group['file']):
+                if digest(path) != group['sha256']:
+                    return None
+                saved['lora_file_stamps'][group['file']] = stamp
+                refreshed = True
+        if refreshed:
+            save(marker, saved)
+        summary = saved['online_lora']['summary']
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    online_lora_folders.touch(output)
+    current = {k: identity[k] for k in ('source_manifest_sha256', 'implementation_sha256', 'index_sha256', 'names_sha256')}
+    removed = []
+    try:
+        removed = [dict(event='lora_folder_removed', folder=Path(folder).name, reason=reason, bytes=freed)
+                   for folder, reason, freed in online_lora_folders.prune(output.parent, current, keep=output)]
+    except OSError:
+        pass
+    return dict(cache=str(output), report=dict(enabled=True, mode='online', cache_hit=True, **summary), removed=removed)
+
+
 def main():
     """The LoRA preparation child for a fast request.
 

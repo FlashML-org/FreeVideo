@@ -175,6 +175,26 @@ def _counted(root, spec, ledger, row, loose):
     return False
 
 
+def verified(path, sha256, spec=None):
+    """Whether the file at path is this pack's file of that sha256, receipted exactly as it is now (its size, times and
+    id as when it passed its sha256): a reader may then skip hashing it again. Anything else, a receipt that differs
+    only loosely included, is False and the reader hashes it."""
+    spec = spec or catalog()
+    path = Path(path)
+    for row in rows(spec):
+        target = PurePosixPath(row.get('target', row['file']))
+        if row['sha256'] != sha256 or tuple(path.parts[-len(target.parts):]) != target.parts:
+            continue
+        root = path
+        for _ in target.parts:
+            root = root.parent
+        try:
+            return _receipted(root, row, _ledger(root, spec))
+        except (OSError, ValueError):
+            return False
+    return False
+
+
 def _receive(root, spec, ledger, row):
     """Note a file that has just passed its sha256."""
     from .monitoring import save

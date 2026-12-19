@@ -63,6 +63,30 @@ def interface_languages(folder=None):
     return {**available_languages(LOCALES if folder is None else folder), **BUILT_IN}
 
 
+# path -> (st_mtime_ns, st_size, _meta or None). The page asks for the language list on every load, and the files are
+# large (every string of the interface), so each file is read again only when its time or size changes.
+_META_CACHE = {}
+
+
+def _file_meta(path):
+    """The _meta of one language file, or None (unreadable, not JSON, or no _meta), read again only after it changes."""
+    key = str(path)
+    try:
+        stat = path.stat()
+    except OSError:
+        _META_CACHE.pop(key, None)
+        return None
+    known = _META_CACHE.get(key)
+    if known is not None and known[0] == stat.st_mtime_ns and known[1] == stat.st_size:
+        return known[2]
+    try:
+        meta = json.loads(path.read_text(encoding='utf-8')).get('_meta')
+    except (OSError, ValueError, AttributeError, RecursionError):
+        meta = None
+    _META_CACHE[key] = (stat.st_mtime_ns, stat.st_size, meta)
+    return meta
+
+
 def available_languages(folder=LOCALES, drafts=False):
     """{tag: {"name": its own name, "dir": "ltr" or "rtl"}} for every language file in the folder that is ready to show
     (_meta.ready is true once its screens are signed); drafts=True lists the others too. A file without a _meta name
@@ -70,10 +94,7 @@ def available_languages(folder=LOCALES, drafts=False):
     name (?freevideo_lang=ru), so it can be checked before it is offered."""
     result = {}
     for path in sorted(Path(folder).glob('*.json')):
-        try:
-            meta = json.loads(path.read_text(encoding='utf-8')).get('_meta')
-        except (OSError, ValueError, AttributeError, RecursionError):
-            continue
+        meta = _file_meta(path)
         if isinstance(meta, dict) and isinstance(meta.get('name'), str) and meta['name'].strip() and (drafts or meta.get('ready') is True):
             result[path.stem] = {'name': meta['name'], 'dir': 'rtl' if meta.get('dir') == 'rtl' else 'ltr'}
     return result

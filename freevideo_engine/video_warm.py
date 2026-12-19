@@ -3,7 +3,9 @@
 'light' (the panel was opened or touched) reads the text encoder and the video model's files into the OS file cache,
 as far as free memory goes. 'full' (a video is likely next: the prompt is being written, the tray was closed back to
 the prompt) starts the resident worker, places the text encoder on the card under the installation lease, loads the
-video model with the last video's settings where it fits (engine_preload) and reads the video model's files ahead. 'conservative' only keeps ready what the resident worker already holds.
+video model with the last video's settings where it fits (engine_preload) and reads the video model's files ahead.
+When the panel or the last video is on the fastest level, it first builds that level's adapter folder on the CPU
+(fast_setup), which the first such video otherwise builds before its model loads. 'conservative' only keeps ready what the resident worker already holds.
 
 Never in the way: skipped while a video, a picture or another task runs; a video or a picture that starts stops it,
 and the encoder placement yields within the worker's own yield time. While the image worker holds the lease (a
@@ -47,6 +49,10 @@ def video_files(machine):
 # Room the decoder's file pages leave free, as the extra staging block during sampling leaves (offload
 # HOST_PREFETCH_HEADROOM, which this torch-free page process cannot import; a test keeps the two equal).
 DECODER_HEADROOM = 1 * 2**30
+# Free memory the fastest mode's adapter build needs in the warm-up: its child peaked at 0.6 GB (12-18), plus the
+# read-ahead's 1 GiB, rounded up.
+FAST_SETUP_RAM_BYTES = 2 * 2**30
+FAST_SETUP_POLL_SECONDS = .25
 
 
 def decoder_files(machine, settings):
@@ -75,6 +81,16 @@ def decoder_files(machine, settings):
     resident = options.get('resident_blocks')
     if options.get('stream_weights') or type(resident) is not int or resident < layers:
         return [], 'the video model is not all on the card'
+    available = free_memory()
+    if available is None:
+        return [], 'memory cannot be read'
+    if available < DECODER_HEADROOM + size:
+        return [], 'not enough free memory'
+    return files, None
+
+
+def free_memory():
+    """Live physical memory, Windows commit and the cgroup, the smallest of them; None when they cannot be read."""
     from .system import system_memory
     from .encoder_prewarm import available_memory
     try:
@@ -84,12 +100,40 @@ def decoder_files(machine, settings):
             available = memory['available_bytes']
         if memory.get('commit_available_bytes') is not None:
             available = min(available, memory['commit_available_bytes'])
-        available = min(available, available_memory()[0])
+        return min(available, available_memory()[0])
     except (OSError, ValueError, TypeError, KeyError):
-        return [], 'memory cannot be read'
-    if available < DECODER_HEADROOM + size:
-        return [], 'not enough free memory'
-    return files, None
+        return None
+
+
+def fast_setup(machine, settings, page):
+    """(request, None) for the fastest mode's adapter folder still owed beside the prepared model, else (None, reason)
+    or (None, None) when it is not wanted or already built.
+
+    The first video at the fastest level builds that folder (the adapter's low-rank factors beside the prepared
+    model's blocks) before its model loads, on the CPU, and again after an update that changed its code. The full
+    warm-up builds it first when the panel is on the fastest level or the last video was: the same child process and
+    request as the video's (generate), with no card. Not on a Mac, whose videos run in another process host, and not
+    without room for the child (about 0.6 GB measured) beside the read-ahead's 1 GiB."""
+    import sys
+    options = (settings or {}).get('engine_options') or {}
+    if not ((page is not None and page.get('fast')) or options.get('fast_tier')) or sys.platform == 'darwin':
+        return None, None
+    from . import fast_tier
+    from .paths import installed_model_root
+    cache = machine.get('cache')
+    if not cache:
+        return None, 'the prepared model cannot be read'
+    try:
+        paths = fast_tier.files(installed_model_root())
+    except (OSError, ValueError):
+        return None, 'the fastest mode files are not installed'
+    if not fast_tier.setup_owed(cache):
+        return None, None
+    available = free_memory()
+    if available is None or available < FAST_SETUP_RAM_BYTES:
+        return None, 'not enough free memory'
+    spec = dict(adapter=str(paths[fast_tier.ADAPTER]), adapter_sha256=fast_tier.FILES[fast_tier.ADAPTER][1])
+    return dict(mode='online', cache=str(cache), adapters=[fast_tier.adapter_row(spec)]), None
 
 
 def encoder_file(machine):
@@ -342,19 +386,37 @@ class VideoWarmer:
             environment = comfy_bridge.engine_environment(root, source)
             environment.update(FREEVIDEO_HOME=str(root), PYTHONPATH=str(source))
             try:
+                request, fast_skipped = fast_setup(machine, settings, page)
+            except Exception:
+                logging.warning('[FreeVideo] The fastest mode was not prepared ahead', exc_info=True)
+                request, fast_skipped = None, 'failed'
+            fast = dict(fast_setup=fast_skipped) if fast_skipped else {}
+            if request is not None:
+                built = self.build_fast(root, machine, environment, halt, request)
+                fast = dict(fast_setup=built['state'])
+                if built['state'] == 'cancelled':
+                    not_preloaded(settings, 'another task started while the fastest mode was being prepared')
+                    return dict(state='cancelled', **fast)
+                # The build removes the folder of the code before it, which the last video's settings may name.
+                old = (settings or {}).get('cache')
+                kept_fast = settings is not None and (settings.get('engine_options') or {}).get('fast_tier')
+                if (built['state'] == 'built' and kept_fast and isinstance(old, str)
+                        and Path(old).name.startswith('vdn-online-lora-') and Path(old) != Path(built['cache'])):
+                    settings = dict(settings, cache=built['cache'])
+            try:
                 endpoint = owner.start(root, source, machine['python'], environment, stop=halt)
             except resident_process.StartStopped:
                 not_preloaded(settings, 'another task started while the worker was starting')
-                return dict(state='cancelled')
+                return dict(state='cancelled', **fast)
             on_card = placed_encoder_bytes(endpoint) > 0
             video_model = None
             if settings is not None and not on_card and video_used_last():
                 video_model, joined = self.preload(endpoint, environment, descriptor, halt, settings,
                                                    gpu=machine.get('gpu_uuid'))
                 if joined:
-                    return dict(state='joined', video_model=video_model, video_model_first=True)
+                    return dict(state='joined', video_model=video_model, video_model_first=True, **fast)
                 if halt.is_set():
-                    return dict(state='cancelled', video_model=video_model, video_model_first=True)
+                    return dict(state='cancelled', video_model=video_model, video_model_first=True, **fast)
             if on_card:
                 placed = dict(state='kept', reason='The encoder is already on the card')
             else:
@@ -367,21 +429,59 @@ class VideoWarmer:
                 video_model, joined = self.preload(endpoint, environment, descriptor, halt, settings,
                                                    gpu=machine.get('gpu_uuid'))
                 if joined:
-                    return dict(placed, state='joined', video_model=video_model)
+                    return dict(placed, state='joined', video_model=video_model, **fast)
                 placed = dict(placed, video_model=video_model)
         finally:
             self.leased = False
             lease.__exit__(None, None, None)
         if halt.is_set():
-            return dict(placed, state='cancelled')
+            return dict(placed, state='cancelled', **fast)
         # The worker is kept as after a video: released when idle, under pressure or for another task.
         owner.finished(warm=True, gpu=machine.get('gpu_uuid'))
         self.wait_for_file_read(halt)
         if halt.is_set():
-            return dict(placed, state='cancelled')
+            return dict(placed, state='cancelled', **fast)
         read = self.read_ahead(root, machine, encoder=False, decoder=True, settings=settings)
-        return dict(placed, video_files=read['state'], decoder_read=read.get('decoder_read', False),
+        return dict(placed, video_files=read['state'], decoder_read=read.get('decoder_read', False), **fast,
                     **({'decoder_skipped': read['decoder_skipped']} if read.get('decoder_skipped') else {}))
+
+    def build_fast(self, root, machine, environment, halt, request):
+        """Build the fastest mode's adapter folder in the child a video uses for it (fast_tier), on the CPU; stopped
+        at once when a task starts. {'state': 'built', 'cache', 'seconds'}, 'cancelled' or 'failed'; never raises."""
+        import subprocess
+        from . import processes
+        root = Path(root)
+        request_path, result = root / 'video-warm-fast-request.json', root / 'video-warm-fast-result.json'
+        started = time.monotonic()
+        try:
+            result.unlink(missing_ok=True)
+            request_path.write_text(json.dumps(dict(request, result=str(result))), encoding='utf-8')
+            env = dict(environment, CUDA_VISIBLE_DEVICES='', PYTHONUNBUFFERED='1')
+            with open(root / 'video-warm-fast.log', 'ab') as log:
+                process = processes.popen([machine['python'], '-m', 'freevideo_engine.fast_tier', '--request',
+                                           str(request_path)], env=env, stdout=log, stderr=subprocess.STDOUT,
+                                          start_new_session=True)
+        except Exception as error:
+            logging.warning('[FreeVideo] The fastest mode was not prepared ahead: %s', error)
+            return dict(state='failed', reason=str(error))
+        logging.info('[FreeVideo] Preparing the fastest mode ahead of its first video')
+        while process.poll() is None:
+            if halt.is_set() or self.busy():
+                processes.stop(process)
+                logging.info('[FreeVideo] Preparing the fastest mode stopped: another task started')
+                return dict(state='cancelled')
+            halt.wait(FAST_SETUP_POLL_SECONDS)
+        if process.returncode:
+            logging.warning('[FreeVideo] The fastest mode was not prepared ahead: exit %s (video-warm-fast.log)',
+                            process.returncode)
+            return dict(state='failed', code=process.returncode)
+        try:
+            cache = json.loads(result.read_text(encoding='utf-8'))['cache']
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return dict(state='failed', reason=str(error))
+        seconds = round(time.monotonic() - started, 1)
+        logging.info('[FreeVideo] The fastest mode was prepared ahead in %.1f s', seconds)
+        return dict(state='built', cache=cache, seconds=seconds)
 
     @staticmethod
     def wait_for_file_read(halt):

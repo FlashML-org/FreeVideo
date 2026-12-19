@@ -1682,7 +1682,7 @@ class Installer:
         self.monitor_thread.start()
 
     def fetch(self, url, path, sha, *, size=None, candidates=None, category=None,
-              low_speed_limit=1024, max_seconds=None, cycles=2):
+              low_speed_limit=1024, max_seconds=None, cycles=2, patient=False, skip_unresolved=False):
         key = 'download-' + path.name
         title = ('Prepare download tools' if path.name.startswith('uv') else
                  'Download GPU acceleration' if path.suffix == '.whl' else
@@ -1715,7 +1715,8 @@ class Installer:
             else:
                 network.download(candidates, path, sha, progress, network=networking, env=self.env,
                                  size=size, category=category or 'download',
-                                 low_speed_limit=low_speed_limit, max_seconds=max_seconds, cycles=cycles)
+                                 low_speed_limit=low_speed_limit, max_seconds=max_seconds, cycles=cycles,
+                                 patient=patient, skip_unresolved=skip_unresolved)
         except BaseException:
             self.ui.end(key, success=False)
             raise

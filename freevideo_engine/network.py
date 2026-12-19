@@ -1380,11 +1380,13 @@ def _download(candidates, path, expected, *args, **options):
 def download_here(candidates, path, expected, progress=None, *, network=None, env=None, size=None,
              algorithm='sha256', git_blob=False, headers_for=None, stall_seconds=None, category='download',
              low_speed_limit=1024, max_seconds=None, cycles=2, slow_seconds=None, keep_partial=False,
-             validate_url=None, verify=None, fallbacks=None, patient=False):
+             validate_url=None, verify=None, fallbacks=None, patient=False, skip_unresolved=False):
     """Resume ranked sources; defaults retain rejected bytes.
 
     patient adds waiting and longer connect times to the rounds after the
     first, but only while the previous round failed for connection reasons.
+    skip_unresolved leaves a source and route whose host name did not resolve
+    for the rest of this call, and that failure earns no patient round.
 
     validate_url checks each redirect before curl can follow it; verify runs
     after the digest and before publication. fallbacks maps a source name to
@@ -1524,6 +1526,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
     # retries; every mirror must honor the retained prefix, with no silent reset.
     measured_rates = {}
     left_slow = set()
+    unresolved = set()
     for cycle in range(cycles):
         # Per round: a source refused the retained prefix / another was only slow,
         # stalled or interrupted (those may still finish from the same bytes).
@@ -1547,7 +1550,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
         if cycle and measured_rates:
             candidates.sort(key=lambda row: -measured_rates.get((row[0], row[2]), 0))
         for candidate_index, (name, original_url, route, extra_headers) in enumerate(candidates):
-            if name in failed_sources:
+            if name in failed_sources or (name, route) in unresolved:
                 continue
             url, redirects, restart = original_url, 0, 0
             # Redirects are individual curl requests when a caller supplies a
@@ -1781,6 +1784,9 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 interrupted = process.returncode not in (0, 22, 33, 63) and current_size > offset
                 transient = (stalled or interrupted or process.returncode in (5, 6, 7, 18, 28, 35, 52, 55, 56, 92, 95)
                              or status in ('429', '500', '502', '503', '504'))
+                if skip_unresolved and process.returncode == 6 and not interrupted:
+                    unresolved.add((name, route))
+                    transient = False
                 retryable = retryable or transient or slow or faster is not None
                 if model and transient and restart < 2 and candidate_index + 1 == len(candidates) and process.returncode not in (5, 7):
                     retry_wait(network, restart, category=category, source=name, file=path.name,

@@ -1,1 +1,0 @@
-export{ac as productVersion}from"./opening-ky9llXeW.js";

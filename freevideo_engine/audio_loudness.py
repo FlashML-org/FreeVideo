@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from .app_control import scipy_module
+from .signal_numpy import lfilter_sections, minimum_filter1d  # the page environment has no SciPy
 
 ABSOLUTE_GATE = -70.
 RELATIVE_GATE = -10.
@@ -100,10 +100,7 @@ def _planar(samples):
 
 def _block_powers(samples, rate, seconds, step=STEP_SECONDS):
     """Mean square of the K-weighted signal, summed over channels, for each window of `seconds` every `step`."""
-    lfilter = scipy_module('scipy.signal').lfilter
-    weighted = _planar(samples)
-    for b, a in _k_filters(rate):
-        weighted = lfilter(b, a, weighted, axis=1)
+    weighted = lfilter_sections(_k_filters(rate), _planar(samples))
     size, hop = round(seconds * rate), round(step * rate)
     if weighted.shape[1] < size:
         return np.zeros(0)
@@ -201,13 +198,12 @@ class Limiter:
         return out
 
     def _emit(self, count):
-        minimum_filter1d = scipy_module('scipy.ndimage').minimum_filter1d
         channels = self.pending.shape[0]
         if count <= 0:
             return np.zeros((channels, 0))
         half = self.window // 2
         need = np.pad(self.required, (0, max(0, count + self.window - 1 - self.required.size)), constant_values=1.)
-        lowest = minimum_filter1d(need[:count + self.window - 1], self.window, mode='nearest')[half:half + count]
+        lowest = minimum_filter1d(need[:count + self.window - 1], self.window)[half:half + count]
         if self.ramp is None:
             self.ramp = np.full(self.window - 1, lowest[0])
         joined = np.concatenate([self.ramp, lowest])

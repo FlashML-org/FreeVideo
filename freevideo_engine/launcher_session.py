@@ -189,12 +189,16 @@ class Session:
     update_source = 'launcher'
     update_waiting = update_restarting = False
     update_hold = False
+    update_background = False   # downloaded by itself for the next start: no bar, nothing restarts
+    update_after_failure = False   # taken by itself because this start failed (failed_start_update_due)
     next_start_install = False  # a held, downloaded update is being installed at this start
     updated_at_start = ''  # the version installed at this start (the page says so once)
     update_force = False
     # Windows refused to start the downloaded launcher: how many times so far, when to try again, and the file.
     update_start_failures, update_start_retry_at, update_blocked_path = 0, 0., ''
     engine_updating = engine_autoinstall = reload_expected = resume_pages = fresh_install_session = retry_continues = False
+    # #1493: started by an update hand-over; opened afresh by itself after a silent start; that start still to make; tried.
+    handed_off = relaunched = relaunch_start = relaunch_tried = False
     # A page this launcher opened (it may still be open in the browser when FreeVideo starts again).
     page_opened = False
     # The controller's status and address when an engine update began (its inspection replaces the state): what a
@@ -343,8 +347,11 @@ class Session:
                 self.updater = UpdateClient(identity, launcher_root(), language=self.language)
         candidate = None
         if self.updater and not smoke:
+            from .launcher_settings import auto_update_setting
             from .launcher_update import manual_install, next_start_candidate
-            candidate = next_start_candidate(self.updater.root, self.updater.available)
+            # One downloaded by itself waits while automatic updates are turned off.
+            candidate = next_start_candidate(self.updater.root, self.updater.available,
+                                             automatic_on=auto_update_setting()['on'])
             # Going back from that version, or an install done by hand, leaves the note alone.
             if candidate and (candidate.get('product_version') == self.rollback_skipped()
                               or manual_install(self.updater.current, self.updater)):
@@ -363,6 +370,7 @@ class Session:
             # checking briefly in case the previous launcher writes late.
             self.resume_until = time.monotonic() + 20
             self._check_resumed(time.monotonic())
+            self._note_relaunch()
         if controller is None and not smoke:
             from .launcher_bridge import create
             try:
@@ -2290,7 +2298,7 @@ class Session:
 
     def dismiss_update(self):
         self.pending_update = None
-        self.update_hold = self.update_force = False
+        self.update_hold = self.update_force = self.update_background = self.update_after_failure = False
         self.bridge_pending = False
         if self.action_notice == 'update_queued':
             self.action_notice = ''
@@ -2346,7 +2354,7 @@ class Session:
             self.action_notice = 'update_page_failed'
         return True
 
-    def update(self, token='', source='launcher', hold=False, force=False):
+    def update(self, token='', source='launcher', hold=False, force=False, background=False):
         """One explicit update: the newest launcher if one is known, otherwise
         the engine bundled with this launcher. Downloading, waiting for running
         ComfyUI jobs and restarting continue from tick()."""
@@ -2370,6 +2378,8 @@ class Session:
             return
         self.pending_update = None
         self.update_hold = hold and not force
+        self.update_background = background and self.update_hold
+        self.update_after_failure = False
         self.update_force = force
         if self.action_notice == 'update_queued':
             self.action_notice = ''
@@ -2457,9 +2467,59 @@ class Session:
         """A downloaded update the person put off: install it at the next launcher start."""
         from .launcher_update import remember_next_start
         try:
-            remember_next_start(self.updater.root, row['candidate'])
+            remember_next_start(self.updater.root, row['candidate'], automatic=self.update_background)
+            self.held_next_start = row['candidate'].get('revision')
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
+
+    def _note_relaunch(self):
+        """#1493: whether an update hand-over started this launcher, and whether it was opened afresh by the one before.
+        Only a packaged launcher restarts itself; an unreadable record is no record (opening never fails on it)."""
+        if not getattr(sys, 'frozen', False):
+            return
+        from .launcher_update import started_by_update, take_relaunch
+        try:
+            self.handed_off = bool(started_by_update(self.updater.current, self.updater.root))
+            self.relaunched = self.relaunch_start = take_relaunch(self.updater.root) is not None
+        except Exception:
+            log_error('Reading the launcher restart records failed:\n' + __import__('traceback').format_exc())
+
+    def _recover_silent_start(self):
+        """#1493: a start whose page service ended with a non-zero code and no output, in a launcher an update started or
+        one whose engine is another version, is made again once from this launcher opened afresh. The person only sees
+        FreeVideo start; when that start ends the same way too, the card says so in one sentence."""
+        row = self.controller.state
+        if (self.relaunched or self.relaunch_tried or self.closing or self.smoke or not self.updater
+                or not getattr(sys, 'frozen', False) or getattr(self.controller, 'busy', False)
+                or row.get('status') != 'failed' or row.get('action') not in ('launch', 'connect') or not row.get('silent_exit')):
+            return
+        if not (self.handed_off or row.get('engine_update_available')):
+            return
+        # A newer version that installs by itself goes first (failed_start_update_due): it replaces the launcher anyway,
+        # and opening this one afresh would end its download.
+        if (self.update_after_failure or self.updater and self.updater.busy or self.failed_start_update_due(ask=False)):
+            return
+        self.relaunch_tried = True
+        from .launcher_update import relaunch_self
+        self.persist()
+        self.closing = True   # set first: the new launcher asks this one and is told it is closing
+        try:
+            relaunch_self(self.updater.root, 'silent-start-exit')
+        except Exception:
+            self.closing = False
+            import traceback
+            log_error('Opening the launcher afresh after a silent start failed:\n' + traceback.format_exc())
+
+    def _start_after_relaunch(self):
+        """The start the launcher that opened this one could not make: made once, as the person's own click would."""
+        if (not self.relaunch_start or self.closing or getattr(self.controller, 'busy', False) or self.page != 'launcher'
+                or not self.selected or self.controller.state.get('status') in ('running', 'open')):
+            return
+        self.relaunch_start = False
+        try:
+            self.action('primary')
+        except Exception as error:
+            self.error = str(error)
 
     def _restart_when_idle(self):
         if self.task_busy():
@@ -2608,8 +2668,16 @@ class Session:
             elif request or (self.bridge_pending and not self.controller.busy):
                 self.bridge_pending = False
                 self.update(source='browser')
-        if self.auto_update_due():
+        due = self.auto_update_due() or self.failed_start_update_due()
+        if due == 'failed-start':
+            # FreeVideo could not start and a newer version is known: it is fetched and put in now, as an update the
+            # person asked for (nothing runs to be interrupted); the new version then starts by itself.
+            self.failed_start_updated = self.update_key()
             self.update(source='launcher')
+            self.update_after_failure = True
+        elif due:
+            # Not asked yet: downloaded and checked quietly, installed at the next start (nothing restarts now).
+            self.update(source='launcher', hold=due == 'next-start', background=due == 'next-start')
         if self.pending_update and not self.task_busy() and not (updater and updater.busy):
             token, source, *rest = self.pending_update
             self.update(token, source, *rest)
@@ -2742,7 +2810,11 @@ class Session:
             self.release_details = installed_details(Path(__file__).parent, __version__)
         row = dict(self.updater.state) if self.updater else dict(status='development')
         # Only display fields from the update manifest, never access tokens.
-        view = {k: row[k] for k in ('status', 'error', 'progress', 'candidate') if k in row}
+        view = {k: row[k] for k in ('status', 'error', 'progress', 'candidate', 'stage') if k in row}
+        if self.update_background and row.get('status') == 'downloading':
+            view['background'] = True
+        if self.update_after_failure and row.get('status') in ('downloading', 'error'):
+            view['after_failure'] = True
         from .launcher_update import error_text, manual_install, release_page
         if row.get('error_code'):
             view['error'] = self.both(lambda zh: error_text(row, zh))
@@ -2862,8 +2934,10 @@ class Session:
             pass
 
     def auto_update_due(self):
-        """An update is known, nobody asked for it, and the setting says to install it: only after the one question
-        about the setting has been answered, never while the user said remind me later, and never over a running job."""
+        """'now', 'next-start' or False: an update is known, nobody asked for it, and the setting says to install it
+        (it is on unless turned off). Once the one question about the setting was answered it installs when idle
+        ('now'); before that it is downloaded and checked in the background and installed at the next start
+        ('next-start'). Never while the user said remind me later, and never over a running job."""
         updater = self.updater
         if (not updater or self.update_intent or self.pending_update or updater.busy or self.closing
                 or self.update_restarting or self.engine_updating or self.task_busy()
@@ -2873,9 +2947,36 @@ class Session:
         if updater.state['candidate'].get('product_version') == self.rollback_skipped():
             return False                # the version just left by going back is not put back by itself
         value = self.auto_update_view()
-        if not (value['on'] and value['asked'] and value['available']):
+        if not (value['on'] and value['available']):
             return False
-        return self.update_snoozed.get(self.update_key(), 0) <= time.monotonic()
+        if self.update_snoozed.get(self.update_key(), 0) > time.monotonic():
+            return False
+        return 'now' if value['asked'] else 'next-start'
+
+    failed_start_updated = None   # the update a failed start already went to, so it is not taken twice
+    held_next_start = None        # the revision of the downloaded update that installs at the next start
+
+    def failed_start_update_due(self, ask=True):
+        """'failed-start' when this start failed and a newer version is known that would install by itself (the setting is
+        on, the install can replace itself): the failure card need not wait for the person. Asked again at most once a
+        minute while the start stays failed and no newer version is known yet (not with ask=False: only whether it would go)."""
+        updater = self.updater
+        if (not updater or self.controller.state.get('status') != 'failed' or self.update_intent or self.pending_update
+                or updater.busy or self.closing or self.update_restarting or self.engine_updating or self.task_busy()
+                or (self.version_switch or {}).get('phase') in ('downloading', 'working')):
+            return False
+        value = self.auto_update_view()
+        if not (value['on'] and value['available']):
+            return False
+        row = updater.state
+        if row.get('status') != 'available' or not row.get('candidate'):
+            if ask and row.get('status') in ('idle', 'current', 'error', 'cancelled') and time.monotonic() - self.update_checked >= 60:
+                self.update_checked = time.monotonic()
+                updater.run('check', background=True)
+            return False
+        if row['candidate'].get('product_version') == self.rollback_skipped() or self.failed_start_updated == self.update_key():
+            return False
+        return 'failed-start'
 
     def change_version(self, direction):
         """'back' to the previous version or 'forward' to the one just left ('cancel' stops its download). Waits for
@@ -3051,11 +3152,12 @@ class Session:
             phase = 'ready'
         value = dict(version=__version__, phase=phase, model=self.model_phase(), held=view['held'],
                      status=view.get('status'),
-                     progress=view.get('progress'), manual=view['manual'], channel=view['channel'], track=view['track'],
+                     progress=view.get('progress'), stage=view.get('stage'), background=bool(view.get('background')), manual=view['manual'], channel=view['channel'], track=view['track'],
                      candidate=public_details(candidate) if candidate.get('version') else None,
                      engine=dict(view['current_release'], pending=view['engine'], installed=view['installed']),
                      error=str(view.get('error') or '')[:500],
                      rollback=view['rollback'], skipped=view['skipped'], auto_update=self.auto_update_view(),
+                     next_start=bool(candidate.get('revision')) and candidate.get('revision') == self.held_next_start,
                      updated=self.updated_at_start)
         now = time.monotonic()
         last, previous = self.bridge_written
@@ -3212,6 +3314,8 @@ class Session:
             if self.controller.adopt_finished_first_use():
                 self.first_use_run = False
                 self._first_use_done()
+        self._recover_silent_start()
+        self._start_after_relaunch()
         if self.page in ('comfy', 'models') and self.first_use_failure() and not self.first_use_failure_shown:
             # The first install ended in failure behind the page: its failure card is the page, not the first page again.
             self.first_use_failure_shown = True
@@ -3985,6 +4089,10 @@ class Session:
             card = NVIDIA_DEVICE_CARDS.get(self.nvidia_device_state())
             if card:
                 failure['title'], failure['action'] = self.both(lambda zh: (card[0][zh], card[1][zh]))
+        if launch and row.get('silent_exit') and self.relaunched:
+            # Opened afresh and still no output: one sentence and "Retry launch" (the log stays in the details).
+            from .failure_details import SILENT_START_CARD
+            failure['detail'], failure['action'], failure['kind'] = self.both(lambda zh: SILENT_START_CARD[zh]), '', 'silent-start'
         if re.search(r'^Failed step: ', str(raw_error or ''), re.M):
             from .failure_details import UNKNOWN_NEXT_STEP
             failure['step'] = True

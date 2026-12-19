@@ -9,6 +9,17 @@ import zipfile
 
 from . import network
 
+# The uv download keeps going for at least this long, round after round, before the installation stops: PyPI and its
+# mirrors, then GitHub. Each round gives every source a few tries with longer waits for the first byte (patient).
+PATIENCE_SECONDS = 180
+ROUND_WAITS = (5, 15, 30, 60)
+CYCLES = 3
+LOW_SPEED_BYTES = 8 * 1024
+REQUEST_SECONDS = 300
+# The first line names what failed (failure_details picks one sentence and Retry for it); every source tried follows
+# for the details and the report.
+DOWNLOAD_FAILED = 'FreeVideo could not download its installation tool from any source. Partial files retained'
+
 
 def wheel_spec(uv):
     if 'aarch64-pc-windows-msvc' in uv.get('url', ''):
@@ -91,10 +102,61 @@ def prepare_windows(root, uv, networking, env, fetch):
                 if verified(candidate, artifact['sha256'], artifact['bytes']):
                     return extract(candidate, destination, member, artifact.get('executable_bytes'))
 
-    candidates = []
     names = network.ordered(networking, 'pypi')
-    if not networking.get('sources', {}).get('pypi') and networking.get('mode') != 'official':
-        names = list(wheel['sources'])
+    if networking.get('mode') != 'official':
+        # The pinned mirror addresses come after the probed and chosen sources; a custom index keeps its place first.
+        names += [name for name in wheel['sources'] if name not in names]
+    wheel_sources = []
+    github = network.urls(networking, 'github', uv['url'], env)
+    # The last failure of each source, route and host across both formats and all rounds, for the details and the report.
+    failures, last, started, round_number = {}, None, time.monotonic(), 0
+    while True:
+        if not wheel_sources:  # an index that did not answer is asked again in the next round
+            wheel_sources = _wheel_sources(wheel, names, networking, env)
+        attempts = [
+            (wheel, root / 'downloads' / wheel['filename'], wheel['executable'], wheel_sources, 'pypi'),
+            (dict(bytes=wheel['legacy_bytes'], sha256=uv['sha256']), root / 'downloads' / 'uv-windows.zip',
+             uv['executable'], github, 'github'),
+        ]
+        connection = False
+        for artifact, archive, member, sources, family in attempts:
+            if not sources:
+                continue
+            # Retain an invalid completed tool archive rather than blocking repair.
+            # Wheel and release ZIP partials never share a path or a hash.
+            if archive.exists():
+                network.retain_partial(archive, 'hash-rejected')
+            try:
+                # A slow line resumes the kept part in the next try (max_seconds bounds one request, not the file).
+                fetch(sources[0][1], archive, artifact['sha256'], size=artifact['bytes'], candidates=sources,
+                      category=family, low_speed_limit=LOW_SPEED_BYTES, max_seconds=REQUEST_SECONDS,
+                      cycles=CYCLES, patient=True, skip_unresolved=True)
+            except network.DownloadError as error:
+                tried, last = getattr(error, 'package_attempts', None) or [], error
+                for row in tried:
+                    key = (row.get('source'), row.get('route'), row.get('host'))
+                    failures.pop(key, None)
+                    failures[key] = row
+                # Only sources that could not be reached are worth another round; wrong bytes stay wrong.
+                connection = connection or bool(tried) and not getattr(error, 'integrity', False)
+                continue
+            return extract(archive, destination, member, artifact.get('executable_bytes'))
+        if not connection or time.monotonic() - started >= PATIENCE_SECONDS:
+            break
+        network.retry_wait(networking, round_number, delays=ROUND_WAITS, category='pypi',
+                           file=wheel['filename'], reason='every-source-failed')
+        round_number += 1
+    if last is None:
+        raise network.DownloadError('No uv download source is available; cached files retained')
+    rows = list(failures.values())
+    error = network.DownloadError(DOWNLOAD_FAILED + (network.sources_text(rows) if rows else '\n' + str(last)))
+    error.package_attempts = rows
+    error.integrity = getattr(last, 'integrity', False)
+    raise error
+
+
+def _wheel_sources(wheel, names, networking, env):
+    candidates = []
     for name in names:
         # Built-in mirrors use pinned artifact URLs, so no index/pip/Python
         # installation is needed. Custom indexes still retain their semantics.
@@ -107,25 +169,4 @@ def prepare_windows(root, uv, networking, env, fetch):
             except (OSError, ValueError, RuntimeError):
                 network.event(networking, category='pypi', source=name, route=route,
                               file=wheel['filename'], action='fallback', reason='wheel-index-unavailable')
-
-    attempts = [
-        (wheel, root / 'downloads' / wheel['filename'], wheel['executable'], candidates, 'pypi'),
-        (dict(bytes=wheel['legacy_bytes'], sha256=uv['sha256']), root / 'downloads' / 'uv-windows.zip',
-         uv['executable'], network.urls(networking, 'github', uv['url'], env), 'github'),
-    ]
-    for index, (artifact, archive, member, sources, family) in enumerate(attempts):
-        if not sources:
-            continue
-        # Retain an invalid completed tool archive rather than blocking repair.
-        # Wheel and release ZIP partials never share a path or a hash.
-        if archive.exists():
-            network.retain_partial(archive, 'hash-rejected')
-        try:
-            fetch(sources[0][1], archive, artifact['sha256'], size=artifact['bytes'],
-                  candidates=sources, category=family, low_speed_limit=32 * 1024, max_seconds=180, cycles=1)
-        except network.DownloadError:
-            if index + 1 == len(attempts):
-                raise
-            continue
-        return extract(archive, destination, member, artifact.get('executable_bytes'))
-    raise network.DownloadError('No uv download source is available; cached files retained')
+    return candidates

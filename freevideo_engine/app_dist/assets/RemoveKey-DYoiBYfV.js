@@ -1,0 +1,1 @@
+import{Kl as e}from"./opening-DOXgUbkc.js";var t=e();function n({label:e,className:n,...r}){return(0,t.jsx)(`button`,{type:`button`,...r,className:n?`fvm-x ${n}`:`fvm-x`,"aria-label":e,children:(0,t.jsx)(`svg`,{viewBox:`0 0 12 12`,width:`12`,height:`12`,"aria-hidden":`true`,focusable:`false`,children:(0,t.jsx)(`path`,{d:`M2.5 2.5l7 7M9.5 2.5l-7 7`})})})}export{n as t};
