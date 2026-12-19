@@ -111,3 +111,6 @@ compilation. Per-process wall times were encoding 223.06s, sampling stage 377.68
 (including model load), and decode stage 130.05s. Sampler-only time was 232.39s;
 after its 166.11s first step, later steps took 8.67–10.26s. This is a functional
 bring-up run, not a controlled hardware comparison or a minimum-RAM study.
+
+For the local-storage follow-up, matching GGUF text-encoder measurements and
+residency tradeoffs, see [ROCm performance observations](../../docs/ROCm-performance.md).
