@@ -93,6 +93,8 @@ export function longGeneration(value) {
 // Why a request from the phone failed, in one sentence: the computer could not be reached (no reply at all), or
 // FreeVideo on it returned an error (its own sentence when it wrote one, otherwise the HTTP status).
 // `what` is the action as [English, Chinese], e.g. ['send', '发送'].
+// No assistant is connected on the computer (the engine's 409 not_connected): the phone's conversation needs one.
+export const notConnected = error => error?.data?.error?.code === 'not_connected';
 const RAW_REPLY = /^(?:HTTP\s*)?\d{3}\b|^[a-z][a-z0-9]*(?:[_.:-][a-z0-9]+)+$|Error\b|Traceback|Unexpected token|JSON/;
 export function phoneFailure(error, t, what) {
     const action = t(...what);
@@ -103,6 +105,10 @@ export function phoneFailure(error, t, what) {
                 '未能{action}：手机无法连接电脑上的 FreeVideo。请确认电脑已开机，并与手机连接同一个 Wi-Fi。', { action });
         return t('Could not {action}. Try again.', '未能{action}，请重试。', { action });
     }
+    // Said in the page's language with what to do; the engine's own sentence is English only.
+    if (notConnected(error))
+        return t('The AI assistant on the computer is not connected. Once it is connected in Autopilot on the computer, this continues by itself.',
+            '电脑上的 AI 助手尚未连接。在电脑的“AI 全自动”里连接后，会自动继续。');
     const said = error?.data?.error?.message ?? error?.data?.message ?? (typeof error?.data?.error === 'string' ? error.data.error : '');
     if (typeof said === 'string' && said.trim() && !RAW_REPLY.test(said.trim())) return said.trim();
     return t('Could not {action}: FreeVideo on the computer returned an error (HTTP {status}). Try again.',

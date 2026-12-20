@@ -2127,10 +2127,13 @@ class Runner:
         view = self.objects.views(['job:' + job])['job:' + job]
         return dict(state=view.get('state'), job=row.get('id') if isinstance(row, dict) else job)
 
-    def watch(self, job, canvas, card, version, batch=None):
-        """batch: the versions of one card's runs made together (repeat), whose last to finish becomes current."""
+    def watch(self, job, canvas, card, version, batch=None, ended=False):
+        """batch: the versions of one card's runs made together (repeat), whose last to finish becomes current.
+        ended: the job had ended before a restart (recover): a picture's, whose ref never changes, does not take its
+        turn as current again (the person may have picked another version since)."""
         with self.lock:
-            self.watched[job] = dict(canvas=canvas, card=card, version=version, **({'batch': list(batch)} if batch else {}))
+            self.watched[job] = dict(canvas=canvas, card=card, version=version, **({'batch': list(batch)} if batch else {}),
+                                     **({'ended': True} if ended else {}))
 
     def recover(self):
         """After a restart: watch again the canvas jobs still running, and finish swapping the ones that ended."""
@@ -2146,7 +2149,7 @@ class Runner:
                 continue
             repeat = origin.get('repeat') if isinstance(origin.get('repeat'), dict) else {}
             batch = repeat.get('versions') if isinstance(repeat.get('versions'), list) else None
-            self.watch(row['id'], origin['canvas'], origin.get('card'), origin.get('version'), batch=batch)
+            self.watch(row['id'], origin['canvas'], origin.get('card'), origin.get('version'), batch=batch, ended=ended)
 
     def tick(self, only=None):
         """Send each watched job's view when it changed; a finished job's version becomes its saved work."""
@@ -2179,7 +2182,14 @@ class Runner:
         for job, origin in watched.items():
             ref = 'job:' + job
             view = views[ref]
-            swapped = self.swap(job, origin, works[job]) if job in works else True
+            # A picture's job keeps its ref (it has no saved work to turn into); one of a batch still takes its turn
+            # as current when it ends, as a video's does, so the last to finish is the one shown.
+            if job in works:
+                swapped = self.swap(job, origin, works[job])
+            elif origin.get('batch') and not origin.get('ended') and view.get('state') == 'done':
+                swapped = self.swap(job, origin, None)
+            else:
+                swapped = True
             if swapped is None:
                 continue
             if not swapped:
@@ -2195,7 +2205,8 @@ class Runner:
                 self.shown.pop(ref, None)
 
     def swap(self, job, origin, work):
-        """The finished version names its saved work instead of the job, which Jobs eventually forgets."""
+        """The finished version names its saved work instead of the job, which Jobs eventually forgets. `work` None:
+        a job with no saved work (a picture's): its ref stays, only its turn as current is taken."""
         def build(table):
             card = table.get(origin['card'])
             if card is None:
@@ -2204,13 +2215,15 @@ class Runner:
             hit = False
             for version in versions:
                 if version.get('ref') == 'job:' + job:
-                    version['ref'], hit = work, True
-            change = dict(versions=versions)
+                    hit = True
+                    if work is not None:
+                        version['ref'] = work
+            change = dict(versions=versions) if work is not None else {}
             # One of a card's runs made together: the one that finished last is current, unless the person has picked
             # a version from outside them since.
             if hit and origin.get('batch') and card.get('current') in origin['batch'] and origin.get('version'):
                 change['current'] = origin['version']
-            return [dict(op='update', id=origin['card'], set=change)] if hit else []
+            return [dict(op='update', id=origin['card'], set=change)] if hit and change else []
         # A run being submitted on this canvas holds its lock while it waits for the machine's limit: the swap is left
         # for a later tick, so the one thread that follows every canvas never stands still behind it.
         lock = self.canvas_lock(origin['canvas'])

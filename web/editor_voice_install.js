@@ -11,7 +11,7 @@ const DEFAULT_BYTES = 4.9e9;
 const JOB_KEY = 'fv-dubbing-install-job';
 
 // "about 4.9 GB": the size the engine reports for what is still missing, the full model when it reports nothing.
-export const sizeText = bytes => `${((Number.isFinite(bytes) && bytes > 0 ? bytes : DEFAULT_BYTES) / 2 ** 30).toFixed(1)}${NBSP}GB`;
+export const sizeText = bytes => `${((Number.isFinite(bytes) && bytes > 0 ? bytes : DEFAULT_BYTES) / 1e9).toFixed(1)}${NBSP}GB`;   // decimal, as every download and disk size
 
 // 0..99 while the engine works (100 is only the finished model); null when the engine has not said how far it is.
 export function percent(row) {

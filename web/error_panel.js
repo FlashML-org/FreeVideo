@@ -615,8 +615,8 @@ export function createErrorReport(detail, context = {}) {
 
 /** The plan failure's advice when the planner named what fits now. The failure dialog keeps only its first sentence (Iris 12-17: the line
     says what to do, the rest repeats it); a card without the line keeps the other advice as before. */
-const PLAN_FITS = ['This computer can make {sizes} right now. Change the duration or resolution and generate again; closing other programs that use the GPU also frees memory.',
-    '现在可以生成：{sizes}。请调整时长或清晰度后重新生成；关闭其他占用显卡的程序也可以腾出显存。'];
+const PLAN_FITS = ['This computer can make {sizes} right now. Change the duration or resolution and generate again.',
+    '现在可以生成：{sizes}。请调整时长或清晰度后重新生成。'];
 
 // Failures of turning a reference video into depth (freevideo_engine/depth_reference.py), most specific first.
 const RETRY_REPORT = ['Try again. Send us the report and we\'ll tune FreeVideo for your device.', '请重试。把报告发给我们，我们会针对你的设备专门优化。'];
@@ -646,11 +646,11 @@ const REFERENCE_FAILURES = [
     [/Not enough free GPU memory for depth reference/i,
         'reference-vram', ['Not enough GPU memory for depth', '显存不足，无法提取深度'],
         ['Extracting depth needs free GPU memory, and other programs were using it.', '提取深度需要空闲显存，当时被其他程序占用。'],
-        ['Close other programs that use the GPU, then try again.', '请关闭其他占用显卡的程序，然后重试。']],
+        ['Try again.', '请重试。']],
     [/Depth reference needs 1 GiB working RAM|Depth reference stopped to preserve 1 GiB|Turning the reference video into lines stopped to keep 1 GiB/i,
         'reference-ram', ['Not enough memory to convert the reference video', '内存不足，参考视频未能转换完成'],
         ['FreeVideo stopped converting the reference video to keep the computer responsive.', '为保证电脑正常运行，FreeVideo 停止了参考视频的转换。'],
-        ['Close other programs or use a shorter reference video, then try again.', '请关闭其他程序或换一段更短的参考视频，然后重试。']],
+        ['Use a shorter reference video, then try again.', '请换一段更短的参考视频，然后重试。']],
     [/Not enough disk space to stage (?:depth|line) frames/i,
         'reference-disk', ['Not enough disk space', '磁盘空间不足'],
         ['Converting the reference video needs temporary space on the drive that holds FreeVideo\'s data.', '转换参考视频需要在 FreeVideo 数据所在的磁盘上临时占用一些空间。'],
@@ -747,16 +747,23 @@ export function failureAdvice(value, t, known = knownError(value)) {
             return row('resources', ['Not enough GPU memory', '显存不足'],
                 ['This GPU has {free}\u00a0GB of {total}\u00a0GB memory free. A generation needs about {needed}\u00a0GB to start.',
                  '这块显卡共 {total}\u00a0GB 显存，当前空闲 {free}\u00a0GB，开始生成需要约 {needed}\u00a0GB。', { needed: short[1], free: short[2], total: short[3] }],
-                ['Other programs are using the GPU memory. Close games, other AI tools or other FreeVideo windows, then retry.',
-                 '显存正被其他程序占用。请关闭游戏、其他 AI 工具或其他 FreeVideo 窗口后重试。']);
+                ['Other programs are using the GPU memory.', '显存正被其他程序占用。']);
         return row('resources', ['The request exceeds available memory', '当前任务的可用内存不足'],
             ['Generation did not start because there is not enough available RAM or GPU memory.', '可用内存或显存不足，本次生成未开始。'],
-            ['Close memory-heavy applications, or lower the resolution or duration, then retry.', '可关闭占用内存较多的程序，或调低分辨率、缩短时长后重试。']);
+            ['Lower the resolution or duration, then retry.', '可调低分辨率或缩短时长后重试。']);
     }
+    // A run that took memory from other programs and was stopped because paging kept slowing it (paging_guard.py): the
+    // memory card. This page cannot change the size, so it does not offer the size that fits now as a key (the 0.7
+    // page's card does, app/src/failure/advice.ts fitsCard); the sizes stay in the details.
+    if (/FreeVideo stopped this request: it ran by paging other programs' memory out/.test(text))
+        return row('ram', ['System memory headroom is too low', '系统可用内存不足'],
+            ['Generation stopped because available memory was too low.', '可用内存不足，生成已停止。'],
+            RETRY_REPORT);
     if (/commit headroom exhausted|paging file is too small|WinError 1455|os error 1455/i.test(text))
         return row('commit', ['Not enough Windows memory', 'Windows 内存不足'],
             ['Windows cannot provide enough memory for generation right now.', 'Windows 暂时无法提供生成所需的内存。'],
-            ['Close memory-heavy applications and retry. In Windows virtual memory settings, use a system-managed paging file on a drive with free space.', '关闭占用内存较多的程序后重试。在 Windows 虚拟内存设置中，使用系统管理的分页文件，并确保所在磁盘有空闲空间。']);
+            ['To make the paging file larger: search the Start menu for “Advanced system settings”, open Performance › Settings › Advanced › Virtual memory › Change, choose “System managed size”, then restart the computer.',
+                '如需调大分页文件：在开始菜单搜索“高级系统设置”，依次打开“性能”的“设置”、“高级”、“虚拟内存”的“更改”，选“系统管理的大小”，然后重启电脑。']);
     // Refused before it starts: more than this Mac can allocate at all, so closing
     // other applications cannot help (macos_generate.request_admission).
     if (/needs at least [\d.]+ GiB of unified memory for .*this Mac can allocate at most/i.test(text))
@@ -771,31 +778,36 @@ export function failureAdvice(value, t, known = knownError(value)) {
             seen ? ['This Mac has {free}\u00a0GB of {total}\u00a0GB memory available. A generation needs at least {needed}\u00a0GB to start.',
                     '这台 Mac 共 {total}\u00a0GB 内存，当前可用 {free}\u00a0GB，开始生成至少需要 {needed}\u00a0GB。', { free: seen[1], total: seen[2], needed: seen[3] }]
                 : ['This Mac does not have enough free memory right now to start this generation.', '这台 Mac 当前可用的内存不足以开始这次生成。'],
-            ['Close other memory-heavy applications and retry. Send us the report and we\'ll tune FreeVideo for your device.', '请关闭其他占用内存较多的程序后重试。把报告发给我们，我们会针对你的设备专门优化。']);
+            ['Try again.', '请重试。']);
     }
     if (/MPS backend out of memory|MPS (?:generation|encoding|decoding) reached|No unified-memory allowance/i.test(text))
         return row('unified-memory', ['Not enough unified memory', '统一内存不足'],
             ['Generation needed more memory than was available.', '生成所需内存超过当时可用量。'],
-            ['Close memory-heavy applications, or lower the resolution or duration, then retry. Send us the report and we\'ll tune FreeVideo for your device.', '可关闭占用内存较多的程序，或调低分辨率、缩短时长后重试。把报告发给我们，我们会针对你的设备专门优化。']);
+            ['Lower the resolution or duration, then retry. Send us the report and we\'ll tune FreeVideo for your device.', '可调低分辨率或缩短时长后重试。把报告发给我们，我们会针对你的设备专门优化。']);
     if (/CUDA out of memory|torch\.OutOfMemoryError|cudaErrorMemoryAllocation/i.test(text))
         return row('vram', ['GPU memory unavailable', '显存暂不可用'],
             ['', ''],
-            ['Close other programs using the GPU, then retry.', '关闭其他占用显卡的程序后重试。']);
-    const ramReasons = /RAM guard:\s*([a-z_, ]+)\./i.exec(text)?.[1] || '';
+            ['Try again.', '请重试。']);
+    const ramReasons = /RAM guard:\s*([a-z_, ]+)/i.exec(text)?.[1] || '';
     if (ramReasons.includes('system_or_commit_pressure') && !ramReasons.includes('working_memory_budget'))
         return row('ram', ['System memory headroom is too low', '系统可用内存不足'],
             ['Generation stopped because available memory was too low.', '可用内存不足，生成已停止。'],
-            ['Close memory-heavy applications and duplicate FreeVideo windows, then retry. Send us the report and we\'ll tune FreeVideo for your device.', '关闭占用内存较多的程序及重复运行的 FreeVideo 后重试。把报告发给我们，我们会针对你的设备专门优化。']);
-    if (ramReasons.includes('working_memory_budget') && !ramReasons.includes('system_or_commit_pressure'))
-        return row('ram', ['Memory limit reached', '已达到内存上限'],
-            ['This generation exceeded the configured memory limit.', '本次生成超过了设置的内存上限。'],
-            ['Check the memory limit in Settings, or switch back to automatic. Send us the report and we\'ll tune FreeVideo for your device.', '请在设置里检查内存上限，或改回自动。把报告发给我们，我们会针对你的设备专门优化。']);
+            RETRY_REPORT);
+    // The memory limit someone set was crossed (the engine enforces it only when it was set, system.inference_pressure),
+    // also when memory was low too: raising the limit is the fix, so the card is not one of the memory cards that offer
+    // a clean up (memory-cards-unify-073.md, 交互官 15:1xZ). The limit is the one set for FreeVideo at setup or on its command
+    // line, not a setting in the app; the Performance slider's budget is an estimate the guard does not enforce (交互官 16:1xZ).
+    if (ramReasons.includes('working_memory_budget'))
+        return row('memory-limit', ['Memory limit reached', '已达到内存上限'],
+            ['This generation needs more memory than the limit set for FreeVideo.', '这次生成需要的内存超过了为 FreeVideo 设定的上限。'],
+            RETRY_REPORT);
     if (/RAM guard:|crossed its RAM budget|Insufficient currently available memory/i.test(text))
         return row('ram', ['Memory is low or its limit was reached', '内存不足或已达到上限'],
             ['Generation stopped because memory was low or its configured limit was reached.', '内存不足或已达到设置的上限，生成已停止。'],
-            ['Close memory-heavy applications and retry. If you set a memory limit, remove or raise it. Copy the details below if it still fails.', '关闭占用内存较多的程序后重试；设置过内存上限的，请取消或调高。仍然失败时，可复制下方详情。']);
+            RETRY_REPORT);
     // The engine's own folder cannot be read (paths.py INSTALL_UNREADABLE). Its trace says PermissionError, so this
-    // stands before the output-folder card.
+    // stands before the output-folder card. (The 0.7 page first asks to repair a folder Windows refuses, with keys this
+    // page does not have: here it stays this card, app/src/failure/parity.test.ts names the difference.)
     if (/INSTALL_FOLDER_UNREADABLE:/.test(text))
         return row('dependencies', ['A runtime component could not load', '运行组件无法加载'],
             ['A component needed to run FreeVideo could not load.', 'FreeVideo 所需的运行组件未能加载。'],
@@ -812,16 +824,16 @@ export function failureAdvice(value, t, known = knownError(value)) {
             ['Check the network connection, then click "Retry".', '请检查网络连接后点“重试”。']);
     if (/ENCODER_MODEL_MISSING:|MODEL_MANIFEST_MISSING:|Model in folder ['"]text_encoders['"] with filename ['"][^\r\n]+?['"] not found\./i.test(text)
             || /manifest\.json/i.test(text) && /No such file|FileNotFoundError|\[Errno 2\]/i.test(text))
-        return row('model-files', ['The model is not fully installed', '模型没有装全'],
+        return row('model-files', ['The model is not fully installed', '模型未安装完整'],
             ['Some of the model files FreeVideo needs are missing.', 'FreeVideo 需要的部分模型文件缺失。'],
             repairAction());
     if (modelTableDamaged(text))
-        return row('model-files', ['The model is not fully installed', '模型没有装全'],
+        return row('model-files', ['The model is not fully installed', '模型未安装完整'],
             ['Some of the model files FreeVideo needs are missing or damaged.', 'FreeVideo 需要的部分模型文件缺失或已损坏。'],
             repairAction());
     // The second form is the tokenizers library's own error when its vocab or merges file is gone.
     if (/FreeVideo text encoder files are missing|`vocab` and `merges` must be both be from memory/i.test(text))
-        return row('encoder-files', ['The text encoder is not fully installed', '文本编码器没有装全'],
+        return row('encoder-files', ['The text encoder is not fully installed', '文本编码器未安装完整'],
             ['Some of the text encoder files FreeVideo needs are missing.', 'FreeVideo 需要的部分文本编码器文件缺失。'],
             repairAction());
     // Upscaling by the small frame-wise model (frame_upscale.py: 4K or the quick size): its download, disk need and GPU memory.
@@ -864,7 +876,7 @@ export function failureAdvice(value, t, known = knownError(value)) {
     if (/Not enough GPU memory to upscale(?: to 4K)?\./.test(text))
         return row('upscale-memory', ['Not enough GPU memory to upscale', '显存不足，放大未能完成'],
             ['Upscaling needs about 1.5 GB of free GPU memory, and other programs were using it.', '放大需要约 1.5 GB 空闲显存，当时被其他程序占用。'],
-            ['Close other programs that use the GPU, then try again.', '请关闭其他占用显卡的程序，然后重试。']);
+            ['Try again.', '请重试。']);
     // freevideo_engine/decoded_pixels.py and macos_decode.py: the decoder returned values that are not numbers.
     if (/video decoder produced (?:invalid|nonfinite) pixels/i.test(text))
         return row('decode-pixels', ['The video could not be decoded', '视频未能解码'],

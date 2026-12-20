@@ -78,7 +78,17 @@ class Capture:
         self.stream.close()
 
 
+# The file this process's output goes to, once install has run (engine_log reads its end for a report).
+CURRENT = None
+
+
 def install(engine):
+    global CURRENT
+    CURRENT = _install(engine)
+    return CURRENT
+
+
+def _install(engine):
     root = Path(engine).resolve() / 'launcher/comfy-runs'
     managed = os.environ.get('FREEVIDEO_COMFY_LOG')
     if managed:

@@ -37,8 +37,17 @@ def damaged(base):
     found = []
     started = time.perf_counter()
     try:
-        for row in _rows():
+        rows = _rows()
+        newer = {row['superseded_by']: row for row in rows if row.get('superseded_by')}     # FP16 file name -> its FP32 row
+        for row in rows:
             path = Path(base) / 'vae' / Path(row['file']).name
+            # A shard is checked as the file this installation has: its FP16 file once converted or downloaded, else the
+            # FP32 one; with neither, the FP16 one is reported (a repair downloads that, not the 10 GB it replaced).
+            if row.get('superseded_by'):
+                if (Path(base) / 'vae' / Path(row['superseded_by']).name).is_file() or not path.is_file():
+                    continue
+            elif row['file'] in newer and not path.is_file() and (Path(base) / 'vae' / Path(newer[row['file']]['file']).name).is_file():
+                continue
             ok = path.is_file() and path.stat().st_size == row['bytes'] and hash_file(path, discard_cache=True) == row['sha256']
             if not ok:
                 found.append(row['file'])

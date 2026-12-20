@@ -32,8 +32,8 @@ KINDS = ('generate', 'edit', 'cast', 'compose', 'download', 'install')
 # codes both have equal); these reach API and agent callers as message_en and message_zh.
 MESSAGES = {
     **LORA_MESSAGES,
-    'no_memory': ('Not enough GPU memory to generate this image. Close other apps using the GPU, then try again.',
-                 '显存不足，无法生成这张图。请关闭其他占用显卡的程序后重试。'),
+    'no_memory': ('Not enough GPU memory to generate this image. Try again.',
+                 '显存不足，无法生成这张图。请重试。'),
     'small_memory': ('This Mac has less than 16 GB of memory and cannot generate images.',
                     '这台 Mac 的内存不足 16 GB，无法生成图片。'),
     'busy_video': ('A video is generating. Try again when it finishes.',
@@ -97,10 +97,10 @@ _MODEL = re.compile(
 _MPS_MEMORY = re.compile(r'MPS backend out of memory', re.I)
 _LIMIT = 16 * 1024
 # On a Mac the GPU's memory is the machine's: the same failure, in its words.
-UNIFIED_MESSAGES = {'no_memory': ('Not enough memory to generate this image. Close other apps, then try again.',
-                                  '内存不足，无法生成这张图。请关闭其他程序后重试。')}
-HOST_MESSAGE = ('Not enough virtual memory to load the image model. Close other apps, or increase virtual memory in system '
-                'settings, then try again.', '虚拟内存不足，无法载入图像模型。请关闭其他程序，或在系统设置中调大虚拟内存，然后重试。')
+UNIFIED_MESSAGES = {'no_memory': ('Not enough memory to generate this image. Try again.',
+                                  '内存不足，无法生成这张图。请重试。')}
+HOST_MESSAGE = ('The Windows paging file is too small to load the image model. '
+                'To make the paging file larger: search the Start menu for “Advanced system settings”, open Performance › Settings › Advanced › Virtual memory › Change, choose “System managed size”, then restart the computer.', 'Windows 的分页文件太小，无法载入图像模型。如需调大分页文件：在开始菜单搜索“高级系统设置”，依次打开“性能”的“设置”、“高级”、“虚拟内存”的“更改”，选“系统管理的大小”，然后重启电脑。')
 UNIFIED_MESSAGE_ZH = {code: pair[1] for code, pair in UNIFIED_MESSAGES.items()}
 HOST_MESSAGE_ZH = HOST_MESSAGE[1]
 

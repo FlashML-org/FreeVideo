@@ -57,7 +57,14 @@ def names():
     return sorted(REGISTRY)
 
 
-def create(name, model_dir, device='cuda'):
-    """Build the named backend; an unknown name raises KeyError."""
+def compute_device():
+    """Where a voice runs when the request names no device: the GPU that torch drives as 'cuda' (NVIDIA, and AMD through
+    ROCm), else the processor. A Mac has no 'cuda', and its GPU cannot run this model yet (the vocoder's f0 is float64)."""
+    import torch
+    return 'cuda' if torch.cuda.is_available() else 'cpu'
+
+
+def create(name, model_dir, device=None):
+    """Build the named backend on `device` (None: compute_device()); an unknown name raises KeyError."""
     module, _, cls = REGISTRY[name].partition(':')
-    return getattr(importlib.import_module(module), cls)(model_dir, device=device)
+    return getattr(importlib.import_module(module), cls)(model_dir, device=device or compute_device())

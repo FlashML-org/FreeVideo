@@ -20,6 +20,8 @@ import numpy as np
 import torch
 from safetensors import safe_open
 
+from ..music_detok import detok_name
+
 SAMPLE_RATE = 48000
 # Exact checkpoint keys omitted from the instrumental LM-hint path. Never use
 # prefix exemptions here: a renamed or newly added checkpoint tensor must fail.
@@ -109,7 +111,7 @@ def _files(root):
         "vae": root / "vae/diffusion_pytorch_model.safetensors",
     }
     dit_files = [root / DIT_BF16_NAME / "transformer" / name for name in TRANSFORMER_SHARDS] + [
-        root / DIT_BF16_NAME / CONDITION_ENCODER_FILE, root / DIT_NAME / DETOKENIZER_SHARD]
+        root / DIT_BF16_NAME / CONDITION_ENCODER_FILE, _detokenizer_file(root)]
     required = list(paths.values()) + dit_files + [
         root / DIT_NAME / "config.json", root / DIT_NAME / "silence_latent.pt",
         root / LM_NAME / "config.json", root / LM_NAME / "tokenizer.json",
@@ -126,6 +128,14 @@ def _files(root):
     weights = {kind: _weight_map(path) for kind, path in paths.items()}
     weights["dit"] = _dit_weight_map(root)
     return weights
+
+
+def _detokenizer_file(root):
+    """The detokenizer and tokenizer weights: the single file when the installation has it (music_detok), else the
+    release's F32 shard they were taken from."""
+    shard = root / DIT_NAME / DETOKENIZER_SHARD
+    single = detok_name(shard)
+    return single if single.is_file() else shard
 
 
 def _weight_map(path):
@@ -156,7 +166,7 @@ def _dit_weight_map(root):
             if name in weights:
                 raise RuntimeError(f"checkpoint_keys: duplicated key {name}")
             weights[name] = (path, key)
-    for key, value in _weight_map(root / DIT_NAME / DETOKENIZER_SHARD).items():
+    for key, value in _weight_map(_detokenizer_file(root)).items():
         if key.split(".")[0] in ("detokenizer", "tokenizer"):
             if key in weights:
                 raise RuntimeError(f"checkpoint_keys: duplicated key {key}")

@@ -224,7 +224,20 @@
     "file": "h3-base/vae/diffusion_pytorch_model-00001-of-00003.safetensors",
     "bytes": 5061033024,
     "sha256": "72f4c6be84ac0674f27398cde991dd9d719762f3952c4921aa66b2ce542f6374",
-    "git_blob": "73f63f98715bce2897a36685ee6e3338f1a43416"
+    "git_blob": "73f63f98715bce2897a36685ee6e3338f1a43416",
+    "superseded_by": "h3-base/vae/diffusion_pytorch_model-00001-of-00003.fp16.safetensors"
+  },
+  {
+    "repo": "OpenVDN/vdn-minimax-h3-edge",
+    "revision": "9a6ab732bc4074a740ddcadfd4463fa3e561b4a9",
+    "file": "h3-base/vae/diffusion_pytorch_model-00001-of-00003.fp16.safetensors",
+    "bytes": 2530854032,
+    "sha256": "116876f5d82ab52e56945fa805ef9b47ed8826d9c2509646cf89b6ccdbd75213",
+    "modelscope": {
+      "repo": "BowenXue/FreeVideo-releases",
+      "revision": "5b2f78d6f7e356feb2a39292a65a88ba2bd31cf6",
+      "file": "models/vae-fp16/diffusion_pytorch_model-00001-of-00003.fp16.safetensors"
+    }
   },
   {
     "repo": "OpenVDN/vdn-minimax-h3",
@@ -232,7 +245,20 @@
     "file": "h3-base/vae/diffusion_pytorch_model-00002-of-00003.safetensors",
     "bytes": 4955986528,
     "sha256": "2e05e8bc23fa4071043e17fd242be8acd0685e781a43987432b2eae925be4198",
-    "git_blob": "d8083e40d1b26ed6ed02afd3bd4390fff32f6af5"
+    "git_blob": "d8083e40d1b26ed6ed02afd3bd4390fff32f6af5",
+    "superseded_by": "h3-base/vae/diffusion_pytorch_model-00002-of-00003.fp16.safetensors"
+  },
+  {
+    "repo": "OpenVDN/vdn-minimax-h3-edge",
+    "revision": "9a6ab732bc4074a740ddcadfd4463fa3e561b4a9",
+    "file": "h3-base/vae/diffusion_pytorch_model-00002-of-00003.fp16.safetensors",
+    "bytes": 2639719080,
+    "sha256": "c49bb451af3504c8f77d530d8731a87830ae7cce5ebe4f285d49eb7514df8b3f",
+    "modelscope": {
+      "repo": "BowenXue/FreeVideo-releases",
+      "revision": "5b2f78d6f7e356feb2a39292a65a88ba2bd31cf6",
+      "file": "models/vae-fp16/diffusion_pytorch_model-00002-of-00003.fp16.safetensors"
+    }
   },
   {
     "repo": "OpenVDN/vdn-minimax-h3",
@@ -240,7 +266,20 @@
     "file": "h3-base/vae/diffusion_pytorch_model-00003-of-00003.safetensors",
     "bytes": 398539336,
     "sha256": "c05d6ac4b1a33de372799d708531da6320f6a3ce6d1ce6d895e770988e004a39",
-    "git_blob": "1c31fd275aa880a3fb6ac88ae62ac02e79d9a61f"
+    "git_blob": "1c31fd275aa880a3fb6ac88ae62ac02e79d9a61f",
+    "superseded_by": "h3-base/vae/diffusion_pytorch_model-00003-of-00003.fp16.safetensors"
+  },
+  {
+    "repo": "OpenVDN/vdn-minimax-h3-edge",
+    "revision": "9a6ab732bc4074a740ddcadfd4463fa3e561b4a9",
+    "file": "h3-base/vae/diffusion_pytorch_model-00003-of-00003.fp16.safetensors",
+    "bytes": 398539544,
+    "sha256": "b83f4a11504c7575c24f046e27c9fd6a1f5f04634f4e84427830a6fac5e001f9",
+    "modelscope": {
+      "repo": "BowenXue/FreeVideo-releases",
+      "revision": "5b2f78d6f7e356feb2a39292a65a88ba2bd31cf6",
+      "file": "models/vae-fp16/diffusion_pytorch_model-00003-of-00003.fp16.safetensors"
+    }
   },
   {
     "repo": "OpenVDN/vdn-minimax-h3",

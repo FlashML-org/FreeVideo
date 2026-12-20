@@ -322,6 +322,7 @@ def output_summary(report, relative_video):
                 geometry=dict(report.get('geometry', {}), **(report.get('output_size') or {})),
                 sampling_plan=sampling_plan(report),
                 low_memory=bool(report.get('low_memory_mode')),
+                compatible_mode=report.get('compat_route') == 'no-local-build',
                 virtual_memory=virtual_memory_short(video) is not None,
                 thermal=thermal_slowdown(worker_gpu(report)),
                 power_limit=power_limited(worker_gpu(report)),

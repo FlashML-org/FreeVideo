@@ -180,25 +180,30 @@
         ]
       },
       {
-        "file": "music/acestep-v15-xl-turbo/model-00004-of-00004.safetensors",
+        "file": "music/acestep-v15-xl-turbo/model-00004-of-00004.detokenizer.safetensors",
         "component": "music",
-        "bytes": 4988483464,
-        "sha256": "a868b05493c73808408f58b33a903371bb2846b53c8b19bd7476991bc8837259",
-        "repo": "ACE-Step/acestep-v15-xl-turbo",
-        "revision": "d4a0b288b83ebb7e25a8c0b32c573c22e134e8ee",
+        "bytes": 840183312,
+        "sha256": "4ffdd8c4e2f1a93996374b7e564b7ecab9415055c5f7143b477770c311784a10",
+        "repo": "OpenVDN/vdn-minimax-h3-edge",
+        "revision": "29b89f32d0e79fbbace8f61b2f733f7c0199c508",
         "model_id": "ace-step-1.5-xl-turbo",
+        "replaces": {
+          "file": "music/acestep-v15-xl-turbo/model-00004-of-00004.safetensors",
+          "bytes": 4988483464,
+          "sha256": "a868b05493c73808408f58b33a903371bb2846b53c8b19bd7476991bc8837259"
+        },
         "sources": [
           {
             "id": "official",
-            "url": "https://huggingface.co/ACE-Step/acestep-v15-xl-turbo/resolve/d4a0b288b83ebb7e25a8c0b32c573c22e134e8ee/model-00004-of-00004.safetensors"
+            "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/resolve/29b89f32d0e79fbbace8f61b2f733f7c0199c508/music/acestep-v15-xl-turbo/model-00004-of-00004.detokenizer.safetensors"
           },
           {
             "id": "hf-mirror",
-            "url": "https://hf-mirror.com/ACE-Step/acestep-v15-xl-turbo/resolve/d4a0b288b83ebb7e25a8c0b32c573c22e134e8ee/model-00004-of-00004.safetensors"
+            "url": "https://hf-mirror.com/OpenVDN/vdn-minimax-h3-edge/resolve/29b89f32d0e79fbbace8f61b2f733f7c0199c508/music/acestep-v15-xl-turbo/model-00004-of-00004.detokenizer.safetensors"
           },
           {
             "id": "modelscope",
-            "url": "https://www.modelscope.cn/models/ACE-Step/acestep-v15-xl-turbo/resolve/76db8b369a2f0b3d8b68a3258a6e60ca43753546/model-00004-of-00004.safetensors"
+            "url": "https://www.modelscope.cn/models/BowenXue/FreeVideo-releases/resolve/fd42df69e20fc273e14397b88b22443c43c95332/models/music-detok/model-00004-of-00004.detokenizer.safetensors"
           }
         ]
       },
@@ -710,7 +715,6 @@
     "h3-image-core": [
       {"file": "h3-image/vae/minimax_h3_image_vae_fp16.safetensors", "component": "vae", "bytes": 1168505312, "sha256": "d80e9c2e5cfc9844869961ff5a58c9a9e52182df6bfb30b26018dd7f348721af", "repo": "Comfy-Org/MiniMax-H3-Image", "revision": "892de7cb61df49753bf15145a711154803a355cb", "model_id": "minimax-h3-image", "sources": [{"id": "official", "url": "https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/892de7cb61df49753bf15145a711154803a355cb/vae/minimax_h3_image_vae_fp16.safetensors"}, {"id": "hf-mirror", "url": "https://hf-mirror.com/Comfy-Org/MiniMax-H3-Image/resolve/892de7cb61df49753bf15145a711154803a355cb/vae/minimax_h3_image_vae_fp16.safetensors"}, {"id": "modelscope", "url": "https://www.modelscope.cn/models/Comfy-Org/MiniMax-H3-Image/resolve/3ac0aa07812820d67ccd1f7c00c33553ffebeec1/vae/minimax_h3_image_vae_fp16.safetensors"}]},
       {"file": "h3-image/LICENSE", "component": "config", "bytes": 18200, "sha256": "edfab8ece9d0ccd39106c4fe44105ce599b27ca7dd22601b736a8e9219cb4d26", "repo": "MiniMaxAI/MiniMax-H3-Image", "revision": "492fd8c4eca666f1085f57e30738c1e0d86b3439", "model_id": "minimax-h3-image", "sources": [{"id": "official", "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/resolve/492fd8c4eca666f1085f57e30738c1e0d86b3439/LICENSE"}, {"id": "hf-mirror", "url": "https://hf-mirror.com/MiniMaxAI/MiniMax-H3-Image/resolve/492fd8c4eca666f1085f57e30738c1e0d86b3439/LICENSE"}, {"id": "modelscope", "url": "https://www.modelscope.cn/models/MiniMax/MiniMax-H3-Image/resolve/83bdca8ee262e3c06c7c4c1a5962b2fbe10f2665/LICENSE"}]},
-      {"file": "h3-image/pdd_fused_heads.safetensors", "component": "config", "bytes": 12388808, "sha256": "c07093a098e3bef4d43cd29c33e239a0c45424c5ff40dfcc864df00b8d664738", "repo": "MiniMaxAI/MiniMax-H3-Image", "revision": "492fd8c4eca666f1085f57e30738c1e0d86b3439", "model_id": "minimax-h3-image", "sources": [{"id": "official", "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/resolve/492fd8c4eca666f1085f57e30738c1e0d86b3439/pdd_fused_heads.safetensors"}, {"id": "hf-mirror", "url": "https://hf-mirror.com/MiniMaxAI/MiniMax-H3-Image/resolve/492fd8c4eca666f1085f57e30738c1e0d86b3439/pdd_fused_heads.safetensors"}, {"id": "modelscope", "url": "https://www.modelscope.cn/models/MiniMax/MiniMax-H3-Image/resolve/83bdca8ee262e3c06c7c4c1a5962b2fbe10f2665/pdd_fused_heads.safetensors"}]},
       {"file": "h3-image/pdd_config.json", "component": "config", "bytes": 174, "sha256": "cbc0cf1fbb7a7f9525987db453c1bf8218b95ebc686c9c5b74cbb5bbc4852e0b", "repo": "MiniMaxAI/MiniMax-H3-Image", "revision": "492fd8c4eca666f1085f57e30738c1e0d86b3439", "model_id": "minimax-h3-image", "sources": [{"id": "official", "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/resolve/492fd8c4eca666f1085f57e30738c1e0d86b3439/pdd_config.json"}, {"id": "hf-mirror", "url": "https://hf-mirror.com/MiniMaxAI/MiniMax-H3-Image/resolve/492fd8c4eca666f1085f57e30738c1e0d86b3439/pdd_config.json"}, {"id": "modelscope", "url": "https://www.modelscope.cn/models/MiniMax/MiniMax-H3-Image/resolve/83bdca8ee262e3c06c7c4c1a5962b2fbe10f2665/pdd_config.json"}]},
       {"file": "h3-image/transformer/config.json", "component": "config", "bytes": 630, "sha256": "67ceb1d7752942ee984405c26c1187ff58c073b698839ea0ca289e34b8dc61a9", "repo": "MiniMaxAI/MiniMax-H3-Image", "revision": "492fd8c4eca666f1085f57e30738c1e0d86b3439", "model_id": "minimax-h3-image", "sources": [{"id": "official", "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/resolve/492fd8c4eca666f1085f57e30738c1e0d86b3439/transformer/config.json"}, {"id": "hf-mirror", "url": "https://hf-mirror.com/MiniMaxAI/MiniMax-H3-Image/resolve/492fd8c4eca666f1085f57e30738c1e0d86b3439/transformer/config.json"}, {"id": "modelscope", "url": "https://www.modelscope.cn/models/MiniMax/MiniMax-H3-Image/resolve/83bdca8ee262e3c06c7c4c1a5962b2fbe10f2665/transformer/config.json"}]},
       {"file": "h3-image/processor/chat_template.json", "component": "processor", "bytes": 5499, "sha256": "5c72a170d2a4a1a3bc5adad2e689ae28138a9700e5b8c96c0266331e86c0acce", "repo": "MiniMaxAI/MiniMax-H3-Image", "revision": "492fd8c4eca666f1085f57e30738c1e0d86b3439", "model_id": "minimax-h3-image", "sources": [{"id": "official", "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/resolve/492fd8c4eca666f1085f57e30738c1e0d86b3439/processor/chat_template.json"}, {"id": "hf-mirror", "url": "https://hf-mirror.com/MiniMaxAI/MiniMax-H3-Image/resolve/492fd8c4eca666f1085f57e30738c1e0d86b3439/processor/chat_template.json"}, {"id": "modelscope", "url": "https://www.modelscope.cn/models/MiniMax/MiniMax-H3-Image/resolve/83bdca8ee262e3c06c7c4c1a5962b2fbe10f2665/processor/chat_template.json"}]},

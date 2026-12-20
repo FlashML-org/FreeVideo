@@ -3,6 +3,11 @@
   "repo": "OpenVDN/vdn-minimax-h3-edge",
   "prefix": "subtitles-v1",
   "revision": "2283779e4cd6bd4724f200c152977fce58216da3",
+  "modelscope": {
+    "repo": "BowenXue/FreeVideo-releases",
+    "revision": "364e9ec6e7bbcb34ee6c9d1c12ad9190e67cb341",
+    "folder": "models/subtitles"
+  },
   "python": "cp312",
   "groups": {
     "speech": [

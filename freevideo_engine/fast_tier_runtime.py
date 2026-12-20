@@ -66,13 +66,16 @@ def _diffusers_name(key):
                .replace('final_layer.video_out.', 'proj_out.').replace('final_layer.audio_out.', 'audio_proj_out.'))
 
 
-def adapter_tensors(path, wanted):
+def adapter_tensors(path, wanted, kept=None, derived=None):
     """{diffusers name: tensor} of the adapter file for the names wanted(name) accepts.
 
     The INT8 ConvRot file names layers the original way and stores 44 matrices as int8
     with a per-row scale after the group-256 rotation; they come back as float16 (rows
     rotated back, fc1's halves in the diffusers [value; gate] order). Every other tensor
     in it is the BF16 file's, byte for byte. The low-rank factors are not read here.
+
+    kept: the turned matrices an earlier call left on disk (fast_adapter_cache), by name, used instead of turning
+    them again; derived, when given, collects those this call turned.
     """
     out = {}
     with open_tensors(path) as source:
@@ -82,12 +85,17 @@ def adapter_tensors(path, wanted):
             name = _diffusers_name(key)
             if not wanted(name):
                 continue
+            if kept and name in kept:
+                out[name] = kept[name]
+                continue
             value = source.get_tensor(key)
             if value.dtype == torch.int8:
                 value = _rotate256(value.float() * source.get_tensor(key + '_scale').float().reshape(-1, 1)).to(torch.float16)
                 if '.mlp.fc1.' in key:
                     half = value.shape[0] // 2
                     value = torch.cat((value[half:], value[:half]))
+                if derived is not None:
+                    derived[name] = value
             out[name] = value
     return out
 
@@ -165,7 +173,8 @@ class Runtime:
         paths = files(installed_model_root())
         self.device, self.adapter = device, paths[ADAPTER]
         constants = paths[CONSTANTS]
-        if hashlib.sha256(constants.read_bytes()).hexdigest() != FILES[CONSTANTS][1]:
+        from . import fast_pack
+        if not fast_pack.verified(constants, FILES[CONSTANTS][1]) and hashlib.sha256(constants.read_bytes()).hexdigest() != FILES[CONSTANTS][1]:
             raise ValueError('The fastest mode constants file changed')
         with open_tensors(constants) as source:
             self.bias = {key: source.get_tensor(key).float() for key in source.keys() if key.endswith('folded_bias')}
@@ -175,8 +184,28 @@ class Runtime:
         names = {f'transformer_blocks.{index}.{name}.weight' for index in range(50) for name, _ in REPLACED}
         root = {'proj_out.weight', 'proj_out.bias', 'audio_proj_out.weight', 'audio_proj_out.bias', 'norm_out.norm.weight',
                 'norm_out.linear.weight', 'norm_out.linear.bias', 'dwd_norm_out.linear.weight', 'dwd_norm_out.linear.bias'}
-        tensors = adapter_tensors(self.adapter, lambda name: name in names or name in root or (
-            name.startswith('transformer_blocks.') and '.adaln_proj.linear.' in name))
+        wanted = lambda name: name in names or name in root or (
+            name.startswith('transformer_blocks.') and '.adaln_proj.linear.' in name)
+        # The turned matrices are kept on disk after the first time (not on a Mac: that path is left as it was).
+        use_cache = str(device).startswith('cuda')
+        name_key = kept = None
+        if use_cache:
+            # Only ever a speed-up: any failure here leaves the matrices to be turned as before.
+            try:
+                from . import fast_adapter_cache
+                name_key = fast_adapter_cache.key(FILES[ADAPTER][1], (adapter_tensors, _rotate256, _diffusers_name),
+                                                  self.adapter)
+                kept = fast_adapter_cache.read(name_key) if name_key else None
+            except Exception:
+                name_key = kept = None
+            use_cache = name_key is not None
+        derived = {}
+        tensors = adapter_tensors(self.adapter, wanted, kept, derived)
+        if use_cache and derived:
+            try:
+                fast_adapter_cache.write_later(name_key, {**(kept or {}), **derived})
+            except Exception:
+                pass
         self.weights = {key: value.float().to(device) for key, value in tensors.items() if key.endswith('.adaln_proj.linear.weight')}
         # The two-step adapter brings its own modulation bias for its last four blocks; it wins over the folded one.
         self.own_bias = {key: value.float() for key, value in tensors.items()

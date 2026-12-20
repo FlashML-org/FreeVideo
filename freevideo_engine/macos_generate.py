@@ -62,18 +62,26 @@ def policy(args, memory=None):
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
             raise ValueError(name + ' must be positive and finite')
         return int(value * GiB)
-    reserve = max(GiB, amount('ram_reserve_gib', 2 * GiB))
+    # Memory macOS can free for this request without paging (FREEVIDEO_MEMORY_TAKE, macos_memory.room_to_take): counted
+    # as available while pressure is normal, and the reserve drops to its 1 GiB minimum, as on the other platforms.
+    from .macos_memory import take_enabled
+    taken = memory.get('take_bytes') if take_enabled() else 0
+    taken = taken if type(taken) is int and taken > 0 else 0
+    reserve = max(GiB, amount('ram_reserve_gib', GiB if taken else 2 * GiB))
     capacity = min(memory['total_bytes'], amount('ram_gib', memory['total_bytes']))
-    working = min(capacity, memory['available_bytes']) - reserve
+    available = min(memory['total_bytes'], memory['available_bytes'] + taken)
+    working = min(capacity, available) - reserve
     if working < 2 * GiB:
         # Whole numbers lie by up to a GiB on an 8 GiB Mac: available rounds down, required rounds up.
         down = lambda value: math.floor(value / GiB * 10) / 10
         error = MemoryError('Native generation needs at least 2 GiB working unified memory after the system reserve; '
             '%.1f GiB of %.1f GiB is available and %.1f GiB is required' % (
-                down(min(capacity, memory['available_bytes'])), capacity / GiB,
+                down(min(capacity, available)), capacity / GiB,
                 -down(-(reserve + 2 * GiB))))
         # What the system reported at this moment, so the report shows whether the Mac is small or busy.
         error.memory_record = dict(total_bytes=memory['total_bytes'], available_bytes=memory['available_bytes'], reserve_bytes=reserve)
+        if taken:
+            error.memory_record['taken_bytes'] = taken
         # How the Mac splits its memory (free, cached, in use, compressed, swap) separates a small Mac from a busy one.
         for key in MEMORY_BREAKDOWN:
             if type(memory.get(key)) is int and memory[key] >= 0:
@@ -88,6 +96,7 @@ def policy(args, memory=None):
     allocator_capacity = min(capacity - reserve, amount('allocator_limit_gib', capacity - reserve))
     return dict(device_backend='mps', memory_model='unified', observed=memory,
         reserve_bytes=reserve, allocator_bytes=allocator, allocator_capacity_bytes=allocator_capacity,
+        **({'ram_taken_bytes': taken} if taken else {}),
         # Text/vision encoding gets the same live allowance: a fixed 3 GiB trial
         # cap failed once reference images added vision tokens on large Macs.
         encoder_bytes=allocator,

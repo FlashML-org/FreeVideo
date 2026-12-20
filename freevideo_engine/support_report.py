@@ -323,7 +323,7 @@ REQUEST_FIELDS = ('seed', 'encoder_mode', 'profile', 'resource_planning', 'compa
     'resource_prediction', 'resource_prediction_error', 'error', 'error_message', 'error_type',
     'resource_error', 'exception', 'encoding_failure', 'encoding_retry', 'phase', 'continuation', 'preflight_memory',
     'gpu_card', 'output_10bit', 'measured_pins', 'page',
-    'prompt_as_written')
+    'prompt_as_written', 'slow_by', 'reads_slowest', 'vram_others_gb')
 
 
 def preview_receipts(output, read_json):

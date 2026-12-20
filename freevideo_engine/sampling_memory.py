@@ -8,6 +8,28 @@ from .monitoring import save
 from . import compilation_diagnostics as compilation
 
 
+# Host paging readings kept with each step (host_pressure.sample).
+PAGING_KEYS = ('hard_faults_per_second', 'swap_in_per_second', 'memory_pressure_avg10', 'memory_pressure_full_avg10',
+               'memory_pressure_level')
+
+
+def disk_delta(before, after):
+    """The step's reads on the disk that read the most during it (where the weights are read from): bytes that reached
+    the disk (not cache hits), the time spent reading (Windows sums overlapping requests) and, where counted, the time
+    the disk was busy. None without both readings."""
+    best = None
+    for name, (read_bytes, read_ms, busy_ms) in (after or {}).items():
+        old = (before or {}).get(name)
+        if old is None or read_bytes < old[0] or read_ms < old[1]:
+            continue
+        row = dict(read_bytes=read_bytes - old[0], read_ms=read_ms - old[1])
+        if busy_ms is not None and old[2] is not None and busy_ms >= old[2]:
+            row['busy_ms'] = busy_ms - old[2]
+        if best is None or row['read_bytes'] > best['read_bytes']:
+            best = row
+    return best
+
+
 class SamplingMemory:
     def __init__(self, torch, path=None, *, reader_factory=None, interval=.5):
         self.torch, self.path, self.interval = torch, path, interval
@@ -20,6 +42,7 @@ class SamplingMemory:
         self.status = 'not-applicable'
         self.identity = None
         self.previous_process = None
+        self.previous_disks = None
         self.process = None
         self.previous_compiler = compilation.snapshot()
         if reader_factory is None and os.name == 'nt':
@@ -36,6 +59,8 @@ class SamplingMemory:
 
     def start(self):
         self.previous_process = self.process_counters()
+        self.previous_disks = self.disk_counters()
+        self.paging_reading()   # starts the host's paging rates of the first step
         self.poll()
         if self.reader is not None:
             self.thread = threading.Thread(target=self.loop, name='FreeVideo WDDM diagnostics', daemon=True)
@@ -154,6 +179,14 @@ class SamplingMemory:
                                 if self.previous_process is not None and key in self.previous_process
                                 and value >= self.previous_process[key]}
         self.previous_process = current
+        disks = self.disk_counters()
+        delta = disk_delta(self.previous_disks, disks)
+        if delta:
+            row['disk_delta'] = delta
+        self.previous_disks = disks
+        paging = self.paging_reading()
+        if paging:
+            row['paging'] = paging
         try:
             cuda = self.torch.cuda
             stats = cuda.memory_stats()
@@ -169,6 +202,27 @@ class SamplingMemory:
                 self.rows.append(row)
             self.index += 1
         self.persist()
+
+    @staticmethod
+    def disk_counters():
+        """{disk: (read_bytes, read_time_ms, busy_time_ms or None)} of every disk the system counts, or {}."""
+        try:
+            import psutil
+            found = psutil.disk_io_counters(perdisk=True) or {}
+        except Exception:
+            return {}
+        return {name: (value.read_bytes, value.read_time, getattr(value, 'busy_time', None))
+                for name, value in found.items()}
+
+    @staticmethod
+    def paging_reading():
+        """The host's paging over the step (host_pressure rates since the previous reading), and memory pressure."""
+        try:
+            from .host_pressure import sample
+            value = sample()
+        except Exception:
+            return {}
+        return {key: value[key] for key in PAGING_KEYS if type(value.get(key)) in (int, float)}
 
     @staticmethod
     def process_counters():

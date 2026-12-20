@@ -224,7 +224,8 @@ def download_table(root, table, index):
         raise ValueError('Not enough disk space to prepare this sampling preset. Existing files retained.')
     plan = _download_plan()
     remote = table['download']
-    source = dict(repo=remote['repo'], revision=remote['revision'], file=remote['prefix']+'/'+row['file'])
+    from .sampling_assets import mirrored
+    source = mirrored(remote, row)
     total = sum(r['bytes'] for r in table['files'])
     before = sum(r['bytes'] for r in table['files'] if r['index'] < index)
     event = ('reference_assets_download' if table.get('task') in ('ref2va_audio', 'ref2va_av')
@@ -234,7 +235,7 @@ def download_table(root, table, index):
             done_bytes=before+done, total_bytes=total, bytes_per_second=speed)), flush=True)
     progress(0, row['bytes'], 0.)
     network.download(network.model_urls(plan, source), path, row['sha256'], progress,
-        network=plan, size=row['bytes'], category='models', headers_for=model_headers, keep_partial=True,
+        network=plan, size=row['bytes'], category=network.model_family(source), headers_for=model_headers, keep_partial=True,
         stall_seconds=30, slow_seconds=15, low_speed_limit=64 * 1024)
     check_table(path, row, table['identity'])
     save(marker, dict(bytes=row['bytes'], sha256=row['sha256']))

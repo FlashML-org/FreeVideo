@@ -40,10 +40,11 @@ LINK_FIELDS = ('use', 'order', 'at', 'mode', 'voice_only', 'enabled', 'depth', '
 MASK = re.compile(r'^(?!.*(?:^|/)\.\.?(?:/|$))[A-Za-z0-9_][A-Za-z0-9._ /-]{0,254}\.png$', re.IGNORECASE)
 MAX_SAMPLE = 2 ** 40
 # natural: an imported picture's or video's own width and height in pixels, for the size the page draws its card at
-# (core/cardBox); set when the card is added, never changed, never read by generation (settings are what a run sends).
+# (core/cardBox); set when the card is added, and again when a picture the person edited becomes the card's current
+# version (Edit image on the canvas, grow/tools); never read by generation (settings are what a run sends).
 NATURAL_MAX = 65536                                      # a file's side in pixels, at most
 CARD_FIELDS = ('rect', 'z', 'title', 'text', 'locked', 'current', 'settings', 'ref', 'versions', 'legacy', 'natural')
-UPDATABLE = ('rect', 'z', 'title', 'text', 'locked', 'current', 'settings', 'ref', 'versions')
+UPDATABLE = ('rect', 'z', 'title', 'text', 'locked', 'current', 'settings', 'ref', 'versions', 'natural')
 # A version is {id, ref} and may carry a review mark: picked or rejected (no field = not marked).
 VERSION_FIELDS = ('id', 'ref', 'flag')
 VERSION_FLAGS = ('pick', 'reject')

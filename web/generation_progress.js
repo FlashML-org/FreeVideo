@@ -289,11 +289,11 @@ function baseActivityLabel(message, t, plan = {}, secondPass = false, references
 
 function retryText(retry, t) {
     const reason = {gpu_oom: ['Out of GPU memory', '显存不足'], ram_pressure: ['Out of RAM', '内存不足'],
-        unified_memory: ['Out of RAM', '内存不足']}[retry.kind]
+        unified_memory: ['Out of RAM', '内存不足'], memory_take_paging: ['Out of RAM', '内存不足']}[retry.kind]
         || ['Previous attempt did not finish', '上一次尝试未完成'];
     const values = { reason: t(...reason) };
     if (retry.reuse_sampling === true) return t('{reason}; the generated result is kept, and a retry is in progress.', '{reason}，已保留生成结果，正在重试。', values);
-    const fallback = !['gpu_oom', 'ram_pressure', 'unified_memory'].includes(retry.kind);
+    const fallback = !['gpu_oom', 'ram_pressure', 'unified_memory', 'memory_take_paging'].includes(retry.kind);
     return fallback ? t('{reason}; retrying in another mode.', '{reason}，正在换一种运行方式重试。', values)
         : retry.kind === 'gpu_oom' ? t('{reason}; retrying in a mode that uses less memory.', '{reason}，正在换一种更省显存的运行方式重试。', values)
         : t('{reason}; retrying in a mode that uses less memory.', '{reason}，正在换一种更省内存的运行方式重试。', values);
@@ -1040,7 +1040,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         const explanation = {retry: recovery,
             pause: progressText,
             memory: t('This video\'s size and length do not fit in GPU memory, so some data is kept in RAM. It will take longer than usual, but it will finish.',
-                '可用显存放不下这次的尺寸和时长，部分数据改放在内存中，生成会比平时慢，但能完成。'),
+                '可用显存不足以容纳这次的尺寸和时长，部分数据改放在内存中，生成会比平时慢，但能完成。'),
             // Mac, level 3 with low-memory mode (never both). The measured numbers go to the
             // report only. Closing applications during the first pass can still give the
             // second pass room, so that advice shows only until then.

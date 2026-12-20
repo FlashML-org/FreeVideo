@@ -49,10 +49,16 @@ def upscale(video, checkpoint, width, height, *, memory_saving=False):
     tick = time.perf_counter()
     if checkpoint.stat().st_size != CHECKPOINT_BYTES:
         raise ValueError('Incomplete latent upscaler checkpoint')
-    with checkpoint.open('rb') as stream:
-        digest = hashlib.file_digest(stream,'sha256').hexdigest()
-    if digest != CHECKPOINT_SHA256:
-        raise ValueError('The selected file is not the supported H3 3D v1 upscaler')
+    # The ledger of verified models already says whether this file is the supported one, unchanged since it was hashed
+    # (two_pass.verified_checkpoint hashes a copy it does not know once and records it): not read through again here.
+    from .two_pass import verified_checkpoint
+    # A file the ledger already verified is the supported one: its digest is the supported digest.
+    digest = CHECKPOINT_SHA256
+    if not verified_checkpoint(checkpoint):
+        with checkpoint.open('rb') as stream:
+            digest = hashlib.file_digest(stream,'sha256').hexdigest()
+        if digest != CHECKPOINT_SHA256:
+            raise ValueError('The selected file is not the supported H3 3D v1 upscaler')
     model = None
     try:
         with torch.device('meta'):

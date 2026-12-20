@@ -353,7 +353,11 @@ def stage_compute(resource, canvas, retry=False, avoid_mlx=False, fast_mode=None
     from .macos_compute import fast_budget, plan
     from .system import system_memory
     from .macos_runtime import kept_bytes
-    available = system_memory()['available_bytes'] + kept_bytes() - resource['reserve_bytes']
+    live = system_memory()
+    # A request admitted with memory to take (policy ram_taken_bytes) counts what macOS can free now, which is 0 once
+    # pressure is no longer normal.
+    taken = live.get('take_bytes') or 0 if resource.get('ram_taken_bytes') else 0
+    available = live['available_bytes'] + taken + kept_bytes() - resource['reserve_bytes']
     budget = fast_budget(int(max(0, min(resource['allocator_capacity_bytes'], available))), fast_mode)
     shape = geometry(canvas['width'], canvas['height'], frames=canvas['frames'])
     tokens = rows['total'] if rows is not None else shape['video_tokens'] + 1024

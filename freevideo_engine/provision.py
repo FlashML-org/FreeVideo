@@ -131,7 +131,13 @@ def _models(plan, retained):
     stamps = load_ledger(ledger)
     model_dir, encoder_dir = (Path(plan[name]).expanduser().resolve() for name in ('model_dir', 'encoder_dir'))
     prepared = plan.get('prepared_model')
-    files = installation_model_files(prepared, plan.get('reuse_cache'), plan.get('sampling_caches'))
+    from . import vae_files
+    files = installation_model_files(prepared, plan.get('reuse_cache'), plan.get('sampling_caches'), vae_files.ALL)
+    # An installation that has the decoder's FP32 shards converts them here to FP16 instead of downloading (vae_files).
+    all_files = list(files)
+    from .storage import release_owned
+    release = lambda path: release_owned(root, model_dir, path)    # an FP32 shard goes only where this installation owns it
+    files, _ = vae_files.upgrade_here(files, model_dir, lambda: disk_space.free_bytes(model_dir), remove=release)
     mode = plan.get('verification', 'auto')
     from .local_models import key as local_key, import_file
     lock = threading.RLock()
@@ -564,6 +570,9 @@ def _models(plan, retained):
             if stopping is not error:
                 raise stopping
             raise
+    # Every file is in place and checked: a decoder FP32 shard whose FP16 file came by download (the local conversion did
+    # not check) is of no more use.
+    vae_files.remove_superseded(all_files, model_dir, release)
     # JSON is valid YAML and safely represents spaces and punctuation in paths.
     save(root / 'encoder-paths.yaml', {'freevideo': {'base_path': str(encoder_dir), 'text_encoders': 'text_encoders/'}})
 

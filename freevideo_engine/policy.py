@@ -5,6 +5,7 @@ evidence of measured speed on an untested GPU. A process OOM remains a failure.
 """
 from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
+import contextvars
 import math
 from .hardware import Hardware, GiB
 from .system import HOST_WEIGHT_HEADROOM, weight_cache_headroom, residual_host_headroom, host_staging_growth
@@ -201,15 +202,36 @@ SMALL_HOST_OUTPUT_PEAK = int(6.7 * GiB)
 SMALL_ACTIVATION_RESERVE = SMALL_ACTIVATION_RESERVES[-1][1]
 
 def memory_take():
-    """Whether planning may count memory other programs hold as room for this request (FREEVIDEO_MEMORY_TAKE=1).
+    """Whether planning may count memory other programs hold as room for this request (on unless FREEVIDEO_MEMORY_TAKE=0).
 
-    Off by default until measured. When on, the system is left to move other programs' memory to its page file or
+    On by default: measured with the same seed, output is bit-identical and each GiB taken is about a GiB fewer read
+    from disk every step (first pass 29% faster at 1344x768 5 s on a 16 GB machine); on Windows the system moves the
+    other programs' memory to the page file once, before the weights load. On a fast NVMe drive the two about cancel.
+    FREEVIDEO_MEMORY_TAKE=0 turns it off. When on, the system is left to move other programs' memory to its page file or
     swap, up to what that can hold (Hardware.ram_pageable), so weights that would be read from disk every step stay
     in RAM; programs keep a floor of their memory (memory_take_floor). Where memory was taken, the RAM reserve drops to
     its minimum and the host allowance under an 8 GiB budget follows the measured line instead of the fixed 8 GiB.
     """
     import os
-    return os.environ.get('FREEVIDEO_MEMORY_TAKE', '0').strip().lower() in ('1', 'true', 'on', 'yes')
+    if _MEMORY_TAKE_OFF.get():
+        return False
+    return os.environ.get('FREEVIDEO_MEMORY_TAKE', '1').strip().lower() not in ('0', 'false', 'off', 'no')
+
+
+# Set for the rest of a request whose run with memory taken was stopped by paging (paging_guard): its retry is planned
+# as if taking were off (adaptive.next_placement, generate). A context variable, so a resident process's next request
+# takes again.
+import contextvars
+_MEMORY_TAKE_OFF = contextvars.ContextVar('memory_take_off', default=False)
+
+
+def memory_take_off():
+    """Plan without taking until the returned token is given to memory_take_on(token)."""
+    return _MEMORY_TAKE_OFF.set(True)
+
+
+def memory_take_on(token):
+    _MEMORY_TAKE_OFF.reset(token)
 
 
 def memory_take_floor(ram_total):
@@ -225,12 +247,64 @@ def memory_take_floor(ram_total):
     return max(6 * GiB, ram_total // 5)
 
 
+# The most one request takes while this machine has no measurement of its own (memory_take_cap). Moving other
+# programs' memory to the page file is a one-time wait before the weights load (about 24-38 s per GiB measured on a
+# 126 MB/s drive), paid back by about a GiB less read every step; a 32 GB machine would otherwise take 15 GiB, a wait
+# not measured.
+MEMORY_TAKE_CAP = 8 * GiB
+# That wait per GiB at the slower end, and the drive it was measured on: scaled by a machine's own read rate, since the
+# page file is written to the same kind of drive the weights are read from.
+TAKE_TRANSITION_SECONDS_PER_GIB = 38.
+TAKE_TRANSITION_DRIVE_BYTES_PER_SECOND = 126e6
+# What this machine's last complete request at the same size measured (generate sets it from the resource history; see
+# take_evidence): its RAM budget, the read time per step the GPU waited for, the drive's read rate and the steps.
+_TAKE_EVIDENCE = contextvars.ContextVar('memory_take_evidence', default=None)
+
+
+def take_evidence(rows, width, height, frames):
+    """The newest resource-history row of this size with a read measurement, as memory_take_cap reads it; else None."""
+    for row in reversed(rows or []):
+        geometry, observation = row.get('geometry') or {}, row.get('observation') or {}
+        exposure, budget = observation.get('read_exposure'), (row.get('config') or {}).get('inference_ram_budget_gb')
+        if (isinstance(exposure, dict) and type(budget) in (int, float) and math.isfinite(budget) and budget > 0
+                and (geometry.get('width'), geometry.get('height'), geometry.get('frames')) == (width, height, frames)):
+            return dict(exposure, ram_budget_bytes=int(budget * 1e9))
+    return None
+
+
+def memory_take_cap(free_ram):
+    """The most this request takes beside `free_ram`: what pays back on this machine, MEMORY_TAKE_CAP until measured.
+
+    Each GiB taken is about a GiB fewer read from the drive every step (5 GiB taken read 5.3 GiB less per step), which
+    saves time only while the GPU waits for those reads. So the last request of this size decides, through the RAM
+    budget it had. When its GPU did not wait, its reads were hidden behind compute: this request takes only up to that
+    budget again, and no more than MEMORY_TAKE_CAP for it, since how much of that budget the reads needed is not known.
+    When it waited, the take grows by the bytes the drive reads in that wait, since keeping them in RAM ends it; that
+    growth must pay back the one-time page-out (TAKE_TRANSITION_SECONDS_PER_GIB at this drive's rate) within the
+    request's steps, which five or more steps do at any drive speed, since both scale with it. A request that takes
+    keeps MIN_RAM_RESERVE_GIB in reserve, so its budget is that much below free plus taken.
+    """
+    evidence = _TAKE_EVIDENCE.get()
+    if not isinstance(evidence, dict):
+        return MEMORY_TAKE_CAP
+    budget, waited, rate, steps = (evidence.get(key) for key in (
+        'ram_budget_bytes', 'exposed_seconds_per_step', 'read_bytes_per_second', 'steps'))
+    if (type(budget) is not int or budget <= 0 or type(steps) is not int or steps <= 0
+            or any(type(value) not in (int, float) or not math.isfinite(value) for value in (waited, rate))
+            or waited < 0 or rate <= 0):
+        return MEMORY_TAKE_CAP
+    restore = min(MEMORY_TAKE_CAP, max(0, budget + int(MIN_RAM_RESERVE_GIB * GiB) - free_ram))
+    if waited and steps * GiB / rate > TAKE_TRANSITION_SECONDS_PER_GIB * TAKE_TRANSITION_DRIVE_BYTES_PER_SECOND / rate:
+        return restore + int(waited * rate)
+    return restore
+
+
 def memory_taken(hardware, ram_total, free_ram):
-    """Bytes of other programs' memory this request may count on (0 unless memory_take())."""
+    """Bytes of other programs' memory this request may count on (0 unless memory_take()), at most memory_take_cap()."""
     pageable = getattr(hardware, 'ram_pageable', None)
     if not memory_take() or type(pageable) is not int or shared_pool(hardware):
         return 0
-    return max(0, min(ram_total - free_ram - memory_take_floor(ram_total), pageable - GiB))
+    return max(0, min(ram_total - free_ram - memory_take_floor(ram_total), pageable - GiB, memory_take_cap(free_ram)))
 
 
 def windows_no_weights():
@@ -249,7 +323,6 @@ def windows_no_weights():
 
 
 # Set while choose() asks again without the Windows no-weights routes (see choose).
-import contextvars
 _WINDOWS_NO_WEIGHTS_OFF = contextvars.ContextVar('windows_no_weights_off', default=False)
 
 
@@ -2465,12 +2538,17 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
                      % (pixel_head['pixel_head_bytes'] / GiB, canvas['steps'], fast_weights / 1e9))
     return Policy(2, hardware.to_dict(), gpu_budget, ram_budget, int(reserve_gpu * GiB),
                   int(reserve_ram * GiB), 'backend:native,pinned_max_round_threshold_mb:1,expandable_segments:True',
-                  # 504 serialized VAE weight transfers fill 124.8 s of a
-                  # 140.4 s decode here, with one slot and no overlap, so a
-                  # second slot is worth measuring. It stays off until a
-                  # complete request verifies it: nothing ships on probe
-                  # evidence alone in this band.
-                  engine, dict(offload=decoder_offload, prefetch=decoder_offload and not small,
+                  # Below 10 GiB too, the next streamed decoder block is read
+                  # while the current one runs: 504 serialized VAE weight
+                  # transfers filled 124.8 s of a 140.4 s decode with one slot.
+                  # Complete requests, RTX PRO 6000 at an 8 GiB limit, 1344x768
+                  # 5 s, same output bit for bit: with the half-size linear
+                  # cache (33/36 blocks kept) video decode 10.8-13.9 s -> 8.0-8.5
+                  # s, 960x544 7.3 -> 5.4 s; with the cache forced off (16/36
+                  # kept) 29.4-30.7 s -> 18.6-21.8 s. The second slot is
+                  # one block (decode peak +0.13 GiB with the cache, +0.25 GiB
+                  # without), inside the clip workspace's allowance.
+                  engine, dict(offload=decoder_offload, prefetch=decoder_offload,
                                tile_group=decoder_offload, preload=False,
                                pin_weights=decoder_offload and ram_budget >= 16 * GiB,
                                stream_output=stream_output, stream_weights=decoder_stream_weights,

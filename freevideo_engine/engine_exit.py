@@ -34,7 +34,15 @@ def location(engine):
     return io_path(engine) / 'launcher' / FILE
 
 
+# POSIX numbers that are the same on Linux and macOS: a record made on one system reads the same on another (Windows'
+# signal module has no SIGKILL).
+_POSIX_SIGNALS = {1: 'SIGHUP', 2: 'SIGINT', 3: 'SIGQUIT', 4: 'SIGILL', 6: 'SIGABRT', 8: 'SIGFPE', 9: 'SIGKILL', 11: 'SIGSEGV',
+                  13: 'SIGPIPE', 14: 'SIGALRM', 15: 'SIGTERM'}
+
+
 def signal_name(number):
+    if number in _POSIX_SIGNALS:
+        return _POSIX_SIGNALS[number]
     try:
         return signal.Signals(number).name
     except ValueError:

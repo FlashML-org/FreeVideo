@@ -15,6 +15,7 @@
 
 The parameters below are those of the model's cosyvoice3.yaml.
 """
+import contextlib
 import os
 from functools import partial
 
@@ -37,6 +38,23 @@ from freevideo_engine.dubbing.cosyvoice3.utils.mel import mel_spectrogram
 SAMPLE_RATE = 24000
 QWEN_DIR = 'CosyVoice-BlankEN'
 PROMPT_PREFIX = 'You are a helpful assistant.<|endofprompt|>'
+
+
+@contextlib.contextmanager
+def without_initialization():
+    """Weight initializers do nothing inside: every parameter is overwritten by the published weights (strict loading),
+    so drawing random values for 0.7 billion of them first only costs time. Buffers computed in the constructors
+    (rotary tables) do not go through the initializers and are as before."""
+    names = [name for name in dir(torch.nn.init) if name.endswith('_') and not name.startswith('_')
+             and callable(getattr(torch.nn.init, name))]
+    saved = {name: getattr(torch.nn.init, name) for name in names}
+    for name in names:
+        setattr(torch.nn.init, name, lambda tensor, *args, **kwargs: tensor)
+    try:
+        yield
+    finally:
+        for name, function in saved.items():
+            setattr(torch.nn.init, name, function)
 
 
 def build_networks(qwen_dir):
@@ -85,7 +103,8 @@ class CosyVoice3:
             os.path.join(model_dir, 'campplus.onnx'),
             os.path.join(model_dir, 'speech_tokenizer_v3.onnx'),
             device=device)
-        llm, flow, hift = build_networks(qwen_dir)
+        with without_initialization():
+            llm, flow, hift = build_networks(qwen_dir)
         self.model = CosyVoice3Model(llm, flow, hift, device, fp16)
         self.model.load(os.path.join(model_dir, 'llm.pt'), os.path.join(model_dir, 'flow.pt'),
                         os.path.join(model_dir, 'hift.pt'))

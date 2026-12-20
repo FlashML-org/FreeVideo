@@ -158,8 +158,8 @@ ERRORS.update({
 IMAGE_REASONS = {
     'small_memory': ('This Mac has less than 16 GB of memory and cannot generate images.',
                      '这台 Mac 的内存不足 16 GB，无法生成图片。'),
-    'no_memory': ('Not enough GPU memory to generate this image. Close other apps using the GPU, then try again.',
-                  '显存不足，无法生成这张图。请关闭其他占用显卡的程序后重试。'),
+    'no_memory': ('Not enough GPU memory to generate this image. Try again.',
+                  '显存不足，无法生成这张图。请重试。'),
     'busy_video': ('A video is generating. Try again when it finishes.', '视频正在生成，完成后再试。'),
     'pack_missing': ('Download "Image generation models" in the launcher first.',
                      '请先在启动器里下载“图像生成模型”。'),
@@ -840,7 +840,7 @@ REASON_KEYS = ('error_zh', 'error_en', 'next_zh', 'next_en', 'reason_zh', 'reaso
 # An invalid_request names its task: the video's settings, a picture's (image_failure) or the sentence of its own kind,
 # so a question about pictures or a sound task never says the video's or the picture's settings are wrong.
 INVALID_REQUEST_BY_KIND = {
-    'vlm': ('The question about the pictures did not start: one of its settings was not accepted.',
+    'vlm': ('The question about the images did not start: one of its settings was not accepted.',
             '这次看图提问未能开始：其中有一项设置不符合要求。'),
     'enhance': ('The prompt improvement did not start: one of its settings was not accepted.',
                 '这次提示词优化未能开始：其中有一项设置不符合要求。'),

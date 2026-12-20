@@ -225,6 +225,11 @@ def validate_catalog(spec):
                                             *MOSS_ONLY_COMPONENTS)
                     or row.get('shared', 'video-encoder') != 'video-encoder'):
                 raise PackError('invalid_catalog')
+            replaces = row.get('replaces')
+            if replaces is not None and (not isinstance(replaces, dict) or type(replaces.get('bytes')) is not int
+                                         or not re.fullmatch('[0-9a-f]{64}', replaces.get('sha256') or '')
+                                         or _relative(replaces.get('file')) is None or replaces['file'] in {r['file'] for r in found}):
+                raise PackError('invalid_catalog')
             ids = [s['id'] for s in row['sources']]
             required = {'official', 'modelscope'}
             if (len(set(ids)) != len(ids) or not required <= set(ids)
@@ -428,6 +433,43 @@ def _intact(path, row, ledger):
         return False
 
 
+def _legacy(row, root, ledger):
+    """Whether the file `row` replaces is there at its size and as it was checked (the stamp of its own path)."""
+    old = row.get('replaces')
+    if not old:
+        return False
+    try:
+        return _intact(_path(base(root), old['file'], kind='weight'), old, ledger)
+    except (PackError, OSError):
+        return False
+
+
+def _extract_replaced(root, engine_root, group, check):
+    """Make each new file of the pack that an installed older file holds from that file, on this computer, instead of
+    downloading it: checked against the catalog's SHA-256, written beside and renamed in, and the older file removed
+    only where this installation owns it (storage.release_owned). A result that does not check, or no room, leaves
+    everything as it was and the new file comes by download."""
+    from .. import music_detok
+    for row in rows(group=group):
+        old = row.get('replaces')
+        if not old or not row['file'].endswith(music_detok.SUFFIX):
+            continue
+        check()
+        try:
+            path, source = target(row, root), _path(base(root), old['file'], kind='weight')
+            if path.is_file() or not source.is_file() or source.stat().st_size != old['bytes']:
+                continue
+            if disk_space.free_bytes(path.parent) < row['bytes'] + RESERVE:
+                continue
+            from ..paths import install_root, installed_model_root
+            owner, models = (Path(engine_root) if engine_root else install_root()), (Path(root) if root else installed_model_root())
+            from ..storage import release_owned
+            music_detok.upgrade(source.parent, source.name, row['sha256'],
+                                remove_source=lambda gone: release_owned(owner, models, gone))
+        except (PackError, OSError, ValueError):
+            continue
+
+
 def _owned_intact(path, stamp):
     return path.is_file() and isinstance(stamp, dict) and all(
         stamp.get(k) == v for k, v in provision.file_identity(path, stamp).items())
@@ -628,6 +670,9 @@ def status(root=None, *, group='image'):
         intact = _intact(path, row, ledger)
         if not intact and row.get('sha256') and _moved_stamp(ledger, path, row):
             intact = _intact(path, row, ledger)
+        # A file made from another that an earlier version installed (row['replaces']): while that one is there and was
+        # checked, the weights are all there (the engine reads them from it), and install() extracts the new file from it.
+        intact = intact or _legacy(row, root, ledger)
         old = not intact and _stale(path, row, ledger)
         if old:
             stale.append(path)
@@ -1167,6 +1212,7 @@ def install(root=None, progress=None, check=None, *, engine_root=None, repair=Fa
                         # is not left without its file. Only a swap that left its record is undone, and only in a
                         # repair (which holds the engine lease); a plain install never renames the user's files.
                         _put_back(folder, target(row, root))
+            _extract_replaced(root, engine_root, group, check)
             with _step('check'):
                 ledger, todo = _verify(folder, root, progress, check, full=repair, group=group)
             total = sum(r['bytes'] for r in todo)

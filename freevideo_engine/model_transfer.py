@@ -30,6 +30,29 @@ CONNECT_STALL_SECONDS = 90
 SAME_SOURCE_ATTEMPTS = 3
 
 
+def _land_remote_path(stage, target, remote_file):
+    """A ModelScope file kept under a folder of its own (models/vae-fp16/<name>) may land beneath the stage with that
+    folder in its path; the verified file belongs at `target`, so move it there."""
+    if target.is_file():
+        return
+    parts = Path(remote_file).parts
+    if len(parts) < 2:
+        return
+    for base in (target.parent, stage):
+        landed = base.joinpath(*parts)
+        if landed.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(landed, target)
+            for folder in landed.parents:                       # leave no empty folders of the remote path behind
+                if folder in (target.parent, stage) or not folder.is_relative_to(base):
+                    break
+                try:
+                    folder.rmdir()
+                except OSError:
+                    break
+            return
+
+
 def stage_directory(source, row, path):
     base = Path(path)
     for _ in Path(row['file']).parts:
@@ -219,7 +242,10 @@ def sdk_worker(request):
             # SDK retry callbacks include already retained bytes again. Derive
             # completion from the part files, and count wire bytes separately.
             from .provider_resume import ms_completed
-            progress.completed = lambda: ms_completed(target, row['bytes'], DOWNLOAD_PART_SIZE)
+            # The SDK keeps a remote folder in the path it writes to: count the parts where they really are.
+            remote_name = (mirror or {}).get('file', row['file'])
+            landing = [target] + ([stage / remote_name, target.parent / remote_name] if Path(remote_name).parent != Path('.') else [])
+            progress.completed = lambda: max(ms_completed(path, row['bytes'], DOWNLOAD_PART_SIZE) for path in landing)
 
             class Callback:
                 def __init__(self, filename, total):
@@ -267,6 +293,7 @@ def sdk_worker(request):
                     HubApi(endpoint=network.source_url(mirror['family'], source), token='').downloader.download_file(
                         mirror['repo'], 'model', remote_file, revision=mirror['revision'], local_dir=local_dir,
                         file_size=row['bytes'], expected_sha256=None, progress_callbacks=[Callback])
+                    _land_remote_path(stage, target, remote_file)
             finally:
                 _download.requests.get = original_get
                 if original_parallel is not None:

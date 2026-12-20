@@ -1795,8 +1795,8 @@ class Session:
         failure = ''
         if active.get('state') == 'failed':
             failure = {'disk_space': self.t('Not enough disk space.', '磁盘空间不足。'),
-                       'ram_space': self.t('Not enough free memory to prepare this model. Close other programs, then resume.',
-                                           '可用内存不足，无法准备这个模型。请关闭其他程序后点击“继续”。'),
+                       'ram_space': self.t('Not enough free memory to prepare this model. Resume to try again.',
+                                           '可用内存不足，无法准备这个模型。请点击“继续”重试。'),
                        'network_failed': self.t('The download stopped: the connection to the download server was lost. Resume to continue.',
                                                 '下载中断：与下载服务器的连接断开。请点击“继续”接着下载。'),
                        'write_failed': self.t('The download stopped: the model files could not be written to this folder. Check the folder, then resume.',
@@ -2735,6 +2735,7 @@ class Session:
         self.started = time.monotonic()
 
     def _tick_updates(self):
+        self.updates_ticked = True
         now = time.monotonic()
         updater = self.updater
         self.note_running_version()
@@ -3426,7 +3427,45 @@ class Session:
         if self.page == 'progress' and self.selected and not self.controller.busy:
             self.page = 'launcher'
 
+    updates_ticked = False   # this tick reached the update part (_tick_updates)
+
     def tick(self):
+        """One pass of the window's timer. A failure in an earlier part still lets the update part run and the status
+        reach the page: the page reads a status older than FRESH_SECONDS as no launcher at all, and then can only offer
+        the download page instead of updating in place."""
+        self.updates_ticked = False
+        try:
+            self._tick_parts()
+        except Exception:
+            if not self.updates_ticked:
+                try:
+                    self._tick_updates()
+                except Exception:
+                    log_error('The update part of the launcher tick failed:\n' + __import__('traceback').format_exc())
+            self._bridge_heartbeat()
+            raise
+
+    def _bridge_heartbeat(self):
+        """Keep the page's launcher status fresh when building it failed: write it afresh, else the last one written
+        again (only its time changes), so the page still updates through this launcher."""
+        if not self.bridge:
+            return
+        try:
+            self._write_bridge_status()
+            return
+        except Exception:
+            log_error('Writing the launcher status for the page failed:\n' + __import__('traceback').format_exc())
+        last, previous = self.bridge_written
+        if previous is None or time.monotonic() - last < 5:
+            return
+        from .launcher_bridge import write_status
+        try:
+            write_status(self.bridge, previous)
+            self.bridge_written = (time.monotonic(), previous)
+        except OSError:
+            pass
+
+    def _tick_parts(self):
         self._retry_after_driver()
         if isinstance(self.controller, Controller) and not self.controller.busy:
             self.controller.check_server_exit()

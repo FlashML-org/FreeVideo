@@ -422,7 +422,7 @@ ApplicationWindow {
         return t("The model in use is not a standard FreeVideo model, so nothing was deleted.", "当前使用的模型不是标准安装的模型，为安全起见没有删除任何文件。")
     }
     function upgradeCause(code, step) {
-        if (code === "disk") return t("There is not enough free disk space for the model files. Free some space first.", "磁盘可用空间不足，放不下模型文件。请先腾出空间。")
+        if (code === "disk") return t("There is not enough free disk space for the model files. Free some space first.", "磁盘可用空间不足以存放模型文件。请先腾出空间。")
         if (code === "network") return t("The model download lost its connection. Check the network first.", "模型下载时网络连接中断。请先检查网络。")
         if (step === "switch") return upgradeForFast ? t("The switch to the new model did not finish.", "切换到新模型未完成。")
                                                      : t("The switch to the faster model did not finish.", "切换到更快的模型未完成。")

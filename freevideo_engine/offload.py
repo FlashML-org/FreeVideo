@@ -513,6 +513,8 @@ class LayerOffloader:
         self.cache_budget_bytes = 0
         self.cache_hits = 0
         self.read_ahead_before_cache = None
+        self.adopted_layers = []
+        self.adopted_bytes = 0
         self.read_ahead = (weight_source.read_ahead(self.layout, self.pinned_layers)
                            if weight_source is not None else None)
         # A second CUDA slot is not affordable on every card. With enough RAM,
@@ -575,6 +577,14 @@ class LayerOffloader:
                 self.host_prefetch_shared_limit = _host_prefetch_limit(extra)
             self.host_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='freevideo-host-stage')
             self.host_prefetch = True
+        elif requested:
+            # Asked for (Windows) but not set up: say why, so a report tells a plan without it from a refusal.
+            self.host_prefetch_disabled_reason = (
+                'device_prefetch' if prefetch  # the second device slot's thread already reads ahead
+                else 'pinned_layers' if sum(not p for p in self.pinned_layers) <= 1
+                else 'no_direct_read' if not getattr(weight_source, 'direct_read', False)
+                else 'converted_weights' if getattr(weight_source, 'intermediate_dtype', None) is not None
+                else 'staging_refused')
         for index, layer in enumerate(self.layers if manage_hooks else []):
             self.hooks.append(layer.register_forward_pre_hook(
                 lambda module, args, index=index: self._before(index)))
@@ -653,6 +663,59 @@ class LayerOffloader:
             self.read_ahead_before_cache = self.read_ahead.stats()
             self.read_ahead = self.weight_source.read_ahead(self.layout,
                 [pinned or index in self.cache_candidates for index, pinned in enumerate(self.pinned_layers)])
+
+    def layer_planes(self, index):
+        """Pinned host planes, one per dtype, that hold layer `index` packed as its layout packs it (see adopt_pinned)."""
+        counts = {}
+        for _, _, dtype, offset, count, _ in self.layout[index]:
+            counts[dtype] = max(counts.get(dtype, 0), offset + count)
+        return {dtype: torch.empty(count, dtype=dtype, pin_memory=True) for dtype, count in counts.items()}
+
+    def adopt_pinned(self, index, planes):
+        """Make streamed layer `index` a pinned layer at an idle step boundary; False if there is nothing to adopt.
+
+        Progressive residency: host memory that becomes free while sampling streams turns, a layer at a time, into
+        what pin_layer_weights gives at load. The layer is read once into `planes` (from layer_planes) and every later
+        step copies it from there instead of the drive, so the values each step computes with are the same bytes. The
+        parameters keep the planes after close, as pinned layers do, so the next pass and the next request start
+        with the layer pinned. A layer already pinned, held as a RAM view or without a file source is left as it is.
+        """
+        if self.expected or self.pending or self.host_pending or self.closed:
+            raise RuntimeError('Adopting a layer requires an idle step boundary')
+        if (self.pinned_layers[index] or self.weight_source is None
+                or index in (getattr(self.weight_source, 'host_views', None) or {})):
+            return False
+        layout = self.layout[index]
+        for _, name, dtype, offset, count, _ in layout:
+            plane = planes.get(dtype)
+            if (plane is None or plane.dtype != dtype or plane.device.type != 'cpu' or not plane.is_contiguous()
+                    or plane.numel() < offset + count):
+                raise ValueError('Host planes do not hold layer %d' % index)
+        if not self.weight_source.stage_into(index, layout, planes):
+            # One more read through the tensor reader, counted as _stage counts it (drive_reads).
+            self.reader_layers += 1
+            with self.weight_source.layer(index, layout) as weights:
+                for _, name, dtype, offset, count, _ in layout:
+                    planes[dtype][offset:offset + count].copy_(weights[name].reshape(-1))
+        for _, name, dtype, offset, count, shape in layout:
+            self.cpu[index][name] = planes[dtype][offset:offset + count].view(shape)
+        self.pinned_layers[index] = True
+        self.pinned_sources = all(self.pinned_layers)
+        # The parameters now hold the planes, so the next offloader on this model takes the layer as pinned; the
+        # streamed layout would reject their non-empty storage as changed tensors.
+        if hasattr(self.layers[index], '_freevideo_streamed_layout'):
+            del self.layers[index]._freevideo_streamed_layout
+        self.adopted_layers.append(index)
+        self.adopted_bytes += sum(count * planes[dtype].element_size() for _, _, dtype, _, count, _ in layout)
+        forget = getattr(self.weight_source, '_forget_cached', None)
+        if forget is not None:
+            forget(index)
+        if self.read_ahead is not None:
+            # The drive no longer reads this layer: plan the remaining reads without it.
+            self.read_ahead.close()
+            self.read_ahead = self.weight_source.read_ahead(self.layout,
+                [pinned or i in self.cache_candidates for i, pinned in enumerate(self.pinned_layers)])
+        return True
 
     def cached_bytes(self):
         return sum(t.numel() * t.element_size() for slot in self.cached.values() for t in slot.device.values())
@@ -952,6 +1015,8 @@ class LayerOffloader:
                 'pinned_model_sources': self.pinned_sources,
                 'pinned_layer_count': sum(self.pinned_layers),
                 'pinned_layer_indices': [index for index, pinned in enumerate(self.pinned_layers) if pinned],
+                'adopted_layer_indices': list(getattr(self, 'adopted_layers', ())),
+                'adopted_bytes': getattr(self, 'adopted_bytes', 0),
                 'cuda_buffer_bytes': sum(t.numel() * t.element_size() for s in self.slots for t in s.device.values()),
                 'pass_cache_budget_bytes': self.cache_budget_bytes,
                 'pass_cache_bytes': sum(t.numel() * t.element_size() for s in self.cached.values() for t in s.device.values()),

@@ -219,7 +219,7 @@ export function createEditorReferences({t, source, size = () => null, seconds = 
         chips.replaceChildren(...used().map(entry => {
             const chip = el('button', 'fv-ed-ref-chip'); chip.type = 'button'; chip.disabled = working; chip.setAttribute('aria-disabled', String(busy));
             chip.dataset.role = entry.row.role || 'reference';
-            tip(chip, {name: label(entry.row.role, entry.row), use: t('Change its role or remove it', '换个用途或移除'), why: busy ? waitText() : ''}); chip.setAttribute('aria-haspopup', 'menu');
+            tip(chip, {name: label(entry.row.role, entry.row), use: t('Change its role or remove it', '更改用途或移除'), why: busy ? waitText() : ''}); chip.setAttribute('aria-haspopup', 'menu');
             chip.setAttribute('aria-label', label(entry.row.role, entry.row));
             chip.append(thumb(entry.row.file, 'fv-ed-ref-thumb'));
             if (entry.row.role === 'middle' && Number.isFinite(secondsOf(entry.row))) {

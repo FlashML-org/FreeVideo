@@ -156,7 +156,7 @@ def validate(request):
     return lines, reference
 
 
-def run(request, model_dir, device='cuda'):
+def run(request, model_dir, device=None):
     from . import wavio
     from ..prompt_vlm.worker import Cancelled
     lines, reference = validate(request)
@@ -283,7 +283,7 @@ def main():
             # -I ignores PYTHONPATH: the downloaded runtime (onnxruntime) is handed over as an argument.
             from .pack import activate
             activate(sys.argv[2])
-        result = run(request, sys.argv[1], device=request.get('device') or 'cuda')
+        result = run(request, sys.argv[1], device=request.get('device'))
         emit(phase='complete', **result)
         return 0
     except Cancelled:

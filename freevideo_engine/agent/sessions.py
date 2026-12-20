@@ -602,6 +602,14 @@ class Sessions:
         finally:
             await offload(remove)
 
+    def answer_of(self, sid, event_id) -> dict | None:
+        """The user's answer already written to one confirmation (its id), or None while it is still asked or unknown: a
+        page that lost the reply to its answer sends it again, and the same answer is then taken as given."""
+        with self.lock:
+            self._get(sid)
+            row = self._ids[sid].get(event_id) if isinstance(event_id, str) else None
+            return deepcopy(row) if row and row['type'] == 'confirm' and row['state'] != 'asked' else None
+
     def confirmation(self, sid, digest) -> dict | None:
         """The newest server confirmation in this session for one operation digest, with its latest answer."""
         with self.lock:

@@ -175,8 +175,10 @@ def load_state(model, paths, *, device_for_name, skip=(), linear_dtype=None, map
                     since_trim += loaded - trimmed
                     trimmed = loaded
                     if since_trim >= TRIM_INTERVAL_BYTES:
+                        # Every buffer here is freed by `del`; a full collection
+                        # per interval finds nothing and costs the load seconds.
                         from .ram import release_freed_heap
-                        release_freed_heap()
+                        release_freed_heap(collect=False)
                         since_trim = 0
                 if parameter:
                     owner._parameters[leaf] = torch.nn.Parameter(target, requires_grad=False)

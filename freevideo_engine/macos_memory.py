@@ -102,11 +102,43 @@ def chip_name():
     return buffer.value.decode('utf-8')
 
 
-def summarize(total, page_size, stats, swap=None):
+GiB = 2 ** 30
+PRESSURE_NORMAL = 1   # kern.memorystatus_vm_pressure_level: 1 normal, 2 warning, 4 critical
+
+
+def take_enabled():
+    """Whether admission may count memory other programs hold (FREEVIDEO_MEMORY_TAKE=1, the switch the other platforms
+    use). Off by default until measured on a Mac."""
+    return os.environ.get('FREEVIDEO_MEMORY_TAKE', '0').strip().lower() in ('1', 'true', 'on', 'yes')
+
+
+def room_to_take(total, page_size, stats, pressure, own=0):
+    """Bytes macOS can make free for this request without paging to disk, while memory pressure is normal: purgeable
+    pages, and what compressing other programs' anonymous memory down to a floor frees at the compressor's measured
+    ratio. `own` is this process's footprint: its tensors are anonymous pages too, but not another program's, and the
+    stages count what they keep (kept_bytes) themselves. 0 at warning or critical pressure, or when the pressure is
+    unknown: the system is already paging, and taking more would make it thrash."""
+    if pressure != PRESSURE_NORMAL or own is None:   # without this process's footprint its memory looks like another's
+        return 0
+    anonymous = max(0, stats.internal_page_count * page_size - max(0, own))
+    # Other programs keep an eighth of the machine (at least 1 GiB) uncompressed. Lower than the 6 GiB / a fifth the
+    # paging platforms keep (policy.memory_take_floor): a Mac compresses instead of writing to disk, and its unified
+    # memory is also the graphics card's. To be set from measurements on a Mac at normal pressure.
+    floor = max(GiB, total // 8)
+    ratio = (stats.total_uncompressed_pages_in_compressor / stats.compressor_page_count
+             if stats.compressor_page_count else 2.)
+    ratio = min(4., max(1.5, ratio))
+    return int(stats.purgeable_count * page_size + max(0, anonymous - floor) * (1 - 1 / ratio))
+
+
+def summarize(total, page_size, stats, swap=None, pressure=None, own=0):
     if type(total) is not int or total <= 0 or type(page_size) is not int or page_size <= 0:
         raise ValueError('Mac memory requires positive physical capacity and page size')
     available = min(total, (stats.free_count + stats.inactive_count) * page_size)
-    return dict(total_bytes=total, available_bytes=available, physical_available_bytes=available,
+    return dict(take_bytes=min(total - available, room_to_take(total, page_size, stats, pressure, own)),
+        memory_pressure_level=pressure, purgeable_bytes=stats.purgeable_count * page_size,
+        anonymous_bytes=stats.internal_page_count * page_size, file_backed_bytes=stats.external_page_count * page_size,
+        total_bytes=total, available_bytes=available, physical_available_bytes=available,
         commit_available_bytes=None, memory_model='unified', source='Mach host_statistics64',
         free_bytes=max(0, stats.free_count - stats.speculative_count) * page_size,
         inactive_bytes=stats.inactive_count * page_size, active_bytes=stats.active_count * page_size,
@@ -117,9 +149,8 @@ def summarize(total, page_size, stats, swap=None):
         swap_free_bytes=None if swap is None else swap.available)
 
 
-def memory_status():
+def _vm_statistics():
     lib = _library()
-    total = _sysctl('hw.memsize', ctypes.c_uint64()).value
     storage = (ctypes.c_uint32 * 1024)()
     count = ctypes.c_uint32(len(storage))
     host = lib.mach_host_self()
@@ -135,8 +166,32 @@ def memory_status():
     finally:
         task = ctypes.c_uint32.in_dll(lib, 'mach_task_self_').value
         lib.mach_port_deallocate(task, host)
+    return stats
+
+
+def paging_counters():
+    """Pages swapped back in since boot, and the kernel's memory pressure level (1 normal, 2 warning, 4 critical;
+    None where it is not reported)."""
+    try:
+        level = _sysctl('kern.memorystatus_vm_pressure_level', ctypes.c_int()).value
+    except (OSError, RuntimeError):
+        level = None
+    return dict(swapins=int(_vm_statistics().swapins), pressure_level=level)
+
+
+def memory_status():
+    total = _sysctl('hw.memsize', ctypes.c_uint64()).value
+    stats = _vm_statistics()
     try:
         swap = _sysctl('vm.swapusage', SwapUsage())
     except OSError:
         swap = None
-    return summarize(total, os.sysconf('SC_PAGE_SIZE'), stats, swap)
+    try:
+        pressure = _sysctl('kern.memorystatus_vm_pressure_level', ctypes.c_int()).value
+    except (OSError, RuntimeError):
+        pressure = None
+    try:
+        own = process_footprint(os.getpid())
+    except (OSError, RuntimeError, ValueError):
+        own = None
+    return summarize(total, os.sysconf('SC_PAGE_SIZE'), stats, swap, pressure, own)

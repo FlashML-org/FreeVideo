@@ -79,7 +79,7 @@ def disk_free(path):
     return int(free) if isinstance(free, (int, float)) and free >= 0 else None
 
 
-def snapshot(reader, root, busy, paused, local=True, cards_missed=False):
+def snapshot(reader, root, busy, paused, local=True, cards_missed=False, output=None):
     """local: the request came from this machine; others (the LAN) see only how much of the card another program
     held, never its name or pid. cards_missed: the multi-GPU queue did not start because not every card was read when
     FreeVideo started, so it works on one card until a restart (the Run status panel says so)."""
@@ -90,6 +90,11 @@ def snapshot(reader, root, busy, paused, local=True, cards_missed=False):
     free = disk_free(root)
     if free is not None:
         result['disk_free'] = free
+    try:
+        from .performance import reading
+        result['performance'] = reading(busy, output_directory=output)
+    except Exception:
+        pass
     try:
         from . import server_mode
         # Why the video or picture models last left the card, newest last.
@@ -143,7 +148,7 @@ def register():
     @server.routes.get('/freevideo/monitor')
     async def read(request):
         return reply(await asyncio.to_thread(snapshot, reader, root, busy(), gate.paused, from_this_machine(request),
-                                             cards_missed(server)))
+                                             cards_missed(server), folder_paths.get_output_directory()))
 
     @server.routes.post('/freevideo/monitor/stop')
     async def stop(request):

@@ -22,6 +22,7 @@ from . import subprocess_output
 from .windows_ux import external_python, hidden_console
 import threading
 import time
+import uuid
 from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit
 from . import proxy
 from .long_paths import io_path, is_windows, path_chars, plain, plain_errors, ABSOLUTE_PATH, AUTHORIZATION, EMAIL, path_match
@@ -106,6 +107,10 @@ def model_spec(spec=None):
 
 def modelscope_mapping(row, spec=None):
     """Return only a published, verified HF-to-ModelScope revision pair."""
+    # A file FreeVideo hosts itself names its ModelScope copy in its own row (repo, revision, file there).
+    own = row.get('modelscope')
+    if isinstance(own, dict) and all(isinstance(own.get(key), str) and own[key] for key in ('repo', 'revision', 'file')):
+        return dict(own, family='vdn-models')
     settings = model_spec(spec)
     # A ModelScope commit is not a Hugging Face commit. Only the verified pair
     # shares content; unrelated or newer HF pins must keep using Hugging Face.
@@ -157,6 +162,11 @@ def model_urls(network, row, env=None, *, spec=None):
     if family != 'image-models' and family not in network.get('sources', {}):
         family = 'models'
     names = ['official'] if network.get('mode') == 'official' or row.get('official_only') else ordered(network, family)
+    # A file FreeVideo hosts itself on ModelScope (its row names the copy; the SHA-256 is the same) is tried there too
+    # by a plan made before that family was ranked, after the Hugging Face sources (sampling tables, 12-20).
+    if (family == 'models' and 'modelscope' not in names and network.get('mode') != 'official' and not row.get('official_only')
+            and isinstance(row.get('modelscope'), dict) and modelscope_mapping(row, spec)):
+        names.append('modelscope')
     if family == 'image-models' and network.get('mode') != 'official' and not row.get('official_only'):
         available = {s['id'] for s in row['sources']}
         names = [n for n in names if n in available]
@@ -1821,6 +1831,15 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                     note_failure(name, route, 'integrity-mismatch', address=url)
                     event(network, category=category, source=name, file=path.name, action='fallback', reason='integrity-mismatch')
                     break
+                if offset and process.returncode == 43 and restart == 0 and partial.exists():
+                    # curl refused an argument of the resumed request within a second (seen with hf-mirror): the
+                    # prefix is set aside, not deleted, and this source is asked once for the whole file. A second
+                    # 43 without a prefix is no resume matter and falls through to the usual failure.
+                    event(network, category=category, source=name, route=route, file=path.name,
+                          action='resume-bad-argument', resume_bytes=offset)
+                    retain_partial(partial, 'resume-bad-argument', network=network, category=category, source=name)
+                    restart += 1
+                    continue
                 if offset and (process.returncode == 33 or process.returncode == 22 and status == '416') and restart == 0:
                     if model or keep_partial:
                         resume_refused = True
@@ -1986,7 +2005,11 @@ def git_scratch_folder():
             continue
         try:
             os.makedirs(base, exist_ok=True)
-            return Path(tempfile.mkdtemp(prefix='fvgit-', dir=base))
+            # Not tempfile.mkdtemp: since Python 3.12.4 its folder admits only its owner, and the checkout moved
+            # out of it would keep that, refused to FreeVideo run by another account or without administrator rights.
+            folder = Path(base) / ('fvgit-' + uuid.uuid4().hex[:12])
+            folder.mkdir()
+            return folder
         except OSError:
             continue
     return None
@@ -2047,13 +2070,19 @@ def rename_when_released(source, destination, commit, *, sleep=time.sleep, clock
 
 
 def relocate(source, destination):
-    """Move a finished folder; where a rename cannot (another volume) copy it."""
+    """Move a finished folder; where a rename cannot (another volume) copy it.
+
+    A renamed folder keeps the permissions of the short folder it was made in; on Windows it is given
+    those of its new place, so that it is not refused later to another run of FreeVideo (a copy has them)."""
     source, destination = io_path(source), io_path(destination)
     try:
         source.rename(destination)
-        return
     except OSError:
         pass
+    else:
+        from . import install_permissions
+        install_permissions.reset(destination, destination.parent, reason='moving it into place')
+        return
     try:
         shutil.copytree(source, destination, symlinks=True)
     except BaseException:

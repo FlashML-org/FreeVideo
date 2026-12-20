@@ -595,7 +595,10 @@ def save(output_directory, record, create=None, operation=None):
     return record
 
 
-def _projects(root, *, strict=False, unreadable=None):
+def _projects(root, *, strict=False, unreadable=None, damaged=None):
+    """The committed edits, newest first. ``strict``: a record that cannot be read raises, except that one whose file
+    reads but holds no edit this version can read (bad JSON, too large, invalid) is named in ``damaged`` when that
+    list is given."""
     folder = _editor_path(root, 'projects')
     if not folder.exists():
         return []
@@ -612,10 +615,12 @@ def _projects(root, *, strict=False, unreadable=None):
         except FileNotFoundError:
             if strict:
                 raise ValueError('Editor references unavailable') from None
-        except (OSError, ValueError, TypeError, RecursionError):
-            if strict:
+        except (OSError, ValueError, TypeError, RecursionError) as error:
+            if strict and (damaged is None or isinstance(error, OSError)):
                 raise ValueError('Editor references unavailable') from None
-            if unreadable is not None:
+            if damaged is not None:
+                damaged.append(path.name)
+            elif unreadable is not None:
                 unreadable.append(path.name)
     return sorted(records, key=lambda row: row[:2], reverse=True)
 
@@ -626,13 +631,8 @@ def references(record):
                              for source in [clip['source'], *clip['versions']] if source is not None))
 
 
-def reference_edits(root, work):
-    """Each saved edit that uses this creation, newest first: its id, name, last save, and where.
-
-    Compares actual file identities, including aliases and historical sources. ``where`` is 'timeline' when a
-    clip on a track shows it, 'version' when only a clip's earlier take keeps it (the timeline does not show
-    it), and 'regenerating' when only the part being made again holds it; ``clip`` is that clip's id."""
-    folder = _video(root, work).parent
+def _uses(root, folder):
+    """Whether a source shows a file of this creation's folder: actual file identities, aliases and history included."""
     def identity(path):
         info = path.stat()
         inode = getattr(info, 'st_ino', 0)
@@ -654,11 +654,36 @@ def reference_edits(root, work):
             except FileNotFoundError:
                 known[key] = False
         return known[key]
+    return uses
+
+
+def _names(path, mark, chunk=1024**2):
+    """Whether a file's bytes hold ``mark``, read a piece at a time; one that cannot be read counts as naming it."""
+    try:
+        with path.open('rb') as stream:
+            tail = b''
+            while piece := stream.read(chunk):
+                if mark in tail + piece:
+                    return True
+                tail = piece[-len(mark):]
+    except OSError:
+        return True
+    return False
+
+
+def reference_edits(root, work):
+    """Each saved edit that uses this creation, newest first: its id, name, last save, and where.
+
+    Compares actual file identities, including aliases and historical sources. ``where`` is 'timeline' when a
+    clip on a track shows it, 'version' when only a clip's earlier take keeps it (the timeline does not show
+    it), and 'regenerating' when only the part being made again holds it; ``clip`` is that clip's id."""
+    folder = _video(root, work).parent
+    uses = _uses(root, folder)
     def first(tracks, sources):
         return next((clip['id'] for track in tracks for clip in track['clips'] if any(map(uses, sources(clip)))), None)
-    edits = []
+    edits, damaged = [], []
     with _STATE:
-        for modified, name, record, _ in _projects(root, strict=True):
+        for modified, name, record, _ in _projects(root, strict=True, damaged=damaged):
             pending = [t for r in record.get('replacements', []) for t in [*r['originals'], *r['clips']]]
             for where, tracks, sources in (('timeline', record['tracks'], lambda clip: [clip['source']]),
                                            ('version', record['tracks'], lambda clip: clip['versions']),
@@ -668,7 +693,148 @@ def reference_edits(root, work):
                     edits.append(dict(id=name, name=record['name'] or name, where=where, clip=clip,
                                       updated_at=datetime.fromtimestamp(modified / 1e9, timezone.utc).isoformat()))
                     break
+        # A damaged edit (it cannot be opened, and cannot be read here) still keeps a creation its text names, as it
+        # may be one an older or newer version wrote; one that does not name it no longer holds every delete back.
+        mark = folder.name.encode('ascii', 'ignore')
+        for name in damaged:
+            if _names(_project_path(root, name), mark):
+                raise ValueError('Editor references unavailable')
     return edits
+
+
+# Where a deleted creation keeps the edits it was taken out of, as they were (inside its own folder, so the edits go
+# to Recently deleted and come back with it); and where those wait, in the editor's folder, while the edit is open in a
+# page when the creation comes back.
+TAKES_KEPT = 'video.artifacts/edit-takes'
+TAKES_PENDING = 'takes-pending'
+
+
+def _open_in_a_page(root, identity):
+    key, now = (str(Path(root).resolve()), identity), time.monotonic()
+    return any(until > now for until in _SESSIONS.get(key, {}).values())
+
+
+def _all_sources(record):
+    """Every source an edit holds: its tracks' parts and their earlier takes, and the parts being made again."""
+    tracks = [*record['tracks'], *(t for r in record.get('replacements', []) for t in [*r['originals'], *r['clips']])]
+    return [source for track in tracks for clip in track['clips'] for source in [clip['source'], *clip['versions']]]
+
+
+def take_out_takes(root, work, names):
+    """Take a creation about to be deleted out of the earlier takes of the named edits (the timeline does not show
+    them). Each edit is first written as it was, with the revision the change gives it and which takes left which part,
+    into the creation's folder (TAKES_KEPT), so put_back_takes returns them when the creation comes back.
+
+    Returns {name: where} for the edits left as they were, which keep the creation: 'version' for one open in a page
+    (that page would save its own copy over the change), 'regenerating' for one that still holds it elsewhere once its
+    earlier takes are out (a part being made again, R12). The caller holds the library's release lock."""
+    folder = _video(root, work).parent
+    uses = _uses(root, folder)
+    kept, left = folder / TAKES_KEPT, {}
+    with _STATE:
+        for name in names:
+            if _open_in_a_page(root, name):
+                left[name] = 'version'
+                continue
+            before = _read_project(root, name)
+            after, removed = copy.deepcopy(before), {}
+            for track in after['tracks']:
+                for clip in track['clips']:
+                    gone = [version for version in clip['versions'] if uses(version)]
+                    if gone:
+                        removed[clip['id']] = gone
+                        clip['versions'] = [version for version in clip['versions'] if not uses(version)]
+            if any(map(uses, _all_sources(after))):
+                left[name] = 'regenerating'
+                continue
+            if not removed:
+                continue
+            after['revision'] = before['revision'] + 1
+            kept.mkdir(parents=True, exist_ok=True)
+            _write(kept / (name + '.json'), dict(edit=before, revision=after['revision'], removed=removed))
+            _write(_project_path(root, name), validate(after), limit=PROJECT_BYTES)
+    return left
+
+
+def _put_back(root, name, value):
+    """Give one edit back the earlier takes a creation was taken out of: exactly as it was when no one changed it since;
+    otherwise each take back on its part (by the part's id) where that part still is and lacks it, the changes kept.
+    The caller holds _STATE (and the library's release lock)."""
+    current = _read_project(root, name)
+    if current['revision'] == value['revision']:
+        _write(_project_path(root, name), validate(dict(value['edit'], revision=current['revision'] + 1)), limit=PROJECT_BYTES)
+        return
+    after, changed = copy.deepcopy(current), False
+    removed = value.get('removed') or {}
+    for track in after['tracks']:
+        for clip in track['clips']:
+            for version in removed.get(clip['id'], ()):
+                if version in clip['versions']:
+                    continue
+                if len(clip['versions']) >= 50:
+                    _LOG.warning('A part already holds 50 earlier takes, so one taken out for a deleted creation stays out.')
+                    continue
+                clip['versions'].append(version)
+                changed = True
+    if changed:
+        after['revision'] = current['revision'] + 1
+        _write(_project_path(root, name), validate(after), limit=PROJECT_BYTES)
+
+
+def put_back_takes(root, folder):
+    """A deleted creation came back (Undo, or Recently deleted): the edits it was taken out of get their earlier takes
+    back (_put_back). One open in a page waits in the editor's folder until that page lets it go, or it is next opened
+    (put_back_pending). The kept copies then go. The caller holds the library's release lock."""
+    kept = Path(folder) / TAKES_KEPT
+    if not kept.is_dir():
+        return
+    with _STATE:
+        for path in sorted(kept.glob('e-*.json')):
+            try:
+                value, name = _read_json(path, PROJECT_BYTES * 2), path.stem
+                _project_path(root, name)
+                if _open_in_a_page(root, name):
+                    waiting = _editor_path(root, TAKES_PENDING)
+                    waiting.mkdir(parents=True, exist_ok=True)
+                    _write(waiting / ('%s--%s.json' % (name, uuid.uuid4().hex)), value)
+                else:
+                    _put_back(root, name, value)
+                path.unlink()
+            except FileNotFoundError:
+                path.unlink(missing_ok=True)  # the edit itself was deleted since
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                _LOG.warning('An edit could not get its earlier takes back (%s).', type(error).__name__)
+        try:
+            kept.rmdir()
+        except OSError:
+            pass
+
+
+def put_back_pending(root, name):
+    """Earlier takes that waited while this edit was open in a page go back now that no page holds it."""
+    try:
+        waiting = _editor_path(root, TAKES_PENDING)
+        paths = sorted(waiting.glob(name + '--*.json')) if _PROJECT.fullmatch(name or '') and waiting.is_dir() else []
+    except (OSError, ValueError):
+        return
+    if not paths:
+        return
+    if _STATE._is_owned():
+        # The release lock comes before _STATE (as in a delete); taken under _STATE it could wait on a delete forever.
+        # They go back at the next open or release instead.
+        return
+    from .comfy_library import _RELEASING
+    with _RELEASING, _STATE:
+        if _open_in_a_page(root, name):
+            return
+        for path in paths:
+            try:
+                _put_back(root, name, _read_json(path, PROJECT_BYTES * 2))
+                path.unlink()
+            except FileNotFoundError:
+                path.unlink(missing_ok=True)
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                _LOG.warning('An edit could not get its earlier takes back (%s).', type(error).__name__)
 
 
 def reference_users(root, work):
@@ -733,6 +899,7 @@ def list_projects(root, unreadable=None):
 
 
 def load(root, identity):
+    put_back_pending(root, identity)
     with _STATE:
         record = _read_project(root, identity)
     return dict(project=record, sources=sources(root, references(record)))
@@ -758,6 +925,9 @@ def project_session(root, identity, session, release=False):
             if not path.is_file():
                 raise MissingProject('Saved project unavailable')
             _SESSIONS.setdefault(key, {})[session] = now + _SESSION_SECONDS
+    if release:
+        # Earlier takes that waited while this page held the edit go back now (when no other page holds it).
+        put_back_pending(root, identity)
 
 
 # Made inside an edit (not in the creations list): music, voice lines, separated stems and sound effects.
@@ -993,11 +1163,14 @@ def load_by_work(root, work):
     if not _work(work):
         raise ValueError('Invalid creation id')
     with _STATE:
-        for _, identity, record, _ in _projects(root):
-            clips = record['tracks'][0]['clips']
-            if clips and clips[0]['start'] == 0 and clips[0]['source'] == dict(kind='work', id=work):
-                return load(root, identity)
-    raise FileNotFoundError('Saved project unavailable')
+        found = next((identity for _, identity, record, _ in _projects(root)
+                      for clips in [record['tracks'][0]['clips']]
+                      if clips and clips[0]['start'] == 0 and clips[0]['source'] == dict(kind='work', id=work)), None)
+    if found is None:
+        raise FileNotFoundError('Saved project unavailable')
+    # Opened outside _STATE: load may put earlier takes back, which takes the library's release lock first (as a delete
+    # does), never while _STATE is held.
+    return load(root, found)
 
 
 def media_path(root, key):

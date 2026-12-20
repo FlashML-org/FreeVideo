@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from .monitoring import save
-from .portable import inside
+from .portable import files_folder, inside
 
 
 def assemble_manifest(root):
@@ -41,7 +41,8 @@ def assemble_manifest(root):
     value = dict(runtime['configuration'], variant=variant, files=rows,
                  cache='models/edge/' + ('rowwise/cache' if variant == 'rowwise' else 'cache'),
                  component_model_sha256=digest)
-    for key in ('python', 'source', 'files_folder' if 'files_folder' in value else 'comfy', 'vdn', 'model_root', 'encoder_root', 'cache'):
+    files_folder(root, value)
+    for key in ('python', 'source', 'vdn', 'model_root', 'encoder_root', 'cache'):
         inside(root, value[key])
     destination = inside(root, 'portable.json')
     if destination.exists():

@@ -1,41 +1,76 @@
 {
   "schema": 1,
-  "product_version": "0.7.2",
+  "product_version": "0.7.3",
   "en": {
-    "summary": "Manage characters right in the creation panel, select cards with a box and find your way with a minimap on the canvas; on Mac, video generation no longer fails while encoding the prompt; more problems are repaired automatically, and going back to the previous version is more reliable.",
+    "summary": "A Performance slider and Clean up are new, and canvas cards say which version they show; more problems are repaired automatically, and new installations download less.",
     "changes": [
-      "Characters: the Characters cell in the creation panel's media lets you add, use and delete characters; faces in the @ list are small and round again, and pictures in media tiles are shown whole instead of cropped; characters, scenes and props used in media are named, and leave the media when they are deleted from the library.",
-      "Infinite canvas: drag on empty space to box-select cards, hold Space or drag with the middle or right button to pan (Settings can switch back); a minimap in the lower left; @ in a text card reaches media connected through other cards; a card's prompt can be written in a large window; a generating video card loops what it has made so far, or shows four frames when set to do so in Settings; finished cards always show how long they took; files dragged in from a folder drop onto the canvas again; a picture card in Batch mode makes several pictures, each a version of the card.",
-      "Prompts: descriptions written in Chinese or another language in canvas shots and films are translated into English by the local text model, when it is installed, before generation; names are transliterated, and people keep their gender and identity.",
-      "Automatic repair: a local model file that fails its check is replaced with a checked copy; a failed sampling cache download continues from another source; when another task is using the image model, FreeVideo waits for it instead of failing; a missing built-in Python is set up again at start; a generation that fails for missing model files downloads them and runs once more; program files left incomplete by an update are repaired before start; a model download that cannot resume starts that file over.",
-      "Error messages: missing files are reported in one sentence, with Repair offered where it can run; when one setting of a request is not accepted, the message says the task did not start and which setting it was; a failed editor import says which step it stopped at; a request in the creation panel or image view whose connection dropped is sent again once FreeVideo answers, and can be cancelled while it waits.",
-      "Graphics: when the driver is too old, the driver download page opens directly and the check runs again by itself; when graphics memory is too small for video, the card says so; FreeVideo still uses the graphics card when a system setting hides every card. On Windows, encoding the prompt no longer fails for lack of graphics memory; on Mac, video generation no longer fails at the prompt-encoding step.",
-      "Downloads and installation: two more PyTorch download sources (Alibaba Cloud and Shanghai Jiao Tong University); repairs keep the PyTorch already downloaded instead of downloading it again; updates measure the download sources first and start with the fastest; an installation stopped by signing out, a restart or low memory continues by itself without downloading again what it already has; subtitle, dubbing and separation model downloads retry and resume by themselves when the connection drops.",
-      "Going back: going back opens the version used before the update, downloading it if needed, and cleanup keeps that version; going forward again after going back downloads the newer version if its files are gone.",
-      "LoRA: when models are on a FAT32/exFAT volume or another drive, LoRA files are copied and checked instead of the generation failing; the LoRA list shows that it is loading.",
-      "Music: a piece that fails is generated once more another way.",
-      "Autopilot: when rendering the white model or opening the canvas fails, it is tried once more automatically; if it still fails, the message gives the reason and offers Retry.",
-      "Details: the first page opens faster; the library grid can select, delete and undo too; download sizes are shown the same way everywhere; picture details can be copied in one click; an interrupted page load is retried automatically; on Windows, if the default browser opens no page, FreeVideo opens it in Edge or Chrome."
+      "Performance: a new card at the top of Run status sets the balance between “Smoother computer” and “Faster generation” (50%–100%) and shows the estimated time for this video at that setting; back at 100%, generation runs at its usual speed.",
+      "Clean up: checks what slows generation on this computer and removes files FreeVideo left behind that it can make again; on Windows it also has the system page out memory other programs are not using at the moment, without closing them; afterwards it shows how much memory, VRAM and disk space was freed. When cleaning up would make generation faster, a line says so beforehand (it can be turned off in Settings), and a result's details say what slowed it most: paging, the disk, power saving or VRAM used by other programs.",
+      "Memory: when other programs hold memory, the system is asked by default to page out the parts they are not using, freeing up to 8 GB for FreeVideo (later adjusted to what was measured on this computer), so the model stays in memory instead of being read from disk at every step. If paging makes generation clearly slower, FreeVideo returns to the earlier method and generates again. Nothing changes on Mac.",
+      "Canvas: a card says which version it shows (such as 4/4); the toolbar's download key saves that version, with its number in the file name; after a batch of images, the last one to finish becomes the current version. “Frame & size” is laid out in rows, and an image card has a new “Match image” choice that keeps the aspect ratio of the image linked to it. Double-clicking a card no longer sometimes fails to open the large view.",
+      "Units: download sizes, disk space and download speeds use decimal GB and MB, as the system does; VRAM and memory are unchanged. Durations are shown to 0.1 s.",
+      "Guide: new illustrated chapters on writing a prompt, shortcuts and the command palette, updating and going back to the previous version, freeing disk space, the white model preview and Auto canvas, installing and managing models, and, on the canvas, selecting and moving around, managing canvases and making several images at once.",
+      "Automatic repair: when Windows denies access to the model folder, FreeVideo asks and then repairs the permission; prepared model files found missing before generation are downloaded again and generation continues; when the computer refuses to run a module compiled on it, the same generation continues in a compatible way, a little slower; when the system ends the image process, the image is made once more; the sampling tables Upscale needs and the parts Auto subtitles needs can also be downloaded from ModelScope.",
+      "Speed and downloads: on a graphics card, the dubbing model loads in about a third of the time; after its first use, the Fast level usually loads faster (unchanged on Mac); new installations download about 4.8 GB less for the video decoder and 4.1 GB less for the music model; existing ones are converted on the computer, usually without downloading again.",
+      "Errors: when a new chat, a deletion, the start of shooting or a white model fails, one full sentence gives the reason instead of the raw error; when an edit cannot be opened, the latest or a blank one opens and the original file is kept; a damaged edit file no longer blocks deleting other creations; the white model key, ready-made scenes and Autopilot examples no longer always report a failure; when a size is too large for this computer's VRAM or paging file, the largest size it can make is offered instead; diagnostic reports include the engine log from before the failure.",
+      "Launcher: when there is too little memory, it says how much is needed and how much there is; when another program uses the port, the next one is taken; an offline package that does not name its folders can be imported; “Update now” still updates directly when the launcher's status arrives late, instead of only offering the download page.",
+      "Also: dubbing now works on Mac, on the processor and slower than on a graphics card; the report invitation is tidier; when prompt enhancement would lose a time point, the original sentence is kept and a line says so; after the steps are changed in Advanced options, Quality shows “Custom” with the estimated time; a message sent from a phone waits until an assistant is connected on the computer; the library's “Cast & sets” tab says that it holds scenes and props too; on Mac, a shortcut repaired once no longer copies the whole app every time."
     ]
   },
   "zh": {
-    "summary": "可以在创作面板里直接管理角色，画布支持框选和小地图；Mac 上生成视频不再在编码提示词时失败；遇到问题时更多情况会自动修复，回到上一版本更可靠。",
+    "summary": "新增“性能”滑块和一键清理，画布卡片标出当前是第几版；更多问题会自动修复，新安装时下载更小。",
     "changes": [
-      "角色：创作面板素材里的“角色”格可以直接新建、使用和删除角色；@ 列表里的头像恢复为小圆图，素材格里的图片完整显示、不再被裁掉；素材里用到的角色、场景和道具会标出名字，在角色库删除后也会从素材中移除。",
-      "无限画布：在空白处拖动框选卡片，按住空格或用中键、右键拖动平移，设置里可以改回平移；左下角加入小地图；文字卡里 @ 可以选到间接连接的素材；卡片上的提示词可以在大窗口里写；生成中的视频卡循环播放已生成的画面，也可在设置里改成四宫格；生成好的卡片下方始终显示用时；从文件夹拖进画布的图片、视频和声音可以正常放入；图片卡选“批量”时一次生成多张，每张成为这张卡的一个版本。",
-      "提示词：画布分镜和成片里用中文或其他语言写的描述，在装有本地文字模型时会自动译成英文再生成，人名按读音转写，人物保留性别和身份。",
-      "自动修复：本地模型文件核对不通过时，自动换成核对过的文件；采样缓存下载失败时，换一个下载源接着已下载的部分再试一次；图像模型正被另一个任务使用时，等它用完后继续，不再直接失败；启动时找不到自带的 Python，会自动重新准备后打开；生成因模型文件缺失失败时，自动补回缺的文件并重跑一次；更新后程序文件不完整时，启动前自动修复；安装时模型文件无法续传，会从头重新下载该文件。",
-      "报错：缺少所需文件时只给一句话，能修复的地方直接提供“修复”；请求里有一项设置不被接受时，说明任务没有开始、是哪一项；剪辑导入失败时说明停在哪一步；连接断开时，创作面板和图片页的请求会在 FreeVideo 恢复后自动重发，等待时可以取消。",
-      "显卡：驱动过旧时可以直接打开驱动下载页，装好后自动重新检查；显存不足以生成视频时直接说明；系统设置把显卡全部隐藏时，FreeVideo 仍能使用显卡。Windows 上编码提示词时不再因显存不足而失败；Mac 上生成视频时不再在编码提示词这一步失败。",
-      "下载和安装：PyTorch 增加阿里云和上海交通大学两个下载源；修复时保留已下载的 PyTorch，不再重新下载；更新时先测各下载源的速度，从最快的开始下载；安装因注销、重启或内存不足停下后，会自动继续安装，已下载的文件不会重新下载；字幕、配音和分离模型下载断开时自动重试并接着下载。",
-      "回到上一版本：回退打开的是更新前用的那个版本，需要时会重新下载；清理旧版本时会保留它；回退后再回到新版本时，文件不在也会重新下载。",
-      "LoRA：模型放在 FAT32/exFAT 或另一个磁盘上时，LoRA 会复制并核对文件，不再生成失败；LoRA 列表加载时显示加载中。",
-      "音乐：某一段生成失败时自动换一种方式再生成一次。",
-      "AI 全自动：白模渲染或打开画布失败时，先自动重试一次；仍然失败时，说明原因并提供“重试”。",
-      "细节：首次打开页面更快；作品库在网格里也能选中、删除和撤销；各处显示的下载大小保持一致；图片信息可以一键复制；页面加载中断时自动重试；Windows 上默认浏览器没有打开页面时，会改用 Edge 或 Chrome 打开。"
+      "性能：运行状态最上方新增“性能”卡，在“电脑更流畅”和“生成更快”之间调节（50%–100%），并显示这个值下这段视频的预计用时；调回 100% 时恢复原来的速度。",
+      "一键清理：检查这台电脑上拖慢生成的原因，清理 FreeVideo 留下的、可以重新生成的文件；Windows 上还会把其他程序暂时不用的内存交给系统换出，程序不会关闭；清理后显示释放了多少内存、显存和磁盘空间；清理后能更快时，生成前会提示一句，可以在设置里关掉；生成结果的详情里写明这次主要被什么拖慢（内存换页、磁盘、省电或其他程序占用显存）。",
+      "内存：其他程序占着内存时，默认请系统把它们暂时不用的部分换出，为 FreeVideo 腾出最多 8 GB（之后按这台电脑的实测调整），模型就能留在内存里，不用每一步都从磁盘重读；如果换页让生成明显变慢，会自动改回原来的方式重新生成。Mac 上不变。",
+      "画布：卡片标出当前显示的是第几版（例如 4/4），工具栏的下载键保存这一版，文件名带“第 n 版”；批量生成图片后，最后完成的一张成为当前版本；“画幅与尺寸”改为分行排列，图片卡新增“跟随图片”，与连入的图片保持同样的比例；双击卡片有时打不开大图，已修复。",
+      "单位：下载大小、磁盘空间和下载速度改用与系统一致的十进制 GB 和 MB；显存和内存不变。时长显示到 0.1 秒。",
+      "新手指引：新增“提示词写法”“快捷键和命令面板”“更新和回到上一版本”“释放硬盘空间”“白模预览和自动画布”“安装和管理模型”，以及画布上的选择和移动、管理画布、一次生成多张图片等章节，并配图。",
+      "自动修复：Windows 上模型文件夹的权限被拒时，询问后自动修复；生成前发现预备的模型文件缺失，自动重新下载后继续；电脑拒绝运行本机编译的模块时，自动改用兼容方式继续这次生成，速度会慢一些；生成图片时工作进程被系统结束，自动再生成一次；“放大”用到的采样表和自动字幕用到的组件，现在也可以从魔搭下载。",
+      "速度和下载：在显卡上，配音模型的加载时间约为原来的三分之一；极速档首次使用后，以后通常加载更快（Mac 不变）；新安装时下载更小，视频解码器和音乐模型分别少约 4.8 GB 和 4.1 GB；已经安装的会在本机转换，通常不用重新下载。",
+      "报错：新建对话、删除、开始拍摄或白模失败时，按原因说一句完整的话，不再显示原始错误；剪辑打不开时打开最新或空白的剪辑，原来的文件保留在电脑上；剪辑文件损坏时，不再挡住其他作品的删除；白模按钮、现成场景和 AI 全自动示例不再总是显示“白模未能生成”；尺寸超出这台电脑的显存或分页文件时，可以直接改用能生成的最大尺寸；诊断报告附上失败前的引擎日志。",
+      "启动器：内存不够时说明需要多少、现在有多少；端口被别的程序占用时自动换下一个；离线安装包没有写明文件夹位置时也能正常导入；启动器状态更新稍晚时，“立即更新”仍会直接升级，不再只给出下载页。",
+      "其他：Mac 上的配音改用处理器运行，不再失败，速度比显卡慢；生成完成后的报告邀请卡更简洁；提示词增强会丢掉写定的时间点时，保留原句并说明一句；在高级选项里改过步数后，“质量”处显示“自定义”和预计用时；手机上发出的话，在电脑上的助手还没有连接时会保留，连接后自动继续；作品库的“角色·场景”标签标明其中也有场景和道具；Mac 上快捷方式修复过一次后，不再每次都复制整个应用。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.7.2",
+      "en": {
+        "summary": "Manage characters right in the creation panel, select cards with a box and find your way with a minimap on the canvas; on Mac, video generation no longer fails while encoding the prompt; more problems are repaired automatically, and going back to the previous version is more reliable.",
+        "changes": [
+          "Characters: the Characters cell in the creation panel's media lets you add, use and delete characters; faces in the @ list are small and round again, and pictures in media tiles are shown whole instead of cropped; characters, scenes and props used in media are named, and leave the media when they are deleted from the library.",
+          "Infinite canvas: drag on empty space to box-select cards, hold Space or drag with the middle or right button to pan (Settings can switch back); a minimap in the lower left; @ in a text card reaches media connected through other cards; a card's prompt can be written in a large window; a generating video card loops what it has made so far, or shows four frames when set to do so in Settings; finished cards always show how long they took; files dragged in from a folder drop onto the canvas again; a picture card in Batch mode makes several pictures, each a version of the card.",
+          "Prompts: descriptions written in Chinese or another language in canvas shots and films are translated into English by the local text model, when it is installed, before generation; names are transliterated, and people keep their gender and identity.",
+          "Automatic repair: a local model file that fails its check is replaced with a checked copy; a failed sampling cache download continues from another source; when another task is using the image model, FreeVideo waits for it instead of failing; a missing built-in Python is set up again at start; a generation that fails for missing model files downloads them and runs once more; program files left incomplete by an update are repaired before start; a model download that cannot resume starts that file over.",
+          "Error messages: missing files are reported in one sentence, with Repair offered where it can run; when one setting of a request is not accepted, the message says the task did not start and which setting it was; a failed editor import says which step it stopped at; a request in the creation panel or image view whose connection dropped is sent again once FreeVideo answers, and can be cancelled while it waits.",
+          "Graphics: when the driver is too old, the driver download page opens directly and the check runs again by itself; when graphics memory is too small for video, the card says so; FreeVideo still uses the graphics card when a system setting hides every card. On Windows, encoding the prompt no longer fails for lack of graphics memory; on Mac, video generation no longer fails at the prompt-encoding step.",
+          "Downloads and installation: two more PyTorch download sources (Alibaba Cloud and Shanghai Jiao Tong University); repairs keep the PyTorch already downloaded instead of downloading it again; updates measure the download sources first and start with the fastest; an installation stopped by signing out, a restart or low memory continues by itself without downloading again what it already has; subtitle, dubbing and separation model downloads retry and resume by themselves when the connection drops.",
+          "Going back: going back opens the version used before the update, downloading it if needed, and cleanup keeps that version; going forward again after going back downloads the newer version if its files are gone.",
+          "LoRA: when models are on a FAT32/exFAT volume or another drive, LoRA files are copied and checked instead of the generation failing; the LoRA list shows that it is loading.",
+          "Music: a piece that fails is generated once more another way.",
+          "Autopilot: when rendering the white model or opening the canvas fails, it is tried once more automatically; if it still fails, the message gives the reason and offers Retry.",
+          "Details: the first page opens faster; the library grid can select, delete and undo too; download sizes are shown the same way everywhere; picture details can be copied in one click; an interrupted page load is retried automatically; on Windows, if the default browser opens no page, FreeVideo opens it in Edge or Chrome."
+        ]
+      },
+      "zh": {
+        "summary": "可以在创作面板里直接管理角色，画布支持框选和小地图；Mac 上生成视频不再在编码提示词时失败；遇到问题时更多情况会自动修复，回到上一版本更可靠。",
+        "changes": [
+          "角色：创作面板素材里的“角色”格可以直接新建、使用和删除角色；@ 列表里的头像恢复为小圆图，素材格里的图片完整显示、不再被裁掉；素材里用到的角色、场景和道具会标出名字，在角色库删除后也会从素材中移除。",
+          "无限画布：在空白处拖动框选卡片，按住空格或用中键、右键拖动平移，设置里可以改回平移；左下角加入小地图；文字卡里 @ 可以选到间接连接的素材；卡片上的提示词可以在大窗口里写；生成中的视频卡循环播放已生成的画面，也可在设置里改成四宫格；生成好的卡片下方始终显示用时；从文件夹拖进画布的图片、视频和声音可以正常放入；图片卡选“批量”时一次生成多张，每张成为这张卡的一个版本。",
+          "提示词：画布分镜和成片里用中文或其他语言写的描述，在装有本地文字模型时会自动译成英文再生成，人名按读音转写，人物保留性别和身份。",
+          "自动修复：本地模型文件核对不通过时，自动换成核对过的文件；采样缓存下载失败时，换一个下载源接着已下载的部分再试一次；图像模型正被另一个任务使用时，等它用完后继续，不再直接失败；启动时找不到自带的 Python，会自动重新准备后打开；生成因模型文件缺失失败时，自动补回缺的文件并重跑一次；更新后程序文件不完整时，启动前自动修复；安装时模型文件无法续传，会从头重新下载该文件。",
+          "报错：缺少所需文件时只给一句话，能修复的地方直接提供“修复”；请求里有一项设置不被接受时，说明任务没有开始、是哪一项；剪辑导入失败时说明停在哪一步；连接断开时，创作面板和图片页的请求会在 FreeVideo 恢复后自动重发，等待时可以取消。",
+          "显卡：驱动过旧时可以直接打开驱动下载页，装好后自动重新检查；显存不足以生成视频时直接说明；系统设置把显卡全部隐藏时，FreeVideo 仍能使用显卡。Windows 上编码提示词时不再因显存不足而失败；Mac 上生成视频时不再在编码提示词这一步失败。",
+          "下载和安装：PyTorch 增加阿里云和上海交通大学两个下载源；修复时保留已下载的 PyTorch，不再重新下载；更新时先测各下载源的速度，从最快的开始下载；安装因注销、重启或内存不足停下后，会自动继续安装，已下载的文件不会重新下载；字幕、配音和分离模型下载断开时自动重试并接着下载。",
+          "回到上一版本：回退打开的是更新前用的那个版本，需要时会重新下载；清理旧版本时会保留它；回退后再回到新版本时，文件不在也会重新下载。",
+          "LoRA：模型放在 FAT32/exFAT 或另一个磁盘上时，LoRA 会复制并核对文件，不再生成失败；LoRA 列表加载时显示加载中。",
+          "音乐：某一段生成失败时自动换一种方式再生成一次。",
+          "AI 全自动：白模渲染或打开画布失败时，先自动重试一次；仍然失败时，说明原因并提供“重试”。",
+          "细节：首次打开页面更快；作品库在网格里也能选中、删除和撤销；各处显示的下载大小保持一致；图片信息可以一键复制；页面加载中断时自动重试；Windows 上默认浏览器没有打开页面时，会改用 Edge 或 Chrome 打开。"
+        ]
+      }
+    },
     {
       "product_version": "0.7.1",
       "en": {
@@ -380,43 +415,6 @@
           "设置：“版本与更新”中，更新说明先显示摘要，展开后显示全文。",
           "创作面板：“质量”一行直接显示预计用时，各种窗口宽度下间距一致。",
           "诊断报告：反馈附带的诊断信息会写明引擎上一次停止的原因。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.20",
-      "en": {
-        "summary": "0.6.20 explains when low virtual memory on Windows slowed a generation, keeps finished files when an installation is stopped, lets an audio card's \"Use as is\" work without a connected reference, and improves view switching, the launcher, the Create panel, the edit view and Creations.",
-        "changes": [
-          "Windows: When a generation was slower because Windows was low on virtual memory, the note after it says so and suggests increasing virtual memory.",
-          "Installation: When an installation is stopped, by you or because Windows signed out or restarted, the launcher says it stopped and that finished files are kept, and Check & resume continues it, instead of showing an error.",
-          "Launcher: When FreeVideo cannot check whether a video is being generated, the close window says so instead of saying one is running. The close window fits small windows and long translations, and its buttons stack when needed.",
-          "Audio: An audio card set to \"Use as is\" now works when the Media node is also set to \"Use as is\" with nothing connected to Reference audio, and the related messages point to the card's switch.",
-          "Switching views: Moving between views no longer shows ComfyUI's node graph for a moment, also on computers without view transitions, and the tab you pressed is highlighted at once.",
-          "Starting a video: Closing or refreshing the page in the first minutes after FreeVideo starts no longer releases the model being prepared for the next video.",
-          "Create panel: Before your first video, three example prompts below the stage fill in the prompt when chosen, and the empty Creations column says where videos will appear. The note under the quality levels updates as soon as the Fast level appears. Download report has a visible label below the video and is also in a video's details in Creations. The page check card no longer covers the top bar and can be used.",
-          "Edit view, recording: An empty recording track stays hidden until you record. When the microphone chosen before is missing or busy, or no microphone is found, the recording bar says which and what to do next.",
-          "Edit view, tracks and text: Solo and lock on separated tracks look ready to press, and a locked recording track says how to unlock it. The narration panel's Listen button shows its icon again, and saving a text style no longer loses the focus or the notice in the saved styles row.",
-          "Creations: When creations cannot be deleted because an edit uses them, the message names the edit and can open it.",
-          "Phone layout: Prompt tips in the Create view's \"...\" menu now has its icon.",
-          "Russian and Ukrainian: In the Create view's details and progress notes, one- and two-letter words stay on the line of the word that follows them."
-        ]
-      },
-      "zh": {
-        "summary": "0.6.20 会说明 Windows 虚拟内存不足导致的生成变慢，安装被停止时保留已完成的文件，让音频卡片的“原样使用”在未接参考音频时也能用，并改进了视图切换、启动器、创作面板、剪辑视图和作品库。",
-        "changes": [
-          "Windows：生成因 Windows 虚拟内存不足而变慢时，生成结束后的说明会写明这一点，并建议调大虚拟内存。",
-          "安装：安装被你停止，或因 Windows 注销、重启而停止时，启动器会写明安装已停止、已完成的文件会保留，点“检查并继续”可继续安装，不再当作错误显示。",
-          "启动器：未能确认是否有视频正在生成时，关闭窗口会如实说明，不再说有视频正在生成。关闭窗口能放进较小的窗口和较长的译文，按钮放不下时上下排列。",
-          "音频：音频卡片选了“原样使用”、素材节点也设为“原样使用”且没有接参考音频时，可以正常生成；相关提示会写明在卡片上选择的办法。",
-          "视图切换：在视图之间切换时不再短暂露出 ComfyUI 的节点图，没有视图过渡效果的电脑上也一样；按下的页签会立刻亮起。",
-          "开始生成视频：FreeVideo 启动后的头几分钟里关闭或刷新页面，为下一条视频准备的模型不会再被放掉。",
-          "创作面板：第一次生成前，舞台下方有三条示例提示词，选中后会填进提示词框；作品栏为空时会写明生成的视频会出现在这里。极速档出现后，质量档下方的说明立即更新。“下载报告”在视频下方带文字显示，作品库的视频详情里也有。页面检查的卡片不再盖住顶栏，并且可以操作。",
-          "剪辑视图·录音：没有内容的录音轨在录音前不显示。之前选的麦克风不在或被占用，或者找不到麦克风时，录音条会写明是哪种情况和下一步。",
-          "剪辑视图·轨道和文字：分离轨的独奏和锁定键看起来就能按，录音轨锁定时会写明怎么解锁。旁白面板的“试听”键重新显示图标；保存文字样式时，样式那一行的焦点和提示不再丢失。",
-          "作品库：作品因被剪辑使用而不能删除时，提示会写出是哪个剪辑，并能打开它。",
-          "手机版式：创作视图“⋯”菜单里的“提示词写法”有了图标。",
-          "俄语和乌克兰语：创作视图的详情和进度说明里，一两个字母的短词和后面的词保持在同一行。"
         ]
       }
     }

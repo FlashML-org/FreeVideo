@@ -50,7 +50,8 @@ class Card(tk.Canvas):
         w = self.winfo_width()
         self.itemconfigure(self.inner, width=max(1, w - 2*self.padding))
         h = self.body.winfo_reqheight() + 2*self.padding
-        if int(float(self.cget('height'))) != h:
+        # Tk 9 keeps the unit of an unset size ('7c'); winfo_fpixels converts it as Tk 8.6 did.
+        if int(self.winfo_fpixels(self.cget('height'))) != h:
             self.configure(height=h)
         h = max(h, self.winfo_height())
         r = self.radius

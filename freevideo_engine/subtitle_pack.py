@@ -223,6 +223,17 @@ def _unpack(root, row, check):
             shutil.rmtree(other, ignore_errors=True)
 
 
+def remote_spec(spec, row):
+    """Where one file of the pack is fetched: Hugging Face by the pinned revision, and FreeVideo's ModelScope copy at
+    <folder>/<the HF path> when the catalog names one (the same bytes and SHA-256; network.modelscope_mapping)."""
+    path = spec['prefix'] + '/' + row['file']
+    remote = dict(repo=spec['repo'], revision=spec['revision'], file=path)
+    mirror = spec.get('modelscope')
+    if isinstance(mirror, dict) and all(isinstance(mirror.get(key), str) and mirror[key] for key in ('repo', 'revision', 'folder')):
+        remote['modelscope'] = dict(repo=mirror['repo'], revision=mirror['revision'], file=mirror['folder'] + '/' + path)
+    return remote
+
+
 def install(groups=GROUPS, root=None, progress=None, check=None):
     """Download and verify the missing files of the groups; unpack the runtime. Resumable."""
     from . import network, provision
@@ -252,7 +263,8 @@ def install(groups=GROUPS, root=None, progress=None, check=None):
     if total and disk_space.free_bytes(folder) < total - retained + RESERVE:
         raise PackError('disk_space')
     plan = _download_plan(root)
-    # No verified ModelScope pair exists for this prefix; never guess a mirror revision.
+    # The model's own ModelScope mirror holds no pair for this prefix (never guess a mirror revision): the HF sources,
+    # and FreeVideo's own ModelScope copy of the pack where the catalog names it (spec['modelscope'], pinned).
     plan['sources'] = dict(plan.get('sources', {}), models=[
         row for row in plan.get('sources', {}).get('models', []) if row['id'] in ('official', 'hf-mirror')])
     if not plan['sources']['models']:
@@ -263,7 +275,7 @@ def install(groups=GROUPS, root=None, progress=None, check=None):
         for row in todo:
             check()
             path = folder / row['file']
-            remote = dict(repo=spec['repo'], revision=spec['revision'], file=spec['prefix'] + '/' + row['file'])
+            remote = remote_spec(spec, row)
 
             def moved(current, size, speed, **kwargs):
                 progress(dict(phase='download', done=done + current, total=total))

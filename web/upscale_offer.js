@@ -168,7 +168,7 @@ export function upscaleTime(seconds, rate = false) {
     return rate ? ['About {hours} h · 24 fps', '约 {hours} 小时 · 24 帧/秒', { hours }] : ['About {hours} h', '约 {hours} 小时', { hours }];
 }
 export const UPSCALE_QUEUED = ['Queued. It appears in "Creations" when done.', '已加入队列，完成后在“作品”里。'];
-export const UPSCALE_FAILED = ['Could not start upscaling: ', '无法开始放大：'];
+export const UPSCALE_FAILED = ['Could not start upscaling: ', '未能开始放大：'];
 export function upscaleChoices(row, offer) {
     const rows = [['upscale-fast', 'fast', upscaleFastOffer(row), {to: 'fast'}], ['upscale', 'detailed', offer?.offer(row), {}],
         ['upscale-4k', '4k', upscale4kOffer(row), {to: '4k'}]].filter(([, , larger]) => larger);

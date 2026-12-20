@@ -51,9 +51,19 @@ class Int8Linear(nn.Module):
     def forward(self, x):
         shape = x.shape
         rows = x.reshape(-1, self.in_features)
+        out = None
         if rows.shape[0] <= ROWS and rows.is_cuda:
-            out = _small(rows, self.weight_int8, self.scale)
-        else:
+            from ..local_build import record, refusal, refused
+            if not refused():
+                try:
+                    out = _small(rows, self.weight_int8, self.scale)
+                except ImportError as error:
+                    # The computer refused the kernel built here (application control, #1373): from now on the
+                    # widened weight below, as for longer inputs.
+                    if not refusal(error):
+                        raise
+                    record(error)
+        if out is None:
             # int8 values are exact in bf16; scale the output (in fp32) instead
             # of the weight. A few hundred rows at a time bounds the fp32 copy.
             weight = self.weight_int8.to(rows.dtype)

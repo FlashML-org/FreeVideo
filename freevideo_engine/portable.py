@@ -91,7 +91,8 @@ def manifest(root):
         seen.add(row['path'].casefold())
         if len(row['sha256']) != 64 or any(c not in '0123456789abcdef' for c in row['sha256']):
             raise ValueError('Invalid bundle checksum')
-    for name in ('python', 'source', 'files_folder' if 'files_folder' in value else 'comfy', 'vdn', 'model_root', 'encoder_root', 'cache'):
+    files_folder(root, value)
+    for name in ('python', 'source', 'vdn', 'model_root', 'encoder_root', 'cache'):
         inside(root, value[name])
     return value
 
@@ -145,7 +146,7 @@ def environment(root, value, environ=None):
     env = isolated_environment(Path(plain(root/'engine')), Path(plain(inside(root, value['source']))), environ)
     env.update(FREEVIDEO_MODEL_ROOT=plain(inside(root, value['model_root'])),
                FREEVIDEO_VDN_ROOT=plain(inside(root, value['vdn'])),
-               FREEVIDEO_COMFY_ROOT=plain(inside(root, value.get('files_folder') or value['comfy'])),
+               FREEVIDEO_COMFY_ROOT=plain(files_folder(root, value)),
                TORCHINDUCTOR_CACHE_DIR=plain(root/'engine/cache/inductor'),
                TRITON_CACHE_DIR=plain(root/'engine/cache/triton'),
                HF_HOME=plain(root/'engine/cache/huggingface'),
@@ -189,7 +190,7 @@ def configuration(root, value, hardware):
     return plain_data(dict(schema_version=1, root=str(root/'engine'), source=str(inside(root, value['source'])),
         environment_layout='unified', system=hardware.system, engine_version=__version__,
         python=str(inside(root, value['python'])), comfy_python=str(inside(root, value['python'])),
-        comfy_root=plain(inside(root, value.get('files_folder') or value['comfy'])), vdn_root=plain(inside(root, value['vdn'])),
+        comfy_root=plain(files_folder(root, value)), vdn_root=plain(inside(root, value['vdn'])),
         model_root=str(models), encoder_model_root=str(inside(root, value['encoder_root'])),
         base=str(models/'h3-base'), checkpoint=str(models/'stage-dmd-step-250'),
         cache=str(inside(root, value['cache'])), encoder=spec['models']['encoder_file'].split('/')[-1],
@@ -249,10 +250,17 @@ def initialize(root, progress=lambda **kw: None):
     return machine
 
 
+def files_name(value):
+    """The package's files folder, relative to it: as it names it, or in one made when FreeVideo ran inside ComfyUI,
+    that ComfyUI folder. Runtime packages built without the ComfyUI tree (12-16 to the 0.7.3 build) name neither, and
+    their works, uploads and settings go where any installation keeps them, FreeVideo-files."""
+    from .installed_files import FOLDER
+    return value.get('files_folder') or value.get('comfy') or FOLDER
+
+
 def files_folder(root, value):
-    """Where a package's works, uploads and settings are: its files folder, or in one made when FreeVideo ran inside
-    ComfyUI, that ComfyUI folder."""
-    return inside(root, value.get('files_folder') or value['comfy'])
+    """Where a package's works, uploads and settings are (files_name)."""
+    return inside(root, files_name(value))
 
 
 def connect(root, value, machine, progress=lambda **kw: None, cancelled=None, *, url='http://127.0.0.1:8188',

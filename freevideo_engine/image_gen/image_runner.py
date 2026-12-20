@@ -120,8 +120,12 @@ class ImageRunner:
 
     full_card = False
     mapped = False
+    # Decode in tiles even where the plan decodes the whole image at once (a picture's second try after the system
+    # ended its worker); the plan's tile size, 512 pixels where it planned no tiles.
+    tiled_only = False
 
-    def __init__(self, pack_dir, *, device='cuda', gpu_budget_bytes=None, log=None, progress=None, mapped=None):
+    def __init__(self, pack_dir, *, device='cuda', gpu_budget_bytes=None, log=None, progress=None, mapped=None,
+                 tiled_only=False):
         from .qwen_pipeline import QwenImageGenerator
         from .qwen_te_weights import load_text_encoder
         from .qwen_weights import load_dit, load_vae
@@ -129,6 +133,7 @@ class ImageRunner:
         self.pack_dir = Path(pack_dir)
         self.device = torch.device(device)
         self.gpu_budget_bytes = gpu_budget_bytes
+        self.tiled_only = bool(tiled_only)
         self.log = log or (lambda *args, **kwargs: None)
         self.load_seconds = {}
 
@@ -334,7 +339,7 @@ class ImageRunner:
             raise MemoryError('; '.join(plan.reasons) or 'the image model does not fit this machine')
         self.dit_stack.set_resident(_kept(plan))
         self.te_stack.set_resident(plan.te_resident_layers)
-        self.generator.vae_tile = plan.vae_tiling
+        self.generator.vae_tile = plan.vae_tiling or self.tiled_only
         self.generator.vae_tile_size = plan.vae_tile_size
         extra = dict(loras=loras) if loras else {}
         return self.generator.generate(prompt, width=width, height=height, seed=seed,
@@ -357,7 +362,7 @@ class ImageRunner:
             plan['prompt_cut'] = cut
         return dict(dit=self.dit_stack.stats(), text_encoder=self.te_stack.stats(),
                     plan=plan, load_seconds=self.load_seconds,
-                    low_commit_load=self.low_commit)
+                    low_commit_load=self.low_commit, tiled_only=self.tiled_only)
 
     def close(self):
         for hook in self._embed_hooks:

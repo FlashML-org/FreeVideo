@@ -16,8 +16,8 @@ import signal
 import subprocess
 import sys
 import tarfile
-import tempfile
 import time
+import uuid
 import threading
 import urllib.request
 import zipfile
@@ -562,12 +562,15 @@ def model_target(row, model_dir, encoder_dir, prepared_dir=None):
     return (model_dir if row['repo'].startswith('OpenVDN/') else encoder_dir) / row['file']
 
 
-def installation_model_files(prepared, reuse_cache, sampling_caches):
-    """The file selection shared by planning and provisioning."""
+def installation_model_files(prepared, reuse_cache, sampling_caches, model_dir=None):
+    """The file selection shared by planning and provisioning. `model_dir`: the installation's base model folder,
+    so the decoder shards it already has (FP32 or FP16) are looked at (vae_files); without it, a new installation's."""
     from . import prepared_model
     from .sampling_assets import install_files, usable_with
     files = list(required_models(json.loads((PACKAGE / 'model_files.json').read_text(encoding='utf-8')),
                                  reuse_cache or prepared))
+    from . import vae_files
+    files = vae_files.select(files, model_dir)[0]
     files += prepared_model.files(prepared)
     if prepared or (reuse_cache and usable_with(reuse_cache)):
         files += install_files(bool(sampling_caches))
@@ -643,6 +646,75 @@ def prepare_end(ui, success=True):
     with ui._lock:
         if ui.tasks.get(PREPARE_KEY, {}).get('state') == 'running':
             ui.end(PREPARE_KEY, success=success)
+
+
+# An installation that finds another one running (two launchers open, or the launcher and the page) waits for it.
+INSTALL_WAIT_SECONDS, INSTALL_WAIT_POLL = 1800., 1.
+# An update and a cleanup hold setup.lock too.
+INSTALL_WAIT = 'FreeVideo is installing, updating or cleaning up; continues after it'
+
+
+def wait_for_installation(error, ui, deadline):
+    """True once the installation that refused `error`'s lease has ended. Only setup.lock is waited for: engine.lock
+    alone means a video or picture is being made, which is answered at once. A cancel ends the process, as before."""
+    path = Path(getattr(error, 'busy_lock_path', None) or '')
+    if path.name != 'setup.lock':
+        return False
+    while time.monotonic() < deadline:
+        prepare_step(ui, INSTALL_WAIT)
+        try:
+            with runtime_lock(path, inherit=False):
+                return True
+        except BlockingIOError:
+            time.sleep(INSTALL_WAIT_POLL)
+    return False
+
+
+def installed_release(root):
+    """The stamp of the engine this folder runs now; {} when there is none."""
+    from .desktop_runtime import source_release
+    try:
+        source = read_state(Path(root).expanduser() / 'machine.json').get('source')
+    except OSError:
+        source = None
+    return source_release(source) if source else {}
+
+
+def updated_meanwhile(root, before):
+    """Whether another window updated the engine to a newer one than this code since `before` was read. Going on would
+    put the older engine back. A version that did not change was already there when the person confirmed."""
+    from .desktop_runtime import source_release
+    from .release_notes import older
+    now = installed_release(root)
+    return now != before and older(source_release(SOURCE), now)
+
+
+def same_choices(value, accepted):
+    """Whether a plan made again after a wait keeps what was accepted before it and has nothing left to download."""
+    def device(plan):
+        inventory = plan.get('inventory') or {}
+        return inventory.get('selected_device') or (inventory.get('selected_gpu') or {}).get('uuid')
+    return (all(value.get(key) == accepted.get(key) for key in ('storage', 'disk_mode', 'model_dir', 'encoder_dir', 'device_backend'))
+            and device(value) == device(accepted)
+            and not any(value.get(key) for key in ('replace_models', 'model_download_bytes', 'package_download_bytes')))
+
+
+def installation_busy(root, ui):
+    """Say that another task holds the installation, and which processes do; the exit code."""
+    prepare_end(ui, False)
+    from .locking import ENGINE_BUSY, describe_lock_holders
+    print(ENGINE_BUSY, file=sys.stderr)
+    holders = []
+    try:
+        holders = describe_lock_holders([Path(root) / 'setup.lock', os.environ.get('FREEVIDEO_LOCK_PATH', str(Path(root) / 'engine.lock'))])
+        for line in holders:
+            print(line, file=sys.stderr)
+    except Exception:
+        pass
+    # The launcher and the page name the failure by this cause; without it they read the whole log, whose first
+    # line is the plan, and the card cannot say that another task holds the installation.
+    ui.event('failure', error='\n'.join([ENGINE_BUSY, *holders]))
+    return 1
 
 
 def read_state(path, warnings=None):
@@ -820,7 +892,7 @@ def plan(args, *, local_progress=None, stage=None):
                                              or image_pack.first_choice(saved.get('image_group')))
         found = image_pack.status(model_dir, group=image_group)
         image_download = found['total_bytes'] - found['verified_bytes']
-    files = [] if only_image else installation_model_files(prepared, reuse_cache, sampling_caches)
+    files = [] if only_image else installation_model_files(prepared, reuse_cache, sampling_caches, model_dir)
     local_reuse = None
     local_folder = getattr(args, 'reuse_models', None)
     local_manifest = getattr(args, 'reuse_models_manifest', None)
@@ -1408,7 +1480,10 @@ def replace_folder(destination, name, fill):
     """Make destination/name anew: fill(folder) writes it in a staging folder, which then replaces only the link or
     folder at destination/name (unpack_folder, and the uv taken from its PyPI wheel)."""
     destination.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix='.unpack-', dir=destination))
+    # Not tempfile.mkdtemp: since Python 3.12.4 its folder admits only its owner on Windows, and the folder
+    # renamed out of it would keep that, refused to FreeVideo run by another account or without administrator rights.
+    staging = destination / ('.unpack-' + uuid.uuid4().hex[:12])
+    staging.mkdir()
     present = lambda path: path.is_symlink() or path.exists()
     keep = False
     try:
@@ -1525,6 +1600,8 @@ class Installer:
         self.pythons = role_pythons(self.root, self.layout, self.system)
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = self.locks.enter_context(runtime_lock(self.root / 'setup.lock', inherit=False, wait_seconds=3))
+        if 'engine_before' in value and updated_meanwhile(self.root, value['engine_before']):
+            raise BlockingIOError('Another window updated this installation to a newer engine')
         lock_path = os.environ.get('FREEVIDEO_LOCK_PATH', str(self.root / 'engine.lock'))
         self.runtime_fd = self.locks.enter_context(runtime_lock(lock_path, wait_seconds=3))
         self.run_dir = self.root / 'setup-runs' / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + str(os.getpid()))
@@ -2984,7 +3061,10 @@ def report_hint():
             '如需报告：请运行 %s，并将生成的 ZIP 附在 %s 的新问题中。' % (entry, ISSUE_FORM, entry, ISSUE_FORM))
 
 
-def run_main(argv, shown):
+def run_main(argv, shown, waited=None):
+    """`waited`: (ui, deadline, the engine before the wait, the accepted plan) when the installation starts over after
+    it waited for another one."""
+    ui, wait_until, before, accepted_plan = waited or (None, None, None, None)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path(os.environ.get('FREEVIDEO_HOME', DEFAULT_ROOT)))
     parser.add_argument('--gpu', help='Physical nvidia-smi index or full GPU UUID')
@@ -3058,9 +3138,12 @@ def run_main(argv, shown):
         parser.error('--copy-existing-models requires --reuse-models or --reuse-models-manifest')
     if args.prefetch_only and args.prepared_format == 'auto':
         parser.error('--prefetch-only needs --prepared-format int8 or fp8')
-    ui = TerminalUI(platform.system() + ' setup', plain=args.plain, no_color=args.no_color,
-                    verbose=args.verbose, show_location=args.verbose)
-    shown.append(ui)
+    if ui is None:
+        ui = TerminalUI(platform.system() + ' setup', plain=args.plain, no_color=args.no_color,
+                        verbose=args.verbose, show_location=args.verbose)
+        shown.append(ui)
+    if before is None:
+        before = {} if args.plan else installed_release(args.root)
     try:
         from .local_models import progress_output
         if platform.system() == 'Windows' and not args.plan:
@@ -3085,7 +3168,10 @@ def run_main(argv, shown):
         prepare_end(ui, False)
         return 1
     try:
-        accepted = confirmed(args, value, ui=ui)
+        # The other installation put everything in place: what is recorded differs from the accepted plan, but nothing
+        # more is downloaded, so the acceptance stands.
+        accepted = (waited and args.yes and args.accept_model_license and same_choices(value, accepted_plan)
+                    ) or confirmed(args, value, ui=ui)
     except KeyboardInterrupt:
         prepare_end(ui, False)
         print('\nCancelled. No engine or model installation was started.')
@@ -3105,17 +3191,19 @@ def run_main(argv, shown):
         installer_class = Installer
         if value.get('device_backend') == 'mps':
             from .macos_setup import Installer as installer_class
-        installer = installer_class(value, ui)
-    except BlockingIOError:
-        prepare_end(ui, False)
-        print('Setup, testing or generation is using this installation/GPU lock. Retry after it finishes.', file=sys.stderr)
-        from .locking import describe_lock_holders
+        installer = installer_class(dict(value, engine_before=before), ui)
+    except BlockingIOError as error:
+        wait_until = wait_until or time.monotonic() + INSTALL_WAIT_SECONDS
         try:
-            for line in describe_lock_holders([Path(value['root']) / 'setup.lock', os.environ.get('FREEVIDEO_LOCK_PATH', str(Path(value['root']) / 'engine.lock'))]):
-                print(line, file=sys.stderr)
-        except Exception:
-            pass
-        return 1
+            free = wait_for_installation(error, ui, wait_until)
+        except KeyboardInterrupt:
+            prepare_end(ui, False)
+            print('\nCancelled. No engine or model installation was started.')
+            return 130
+        if free and not updated_meanwhile(value['root'], before):
+            # The plan is made again: what the other installation downloaded or installed is found in place.
+            return run_main(argv, shown, (ui, wait_until, before, accepted_plan or value))
+        return installation_busy(value['root'], ui)
     except (OSError, ValueError) as error:
         prepare_end(ui, False)
         print('Setup could not start: %s\nCheck that the installation folder exists, is writable and has free space, '

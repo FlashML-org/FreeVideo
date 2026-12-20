@@ -1102,7 +1102,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         const limit = machineLimit(model.id, info, fittedAreas[model.id]), now = size();
         if (!Number.isFinite(limit.area) || now.width * now.height <= limit.area * 1.02) return '';
         const smaller = sizeFor(model.id, ratioValue(shapeOf()), limit.area);
-        return t('May not fit this computer; it would be made at about {size}', '这台电脑可能放不下，会自动改为约 {size}', { size: sizeText(smaller) });
+        return t('May not fit this computer; it would be made at about {size}', '这台电脑可能无法生成这个尺寸，会自动改为约 {size}', { size: sizeText(smaller) });
     }
     // The left panel's first screen is whole: groups that would be cut at its bottom fold for this screen only
     // (the saved choice stays), least needed first; more room opens them again. A group the user opens stays open.
@@ -1159,7 +1159,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             goSub.textContent = pendingGenerate ? t('then generates', '完成后生成') : '';
             tip(go, pendingGenerate ? t('Generates when installed', '安装完自动生成') : t('Generate when installed', '安装完再生成'), pendingGenerate ? t('Press to not generate after it', '再按一次取消自动生成') : t('Press to generate as soon as it is installed', '按下后，安装完成即自动生成'));
         } else if (s.state === 'missing' || s.state === 'failed') {
-            goLabel.textContent = t('Install and generate', '安装并生成'); goSub.textContent = s.total ? t('about {size} GB', '约 {size} GB', { size: (s.total / 2 ** 30).toFixed(1) }) : '';
+            goLabel.textContent = t('Install and generate', '安装并生成'); goSub.textContent = s.total ? t('about {size} GB', '约 {size} GB', { size: (s.total / 1e9).toFixed(1) }) : '';
             tip(go, t('Install and generate', '安装并生成'), t('Downloads {short}, then makes the image', '先下载 {short}，再生成图片', { short: model.short }), `${mod}+Enter`);
         } else {
             // The size is said once, on its own chip; Generate says only how long it may take.
