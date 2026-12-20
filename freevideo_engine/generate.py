@@ -82,7 +82,10 @@ def host_pid(env):
 
 
 def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_start=None,
-          minimum_available_bytes=None, ram_budget_is_estimate=False):
+          minimum_available_bytes=None, ram_budget_is_estimate=False, paging_guard=None):
+    """paging_guard: a paging_guard.PagingGuard for a run of the memory fallback, fed this worker's step events and
+    the host's paging readings; it writes one paging_slow line when paging slows a step, and stops the run (PagingStop)
+    when paging keeps it slow enough to take more than twice its time."""
     from .ram import ProcessMemory
     memory = ProcessMemory() if ram_budget_bytes is not None else None
     telemetry = {}
@@ -90,6 +93,10 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
     from .exit_diagnostics import exit_reading, memory_sample
     # A worker that the system ends cannot report its own memory: this process reads it.
     telemetry['memory_at_start'] = memory_sample()
+    if paging_guard is not None:
+        from .host_pressure import sample as host_pressure
+        from .paging_guard import PagingStop, StepEvents
+        step_events = StepEvents(log)
     with log.open('w', encoding='utf-8') as stream:
         from .resident_process import ENV, RemoteProcess, SessionRestarted
         module = command[command.index('-m')+1] if '-m' in command else None
@@ -119,6 +126,10 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
             if gpu:
                 from .monitoring import Monitor
                 monitor = Monitor(log.with_suffix('.gpu.csv'), device=gpu, pid=process.pid, host=host_pid(env)).start()
+            # Progressive residency takes up to this much beyond the planned budget while it samples
+            # (progressive.target_bytes); the worker's pinned planes are that memory, not an overrun.
+            from .progressive import target_bytes
+            taking = target_bytes() if ram_budget_bytes is not None else 0
             while process.poll() is None:
                 if memory:
                     sample = memory.sample(process.pid)
@@ -126,8 +137,8 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
                     telemetry['ram_last'] = sample
                     # A callable gives a floor that follows the worker's stage (the Mac engine child).
                     floor = minimum_available_bytes() if callable(minimum_available_bytes) else minimum_available_bytes
-                    pressure = inference_pressure(sample, ram_budget_bytes, floor,
-                                                  budget_is_estimate=ram_budget_is_estimate)
+                    pressure = inference_pressure(sample, ram_budget_bytes + taking if taking else ram_budget_bytes,
+                                                  floor, budget_is_estimate=ram_budget_is_estimate)
                     telemetry['ram_guard'] = pressure
                     if pressure['reasons'] and not pressure['enforced_reasons']:
                         # Keep the first crossing even when later samples return
@@ -148,8 +159,22 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
                         raise MemoryError(('RAM guard: %s. Working RAM %.2f GiB / budget %.2f GiB; '
                             'available physical/commit headroom %.2f GiB / emergency floor %.3f GiB.' %
                             (', '.join(pressure['enforced_reasons']), pressure['working_bytes']/2**30,
-                             ram_budget_bytes/2**30, pressure['available_bytes']/2**30,
+                             pressure['budget_bytes']/2**30, pressure['available_bytes']/2**30,
                              pressure['emergency_floor_bytes']/2**30)) + detail)
+                if paging_guard is not None:
+                    reading = dict(host_pressure())
+                    if memory:
+                        reading['headroom_bytes'] = inference_headroom(sample)
+                    paging_guard.pressure(reading)
+                    for event in step_events():
+                        verdict = paging_guard.step(event)
+                        telemetry['paging_guard'] = paging_guard.result()
+                        if verdict is not None and verdict['action'] == 'warn':
+                            # Slower and paging, not yet enough to stop: one line in the log, the run goes on.
+                            print(json.dumps(dict(verdict, event='paging_slow')), flush=True)
+                        elif verdict is not None:
+                            print(json.dumps(dict(verdict, event='paging_stop')), flush=True)
+                            raise PagingStop(verdict)
                 if receipt.recorded():
                     failed_since = time.monotonic() if failed_since is None else failed_since
                     if time.monotonic() - failed_since >= FAILED_WORKER_GRACE_SECONDS:
@@ -241,6 +266,24 @@ def suggest_alternatives(error, hardware, options):
         error.args = (str(error) + '\n' + line,)
 
 
+def paging_alternatives(canvas, selected):
+    """For a run of the memory fallback stopped by paging: the smaller requests the planner admits on this machine now
+    without paging other programs out (policy_fallback held), as a refusal names them. Advisory: [] when unknown."""
+    from .hardware import detect
+    from .policy import feasible_alternatives
+    from .policy_fallback import held
+    try:
+        engine, policy = selected.get('engine') or {}, selected.get('policy') or {}
+        options = dict(available_backends=set(str(engine.get('attention') or 'sage2').split('/')),
+                       precision='int8' if engine.get('linear_compute') == 'int8' else 'fp8',
+                       lora_max_block_bytes=policy.get('lora_max_block_bytes', 0),
+                       lora_root_bytes=policy.get('lora_root_bytes', 0))
+        with held():
+            return feasible_alternatives(detect(), canvas, **options)
+    except Exception:  # A suggestion is advisory; the stop stands as it is.
+        return []
+
+
 def low_memory_mode(engine):
     """The placements that trade speed for a smaller GPU working set, if this plan uses them."""
     if engine.get('residual_offload') or engine.get('attention_cpu_outputs'):
@@ -321,6 +364,13 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
             from .adaptive import demonstrated_local_ram
             options = {key: getattr(args, key) for key in
                 ('vram_gib', 'ram_gib', 'attention', 'gpu_reserve_gib', 'ram_reserve_gib')}
+            # The Performance slider: below full speed the budgets are the full-speed free memory times p.
+            from .performance import budget_caps, read as performance_read
+            performance = performance_read()
+            if performance < 100:
+                options['vram_gib'], options['ram_gib'] = budget_caps(performance, hardware, options['vram_gib'],
+                                                                      options['ram_gib'])
+                row['performance'] = performance
             planning_canvas = dict(canvas)
             if getattr(args, 'task', None):
                 planning_canvas['task'] = args.task
@@ -350,8 +400,13 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
                 options['lora_root_bytes'] = args._lora_root_bytes
             if encoding_stage:
                 options['stage'] = 'encoding'
+            # While FreeVideo's own idle models can still be released below, a refusal goes there first; the slower
+            # memory fallback (policy_fallback) is for the measurement after that, or where nothing can be released.
+            from .policy_fallback import held
+            own_first = bool(state and environment.get(ENV) and not (attempt and not trimmed))
             try:
-                selected = choose(hardware, **options)
+                with held() if own_first else nullcontext():
+                    selected = choose(hardware, **options)
             except ResourceBudgetError as estimate:
                 details = estimate.details
                 cache_cannot_resolve = (attempt or not state or not environment.get(ENV) or
@@ -361,7 +416,8 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
                     raise
                 budget = details['gpu_available_bytes'] - details['gpu_reserve_bytes']
                 gap = (details['gpu_minimum_bytes'] - budget) / budget if budget > 0 else float('inf')
-                selected = choose(hardware, **options, allow_capacity_trial=True)
+                with held() if own_first else nullcontext():
+                    selected = choose(hardware, **options, allow_capacity_trial=True)
                 row.update(capacity_trial=True, capacity_gap=gap, resource_error=details)
             row['status'] = 'admitted'
             profile = selected.legacy_profile()
@@ -997,6 +1053,7 @@ def _run(args):
     def interrupted(signum, frame):
         raise KeyboardInterrupt(f'Request interrupted by signal {signum}')
     previous = processes.termination_handler(interrupted)
+    take_token = None
     try:
         from .sleep_guard import awake
         with runtime_lock() as descriptor, awake():
@@ -1308,6 +1365,12 @@ def _run(args):
                 print(json.dumps(dict(event='latent_upscaler_prepare')), flush=True)
                 upscaler_checkpoint = str(ensure_checkpoint())
             if not args.profile:
+                # How much other programs' memory pays back here: what the last request of this size on this machine
+                # measured (policy.memory_take_cap). It holds for this request's replans and ends with it (finally).
+                from . import policy as take_policy
+                take_token = take_policy._TAKE_EVIDENCE.set(take_policy.take_evidence(
+                    history.observations(identity=resource_identity, limit=64, include_details=False),
+                    canvas['width'], canvas['height'], canvas['frames']))
                 # Encoding can take minutes; always recheck current free memory,
                 # even before any optimization has been saved.
                 hardware, resident_credit, live = automatic_profile(args, canvas, stage='after-encoding',
@@ -1320,6 +1383,12 @@ def _run(args):
                 if report['low_memory_mode']:
                     # Slower than usual but bounded; the panel says so while it runs.
                     print(json.dumps(dict(event='low_memory_mode', **report['low_memory_mode'])), flush=True)
+                from .policy_fallback import taken_bytes
+                taken = taken_bytes(profile)
+                if taken is not None:
+                    # Refused for want of RAM, and run at its size by counting memory the system pages out of other
+                    # programs: slower than usual (policy_fallback).
+                    report['memory_fallback'] = dict(ram_taken_bytes=taken)
             from .prediction import predict
             from .prediction_ui import show as show_prediction, errors as prediction_errors
             condition_hash = tuning.digest(condition)
@@ -1370,6 +1439,9 @@ def _run(args):
                                                   if k not in ('engine', 'decoder')})
                         if 'commit_gpu_limit_bytes' not in live.get('policy', {}):
                             selected['policy'].pop('commit_gpu_limit_bytes', None)
+                        if 'ram_taken_bytes' not in live.get('policy', {}):
+                            # Planned without taking now (a retry after paging, policy.memory_take_off).
+                            selected['policy'].pop('ram_taken_bytes', None)
                 report['resource_prediction'] = predict(observations, resource_identity, selected, canvas, text_tokens=tokens)
                 show_prediction(report['resource_prediction'])
             def validate(metrics, telemetry, selected):
@@ -1434,6 +1506,16 @@ def _run(args):
             def launch(selected, attempt):
                 nonlocal preview_pass
                 selected_env = inference_environment(engine_env, selected['inference_ram_budget_gb'] * 1e9)
+                if selected.get('portable'):
+                    # Builds nothing on this computer (local_build), whether or not its record could be written.
+                    from .local_build import ENV
+                    selected_env = dict(selected_env, **{ENV: '1'})
+                    if not profile.get('portable'):
+                        # The try that switched within this video goes to a fresh worker: the resident one tried the
+                        # kernels a moment ago. Later videos start on the route and keep the resident worker (its
+                        # engine is kept apart by resident_models.engine_parts).
+                        from .resident_process import ENV as RESIDENT
+                        selected_env.pop(RESIDENT, None)
                 if continuation is not None:
                     from .continuation import ADALN_TASK, ANCHOR_ADALN_TASK
                     selected['engine'] = dict(selected['engine'],
@@ -1515,6 +1597,14 @@ def _run(args):
                 print(json.dumps({'event': 'decode_resume' if resume_decode else 'video_start', 'resource_attempt': attempt,
                                   'engine': selected['engine'], 'decoder': selected['decoder'],
                                   'epoch': time.time()}), flush=True)
+                from .policy_fallback import taken_bytes
+                from .paging_guard import PagingGuard, PagingStop
+                fallback = report.get('memory_fallback') is not None or taken_bytes(selected) is not None
+                # A run that took other programs' memory by default (policy.memory_take) is watched too; stopped, it is
+                # run again planned without taking (adaptive.next_placement), where a fallback run is refused.
+                took = (selected.get('policy') or {}).get('ram_taken_bytes') if not fallback else None
+                took = took if type(took) is int and took > 0 else None
+                guarded = fallback or took is not None
                 try:
                     telemetry = child([sys.executable, '-m', 'freevideo_engine.worker', '--request', str(request_path)],
                         selected_env, descriptor, destination.with_suffix('.engine.log'),
@@ -1523,8 +1613,13 @@ def _run(args):
                         minimum_available_bytes=inference_emergency_floor(selected['inference_ram_budget_gb'] * 1e9,
                             getattr(args, 'ram_reserve_gib', None)),
                         gpu=resource_identity['gpu']['uuid'],
-                        on_start=lambda pid: history.attach_worker(attempt, pid, phase='video'))
+                        on_start=lambda pid: history.attach_worker(attempt, pid, phase='video'),
+                        paging_guard=PagingGuard(headroom=fallback) if guarded else None)
                 except BaseException as error:
+                    if isinstance(error, PagingStop) and took is not None:
+                        error.details['memory_take'] = took
+                    elif isinstance(error, PagingStop):
+                        error.name_alternatives(paging_alternatives(canvas, selected))
                     try:
                         error.metrics = json.loads(destination.with_suffix('.engine.json').read_text(encoding='utf-8'))
                     except (OSError, ValueError):
@@ -1599,7 +1694,12 @@ def _run(args):
                     except OSError:
                         pass
                 return str(retained)
+            take_off = []
             def retry(index, row, selected, decision):
+                if decision.get('memory_take_off') and not take_off:
+                    # Planned without taking for the rest of this request: the retry's budgets (forecast) too.
+                    from .policy import memory_take_off
+                    take_off.append(memory_take_off())
                 retry_state = dict(attempt=index + 2, max_attempts=getattr(args, 'resource_retries', 2) + 1,
                                    failed_phase=row.get('phase'), kind=row['failure']['kind'],
                                    reuse_sampling=resume_decode is not None,
@@ -1623,12 +1723,22 @@ def _run(args):
                                              reuse_first_pass=resume_decode is None and resume_refine is not None)
                 persist()
                 print(json.dumps(dict(event='run_resumed', **report['resumed_run'])), flush=True)
-            report['video'], report['resources'], profile = execute_attempts(
-                history, resource_identity, profile, canvas, launch,
-                validate=validate, prepare=forecast,
-                archive=archive, report=report, persist=persist, on_retry=retry,
-                automatic=not args.profile or getattr(args, 'recover_placement', False),
-                max_retries=getattr(args, 'resource_retries', 2))
+            from .local_build import portable_profile
+            profile = portable_profile(profile)
+            try:
+                report['video'], report['resources'], profile = execute_attempts(
+                    history, resource_identity, profile, canvas, launch,
+                    validate=validate, prepare=forecast,
+                    archive=archive, report=report, persist=persist, on_retry=retry,
+                    automatic=not args.profile or getattr(args, 'recover_placement', False),
+                    max_retries=getattr(args, 'resource_retries', 2))
+            finally:
+                if take_off:
+                    from .policy import memory_take_on
+                    memory_take_on(take_off[0])
+            if profile.get('portable'):
+                # Made without modules built on this computer (local_build): the result says so once, the report names the route.
+                report['compat_route'] = 'no-local-build'
             report['gpu_card'] = {**report['gpu_card'], **(report['video'].get('gpu_card') or {})}
             if continuation is not None:
                 report['continuation']['audio_lead_in_samples'] = report['video'].get('continuation', {}).get(
@@ -1642,6 +1752,16 @@ def _run(args):
             if keeps_source_audio(media):
                 # A preview gets the guide clip's sound too; its upscale reads the retained first pass, not this MP4.
                 keep_source_audio(destination, media, report, canvas=canvas)
+            try:
+                from .slow_cause import for_report
+                # What mainly slowed this request, from its own step readings (the page's "mostly slowed by").
+                import platform
+                import psutil
+                report.update(for_report(report['video'], destination.with_suffix('.engine.gpu.csv'),
+                                         system=platform.system(), ram_total=psutil.virtual_memory().total,
+                                         profile=report.get('profile'), planning=report.get('resource_planning')))
+            except Exception:   # noqa: BLE001
+                pass
             report['success'] = True
     except BaseException as error:
         from .diagnostic_resources import exception_details
@@ -1658,6 +1778,9 @@ def _run(args):
         raise
     finally:
         processes.restore_handlers(previous)
+        if take_token is not None:
+            from .policy import _TAKE_EVIDENCE
+            _TAKE_EVIDENCE.reset(take_token)
         report['request_seconds'] = time.perf_counter() - started
         receipts = cache_receipts(report)
         if receipts:

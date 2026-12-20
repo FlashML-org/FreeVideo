@@ -42,6 +42,8 @@ KEYS = {
     # Settings · Canvas (app/src/canvas/prefs.ts): the pointing device (automatic, mouse, trackpad), what a mouse's wheel does (zoom or pan) and the background
     # drawn behind the cards (dots, grid, none); one short word each.
     'freevideo.canvas.input': 1 * KB, 'freevideo.canvas.wheel': 1 * KB, 'freevideo.canvas.backdrop': 1 * KB,
+    # What a drag on the empty canvas does (select or pan), and whether its one notice (canvas/dragNotice.ts) has been said.
+    'freevideo.canvas.drag': 1 * KB, 'freevideo.canvas.dragNotice': 1 * KB,
     # The creation panel's draft (app/src/studio/keep): prompt and its versions, size, length, steps, LoRAs, media rows.
     'freevideo.app.studio_draft': 256 * KB,
     # The text of a problem report not sent yet (app/src/report): kept until it is sent or cleared.
@@ -57,6 +59,8 @@ KEYS = {
     # What the guide in Create and Edit has shown (app/src/guide/tours.tsx: chapter ids, a handful of short strings),
     # and whether the done reminder also tells the desktop (app/src/notify/done.ts: 'on' or 'off').
     'freevideo.app.guide': 16 * KB, 'freevideo.app.done_notify': 1 * KB,
+    # The Performance slider (app/src/queue/performance.ts, freevideo_engine/performance.py): '50' to '100'.
+    'freevideo.performance': 1 * KB,
     # The version this installation last started with (app/src/guide/cardBudget.ts): {schema: 1, version}. It decides whether
     # this start is the first after an update, which shows no guide card.
     'freevideo.app.guide-start': 1 * KB,
@@ -73,6 +77,8 @@ KEYS = {
     'freevideo.canvas.notes': 1 * KB,
     # Set once the canvas has said how a box is drawn over several cards (app/src/multiselect/later.tsx): '1'.
     'freevideo.canvas.box-hint': 1 * KB,
+    # The before-generating clean hint's switch (app/src/queue/cleanHint.ts): 'on' or 'off' ("don't show again").
+    'freevideo.cleanup.hint': 1 * KB,
     'freevideo.feedback-draft': 64 * KB,
 }
 # Keys whose values name files without keeping them (private_refs: a deleted file may still go, and leaves the creation

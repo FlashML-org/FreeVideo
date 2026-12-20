@@ -6,15 +6,23 @@ import time
 from .system import windows
 
 
-def release_freed_heap():
+def release_freed_heap(collect=True):
     """Return freed heap pages to the OS; glibc keeps them in the arena otherwise.
 
     Loading a checkpoint one converted tensor at a time frees every read buffer,
     but the allocator keeps those pages as anonymous memory, about half of the
     bytes uploaded. Elsewhere (Windows, musl, macOS) there is nothing to trim.
+
+    `collect=False` skips the full garbage collection. A loader that drops each
+    buffer by reference count leaves no cycle for it to find, and on a worker
+    heap of half a million objects each pass took about 0.12 s. A decoder load
+    makes 17 to 21 such passes depending on its placement (17 of a generation's
+    50 in the measured run); the 21 of the timed load made it 15.4 s against
+    12.9 s without (ABBA, same tensors bitwise).
     """
-    import gc
-    gc.collect()
+    if collect:
+        import gc
+        gc.collect()
     if sys.platform != 'linux':
         return False
     try:

@@ -5,10 +5,16 @@ export const cn = isChinese();
 export const t = translator(cn);
 export const INSTALLED_HINT = ['Already installed. To reinstall, click Check installation first.', '已装好。要重装，请先点“检查安装”。'];
 export const gib = n => Number.isFinite(n) ? (n / 2 ** 30).toFixed(1) + " GB" : "—";
-// Plan sizes pick their unit, so a few-MB repair does not read as "0.0 GB".
-// The cut-offs sit where rounding would print 1024.0 MB or 1024 KB, so those carry to the next unit.
-export const bytesText = n => !(n > 0 && n < 1023.95 * 2 ** 20) ? gib(n)
-    : n >= 1023.5 * 2 ** 10 ? (n / 2 ** 20).toFixed(1) + " MB" : Math.max(1, Math.round(n / 2 ** 10)) + " KB";
+// Download and disk sizes in decimal units (1 GB = 1e9 bytes), as every download size on the site (交互官 12-19: downloads
+// and disks decimal, only memory in the binary units the system shows); the app's settings/sizes.ts decimalSize: GB with
+// one decimal from 999.5 MB, whole MB below.
+export const decimalText = n => { const b = Number.isFinite(n) && n > 0 ? n : 0;
+    return b >= 999.5e6 ? (b / 1e9).toFixed(1) + " GB" : Math.round(b / 1e6) + " MB"; };
+// Disk sizes with a finer unit (storage, Recently deleted), decimal as well: KB below 1 MB, MB and GB with one decimal,
+// so a few-MB file does not read as "0.0 GB". The cut-offs sit where rounding would print 1000.0 MB or 1000 KB, so those
+// carry to the next unit.
+export const bytesText = n => !(n > 0 && n < 999.95e6) ? (Number.isFinite(n) ? (n / 1e9).toFixed(1) + " GB" : "—")
+    : n >= 999.5e3 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";
 const SPEED_TEST_FAILED = 'The speed test did not finish. Click "Test source speeds".';
 const BUSY_LOCK = /using this installation\/GPU lock/;
 const BUSY_TEXT = ['FreeVideo is busy with another task. Try again when it finishes. If nothing else is running, close duplicate FreeVideo instances, then try again.',

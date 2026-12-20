@@ -237,9 +237,9 @@ export function packView(info, t) {
 // unexpectedly.
 const LOST_ENGINE = {
     engine_restarted: {
-        memory: [["The system closed FreeVideo, most likely because the computer ran out of memory. FreeVideo has restarted.", "FreeVideo 被系统关闭，很可能是因为电脑内存不足。FreeVideo 已重新启动。"], ["Use a smaller size, or close other programs that use memory, then generate again.", "请缩小尺寸，或关闭其他占用内存的程序后重新生成。"]],
+        memory: [["The system closed FreeVideo, possibly because the computer ran out of memory. FreeVideo has restarted.", "FreeVideo 被系统关闭，可能是因为电脑内存不足。FreeVideo 已重新启动。"], ["Use a smaller size, then generate again.", "请缩小尺寸后重新生成。"]],
         // The count rose, but the system's reason is not known: "possibly".
-        memory_maybe: [["The system ended FreeVideo, possibly because the computer ran out of memory. FreeVideo has restarted.", "FreeVideo 被系统结束，可能是因为电脑内存不足。FreeVideo 已重新启动。"], ["Use a smaller size, or close other programs that use memory, then generate again.", "请缩小尺寸，或关闭其他占用内存的程序后重新生成。"]],
+        memory_maybe: [["The system closed FreeVideo, possibly because the computer ran out of memory. FreeVideo has restarted.", "FreeVideo 被系统关闭，可能是因为电脑内存不足。FreeVideo 已重新启动。"], ["Use a smaller size, then generate again.", "请缩小尺寸后重新生成。"]],
         ended: [["The system or another program ended FreeVideo. It has restarted.", "FreeVideo 被系统或其他程序结束，已重新启动。"], ["Generate again.", "请重新生成。"]],
         crashed: [["FreeVideo crashed. It has restarted.", "FreeVideo 意外崩溃，已重新启动。"], ["Generate again. If it happens again, choose \"Report a problem\".", "请重新生成。再次出现时，请点击“提交问题”。"]],
         unknown: [["FreeVideo quit unexpectedly. It has restarted.", "FreeVideo 意外退出，已重新启动。"], ["Generate again. If it happens again, choose \"Report a problem\".", "请重新生成。再次出现时，请点击“提交问题”。"]],
@@ -261,6 +261,10 @@ export function lostEngineText(code, cause, t) {
 export const WAITING_TEXT = {status: ["Lost the connection to FreeVideo. Waiting for it to come back…", "与 FreeVideo 的连接中断，正在等待恢复…"], stop: ["Stop waiting", "停止等待"],
     short: ["Reconnecting…", "等待恢复连接…"]};
 
+/** Whether a picture's failure is about this computer's memory, where a clean up can help (not a Mac below 16 GB). */
+export const memoryFailure = (code, info) => code === 'no_memory'
+    || (code === 'engine_restarted' && ['memory', 'memory_maybe'].includes(info?.cause));
+
 export function imageGenError(code, info, t) {
     const lost = lostEngineText(code, info?.cause, t);
     if (lost) return lost.join(t(' ', ''));
@@ -271,8 +275,8 @@ export function imageGenError(code, info, t) {
         too_many_loras: ['Use at most 32 LoRAs per image.', '一张图片最多使用 32 个 LoRA，请减少数量。'],
         lora_not_found: ['The LoRA file could not be found. Choose it again.', 'LoRA 文件找不到，请重新选择。'],
         invalid_lora_model: ['This LoRA cannot be used for images. Choose another one.', '此 LoRA 不适用于图片生成，请换一个。'],
-        no_memory: ['Not enough GPU memory to generate this image. Close other apps using the GPU, then try again.',
-            '显存不足，无法生成这张图。请关闭其他占用显卡的程序后重试。'],
+        no_memory: ['Not enough GPU memory to generate this image. Try again.',
+            '显存不足，无法生成这张图。请重试。'],
         busy_video: ['A video is generating. Try again when it finishes.', '视频正在生成，完成后再试。'],
         busy: ['Another image task is running. Wait for it to finish, then try again.', '还有图片任务在进行，完成后再试。'],
         model_unavailable: ['The chosen image model needs an NVIDIA graphics card, which this computer does not have. Use Qwen-Image 2.1 instead.', '所选的图片模型需要 NVIDIA 显卡，这台电脑没有。请改用 Qwen-Image 2.1。'],
@@ -309,21 +313,26 @@ export function imageGenError(code, info, t) {
     const say = (en, zh, values) => t(...memoryWords([en, zh, values], info?.unified)) + (fact ? t(' ', '') + fact : '');
     if (code === 'pack_missing') return imagePackUnavailableMessage(info, t);
     if (code === 'no_memory' && info?.memory === 'host')
-        return t('Not enough virtual memory to load the image model. Close other apps, or increase virtual memory in system settings, then try again.',
-            '虚拟内存不足，无法载入图像模型。请关闭其他程序，或在系统设置中调大虚拟内存，然后重试。');
+        return t('The Windows paging file is too small to load the image model. To make the paging file larger: search the Start menu for “Advanced system settings”, open Performance › Settings › Advanced › Virtual memory › Change, choose “System managed size”, then restart the computer.',
+            'Windows 的分页文件太小，无法载入图像模型。如需调大分页文件：在开始菜单搜索“高级系统设置”，依次打开“性能”的“设置”、“高级”、“虚拟内存”的“更改”，选“系统管理的大小”，然后重启电脑。');
     if (code === 'no_memory') {
         // Where it ran out decides what helps: the reference pictures are read at a fixed size,
         // so a smaller canvas does not change that stage.
         const stage = info?.stage, size = info?.fitted;
         if (stage === 'encode')
-            return say('Not enough GPU memory to load the reference images. Use fewer reference images, or close other apps using the GPU, then try again.',
-                '显存不足，无法载入参考图。请减少参考图，或关闭其他占用显卡的程序后重试。');
+            return say('Not enough GPU memory to load the reference images. Use fewer reference images, then try again.',
+                '显存不足，无法载入参考图。请减少参考图后重试。');
+        // With the Clean up key next to the card (info.clean), the action names it first.
         if (stage === 'load' || stage === 'text')
-            return say('Not enough GPU memory to load the model. Close other apps using the GPU, then try again.',
-                '显存不足，无法载入模型。请关闭其他占用显卡的程序后重试。');
+            return info?.clean ? say('Not enough GPU memory to load the model. Click "Clean up" first, then click "Retry".',
+                '显存不足，无法载入模型。请先点“一键清理”，再点“重试”。')
+                : say('Not enough GPU memory to load the model. Try again.',
+                    '显存不足，无法载入模型。请重试。');
         if (size?.width && size?.height)
-            return say('Not enough GPU memory, even at {width}\u00a0×\u00a0{height}. Close other apps using the GPU, then try again.',
-                '显存不足，{width}\u00a0×\u00a0{height} 也无法生成。请关闭其他占用显卡的程序后重试。', { width: size.width, height: size.height });
+            return info?.clean ? say('Not enough GPU memory, even at {width}\u00a0×\u00a0{height}. Click "Clean up" first, then click "Retry".',
+                '显存不足，{width}\u00a0×\u00a0{height} 也无法生成。请先点“一键清理”，再点“重试”。', { width: size.width, height: size.height })
+                : say('Not enough GPU memory, even at {width}\u00a0×\u00a0{height}. Try again.',
+                    '显存不足，{width}\u00a0×\u00a0{height} 也无法生成。请重试。', { width: size.width, height: size.height });
         // Refused before it started: what it needs and what is free, in digits that cannot read the same (the need rounds up, the free
         // memory down). The size does not change the need, so the way out is memory or fewer reference images. Not on a Mac: its
         // budget is half the machine's memory, not a free figure.
@@ -331,11 +340,16 @@ export function imageGenError(code, info, t) {
         if (!info?.unified && Number.isFinite(need?.need_bytes) && Number.isFinite(need?.free_bytes) && need.free_bytes >= 0 && need.need_bytes > need.free_bytes) {
             const GIB = 2 ** 30, values = {need: (Math.ceil(need.need_bytes / GIB * 10) / 10).toFixed(1), free: (Math.floor(need.free_bytes / GIB * 10) / 10).toFixed(1)};
             return need.references > 0
-                ? say('Not enough GPU memory: this image needs about {need} GB, and {free} GB is free. Close other apps using the GPU, or use fewer reference images, then try again.',
-                    '显存不足：生成这张图需要约 {need} GB，当前可用 {free} GB。请关闭其他占用显卡的程序，或减少参考图后重试。', values)
-                : say('Not enough GPU memory: this image needs about {need} GB, and {free} GB is free. Close other apps using the GPU, then try again.',
-                    '显存不足：生成这张图需要约 {need} GB，当前可用 {free} GB。请关闭其他占用显卡的程序后重试。', values);
+                ? say('Not enough GPU memory: this image needs about {need} GB, and {free} GB is free. Use fewer reference images, then try again.',
+                    '显存不足：生成这张图需要约 {need} GB，当前可用 {free} GB。请减少参考图后重试。', values)
+                : info?.clean ? say('Not enough GPU memory: this image needs about {need} GB, and {free} GB is free. Click "Clean up" first, then click "Retry".',
+                    '显存不足：生成这张图需要约 {need} GB，当前可用 {free} GB。请先点“一键清理”，再点“重试”。', values)
+                : say('Not enough GPU memory: this image needs about {need} GB, and {free} GB is free. Try again.',
+                    '显存不足：生成这张图需要约 {need} GB，当前可用 {free} GB。请重试。', values);
         }
+        if (info?.clean)
+            return say('Not enough GPU memory to generate this image. Click "Clean up" first, then click "Retry".',
+                '显存不足，无法生成这张图。请先点“一键清理”，再点“重试”。');
     }
     const known = Object.hasOwn(reasons, code) ? code : 'generation_failed';
     // An unnamed error still says which step it stopped at; a page with its own

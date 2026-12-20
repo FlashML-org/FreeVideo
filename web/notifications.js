@@ -267,7 +267,7 @@ function liveItems() {
         fraction: Number.isFinite(row.percent) ? row.percent : null, state: row.status === 'queued' ? t('Waiting', '排队中') : row.status === 'cancelling' ? t('Stopping', '正在停止') : t('Generating', '生成中')}));
     for (const [id, item] of Object.entries(installs)) {
         if (item.state !== 'running') continue;
-        const gb = bytes => (bytes / 2 ** 30).toFixed(1);
+        const gb = bytes => (bytes / 1e9).toFixed(1);   // decimal, as every download and disk size
         items.push({type: 'install', id, title: t('Installing {label}', '正在安装 {label}', { label: item.label }), fraction: item.total ? Math.min(1, item.done / item.total) : null,
             state: item.paused ? t('Paused while a video generates', '视频生成中，已暂停') : item.total ? `${gb(item.done)} / ${gb(item.total)} GB` : t('Downloading', '正在下载')});
     }

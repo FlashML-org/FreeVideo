@@ -178,6 +178,8 @@ class MusicQueue:
 
     def _view(self, job):
         value = {key: job[key] for key in ('id', 'state', 'phase', 'fraction', 'reason', 'result')}
+        if job['state'] == 'failed' and job.get('log_mark') is not None:
+            value['log_mark'] = job['log_mark']   # where the engine log ended at the failure (engine_log), for its report
         # Composing reports no steps; the page shows time instead, from how long it took here last time.
         if job['state'] == 'running' and job['phase'] == 'composing' and job['began'] is not None:
             value['elapsed'] = round(self.clock() - job['began'], 1)
@@ -280,7 +282,8 @@ class MusicQueue:
                         if code not in REASONS:
                             logging.warning('[FreeVideo] Editor music failed', exc_info=error)
                             code = _disk_or_network_reason(error) or 'music_failed'
-                        job.update(state='failed', phase=None, reason=code)
+                        from . import engine_log
+                        job.update(state='failed', phase=None, reason=code, log_mark=engine_log.mark())
                 if not isinstance(error, Exception):
                     raise
 

@@ -18,6 +18,12 @@ GROUP = 256
 _H16 = {}
 
 
+def portable():
+    """A computer that refuses modules built on it (Smart App Control, #1373): run the same arithmetic in PyTorch alone."""
+    from .local_build import refused
+    return refused()
+
+
 def hadamard16(device):
     """H4 (x) H4 / 4 with H4 = [[1,1,1,-1],[1,1,-1,1],[1,-1,1,1],[-1,1,1,1]] (FP32)."""
     key = str(device)
@@ -58,6 +64,9 @@ def _rotate_quantize(X, Q, S, H, M, K: tl.constexpr, SX, BM: tl.constexpr):
 
 def rotate_quantize(value):
     """[..., K] BF16/FP16 -> (int8 [M, K], FP32 [M] row scales) after the ConvRot rotation."""
+    if portable():
+        from .int8_torch import rotate_quantize as rotate_quantize_torch
+        return rotate_quantize_torch(value)
     rows = value.reshape(-1, value.shape[-1])
     if rows.stride(-1) != 1:
         rows = rows.contiguous()
@@ -112,6 +121,9 @@ def _matmul(A, W, SA, SW, B, O, M, N, K: tl.constexpr, SAM, SWN, SOM, ROWS,
 
 def matmul(quantized, weight, weight_scale, bias=None, out_dtype=torch.bfloat16):
     """(int8 [M, K], FP32 [M]) x int8 [N, K] rows with FP32 [N] scales -> out_dtype [M, N]."""
+    if portable():
+        from .int8_torch import matmul as matmul_torch
+        return matmul_torch(quantized, weight, weight_scale, bias, out_dtype)
     values, scales = quantized
     m, k = values.shape
     n, weight_k = weight.shape

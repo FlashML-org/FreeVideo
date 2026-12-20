@@ -15,13 +15,13 @@ _loading = threading.RLock()
 
 def load(name):
     with _loading:
-        try:
+        beside = Path(__file__).resolve().parents[1] / (name + '.py')
+        if name in sys.modules or not beside.is_file():
             # Gives one already loaded, after waiting if another thread is in the middle of an ordinary import of it.
             return importlib.import_module(name)
-        except ModuleNotFoundError as error:
-            if error.name != name:
-                raise
-        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parents[1] / (name + '.py'))
+        # By its place, not through sys.path: in a person's own ComfyUI another node's folder may hold a file of the same
+        # name, and these modules decide whose signature counts.
+        spec = importlib.util.spec_from_file_location(name, beside)
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         try:

@@ -1,5 +1,5 @@
 import {chatData, chatPoller, chatDelay, chatReadRequest, emptyChat, chatMerge, chatEntries, newId, messageTooLong} from './chat_data.js';
-import {phoneText, phoneFailure, jobGroups, mergePhoneJobs, retryWords, queueWords, remainingWords, mediaPath, saveVideo, applyPhoneChain, phonePartWords, phoneJobKey} from './phone_model.js';
+import {phoneText, phoneFailure, notConnected, jobGroups, mergePhoneJobs, retryWords, queueWords, remainingWords, mediaPath, saveVideo, applyPhoneChain, phonePartWords, phoneJobKey} from './phone_model.js';
 import {wordmark} from './wordmark.js';
 import {applyPreviewStyle, previewStyle, hintWanted, markHintSeen, onPreviewStyle} from './preview_style.js';
 import { skin } from './glass/library.js';
@@ -26,11 +26,7 @@ const sheet = el('div', 'phone-sheet'), sheetPanel = el('section', 'phone-sheet-
 const clock = seconds => { const d = new Date(Number(seconds) * 1000); if (!Number.isFinite(d.getTime()) || !seconds) return ''; const now = new Date(); return d.toDateString() === now.toDateString() ? d.toLocaleTimeString(t('en-US', 'zh-CN'), {hour: '2-digit', minute: '2-digit', hour12: false}) : d.toLocaleDateString(t('en-US', 'zh-CN'), {month: 'long', day: 'numeric'}); };
 function closeSheet() { sheet.hidden = true; chatsButton.setAttribute('aria-expanded', 'false'); chatsButton.focus(); }
 function renderSheet() {
-    const fresh = button('phone-sheet-new', t('New chat', '新对话'), async () => {
-        fresh.disabled = true;
-        try { const data = await json(await dataLayer.create()); if (!data.session) throw new Error(); closeSheet(); choose(data.session); }
-        catch (error) { closeSheet(); notice(phoneFailure(error, t, ['start a new chat', '新建对话']), true); }
-    });
+    const fresh = button('phone-sheet-new', t('New chat', '新对话'), async () => { fresh.disabled = true; await newChat(); });
     const list = el('ul', 'phone-sheet-list');
     for (const row of convRows.some(row => row.id === convCurrent) || !convCurrent ? convRows : [{id: convCurrent}, ...convRows]) {
         const item = button('phone-sheet-row', '', () => { closeSheet(); if (row.id !== convCurrent) choose(row.id); });
@@ -41,6 +37,15 @@ function renderSheet() {
     }
     const grip = el('div', 'phone-sheet-grip'); grip.setAttribute('aria-hidden', 'true');
     sheetPanel.replaceChildren(grip, fresh, list);
+}
+async function newChat() {
+    try { const data = await json(await dataLayer.create()); if (!data.session) throw new Error(); if (!sheet.hidden) closeSheet(); choose(data.session); }
+    catch (error) {
+        if (!sheet.hidden) closeSheet();
+        // No assistant on the computer: "Retry" starts the new chat again once it is connected.
+        if (notConnected(error)) notice(phoneFailure(error, t, ['start a new chat', '新建对话']), false, () => { notice(); void newChat(); }, true);
+        else notice(phoneFailure(error, t, ['start a new chat', '新建对话']), true);
+    }
 }
 function openSheet() { renderSheet(); sheet.hidden = false; chatsButton.setAttribute('aria-expanded', 'true'); sheetPanel.querySelector('button').focus(); }
 top.append(wordmark(), chatsButton);
@@ -68,7 +73,17 @@ const enter = button('phone-primary', t('Open', '进入'), () => pw.requestSubmi
 field.append(password, eye); pwError.hidden = true; pwError.setAttribute('role', 'alert'); pw.append(wordmark(), el('h1', '', t('Enter password', '输入密码')), field, pwError, enter); pw.hidden = true;
 root.append(top, offline, main, warning, compose, viewer, toast, tabs, pw, sheet);
 // A failed request (`report`: true) ends with the ask to send the report and "Report a problem".
-function notice(text = '', report = false) { warning.textContent = text; warning.hidden = !text; if (text && report) warning.append(...reportEntry(text)); }
+// retry: a "Retry" key after the sentence (nothing failed on the computer, so no report is asked for).
+// untilAgent: the same retry also runs by itself once the computer's assistant is connected (read on every poll); if it
+// is refused again, it waits for the next time the assistant connects, as the sentence says.
+let whenAgent = null, agentAway = false;
+function notice(text = '', report = false, retry = null, untilAgent = false) {
+    whenAgent = untilAgent && retry ? retry : null; agentAway = false;
+    warning.textContent = text; warning.hidden = !text;
+    if (text && report) warning.append(...reportEntry(text));
+    // On a line of its own under the sentence, as "Report a problem" is.
+    if (text && retry) warning.append(document.createElement('br'), button('phone-quiet', t('Retry', '重试'), retry));
+}
 // The ask line and "Report a problem" (it opens the feedback form with the sentence in it) under a failed request.
 const reportEntry = message => [Object.assign(reportAskElement(t, 'span'), {className: 'fv-issue-ask phone-caption'}), button('phone-quiet', t('Report a problem', '提交问题'), () => globalThis.open?.(feedbackFormURL({where: 'Phone', message}), '_blank', 'noopener'))];
 function connection(ok) { offline.hidden = ok || locked; }
@@ -127,7 +142,7 @@ function renderShell() {
     chatTab.setAttribute('aria-selected', String(tab === 'chat')); jobsTab.setAttribute('aria-selected', String(tab === 'jobs'));
 }
 function show(value) { if (!result) scrollPositions[tab] = main.scrollTop; viewer.querySelector('video')?.pause(); result = null; top.replaceChildren(wordmark(), chatsButton); tab = value; renderShell(); if (value === 'jobs') renderJobs(); main.scrollTop = scrollPositions[value]; }
-function choose(session) { drafts.set(selected ?? chat.session, input.value); selected = session; revision++; chat = emptyChat(); input.value = drafts.get(session) || ''; lastSend = null; rows.clear(); log.replaceChildren(); grow(); poller.poll(); }
+function choose(session) { whenAgent = null; drafts.set(selected ?? chat.session, input.value); selected = session; revision++; chat = emptyChat(); input.value = drafts.get(session) || ''; lastSend = null; rows.clear(); log.replaceChildren(); grow(); poller.poll(); }
 function grow() { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 134)}px`; send.disabled = sending || !input.value.trim(); }
 input.oninput = () => { if (lastSend?.text !== input.value.trim()) lastSend = null; grow(); notice(); };
 input.onkeydown = event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); compose.requestSubmit(); } };
@@ -144,7 +159,11 @@ compose.onsubmit = async event => {
         if (!response.ok) throw Object.assign(new Error(), {status: response.status, data: await response.json().catch(() => null)});
         if (version === revision && input.value.trim() === text) { input.value = ''; lastSend = null; }
         await poller.poll();
-    } catch (error) { notice(phoneFailure(error, t, ['send', '发送']), true); }
+    } catch (error) {
+        // No assistant on the computer: the words stay in the box and "Retry" sends them once it is connected.
+        if (notConnected(error)) notice(phoneFailure(error, t, ['send', '发送']), false, () => compose.requestSubmit(), true);
+        else notice(phoneFailure(error, t, ['send', '发送']), true);
+    }
     finally { sending = false; grow(); }
 };
 // Large previews play their strip forward as a loop, 4 to 8 frames a second over the video's length. The position
@@ -320,6 +339,11 @@ async function refresh() {
         if (stopped || version !== revision) return;
         for (const job of Object.values(jobs)) if (job.status === 'succeeded' && previous[job.id] && ['running', 'queued', 'waiting', 'cancelling'].includes(previous[job.id].status)) completed(job);
         connection(true); renderChat(); if (tab === 'jobs') renderJobs();
+        // A message or new chat held for the assistant goes as soon as the computer's assistant is connected.
+        // It goes when a read sees the assistant connected after one that saw it away, so a computer whose two answers
+        // disagree (the chat refused, the state says connected) is not asked again on every read; "Retry" still sends.
+        if (whenAgent && now.agent?.connected !== true) agentAway = true;
+        else if (whenAgent && agentAway) { const run = whenAgent; whenAgent = null; run(); }
         const response = await dataLayer.list();
         if (response.ok) { const list = await response.json(); if (version !== revision || stopped) return; convRows = list.conversations || []; convCurrent = selected || chat.session || list.here || ''; if (!sheet.hidden) renderSheet(); }
     } catch { if (!stopped) connection(false); }

@@ -502,6 +502,22 @@ def register():
             'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
             'Content-Disposition': 'attachment; filename="FreeVideo-report-%s.json"' % time.strftime('%Y%m%d-%H%M%S')})
 
+    @server.routes.get('/freevideo/engine-log')
+    async def engine_log_excerpt(request):
+        # The log's lines for a report the page makes (engine_log): to a page on this computer only, as the launcher's export.
+        from .agent import access
+        from .agent.jobs import JobError
+        try:
+            access.check(request, local=True)
+        except JobError:
+            raise web.HTTPForbidden(text='') from None
+        upto = request.query.get('upto', '')
+        from . import engine_log
+        value = await asyncio.to_thread(engine_log.excerpt, int(upto) if upto.isdigit() and len(upto) < 16 else None)
+        if value is None:
+            raise web.HTTPNotFound(text='')
+        return web.json_response(value, headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+
     @server.routes.get('/freevideo/frame-preview/{report_id}')
     async def frame_preview(request):
         try:

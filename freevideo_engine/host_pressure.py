@@ -14,6 +14,8 @@
 - `page_file`: the page file's current size and, where the platform says, how far it may grow
   (`system_managed`, `max_bytes`). On Linux the swap total and free.
 - `memory_pressure_avg10`: Linux PSI `some avg10`, the share of the last 10 s some task waited on memory.
+- `memory_pressure_full_avg10`: Linux PSI `full avg10`, the share of the last 10 s every task waited on memory.
+- `memory_pressure_level`: macOS kernel memory pressure (1 normal, 2 warning, 4 critical).
 
 Nothing here needs admin rights. Every reader returns what it could read and never raises.
 """
@@ -74,9 +76,12 @@ def _linux():
     try:
         with open('/proc/pressure/memory', encoding='utf-8') as handle:
             for line in handle:
+                fields = dict(part.split('=', 1) for part in line.split()[1:] if '=' in part)
                 if line.startswith('some '):
-                    fields = dict(part.split('=', 1) for part in line.split()[1:] if '=' in part)
                     result['memory_pressure_avg10'] = float(fields['avg10'])
+                elif line.startswith('full '):
+                    # Every task waited on memory at once: the share of time the machine made no progress for it.
+                    result['memory_pressure_full_avg10'] = float(fields['avg10'])
     except (OSError, ValueError, KeyError):
         pass
     return result
@@ -201,6 +206,14 @@ def _mac():
             result['page_file'] = dict(current_bytes=size(sizes['total']), free_bytes=size(sizes['free']),
                                        system_managed=True, max_bytes=None)
     except (OSError, ValueError, KeyError, IndexError, ImportError):
+        pass
+    try:
+        from .macos_memory import paging_counters
+        counters = paging_counters()
+        result['swap_in_per_second'] = _rate('swapins', counters['swapins'], time.monotonic())
+        if counters['pressure_level'] is not None:
+            result['memory_pressure_level'] = counters['pressure_level']
+    except (OSError, RuntimeError, ValueError, KeyError, ImportError):
         pass
     return result
 

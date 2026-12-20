@@ -46,6 +46,12 @@ SHUTDOWN_REQUEST_SECONDS = .5
 # the limit. The log is no signal: importing Torch and its libraries can print nothing for minutes.
 START_WAIT_SECONDS = 180
 START_WAIT_LIMIT_SECONDS = 600
+# Each start of the page service carries a one-time token; its handshake (/freevideo/launcher) returns it, so the launcher
+# knows the answer is this start's and not another program's at the same address.
+START_TOKEN_ENV = 'FREEVIDEO_START_TOKEN'
+# Answers that are not this start's for this long (another program answers at the address, or something on the computer
+# breaks local connections): the service moves once to a free port; if that does not help either, the start ends.
+WRONG_ANSWER_SECONDS = 30
 SHUTDOWN_POLL_SECONDS = .1
 
 
@@ -275,13 +281,31 @@ def server_info(url):
 
 
 def no_answer_reason(error):
-    """A request's failure in a word: no answer in time, refused (nothing listens), or failed (anything else)."""
+    """A request's failure in a word: no answer in time, refused (nothing listens); or what answered in FreeVideo's
+    place (wrong_answer): an HTTP error (http_404), a connection broken at once (reset), a reply that is not JSON
+    (unreadable); failed for anything else."""
+    if isinstance(error, HTTPError):
+        return 'http_%d' % error.code
+    if isinstance(error, ValueError):
+        return 'unreadable'
     reason = getattr(error, 'reason', error)   # urllib wraps the socket error
     if isinstance(reason, (TimeoutError, socket.timeout)):
         return 'no_answer_in_time'
     if isinstance(reason, ConnectionRefusedError):
         return 'refused'
+    if isinstance(reason, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+        return 'reset'
     return 'failed'
+
+
+def wrong_answer(info, token):
+    """Whether this check was answered, but not by the start that carries `token`: another program at the address,
+    something breaking local connections, or a FreeVideo of another start. A start of a version without tokens is
+    not told apart."""
+    if info.get('status') == 'freevideo':
+        return bool(token) and info.get('start') is not None and info.get('start') != token
+    reason = str(info.get('reason') or '')
+    return info.get('status') == 'offline' and (reason.startswith('http_') or reason in ('reset', 'unreadable', 'not_freevideo'))
 
 
 def mismatched_paths(info, root, engine, source):
@@ -290,8 +314,10 @@ def mismatched_paths(info, root, engine, source):
             if not info.get(key) or resolved(info[key]) != resolved(path)]
 
 
-def start_check(info, root, engine, source):
+def start_check(info, root, engine, source, token=None):
     """One check of a starting ComfyUI, in words that name no folder (launch.json, the failure details)."""
+    if info.get('status') == 'freevideo' and wrong_answer(info, token):
+        return 'FreeVideo of another start answered'
     if info.get('status') == 'freevideo':
         try:
             keys = mismatched_paths(info, root, engine, source)
@@ -1497,8 +1523,9 @@ class Controller:
                     time.sleep(.5)
         raise RuntimeError(PAGE_PREPARE_FAILED % (kind, str(plain_error(failure)))) from failure
 
-    def _connect_pages(self):
-        """Open FreeVideo's own page service on the selected installation, or join the one already open on it."""
+    def _connect_pages(self, moved=False):
+        """Open FreeVideo's own page service on the selected installation, or join the one already open on it.
+        `moved`: this start already took another port because something else answered at the first one."""
         self.state = {key: value for key, value in self.state.items() if key not in ('moved_from', 'engine_exit')}
         if not self.selection or not (self.selection['ready'] or self.selection.get('page_only')):
             raise ValueError('Choose a completed installation first')
@@ -1547,6 +1574,15 @@ class Controller:
         # port. A FreeVideo of this same installation is asked to be closed instead: two must not share its engine.
         movable = self.move_when_taken and not self.owns_server() and not same_installation(info, selected)
         moves = 0
+        if info['status'] == 'offline' and movable and wrong_answer(info, None):
+            # Something already answers at this address in FreeVideo's place (an HTTP error, a connection broken at once):
+            # start on the next free port rather than find out after the start. With none free, start here: the checks
+            # after the start move it or end it (WRONG_ANSWER_SECONDS).
+            try:
+                url, selected = self._move_address(selected)
+                moves += 1
+            except ValueError:
+                pass
         if info['status'] != 'offline':
             if movable:
                 url, selected = self._move_address(selected)
@@ -1604,6 +1640,7 @@ class Controller:
         if not loopback_host(parsed.hostname):
             env = bypass_local(env, parsed.hostname)
         env['FREEVIDEO_COMFY_LOG'] = str(self.server_log)
+        token = env[START_TOKEN_ENV] = secrets.token_hex(8)
         from .engine_exit import SESSION_ENV
         env[SESSION_ENV] = self.launcher_session
         from .proxy_identity import ENV as HOP
@@ -1649,6 +1686,7 @@ class Controller:
         waiting_since = time.monotonic()
         # What the checks found, so a start that runs out says whether the service ever answered (launch.json, details).
         checks, answered = {}, False
+        wrong_since = None   # since when every check was answered, but not by this start (wrong_answer)
         extended = False
         shown = 0.
         # Start-up has no countable steps. The bar creeps through the last section and stays below the
@@ -1685,10 +1723,27 @@ class Controller:
                     raise SilentStartExit(message)
                 raise RuntimeError(message)
             info = server_info(url)
-            check = start_check(info, selected['root'], selected['engine'], selected['source'])
+            check = start_check(info, selected['root'], selected['engine'], selected['source'], token)
             checks[check] = checks.get(check, 0) + 1
-            answered = answered or info.get('status') != 'offline'
-            if matches_server(info, selected['root'], selected['engine'], selected['source']):
+            if wrong_answer(info, token):
+                wrong_since = now if wrong_since is None else wrong_since
+            else:
+                wrong_since = None
+                answered = answered or info.get('status') != 'offline'
+            if wrong_since is not None and now - wrong_since >= WRONG_ANSWER_SECONDS:
+                if moved or not self.move_when_taken:
+                    break   # a second port did not help either (or the port was asked for): say so now, not in 10 minutes
+                with self._server_lock:
+                    if self.server is server:
+                        self.stop_owned_server(grace=3)
+                try:
+                    self._move_address(selected)
+                except ValueError:
+                    break
+                logging.getLogger(__name__).warning('[FreeVideo] Another program answered at the page address (%s); '
+                                                    'starting on the next free port.', check)
+                return self._connect_pages(moved=True)
+            if not wrong_answer(info, token) and matches_server(info, selected['root'], selected['engine'], selected['source']):
                 self.stage('open', done=1, label='Ready')
                 self.state = dict(self.state, status='open', url=page_url(url))
                 if self.port_move is not None:

@@ -461,6 +461,51 @@ def upscale_estimates(output_directory, width, height, frames, detailed_frames=N
     return dict(seconds=seconds, sizes=sizes)
 
 
+def custom_estimate(snapshot, query):
+    """The time of a text-to-video request with a step count of the panel's own (the advanced options), as the planner
+    times Generate's key (capabilities.request_seconds): None until the grid's inputs are read, or where it does not fit.
+    A two-pass level's steps are distilled ones, so another count is not the level's time scaled: it is planned again."""
+    from .capabilities import request_seconds
+    from .geometry import geometry
+    if snapshot is None:
+        return None
+    machine, records = snapshot
+    frames = geometry(seconds=query['seconds'])['frames']
+    seconds = request_seconds(machine, records, width=query['width'], height=query['height'], frames=frames,
+                              steps=query['steps'], two_pass=query['two_pass'], adapters=query['adapters'],
+                              step_cache=query['step_cache'], upscale=query['upscale'], version=__version__)
+    return max(1, int(seconds + .5)) if seconds is not None and seconds > 0 else None
+
+
+def _custom_query(query):
+    """The custom request's numbers, each checked; ValueError names the first one that is wrong."""
+    from .tiers import STEP_CACHES
+
+    def whole(name, low, high):
+        text = str(query.get(name) or '').strip()
+        if not re.fullmatch(r'[0-9]{1,5}', text) or not low <= int(text) <= high:
+            raise ValueError('Use a whole number from %d to %d for %s.' % (low, high, name))
+        return int(text)
+    flags = {}
+    for name in ('two_pass', 'adapters'):
+        value = query.get(name, '0')
+        if value not in ('0', '1'):
+            raise ValueError('Use 0 or 1 for %s.' % name)
+        flags[name] = value == '1'
+    cache = query.get('step_cache') or None
+    if cache not in STEP_CACHES:
+        raise ValueError('Unknown step cache.')
+    upscale = query.get('upscale', '2')
+    if upscale not in ('1.5', '2'):
+        raise ValueError('Use 1.5 or 2 for upscale.')
+    # A length may have a fraction (a length typed in, or a source's own): up to three decimals, more than 0 s.
+    text = str(query.get('seconds') or '').strip()
+    if not re.fullmatch(r'[0-9]{1,4}(\.[0-9]{1,3})?', text) or not 0 < float(text) <= 3600:
+        raise ValueError('Use a number of seconds above 0 and up to 3600 for seconds.')
+    return dict(width=whole('width', 64, 8192), height=whole('height', 64, 8192), seconds=float(text),
+                steps=whole('steps', 1, 32), step_cache=cache, upscale=1.5 if upscale == '1.5' else 2, **flags)
+
+
 UPSCALE_QUERY_LIMITS = (('width', 16384), ('height', 16384), ('frames', 24 * 3600))
 
 
@@ -522,6 +567,22 @@ def register():
             logging.debug('[FreeVideo] Upscale times could not be estimated.', exc_info=True)
             result = dict(seconds=dict(fast=None, detailed=None, **{'4k': None}), sizes=None)
         return web.json_response(result, headers={'Cache-Control': 'no-store'})
+
+    @server.routes.get('/freevideo/capabilities/estimate')
+    async def custom(request):
+        try:
+            query = _custom_query(request.query)
+        except (ValueError, TypeError, OverflowError) as error:
+            raise web.HTTPBadRequest(text=str(error)) from error
+        seconds = None
+        if cache is not None:
+            with cache.lock:
+                snapshot = cache.snapshot
+            try:
+                seconds = await asyncio.to_thread(custom_estimate, snapshot, query)
+            except Exception:
+                logging.debug('[FreeVideo] A custom step count could not be timed.', exc_info=True)
+        return web.json_response(dict(seconds=seconds), headers={'Cache-Control': 'no-store'})
 
     @server.routes.post('/freevideo/capabilities/assumed')
     async def assumed(request):

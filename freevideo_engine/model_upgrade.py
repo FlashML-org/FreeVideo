@@ -130,6 +130,8 @@ def setup_download(root, machine, selection):
     model_dir = resolved(Path(machine.get('model_root') or root / 'models' / 'vdn').expanduser())
     encoder_dir = resolved(Path(machine.get('encoder_model_root') or prior.get('encoder_dir')
                        or root / 'models' / 'encoder').expanduser())
+    from . import vae_files
+    rows = vae_files.select(rows, model_dir)[0]    # decoder shards: FP16 only, or converted here from FP32 (no download)
     present = 0
     for row in rows:
         try:

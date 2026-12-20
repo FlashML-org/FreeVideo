@@ -69,8 +69,9 @@ def decoder_files(machine, settings):
         return [], 'the fastest mode decodes with its own pixel head'
     try:
         layers = json.loads((Path(machine['base']) / 'transformer' / 'config.json').read_text(encoding='utf-8'))['num_layers']
-        files = sorted(item for item in (Path(machine['base']) / 'vae').iterdir()
-                       if item.is_file() and item.suffix == '.safetensors')
+        from .checkpoint_files import checkpoint_files
+        # The files a decode reads: each shard once, from its FP16 copy when present (vae_fp16).
+        files = checkpoint_files(Path(machine['base']) / 'vae')
         size = sum(item.stat().st_size for item in files)
     except (KeyError, OSError, TypeError, ValueError):
         return [], 'the decoder files cannot be read'

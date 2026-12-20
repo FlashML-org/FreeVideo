@@ -183,8 +183,9 @@ def patches_to_operations(document, patches):
                 operations.append(dict(op='add', card=deepcopy(wanted)))
                 continue
         if wanted is not None and current is not None:
+            # A file's own size is only ever set, never taken away: a proposal that leaves it out keeps it.
             changed = {name: deepcopy(wanted.get(name)) for name in canvas_store.UPDATABLE
-                       if name in wanted or name in current if current.get(name) != wanted.get(name)}
+                       if name in wanted or (name in current and name != 'natural') if current.get(name) != wanted.get(name)}
             if changed:
                 operations.append(dict(op='update', id=patch['id'], set=changed))
     for patch in links:

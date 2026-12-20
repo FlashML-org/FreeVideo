@@ -1,9 +1,11 @@
 """The model cache's manifest.json, which every generation reads first, and the other files of a prepared model.
 
-They are pinned downloads, not something this computer can rebuild. When the manifest is the one file a prepared
-model lacks, it is fetched again and checked against the shipped catalog. Nothing else is looked at before a
-generation: only when a run failed because a file or folder of the prepared model was not found (missing_in) are the
-model's missing files downloaded again (repair), each checked against its SHA-256, and the run made once more.
+They are pinned downloads, not something this computer can rebuild. Before a generation starts, a prepared model's
+files are looked at by name and size only (incomplete(); no hashing): any that went missing or changed size is
+downloaded again from the shipped catalog, checked against its SHA-256, and the same generation goes on (repair).
+A run that still failed because a file or folder of the prepared model was not found (missing_in) has the missing
+files downloaded again the same way and is made once more. Only when they cannot come back (no network, no room, a
+stop) does the error say what is missing.
 """
 import json
 import logging
@@ -50,46 +52,11 @@ def _missing(cache, why):
     return ValueError('%s The model file manifest.json is missing from %s. %s' % (MISSING, cache, why))
 
 
-def restore(cache):
-    """Download the manifest of a prepared model that lacks only that file."""
-    cache = Path(cache)
-    files = prepared_files(cache)
-    if files is None:
-        raise _missing(cache, 'This is not a model folder FreeVideo downloaded; '
-                              'repairing the installation downloads the prepared model.')
-    row = files.pop(NAME)
-    from .adaln_assets import asset_path
-    incomplete = []
-    for name, other in files.items():
-        path = long_paths.io_path(asset_path(cache, name))  # a deep install passes Windows' 259 characters
-        if not path.is_file() or path.stat().st_size != other['bytes']:
-            incomplete.append(name)
-    if incomplete:
-        raise _missing(cache, '%d more model files are missing or incomplete, for example %s.'
-                       % (len(incomplete), incomplete[0]))
-    from . import network
-    from .adaln_assets import _download_plan
-    from .provision import model_headers
-
-    def progress(done, size, speed, **_):
-        print(json.dumps(dict(event='model_file_restore', file=NAME, done_bytes=done, total_bytes=row['bytes'],
-                              bytes_per_second=speed)), flush=True)
-    progress(0, row['bytes'], 0.)
-    try:
-        plan = _download_plan()
-        network.download(network.model_urls(plan, row), long_paths.io_path(asset_path(cache, NAME)),
-                         row['sha256'], progress,
-                         network=plan, size=row['bytes'], category='models', headers_for=model_headers,
-                         keep_partial=True, stall_seconds=30, slow_seconds=15, low_speed_limit=1024)
-    except Exception as error:
-        raise _missing(cache, 'It could not be downloaded again: ' + str(error)[:300]) from error
-    progress(row['bytes'], row['bytes'], 0.)
-
-
 def incomplete(cache):
     """{name: catalog row} of the prepared model's files that are missing from `cache` or have another size; by
     name and size only, nothing is hashed. None for a folder FreeVideo did not download (a locally converted or
-    reused cache): nothing there is fetched. Only a failed run calls it (repair), never a generation that works."""
+    reused cache): nothing there is fetched. Looked at before each generation, and again after a run that failed on a
+    missing file of the model (repair)."""
     files = prepared_files(cache)
     if files is None:
         return None
@@ -222,14 +189,48 @@ def repair(cache, *, progress=None, interrupted=None, root=None, environ=None, m
     return dict(files=len(names), downloaded_bytes=total, seconds=seconds)
 
 
+def restore(cache, missing=None):
+    """Download again the files of a prepared model that are missing or have another size, the manifest among them
+    when it is gone. Raises MISSING with the reason when they cannot all come back."""
+    cache = Path(cache)
+    if missing is None:
+        missing = incomplete(cache)
+    if missing is None:
+        raise _missing(cache, 'This is not a model folder FreeVideo downloaded; '
+                              'repairing the installation downloads the prepared model.')
+    if not missing:
+        return
+    total = sum(row['bytes'] for row in missing.values())
+    first = NAME if NAME in missing else sorted(missing)[0]
+
+    def progress(done, size, speed):
+        print(json.dumps(dict(event='model_file_restore', file=first, files=len(missing), done_bytes=done,
+                              total_bytes=total, bytes_per_second=speed)), flush=True)
+    try:
+        repair(cache, progress=progress, missing=missing)
+    except ValueError as error:
+        if not str(error).startswith(FILES_MISSING):
+            raise
+        if NAME not in missing:
+            raise   # the manifest is there: the same card, without saying it is missing
+        raise _missing(cache, str(error)[len(FILES_MISSING) + 1:][:500]) from error
+
+
 def _path(cache):
     return long_paths.io_path(Path(cache) / NAME)
 
 
 def ensure(cache):
-    """Fetch a prepared model's missing manifest; any other folder is reported where it is read."""
-    if not _path(cache).is_file() and prepared_files(cache) is not None:
-        restore(cache)
+    """Download again whatever a prepared model's folder lacks (incomplete(): names and sizes, no hashing); any other
+    folder is reported where it is read."""
+    try:
+        missing = incomplete(cache)
+    except (OSError, ValueError, KeyError, TypeError):
+        if _path(cache).is_file():
+            return   # cannot look: the run reads what is there, as before
+        raise
+    if missing:
+        restore(cache, missing)
 
 
 def read(cache):

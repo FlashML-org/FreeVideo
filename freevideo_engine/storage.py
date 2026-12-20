@@ -83,6 +83,37 @@ def record_download(root, path, row, *, origin='download'):
     save(ledger, {'root': plain(resolved(root)), 'files': files})
 
 
+def release_owned(root, model_dir, path):
+    """Remove `path`, a model file another file now replaces, only where compact_sources could; True if removed.
+
+    The same ownership rule: the model directory is this installation's own (beneath root/models, neither redirected
+    nor a junction; a --models folder elsewhere is the user's and may serve other tools), and the file is a regular,
+    unshared file there (managed_model). Anything else is kept, which only costs disk. A file this installation
+    recorded as downloaded must also be unchanged since. Its ownership record goes with it.
+    """
+    try:
+        root, model_dir = checked_real_path(root), checked_real_path(model_dir)
+        from .installation_cleanup import root_path, local_path
+        root, chosen = root_path(root, model_dir)
+        internal_redirect = chosen.is_relative_to(root / 'models') and not local_path(root, chosen)
+        if internal_redirect or is_junction(root / 'models') or not resolved(chosen).is_relative_to(root / 'models'):
+            return False
+        if not managed_model(root, path):
+            return False
+        ledger, files = ownership(root)
+        key = plain(io_path(path).absolute())
+        recorded = files.get(key)
+        if isinstance(recorded, dict) and any(recorded.get(k) != v for k, v in fingerprint(path).items()):
+            return False
+        io_path(path).unlink()
+        if key in files:
+            files.pop(key)
+            save(ledger, {'root': plain(resolved(root)), 'files': files})
+        return True
+    except (AliasUnavailable, OSError, ValueError, TypeError):
+        return False
+
+
 def compact_sources(plan, rows, report, progress=None):
     """Caller must first verify the complete FP8 cache and pass GPU setup probes.
 

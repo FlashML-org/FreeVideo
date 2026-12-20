@@ -61,6 +61,7 @@ ZH = dict([
     ('Prepare download tools', '准备下载工具'), ('Tsinghua mirror', '清华镜像'),
     ('Preparing installation', '准备安装'), ('Checking the environment', '正在检查运行环境'),
     ('Testing download sources', '正在测试下载源'), ('Preparing download tools', '正在准备下载工具'),
+    ('FreeVideo is installing, updating or cleaning up; continues after it', 'FreeVideo 正在安装、更新或清理，结束后自动继续'),
     ('GitHub mirror', 'GitHub 镜像'), ('attempt', '正在连接'),
     ('fallback', '正在切换下载源'), ('switching', '正在切换下载源'), ('route-retry', '正在切换连接'),
     ('verifying', '正在检查'), ('no-progress', '下载无进展'),

@@ -288,6 +288,8 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     let ramBytes = 11 * 2 ** 30;
     // Readings of a failed rewrite for the feedback form: numbers, states and fixed check names only.
     let memoryFacts = null;
+    // The old page has no one-click clean up: its memory sentences never name one (app/src/prompt-help/words.js helpWords).
+    const clean = () => false;
     const MEMORY_FACTS = ['gpu_total_bytes', 'gpu_free_before_load_bytes', 'gpu_allocator_budget_bytes', 'gpu_free_needed_text_only_bytes', 'gpu_free_needed_with_images_bytes',
         'placement_refused', 'gpu_free_bytes', 'gpu_allocator_ooms', 'idle_release', 'idle_release_seconds',
         'idle_release_gpu_free_before_bytes', 'idle_release_gpu_free_after_bytes',
@@ -326,6 +328,11 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         ? t('The rewrite left out {label}; it was added at the end.', '改写漏掉了 {label}，已补在改写末尾。', { label: labels[0] })
         : t('The rewrite left out {labels}; they were added at the end.', '改写漏掉了 {labels}，已补在改写末尾。',
             { labels: labels.slice(0, -1).join(t(', ', '、')) + t(' and ', '、') + labels.at(-1) });
+    // The rewrite would have lost the prompt's fixed time points, so the engine kept the person's own text (#1530):
+    // a note, not a failure.
+    const keptOf = row => row?.diagnostics?.timing_kept_original === true;
+    const keptText = () => t('Rewriting would have lost the time points in your prompt, so your original text was kept.',
+        '改写会丢失原文中的时间点，因此保留了原文。');
     // A request past the input limit: its token count, the limit and the number of pictures, whole numbers only.
     const contextOf = row => {
         const found = row?.context, whole = value => Number.isInteger(value) && value >= 0;
@@ -341,6 +348,15 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     const tooLong = error => ({ number: error.characters.toLocaleString('en-US') });
     // Unknown codes keep the server's own reason, without paths, so the user can quote it.
     // Other programs holding graphics memory, as the server measured them; no-break spaces keep name, size and unit on one line.
+    // The one or two programs holding the most, in the one-click clean up's own words (memory-cards-unify-073.md).
+    const mostUse = holders => {
+        const top = (Array.isArray(holders) ? holders : []).filter(row => row?.name && row.bytes > 0)
+            .sort((a, b) => b.bytes - a.bytes).slice(0, 2)
+            .map(row => ({ name: String(row.name).slice(0, 60), gb: `${(row.bytes / 2 ** 30).toFixed(1)}\u00a0GB` }));
+        return top.length > 1 ? t('{app1} ({gb1}) and {app2} ({gb2}) use the most.', '占用最多的是 {app1}（{gb1}）、{app2}（{gb2}）。',
+            { app1: top[0].name, gb1: top[0].gb, app2: top[1].name, gb2: top[1].gb })
+            : top.length ? t('{app1} ({gb1}) uses the most.', '占用最多的是 {app1}（{gb1}）。', { app1: top[0].name, gb1: top[0].gb }) : '';
+    };
     const holderNames = holders => (Array.isArray(holders) ? holders : []).slice(0, 3)
         .map(row => `${String(row?.name || '').slice(0, 60)}\u00a0${((row?.bytes || 0) / 2 ** 30).toFixed(1)}\u00a0GB`).join(t(', ', '、'));
     // Closing the listed programs frees only what they hold: when that is less than the model was short, naming them
@@ -385,12 +401,14 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
                 '提示词和参考图超出改写上限约 {percent}%，请精简提示词或减少参考图，或使用原文。', contextNumbers(error))
             : t('The scene is too long for this model. Shorten it or use the original.', '内容超出改写模型容量，请精简或使用原文。'),
         out_of_memory: shortOf(error)
-            ? t('Not enough graphics memory to rewrite: about {short}\u00a0GB more is needed, even with other programs closed. Use the original.',
-                '显存不足，无法改写：还差约 {short}\u00a0GB，关闭其他程序也不够。请使用原文。', shortOf(error))
-            : holderNames(error?.holders)
-            ? t('Not enough graphics memory to rewrite. In use: {programs}. Close the listed programs and rewrite again, or use the original.',
-                '显存不足，无法改写。正在占用：{programs}。关闭上述程序后可重新改写，或使用原文。', { programs: holderNames(error.holders) })
-            : t('Not enough memory to rewrite. Close other GPU apps or use the original.', '改写时内存不足，请关闭其他显卡程序或使用原文。'),
+            ? t('Not enough graphics memory to rewrite: about {short}\u00a0GB more is needed. Use the original.',
+                '显存不足，无法改写：还差约 {short}\u00a0GB。请使用原文。', shortOf(error))
+            : mostUse(error?.holders)
+            ? [t('Not enough graphics memory to rewrite.', '显存不足，无法改写。'), mostUse(error.holders), clean()
+                ? t('Click "Clean up" first, then rewrite again, or use the original.', '请先点“一键清理”，再重新改写，或使用原文。')
+                : t('Rewrite again, or use the original.', '可重新改写，或使用原文。')].join(t(' ', ''))
+            : clean() ? t('Not enough memory to rewrite. Click "Clean up" first, then rewrite again.', '改写时内存不足。请先点“一键清理”，再重新改写。')
+            : t('Not enough memory to rewrite. Use the original.', '改写时内存不足。请使用原文。'),
         timeout: t('Rewriting took too long. Retry or use the original.', '改写超时，请重试或使用原文。'),
         stale: t('The prompt or references changed. Rewrite again to use the current scene.', '原文或素材已更改，可按当前内容重新改写。'),
         cancelled: t('Cancelled. Your original prompt is retained.', '已取消，原文已保留。'),
@@ -420,12 +438,13 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             ? t('The prompt and references are about {percent}% over the rewriting limit. Shorten them before rewriting again.', '提示词和参考图超出改写上限约 {percent}%，精简后可再改写。', contextNumbers(error))
             : t('The scene is too long for the rewrite model.', '内容超出改写模型容量。'),
         out_of_memory: shortOf(error)
-            ? t('Not enough graphics memory to rewrite: about {short}\u00a0GB more is needed, even with other programs closed.',
-                '显存不足，无法改写：还差约 {short}\u00a0GB，关闭其他程序也不够。', shortOf(error))
-            : holderNames(error?.holders)
-            ? t('Not enough graphics memory to rewrite. In use: {programs}. Close the listed programs before rewriting again.',
-                '显存不足，无法改写。正在占用：{programs}。关闭上述程序后可重新改写。', { programs: holderNames(error.holders) })
-            : t('Not enough memory to rewrite. Close other GPU apps before rewriting again.', '改写时内存不足，关闭其他显卡程序后可再改写。'),
+            ? t('Not enough graphics memory to rewrite: about {short}\u00a0GB more is needed.',
+                '显存不足，无法改写：还差约 {short}\u00a0GB。', shortOf(error))
+            : mostUse(error?.holders)
+            ? [t('Not enough graphics memory to rewrite.', '显存不足，无法改写。'), mostUse(error.holders), clean()
+                ? t('Click "Clean up" first, then rewrite again.', '请先点“一键清理”，再重新改写。') : ''].filter(Boolean).join(t(' ', ''))
+            : clean() ? t('Not enough memory to rewrite. Click "Clean up" first, then rewrite again.', '改写时内存不足。请先点“一键清理”，再重新改写。')
+            : t('Not enough memory to rewrite.', '改写时内存不足。'),
         timeout: t('Rewriting took too long.', '改写超时。'),
         unsupported_media: errorText(error), too_many_images: errorText(error), stale: errorText(error),
         connected_media: errorText(error), audio_media: errorText(error), unreadable_video: errorText(error),
@@ -570,7 +589,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         } finally { job = ''; }
     }
     function showDownload(done, total) {
-        const size = value => (value / 2 ** 30).toFixed(1);
+        const size = value => (value / 1e9).toFixed(1);   // decimal, as every download size
         const text = t('Downloading the model · {done} / {total} GB', '正在下载模型 · {done} / {total} GB', { done: size(done), total: size(total) });
         publishModel({text}); show(text, 'progress', done / (total || 1));
     }
@@ -578,7 +597,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         if (info.ready) return true;
         const model = String(info.model || 'Qwen/Qwen3-VL-4B-Instruct').split('/').pop().replace(/-Instruct$/, '');
         detail.textContent = t('Local model {model} · {size} GB download · needs {ram} GB free RAM. Your prompt and images stay on this computer.',
-            '本地模型 {model} · 下载 {size} GB · 需 {ram} GB 可用内存。提示词和图片只在本机处理。', { model, size: (info.bytes / 2 ** 30).toFixed(1), ram: gib(ramBytes) });
+            '本地模型 {model} · 下载 {size} GB · 需 {ram} GB 可用内存。提示词和图片只在本机处理。', { model, size: (info.bytes / 1e9).toFixed(1), ram: gib(ramBytes) });
         agree.textContent = downloadOnly ? t('Download', '下载') : t('Download and enable', '下载并启用');
         // The open panels of the toolbars close for the question (glass/frame_picker.js ASKING), so none covers it; one
         // that held the keyboard (its Download prompt model) hands it to the question.
@@ -659,7 +678,8 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             const restored = restore(result.text);
             if (edits !== versions.value.edits || !versions.accept(key, context(), display(restored), restored)) throw new Error('stale');
             const added = addedOf(result);
-            apply(); show(added.length ? addedText(added.map(restore)) : '', added.length ? 'note' : '', null, undefined, false);
+            const note = keptOf(result) ? keptText() : added.length ? addedText(added.map(restore)) : '';
+            apply(); show(note, note ? 'note' : '', null, undefined, false);
         };
         running = Promise.resolve().then(execute).catch(error => {
             // A cancel says nothing. A rewrite the user's own edit outdated is not used, and the line says so (until the
@@ -686,12 +706,16 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         unsupported_media: t('Only images and videos can be turned into a prompt.', '只能用图片或视频生成提示词。'),
         invalid_media: t('Could not read this image. Choose another file.', '无法读取这张图片，请换一个文件。'),
         out_of_memory: shortOf(error)
-            ? t('Not enough graphics memory to write the prompt: about {short}\u00a0GB more is needed, even with other programs closed. Write the prompt yourself instead.',
-                '显存不足，无法生成提示词：还差约 {short}\u00a0GB，关闭其他程序也不够。请自己写提示词。', shortOf(error))
-            : holderNames(error?.holders)
-            ? t('Not enough graphics memory. In use: {programs}. Close them and try again.', '显存不足，无法生成提示词。正在占用：{programs}。关闭后再试。', { programs: holderNames(error.holders) })
-            : t('Not enough graphics memory. Close other GPU apps and try again.', '显存不足，请关闭其他显卡程序后再试。'),
-        ram_space: t('Loading needs about {size} GB of free RAM. Close other programs and try again.', '加载需约 {size} GB 可用内存，请关闭其他程序后再试。', { size: gib(error?.ramBytes || ramBytes) }),
+            ? t('Not enough graphics memory to write the prompt: about {short}\u00a0GB more is needed. Write the prompt yourself instead.',
+                '显存不足，无法生成提示词：还差约 {short}\u00a0GB。请自己写提示词。', shortOf(error))
+            : mostUse(error?.holders)
+            ? [t('Not enough graphics memory to write the prompt.', '显存不足，无法生成提示词。'), mostUse(error.holders), clean()
+                ? t('Click "Clean up" first, then write the prompt again.', '请先点“一键清理”，再重新生成提示词。') : t('Try again.', '请重试。')].join(t(' ', ''))
+            : clean() ? t('Not enough graphics memory. Click "Clean up" first, then write the prompt again.', '显存不足。请先点“一键清理”，再重新生成提示词。')
+            : t('Not enough graphics memory. Try again.', '显存不足。请重试。'),
+        ram_space: clean()
+            ? t('Loading needs about {size} GB of free RAM. Click "Clean up" first, then write the prompt again.', '加载需约 {size} GB 可用内存。请先点“一键清理”，再重新生成提示词。', { size: gib(error?.ramBytes || ramBytes) })
+            : t('Loading needs about {size} GB of free RAM. Try again.', '加载需约 {size} GB 可用内存。请重试。', { size: gib(error?.ramBytes || ramBytes) }),
         timeout: t('Took too long. Try again.', '生成提示词超时，请重试。'),
         invalid_output: t('The result was incomplete. Choose another file.', '结果不完整，请换一个文件。'),
         context_length: t('The result was incomplete. Choose another file or a shorter video.', '结果不完整，请换一个文件或更短的视频。'),

@@ -34,6 +34,11 @@ SAMPLE_FINALIZE_PHASES = ('latent_validation', 'latent_save', 'offload_release',
 HOST_SAMPLE = ('pinned_allocated_bytes', 'pinned_active_bytes', 'pinned_cached_bytes',
     'physical_available_bytes', 'commit_available_bytes', 'torch_threads', 'torch_interop_threads')
 PROCESS_DELTA = ('cpu_user_seconds', 'cpu_system_seconds', 'read_bytes', 'write_bytes', 'page_faults')
+# A sampling step's reads on the disk that read most, and the host's paging over the step (sampling_memory): the
+# numbers the "mostly slowed by" diagnosis decides from (slow_cause), kept so its thresholds can be checked.
+STEP_DISK = ('read_bytes', 'read_ms', 'busy_ms')
+STEP_PAGING = ('hard_faults_per_second', 'swap_in_per_second', 'memory_pressure_avg10', 'memory_pressure_full_avg10',
+               'memory_pressure_level')
 # Lows and highs of host memory inside one sampling step (sampling_memory.mark_host).
 HOST_WINDOW = ('samples', 'min_commit_available_bytes', 'min_physical_available_bytes',
                'peak_private_commit_bytes', 'peak_working_set_bytes')
@@ -340,6 +345,19 @@ def decoder_measurements(value):
     transfers.update(numbers(value.get('vae_offload'), ('slots',)))
     if transfers:
         result['vae_offload'] = transfers
+    from .decode_paging import PRESSURE, MEMORY, PHASES_KEPT
+    paging = []
+    for row in sequence(value.get('decode_paging'))[:PHASES_KEPT]:
+        row = mapping(row)
+        if row.get('phase') not in DECODE_PHASES:
+            continue
+        item = dict(phase=row['phase'], **numbers(row, ('seconds',) + PRESSURE + MEMORY))
+        delta = numbers(row.get('process_delta'), PROCESS_DELTA)
+        if delta:
+            item['process_delta'] = delta
+        paging.append(item)
+    if paging:
+        result['decode_paging'] = paging
     return result
 
 
@@ -418,7 +436,8 @@ def weight_placement(value):
     if type(value.get('host_prefetch')) is bool:
         result['host_prefetch'] = value['host_prefetch']
     for key in ('host_prefetch_disabled_reason', 'host_prefetch_shared_reason'):
-        if value.get(key) in ('host_headroom', 'host_allocation_refused', 'live_host_pressure'):
+        if value.get(key) in ('host_headroom', 'host_allocation_refused', 'live_host_pressure', 'device_prefetch',
+                              'pinned_layers', 'no_direct_read', 'converted_weights', 'staging_refused'):
             result[key] = value[key]
     for key, names in (('host_prefetch_shared_limit', ('commit', 'physical')),
                        ('host_pin_limit', ('commit', 'physical', 'nonlocal'))):
@@ -687,6 +706,10 @@ def sampling(value):
         device = numbers(row.get('device_activity'), STEP_ACTIVITY)
         if device:
             item['device'] = device
+        for name, keys in (('disk_delta', STEP_DISK), ('paging', STEP_PAGING)):
+            kept = numbers(row.get(name), keys)
+            if kept:
+                item[name] = kept
         result['steps'].append(item)
     observed = mapping(value.get('incomplete_step_windows'))
     result['incomplete_step'] = {segment: numbers(observed.get(segment),

@@ -1704,27 +1704,33 @@ def model_file_not_found(machine, run):
     return model_manifest.missing_in(cache, '\n'.join(texts))
 
 
-def repair_model_files(machine, *, root, environ, interrupted, send):
-    """After a run stopped on a missing file of the prepared video model (model_file_not_found): download the model's
-    missing or incomplete files again (model_manifest.repair) and return what was done, so the caller makes the same
-    request once more. None for a folder FreeVideo did not download or nothing to fetch. A download that cannot be
-    made raises the model-files error; a stop raises as it is. A generation that works never comes here."""
+def repair_model_files(machine, *, root, environ, interrupted, send, before_run=False):
+    """Download again the prepared video model's files that are missing or have another size (model_manifest.repair):
+    names and sizes only, so a complete model costs a few stats. Called before a generation (before_run), and after a
+    run stopped on a missing file of the model (model_file_not_found), when the caller makes the same request once
+    more. Returns what was done, or None for an image-only installation, a folder FreeVideo did not download, or
+    nothing to fetch. A download that cannot be made raises the model-files error; a stop raises as it is. The check
+    itself never stops a generation: when it cannot look, the request goes on as before."""
+    cache = machine.get('cache')
+    if not cache:
+        return None   # an image-only installation
     from . import model_manifest
     try:
-        missing = model_manifest.incomplete(machine['cache'])
+        missing = model_manifest.incomplete(cache)
     except (OSError, ValueError, KeyError, TypeError) as error:
         logging.warning('[FreeVideo] Could not check the model files: %s', error)
         return None
     if not missing:
         return None
-    logging.warning('[FreeVideo] The run stopped on a missing model file; downloading %d missing or incomplete model '
-                    'files again (for example %s).', len(missing), sorted(missing)[0])
+    logging.warning('[FreeVideo] %s; downloading %d missing or incomplete model files again (for example %s).',
+                    'Model files are missing before the generation' if before_run
+                    else 'The run stopped on a missing model file', len(missing), sorted(missing)[0])
 
     def progress(done, total, speed):
         event = dict(event='model_file_restore', done_bytes=done, total_bytes=total, bytes_per_second=speed)
         send(progress_message(event), event)
-    done = model_manifest.repair(machine['cache'], progress=progress, interrupted=interrupted, root=root,
-                                 environ=environ, missing=missing)
+    done = model_manifest.repair(cache, progress=progress, interrupted=interrupted, root=root, environ=environ,
+                                 missing=missing)
     return dict(done, names=sorted(missing)[:10])
 
 
@@ -2082,6 +2088,15 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                        **({'resumed': True} if resuming else {})})
         if interrupted:
             interrupted()
+        # Before anything reads the model folder (the saved-result key, the sampling tables, the engine): a prepared
+        # model's file that went missing is downloaded again and this same request goes on. A run that still stops on
+        # a missing model file is repaired once more below, after it failed.
+        repaired = repair_model_files(machine, root=root, environ=environment, interrupted=interrupted,
+                                      send=send_progress, before_run=True)
+        if repaired:
+            state['model_files_repaired'] = repaired
+            started += repaired['seconds']
+            send_progress({'reset': True, 'label': 'Preparing video'})
         extra = {}
         media_base = run
         if upscale:
@@ -2330,6 +2345,9 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 from .comfy_launcher_api import repair_hint
                 from .failure_details import generation_failure
                 raise RuntimeError(generation_failure(run, process.returncode, repair=repair_hint()))
+            if state.get('model_files_repaired'):
+                # Files were downloaded before this run too: both are kept, each download timed once.
+                repaired = dict(repaired, before_run=state['model_files_repaired'])
             state['model_files_repaired'] = repaired
             started += repaired['seconds']
             if fast_mode is None:

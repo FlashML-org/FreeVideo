@@ -1,0 +1,1 @@
+var e=[`first`,`middle`,`last`,`reference`,`refine`,`sound`],t=(t,n,r)=>n.filter(n=>n.to.card===r.id&&e.includes(n.use)&&(n.use!==`refine`||t.card(n.from.card)?.type!==`shot`));export{t as n,e as t};

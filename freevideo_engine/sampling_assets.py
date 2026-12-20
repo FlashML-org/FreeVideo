@@ -20,6 +20,10 @@ WORKERS = 6
 UNAVAILABLE = 'SAMPLING_TABLE_UNAVAILABLE: '
 # A file every source failed for is tried once more, starting from another source, before the card (12-19 #29).
 RETRIES = 1
+# FreeVideo's own ModelScope copy of a sampling table the model's ModelScope mirror does not hold (the HF path under
+# models/sampling-presets/, the same bytes and SHA-256): without it such a table had Hugging Face and hf-mirror only.
+MIRROR = dict(repo='BowenXue/FreeVideo-releases', revision='50c5e93342feb490ed735e0ba64550fbfd3434f0',
+              folder='models/sampling-presets')  # Finley 12-20: 50 upscale files checked back by size and SHA-256
 
 
 class SamplingTableUnavailable(RuntimeError):
@@ -284,6 +288,18 @@ def pending(root, machine, sampling, task):
     return missing
 
 
+def mirrored(remote, row):
+    """The download spec of one table file: Hugging Face (and its mirror) by repo and revision, and, for a bank the
+    model's own ModelScope mirror does not hold (the upscale tables of 11-26), FreeVideo's ModelScope copy at the same
+    path (network.modelscope_mapping reads it from the row). A bank that mirror holds keeps it, pinned as it is."""
+    from . import network
+    path = remote['prefix'] + '/' + row['file']
+    spec = dict(repo=remote['repo'], revision=remote['revision'], file=path)
+    if network.modelscope_mapping(spec) is None:
+        spec['modelscope'] = dict(repo=MIRROR['repo'], revision=MIRROR['revision'], file=MIRROR['folder'] + '/' + path)
+    return spec
+
+
 def prepare(root, machine, sampling, task, *, progress, interrupted=None, environ=None):
     """Fetch only this request's missing tables before starting its timer."""
     from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
@@ -362,7 +378,7 @@ def prepare(root, machine, sampling, task, *, progress, interrupted=None, enviro
     def fetch(index, table, row, path):
         path.parent.mkdir(parents=True, exist_ok=True)
         remote = table['download']
-        spec = dict(repo=remote['repo'], revision=remote['revision'], file=remote['prefix']+'/'+row['file'])
+        spec = mirrored(remote, row)
         def moved(current, size, speed, **_):
             done[index], speeds[index] = current, speed or 0.
             emit()

@@ -38,8 +38,7 @@ def _sampling(root, machine, request):
     items = []
     if rows:
         remote = rows[0]['table']['download']
-        spec = dict(repo=remote['repo'], revision=remote['revision'],
-                    file=remote['prefix'] + '/' + rows[0]['row']['file'])
+        spec = sampling_assets.mirrored(remote, rows[0]['row'])
         items.append(dict(id='sampling', kind='sampling', files=len(rows),
                           bytes=sum(r['row']['bytes'] for r in rows),
                           source=_first_source(root, spec), action='auto'))

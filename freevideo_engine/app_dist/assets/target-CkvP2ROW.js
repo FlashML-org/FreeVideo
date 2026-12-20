@@ -1,1 +1,0 @@
-export{t as openTarget,n as targetOf}from"./target-B8IgMlwx.js";

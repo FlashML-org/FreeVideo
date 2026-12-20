@@ -120,7 +120,7 @@ export function editorErrorText(value, t = translatorFor(null, false)) {
     if (outputNotWritable(whole))
         return t('The output folder cannot be written to, so the video was not saved. Check that the folder can be written to, then retry.', '输出目录不可写，视频未能保存。请检查这个文件夹的写入权限后重试。');
     if (/manifest\.json/i.test(whole) && /No such file|not found|Errno 2\b|FileNotFoundError/i.test(whole))
-        return t('The model is not fully installed. ', '模型没有装全。') + t(...repairAction());
+        return t('The model is not fully installed. ', '模型未安装完整。') + t(...repairAction());
     if (modelTableDamaged(whole))
         return t('Some of the model files are missing or damaged. ', '部分模型文件缺失或已损坏。') + t(...repairAction());
     if (['model_missing', 'missing_model', 'model_not_found'].includes(code) || /(?:model|checkpoint|模型).*(?:not found|missing|不存在|缺失)/i.test(raw))

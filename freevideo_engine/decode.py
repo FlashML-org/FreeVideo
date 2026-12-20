@@ -33,7 +33,11 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                    compile_decoder=True):
     from .continuation import validate_hide_tail
     validate_hide_tail(hide_tail_frames)
+    from .decode_paging import DecodePaging
+    paging = DecodePaging()
+
     def phase(name):
+        paging.mark(name)
         if phase_callback is not None:
             phase_callback(name)
         print(json.dumps({'event': 'decode_phase', 'phase': DECODE_LABELS[name]}), flush=True)
@@ -93,9 +97,14 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                     from .system import memory_sample
                     used = memory_sample(ProcessMemory().sample(os.getpid()))
                     return ram_budget_bytes - used if type(used) is int and used >= 0 else None
-            weight_source = SafetensorLayers(checkpoint_files(Path(base) / 'vae'),
+            files = checkpoint_files(Path(base) / 'vae')
+            from .checkpoint_files import FP16_SUFFIX
+            stored_fp16 = all(path.name.endswith(FP16_SUFFIX) for path in files)
+            weight_source = SafetensorLayers(files,
                 [f'decoder.transformer_blocks.{index}.' for index in range(count, layers)],
-                intermediate_dtype=torch.float32 if linear_compute_cache else None,
+                # FP16 shards hold the Linear values as computed and the rest as published: nothing to convert, so
+                # layers are read straight into their staging buffers and none are kept converted.
+                intermediate_dtype=torch.float32 if linear_compute_cache and not stored_fp16 else None,
                 keep_converted=True, converted_room=room,
                 converted_store=getattr(model_cache, 'converted_store', None))
         vae, compute_cache_metrics = load_video_decoder(base, resident_blocks=count, weight_source=weight_source,
@@ -366,6 +375,7 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
             retained = Path(artifacts_dir) if artifacts_dir else directory
             if (continuation is not None or hide_tail_frames or original_audio is not None) and (retained / 'rgb-new.npy').is_file():
                 (retained / 'rgb-new.npy').replace(retained / 'rgb.npy')
+    paging.mark(None)
     return {**({'original_audio': original_receipt} if original_receipt is not None else {}),
             **({'output_10bit': tenbit} if output_10bit is not None else {}),
             'vae_load_seconds': load_seconds, 'video_decode_seconds': video_decode_seconds,
@@ -382,6 +392,7 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
             'video_postprocess_seconds': streamed_timings.get('video_postprocess_seconds'),
             'vae_pinned_weight_bytes': pinned_bytes,
             'decode_save_seconds': time.perf_counter() - started,
+            'decode_paging': paging.rows,
             'decode_chunks': chunks if len(chunks) <= CHUNK_RECORDS else chunks[:CHUNK_RECORDS // 2] + chunks[-(CHUNK_RECORDS // 2):],
             'vae_offload': offload_stats, 'frames': frame_count, 'output': str(destination)}
 

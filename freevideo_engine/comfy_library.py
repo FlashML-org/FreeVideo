@@ -1840,6 +1840,11 @@ def _trash_creation(output_directory, identity, queue, cache, announce=None, *, 
             edits = reference_edits(output_directory, identity)
         except (OSError, ValueError):
             raise DeleteRefused('editor-unavailable') from None
+        # An earlier take of a part (not on the timeline, so there is nothing there to remove it from) no longer holds a
+        # creation back: it is taken out of those edits just before the folder moves, and put back as it was when the
+        # creation comes back (Undo, Recently deleted). A linked creation's folder is not ours to keep them in.
+        takes = [edit for edit in edits if edit['where'] == 'version'] if not (linked or video_linked) else []
+        edits = [edit for edit in edits if edit not in takes]
         if edits:
             # kept: the names, as before; edits: which edit, which clip and whether the timeline shows it.
             raise DeleteRefused('editor-in-use', [edit['name'] for edit in edits], edits)
@@ -1878,12 +1883,31 @@ def _trash_creation(output_directory, identity, queue, cache, announce=None, *, 
         if not _plain(trash):
             raise DeleteRefused('not-freevideo')
         target = trash / ('%s-%d' % (identity.replace('/', '-'), time.time_ns()))
-        if announce is not None:
-            announce(target, identifier)
+        if takes:
+            from .comfy_editor import put_back_takes, take_out_takes
+            try:
+                left = take_out_takes(output_directory, identity, [edit['id'] for edit in takes])
+            except (OSError, ValueError):
+                put_back_takes(output_directory, folder)
+                raise DeleteRefused('editor-unavailable') from None
+            if left:
+                # An edit open in a page keeps it (that page would save its own copy over the change), and so does one
+                # that still holds it elsewhere once its earlier takes are out (a part being made again).
+                put_back_takes(output_directory, folder)
+                takes = [dict(edit, where=left[edit['id']]) for edit in takes if edit['id'] in left]
+                raise DeleteRefused('editor-in-use', [edit['name'] for edit in takes], takes)
         try:
-            folder.rename(target)  # a link moves as itself, never what it points to
-        except OSError as error:
-            raise DeleteRefused('in-use') from error
+            if announce is not None:
+                announce(target, identifier)
+            try:
+                folder.rename(target)  # a link moves as itself, never what it points to
+            except OSError as error:
+                raise DeleteRefused('in-use') from error
+        except BaseException:
+            # Nothing moved: the edits get their takes back at once.
+            if takes:
+                put_back_takes(output_directory, folder)
+            raise
         _INFLIGHT.add(target.name)
     return target, identifier
 
@@ -2263,7 +2287,20 @@ def _restore_moved(root, rows):
             source.rename(folder)  # a link comes back as the link it was
         except OSError:
             failed.append(row['id'])
+            continue
+        _put_back_takes(root.parent, folder)
     return failed
+
+
+def _put_back_takes(output_directory, folder):
+    """A creation is back: the edits whose earlier takes it was taken out of get them back (comfy_editor.put_back_takes)."""
+    if _is_link(folder):
+        return
+    try:
+        from .comfy_editor import put_back_takes
+        put_back_takes(output_directory, folder)
+    except Exception as error:  # the creation is back either way
+        logging.warning('[FreeVideo] Edits could not get a restored creation back (%s).', type(error).__name__)
 
 
 def delete_videos(output_directory, identities, *, queue=None, batch=None, extend=(), keep=False):
@@ -2543,6 +2580,7 @@ def undo_deleted(output_directory, token):
                 folder.parent.mkdir(parents=True, exist_ok=True)
                 source.rename(folder)
                 restored.append(item['id'])
+                _put_back_takes(Path(output_directory), folder)
             except OSError:
                 lost.append(item['id'])
         # What could not come back stays named by a record. One Recently deleted held stays there, to be restored

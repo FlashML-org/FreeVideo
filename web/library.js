@@ -388,7 +388,7 @@ async function workflowBackfill(collection, t, before = null) {
     const heading = el('strong'), text = el('p'), actions = el('div', null, 'fv-backfill-actions');
     box.append(heading, text, actions);
     if (before?.parentNode === collection) collection.insertBefore(box, before); else collection.prepend(box);
-    const gb = bytes => (bytes / 2 ** 30).toFixed(bytes < 2 ** 30 ? 2 : 1);
+    const gb = bytes => (bytes / 1e9).toFixed(bytes < 1e9 ? 2 : 1);   // decimal, as every download and disk size
     async function follow() {
         heading.textContent = t('Adding the settings…', '正在补写生成设置…');
         text.textContent = t('Each original video is kept as a backup in the same folder.', '每个原视频都会在同一文件夹中另存一份备份。');
@@ -1097,7 +1097,7 @@ export function openLibrary(t, options = {}) {
         });
     }
     // --- Selecting several creations ---
-    const gb = bytes => `${(bytes / 2 ** 30).toFixed(bytes < 2 ** 30 ? 2 : 1)} GB`;
+    const gb = bytes => `${(bytes / 1e9).toFixed(bytes < 1e9 ? 2 : 1)} GB`;   // decimal, as every download and disk size
     const ordered = () => [...grid.querySelectorAll('.fv-library-card')];
     // The videos of one task fold under the newest; one task is unfolded at a time, and picking shows every card.
     let unfolded = null;

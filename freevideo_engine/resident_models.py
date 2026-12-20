@@ -656,9 +656,15 @@ class ModelBank:
             if request['engine_options'].get(name):
                 options[name + '_on'] = True
         options.pop('resident_blocks', None)
-        return dict(cache=manifest_identity(Path(request['cache'])/'manifest.json'),
-                    options=options, geometry=request.get('geometry'),
-                    inputs=request.get('input_cache_dir'))
+        parts = dict(cache=manifest_identity(Path(request['cache'])/'manifest.json'),
+                     options=options, geometry=request.get('geometry'),
+                     inputs=request.get('input_cache_dir'))
+        from .local_build import refused
+        if refused():
+            # Built without modules made on this computer (local_build): an engine kept from before the refusal,
+            # with its compiled kernels, does not serve it.
+            parts['portable'] = True
+        return parts
 
     @staticmethod
     def resident_blocks_serve(retained, wanted):

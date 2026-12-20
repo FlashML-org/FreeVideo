@@ -149,6 +149,18 @@ def withheld_without_receipt(hardware, discovered, receipt=None, expected=None):
 
 
 def available_backends(hardware, *, discovered=None, probe_missing=True, evidence=None, lease=None):
+    """The attention backends checked here (_checked_backends); on a computer that refuses modules built on it
+    (local_build), only those that ship inside PyTorch, whatever their probes said before the refusal."""
+    found = _checked_backends(hardware, discovered=discovered, probe_missing=probe_missing, evidence=evidence, lease=lease)
+    from .local_build import PORTABLE_ATTENTION, refused
+    if not refused():
+        return found
+    if evidence is not None:
+        evidence['local_build_refused'] = sorted(set(found) - PORTABLE_ATTENTION)
+    return set(found) & PORTABLE_ATTENTION
+
+
+def _checked_backends(hardware, *, discovered=None, probe_missing=True, evidence=None, lease=None):
     """Reuse matching checks; re-probe after a GPU, driver or package/code change.
 
     Read-only planning may opt out of probing; it then offers the installed

@@ -94,6 +94,8 @@ def identity(machine, hardware):
     weights = json.loads(manifest.read_text(encoding='utf-8'))
     stamps = {}
     required = required_models(json.loads((package / 'model_files.json').read_text(encoding='utf-8')), machine['cache'])
+    from . import vae_files
+    required = vae_files.select(required, Path(machine['model_root']))[0]    # the decoder's FP32 shard may be gone (FP16 now)
     extra = [model_target(row, Path(machine['model_root']), Path(machine['encoder_model_root'])) for row in required]
     from .long_paths import io_path
     for path in [encoder, *(Path(machine['cache']) / g['file'] for g in weights['groups']), *extra]:

@@ -160,7 +160,7 @@ export const TIPS = {
     'editor.secondPass': {name: ['Full resolution', '继续第二遍'], use: ['Turn the preview clip into full size', '把预览片段做成全分辨率']},
     'editor.stems': {name: ['Separate tracks', '分离音轨'], use: ['Split voice and background into two tracks', '把人声和背景声分成两条轨'],
         off: ['Select a clip with sound first', '先选中一段有声音的片段']},
-    'editor.more': {name: ['More tools', '更多工具'], use: ['Tools that do not fit in the bar', '显示工具栏放不下的工具']},
+    'editor.more': {name: ['More tools', '更多工具'], use: ['Tools that do not fit in the bar', '显示工具栏中未能显示的工具']},
     'editor.tracks': {name: ['Timeline', '剪辑轨道'], use: ['Clips in time order; drag to arrange', '按时间排列的片段，可拖动']},
     'editor.notesAgain': {name: ['Regenerate', '重新生成'], use: ['Make this clip again from its prompt', '按这段提示词重新生成这一段'],
         off: ['Write a prompt, or wait for the run to end', '先写提示词，或等当前生成结束']},

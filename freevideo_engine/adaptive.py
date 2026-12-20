@@ -137,6 +137,11 @@ def decode_resumable(error, failure, metrics, attempts):
     return not any(row.get('decision', {}).get('decode_resume') for row in attempts)
 
 
+def local_build_refusal(error, text=None):
+    from .local_build import REFUSAL_WORDS, refusal
+    return refusal(error) or any(words in (text if text is not None else str(error).lower()) for words in REFUSAL_WORDS)
+
+
 def classify_failure(error, metrics=None):
     """Only positively identified resource failures are retriable.
 
@@ -159,11 +164,23 @@ def classify_failure(error, metrics=None):
         kind, outcome, retry = 'cancelled', 'cancelled', False
     elif isinstance(error, subprocess.TimeoutExpired):
         kind, outcome, retry = 'timeout', 'cancelled', False
+    elif (isinstance(getattr(error, 'details', None), dict) and error.details.get('ram_requirement') == 'paging_stop'
+          and error.details.get('memory_take')):
+        # A run that took other programs' memory (policy.memory_take) and was slowed by paging: it fits without taking,
+        # so it is run again planned that way (next_placement), not refused.
+        kind, outcome, retry = 'memory_take_paging', 'resource_failure', True
+    elif isinstance(getattr(error, 'details', None), dict) and error.details.get('ram_requirement') == 'paging_stop':
+        # A run of the memory fallback stopped because paging slowed it (paging_guard): a refusal, not a retry.
+        kind, outcome, retry = 'paging_stop', 'resource_failure', False
     elif details.get('kind') == 'gpu_oom' or 'cuda out of memory' in text or 'cuda error: out of memory' in text:
         kind, outcome, retry = 'gpu_oom', 'resource_failure', True
     elif (isinstance(error, MemoryError) or details.get('kind') == 'ram_pressure' or commit_exhausted(error)
           or (isinstance(error, WorkerExit) and error.oom_killed)):
         kind, outcome, retry = 'ram_pressure', 'resource_failure', True
+    elif local_build_refusal(error, text):
+        # The computer refused a module built on it (Smart App Control, #1373): the same video goes on in a fresh
+        # worker on the route that builds nothing here. Not a resource failure: the placement stays.
+        kind, outcome, retry = 'local_build_refused', 'discarded', False   # its own try in execute_attempts
     elif INSTALL_UNREADABLE.lower() in text:
         # The same files are there for the next try: only repairing the installation changes this.
         kind, outcome, retry = 'install_unreadable', 'discarded', False
@@ -501,6 +518,33 @@ def compute_recovery(engine, fixed_heads=False):
 REPROBE_PEAK_SHARE = .85
 
 
+def read_exposure(metrics):
+    """Read time per step the GPU waited for in its slower pass, with the drive's rate: what policy.memory_take_cap reads.
+
+    With host read-ahead the inference thread waits only when a staged layer is late (host_prefetch_wait_seconds), and
+    with two device slots staging runs on the prefetch thread; without either, the inference thread reads each streamed
+    layer itself, so all its staging time is on the critical path. Either way the GPU then waits on the upload
+    (prefetch_wait_seconds). The rate is the bytes the process read from the drive during
+    sampling over the staging time. None when a pass has no offload record or nothing was read.
+    """
+    worst, staged, steps = 0., 0., 0
+    for sampled in metrics.get('sampling_passes') or []:
+        offload, count = sampled.get('offload'), len(sampled.get('step_seconds') or [])
+        if not isinstance(offload, dict) or not count:
+            return None
+        waits = [offload.get(key) or 0. for key in ('host_prefetch_wait_seconds', 'prefetch_wait_seconds')]
+        stage = offload.get('host_stage_seconds') or 0.
+        if any(type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in (*waits, stage)):
+            return None
+        waited = sum(waits) + (0. if offload.get('host_prefetch') or offload.get('prefetch') else stage)
+        worst, staged, steps = max(worst, waited / count), staged + stage, steps + count
+    reads = [((step.get('process_delta') or {}).get('read_bytes'))
+             for step in (metrics.get('sampling_memory') or {}).get('steps') or []]
+    if not steps or staged <= 0 or not reads or any(type(value) is not int or value < 0 for value in reads) or not sum(reads):
+        return None
+    return dict(exposed_seconds_per_step=worst, read_bytes_per_second=sum(reads) / staged, steps=steps)
+
+
 def recovered_compute(profile, history, identity, canvas):
     """Start with the compute partitions this machine needed for the same request.
 
@@ -680,8 +724,10 @@ def next_placement(profile, failure, phase, canvas=None, *, previous_ram_retries
                     added = (resident - engine['resident_blocks']) * BLOCK_BYTES
                     pins = engine.get('pin_host_gb', 0.) * 1e9 + added
                     change('engine', 'pin_host_gb', round(max(0, min(weights, ram - HOST_WEIGHT_HEADROOM, pins))/1e9, 3))
-    elif failure['kind'] == 'ram_pressure':
-        partial = reduced_pinning(value, failure, phase, previous_ram_retries)
+    elif failure['kind'] in ('ram_pressure', 'memory_take_paging'):
+        # memory_take_paging: the pins that took other programs' memory made the system page; the retry is planned
+        # without taking (generate turns policy.memory_take off for the rest of the request), so every host pin goes.
+        partial = failure['kind'] == 'ram_pressure' and reduced_pinning(value, failure, phase, previous_ram_retries)
         if partial:
             amount, ram_recovery = partial
             change('engine', 'pin_host_gb', amount)
@@ -714,6 +760,14 @@ def next_placement(profile, failure, phase, canvas=None, *, previous_ram_retries
         return value, dict(reason='Reuse completed sampling in a fresh decoder worker after sampler finalization failed.',
                            changes={}, numerical_class='placement-only', measurement=failure,
                            ram_recovery=ram_recovery)
+    if failure['kind'] == 'memory_take_paging':
+        # Also with no pin to return (the taking only raised the budgets): the retry's budgets come without it.
+        if 'policy' in value:
+            value['policy'].update(engine=dict(engine), decoder=dict(decoder))
+        return value, dict(reason='Paging slowed the run that counted other programs\' memory; run again planned '
+                                  'without counting it. Geometry, steps, seed and precision are preserved.',
+                           changes=changes, numerical_class='placement-only', measurement=failure,
+                           memory_take_off=True)
     if not changes:
         if heads_fixed:
             return None, {'reason': 'The refused allocation is a whole-sequence buffer that a smaller head group '
@@ -775,10 +829,11 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
     report.setdefault('resource_attempts', [])
     evidence = {'reason': 'Initial automatic placement' if automatic else 'Explicit reproducible profile'}
     rescue, failure_kind, first_oom = False, None, None
+    portable = bool(current.get('portable'))   # the route that builds nothing here: one try of its own
     index = -1
     while True:
         index += 1
-        if index > max_retries + rescue:
+        if index > max_retries + rescue + (portable and not profile.get('portable')):
             break
         if prepare is not None:
             prepare(current)
@@ -838,6 +893,22 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                     if on_retry is not None:
                         on_retry(index, row, current, evidence)
                     continue
+            if failure['kind'] == 'local_build_refused' and automatic and not portable:
+                # Its own try, outside the resource ladder: the computer refused a module built on it (application
+                # control, #1373). The same request goes on in a fresh worker that builds nothing here.
+                from .local_build import portable_attention, record
+                record(error)
+                portable = True
+                current = copy.deepcopy(current)
+                current['portable'] = True
+                current['engine']['attention'] = portable_attention(current['engine'].get('attention'))
+                row['recovery_note'] = 'This computer refused a module built on it; the request goes on with PyTorch\'s own kernels.'
+                row['retained'] = archive(index, row)
+                evidence = dict(reason=row['recovery_note'], numerical_class='portable-kernels', local_build_refused=True)
+                persist()
+                if on_retry is not None:
+                    on_retry(index, row, current, evidence)
+                continue
             if not automatic or not (failure['retryable'] or resume) or last:
                 raise
             previous_ram_retries = sum(r.get('failure', {}).get('kind') == 'ram_pressure'
@@ -1025,6 +1096,9 @@ def complete_observation(metrics, canvas, output, artifacts, telemetry):
                   load_breakdown=metrics.get('load_breakdown', {}),
                   evidence='Completed original request; existing array and MP4 metadata verified. '
                            'This is a resource observation, not proof of numerical equivalence to another configuration.')
+    exposure = read_exposure(metrics)
+    if exposure is not None:
+        result['read_exposure'] = exposure
     shape = metrics.get('conditioning_shape')
     if shape and len(shape) == 2 and shape[1] == 5120:
         result['text_tokens'] = shape[0]

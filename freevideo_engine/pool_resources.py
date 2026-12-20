@@ -194,6 +194,12 @@ class PromptEnvelope:
             elif name.suffix == '.safetensors' and name.parts[:2] in (
                     ('h3-base', 'vae'), ('h3-base', 'audio_vae')):
                 path = Path(machine['base']).joinpath(*name.parts[1:])
+                # The decoder's shards as the installation reads them: an FP16 shard once it is there (and the FP32 one
+                # it replaced, if still on the disk, is not read), the FP32 one before (vae_files).
+                if row['file'].endswith('.fp16.safetensors') and not path.is_file():
+                    continue
+                if row.get('superseded_by') and Path(machine['base']).joinpath(*Path(row['superseded_by']).parts[1:]).is_file():
+                    continue
             else:
                 continue
             files.append((path, row['bytes']))

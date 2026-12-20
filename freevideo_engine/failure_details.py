@@ -639,19 +639,19 @@ PLACE_RULES = (
      ('Check the network connection and click Check again, or install the Apple Command Line Tools.',
       '请检查网络连接后点击“重新检查”，或者安装 Apple 命令行工具。')),
     (r'The installation folder is on a FAT32 disk', 'disk-format',
-     ('This disk cannot hold the models', '这块硬盘放不下模型'),
+     ('This disk cannot hold the models', '这块硬盘的格式无法存放模型'),
      ('It is formatted as FAT32, which stores files up to 4 GB; the prompt model alone is 15.7 GB. '
       'Choose a folder on an APFS or Mac OS Extended disk.',
       '它不能存放 4 GB 以上的文件。'
       '请选择其他硬盘上的文件夹。')),
     (r'The installation folder is on an exFAT disk', 'disk-format',
-     ('This disk cannot hold the FreeVideo environment', '这块硬盘装不了 FreeVideo 的运行环境'),
+     ('This disk cannot hold the FreeVideo environment', '这块硬盘无法安装 FreeVideo 的运行环境'),
      ("It is formatted as exFAT, where FreeVideo's Python environment does not work. "
       'Choose a folder on an APFS or Mac OS Extended disk.',
       '它是 exFAT 格式，FreeVideo 的运行环境无法在上面工作。'
       '请选择其他硬盘上的文件夹。')),
     (r'The installation folder is on a disk that does not support file links', 'disk-format',
-     ('This disk cannot hold the FreeVideo environment', '这块硬盘装不了 FreeVideo 的运行环境'),
+     ('This disk cannot hold the FreeVideo environment', '这块硬盘无法安装 FreeVideo 的运行环境'),
      ("It does not support the file operations that FreeVideo's Python environment needs. "
       "Choose a folder on the Mac's built-in disk.",
       '它不能安装 FreeVideo。'
@@ -663,13 +663,13 @@ PLACE_RULES = (
       '它不支持 FreeVideo 运行环境需要的文件操作。'
       '请选择主文件夹里的文件夹。')),
     (r'The installation folder is on a disk formatted as FAT32', 'disk-format',
-     ('This disk cannot hold the models', '这块硬盘放不下模型'),
+     ('This disk cannot hold the models', '这块硬盘的格式无法存放模型'),
      ('It is formatted as FAT32, which stores files up to 4 GB; the prompt model alone is 15.7 GB. '
       'Choose a folder on another disk.',
       '它不能存放 4 GB 以上的文件。'
       '请选择其他硬盘上的文件夹。')),
     (r'The installation folder is on a disk formatted as exFAT', 'disk-format',
-     ('This disk cannot hold the FreeVideo environment', '这块硬盘装不了 FreeVideo 的运行环境'),
+     ('This disk cannot hold the FreeVideo environment', '这块硬盘无法安装 FreeVideo 的运行环境'),
      ("It is formatted as exFAT, where FreeVideo's Python environment does not work. "
       'Choose a folder on another disk.',
       '它是 exFAT 格式，FreeVideo 的运行环境无法在上面工作。'
@@ -1661,12 +1661,10 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
           '请把 FreeVideo 安装到路径较短的文件夹，例如 D:\\FreeVideo，然后点击“重试安装”。')),
         (r'Installation paused: Windows commit headroom', 'memory-commit',
          ('Windows is low on available memory', 'Windows 可用内存不足'),
-         ('Close memory-heavy applications, then retry. Downloaded files are retained.',
-          '关闭占用内存较多的程序后重试，已下载文件会保留。')),
+         ('Retry. Downloaded files are retained.', '请重试，已下载的文件会保留。')),
         (r'Installation paused: system RAM is nearly exhausted', 'memory-system',
          ('Available system RAM is low', '系统可用内存不足'),
-         ('Close memory-heavy applications, then retry. Downloaded files are retained.',
-          '关闭占用内存较多的程序后重试，已下载文件会保留。')),
+         ('Retry. Downloaded files are retained.', '请重试，已下载的文件会保留。')),
         (r'Installation RAM monitoring failed|Cannot read process-tree memory', 'memory-monitor',
          ('Memory usage could not be read', '暂时无法读取内存用量'),
          ('Download progress is saved. Retry installation; copy the details if it happens again.',
@@ -1744,7 +1742,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
          + TORCHVISION_UNLOADED, 'dependencies', *DEPENDENCIES),
         (r'CUDA (?:error: )?out of memory|torch\.OutOfMemoryError|Insufficient currently available memory|crossed its RAM budget|paging file is too small|WinError 1455|os error 1455', 'memory',
          ('Memory is unavailable for this step', '这一步可用内存不足'),
-         ('Close other memory-heavy applications and retry. Copy the details if it continues.', '关闭占用内存较多的程序后重试；仍失败时可复制详情反馈。')),
+         ('Retry.', '请重试。')),
         # POSIX "Operation not permitted" / [Errno 1|13]: after the specific causes above, so a missing module or an
         # out-of-memory line that also carries such a line keeps its own card.
         (r'Operation not permitted|\[Errno (?:1|13)\]', 'permission',
@@ -1753,13 +1751,22 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
     if re.search(r'Installation crossed its RAM budget', text):
         # Only the installer's memory monitor says this. The sentence carries the amount; an
         # older retained error does not, and then the card names none.
+        # The cards say what is needed; they do not tell people to close programs (0.7.3). macOS messages also carry
+        # the memory free now, and then the card says it. The page writes GB, as the whole app does.
         free = re.search(r'At least ([\d.]+) GiB of RAM must be free', text)
-        if free:
-            action = ('Close other applications until at least %s GB of memory is free; installation will continue by itself. Downloaded files are kept.' % free.group(1),
-                      '请关闭其他程序，空出至少 %s GB 内存，安装会自动继续。已下载的文件会保留。' % free.group(1))
+        # Only the budget sentence's own reading (macOS: '…; N GiB total, M GiB available).'), never an earlier line of
+        # the log that also says 'GiB available'.
+        have = re.search(r'GiB total, ([\d.]+) GiB available\)', text)
+        go_on = ('Installation will continue by itself once enough memory is free. Downloaded files are kept.',
+                 '可用内存足够后，安装会自动继续，已下载的文件会保留。')
+        if free and have:
+            action = ('At least %s GB of free memory is needed. Only %s GB is free now. ' % (free.group(1), have.group(1)) + go_on[0],
+                      '需要至少 %s GB 可用内存，当前可用 %s GB。' % (free.group(1), have.group(1)) + go_on[1])
+        elif free:
+            action = ('At least %s GB of free memory is needed. ' % free.group(1) + go_on[0],
+                      '需要至少 %s GB 可用内存。' % free.group(1) + go_on[1])
         else:
-            action = ('Close other applications to free memory; installation will continue by itself. Downloaded files are kept.',
-                      '请关闭其他程序以空出内存，安装会自动继续。已下载的文件会保留。')
+            action = go_on
         return dict(title=('Not enough free memory; installation paused', '可用内存不足，安装已暂停')[zh],
                     detail='', action=action[zh], kind='memory-budget')
     # The Linux setup script names the missing basic tools and the command that installs them; without a terminal

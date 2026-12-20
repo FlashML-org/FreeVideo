@@ -37,7 +37,7 @@ if (typeof document !== 'undefined') {
 }
 
 import { nearestAllowed } from './field_note.js';
-import { cn, t, INSTALLED_HINT, gib, bytesText, atLeast, WAIT_REFUSAL, reportable, reportText, failureText, setupError, SECTIONS, sectionOf } from './settings_words.js';
+import { cn, t, INSTALLED_HINT, gib, bytesText, decimalText, atLeast, WAIT_REFUSAL, reportable, reportText, failureText, setupError, SECTIONS, sectionOf } from './settings_words.js';
 import { holdNames, holdNamesIn, holdPhrase, isChinese, keepShortWordsUnder, languageUrl } from './i18n.js';
 import { languagePicker, addressLanguage } from './language_picker.js';
 import { localized } from './i18n_tables.js';
@@ -268,7 +268,7 @@ export async function openSetup(options) {
     // Add-on models: Replace person's model, and every quality level prepared ahead.
     const addCard = card();
     const swapRow = row({iconName: 'person', title: t('Replace person model', '替换人物模型'), sub: t('Downloaded when Replace person is first used', '打开“替换人物”时自动下载'), cls: 'st-mrow'});
-    const swapSize = el('span', 'st-sz', t('About 76 MB', '约 76 MB')); const swapChip = el('span', 'st-chip'); swapChip.hidden = true;
+    const swapSize = el('span', 'st-sz', t('About 81 MB', '约 81 MB')); const swapChip = el('span', 'st-chip'); swapChip.hidden = true;
     const swapAct = button(t('Install', '安装'), {iconName: 'down', kind: 'fill'}); swapAct.hidden = true;
     const swapMeter = bar('st-mbar'); swapMeter.hidden = true;
     tip(swapAct, t('Install', '安装'), t('Download the Replace person model now', '现在下载替换人物模型'));
@@ -764,7 +764,7 @@ export async function openSetup(options) {
         if (auto.available && auto.asked === false && autoAnswered === null) askAuto(); };
     const versionHead = groupHead(t('Other versions', '其他版本')); versionHead.hidden = true;
     let versionFailed = '';
-    const megabytes = bytes => Math.max(1, Math.round(bytes / 1048576));
+    const megabytes = bytes => Math.max(1, Math.round(bytes / 1e6));   // decimal MB, as everywhere on the site
     const mb = bytes => t('about {size} MB', '约 {size} MB', { size: megabytes(bytes) });
     // The amount and its unit stay on one line: held by a box around them in the page, not by a character in the text.
     const holdAmounts = node => {
@@ -841,7 +841,7 @@ export async function openSetup(options) {
             const sizeOf = direction === 'back' ? info.back_download_bytes : info.forward_download_bytes;
             const dlBytes = Number(sizeOf) > 0 ? Math.max(1, Math.round(sizeOf / 1e6)) : 0;
             const needsDownload = direction === 'back' ? info.back_download === true : info.forward_download === true;
-            let sub = busy && !mine || !needsDownload ? '' : dlBytes ? (Number(sizeOf) >= 1e9 ? t('Download about {size}', '需下载约 {size}', { size: `${(Number(sizeOf) / 1e9).toFixed(1)} GB` }) : t('Download about {size} MB', '需下载约 {size} MB', { size: dlBytes })) : t('Needs a download first', '需要先下载');
+            let sub = busy && !mine || !needsDownload ? '' : dlBytes ? (Number(sizeOf) >= 1e9 ? t('Download about\u00a0{size}', '需下载约\u00a0{size}', { size: `${(Number(sizeOf) / 1e9).toFixed(1)}\u00a0GB` }) : t('Download about\u00a0{size}\u00a0MB', '需下载约\u00a0{size}\u00a0MB', { size: dlBytes })) : t('Needs a download first', '需要先下载');
             const r = row({iconName, title: `${title} · ${target}`, sub, end: ends});
             holdAmounts(r.sub);
             if (mine) {
@@ -970,7 +970,8 @@ export async function openSetup(options) {
         if (s.memory_total) { setValue(vram.value, `${gib(s.memory_used)} / ${gib(s.memory_total)}`); vram.m.set(s.memory_used / s.memory_total); }
         else setValue(vram.value, notDetected, true);
         if (s.temperature != null) setValue(tempValue, `${s.temperature} °C`); else setValue(tempValue, notDetected, true);
-        if (s.disk_free != null) setValue(diskValue, gib(s.disk_free)); else setValue(diskValue, notRead, true);
+        // Disk: decimal units; the memory above: binary, as the system shows it.
+        if (s.disk_free != null) setValue(diskValue, bytesText(s.disk_free)); else setValue(diskValue, notRead, true);
     };
     const readMachine = async () => {
         clearTimeout(monitorTimer);
@@ -1211,7 +1212,9 @@ export async function openSetup(options) {
     storageCheck();
 
     // ── Picture models ──
-    const gb = n => (n / 2 ** 30).toFixed(1);
+    // Decimal GB (1e9 bytes), as the app's Settings › Models (app/src/settings/models/images.ts) and every download size
+    // on the site: the same pack reads the same number on both pages.
+    const gb = n => (n / 1e9).toFixed(1);
     function paintImages() {
         let installedBytes = 0;
         for (const [id, item] of imageRows) {
@@ -1232,7 +1235,7 @@ export async function openSetup(options) {
                 meter.hidden = false; meter.set(s.fraction);
                 r.sub.className = 'is-accent';
                 r.sub.textContent = s.paused ? pausedText(s)
-                    : `${Math.floor(s.fraction * 100)}% · ${gb(s.done)} / ${gb(s.total)} GB`;
+                    : `${Math.floor(s.fraction * 100)}% · ${gb(s.done)} / ${gb(s.total)}\u00a0GB`;
                 act.hidden = !!s.locked;   // waiting for a setup, update or cleanup: nothing to press
                 if (s.paused) {
                     // Waiting for a video or a picture: the user may go on with the download now.
@@ -1282,8 +1285,8 @@ export async function openSetup(options) {
     }
     // How much a removal frees: "about 14.5 GB", or "less than 0.1 GB" (never "about 0.0 GB").
     // The number and its unit stay on one line on screen (holdPhrase; the text copies plain).
-    const freesAbout = bytes => holdPhrase(bytes < 0.1 * 2 ** 30 ? t('less than 0.1 GB', '不到 0.1 GB') : t('about {size} GB', '约 {size} GB', { size: gb(bytes) }));
-    const freed = bytes => holdPhrase(bytes < 0.1 * 2 ** 30 ? t('less than 0.1 GB', '不到 0.1 GB') : t('{size} GB', '{size} GB', { size: gb(bytes) }));
+    const freesAbout = bytes => holdPhrase(bytes < 0.1e9 ? t('less than 0.1 GB', '不到 0.1 GB') : t('about {size} GB', '约 {size} GB', { size: gb(bytes) }));
+    const freed = bytes => holdPhrase(bytes < 0.1e9 ? t('less than 0.1 GB', '不到 0.1 GB') : t('{size} GB', '{size} GB', { size: gb(bytes) }));
     // Sentences follow one another with a space in English and none in Chinese.
     const sentences = parts => parts.filter(Boolean).join(isChinese() ? '' : ' ');
     // installed: the whole model is there; otherwise only what a stopped (or half-removed) download left.
@@ -1394,7 +1397,7 @@ export async function openSetup(options) {
     function paintSwap(value) {
         const install = value?.install || {state: 'idle'}, present = !!value?.present;
         swapChip.hidden = swapAct.hidden = swapMeter.hidden = true; swapRow.sub.className = ''; swapSize.hidden = present && install.state !== 'running';
-        if (swapSize.hidden) tip(swapRow.title, t('Replace person model', '替换人物模型'), t('Installed · about 76 MB', '已安装 · 约 76 MB'));
+        if (swapSize.hidden) tip(swapRow.title, t('Replace person model', '替换人物模型'), t('Installed · about 81 MB', '已安装 · 约 81 MB'));
         else { delete swapRow.title.dataset.fvTipName; delete swapRow.title.dataset.fvTipUse; }
         swapRow.sub.textContent = t('Downloaded when Replace person is first used', '打开“替换人物”时自动下载');
         swapRow.element.querySelector('.st-ic').classList.toggle('is-ok', present && install.state !== 'running');
@@ -1402,7 +1405,7 @@ export async function openSetup(options) {
             const total = install.total || 0;
             swapMeter.hidden = false; swapMeter.set(total ? (install.done || 0) / total : null);
             swapRow.sub.className = 'is-accent';
-            swapRow.sub.textContent = total ? `${Math.round((install.done || 0) / 2 ** 20)} / ${Math.round(total / 2 ** 20)} MB` : t('Downloading…', '正在下载…');
+            swapRow.sub.textContent = total ? `${Math.round((install.done || 0) / 1e6)} / ${Math.round(total / 1e6)} MB` : t('Downloading…', '正在下载…');
             clearTimeout(swapTimer); swapTimer = setTimeout(readSwap, 500);
         } else if (present) {
             // Installed is the normal case: nothing on the row (the size is on hover).
@@ -1590,7 +1593,7 @@ export async function openSetup(options) {
             const tr = el('tr');
             const names = {'edge-models': t('Video model', '视频模型'), 'vdn-models': t('Decoder', '解码器'), 'encoder-models': t('Text understanding', '文本理解'), models: t('Prompt model', '提示词模型'), pypi: t('Runtime packages', '运行环境'), github: t('Tools', '安装工具'), git: t('Tools', '安装工具'), cuda: t('GPU runtime', '显卡运行环境')};
             if (family.startsWith('torch-')) names[family] = t('GPU runtime', '显卡运行环境');
-            const rate = r.bytes_per_second / 2 ** 20;
+            const rate = r.bytes_per_second / 1e6;   // MB/s in decimal, as every download size
             const speed = !r.ok ? t('Unavailable', '未连通') : r.speed_measured === false || !Number.isFinite(rate) || rate <= 0 ?
                 t('Connected; speed not measured yet', '已连通，尚未测出速度') : rate < .005 ? '<0.01 MB/s' : `${rate.toFixed(rate < 1 ? 2 : 1)} MB/s`;
             for (const text of [names[family] || family, `${SOURCE_NAMES[r.id] || r.id} · ${r.route === 'direct' ? t('Direct', '直连') : t('Current connection', '当前连接')}`, speed]) tr.append(el('td', '', text));
@@ -1662,10 +1665,10 @@ export async function openSetup(options) {
         const gpu = value.inventory?.selected_gpu || {}, local = value.local_models || {};
         const disksNeeded = value.disks?.reduce((sum, d) => sum + d.needed_bytes, 0);
         const facts = [
-            [t("To download", "需要下载"), bytesText(value.model_download_bytes)],
-            [t("Already here", "已有模型"), bytesText(value.existing_model_bytes_size_matched || 0)],
-            [t("Reused from this computer", "复用本地模型"), bytesText(local.reused_bytes || 0), t('Linked {linked} · copied {copied}', '链接 {linked} · 复制 {copied}', { linked: bytesText(local.linked_bytes || 0), copied: bytesText(local.copy_bytes || 0) })],
-            [t("Extra disk space", "额外占用磁盘"), bytesText(disksNeeded)],
+            [t("To download", "需要下载"), decimalText(value.model_download_bytes)],
+            [t("Already here", "已有模型"), decimalText(value.existing_model_bytes_size_matched || 0)],
+            [t("Reused from this computer", "复用本地模型"), decimalText(local.reused_bytes || 0), t('Linked {linked} · copied {copied}', '链接 {linked} · 复制 {copied}', { linked: decimalText(local.linked_bytes || 0), copied: decimalText(local.copy_bytes || 0) })],
+            [t("Extra disk space", "额外占用磁盘"), disksNeeded === undefined ? '—' : decimalText(disksNeeded)],
             [t("Graphics card", "显卡"), gpu.name || "—", '', true],
         ];
         if (value.prepared_model) facts.push([t("Model version", "模型版本"), value.prepared_model.scale_granularity === "int8_convrot" ? t("Slim int8", "精简 int8 版") : t("Slim FP8", "精简 FP8 版"),
@@ -1700,7 +1703,7 @@ export async function openSetup(options) {
         sheetIcon.replaceChildren(icon(problem ? 'warn' : 'down', 'fv-i'));
         sheetLine.textContent = problem ? t('Installation cannot start until these are fixed.', '处理完这些问题后才能开始安装。')
             : t('These files are downloaded or reused. Closing Settings does not stop the installation.', '将下载或复用以下文件。关闭设置不会中断安装。');
-        setText(install, value.model_download_bytes > 0 ? t('Install · {size}', '安装 · {size}', { size: bytesText(value.model_download_bytes) }) : t('Install', '安装'));
+        setText(install, value.model_download_bytes > 0 ? t('Install · {size}', '安装 · {size}', { size: decimalText(value.model_download_bytes) }) : t('Install', '安装'));
     }
     function render(task) {
         lastTask = task || {}; loaded = true; readFailed = false;
@@ -1730,7 +1733,7 @@ export async function openSetup(options) {
             el('span', '', phases.total > 0 ? t("{done} / {total} stages complete", "{done} / {total} 阶段已完成", {done: phases.done, total: phases.total}) : ''));
         fileBar.hidden = !busy; fileBar.max = valid ? p.total : 1; fileBar.value = valid ? p.done : 0;
         if (busy && !valid) fileBar.set(null);
-        const amount = n => p.total >= 2 ** 30 ? gib(n) : `${(n / 2 ** 20).toFixed(1)} MB`;
+        const amount = n => p.total >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${(n / 1e6).toFixed(1)} MB`;   // decimal, as every download size
         const count = valid ? `${Math.floor(100 * p.done / p.total)}% · ${p.unit === "bytes" ? `${amount(p.done)} / ${amount(p.total)}` : `${p.done} / ${p.total}`}` : t("Preparing…", "正在准备…");
         const eta = valid && Number.isFinite(p.remaining_seconds) && p.remaining_seconds > 0 ? `${p.unit === "bytes" ? t("File time left", "本文件预计剩余") : t("Time left", "预计剩余")} ~${Math.ceil(p.remaining_seconds)} s` : valid ? t("Estimating remaining time…", "正在估算剩余时间…") : `${t("Elapsed", "已用时")} ${Math.floor((Date.now() - (waitSince || Date.now())) / 1000)} s`;
         counters.textContent = busy ? `${count} · ${eta}` : "";

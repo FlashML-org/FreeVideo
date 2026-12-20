@@ -115,9 +115,9 @@ EDITOR_SOURCE = string(1034, pattern=r'^(?:work:\d{4}-\d{2}-\d{2}/[0-9a-f]{32}|g
 SAVED = string(43, pattern=r'^\d{4}-\d{2}-\d{2}/[0-9a-f]{32}$')
 SLUG = string(64, pattern=r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 # `ref` and `session` are explained in full once (mcp.ARGUMENTS: the MCP instructions and the /connect text; and
-# docs/AGENTS.md), each tool keeping a short line for a client that does not hand the instructions to its model: a
-# client sends every tool's schema with every request.
-REF = string(128, pattern=r'^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', description='Idempotency key; see instructions.')
+# docs/AGENTS.md), and the tools' schemas carry no line about them: a client sends every tool's schema with every
+# request, so a line in each is paid for in every request (tests/test_agent_mcp.py pins both).
+REF = string(128, pattern=r'^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$')
 FILE = string(1024, pattern=r'^(?!/)(?!.*(?:\\|:))(?!.*(?:^|/)\.\.(?:/|$)).+$')
 # Any MP4 in ComfyUI's output folder, relative to it (a video the library does not list, such as a part).
 OUTPUT_VIDEO = dict(FILE, pattern=FILE['pattern'][:-1] + r'\.[mM][pP]4$')
@@ -200,21 +200,20 @@ def media(image=False, *, local=False, clip=False, video=False, early=False, tim
         properties['path'] = string(4096)
     if early:
         properties['early_steps'] = number(1, 32, integer=True, description=
-            'A reference video only: it guides the first pass for this many steps and is dropped afterwards, '
-            'including from the second pass. Omitted: the video guides every step.')
+            'A reference video only: it guides the first pass for this many steps, then is dropped '
+            '(also from the second pass). Omitted: it guides every step.')
         properties['voice_only'] = {'type': 'boolean', 'description':
-            'A reference video used only for its voice: only its sound track is read, as an audio reference, and no '
+            'A reference video used only for its voice: its sound track is read as an audio reference, no '
             'picture is encoded. A clip without sound is refused. Not with early_steps.'}
         properties['use'] = enum(('reference', 'original'), description=
-            'An audio file only. "reference" (the default) lets the audio guide the voice; "original" uses the audio '
-            'as the soundtrack as it is. The video is then as long as the selected audio and seconds is ignored; '
-            'one audio file at most, WAV, FLAC or M4A.')
+            'An audio file only. "reference" (default) lets it guide the voice; "original" uses it as the soundtrack '
+            'as it is: the video is then as long as the audio and seconds is ignored; one audio file at most, WAV, FLAC or M4A.')
         properties['range'] = obj(dict(start_sample=number(0, integer=True), end_sample=number(1, integer=True)),
                                   ('start_sample', 'end_sample'), description=
             'With use "original" only: the part of the audio to use, in samples of the audio file. Omitted: all of it.')
         properties['start'] = number(0, description=
             'A reference video or audio: the second its used stretch begins at. A generation uses as much of a '
-            'reference as it makes, at most 15 s; if less than that is left after start, the stretch moves earlier '
+            'reference as it makes, at most 15 s; if less is left after start, the stretch moves earlier '
             'to end with the file. Omitted or 0: from the beginning. Not with use "original".')
         # Video references: only depth or only outlines guide (first 3 steps); sound false mutes it; guide is followed
         # frame by frame (Replace person), keep_source_audio keeps its sound. cast: the card a picture shows.
@@ -232,8 +231,8 @@ def media(image=False, *, local=False, clip=False, video=False, early=False, tim
         properties['frames'] = number(2, 12, integer=True, default=6)
     if timed:
         properties['at'] = number(1 / 24, 3600, description=
-            'Seconds into the new video at which this picture is reached. Between the first and last frame; '
-            'rounded to the nearest of the video\'s 24 frames per second.')
+            'Seconds into the new video at which this picture is reached, between the first and last frame; '
+            'rounded to the nearest of 24 frames per second.')
     sources = [k for k in ('file', 'path', 'from_job', 'library') if k in properties]
     rules = [dict(oneOf=[{'required': [key]} for key in sources])]
     if not clip and not video:
@@ -245,9 +244,9 @@ def media(image=False, *, local=False, clip=False, video=False, early=False, tim
     if timed:
         # A bare file name has no time to carry.
         return {'oneOf': [obj(properties, ('at',), allOf=rules)], 'x-media': dict(image=image, clip=clip, video=video),
-                'description': 'Exactly one source, and the time it is reached.'}
+                'description': 'One source, and the time it is reached.'}
     return {'oneOf': [FILE, obj(properties, allOf=rules)], 'x-media': dict(image=image, clip=clip, video=video),
-            'description': 'Exactly one source; end after start.' if clip else 'Exactly one source.'}
+            'description': 'One source; end after start.' if clip else 'One source.'}
 
 
 def common():
@@ -267,7 +266,7 @@ def generation_media(*, local=False, enhance=False):
         from ..media_request import MAX_MIDDLE
         properties['middle'] = nullable(array(media(True, local=local, timed=True), high=MAX_MIDDLE, description=
             'Still pictures the video passes through between its first and last frame, each at a time in seconds. '
-            'Needs both first and last; references may be given too.'))
+            'Needs first and last; references may be given too.'))
         present = {'required': ['middle'], 'properties': {'middle': {'type': 'array', 'minItems': 1}}}
         rules.append({'if': present, 'then': {'required': ['first', 'last'], 'properties': {
             'first': {'not': {'type': 'null'}}, 'last': {'not': {'type': 'null'}}}}})
@@ -284,8 +283,8 @@ def generate(*, local=False):
     return obj(dict(kind={'const': 'generate', 'type': 'string', 'default': 'generate'},
         # The fields' meanings are in docs/AGENTS.md: the tool list every MCP request carries has no room for them.
         prompt={'oneOf': [string(None), PROMPT_JOB, {'const': ''}]},
-        width=number(256, 4096, integer=True, multipleOf=32, description='A multiple of 32. For a size that is not, use the nearest multiple on each side (1000 -> 992).', default=1344),
-        height=number(256, 4096, integer=True, multipleOf=32, description='A multiple of 32. For a size that is not, use the nearest multiple on each side (1000 -> 992).', default=768),
+        width=number(256, 4096, integer=True, multipleOf=32, description='A multiple of 32; round others to the nearest (1000 -> 992).', default=1344),
+        height=number(256, 4096, integer=True, multipleOf=32, description='A multiple of 32; round others to the nearest (1000 -> 992).', default=768),
         aspect=string(7, pattern=r'^[1-9][0-9]{0,2}:[1-9][0-9]{0,2}$', examples=sorted(ASPECTS)),
         megapixels=number(.1, 16, default=.98), seconds=number(1.625, MAX_SECONDS, default=10),
         single={'type': 'boolean', 'default': False},
@@ -308,11 +307,11 @@ def generate(*, local=False):
         continue_from={'oneOf': [obj({'from_job': JOB}, ('from_job',)), obj({'library': SAVED}, ('library',)),
                                  obj({'output': OUTPUT_VIDEO}, ('output',))]},
         first_frame_reference={'type': 'boolean', 'default': False, 'description':
-            'Reduces drift over a continued video: every continuing part also sees the first frame of the whole '
-            'video. It holds framing and motion close to that frame.'},
+            'Reduces drift over a continued video: every continuing part also sees the whole video\'s first frame, '
+            'which holds framing and motion close to it.'},
         part_prompts=array(string(None), 1, MAX_PARTS, description='One description per part of a video made in several '
-            'parts, in order, so each part plays its own share of the story. The count must equal the '
-            'chain_plan.blocks POST /plan gives for this length. Omitted: FreeVideo splits prompt into parts before the first part.'),
+            'parts, in order, each playing its share of the story. The count must equal the '
+            'chain_plan.blocks POST /plan gives for this length. Omitted: FreeVideo splits prompt into parts.'),
         takes=number(1, MAX_BATCH, integer=True, default=1),
         freevideo_enhance={'type': 'object'}, **common()),
         allOf=[{'if': {'required': ['refine_from'], 'properties': {'refine_from': {'type': 'string'}}},
@@ -388,31 +387,29 @@ ANY_SIDE = 2**31 - 1
 def image(*, local=False):
     return obj(dict(kind={'const': 'image', 'type': 'string'},
         prompt=dict(type='string', minLength=1),
-        width=number(256, ANY_SIDE, integer=True, description='A size with more pixels than the model makes (Qwen-Image 2.1 '
-            'about 4.3 MP, H3 Image about 16 MP), or a side over 65472, is made smaller in the same shape; the result then '
-            'names both sizes.'), height=number(256, ANY_SIDE, integer=True),
+        width=number(256, ANY_SIDE, integer=True, description='More pixels than the model makes (Qwen-Image 2.1 '
+            'about 4.3 MP, H3 Image about 16 MP) or a side over 65472: made smaller in the same shape; the result names both sizes.'), height=number(256, ANY_SIDE, integer=True),
         aspect=enum(IMAGE_ASPECTS, description='Instead of width and height; 1:1 when all three are omitted.'),
-        model=enum(('minimax-h3-image', 'qwen-image-2.1-turbo', 'moss-image-sft'), description='The picture model; leave it out to use '
-            'the installed one, or the one chosen on the picture page when several are installed. moss-image-sft (MOSS-Image) '
-            'makes a picture from the prompt alone.'),
+        model=enum(('minimax-h3-image', 'qwen-image-2.1-turbo', 'moss-image-sft'), description='Omit for the installed one, or the one chosen on '
+            'the picture page when several are installed. moss-image-sft (MOSS-Image) makes a picture from the prompt alone.'),
         tier=enum(('standard', 'high'), description='With aspect: H3 Image makes about 4 MP, high about 16 MP; MOSS-Image about '
             '1 MP, high about 4 MP. Not used by Qwen.'),
         seed=nullable(number(-(2**53 - 1), 2**53 - 1, integer=True)),
         loras=image_loras(),
-        images=array({'oneOf': [FILE, obj(dict(file=FILE), ('file',))]}, high=16, description='Pictures to change '
-            'or combine: input files, such as result.file of an earlier picture job. The prompt calls them image 1, image 2. '
-            'Qwen-Image takes at most 4 and H3 Image 16; without a model, more than 4 goes to H3 Image.'),
+        images=array({'oneOf': [FILE, obj(dict(file=FILE), ('file',))]}, high=16, description='Input files to change '
+            'or combine, such as result.file of an earlier picture job; the prompt calls them image 1, image 2. '
+            'Qwen-Image takes at most 4, H3 Image 16; without a model, more than 4 goes to H3 Image.'),
         people=array(obj(dict(image=FILE, cast=CAST, name=string(None), x=number(0, 1), height=number(.05, 1),
                               feet=number(0, 1), facing=enum(('left', 'right')),
                               framing=enum(('full', 'half'), default='full')),
                          oneOf=[{'required': ['image']}, {'required': ['cast']}]), 1, 3,
             description="First frame with people near the places you say; faces may not match the pictures exactly. "
-            "x, height and feet run 0 to 1: x the centre across the width (0.5), height the visible figure's share of the frame "
-            "height (0.62; head to waist for half), feet the figure's lower edge from the top (the larger of 0.9 and height). "
-            "facing is left or right on screen. Not with images."),
+            "x, height and feet run 0 to 1: x the centre across the width (0.5), height the figure's share of the frame "
+            "height (0.62; head to waist for half), feet its lower edge from the top (the larger of 0.9 and height). "
+            "facing: left or right on screen. Not with images."),
         scene_image=FILE,
-        mask=dict(FILE, description='The part of images[0] to make again, the rest kept: an input file, a PNG of the '
-            'same size, white where it changes and black elsewhere. Needs images; Qwen-Image only.'),
+        mask=dict(FILE, description='The part of images[0] to make again, the rest kept: an input PNG of the '
+            'same size, white where it changes, black elsewhere. Needs images; Qwen-Image only.'),
         **common()),
         ('kind',), allOf=[{'if': {'not': {'required': ['scene_image']}}, 'then': {'required': ['prompt']}},
                # Only Qwen-Image takes a mask (image_gen/service.py); with one, the first picture is the one changed.
@@ -454,7 +451,7 @@ def enhance(*, local=False):
 def export(*, local=False):
     return obj(dict(kind={'const': 'export', 'type': 'string'},
         editor_project=string(34, pattern=r'^e-[0-9a-f]{32}$', description='The editing project to render (GET /projects).'),
-        revision=number(1, 2**53 - 1, integer=True, description='The saved revision you read; a later save fails the job with project_changed.'),
+        revision=number(1, 2**53 - 1, integer=True, description='Revision you read; a later save fails the job with project_changed.'),
         **common()), ('kind', 'editor_project', 'revision'),
         description='Render one saved revision of an editing project to an MP4 in the saved videos, in turn with the page\'s exports.',
         **{'x-job-kind': 'export'})
@@ -472,7 +469,7 @@ LISTEN_FIELDS = dict(
 def listen(*, local=False):
     return obj(dict(kind={'const': 'listen', 'type': 'string'},
         editor_project=string(34, pattern=r'^e-[0-9a-f]{32}$', description='The editing project whose sound to listen to (GET /projects).'),
-        revision=number(1, 2**53 - 1, integer=True, description='The saved revision you read; a later save fails the job with project_changed.'),
+        revision=number(1, 2**53 - 1, integer=True, description='Revision you read; a later save fails the job with project_changed.'),
         **LISTEN_FIELDS, **common()), ('kind', 'editor_project', 'revision', 'mode'),
         description='Listen to the timeline sound with the local speech model. The result lists each line with its start and end frame; nothing is saved.',
         **{'x-job-kind': 'listen'})
@@ -608,7 +605,7 @@ def voice_say(*, local=False):
 def image_edit(*, local=False):
     return obj(dict(kind={'const': 'image_edit', 'type': 'string'},
         image=dict(IMAGE, description='The image session to render (POST /images).'),
-        revision=number(1, 2**53 - 1, integer=True, description='The saved revision you read; a later save fails the job with image_changed.'),
+        revision=number(1, 2**53 - 1, integer=True, description='Revision you read; a later save fails the job with image_changed.'),
         **common()), ('kind', 'image', 'revision'),
         description='Render one saved revision of an image session to a PNG input file.',
         **{'x-job-kind': 'image_edit'})
@@ -806,6 +803,10 @@ def contracts(*, local=False):
     for method, suffix, summary, extra in (
             ('GET', '/next', 'The page asks for a white-model scene to render', {}),
             ('GET', '/presets', 'The ready-made white-model scenes the page can try', {}),
+            # The page follows the scene it started (Whitebox button, ready-made scenes) with its page cookie, as an
+            # assistant reads /v1/whitebox/{id} with its token: without this the page's read found no route (404).
+            ('GET', '/{id}', 'The page reads a white-model scene: waiting, rendering, ready (work) or failed (error); requires a page cookie',
+             dict(path=obj({'id': WHITEBOX}, ('id',)), page_cookie=True)),
             ('POST', '/try', 'The page renders one ready-made white-model scene, named (preset) or picked by the built-in AI for a shot (shot); no model writes code',
              dict(body=obj(dict(preset=string(32, pattern=r'^[a-z0-9-]{1,32}$'), shot=string(4000), session=SESSION)))),
             ('POST', '/{id}/video', 'The page sends the rendered white-model video (the raw mp4 body)',
@@ -857,12 +858,12 @@ DRAMA_OPERATIONS = {
 
 # The fields are checked when planning; the shape is told here so an agent does not guess it.
 SCREENPLAY = {'type': 'object', 'description': (
-    'characters: {key: {card: cast card ID, or name, look, voice, language}}; '
-    'shots: [{id, seconds, action or prompt, camera, framing, sound, music (N/A unless the user asks for music in this shot), takes, seed, '
+    'characters: {key: {card: cast card ID or name, look, voice, language}}; '
+    'shots: [{id, seconds, action or prompt, camera, framing, sound, music (only if the user asks for music in this shot), takes, seed, '
     'cast: [character keys], lines: [{who: character key, line, how}], '
-    'continue: true to carry on from the previous shot, scene: a key of blocking, blocking: this shot\'s own blocking, continuity: {character key or "set": this shot\'s own row}}]; '
-    'outline: {beats: [{what happens, why}]}, shown to the user before shooting; blocking: {scene: who stands or sits where, faces whom, where the camera is}; '
-    'continuity: {character key or "set": clothes, props, place}; also title, style, aspect, quality; a whole-film score is not written here but imported onto a sound track.')}
+    'continue: true to carry on from the previous shot, scene: a key of blocking, blocking: this shot\'s own, continuity: this shot\'s own row}]; '
+    'outline: {beats: [{what happens, why}]}, shown to the user before shooting; blocking: {scene: who sits or stands where, faces whom, where the camera is}; '
+    'continuity: {character key or "set": clothes, props, place}; also title, style, aspect, quality; a whole-film score is imported onto a sound track, not written here.')}
 
 
 PIECES = dict(type='array', minItems=1, maxItems=24, description=(
@@ -1141,7 +1142,7 @@ def image_operation_fields():
 
 
 def image_schema(name):
-    revision = number(1, integer=True, description='The saved revision you read; a later save returns image_changed.')
+    revision = number(1, integer=True, description='Revision you read; a later save returns image_changed.')
     if name == 'create':
         target = array(number(16, 8192, integer=True), 2, 2, description='[width, height] of the video the picture is for; ratio video uses it.')
         return obj(dict(source=media(image=True), document=image_document(), target=target, ref=REF), ('source',))
@@ -1295,7 +1296,7 @@ def project_schema(name):
                 if name == 'create' else 'The whole project record as you read it, with your changes; validated by the shared editor save.')
         return obj(dict(project={'type': 'object', 'description': text}, ref=REF), ('project',))
     ids = array(CLIP, 1, 500)
-    revision = number(1, integer=True, description='The saved revision you read; a later save returns project_changed.')
+    revision = number(1, integer=True, description='Revision you read; a later save returns project_changed.')
     if name == 'generate':
         job = generate()['properties']
         frames = number(1, 10**7, integer=True)
@@ -1940,7 +1941,7 @@ TOOL_KINDS = dict(freevideo_generate='generate', freevideo_assemble='assemble',
                   freevideo_ask='vlm', freevideo_enhance_prompt='enhance', freevideo_generate_image='image')
 
 
-SESSION_ARGUMENT = dict(type='string', pattern='^s[0-9a-f]{12}$', description='Omit for latest.')  # In full once: see REF.
+SESSION_ARGUMENT = dict(type='string', pattern='^s[0-9a-f]{12}$')  # What session and ref mean is said once, in mcp.ARGUMENTS.
 
 
 SHAPE_MIN_BYTES = 60

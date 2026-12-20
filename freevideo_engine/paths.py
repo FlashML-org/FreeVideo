@@ -48,6 +48,35 @@ def _installed(path):
             'WinError %d' % code if code else 'errno %s' % error.errno, path.parent)) from error
 
 
+def model_code_readable(root=None):
+    """Whether this process can look at both files add_vdn needs (a refusal counts as no)."""
+    root = (root or vdn_root()).resolve()
+    try:
+        return _installed(root / 'src/models/hybrid_attention.py') and _installed(root / 'diffusers/src/diffusers/__init__.py')
+    except RuntimeError:
+        return False
+
+
+def repair_model_code_permissions():
+    """The person pressed Continue on the card for a model-code folder Windows refuses (INSTALL_UNREADABLE): give it
+    the installation's permissions with their permission, then look at it again from this process.
+
+    'done' only when the files can be read now; otherwise 'declined', 'refused' (outside the installation or a link)
+    or 'failed'. Only the model-code folder inside the installation is ever changed (install_permissions)."""
+    from . import install_permissions
+    root = vdn_root().resolve()
+    # The folders setup moves into place there (network.clone's checkout and install.prepare_diffusers's), outermost
+    # first: only one this process may not list is named, one prompt for each (in practice one: the inner one cannot
+    # be looked at until the outer one is readable). Never the same one twice.
+    layers, named = (root, root / 'diffusers'), []
+    while (folder := install_permissions.refused_folder(layers)) is not None and folder not in named:
+        named.append(folder)
+        outcome = install_permissions.repair(folder, install_root())
+        if outcome != 'done':
+            return outcome
+    return 'done' if model_code_readable(root) else 'failed'
+
+
 def add_vdn(root=None):
     root = (root or vdn_root()).resolve()
     if not _installed(root / 'src/models/hybrid_attention.py'):

@@ -32,11 +32,11 @@ export function narrationBarStatus(job, t) {
 // A failed line's sentence on the bar's failure line.
 export function narrationFailureText(reason, t) {
     return {
-        out_of_memory: t('Not enough memory to generate the voice. Close other programs that use the graphics card, then generate again.', '生成旁白时内存不足，请关闭其他占用显卡的程序后重新生成。'),
+        out_of_memory: t('Not enough memory to generate the voice. Generate again.', '生成旁白时内存不足。请重新生成。'),
         storage_unavailable: t('The disk is full. Free some space, then generate again.', '磁盘空间不足，请清理出空间后再生成。'),
         no_speech: t('No speech was heard in this voice. Choose another voice.', '这个音色里没有听到说话声，请换一个音色。'),
         no_speech_model: t('The speech model could not be used, so the voice could not be generated.', '语音识别模型无法使用，未能生成旁白。'),
-        voice_model_missing: t('The dubbing model is not fully installed. Generate again to download it.', '配音模型没有装全，重新生成会再下载。'),
+        voice_model_missing: t('The dubbing model is not fully installed. Generate again to download it.', '配音模型未安装完整，重新生成时会自动补齐。'),
         missing: t('Generation stopped. Generate again.', '生成已中断，请重新生成。'),
     }[reason] || t('The voice could not be generated. Generate again; if it keeps failing, report the problem.', '无法生成旁白。请重新生成；仍然失败时，请提交问题。');
 }

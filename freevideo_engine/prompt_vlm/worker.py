@@ -883,8 +883,11 @@ def rewrite(folder, value, stats):
         rejected.details = dict(rejected.details, retried=bool(stats.get('media_retry') or stats.get('dialogue_retry') or stats.get('timestamp_retry')))
         raise rejected
     if lost_marks(rewritten, value['text']):
-        # Fixed times that survive neither pass: the caller falls back to the converted original.
-        raise InvalidOutput('timing_lost', rewritten, value)
+        # Fixed times that survive neither pass (#1530): the person's own text, already in timed notation, is kept as the
+        # result rather than failing, and the page says why (diagnostics timing_kept_original).
+        stats.setdefault('output_rejections', []).append(dict(InvalidOutput('timing_lost', rewritten, value).details, retried=True))
+        stats['timing_kept_original'] = True
+        rewritten = value['text']
     stats['stage'] = 'complete'
     emit(phase='complete', text=rewritten, diagnostics=dict(stats))
 

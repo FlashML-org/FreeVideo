@@ -280,11 +280,33 @@ def cache_key(prompt, media, canvas):
     return 'multimodal:' + json.dumps(identity, sort_keys=True, ensure_ascii=False)
 
 
+def digest_receipt(path):
+    from .hash_receipt import digest as receipted
+    return receipted(path)
+
+
+def _receipted_adapter(path, row):
+    """The fastest mode's adapter, as fast_pack received it (its exact receipt): not hashed again."""
+    try:
+        from . import fast_pack
+        return bool(fast_pack.verified(path, row['sha256']))
+    except Exception:
+        return False
+
+
 def verify_files(media):
     rows = [media[k] for k in ('first', 'last') if media.get(k)]
     rows += media.get('middle', [])
     rows += media.get('references', []) + media.get('loras', [])
+    loras = {id(row) for row in media.get('loras', [])}
     for row in rows:
         path = Path(row['path'])
-        if path.stat().st_size != row['bytes'] or digest(path) != row['sha256']:
+        if path.stat().st_size != row['bytes']:
             raise ValueError('Input changed after inspection: ' + str(path))
+        # A LoRA is the same file request after request: its SHA-256 is worked out once (hash_receipt), and the fastest
+        # mode's adapter is the file fast_pack already verified. Pictures and clips are small and new each time.
+        if id(row) in loras and (_receipted_adapter(path, row) or digest_receipt(path) == row['sha256']):
+            continue
+        if id(row) not in loras and digest(path) == row['sha256']:
+            continue
+        raise ValueError('Input changed after inspection: ' + str(path))

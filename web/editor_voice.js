@@ -13,11 +13,11 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 export function failureCopy(error, t, recognising = false) {
     if (isNetworkTypeError(error)) return {text: connectionLostText(t), report: false};
     switch (error?.code) {
-        case 'out_of_memory': return {report: true, text: t('Not enough memory to finish dubbing. The edited lines are kept. Close other programs using the GPU, then redub.', '显存或内存不足，配音未完成，所改台词已保留。请关闭其他占用显卡的程序后重新配音。')};
+        case 'out_of_memory': return {report: true, text: t('Not enough memory to finish dubbing. The edited lines are kept. Redub.', '显存或内存不足，配音未完成，所改台词已保留。请重新配音。')};
         case 'storage_unavailable': return {report: false, text: t('Could not write to disk, so dubbing did not finish. The edited lines are kept. Check the free disk space, then redub.', '无法写入磁盘，配音未完成，所改台词已保留。请检查磁盘空间后重新配音。')};
         case 'no_speech_model': return {report: true, text: t('The speech model could not be used, so the lines could not be recognized.', '语音识别模型无法使用，未能识别台词。')};
         case 'speech_language': return {report: false, text: t('The language of this part is not supported for dubbing yet.', '这一段的语言暂不支持配音。')};
-        case 'voice_model_missing': return {report: false, text: t('The dubbing model is not fully installed. ', '配音模型没有装全。') + t(...repairAction())};
+        case 'voice_model_missing': return {report: false, text: t('The dubbing model is not fully installed. ', '配音模型未安装完整。') + t(...repairAction())};
         default:
             if (recognising) return {report: true, text: t('The lines could not be recognized. Select this part again.', '未能识别台词。请重新选中这一段再试。')};
             return {report: true, text: t('Dubbing did not finish. The edited lines are kept. Redub them to try again.', '配音未完成，所改台词已保留，请重新配音。')};

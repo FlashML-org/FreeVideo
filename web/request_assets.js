@@ -40,7 +40,7 @@ export function createRequestAssets({t, api, request, onError = () => {}}) {
     element.hidden = true;
     element.setAttribute('aria-live', 'polite');
     let timer = 0, controller = null, key = '', disposed = false;
-    const size = bytes => bytes >= 2 ** 30 ? (bytes / 2 ** 30).toFixed(1) + ' GB' : Math.max(1, Math.round(bytes / 2 ** 20)) + ' MB';
+    const size = bytes => bytes >= 999.5e6 ? (bytes / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(bytes / 1e6)) + ' MB';   // decimal, as every download and disk size
     function lines(items, rate) {
         const rows = [];
         // One line names what Generate will fetch first: the two-pass model, then the sampling data.

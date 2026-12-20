@@ -32,11 +32,19 @@ class CosyVoice3Model:
         self.silent_tokens = [1, 2, 28, 29, 55, 248, 494, 2241, 2242, 2322, 2323]
 
     def load(self, llm_model, flow_model, hift_model):
-        """Load the three state dicts onto the CPU first and then move each part to the device."""
+        """Load the three state dicts and move each part to the device.
+
+        On a GPU the files are mapped and their tensors become the parameters (assign=True) instead of being copied
+        into freshly allocated ones; the copy to the device then reads them once. The mappings are gone once the parts
+        are on the device. On the CPU the tensors are read and copied as before."""
+        mapped = torch.device(self.device).type != 'cpu'
+        options = dict(map_location='cpu', weights_only=True, **({'mmap': True} if mapped else {}))
         for part, path in ((self.llm, llm_model), (self.flow, flow_model)):
-            part.load_state_dict(torch.load(path, map_location='cpu', weights_only=True), strict=True)
-        hift_state = torch.load(hift_model, map_location='cpu', weights_only=True)
-        self.hift.load_state_dict({k.replace('generator.', ''): v for k, v in hift_state.items()}, strict=True)
+            part.load_state_dict(torch.load(path, **options), strict=True, assign=mapped)
+        hift_state = torch.load(hift_model, **options)
+        self.hift.load_state_dict({k.replace('generator.', ''): v for k, v in hift_state.items()}, strict=True,
+                                  assign=mapped)
+        del hift_state
         for part in (self.llm, self.flow, self.hift):
             part.to(self.device).eval()
 

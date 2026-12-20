@@ -1,1 +1,0 @@
-export{Rn as goTo,zn as placeOf,Bn as placeWord}from"./opening-C-vbiQxx.js";

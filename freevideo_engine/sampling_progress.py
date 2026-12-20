@@ -118,7 +118,7 @@ class SamplingProgress:
                        block=index, blocks=self.blocks,
                        estimated_step_seconds=estimate)
 
-    def complete(self, seconds):
+    def complete(self, seconds, reused=False):
         self.completed.append(seconds)
         # Exclude the first step's initialization/compilation. Use at least two
         # subsequent measurements, and label this as sampling-only in the UI.
@@ -132,7 +132,9 @@ class SamplingProgress:
                    # browser uses this zero to interpolate smoothly from the
                    # completed NFE instead of carrying the previous step's
                    # elapsed time into the next one.
-                   next_step_elapsed_seconds=0.)
+                   next_step_elapsed_seconds=0.,
+                   # Only a step the step cache reused says so.
+                   **({'reused': True} if reused else {}))
         self.step_started = self.clock()
         self.first_layer_at = None
 

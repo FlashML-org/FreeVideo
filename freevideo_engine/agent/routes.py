@@ -653,7 +653,6 @@ def register():
                     connection['client'] = connection['client'] or access.client_name(request, 'HTTP client')
                     connection['via'] = connection['via'] or 'http'
                     request['agent_client'] = access.client_name(request, 'HTTP client')
-                    chat['client'] = request['agent_client']
                 if definition.get('path'):
                     contract.validate(definition['path'], dict(request.match_info))
                 for key in request.query:
@@ -683,6 +682,8 @@ def register():
                     else:
                         await asyncio.to_thread(jobs.get, request.match_info['id'])
                     return web.Response(content_type='text/event-stream', headers={'Cache-Control': 'no-store'})
+                if 'agent_client' in request and await asyncio.to_thread(talks, request, suffix, method):
+                    chat['client'] = request['agent_client']
                 attached = await session_before(request, suffix, method, definition)
                 return await handler(request)
             except specs.SpecError as error:
@@ -690,6 +691,8 @@ def register():
                 return reply({'error': value}, getattr(error, 'status', errors.ERRORS[value['code']][0]))
             except JobError as error:
                 value = error.view()
+                if error.code == 'needs_confirmation' and 'agent_client' in request:
+                    chat['client'] = request['agent_client']   # the question stands in this one's conversation: the page has to show it
                 if suffix.endswith('/connect'):
                     note_connect_refusal(error.code, request, next((d.get('reason') for d in error.details.get('details') or [] if isinstance(d, dict)), None))
                 if value.get('next') and request.match_info.get('id'):
@@ -728,6 +731,24 @@ def register():
     # the user's stop, and the user's unread words returned with each answer.
     SESSION_FREE = ('/sessions', '/connect')
     REF_KINDS = {'/jobs/': 'job', '/drama/': 'drama', '/projects/': 'project', '/images/': 'image', '/cast/': 'cast'}
+
+    def talks(request, suffix, method):
+        """Whether the page follows the caller from here on: it shows the conversation of the assistant that talks with the
+        person. One assistant may carry two names (it talks over HTTP and runs its tools over MCP), and another one may work
+        beside it: a tool call, or a look at a conversation, never takes the person's words off the page."""
+        store, client, here = work_sessions(), request['agent_client'], chat['client']
+        if here is None or here == client:
+            return True
+        if suffix == '/connect/hello':
+            # An MCP server says hello when it starts, also one started beside an assistant that talks with the person; an
+            # assistant connected anew waits for the person's words next, and the page goes over to it then.
+            return request[body_key]['via'] != 'mcp'
+        if suffix in ('/inbox', '/sessions'):
+            return suffix == '/inbox' or method == 'POST'
+        if suffix in ('/sessions/{id}/events', '/sessions/{id}/stage') and (method == 'POST' or request.query.get('wait')):
+            sid = request.match_info['id']
+            return store is not None and store.has(client, sid) and not store.has(here, sid)
+        return False
 
     async def session_before(request, suffix, method, definition):
         store = work_sessions()
@@ -1463,8 +1484,12 @@ def register():
             sid = chat_session(store, value.get('session'))
             if sid is None:
                 raise JobError('not_found', 'No conversation')
-            row = store.append(sid, dict(type='confirm', id=value['id'],
-                                         state='approved' if value['approve'] else 'declined'), by='user')
+            state = 'approved' if value['approve'] else 'declined'
+            # The same answer sent again (the page lost the reply) is the answer already given, not a second one.
+            given = store.answer_of(sid, value['id'])
+            if given is not None and given['state'] == state:
+                return dict(id=given['id'], state=given['state'])
+            row = store.append(sid, dict(type='confirm', id=value['id'], state=state), by='user')
             chat_moved(store, before)
             return dict(id=row['id'], state=row['state'])
         return reply(await asyncio.to_thread(write))
@@ -2620,6 +2645,11 @@ def register():
     @guarded
     async def whitebox_presets(request):
         return reply(dict(presets=[{k: row[k] for k in ('id', 'name', 'shot', 'prompt')} for row in PRESETS]))
+
+    @routes.get('/freevideo/agent/whitebox/{id}')
+    @guarded
+    async def whitebox_read(request):
+        return reply(await asyncio.to_thread(jobs.whitebox.read, request.match_info['id']))
 
     def whitebox_ask(question, system, answer_format, max_tokens):
         """One question to the local prompt model; a refusal, a timeout or a lost job is an OSError for pick()."""

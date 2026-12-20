@@ -70,6 +70,15 @@ START_DELAY_SECONDS = 5.
 HOST_READ_SECONDS = 5.
 # How long a step of a server-mode session (a trim of the video worker, an encoder placement) waits for the lease.
 LEASE_WAIT_SECONDS = 30.
+# A worker ended from outside (the system under memory pressure) or by running out of memory once the picture was
+# being denoised or decoded gets one fresh worker, with the card to the picture alone, the decode in tiles and the
+# weights left in pageable memory (``lean``). An end before denoising is the start-up retry's (WorkerEarlyExit).
+LATE_STAGES = ('denoise', 'decode')
+# exit_diagnostics.exit_reading classes of an end that came from outside: TerminateProcess(-1), the system's commit
+# limit or memory statuses, SIGKILL or SIGTERM.
+OUTSIDE_EXITS = frozenset(('terminated_externally', 'system_commit_limit', 'system_no_memory', 'killed_by_signal'))
+# exit_diagnostics.stderr_kinds words that name running out of memory.
+MEMORY_COMPLAINTS = frozenset(('cuda_out_of_memory', 'allocator_out_of_memory', 'memory_error', 'commit_limit'))
 WARM_MODES = ('eager', 'conservative')
 HISTORY_NAME = re.compile(r'image-\d{8}-\d{6}-\d{2}\.(?:png|jpg)')
 # Which model made each history picture; a picture from before this record has no entry.
@@ -2999,6 +3008,24 @@ class Service:
                             self.process = session.process
                             self.worker_restarts += 1
 
+                    def attempt(value):
+                        try:
+                            self.infer(session, value)
+                        except WorkerIdleExit as error:
+                            # The request reached a worker that was already unloading after
+                            # its idle timeout and was never read. Nothing ran: send it to a
+                            # fresh worker once; a second exit is reported as a failure.
+                            if self.stop.is_set() or self.session_stop.is_set():
+                                raise
+                            respawn()
+                            try:
+                                self.infer(session, value)
+                            except RuntimeError as second:
+                                combined = self.second_exit(error, second)
+                                if combined is second:
+                                    raise
+                                raise combined from None
+
                     session = Worker(self.spawn(root, machine, env, descriptor))
                     with self.mutex:
                         self.worker = session
@@ -3072,25 +3099,25 @@ class Service:
                             # A picture loads the model itself; a warm-up it overtook is not reported.
                             self.loading_full = False
                         try:
-                            self.infer(session, value)
-                        except WorkerIdleExit as error:
-                            # The request reached a worker that was already unloading after
-                            # its idle timeout and was never read. Nothing ran: send it to a
-                            # fresh worker once; a second exit is reported as a failure.
-                            if self.stop.is_set() or self.session_stop.is_set():
+                            attempt(value)
+                        except RuntimeError as error:
+                            # The system ended the worker (or it ran out of memory) while it denoised or decoded:
+                            # once more in a fresh worker, with the card to the picture alone (ended_late).
+                            if not getattr(error, 'ended_late', False) or not self.room_after_end(value):
                                 raise
-                            earlier = str(error)
                             respawn()
                             try:
-                                self.infer(session, value)
+                                attempt(value)
                             except RuntimeError as second:
-                                if earlier.startswith('worker_exit (') and str(second).startswith('worker_exit'):
-                                    combined = RuntimeError('%s; first try: %s' % (second, earlier[len('worker_exit '):]))
-                                    reading = getattr(second, 'exit_reading', None)
-                                    if isinstance(reading, dict):
-                                        combined.exit_reading = dict(reading, earlier_exit_code=getattr(error, 'exit_code', None))
-                                    raise combined from None
-                                raise
+                                combined = self.second_exit(error, second)
+                                if combined is second:
+                                    raise
+                                raise combined from None
+                            with self.mutex:
+                                made = self.state.get('phase') == 'complete'
+                            if made:
+                                from ..oom_guard import record
+                                record('image', 'picture', 'worker_ended')
                 finally:
                     # Keep the parent's lease until the whole owned process tree exits.
                     if session is not None:
@@ -3175,6 +3202,66 @@ class Service:
         with self.mutex:
             self.state.update(phase='progress', stage='start', fraction=0)
         return True
+
+    def room_after_end(self, value):
+        """After the system ended the worker (or it ran out of memory) while it denoised or decoded: everything idle on
+        the card is let go, as for a memory error (alone_again), and the request is marked for a fresh worker to make it
+        with the decode in tiles and the weights in pageable memory. False when the job was stopped meanwhile or a
+        video holds the card: the end is then reported as it was."""
+        if self.stop.is_set() or self.session_stop.is_set():
+            return False
+        from ..steward import STEWARD
+        try:
+            STEWARD.give_card('image')
+        except BlockingIOError:
+            return False
+        except Exception:
+            logging.getLogger(__name__).warning('Freeing the card before the picture\'s second try failed', exc_info=True)
+        if self.stop.is_set() or self.session_stop.is_set():
+            return False
+        try:
+            # What the ended worker may have begun writing: the name is this job's own, and the worker creates it anew.
+            Path(value['path']).unlink(missing_ok=True)
+        except OSError:
+            try:
+                value['path'] = self.output_path(named=True, suffix=Path(value['path']).suffix)
+            except ValueError:
+                return False
+        value['lean'] = True
+        with self.mutex:
+            # The page shows the picture starting over, as after a memory error (alone_again).
+            self.state.update(phase='progress', stage='start', fraction=0)
+        return True
+
+    @staticmethod
+    def ended_from_outside(error):
+        """True for a worker end the system caused or that ran out of memory: an exit code of an end from outside
+        (OUTSIDE_EXITS, or -1 as some Windows readers give TerminateProcess(-1)), or memory named in its last words.
+        Never for a clean exit, a stop this program asked for, or an end whose code is unknown."""
+        code = getattr(error, 'exit_code', None)
+        if type(code) is not int or code == 0 or isinstance(error, WorkerIdleExit):
+            return False
+        reading = getattr(error, 'exit_reading', None)
+        reading = reading if isinstance(reading, dict) else {}
+        if reading.get('exit_class') == 'stopped_by_us':
+            return False
+        if code == -1 or reading.get('exit_class') in OUTSIDE_EXITS:
+            return True
+        kinds = getattr(error, 'stderr_kinds', None) or reading.get('stderr_kinds') or ()
+        return bool(MEMORY_COMPLAINTS & set(kinds)) or bool(re.search(r', (out of memory|MemoryError)\)$', str(error)))
+
+    @staticmethod
+    def second_exit(error, second):
+        """The error a second try's worker exit is reported with: both exit codes when both tries ended the worker,
+        otherwise the second try's own error."""
+        earlier = str(error)
+        if earlier.startswith('worker_exit (') and str(second).startswith('worker_exit'):
+            combined = RuntimeError('%s; first try: %s' % (second, earlier[len('worker_exit '):]))
+            reading = getattr(second, 'exit_reading', None)
+            if isinstance(reading, dict):
+                combined.exit_reading = dict(reading, earlier_exit_code=getattr(error, 'exit_code', None))
+            return combined
+        return second
 
     def shrink(self, value, row, context):
         """After a memory error while working on the picture, step the size down for one more try.
@@ -3358,6 +3445,8 @@ class Service:
             # The picture session may have started the resident worker after this request was prepared.
             value['h3']['resident_endpoint'] = self.resident_endpoint()
         loading = True
+        # The worker has reported denoising or decoding this picture.
+        late = False
         limit = {image_model.H3: H3_INFERENCE_TIMEOUT, image_model.MOSS: MOSS_INFERENCE_TIMEOUT}.get(value.get('model'), INFERENCE_TIMEOUT)
         try:
             session.send(action='generate', **value)
@@ -3381,7 +3470,11 @@ class Service:
             except queue.Empty:
                 continue
             if row is None:
-                raise self.worker_gone(session, heard, self.stop.is_set(), loading=loading)
+                error = self.worker_gone(session, heard, self.stop.is_set(), loading=loading)
+                # Not a value the page gave: the request the worker had was made once already (``lean``).
+                if late and not value.get('lean') and not self.stop.is_set() and self.ended_from_outside(error):
+                    error.ended_late = True
+                raise error
             phase = row.get('phase')
             # The end of a warm-up sent before this picture is no answer to it: a worker that leaves at its idle limit
             # right after one never read the picture, which then goes to a fresh worker.
@@ -3389,6 +3482,7 @@ class Service:
             if phase == 'progress':
                 stage, fraction = row.get('stage'), row.get('fraction')
                 loading = loading and stage in ('start', 'load', 'text_load')
+                late = late or stage in LATE_STAGES
                 if stage == 'text_load':
                     # The text encoder is loading, inside the text stage: the page says the model is loading, while
                     # the stage times, the time estimate and failure reports stay with the text.

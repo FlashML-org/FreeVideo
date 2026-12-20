@@ -33,7 +33,7 @@ export function setupErrorText(error, t = t0) {
     const code = error?.code || 'other';
     if (code === 'disk_full') {
         const need = Number(error.disk?.need) || 0, free = Number(error.disk?.free) || 0;
-        return t('Disk full: needs {need} GB, {free} GB free', '硬盘空间不足：需要 {need} GB，可用 {free} GB', {need: gib(need), free: gib(free)});
+        return t('Disk full: needs {need} GB, {free} GB free', '硬盘空间不足：需要 {need} GB，可用 {free} GB', {need: Math.round(need / 1e9), free: Math.round(free / 1e9)});   // disk: decimal GB
     }
     if (code === 'network') return t('The network dropped; what was downloaded is kept', '网络中断，已下载的部分将保留');
     if (code === 'verify') return t('A file did not pass its check; retrying downloads that part again', '文件校验未通过，重试将重新下载该部分');
@@ -179,7 +179,8 @@ export function localReadings(state = {}, t = t0) {
     if (state.memory_total) out.push({text: `${gb(state.memory_used)} / ${gb(state.memory_total)} GB ${t('video memory', '显存')}`, warn: state.memory_used / state.memory_total >= 0.95});
     if (state.temperature != null) out.push({text: `${t('Temperature', '温度')} ${state.temperature} °C`, warn: state.temperature >= 85});
     if (state.utilization != null) out.push({text: `${t('Graphics card load', '显卡占用')} ${state.utilization}%`, warn: false});
-    if (state.disk_free != null) out.push({text: `${t('Disk free', '磁盘可用')} ${gb(state.disk_free)} GB`, warn: false});
+    // The disk in decimal units, as every disk and download size; the video memory above in the system's binary ones.
+    if (state.disk_free != null) out.push({text: `${t('Disk free', '磁盘可用')} ${GB1(state.disk_free)} GB`, warn: false});
     return out;
 }
 
@@ -194,7 +195,7 @@ export function plainComputer(input = {}, nowS) {
     return Boolean(input.local?.gpu && input.local?.enabled) && (state === 'ready' || state === 'idle') && input.local?.setup?.restart !== 'waiting';
 }
 
-const GB1 = bytes => (bytes / 2 ** 30).toFixed(1);
+const GB1 = bytes => (bytes / 1e9).toFixed(1);   // decimal, as every download and disk size
 
 // The video model's download as one task row (approved s1-03/03b/03d): with only this computer, a card that exists and a
 // setup that is moving, paused or stopped. null otherwise. `report` marks a failure the person can send to us.

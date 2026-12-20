@@ -281,10 +281,12 @@ def idle_wait(runner, requested, idle_seconds, *, at_least=0.):
         return idle_seconds, None
 
 
-def load_runner(pack_dir, device, *, progress=None):
+def load_runner(pack_dir, device, *, progress=None, lean=False):
     # Importing this module in ComfyUI or in CPU protocol tests never loads torch.
     from .image_runner import ImageRunner
-    return ImageRunner(pack_dir, device=device, progress=progress)
+    # lean: the picture's second try after the system ended the worker. The weights are read from read-only mappings
+    # (no private copies, nothing locked) and the decode goes in tiles.
+    return ImageRunner(pack_dir, device=device, progress=progress, **(dict(mapped=True, tiled_only=True) if lean else {}))
 
 
 def load_h3_runner(pack_dir, device, *, progress=None):
@@ -308,6 +310,8 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
     h3_factory = h3_factory or load_h3_runner
     moss_factory = moss_factory or load_moss_runner
     runner_model = None
+    # Whether the runner was loaded for a second try (``lean``, see load_runner); only the default factory has it.
+    runner_lean = False
     factories = {'minimax-h3-image': h3_factory, 'moss-image-sft': moss_factory}
     output_mutex = threading.Lock()
 
@@ -346,7 +350,7 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                         if load:
                             held.enter_context(lease())
                         # A light warm-up only reads files ahead: it neither loads nor drops a model.
-                        if load and runner is not None and runner_model != model:
+                        if load and runner is not None and (runner_model != model or runner_lean):
                             runner = drop(runner)
                             release_memory()
                         if load and runner is None:
@@ -355,7 +359,7 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                                 if not inbox.rows.empty():
                                     send(phase='progress', stage=stage, fraction=fraction)
                             runner = factories.get(model, factory)(pack_dir, device, progress=load_progress)
-                            runner_model = model
+                            runner_model, runner_lean = model, False
                         warm_up(runner, value, should_stop, send)
                     except Exception as error:
                         print('image worker warm-up failed: %s' % type(error).__name__, file=sys.stderr, flush=True)
@@ -380,14 +384,17 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                         send(phase='progress', stage=stage, fraction=fraction)
 
                     model = value.get('model') or 'qwen-image-2.1-turbo'
-                    if runner is not None and runner_model != model:
-                        # One model's weights at a time on the card.
+                    # The service's second try after the system ended the worker; the other models' decoders tile already.
+                    lean = bool(value.get('lean')) and model not in factories
+                    if runner is not None and (runner_model != model or runner_lean != lean):
+                        # One model's weights at a time on the card; a second try's lean load is for that picture only.
                         runner = drop(runner)
                         release_memory()
                     if runner is None:
                         context.timing.enter('load')
-                        runner = factories.get(model, factory)(pack_dir, device, progress=progress)
-                        runner_model = model
+                        runner = factories.get(model, factory)(pack_dir, device, progress=progress,
+                                                               **(dict(lean=True) if lean else {}))
+                        runner_model, runner_lean = model, lean
                     if hasattr(runner, 'last_plan'):
                         runner.last_plan = None
                     context.timing.enter('start')

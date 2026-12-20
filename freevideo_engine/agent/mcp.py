@@ -22,7 +22,8 @@ from .client import ApiError, Client, DONE
 JOB_WAIT = 45.  # freevideo_wait only; the other waits keep 25 s. Fewer empty turns, each of which carries the whole context again.
 PROTOCOLS = ('2025-06-18', '2025-03-26', '2024-11-05')
 # What session and ref mean, said once for every tool: in the MCP instructions and in the /connect text (guide.py) that
-# an HTTP agent reads. Each tool's schema keeps only a short line (schema.REF).
+# an HTTP agent reads. The tool schemas carry no line of their own for them: every client sends the whole list with
+# every request, and session and ref are on nearly every tool.
 ARGUMENTS = ('Every call takes an optional session, the work session (left out: your latest; HTTP: the X-FreeVideo-Session '
              'header). ref is an idempotency key (HTTP: or the Idempotency-Key header): reuse one only with the same '
              'request content.')
@@ -139,7 +140,7 @@ def listed_tools(rows=None):
     """What tools/list returns: the common tools in full, the rest through freevideo_tool_help and freevideo_call."""
     rows = rows if rows is not None else tool_list()
     hidden = hidden_tools()
-    brief = '; '.join('%s (%s)' % (r['name'], r['description'].split('. ')[0].rstrip('.')[:90]) for r in rows if r['name'] in hidden)
+    brief = '; '.join('%s (%s)' % (r['name'], r['description'].split('. ')[0].rstrip('.')[:56]) for r in rows if r['name'] in hidden)
     read = {'readOnlyHint': True, 'openWorldHint': False}
     visible = [r for r in rows if r['name'] not in hidden]
     visible.append(dict(name='freevideo_tool_help', title='Schema of a tool not listed', annotations=read,

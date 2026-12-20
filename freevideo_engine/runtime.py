@@ -89,6 +89,8 @@ class Engine:
         if residual_offload and (not projection_chunk or not inference_kernels):
             raise ValueError('Residual offload requires bounded packing and fused inference blocks')
         self.canvas = dict(canvas) if canvas is not None else None
+        # Ends the Performance slider's pause after a step early (performance.step_boundary), as it stops the load.
+        self.should_stop = should_stop
         from .system import weight_cache_headroom, residual_host_headroom
         self.weight_cache_headroom_bytes = weight_cache_headroom(
             streamed=stream_weights, cpu_outputs=attention_cpu_outputs, canvas=self.canvas)
@@ -412,6 +414,9 @@ class Engine:
         # Engine supplies every window call, including the official cuDNN/FA4
         # pair. Avoid upstream auto importing an unselected optional FA4 package.
         set_softmax_backend(model, 'flex')
+        from .local_build import activate, install_vdn
+        if activate():
+            install_vdn()   # before the inference kernels: nothing below compiles or builds here
         if inference_kernels:
             from .row_kernels import install as install_row_kernels
             from .linear_kernels import install as install_linear_kernels
@@ -882,13 +887,24 @@ class Engine:
                         allow_growth=len(self) + 1 < active_steps)
                 if owner.config.get('residual_offload'):
                     residual_steps.append(dict(owner.transformer._freevideo_residual_stats))
+                if progressive:
+                    # Layers whose planes the background took become pinned here, at an idle boundary.
+                    progressive[0].at_boundary(value, active_steps - len(self))
                 # After the cache changes above: what the remaining steps need.
                 waiting = getattr(offloader, 'drive_layers', None)
                 owner.drive_layers = waiting() if waiting is not None else None
                 owner.drive_idle = owner.step_drive_reads == 0 and owner.drive_layers == 0
-                progress.complete(value)
+                # A step the step cache reused is several times faster than a computed one: the event says so
+                # (the memory fallback's paging guard takes its reference from computed steps only).
+                hits = getattr(getattr(owner.transformer, '_freevideo_step_cache', None), 'hits', None)
+                progress.complete(value, reused=isinstance(hits, list) and bool(hits)
+                                  and hits[-1] == owner.transformer._freevideo_step_cache.step)
                 if step_callback is not None:
                     step_callback(value)
+                if len(self) < active_steps:
+                    # The Performance slider: threads, priority and the pause it asks, from this step on.
+                    from .performance import step_boundary
+                    step_boundary(value, stop=getattr(owner, 'should_stop', None))
                 if active_steps > 1 and len(self) == prefetch_step:
                     trigger_prefetch()
                 elif active_steps > 1 and 1 < len(self) < prefetch_step and owner.drive_idle:
@@ -903,6 +919,8 @@ class Engine:
 
         owner = self
         step_seconds = StepTimes()
+        # A progressive.Residency while one takes memory in the background during this pass.
+        progressive = []
         pass_cache = dict(gpu_budget_bytes=pass_cache_budget_bytes, admitted_bytes=0,
                           requested_resident_blocks=pass_resident_blocks)
         residual_steps = []
@@ -964,6 +982,12 @@ class Engine:
                                             total=progress_total if progress_total is not None else active_steps,
                                             seconds=canvas.get('seconds')):
                 from .step_cache import begin_pass, end_pass
+                from .progressive import Residency, target_bytes
+                # Layers adopted by an earlier pass or request stay pinned (their parameters keep the planes) and count
+                # against the target.
+                held = getattr(self, 'progressive_adopted_bytes', 0)
+                if self.offload_layers and self.stream_weight_source is not None and target_bytes() > held:
+                    progressive.append(Residency(offloader, target_bytes() - held, steps=active_steps).start())
                 if not refining:
                     disabled = ('residual_offload' if self.config.get('residual_offload') and self.config.get('step_cache') == 'fbcache' else
                                 'streamed_forward_unavailable' if not self.config.get('projection_chunk') else None)
@@ -990,9 +1014,18 @@ class Engine:
                     if first_steps:
                         step_state.detach()
                     step_cache = end_pass(self.transformer)
+                    taken = progressive.pop().close() if progressive else None
                 if prefix is not None:
                     latents, audio = prefix.finish(latents, audio)
                 stats = offloader.stats()
+                if taken is not None:
+                    stats['progressive'] = taken
+                    self.progressive_adopted_bytes = held + taken['adopted_bytes']
+                    # Adopted planes stay pinned with the engine: the resident cache compares the pins it holds.
+                    self.pinned_model_bytes += taken['adopted_bytes']
+                    self.pinned_host_allocated_bytes += taken['adopted_bytes']
+                    self.config['pinned_model_bytes'] = self.pinned_model_bytes
+                    self.config['pinned_host_allocated_bytes'] = self.pinned_host_allocated_bytes
                 # StepTimes.append closes over the live offloader. Retaining
                 # that list subclass in a receipt also retains its pinned
                 # weights through VAE loading. Reports own plain numbers only.

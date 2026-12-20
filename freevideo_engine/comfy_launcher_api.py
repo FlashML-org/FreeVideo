@@ -149,6 +149,8 @@ def register():
     args = host.cli_args()
     info['listen'] = args.listen
     info['host'] = 'freevideo-pages'
+    # This start's one-time token from the launcher (comfy_launcher_runtime.START_TOKEN_ENV): the answer is this start's.
+    info['start'] = os.environ.get('FREEVIDEO_START_TOKEN') or None
     from .comfy_console import install
     try:
         info['console_log'] = str(install(info['engine_root']))

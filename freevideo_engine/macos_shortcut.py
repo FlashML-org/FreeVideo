@@ -183,6 +183,17 @@ def retained_application(engine):
     if check_application(target, executable, app, sealed) is None:
         clear()
         return target
+    # A damaged copy stays where it is (an app may still run from it) and its repair sits beside it; the shortcut's
+    # receipt names the repair, so later starts use it instead of copying the whole app again each time.
+    try:
+        named = Path(json.loads((Path(engine) / 'launcher/desktop-shortcut.json').read_text(encoding='utf-8'))['target'])
+    except (OSError, ValueError, KeyError, TypeError):
+        named = None
+    if (named is not None and named != target and named.name == 'FreeVideo.app' and named.parent.parent == parent
+            and named.parent.name.startswith(identity + '-')
+            and check_application(named, executable, app, sealed) is None):
+        clear()
+        return named
     parent.mkdir(parents=True, exist_ok=True)
     first = None
     for attempt in (1, 2):

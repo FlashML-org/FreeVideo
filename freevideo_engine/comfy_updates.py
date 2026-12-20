@@ -14,6 +14,9 @@ from .release_notes import installed_details, public_details
 
 # How long a page waits for a release video before it keeps the cover.
 MEDIA_WAIT_SECONDS = 8
+# How long "Update now" waits for the launcher that started this engine when its status is late (it writes one at
+# least every HEARTBEAT_SECONDS; a busy or failing pass can hold it back) before the page offers the download instead.
+LAUNCHER_WAIT_SECONDS = 25
 
 
 def installed_build(package):
@@ -128,6 +131,8 @@ class UpdateStatus:
             # Pages that reload themselves after an update polled recently.
             state['clients'] = int(now - self.client_seen < 20)
         state['offline_installation'] = offline_installation()
+        # Started by a launcher whose status is late: it is likely only busy, so the page still offers updating in place.
+        state['launcher_away'] = launcher is None and bool(self.bridge)
         if launcher is not None:
             if launcher.get('channel') in launcher_update.CHANNELS:
                 state['channel'] = launcher['channel']
@@ -225,7 +230,15 @@ def register():
     async def apply(request):
         # An explicit click in the page; the launcher verifies, downloads,
         # waits for running jobs and restarts. Without one, show the release.
-        if status.launcher() is None:
+        launcher = status.launcher()
+        if launcher is None and bridge:
+            # The launcher that started this engine has a late status: give it a moment to answer.
+            import asyncio
+            deadline = time.monotonic() + LAUNCHER_WAIT_SECONDS
+            while launcher is None and time.monotonic() < deadline:
+                await asyncio.sleep(1)
+                launcher = status.launcher()
+        if launcher is None:
             return web.json_response(dict(status='unavailable'), status=409)
         try:
             body = await request.json()
