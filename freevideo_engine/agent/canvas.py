@@ -336,13 +336,13 @@ NEW_FILM = (
     'A new film is a story, a picture of its lead, several shots made from that picture (usually four) and a join card that joins them; one shot alone is not a film. '
     'For a new film, in this order, each at once when the one before is written: '
     '(1) The story and the lead: POST /cards/batch {"revision", "cards": [{"key": "story", "card": {"type": "text", "title", "text"}, "say"}, '
-    '{"key": "lead", "card": {"type": "image", "title"}, "links": [{"from": "story", "use": "prompt"}]}], "next": "shots"}. The story is two or three sentences in the user\'s language and is also the '
-    'prompt of the picture: it begins with how the lead looks (kind, age, build, colours) and where it stands, as one picture, then tells what happens. It answers {"revision", "cards": {key: id}}. '
+    '{"key": "lead", "card": {"type": "image", "title", "settings": {"prompt"}}}], "next": "shots"}. The story tells what happens in two or three sentences. The picture has a prompt of its own, not linked from the story: '
+    'one sentence with the lead alone, how it looks (kind, age, build, colours), one pose, one place, and nothing that happens later (a picture told a whole story shows the lead several times). It answers {"revision", "cards": {key: id}}. '
     '(2) POST /run {"revision", "cards": [lead]}. '
     '(3) At once, without waiting for the picture, the shots and the film: POST /cards/batch with {"key": "s1", "card": {"type": "shot", "title", "settings": {"prompt", "english", "seconds": 5, '
     '"aspect": "16:9", "quality": "light"}}, "links": [{"from": lead, "use": "reference"}]}, …, {"key": "film", "card": {"type": "join", "title"}, '
     '"links": [{"from": "s1", "use": "clip"}, …]}. '
-    '(4) GET /changes?until=finished&wait=540 answers when the picture is finished. Look at it (POST /look, below): when it is not what the user said (a puppy is a young dog), correct the words of the story and make it once more. '
+    '(4) GET /changes?until=finished&wait=540 answers when the picture is finished. Look at it (POST /look, below): when it is not what the user said (a puppy is a young dog) or shows the lead more than once, correct its prompt and make it once more. '
     '(5) POST /run with all the shots and the join card in one request: it keeps their order and joins them itself, once. A shot cannot use a picture that is made in the same run. '
     '(6) Wait the same way until the film is finished, look at the shots once, then tell the user: its length is `seconds` in `joins`. '
     'Leave out what the user already has: with a picture, a character or a text of theirs, start from that. ')
@@ -538,7 +538,7 @@ class Doing:
 
 
 # Routes -------------------------------------------------------------------------------------------------------
-def register(routes, *, prefix, guarded, reply, body, query, server, turn=lambda request: None, pictures=lambda: True):
+def register(routes, *, prefix, guarded, reply, body, query, server, turn=lambda request: None, elsewhere=lambda request: False, pictures=lambda: True):
     """Add the canvas routes to the Agent API. `guarded` is routes.py's wrapper (token, contract, session record);
     `body` and `query` read the checked request; `turn` names the user's sentence the caller works on, which one step
     takes back whole (canvas_store.TURN)."""
@@ -604,7 +604,7 @@ def register(routes, *, prefix, guarded, reply, body, query, server, turn=lambda
                 from .schema import INBOX_MOST
                 spoken = turn(request)          # another sentence, or the conversation gone: the caller has to hear of it
                 mind.does(None)
-                answer = await ops.finished(canvas, min(INBOX_MOST, seconds), lambda: turn(request) != spoken)
+                answer = await ops.finished(canvas, min(INBOX_MOST, seconds), lambda: turn(request) != spoken or elsewhere(request))
                 if not answer['making']:
                     mind.made()
                 return answer

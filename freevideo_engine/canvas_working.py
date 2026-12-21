@@ -4,7 +4,8 @@
 it started on that canvas is still being made, provided that it answered or changed the canvas: one that did neither is
 told so once (owes), and the message has failed when it still says nothing. One that listens while what it started is made
 and has said nothing since is told once that it is finished (results), so that it looks at it and says so; stopped when the person stopped it; failed when the assistant is gone
-(disconnected, or not heard from for GONE seconds with nothing being made). The latest message of a conversation
+(disconnected, or not heard from for GONE seconds with nothing being made; done when it was SILENT after telling the person
+of what it did). The latest message of a conversation
 counts: a new one ends the one before. `missing` comes along when the assistant said what only the person can add,
 such as a certain photo. Kept in memory: after a restart the work of an older message is unknown (None).
 
@@ -17,6 +18,7 @@ import time
 
 EVERY = 1.0
 GONE = 600.
+SILENT = 60.                # and for one that has said its last word, with nothing being made: it went without listening again
 KEPT = 200
 NEXT = ('shots',)           # what an assistant can say itself, with the step before
 
@@ -33,7 +35,7 @@ class Working:
     def began(self, session, turn, canvas):
         """The person sent a message on `canvas`. Called on the server's loop."""
         self._end(session, 'done')
-        row = dict(turn=turn, canvas=canvas, listening=None, doing=None, next=None, ran=False, read=False, answered=False, told=False,
+        row = dict(turn=turn, canvas=canvas, listening=None, doing=None, next=None, ran=False, read=False, answered=False, told=False, said=False,
                    finished=False, reported=True, runs=0)
         with self.lock:
             self.rows[session] = row
@@ -54,6 +56,16 @@ class Working:
             if row is not None and listening != (row['listening'] is not None):
                 row['listening'] = self.clock() if listening else None
 
+    def left(self, session, mine):
+        """The assistant listens in `session`: it is no longer at what it was given, or not yet given, in another conversation
+        of its own (`mine`)."""
+        with self.lock:
+            others = [(name, row) for name, row in self.rows.items() if name != session and row['listening'] is None]
+        others = [row for name, row in others if mine(name)]
+        with self.lock:
+            for row in others:
+                row['listening'] = self.clock()
+
     def reads(self, session):
         """The assistant has been given the message."""
         with self.lock:
@@ -66,7 +78,7 @@ class Working:
         with self.lock:
             row = self.rows.get(session)
             if row is not None and row['read']:
-                row['answered'] = True
+                row['answered'] = row['said'] = True
                 row['reported'] = row['reported'] or row['finished']
 
     def owes(self, session):
@@ -119,7 +131,7 @@ class Working:
             row = self._row(turn)
             if row is None:
                 return
-            row['ran'], row['answered'] = row['ran'] or ran, True
+            row['ran'], row['answered'], row['said'] = row['ran'] or ran, True, False
             if ran:
                 row['finished'] = row['reported'] = False
                 row['runs'] += 1
@@ -178,12 +190,13 @@ class Working:
                 if not await asyncio.to_thread(self.making, session, row['canvas']):
                     with self.lock:         # what it says from here on tells the person of it; not when it ran more meanwhile
                         row['finished'] = row['runs'] == runs
-            if not quiet and seen is not None and seen < GONE:
+            over = row['said'] and row['reported'] and seen is not None and seen >= SILENT
+            if not quiet and not over and seen is not None and seen < GONE:
                 continue
-            if quiet and not row['answered'] and not row['told']:
+            if quiet and not row['answered'] and not row['told'] and await asyncio.to_thread(self.here, session):
                 continue            # it is told first that the person has no answer (owes)
             if not await asyncio.to_thread(self.making, session, row['canvas']):
                 if quiet and not row['reported'] and await asyncio.to_thread(self.here, session):
                     self.wake()
                     continue        # it is told that it is finished (results)
-                self._end(session, 'done' if quiet and row['answered'] else 'failed', row)
+                self._end(session, 'done' if (quiet or over) and row['answered'] else 'failed', row)

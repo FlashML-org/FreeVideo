@@ -94,6 +94,7 @@ class Sessions:
         self._clients = {}
         self._initial_seq = {}
         self._readers = {}
+        self._stops, self._stops_heard = {}, {}  # The user's last stop since FreeVideo started, and which agent was told of it.
         self._user_seq = {}  # Last event the user wrote; unread() skips the file when nothing is newer.
         self._turn = {}  # [last message the user wrote, the one they gave up on]: a turn is given up until they speak again.
         self._stage = {}  # What the agent last said it was doing: (key, when). Not kept across restarts.
@@ -375,7 +376,7 @@ class Sessions:
             self._contexts.pop(sid, None)
             self._closing.discard(sid)
             waiters = self._waiters.pop(sid, ())
-            for kept in (self._meta, self._ids, self._clients, self._initial_seq, self._user_seq, self._turn, self._stage, self._acted, self._said, self._titles):
+            for kept in (self._meta, self._ids, self._clients, self._initial_seq, self._user_seq, self._turn, self._stage, self._acted, self._said, self._titles, self._stops):
                 kept.pop(sid, None)
             self._chosen.discard(sid)
             self._partial.discard(sid)
@@ -491,6 +492,8 @@ class Sessions:
                 self._beside(sid)[0][result['seq']] = (result.get('mid'), deepcopy(context))
                 result = dict(result, context=deepcopy(context))
             self._fold(sid, result)
+            if kind == 'control' and event['action'] == 'stopped':
+                self._stops[sid] = result['seq']
             if kind in ('message', 'plan', 'step'):
                 self._stage.pop(sid, None)
             for loop, signal in self._waiters.get(sid, ()):
@@ -635,6 +638,32 @@ class Sessions:
                 return max(rows, key=lambda sid: (self._meta[sid]['updated_at'], sid))
             return max(rows, key=lambda sid: (self._acted[sid], sid))
 
+    def listens_in(self, client, named=None, last=None) -> str | None:
+        """The conversation a waiting agent hears: the one its user is in, also when it names another one (agents pass the
+        session they worked in last, or pick one from the list, even another agent's). One of its own that it names is heard
+        until the user has opened or spoken in any; what they said in it, or in the `last` one it heard, before they left comes first."""
+        with self.lock:
+            rows = [sid for sid in self._meta if client in self._clients[sid]]
+            if named in rows and not self._chosen.intersection(rows):
+                return named
+        for before in (last, named):
+            if before in rows and self.unread(before, client, peek=True):
+                return before
+        return self.current_for(client)
+
+    def joins(self, sid, client, other):
+        """This agent goes on in the conversation the user is in with `other` (maybe itself under another name), from where
+        that one had read to."""
+        with self.lock:
+            self._get(sid)
+            self._clients[sid].add(client)
+            first = self._initial_seq[sid]
+            self._readers[sid, client] = max(self._readers.get((sid, reader), first) for reader in (client, other))
+
+    def known(self, sid) -> bool:
+        with self.lock:
+            return sid in self._meta
+
     def has(self, client, sid) -> bool:
         with self.lock:
             return sid in self._meta and client in self._clients[sid]
@@ -675,6 +704,21 @@ class Sessions:
             self._get(sid)
             self._readers[(sid, reader)] = min(after, self._readers.get((sid, reader), after))
 
+    def stop_unheard(self, sid, client) -> bool:
+        """Whether the user stopped this conversation and this agent has not been told: asked once, it has been told. Speaking
+        again ends the stop, maybe before the agent makes a call that would have said so."""
+        with self.lock:
+            stop = self._stops.get(sid)
+            if stop is None or self._stops_heard.get((sid, client), 0) >= stop:
+                return False
+            self._stops_heard[sid, client] = stop
+            return True
+
+    def goes_on(self, sid):
+        """The user lets the agent go on with what they stopped."""
+        with self.lock:
+            self._stops.pop(sid, None)
+
     def stopped(self, sid) -> bool:
         with self.lock:
             return self._get(sid)['stopped']
@@ -712,13 +756,15 @@ class Sessions:
         with self.lock:
             self._stage.pop(sid, None)
 
-    def unread(self, sid, reader: str) -> list[dict]:
+    def unread(self, sid, reader: str, *, peek=False) -> list[dict]:
+        """What the user wrote there that this agent has not been given; given now, unless only looked at (peek)."""
         _check(schema.string(80), reader)
         with self.lock:
             meta = self._get(sid)
             key = (sid, reader)
             after = self._readers.get(key, self._initial_seq[sid])
-            self._readers[key] = meta['last_seq']
+            if not peek:
+                self._readers[key] = meta['last_seq']
             if self._user_seq.get(sid, 0) <= after:
                 return []
             rows = self._with_context(sid, self._events(sid, after, self.max_events))

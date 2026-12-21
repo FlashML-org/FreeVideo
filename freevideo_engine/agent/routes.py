@@ -48,10 +48,14 @@ UNANSWERED = ('The user has had no answer to their last message (`unanswered` is
               '/freevideo/agent/v1/sessions/{id}/events {"type": "message", "text": ...} (MCP: freevideo_session_post), or do what it asks; then call this wait again.')
 FINISHED = ('What you started for the user\'s last message is finished, and they have not heard so from you. Look at it once, put right what is broken, '
             'and tell them in one short message what was made; then call this wait again.')
+# Said with the first words after a stop the agent has not heard of, or instead of the first change it still tries to make.
+STOPPED_BEFORE = ('The user stopped what you were doing before, and then said this. What was stopped stays stopped: do only what they say now, and take it up again only when they ask for it. ')
+STOPPED_SAID = ('This was not done: the user stopped what you were doing, and has said something new since (inbox). Do only what they say now, and take up what was stopped '
+                'only when they ask for it. When this call is for their new words, send it again.')
 # The user may open another conversation while the agent waits; its words go where the user now is.
 MOVED = ('The user is now in another conversation, session %s. Post your words to that session from now on; '
-         'the user no longer sees the earlier one.')
-MOVED_NEW = ' It starts afresh: do not carry requests over from the earlier conversation unless the user refers to them.'
+         'the user no longer sees the earlier one. Answer them there first; then finish what you were making for them before, which they still want unless they stopped it.')
+MOVED_NEW = ' It starts afresh: what they say there is not about the earlier conversation unless they refer to it.'
 MOVED_BACK = (' It is one the user was in before, and the user means what was said there, not the conversation you just '
               'left. Its last lines are in "before"; all of it: GET /sessions/%s/events.')
 # The user disconnected the agent from the page: its waits end with this, and a later wait no longer listens.
@@ -726,7 +730,7 @@ def register():
                         await asyncio.to_thread(jobs.get, request.match_info['id'])
                     return web.Response(content_type='text/event-stream', headers={'Cache-Control': 'no-store'})
                 if 'agent_client' in request and await asyncio.to_thread(talks, request, suffix, method):
-                    chat['client'] = request['agent_client']
+                    request['agent_before'], chat['client'] = chat['client'], request['agent_client']
                 attached = await session_before(request, suffix, method, definition)
                 return await handler(request)
             except specs.SpecError as error:
@@ -734,6 +738,8 @@ def register():
                 return reply({'error': value}, getattr(error, 'status', errors.ERRORS[value['code']][0]))
             except JobError as error:
                 value = error.view()
+                if error.code == 'stopped_by_user' and error.details.get('next'):
+                    value['next'] = error.details['next']
                 if error.code == 'needs_confirmation' and 'agent_client' in request:
                     chat['client'] = request['agent_client']   # the question stands in this one's conversation: the page has to show it
                 if suffix.endswith('/connect'):
@@ -801,8 +807,11 @@ def register():
         write = method not in ('GET', 'HEAD')
         def attach():
             sid = request.headers.get('X-FreeVideo-Session', '').strip()
+            if suffix == '/inbox' and sid and not store.known(sid):
+                sid = ''        # the user deleted it: the agent hears them where they are now
             if sid:
                 store.get(sid)  # not_found for an unknown session
+                request['agent_named'] = sid
             else:
                 # Work belongs to the conversation the agent last heard from; until its next wait it has
                 # not learned that the user opened another one.
@@ -814,8 +823,12 @@ def register():
             request['agent_session'] = sid
             if not write:
                 return None
-            if store.stopped(sid) and not suffix.endswith('/cancel'):
-                raise JobError('stopped_by_user', 'The user stopped this session')
+            if not suffix.endswith('/cancel'):
+                unheard = store.stop_unheard(sid, client)
+                if store.stopped(sid):
+                    raise JobError('stopped_by_user', 'The user stopped this session')
+                if unheard:
+                    raise JobError('stopped_by_user', 'The user stopped this session', next=STOPPED_SAID)
             refs = {}
             for prefix, kind in REF_KINDS.items():
                 if suffix.startswith(prefix) and 'id' in request.match_info:
@@ -857,6 +870,24 @@ def register():
         """The program that asked was closed meanwhile: the user's words are for the one that asks next."""
         return request.transport is None or request.transport.is_closing()
 
+    def elsewhere(request):
+        """The other conversation the user went to and said something in that this agent has not heard yet; else None."""
+        store, client, sid = work_sessions(), request.get('agent_client'), request.get('agent_session')
+        there = store.current_for(client) if store is not None and client is not None and sid is not None else None
+        return there if there not in (None, sid) and store.unread(there, client, peek=True) else None
+
+    def given_words(store, sid, client, unread, moved=''):
+        """The user's unread words as they go with an answer to something else."""
+        words = [row for row in unread if row.get('type') == 'message']
+        if not words:
+            return dict(inbox=unread[-20:])
+        canvas = (words[-1].get('context') or {}).get('canvas')
+        stopped = store.stop_unheard(sid, client)
+        if working() is not None:
+            working().reads(sid)     # given with this answer, not by the inbox
+        return dict(inbox=unread[-20:], about_inbox=moved + (STOPPED_BEFORE if stopped else '') + SAID_MEANWHILE + (
+            SAID_ON_CANVAS % canvas if isinstance(canvas, str) else ''))
+
     async def session_after(request, response):
         store = work_sessions()
         sid = request.get('agent_session')
@@ -875,15 +906,16 @@ def register():
         if left_us(request):
             return response
         unread = await asyncio.to_thread(store.unread, sid, request['agent_client']) if isinstance(value, dict) else []
+        moved = ''
+        if not unread and isinstance(value, dict) and request.method == 'GET' and request.query.get('wait') and not request.path.endswith('/inbox'):
+            # It waits for something else while the user has opened another conversation and spoken there.
+            there = await asyncio.to_thread(elsewhere, request)
+            if there is not None:
+                sid, moved = there, MOVED % there + ' '
+                unread, chat['told'][request['agent_client']] = await asyncio.to_thread(store.unread, sid, request['agent_client']), sid
         headers = {'X-FreeVideo-Session': sid}
         if unread:
-            value = dict(value, inbox=unread[-20:])
-            words = [row for row in unread if row.get('type') == 'message']
-            if words:
-                canvas = (words[-1].get('context') or {}).get('canvas')
-                value['about_inbox'] = SAID_MEANWHILE + (SAID_ON_CANVAS % canvas if isinstance(canvas, str) else '')
-                if working() is not None:
-                    working().reads(sid)     # given with this answer, not by the inbox
+            value = dict(value, **await asyncio.to_thread(given_words, store, sid, request['agent_client'], unread, moved))
             headers['X-FreeVideo-Inbox'] = str(len(unread))
             fresh = reply(value, response.status)
             for key, item in response.headers.items():
@@ -2075,6 +2107,8 @@ def register():
                 raise JobError('forbidden', 'Only the page user may stop or continue')
             if value['action'] == 'stopped':
                 return reply(await stop_session(sid), 201)
+            if value['action'] == 'resumed':
+                await asyncio.to_thread(sessions.goes_on, sid)
         if by == 'agent' and value['type'] in ('message', 'plan') and sessions.abandoned(sid):
             raise JobError('turn_abandoned', 'The user gave up on this turn')
         if by == 'agent' and value['type'] == 'message' and isinstance(value.get('text'), str):
@@ -2097,6 +2131,11 @@ def register():
             if here not in (None, sid):
                 # Said where the user no longer looks: the answer itself tells the agent where to say it.
                 row['next'] = MOVED % here
+                # What they said here before they left comes first, with the next wait.
+                unread = sessions.unread(here, client) if by == 'agent' and not sessions.unread(sid, client, peek=True) else []
+                if unread:                          # and what they said there, which it would hear only when it waits again
+                    chat['told'][client] = here
+                    row.update(given_words(sessions, here, client, unread))
             return row
         return reply(await asyncio.to_thread(write), 201)
 
@@ -2125,6 +2164,7 @@ def register():
     async def session_resume(request):
         if session_caller(request) != 'user':
             raise JobError('forbidden', 'Only the page user may continue')
+        await asyncio.to_thread(sessions.goes_on, request.match_info['id'])
         return reply(await asyncio.to_thread(sessions.append, request.match_info['id'],
             dict(type='control', action='resumed'), by='user'))
 
@@ -2438,8 +2478,10 @@ def register():
             # An agent that only listens has no session yet: give it one, so the page can speak into it.
             sid = await asyncio.to_thread(lambda: store.current_for(client) or store.create(client=client)['id'])
             request['agent_session'] = sid
-        # Without a session of its own choosing, the agent listens wherever its user is.
-        follow = store is not None and not request.headers.get('X-FreeVideo-Session', '').strip()
+        # The agent listens wherever its user is, whatever session it names: agents pass the one they worked in last.
+        follow, named = store is not None, request.get('agent_named')
+        if named and not store.has(client, named) and request.get('agent_before') not in (None, client) and store.current_for(request['agent_before']) == named:
+            store.joins(named, client, request['agent_before'])
         dropped = lambda: connection['disconnected_at'] is not None
         def let_go():
             return reply(dict(session=sid, inbox=[], disconnected=True, next=DISCONNECTED))
@@ -2451,7 +2493,9 @@ def register():
             if dropped():
                 return let_go()
         def answer(value):
-            told, chat['told'][client] = chat['told'].get(client), value['session']
+            told, chat['told'][client] = chat['told'].get(client) or named, value['session']
+            if follow and value['inbox'] and store.stop_unheard(value['session'], client):
+                value['next'] = STOPPED_BEFORE + value.get('next', '')
             scenes = jobs.whitebox.open_for(value['session']) if value['inbox'] else []
             if scenes:
                 value['whitebox'] = scenes
@@ -2466,6 +2510,8 @@ def register():
                 said = (RESUMED if first > 1 else '') if told is None else (
                     MOVED % value['session'] + (MOVED_BACK % value['session'] if first > 1 else MOVED_NEW))
                 value['next'] = (said + ' ' + value.get('next', '')).strip()
+            elif value['inbox'] and named not in (None, value['session']):
+                value['next'] = (MOVED % value['session'] + ' ' + value.get('next', '')).strip()     # it still names the one the user left
             if value.get('canvas'):
                 from .canvas import WHOLE
                 value['next'] = WHOLE.replace('{id}', value['canvas']['id']) + value['next']
@@ -2479,7 +2525,7 @@ def register():
                 if follow:
                     # The user may delete the conversation the agent waits in; with none left, it listens in a new one.
                     sid = request['agent_session'] = await asyncio.to_thread(
-                        lambda: store.current_for(client) or (sid if store.has(client, sid) else store.create(client=client)['id']))
+                        lambda: store.listens_in(client, named, chat['told'].get(client)) or (sid if store.has(client, sid) else store.create(client=client)['id']))
                 if store is not None and sid is not None:
                     # Mark before reading so words arriving in between wake the wait below.
                     def read():
@@ -2488,6 +2534,7 @@ def register():
                     mark, before, pending = await asyncio.to_thread(read)
                     if (at := working()) is not None:
                         at.listens(sid, not pending)
+                        await asyncio.to_thread(at.left, sid, lambda other: store.has(client, other))
                         if pending:
                             at.reads(sid)
                         elif at.owes(sid):
@@ -2517,7 +2564,7 @@ def register():
                     await asyncio.sleep(min(left, 1.))
                 else:
                     await store.wait(sid, after=mark, seconds=min(left, 25.), by='user', leave=lambda here=sid, at=at: dropped() or
-                                     at is not None and at.results(here, tell=False) or follow and store.current_for(client) != here)
+                                     at is not None and at.results(here, tell=False) or follow and store.listens_in(client, named, chat['told'].get(client)) != here)
                 if dropped():
                     return let_go()
         finally:
@@ -2684,7 +2731,7 @@ def register():
         except SessionError:
             return None   # the user deleted the conversation meanwhile: a change that belongs to no sentence
     canvas_api.register(routes, prefix=PREFIX, guarded=guarded, reply=reply, body=body,
-                        query=lambda request: request[query_key], server=server, turn=canvas_turn,
+                        query=lambda request: request[query_key], server=server, turn=canvas_turn, elsewhere=elsewhere,
                         pictures=lambda: startup_failed or getattr(jobs.port, 'image_ready', lambda: True)())
 
     def image_handler(operation):
