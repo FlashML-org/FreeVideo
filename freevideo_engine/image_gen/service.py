@@ -101,6 +101,10 @@ HISTORY_LIMIT = 500  # most names one trash or delete request carries
 HISTORY_PAGE = 200  # default page of the history
 # Where a picture came from (editor saves, and generations that name a source), beside image-models.json.
 RECORDS_FILE = 'image-records.json'
+# The longest prompt a picture's record keeps, as long as a video's prompt.txt can be (prompt_vlm.rules.PROMPT_CHARS).
+RECORD_PROMPT_CHARS = 12000
+# How old a staging copy of the records must be to count as left by a write that failed (drop_staging).
+STAGING_LEFT = 10
 WORK_SOURCE = re.compile(r'freevideo-image/image-\d{8}-\d{6}-\d{2}\.(?:png|jpg)|[0-9a-f]{64}')
 CONTENT_ID = re.compile(r'[0-9a-f]{64}')
 SAVE_LIMIT = 256 * 1024 ** 2
@@ -1040,8 +1044,12 @@ class Service:
 
     @staticmethod
     def work_record(value, origin):
-        """What a new picture keeps about where it came from: a picture of the history or a content id, and the content
-        ids of its prompt and references. Never a prompt or a file name the user chose."""
+        """What a new picture keeps about where it came from: a picture of the history or a content id, the content ids
+        of its prompt and references, and the prompt itself. Never a file name the user chose.
+
+        The prompt is kept as text since 12-20 (#1548): a person reopening the library sees the words each picture was
+        made from, as a video keeps its prompt.txt. It lives only in this record on this computer, goes out only to this
+        computer's page (history()), and goes with the picture: the final delete drops the whole row."""
         record = dict(origin=origin)
         name = value.get('cast_name')
         if name is not None:
@@ -1056,10 +1064,11 @@ class Service:
             record['source'] = source
         prompt = value.get('prompt')
         if isinstance(prompt, str) and prompt.strip():
-            # A keyed hash, never the text: when the last picture made with this prompt goes, the pages drop it from
-            # their history of prompts too.
+            # The keyed hash stays beside the text: when the last picture made with this prompt goes, the pages drop it
+            # from their history of prompts too.
             from .. import private_store
             record['prompt_hash'] = private_store.name('prompt', prompt.strip())
+            record['prompt'] = prompt.strip()[:RECORD_PROMPT_CHARS]
         prompt_ref = value.get('prompt_ref')
         if prompt_ref is not None:
             if not isinstance(prompt_ref, str) or not CONTENT_ID.fullmatch(prompt_ref):
@@ -1152,7 +1161,8 @@ class Service:
 
     def history(self, offset=0, limit=None):
         """The pictures generated here, newest first, a page at a time (`more` says whether older ones remain); the
-        folder is the record, so it outlives sessions. `origin` and `cast_name` come from the picture's record."""
+        folder is the record, so it outlives sessions. `origin`, `cast_name` and `prompt` come from the picture's
+        record (this computer's page only, as every image-gen action)."""
         if type(offset) is not int or offset < 0 or limit is not None and (type(limit) is not int or not 1 <= limit <= 1000):
             raise ValueError('invalid_request')
         limit = HISTORY_PAGE if limit is None else limit
@@ -1177,7 +1187,7 @@ class Service:
             if name in made:
                 row['model'] = made[name]
             kept = records.get(name, {})
-            for key in ('origin', 'cast_name'):
+            for key in ('origin', 'cast_name', 'prompt'):
                 if isinstance(kept.get(key), str):
                     row[key] = kept[key]
             return row
@@ -1282,6 +1292,12 @@ class Service:
                 kept_prompts = {row.get('prompt_hash') for row in kept.values()} | self.video_prompts()
                 private_store.forget_prompts({row.get('prompt_hash') for name, row in records.items() if name in gone}
                                              - kept_prompts - {None})
+            # A write that could not replace its file (Windows: a reader held it) leaves its staging copy, which would
+            # still hold a gone picture's prompt: the records' and the trash batches' copies go with the picture.
+            self.drop_staging(output, RECORDS_FILE + '.')
+            with self.trash_mutex:
+                for trash in self.trash_folders():
+                    self.drop_staging(trash, '.pending-')
         except (OSError, ValueError):
             pass
         try:
@@ -1316,6 +1332,26 @@ class Service:
             raise ValueError('invalid_media')
         trash.mkdir(exist_ok=True)
         return trash
+
+    @staticmethod
+    def drop_staging(folder, prefix, now=None):
+        """Remove the staging copies monitoring.save left in ``folder`` for files named ``prefix``…: plain files only,
+        and only one STAGING_LEFT seconds old (a write in progress takes milliseconds; one that old failed)."""
+        now = time.time() if now is None else now
+        try:
+            entries = os.listdir(folder)
+        except OSError:
+            return
+        for entry in entries:
+            path = Path(folder) / entry
+            if not (entry.startswith(prefix) and entry.endswith('.tmp')):
+                continue
+            try:
+                if path.is_symlink() or not path.is_file() or now - path.stat().st_mtime < STAGING_LEFT:
+                    continue
+                path.unlink()
+            except OSError:
+                logging.warning('[FreeVideo] A staging copy of the picture records could not be removed yet.')
 
     def trash_folders(self):
         """The trash folders there are: Recently deleted's and the ten-second undo's."""

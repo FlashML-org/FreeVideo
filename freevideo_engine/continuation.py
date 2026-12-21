@@ -156,6 +156,19 @@ def continuation_pictures(media):
     return pictures
 
 
+def given_voice(media, wanted):
+    """The media without the one reference sound a continued part brings to speak with, and that sound (else None).
+
+    It takes the place of the film's opening sound, which holds no voice when the first part speaks no line."""
+    references = media.get('references') or []
+    sounds = [row for row in references if row.get('kind') == 'audio' and row.get('use') != 'original']
+    if not wanted or len(sounds) != 1:
+        return media, None
+    rest = [row for row in references if row is not sounds[0]]
+    kept = {key: value for key, value in media.items() if key != 'references'}
+    return (dict(kept, references=rest) if rest else kept), sounds[0]
+
+
 def anchor_media(media, path):
     """Add exactly one explicit global first-frame reference through the media encoder."""
     if any(media.get(key) for key in ('first', 'last', 'references', 'conditioning_info')):

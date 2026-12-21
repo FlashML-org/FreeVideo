@@ -748,6 +748,8 @@ def _run(args):
     from .media_request import read as read_media, task_for, cache_key, MAX_REFERENCES
     from .original_audio import cli_media, prepare_request
     media = cli_media(args, read_media(getattr(args, 'media', None)))
+    from .continuation import given_voice
+    media, own_voice = given_voice(media, voice_reference is not None)
     upscale_work = None
     if getattr(args, 'upscale_from', None):
         # A finished video upscaled by one step: its own frames are the first pass
@@ -1095,26 +1097,32 @@ def _run(args):
             if voice_reference is not None and voice_reference['reason'] is None:
                 # Model identity, first-pass size and LoRA admission may have switched this
                 # request to tail encoding. Decide only after those checks, before encoding media.
-                if 'tail' in continuation:
+                if 'tail' in continuation and own_voice is None:
+                    # A film made before the opening sound was kept has none to read; a sound given here is at hand.
                     voice_reference['reason'] = 'source_predates'
                 elif len(media.get('references') or []) >= MAX_REFERENCES:
                     voice_reference['reason'] = 'references_full'
                 else:
                     from .continuation import chain_first_sound, unpack_first_sound
-                    try:
-                        kept = chain_first_sound(continuation, continue_from)
-                        sound = unpack_first_sound(kept) if kept is not None else None
-                    except ValueError:
-                        sound = None
-                    if sound is None:
+                    row = own_voice
+                    if row is not None:
+                        voice_reference['given'] = True
+                    else:
+                        try:
+                            kept = chain_first_sound(continuation, continue_from)
+                            sound = unpack_first_sound(kept) if kept is not None else None
+                        except ValueError:
+                            sound = None
+                        if sound is not None:
+                            path = destination.with_suffix('.first-sound.wav')
+                            path.write_bytes(sound)
+                            from .media_request import digest
+                            row = dict(kind='audio', path=str(path), sha256=digest(path), bytes=path.stat().st_size)
+                    if row is None:
                         voice_reference['reason'] = 'unreadable'
                     else:
-                        path = destination.with_suffix('.first-sound.wav')
-                        path.write_bytes(sound)
-                        from .media_request import digest
                         # After the cast's pictures: the sound is the last reference.
-                        media = dict(media, version=1, references=[*media.get('references', []), dict(kind='audio',
-                                     path=str(path), sha256=digest(path), bytes=path.stat().st_size)])
+                        media = dict(media, version=1, references=[*media.get('references', []), row])
                         validate_route(task=getattr(args, 'task', None) or ('ref2va' if anchored else 't2va'), sound=True,
                                        anchor=anchored, two_pass=two_pass,
                                        preview=preview, refine_from=getattr(args, 'refine_from', None), media=media)

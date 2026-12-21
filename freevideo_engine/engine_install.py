@@ -45,6 +45,12 @@ def _alive(pid):
         ctypes.windll.kernel32.CloseHandle(handle)
         return bool(ok) and code.value == 259    # STILL_ACTIVE
     try:
+        # One this process started and that was killed stays in the process table until it is collected here.
+        if os.waitpid(pid, os.WNOHANG)[0] == pid:
+            return False
+    except OSError:
+        pass   # not this process's child, or collected already
+    try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False

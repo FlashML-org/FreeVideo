@@ -9,6 +9,7 @@ GROUPS = (
     ('comfy_chain', False),
     ('comfy_upload', True),
     ('restore', True),  # a work or an upload read back as a generate request (read only), after the uploads
+    ('video_concat', False),  # videos joined into one new creation (after the uploads it can take clips from)
     ('comfy_setup', True),
     ('prompt_vlm.service', True),
     ('image_gen.service', False),

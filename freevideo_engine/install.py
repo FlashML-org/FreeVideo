@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-from . import execution_paths
+from . import build_temp, execution_paths
 from .log_tail import tail as log_tail
 from .environments import uv_build_environment
 from .long_paths import io_path
@@ -46,11 +46,17 @@ def install(root=None, *, packages=False):
                 target = [str(diffusers), *(['--reinstall-package', 'diffusers'] if env.get('FREEVIDEO_UV')
                                             else ['--force-reinstall'])]
             command = [*command, *target, '--no-deps']
-            env = uv_build_environment(command, data_root(), env)
-            result = run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            print(result.stdout, flush=True)
-            if result.returncode:
-                raise RuntimeError(log_tail(result.stdout, 2500))
+            # Windows can hold a file the build has just written: the build runs again in a new temporary folder.
+            for attempt in range(build_temp.TRIES):
+                result = run(command, env=uv_build_environment(command, data_root(), env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                print(result.stdout, flush=True)
+                if not result.returncode:
+                    return
+                if attempt + 1 == build_temp.TRIES or not build_temp.cleanup_failure(result.stdout):
+                    raise RuntimeError(log_tail(result.stdout, 2500))
+                time.sleep(2 * (attempt + 1))
+                build_temp.sweep(data_root())
+                env, _ = build_temp.fresh(data_root(), env)
         network.package_command(network.installed_plan(), 'pypi', install_packages)
         # src is imported from this pinned checkout by paths.add_vdn(). Its
         # training-package metadata unconditionally requires FA4, whereas the

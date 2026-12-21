@@ -1,1 +1,0 @@
-export{Fr as productVersion}from"./opening-DZGvXDqU.js";

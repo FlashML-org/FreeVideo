@@ -519,7 +519,7 @@ def dispatch(args):
         return run(args)
     if args.command == 'doctor':
         from .macos_doctor import doctor
-        result = doctor(probe=args.probe)
+        result = doctor(probe=args.probe, video_models=not args.without_video_models)
         write_json(result, args.out)
         from .macos_doctor import missing_required_paths
         if (args.probe and not result['ready']) or (args.require_paths and

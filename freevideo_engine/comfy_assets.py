@@ -206,11 +206,12 @@ def resolve_assets(serialized, input_directory):
     return result
 
 
-def continued_assets(serialized):
+def continued_assets(serialized, voice=False):
     """The panel rows a continued part uses: every enabled image reference in panel order.
 
     Its frames and sounds stay in the panel for parts that start fresh, but never reach a continued part's checks.
-    The one exception is a sound used as is: every part plays its own range of it (original_audio_chain.block_prompt)."""
+    The exceptions are a sound used as is, of which every part plays its own range (original_audio_chain.block_prompt),
+    and with voice the reference sound."""
     try:
         rows = json.loads(serialized)
     except (TypeError, ValueError):
@@ -228,7 +229,31 @@ def continued_assets(serialized):
                 image = False
             if image:
                 pictures.append(row)
-    return json.dumps([_kept_row(row) for row in pictures] + original)
+    return json.dumps([_kept_row(row) for row in pictures] + original + (voices(serialized) if voice else []))
+
+
+def voices(serialized):
+    """The panel's enabled sound references, apart from a sound used as is."""
+    try:
+        rows = json.loads(serialized)
+    except (TypeError, ValueError):
+        return []
+    found = []
+    for row in rows if isinstance(rows, list) else ():
+        if (isinstance(row, dict) and row.get('enabled', True) is True and row.get('role') == 'reference'
+                and isinstance(row.get('file'), str) and row.get('use') != 'original'):
+            try:
+                if media_kind(row['file']) == 'audio':
+                    found.append(row)
+            except ValueError:
+                pass
+    return found
+
+
+def without_voices(serialized):
+    """The panel without its sound references, for a part that speaks no line; the same text when it has none."""
+    sounds = voices(serialized)
+    return json.dumps([row for row in json.loads(serialized) if row not in sounds]) if sounds else serialized
 
 
 def cast_id(row):

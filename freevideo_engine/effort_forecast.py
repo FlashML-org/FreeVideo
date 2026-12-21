@@ -41,6 +41,22 @@ def _user_adapters(report, video):
     return not (isinstance(report.get('fast_tier'), dict) and type(count) is int and count <= 1)
 
 
+def _built(steps, index, extra):
+    """Seconds the first step of a pass spent building GPU programs nothing had built before (its compiler missed its
+    cache), at most what that step took over a warm one; None when it found them all built or the report has no count.
+    A later request of the same version loads them from the cache instead."""
+    try:
+        row = steps[index]
+        if row.get('step') != index + 1 or not (row['compiler']['cache_counts'].get('graph_misses') or 0) > 0:
+            return None
+        spent = sum(row['compiler']['time_seconds'].get(key) or 0. for key in
+                    ('backend_compile', 'graph_lowering', 'code_generation', 'autotune'))
+    except (LookupError, TypeError, AttributeError):
+        return None
+    spent = min(float(spent), float(extra))
+    return spent if spent > 0 else None
+
+
 def timing_record(report, gpu_uuid, system, *, stage_details=True):
     if not isinstance(report, dict) or report.get('success') is not True:
         return None
@@ -71,6 +87,8 @@ def timing_record(report, gpu_uuid, system, *, stage_details=True):
     if not isinstance(passes, list) or len(passes) != (2 if plan.get('enabled') and not preview else 1):
         return None
     measured = []
+    memory = (video.get('sampling_memory') or {}).get('steps') if isinstance(video.get('sampling_memory'), dict) else None
+    offset = 0
     for part in passes:
         times = part.get('step_seconds')
         if not isinstance(times, list) or len(times) < 2 or not all(positive(v) for v in times):
@@ -78,6 +96,10 @@ def timing_record(report, gpu_uuid, system, *, stage_details=True):
         measured.append(dict(steps=len(times), seconds=sum(times), incremental=median(times[1:])))
         if stage_details:
             measured[-1]['first'] = times[0]
+            built = _built(memory, offset, times[0] - median(times[1:]))
+            if built:
+                measured[-1]['built'] = built
+        offset += len(times)
     if sum(p['seconds'] for p in measured) > total * 1.01:
         return None
     base = plan.get('base_steps', video.get('config', {}).get('steps', 8))
@@ -291,10 +313,15 @@ def _near(left, right):
 
 def _decoded(request):
     """The canvas the decoder works on: a full request's second pass as sampled, cropped to the asked size only
-    after decoding (two_pass.plan), which is the size a run record keeps; otherwise stage_estimate's decode canvas."""
+    after decoding (two_pass.plan), which is the size a run record keeps; otherwise stage_estimate's decode canvas. A
+    full request in one pass (the fastest mode) decodes its one pass as sampled: 512x288 for 448x256, as its records
+    keep it; taken at the asked size, no record of this machine was near it and the decode came from the prior."""
     from .stage_estimate import canvases
     first, second, decode = canvases(request)
-    return second if request.get('flow', 'full') == 'full' else decode
+    if request.get('flow', 'full') != 'full':
+        return decode
+    one_pass = not bool(request.get('two_pass', True)) and not (request.get('sampling_geometry') or {}).get('second')
+    return first if one_pass and (request.get('sampling_geometry') or {}).get('first') else second
 
 
 def decode_scale(records, request, hardware, params=None):
@@ -335,6 +362,49 @@ def decode_scale(records, request, hardware, params=None):
     return min(3., max(1 / 3., median(ratios))) if ratios else None
 
 
+def machine_scales(records, request, hardware, params=None):
+    """Per stage, this machine's time relative to the model, from its last runs of any size: {stage: ratio}.
+
+    The model's table knows the card by name only. A run of another size or level on this machine says how fast this
+    machine really is at each stage, and the model carries that to the size asked for. Each stage takes the median of
+    its three latest ratios, kept within 1/6 to 3; a run that found the part in another state (loaded then, kept now)
+    is compared with the model in the state it ran in. Stages no run measured are left out.
+    """
+    from .stage_estimate import STAGES, predict_prior
+    recent = records[:48]
+    if recent and all(positive(row.get('recorded_epoch')) for row in recent):
+        recent = sorted(recent, key=lambda row: row['recorded_epoch'], reverse=True)
+    ratios = {key: [] for key in STAGES}
+    for row in recent:
+        found = {}
+        try:
+            if (not _believable(row) or row.get('fast') != request.get('fast')
+                    or row.get('step_cache') != request.get('step_cache')
+                    or row.get('adapters', False) != bool(request.get('lora_count'))):
+                continue
+            then = dict(request, **{key: row['shape'][key] for key in ('width', 'height', 'frames')},
+                        two_pass=row['two_pass'], sampling_geometry=row.get('sampling_geometry'),
+                        flow=row.get('flow', 'full'), base_steps=row['base_steps'], refine_steps=row['refine_steps'],
+                        task=row.get('task', 't2va'))
+            flags = dict(encode_cached=bool(row.get('conditioning_cache_hit')),
+                         **{cold: not row[kept] for cold, kept in (('model_cold', 'model_resident'),
+                            ('encoder_cold', 'encoder_resident'), ('decoder_cold', 'decoder_resident'))
+                            if type(row.get(kept)) is bool})
+            predicted = predict_prior(hardware, then, flags, params)['stages']
+            measured = row.get('stages') or {}
+            for key in STAGES:
+                if key == 'encode' and not row.get('text_measured'):
+                    continue
+                if positive(measured.get(key)) and positive(predicted[key]['seconds']):
+                    found[key] = measured[key] / predicted[key]['seconds']
+        except (LookupError, TypeError, ValueError, ArithmeticError, AttributeError):
+            continue
+        for key, ratio in found.items():
+            if len(ratios[key]) < 3:
+                ratios[key].append(ratio)
+    return {key: min(3., max(1 / 6., median(values))) for key, values in ratios.items() if values}
+
+
 def stage_forecast(records, request, cold_flags, prior, version=None):
     """Prefer runs of this FreeVideo version; older runs stay in use until then.
 
@@ -344,13 +414,13 @@ def stage_forecast(records, request, cold_flags, prior, version=None):
     if version:
         same = [row for row in records if row.get('version') == version]
         if same:
-            result = _stage_forecast(same, request, cold_flags, prior)
+            result = _stage_forecast(same, request, cold_flags, prior, version)
             if result.get('stages'):
                 return result
-    return _stage_forecast(records, request, cold_flags, prior)
+    return _stage_forecast(records, request, cold_flags, prior, version)
 
 
-def _stage_forecast(records, request, cold_flags, prior):
+def _stage_forecast(records, request, cold_flags, prior, version=None):
     """One whole match can seed ETA; each typical still needs two similar runs.
 
     Only timing_record's allowlisted successful, same-device/OS observations
@@ -429,7 +499,9 @@ def _stage_forecast(records, request, cold_flags, prior):
                         and (same_cache or i == 2)):
                     continue
                 part = row['passes'][i-1]
-                seconds = part['seconds'] + (count-part['steps']) * part['incremental']
+                # Programs a run of this version built for the first time are in the cache now: they load, not build.
+                built = (part.get('built') or 0.) if version and row.get('version') == version else 0.
+                seconds = part['seconds'] - built + (count-part['steps']) * part['incremental']
                 if model_other and model_cold is False:
                     # A model loaded for that run prepared its kernels in its first steps; a model kept in memory
                     # has them, so every step costs a warm step (the median one).
@@ -439,7 +511,7 @@ def _stage_forecast(records, request, cold_flags, prior):
                 if positive(seconds):
                     found.append((f'pass{i}', seconds))
                 if positive(part.get('first')) and not model_other:
-                    found.append((f'pass{i}_first', part['first']))
+                    found.append((f'pass{i}_first', part['first'] - built))
                 if positive(part['incremental']):
                     found.append((f'pass{i}_warm', part['incremental']))
             # A second pass at the first pass's size upscales nothing: its 0 s is a measurement too.
@@ -485,7 +557,8 @@ def _stage_forecast(records, request, cold_flags, prior):
         rounded = math.floor(seconds / unit + .5) * unit
         if rounded >= 10:
             typical[key] = rounded
-    result = dict(samples=len(whole), typical=typical, matched=matched)
+    result = dict(samples=len(whole), typical=typical, matched=matched,
+                  sampled={key: median(samples[key]) for key in STAGES if samples[key]})
     if samples['decode_tail']:
         result['decode_tail'] = median(samples['decode_tail'])
     if whole:

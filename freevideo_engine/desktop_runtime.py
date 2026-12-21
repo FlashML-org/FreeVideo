@@ -3,6 +3,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import queue
 import shutil
@@ -253,12 +254,16 @@ def materialize_source(bundle=None, destination=None):
         try:
             return path.is_dir() and all((path / p).is_file() and
                 hashlib.sha256((path / p).read_bytes()).hexdigest() == digest for p, digest in rows.items()
-            ) and not _unrecorded_module(path, rows)
+            ) and not _unrecorded_module(path, rows) and _source_record(path) == rows
         except OSError:
             return False
 
     if complete(target):
         return Path(plain(target))
+    # Written beside a damaged folder of this name before: that copy serves, not one more at every start.
+    for again in sorted(parent.glob(target.name + '-' + '[0-9a-f]' * 8)) if target.exists() else ():
+        if complete(again):
+            return Path(plain(again))
     parent.mkdir(parents=True, exist_ok=True)
     # Not mkdtemp: on Windows its folder is readable only by its owner, and a
     # run as administrator makes Administrators the owner, so the same person's
@@ -398,10 +403,27 @@ def restore_missing_files(source):
 def _source_record(source):
     """The files a deployed source folder was written with ({name: sha256}), or None when it has no readable record."""
     try:
-        rows = json.loads((io_path(source) / 'launcher-source.json').read_text(encoding='utf-8'))['sha256']
+        return _read_record(source)
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return rows if isinstance(rows, dict) and rows and all(isinstance(key, str) for key in rows) else None
+
+
+def _read_record(source):
+    rows = json.loads((io_path(source) / 'launcher-source.json').read_text(encoding='utf-8'))['sha256']
+    if not isinstance(rows, dict) or not rows or not all(isinstance(key, str) for key in rows):
+        raise ValueError('Not a source record')
+    return rows
+
+
+# The folder materialize_source writes: <parent>/source/<build version>-<16 hex of its record>[-<8 hex>].
+DEPLOYED = re.compile(r'.+-([0-9a-f]{16})(?:-[0-9a-f]{8})?')
+
+
+def _deployed_identity(source):
+    """The record's digest a deployed source folder is named after, or None for any other folder (a source checkout)."""
+    source = Path(plain(source))
+    found = DEPLOYED.fullmatch(source.name)
+    return found.group(1) if found and source.parent.name.lower() == 'source' else None
 
 
 def _unrecorded_module(source, rows):
@@ -421,20 +443,28 @@ def _raise(error):
 
 
 def source_damaged(source, reference=None):
-    """Whether a deployed source folder no longer holds one version's code: a recorded file is gone or has another
-    size, or a module that version does not have sits in its package. An update that stopped part way left such a
-    folder, with new modules beside old ones, and its page could not start.
+    """Whether a deployed source folder no longer holds one version's code (#1527, #1563): its record is gone, was not
+    the one it was deployed with, or does not describe the folder: a recorded file is gone, a module or data file of the
+    package holds something else, or a module that version does not have sits beside them. Modules of two versions in
+    one folder end the page's start with an error of their own.
 
-    Only names and sizes are compared; no file is read. Sizes are known when `reference` (the launcher's own deployed
-    source) was written from the same files. A folder without a record, such as a source checkout, is never damaged,
-    and a file another program holds says nothing either way."""
-    rows = _source_record(source)
-    if rows is None:
+    The package's code and data are read (the start reads them next); every other file is only looked at: it is there,
+    with its size when `reference` (the launcher's own deployed source) was written from the same files. A folder that
+    materialize_source did not write and that has no record, such as a source checkout, is never damaged, and a file
+    another program holds says nothing either way."""
+    identity = _deployed_identity(source)
+    try:
+        rows = _read_record(source)
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        return identity is not None and io_path(source).is_dir()
+    except OSError:
         return False
+    if identity is not None and hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()[:16] != identity:
+        return True      # a record written later, of whatever the folder held then
     names = [name for name in rows if _inside(name)]
     root = str(io_path(source))
     sizes = {}
-    if reference is not None and _source_record(reference) == rows:
+    if reference is not None and Path(plain(reference)) != Path(plain(source)) and _source_record(reference) == rows:
         other = str(io_path(reference))
         try:
             sizes = {name: os.stat(os.path.join(other, name.replace('/', os.sep))).st_size for name in names}
@@ -443,9 +473,14 @@ def source_damaged(source, reference=None):
     try:
         for name in names:
             # An extended-length (long path) Windows folder takes no forward slashes.
-            found = os.stat(os.path.join(root, name.replace('/', os.sep)))
+            path = os.path.join(root, name.replace('/', os.sep))
+            found = os.stat(path)
             if not stat.S_ISREG(found.st_mode) or (sizes and found.st_size != sizes[name]):
                 return True
+            if name.startswith('freevideo_engine/') and name.endswith(('.py', '.json')):
+                with open(path, 'rb') as stream:
+                    if hashlib.sha256(stream.read()).hexdigest() != rows[name]:
+                        return True
         if _unrecorded_module(root, rows):
             return True
     except FileNotFoundError:
@@ -453,6 +488,33 @@ def source_damaged(source, reference=None):
     except (OSError, ValueError):
         return False
     return False
+
+
+# What ran inside ComfyUI imported these from it; FreeVideo's own page has none of them.
+COMFYUI_MODULES = frozenset(('server', 'folder_paths', 'execution', 'nodes', 'node_helpers', 'latent_preview', 'comfy',
+                             'comfy_extras', 'comfy_api', 'comfy_execution', 'app'))
+
+
+def own_code_broken(output):
+    """Whether a start's output ends in FreeVideo's own code not fitting together: a module of its own or a name in one
+    is missing, one of its files is not Python, or a module still asks for ComfyUI's. A missing package of the
+    environment is not: other code would not bring it."""
+    text = output.rsplit('Traceback (most recent call last):', 1)
+    if len(text) != 2:
+        return False
+    files = re.findall(r'^ *File "([^"]+)", line \d+', text[1], re.M)
+    final = [line for line in text[1].splitlines() if re.match(r'[A-Za-z_.]*(?:Error|Exception)\b', line)]
+    if not files or not final or 'freevideo_engine' not in re.split(r'[\\/]', files[-1]):
+        return False
+    kind, _, message = final[-1].partition(':')
+    if kind in ('SyntaxError', 'IndentationError', 'TabError'):
+        return True
+    if kind == 'ModuleNotFoundError':
+        name = re.search(r"No module named '([^']+)'", message)
+        return bool(name) and name.group(1).split('.')[0] in COMFYUI_MODULES | {'freevideo_engine'}
+    if kind == 'ImportError':
+        return "from 'freevideo_engine" in message
+    return kind == 'AttributeError' and "module 'freevideo_engine" in message
 
 
 def preflight_json(output):

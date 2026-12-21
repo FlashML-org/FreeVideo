@@ -235,6 +235,7 @@ class Objects:
 
     def views(self, refs):
         """{ref: view} for every distinct reference; one that cannot be read is a 'missing' view, never an error."""
+        from .agent.jobs import JobError
         result = {}
         for ref in dict.fromkeys(refs):
             try:
@@ -244,7 +245,7 @@ class Objects:
                 continue
             try:
                 result[ref] = getattr(self, 'imported' if kind == 'import' else kind)(identity)
-            except (KeyError, LookupError, OSError, ValueError):
+            except (KeyError, LookupError, OSError, ValueError, JobError):  # JobError: a character deleted from the library
                 result[ref] = missing(kind)
         return result
 
@@ -390,12 +391,13 @@ class Objects:
 
     def cast_changes(self, spec):
         """Cast cards this version used that changed since: [{cast, title, from, to, at}] (never a reshoot by itself)."""
+        from .agent.jobs import JobError
         used = ((spec.get('metadata') or {}).get('cast_revisions')) or {}
         changed = []
         for identity, revision in used.items() if isinstance(used, dict) else ():
             try:
                 card = self.jobs.cast.get(identity)
-            except (KeyError, LookupError, ValueError, AttributeError):
+            except (KeyError, LookupError, ValueError, AttributeError, JobError):  # JobError: deleted since; the version stays
                 continue
             if isinstance(card.get('revision'), int) and isinstance(revision, int) and card['revision'] > revision:
                 changed.append({'cast': identity, 'title': title_of(card.get('name'), 'Character'), 'from': revision,
@@ -1064,7 +1066,8 @@ def source_kind(card):
 
 def takes(use, source):
     return source_kind(source) in USE_TAKES.get('continue_' if use == 'continue' else use, ())
-NO_OUTPUT = ('segment', 'script')
+# Cards that send nothing down a link: a join card's result is a card of its own (app/src/join), not the join card.
+NO_OUTPUT = ('segment', 'script', 'join')
 
 
 def lora_row(card):
@@ -1421,6 +1424,8 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
             source = table.get(link['from']['card'])
             if source is not None and source['type'] == 'cast':
                 cast = cast_links.get(link['id'])
+                if cast is None and cast_card is not None and current_ref(source):
+                    raise ObjectError('The library card is gone')     # never a video quietly made without them
                 if cast is not None:
                     cast_revisions[cast['id']] = cast.get('revision', 0)
                     cast_views.append(dict(name=cast.get('name'), description=cast.get('description')))
@@ -1701,9 +1706,10 @@ def cast_lookup(cast_card, source):
         return None
     if kind != 'cast':
         return None
+    from .agent.jobs import JobError
     try:
         return cast_card(identity)
-    except (KeyError, LookupError, ValueError):
+    except (KeyError, LookupError, ValueError, JobError):  # JobError: deleted from the library
         return None
 
 

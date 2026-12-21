@@ -8,7 +8,9 @@ import sys
 import traceback
 
 
-def doctor(*, probe=False):
+def doctor(*, probe=False, video_models=True):
+    """`video_models=False`: an installation without the video model (a first start, an image model alone); its folders
+    and prepared weights are reported, and not asked for."""
     from .macos_bootstrap import require_native, inventory
     from .paths import data_root, model_root, vdn_root
     require_native()
@@ -84,7 +86,7 @@ def doctor(*, probe=False):
                 raise ValueError('Native NVFP4 decoding differs from its FP32 reference')
             result['kernel_probes'].append(dict(backend='encoder-nvfp4', status='complete',
                 storage_decode_exact=True))
-        result.update(ready=all(row['exists'] for row in result['paths'].values()),
+        result.update(ready=not missing_required_paths(result, video_models=video_models),
             usable_attention_backends=['mps'], identity=backend.arithmetic_identity())
     except Exception:
         result['kernel_probes'].append(dict(backend='mps', status='error', error=traceback.format_exc()))
@@ -92,7 +94,7 @@ def doctor(*, probe=False):
 
 
 def missing_required_paths(result, *, video_models=True):
-    skipped = () if video_models else ('base', 'checkpoint')
+    skipped = () if video_models else ('base', 'checkpoint', 'cache')
     return [k for k, row in result['paths'].items() if k not in skipped and not row['exists']]
 
 
@@ -103,7 +105,7 @@ def main():
     parser.add_argument('--without-video-models', action='store_true')
     parser.add_argument('--out', type=Path)
     args = parser.parse_args()
-    result = doctor(probe=args.probe)
+    result = doctor(probe=args.probe, video_models=not args.without_video_models)
     if args.out:
         from .monitoring import save
         save(args.out, result)

@@ -178,17 +178,70 @@ _DECODE_PARTS = {'Loading video VAE': 'vae_load', 'Decoding the video': 'video_d
 _LAST_ENGINE = {}
 
 
+NOT_READ = object()   # configure(): the resident worker's decisions were not read for this call
+
+
+def resident_after(rows):
+    """The models the resident worker holds after its decisions since the last request (resident_process), read in
+    their order: a release gives everything back, a kept worker holds what its decision names. None when they do not
+    say: no decision, a worker kept without naming what it holds (a warm-up that loaded nothing, an older worker), or a
+    trim (which may give the video model back). Not the union of every kept decision: a model kept, then released with
+    the worker, is not in memory (a Fast video 12-18 counted so loaded its model again for 46 s)."""
+    held = None
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, dict):
+            continue
+        action = row.get('action')
+        if action == 'released':
+            held = set()
+        elif action == 'kept':
+            names = row.get('held')
+            held = {name for name in names if isinstance(name, str)} if isinstance(names, list) else None
+        elif action == 'trimmed':
+            held = set() if held == set() else None
+    return held
+
+
+# encoder_held: the longest a video's start waits for the worker's answer; a later answer is not used.
+ENCODER_HELD_WAIT = .5
+
+
+def encoder_held(endpoint, wait=ENCODER_HELD_WAIT):
+    """Whether the resident worker at ``endpoint`` holds the text encoder now (its status' models): True or False when
+    it answers within ``wait`` seconds, None when there is no worker or it cannot say in time. A warm-up's own state
+    says so only when it finished (encoder_prewarm 'ready'); one stopped by the video after placing the encoder, or an
+    encoder kept from the last video, was not known before the encode had run (10 of 11 such runs, 12-18)."""
+    if not endpoint:
+        return None
+    import threading
+    answer = []
+
+    def ask():
+        try:
+            from .resident_process import ENV, status
+            answer.append(status({ENV: endpoint}))
+        except Exception:
+            pass
+    thread = threading.Thread(target=ask, name='freevideo-progress-encoder', daemon=True)
+    thread.start()
+    thread.join(wait)
+    held = answer[0] if answer else None
+    models = held.get('models') if isinstance(held, dict) else None
+    if not isinstance(models, list):
+        return None
+    return any(isinstance(row, dict) and row.get('role') == 'encoder' for row in models)
+
+
 def _kept_so_far():
-    """The models the resident worker has kept since the last request, read without taking its decisions (the request
-    takes them just before the engine starts) and without waiting for a worker that is starting; None when there is no
-    resident worker to ask."""
+    """The models the resident worker holds since the last request (resident_after), read without taking its decisions
+    (the request takes them just before the engine starts) and without waiting for a worker that is starting; None when
+    there is no resident worker to ask or its decisions do not say."""
     try:
         from .resident_process import OWNER
         rows = OWNER.peek_decisions()
     except Exception:
         return None
-    return {role for row in rows if isinstance(row, dict) and row.get('action') == 'kept' and isinstance(row.get('held'), list)
-            for role in row['held'] if isinstance(role, str)}
+    return resident_after(rows)
 # Acceptance M2: the most the bar rises in one second while it follows a time left measured on this run: 8 points, or
 # twice this run's own average pace (the whole bar over its whole time as measured), whichever is more, so a run shorter
 # than 12.5 s still keeps up with itself.
@@ -350,23 +403,35 @@ class WholeVideoProgress:
             vars(self).update(saved)
 
     def configure(self, *, plan=None, media=None, conditioning=False, placement=None, sampled=None, reference=None,
-                  kept=None):
-        """Use facts already obtained by the bridge; never inspect media/models."""
+                  kept=NOT_READ, encoder=None):
+        """Use facts already obtained by the bridge; never inspect media/models. ``kept`` is what the resident worker
+        holds (resident_after), None when its decisions do not say; left out, nothing is read about it. ``encoder``
+        is whether the worker holds the text encoder now (encoder_held), None when not asked or it could not say."""
         self._late_history()
-        before, flags = (self._target(self.clock()) if kept is not None else None), dict(self.cold_flags)
-        if kept is not None:
-            # The models the resident worker kept from the last request (resident_process decisions): this one
-            # neither loads them nor prepares the video model's kernels again. A model not kept is not known to be
-            # in memory, whatever an earlier reading of the decisions said.
+        read = kept is not NOT_READ or encoder is not None
+        before, flags = (self._target(self.clock()) if read else None), dict(self.cold_flags)
+        if type(encoder) is bool:
+            # The worker that will encode holds the text encoder (kept from the last video or placed by the warm-up,
+            # whether or not that warm-up was then stopped) or does not: the encode takes as long as runs in that state.
+            self.cold_flags['encoder_cold'] = not encoder
+        if kept is NOT_READ:
+            pass
+        elif kept is None:
+            # The decisions do not say what the worker holds: the loaded event will.
+            for flag in ('model_cold', 'decoder_cold'):
+                self.cold_flags.pop(flag, None)
+        else:
+            # What the resident worker holds after its decisions since the last request (resident_after): this one
+            # neither loads those models nor prepares the video model's kernels again, and loads the video model it
+            # does not hold (released with the worker, or not kept). Other parts not named stay unknown.
             # The fastest mode decodes with its pixel head, not the video decoder; its history counts the decoder in
             # memory when the model was (effort_forecast.timing_record), so here too both must be kept.
             fast = bool(self.request.get('fast'))
-            for role, flag in (('engine', 'model_cold'), ('video_vae', 'decoder_cold')):
-                if (role in kept if not (fast and flag == 'decoder_cold')
-                        else {'engine', 'pixel_head'} <= set(kept)):
-                    self.cold_flags[flag] = False
-                else:
-                    self.cold_flags.pop(flag, None)
+            self.cold_flags['model_cold'] = 'engine' not in kept
+            if 'video_vae' in kept if not fast else {'engine', 'pixel_head'} <= set(kept):
+                self.cold_flags['decoder_cold'] = False
+            else:
+                self.cold_flags.pop('decoder_cold', None)
         from .media_request import task_for
         if sampled:
             # The engine samples this canvas, which can differ from the requested size.
@@ -438,9 +503,21 @@ class WholeVideoProgress:
         weights.update(local.get('stages', {}))
         self.typical = local['typical']
         self.local = local
-        self.decode_scale = self._decode_scale(local)
-        weights['decode_save'] *= self.decode_scale
-        self.key_factor = self._key_factor(local)
+        scales = self._machine_scales(local)
+        if scales:
+            # No whole run of this machine describes this request: its runs at this size give their stages, and those
+            # of other sizes say how fast it is at the rest.
+            measured = local.get('sampled') or {}
+            weights.update({k: measured[k] if k in measured else self.prior['stages'][k]['seconds'] * scales.get(k, 1.)
+                            for k in STAGES if not (k == 'encode' and self.cold_flags.get('encode_cached') is True)})
+            self.scaled = {k: weights[k] for k in ('upscale', 'decode_save') if k in measured or k in scales}
+            self.decode_scale = scales.get('decode_save', 1.)
+            self.key_factor = 1.
+        else:
+            self.scaled = {}
+            self.decode_scale = self._decode_scale(local)
+            weights['decode_save'] *= self.decode_scale
+            self.key_factor = self._key_factor(local)
         weights = {k: v * self.key_factor for k, v in weights.items()}
         if reset_source or self.remaining_source != 'measured':
             self.remaining_source = 'local' if local.get('stages') else 'similar'
@@ -457,6 +534,18 @@ class WholeVideoProgress:
             return self.key_factor * local['decode_tail']
         return max(0., self.weights['decode_save']
                    - self.key_factor * self.decode_scale * self.prior['stages']['video_decode']['seconds'])
+
+    def _machine_scales(self, local):
+        """This machine's speed per stage from its runs of other sizes (effort_forecast.machine_scales); {} when a
+        whole run already describes this request, and without history."""
+        if local.get('samples') or not self.records:
+            return {}
+        from .effort_forecast import machine_scales
+        try:
+            return machine_scales(self.records, self.request, self.hardware, self.params)
+        except Exception:
+            logging.debug('[FreeVideo] This machine\'s speed could not be read from its history.', exc_info=True)
+            return {}
 
     def _decode_scale(self, local):
         """This machine's decode-and-save time relative to the model at this frame size (effort_forecast.decode_scale);
@@ -744,6 +833,11 @@ class WholeVideoProgress:
                     break
             for key in ('pass1', 'upscale', 'pass2', 'decode_save'):
                 if key in self.completed or (key == 'decode_save' and self.decode_remaining is not None):
+                    continue
+                if key in getattr(self, 'scaled', {}):
+                    # This machine's own time for the stage at another size, carried to this one: the live model
+                    # knows this machine only through its sampling steps.
+                    self.weights[key] = self.scaled[key]
                     continue
                 if ratio is not None and key in history:
                     self.weights[key] = history[key] * (1. if key == 'decode_save' else ratio)
@@ -2284,14 +2378,13 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             from .resident_process import OWNER, ENV
             # Whether the models were kept for this request or released, and why.
             state['resident_since_last'] = OWNER.take_decisions()
-            kept = {role for row in state['resident_since_last'] if isinstance(row, dict)
-                    and row.get('action') == 'kept' and isinstance(row.get('held'), list)
-                    for role in row['held'] if isinstance(role, str)}
-            if _LAST_ENGINE.get('settings') != engine_settings:
-                # A kept engine built for other settings is loaded again (the loaded event then says so). The fastest
-                # mode's engine is kept like the others now (its LoRA is part of the engine's key): two in a row on
-                # fv2 12-18 loaded in 0.1-0.3 s.
-                kept.discard('engine')
+            kept = resident_after(state['resident_since_last'])
+            if kept is not None and 'engine' in kept and _LAST_ENGINE.get('settings') != engine_settings:
+                # A kept engine built for other settings is loaded again; one kept from a preload before this process
+                # knew any settings may serve these: either way the loaded event says, and until then it is not known.
+                # The fastest mode's engine is kept like the others now (its LoRA is part of the engine's key): two in
+                # a row on fv2 12-18 loaded in 0.1-0.3 s.
+                kept = None
             whole_progress.configure(kept=kept)
         # One more run only when the first stopped on a prepared model's file or folder that was not found and those
         # files were downloaded again (repair_model_files); a second failure is reported as it is.
@@ -2304,6 +2397,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                     environment.pop(ENV, None)
                 else:
                     environment[ENV] = OWNER.start(root, source, machine['python'], environment, busy=True)
+                    whole_progress.configure(encoder=encoder_held(environment[ENV]))
             # A task of this server that holds the GPU-work lock and gives it back (a picture worker still stopping or
             # started again since, a prompt rewrite under way, a preload asked to stop) is waited for a bounded time,
             # with the task named, instead of failing at once.

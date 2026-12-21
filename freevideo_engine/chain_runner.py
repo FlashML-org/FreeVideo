@@ -20,6 +20,28 @@ REPORT_ID = re.compile(r'[a-f0-9]{32}')
 RUN_FOLDER = re.compile(r'FreeVideo/[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9a-f]{32}/video\.mp4')
 
 
+def voice_part(blocks, block):
+    """What a part does with the chain's voice reference when the first part speaks no line.
+
+    The reference belongs to the first part that speaks. Given to a first part without a line, it made that part
+    speak words nobody wrote, and the parts after it took that part's opening sound as the voice. 'waits': the part
+    comes before the first spoken line and leaves the reference out. 'speaks': the part has a line and takes the
+    reference itself. None: as always, for a chain whose first part speaks, follows footage or names the sound
+    (<Audio 1>, other than as a person's voice), for one that speaks nowhere, and for a later part without a line.
+    """
+    from .generate import dialogue_reason
+    texts = [str(row['inputs'].get('text') or '') for row in blocks]
+    if (len(blocks) < 2 or blocks[0].get('after') or blocks[0].get('before')
+            or dialogue_reason(texts[0]) != 'no_lines'
+            or re.search(r'(?i)<\s*audio\s*\d+\s*>', store.VOICE_TAG.sub('', texts[0]))):
+        return None
+    first = next((i for i, text in enumerate(texts) if dialogue_reason(text) is None), None)
+    if first is None:
+        return None
+    index = next(i for i, row in enumerate(blocks) if row is block or row['id'] == block['id'])
+    return 'waits' if index < first else 'speaks' if dialogue_reason(texts[index]) is None else None
+
+
 def _split_value(record, text):
     """What the prompt model sorts into parts: the whole description and each part's new seconds."""
     first = next(row for row in record['blocks'] if row['index'] == 0)
@@ -1098,6 +1120,7 @@ class ChainRunner:
                 block_inputs = dict(block['inputs'])
                 block_inputs.update(index=block['index'], count=len(record['blocks']),
                                     original_audio=block.get('original_audio') is not None)
+                voice = None if record.get('original_audio') is not None else voice_part(record['blocks'], block)
                 sources = self._sources(record, block)
                 extra = deepcopy(record['snapshot']['extra_data'])
                 if record['client_id'] is not None:
@@ -1138,8 +1161,10 @@ class ChainRunner:
                     for name in getattr(self.host, 'media_inputs', ()):
                         prompt[node]['inputs'].pop(name, None)
                     if hasattr(self.host, 'continued'):
-                        self.host.continued(prompt, node)
+                        self.host.continued(prompt, node, **({'voice': True} if voice == 'speaks' else {}))
                 prompt[node]['inputs'].update(self.inputs(block_inputs))
+                if voice == 'waits' and hasattr(self.host, 'voice_waits'):
+                    self.host.voice_waits(prompt, node)
                 if record.get('original_audio') is not None:
                     from .original_audio_chain import block_prompt
                     block_prompt(prompt, node, record['original_audio'], block['original_audio'])

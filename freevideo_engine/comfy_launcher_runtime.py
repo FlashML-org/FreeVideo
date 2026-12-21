@@ -28,7 +28,7 @@ from .comfy_bridge import installation
 from . import disk_space, launch_view
 from .comfy_environment import isolated_environment
 from .comfy_setup import Setup, SetupRunner
-from .desktop_runtime import materialize_source, source_release
+from .desktop_runtime import materialize_source, own_code_broken, source_release
 from .monitoring import save
 from .long_paths import io_path, resolved, plain, plain_error, plain_errors
 from .app_entry import base_url, page_url
@@ -433,6 +433,11 @@ START_UNANSWERED = 'FreeVideo is still starting or could not load; choose "Retry
 class SilentStartExit(RuntimeError):
     """The page service ended with a non-zero code before writing a single line (#1493: exit code 5 in a launcher an update
     started; the same start succeeded once the launcher was opened afresh)."""
+
+
+class BrokenCodeExit(RuntimeError):
+    """The page service ended on FreeVideo's own modules not fitting together (desktop_runtime.own_code_broken): the
+    installation's source folder holds two versions, whatever the check before the start found (#1563)."""
 
 
 def _refused(error):
@@ -1077,7 +1082,7 @@ class Controller:
             poll.join()
         self.cancelled.clear()
         self.stop_reason = 'stop'
-        self.state = dict(self.state, status='running', action=operation, error=None, exception=None, denied=None, silent_exit=None,
+        self.state = dict(self.state, status='running', action=operation, error=None, exception=None, denied=None, silent_exit=None, broken_code=None,
                           task={}, overall={},
                           model_groups=[] if operation == 'inspect' else self.state.get('model_groups', []))
         if operation in ('connect', 'launch', 'configure_access', 'first_use'):
@@ -1101,7 +1106,8 @@ class Controller:
                 self.state = dict(self.state, status='cancelled' if self.cancelled.is_set() else status,
                                   error=str(error).strip() or type(error).__name__,
                                   exception=exception_details(error), denied=describe(error, roots),
-                                  silent_exit=isinstance(error, SilentStartExit) or None)
+                                  silent_exit=isinstance(error, SilentStartExit) or None,
+                                  broken_code=isinstance(error, BrokenCodeExit) or None)
         self.thread = threading.Thread(target=work, daemon=True)
         self.thread.start()
 
@@ -1111,6 +1117,15 @@ class Controller:
             return io_path(log).stat().st_size > getattr(self, 'server_log_start', 0)
         except OSError:
             return True   # unknown: not taken for a silent exit
+
+    @staticmethod
+    def _last_output(log, limit=65536):
+        try:
+            with io_path(log).open('rb') as stream:
+                stream.seek(max(0, stream.seek(0, os.SEEK_END) - limit))
+                return stream.read().decode('utf-8', 'replace')
+        except OSError:
+            return ''
 
     def _stop_engine(self):
         """The ready page's Stop: end the ComfyUI this launcher started, as exiting does, and stay open.
@@ -1721,6 +1736,8 @@ class Controller:
                         message += '\n\n' + ENVIRONMENT_FILES + ', '.join(changed)
                 if server.returncode != 0 and not self._service_wrote(directory / 'comfy.log'):
                     raise SilentStartExit(message)
+                if server.returncode != 0 and own_code_broken(self._last_output(directory / 'comfy.log')):
+                    raise BrokenCodeExit(message)
                 raise RuntimeError(message)
             info = server_info(url)
             check = start_check(info, selected['root'], selected['engine'], selected['source'], token)

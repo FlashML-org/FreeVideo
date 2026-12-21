@@ -528,6 +528,219 @@ jobs:
           TWOINSTALLS
           python -B "$RUNNER_TEMP/twoinstalls.py" "$PWD" "$RUNNER_TEMP/two"
 
+  windows-packages:
+    # A stage run's check on Windows: setup's own uv takes the package this release ships already built and builds nothing.
+    # Without a graphics card or models; a few small packages are downloaded.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: installation
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install uv==0.9.0 psutil
+      - name: The package shipped already built is installed, and nothing is built
+        if: hashFiles('freevideo_engine/prebuilt_wheels.json') != ''
+        shell: pwsh
+        run: |
+          @'
+          """Release check: uv on Windows installs the shipped wheel from folders with spaces, Chinese and other signs."""
+          import os, subprocess, sys
+          from pathlib import Path
+          tree, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+          sys.path.insert(0, str(tree))
+          from freevideo_engine import prebuilt_wheels
+
+          failed = []
+          def check(name, good, *facts):
+              print('PASS' if good else 'FAIL', name, *([] if good else [str(fact)[-3000:] for fact in facts]), flush=True)
+              if not good:
+                  failed.append(name)
+
+          def uv(*command, cache):
+              env = dict(os.environ, UV_CACHE_DIR=str(work / cache))
+              return subprocess.run([sys.executable, '-m', 'uv', '--no-config', *map(str, command)], env=env, capture_output=True,
+                                    text=True, encoding='utf-8')
+
+          def install(root, cache, offered):
+              python = root / 'envs/unified/Scripts/python.exe'
+              made = uv('venv', '--python', sys.executable, root / 'envs/unified', cache=cache)
+              done = uv('pip', 'install', '--python', python, '--no-build', 'omegaconf==2.3.1', '-c',
+                        tree / 'constraints/windows-unified.txt', *offered, cache=cache)
+              return python, made.returncode or done.returncode, made.stderr + done.stderr
+
+          for number, name in enumerate(('plain', 'Free Video \u4e2d\u6587 (1)', "a%41 & b's;=@~x")):
+              root = work / name
+              offered = prebuilt_wheels.arguments(root)
+              check('%d the shipped wheel is offered' % number, offered[:1] == ['--find-links'], offered)
+              python, code, text = install(root, 'cache %d' % number, offered)
+              check('%d it is installed without a build' % number, code == 0 and 'antlr4-python3-runtime==4.9.3' in text, text)
+              done = subprocess.run([str(python), '-c', 'import antlr4; from omegaconf import OmegaConf; '
+                                     'print(OmegaConf.create("a: 1\\nb: ${a}").b)'], capture_output=True, text=True)
+              check('%d it works' % number, done.stdout.strip() == '1', done.stdout, done.stderr)
+          for name in ('a#b', 'a,b'):
+              check('a folder uv would cut is not offered: ' + name, prebuilt_wheels.arguments(work / name) == [])
+          python, code, text = install(work / 'without', 'cache without', [])
+          check('without it uv would have to build (the check can fail)', code != 0 and 'antlr4-python3-runtime' in text, text)
+          print('%d failed' % len(failed), flush=True)
+          sys.exit(1 if failed else 0)
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'packages.py') -Encoding utf8
+          python -B (Join-Path $env:RUNNER_TEMP 'packages.py') $env:GITHUB_WORKSPACE (Join-Path $env:RUNNER_TEMP 'packages')
+          exit $LASTEXITCODE
+
+  windows-code-folders:
+    # A stage run's check on Windows: the code folders of official launchers and of this run's, whole and holding two
+    # versions, as this run's launcher takes them. It is read before the release is promoted; it does not stop the stage.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r constraints/windows-launcher.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: Whole and mixed code folders
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          @'
+          """Release check: which installed code folders this launcher takes as whole, and which as holding two versions.
+
+              python folders.py <work folder> <new FreeVideo.exe> <0.6.29 FreeVideo.exe> <0.7.3 FreeVideo.exe>
+
+          Each launcher's own code writes its folder, as at an installation. A whole folder taken for a damaged one would be
+          installed again at every start; a mixed one taken for whole does not start.
+          """
+          import json, os, shutil, subprocess, sys
+          from pathlib import Path
+          from types import SimpleNamespace
+
+          DEPLOY = '''import sys; from pathlib import Path
+          bundle, target = sys.argv[1:3]
+          sys.path.insert(0, bundle)
+          from freevideo_engine.desktop_runtime import materialize_source
+          print('AT', materialize_source(Path(bundle), Path(target)))
+          '''
+          failed = []
+
+
+          def check(name, good, *facts):
+              print('PASS' if good else 'FAIL', name, *([] if good else [str(fact)[-3000:] for fact in facts]), flush=True)
+              if not good:
+                  failed.append(name)
+
+
+          def unpack(launcher, folder):
+              from PyInstaller.archive.readers import CArchiveReader
+              archive = CArchiveReader(str(launcher))
+              for name in archive.toc:
+                  plain = name.replace('\\', '/')
+                  if plain.startswith('engine-source/'):
+                      (folder / plain).parent.mkdir(parents=True, exist_ok=True)
+                      (folder / plain).write_bytes(archive.extract(name))
+              return folder / 'engine-source'
+
+
+          def python(code, *arguments):
+              return subprocess.run([sys.executable, '-X', 'utf8', '-B', '-c', code, *map(str, arguments)], capture_output=True, text=True,
+                                    encoding='utf-8')
+
+
+          def deploy(bundle, engine):
+              done = python(DEPLOY, bundle, engine / 'launcher' / 'source')
+              if done.returncode:
+                  raise SystemExit('the folder was not written: ' + done.stderr[-3000:])
+              return Path(next(line[3:] for line in done.stdout.splitlines() if line.startswith('AT ')))
+
+
+          def main():
+              work = Path(sys.argv[1]).resolve() / 'Free Video \u4e2d\u6587 (1)'
+              os.environ.update(FREEVIDEO_LAUNCHER_HOME=str(work / 'launcher-home'))
+              new, *earlier = [unpack(Path(p).resolve(), work / name) for name, p in zip(('new', '0.6.29', '0.7.3'), sys.argv[2:5])]
+              sys.path.insert(0, str(new))
+              from freevideo_engine import installed_files
+              from freevideo_engine.desktop_runtime import compare_source, own_code_broken, source_damaged
+              from freevideo_engine.portable_launcher import PortableController
+
+              ours = deploy(new, work / 'engine')
+              check('this launcher\'s own folder is whole', not source_damaged(ours) and not source_damaged(ours, new), ours)
+              check('and is used again, not written again', deploy(new, work / 'engine') == ours)
+              deep = deploy(new, work / ('long ' * 24).strip() / 'engine')
+              check('also below a long path (%d characters)' % len(str(deep)), not source_damaged(deep) and not source_damaged(deep, ours), deep)
+              folders = {}
+              for name, bundle in zip(('0.6.29', '0.7.3'), earlier):
+                  folders[name] = folder = deploy(bundle, work / ('engine ' + name))
+                  check('the folder %s wrote is whole, and other code than ours' % name,
+                        not source_damaged(folder) and not source_damaged(folder, ours) and compare_source(ours, folder) is False, folder)
+
+              def mixed(folder, other, *names):
+                  copy = work / ('m%d' % len(list(work.glob('m[0-9]')))) / 'launcher/source' / folder.name
+                  shutil.copytree(folder, copy)
+                  for name in names:
+                      shutil.copyfile(other / 'freevideo_engine' / name, copy / 'freevideo_engine' / name)
+                  return copy
+              halfway = mixed(ours, folders['0.6.29'], 'comfy_progress.py')
+              check('ours with one module of 0.6.29 is damaged', source_damaged(halfway) and source_damaged(halfway, ours), halfway)
+              check('0.6.29 with one module of ours is damaged', source_damaged(mixed(folders['0.6.29'], ours, 'page_service.py'), ours))
+              check('0.7.3 with one module of ours is damaged', source_damaged(mixed(folders['0.7.3'], ours, 'desktop_runtime.py'), ours))
+              bare = mixed(ours, folders['0.7.3'], 'app_serve.py')
+              (bare / 'launcher-source.json').unlink()
+              check('without its record too', source_damaged(bare, ours))
+
+              done = python('import sys; sys.path.insert(0, sys.argv[1]); from freevideo_engine import comfy_progress; comfy_progress.register()', halfway)
+              check('its start ends as a start on two versions, and is told as one', done.returncode != 0 and own_code_broken(done.stderr), done.stderr)
+              again = deploy(new, halfway.parents[2])
+              check('this launcher writes a whole folder beside it', again != halfway and not source_damaged(again, ours), again)
+              check('which serves from then on', deploy(new, halfway.parents[2]) == again)
+
+              root = work / 'offline'
+              root.mkdir()
+              (root / 'runtime.json').write_text(json.dumps(dict(schema_version=2, runtime_id='34a7b2acf0bc507e073dbc7f3ded5e82d7046aaf62e41c595e67eac65fdcd72b')))
+
+              def first(source):
+                  row = SimpleNamespace(root=root, bundled=ours, source=source)
+                  row.engine_outdated = lambda: PortableController.engine_outdated(row)
+                  return PortableController.needs_update_first(row)
+              check('an offline installation of 0.6.29 gets this code before it starts', first(folders['0.6.29']) is True)
+              check('a mixed one too', first(halfway) is True)
+              check('one that has it starts as it is, not again and again', not first(again) and not first(ours))
+              check('one of 0.7.3 starts as it is', not first(folders['0.7.3']) and installed_files.runs_alone(folders['0.7.3']))
+              print('%d failed' % len(failed), flush=True)
+              sys.exit(1 if failed else 0)
+
+
+          if __name__ == '__main__':
+              main()
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'folders.py') -Encoding utf8
+          foreach ($tag in 'v0.6.29', 'v0.7.3') {
+            gh release download $tag -R FlashML-org/FreeVideo -p FreeVideo.exe -D (Join-Path $env:RUNNER_TEMP $tag)
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          python -B (Join-Path $env:RUNNER_TEMP 'folders.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe (Join-Path $env:RUNNER_TEMP 'v0.6.29/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.3/FreeVideo.exe')
+          if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The code-folder check failed on Windows; read it before promoting.' }
+          exit $LASTEXITCODE
+
   windows-update:
     # A stage run's check on Windows: earlier official launchers update to the launcher of this run by their own update
     # code, open it, and the works and settings stay. The release feed is this runner itself, under a throwaway
@@ -542,7 +755,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        from: [v0.6.17, v0.6.18, v0.7.2]
+        from: [v0.6.17, v0.6.18, v0.7.2, v0.7.3]
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -825,7 +1038,7 @@ jobs:
           exit $LASTEXITCODE
       - name: The small update, made here, in place of the whole launcher
         # Decides only whether the small update is offered (read its log before that); the stage goes on without it.
-        if: matrix.from == 'v0.7.2' && !cancelled()
+        if: matrix.from == 'v0.7.3' && !cancelled()
         continue-on-error: true
         shell: pwsh
         timeout-minutes: 8
@@ -913,6 +1126,9 @@ jobs:
               key.write_bytes(seed)
               sign_update_manifest.sign_manifest(made, key)
               key.unlink()
+              # A release is made on Linux: this check's own Windows line ends would make the 65-byte checksum file 66 bytes.
+              checksum = made.with_name(made.name + '.sha256')
+              checksum.write_bytes(checksum.read_bytes().replace(bytes([13, 10]), bytes([10])))
               public = freevideo_ed25519.public_key(seed).hex()
               delta = json.loads(made.read_text(encoding='utf-8'))['delta']
               print('the small update: %.1f MB, %d files changed, %d gone; the launcher: %.1f MB' % (
