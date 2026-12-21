@@ -1,39 +1,72 @@
 {
   "schema": 1,
-  "product_version": "0.7.3",
+  "product_version": "0.7.4",
   "en": {
-    "summary": "A Performance slider and Clean up are new, and canvas cards say which version they show; more problems are repaired automatically, and new installations download less.",
+    "summary": "Join videos on the canvas and save your own settings as nodes. This version also fixes some installation and startup problems.",
     "changes": [
-      "Performance: a new card at the top of Run status sets the balance between “Smoother computer” and “Faster generation” (50%–100%) and shows the estimated time for this video at that setting; back at 100%, generation runs at its usual speed.",
-      "Clean up: checks what slows generation on this computer and removes files FreeVideo left behind that it can make again; on Windows it also has the system page out memory other programs are not using at the moment, without closing them; afterwards it shows how much memory, VRAM and disk space was freed. When cleaning up would make generation faster, a line says so beforehand (it can be turned off in Settings), and a result's details say what slowed it most: paging, the disk, power saving or VRAM used by other programs.",
-      "Memory: when other programs hold memory, the system is asked by default to page out the parts they are not using, freeing up to 8 GB for FreeVideo (later adjusted to what was measured on this computer), so the model stays in memory instead of being read from disk at every step. If paging makes generation clearly slower, FreeVideo returns to the earlier method and generates again. Nothing changes on Mac.",
-      "Canvas: a card says which version it shows (such as 4/4); the toolbar's download key saves that version, with its number in the file name; after a batch of images, the last one to finish becomes the current version. “Frame & size” is laid out in rows, and an image card has a new “Match image” choice that keeps the aspect ratio of the image linked to it. Double-clicking a card no longer sometimes fails to open the large view.",
-      "Units: download sizes, disk space and download speeds use decimal GB and MB, as the system does; VRAM and memory are unchanged. Durations are shown to 0.1 s.",
-      "Guide: new illustrated chapters on writing a prompt, shortcuts and the command palette, updating and going back to the previous version, freeing disk space, the white model preview and Auto canvas, installing and managing models, and, on the canvas, selecting and moving around, managing canvases and making several images at once.",
-      "Automatic repair: when Windows denies access to the model folder, FreeVideo asks and then repairs the permission; prepared model files found missing before generation are downloaded again and generation continues; when the computer refuses to run a module compiled on it, the same generation continues in a compatible way, a little slower; when the system ends the image process, the image is made once more; the sampling tables Upscale needs and the parts Auto subtitles needs can also be downloaded from ModelScope.",
-      "Speed and downloads: on a graphics card, the dubbing model loads in about a third of the time; after its first use, the Fast level usually loads faster (unchanged on Mac); new installations download about 4.8 GB less for the video decoder and 4.1 GB less for the music model; existing ones are converted on the computer, usually without downloading again.",
-      "Errors: when a new chat, a deletion, the start of shooting or a white model fails, one full sentence gives the reason instead of the raw error; when an edit cannot be opened, the latest or a blank one opens and the original file is kept; a damaged edit file no longer blocks deleting other creations; the white model key, ready-made scenes and Autopilot examples no longer always report a failure; when a size is too large for this computer's VRAM or paging file, the largest size it can make is offered instead; diagnostic reports include the engine log from before the failure.",
-      "Launcher: when there is too little memory, it says how much is needed and how much there is; when another program uses the port, the next one is taken; an offline package that does not name its folders can be imported; “Update now” still updates directly when the launcher's status arrives late, instead of only offering the download page.",
-      "Also: dubbing now works on Mac, on the processor and slower than on a graphics card; the report invitation is tidier; when prompt enhancement would lose a time point, the original sentence is kept and a line says so; after the steps are changed in Advanced options, Quality shows “Custom” with the estimated time; a message sent from a phone waits until an assistant is connected on the computer; the library's “Cast & sets” tab says that it holds scenes and props too; on Mac, a shortcut repaired once no longer copies the whole app every time."
+      "Canvas, join videos: select shot cards, right-click and choose “Join selected videos” to join them in order into one new video; or choose “Join videos” on an empty spot and link shot cards to the new card. Drag to change the order. Up to 64 videos; the first one sets the picture size, and videos of other shapes get black bars.",
+      "Canvas, My nodes: right-click an image or shot card and choose “Save as node…” to keep its settings, apart from the prompt, media and LoRAs; later, right-click an empty spot and choose it under “My nodes” to make a card with the same settings.",
+      "Canvas, empty cards and menu: an empty image or shot card has “Upload” and takes a file of its kind dragged onto it; right-clicking an empty spot adds a text, image, shot or audio card right there.",
+      "Long videos: when the first part has no spoken line, the reference voice is now used in the later parts that speak.",
+      "Progress: the first time a size is made, the time is estimated from this computer's own runs at other sizes; model loading and the Fast level's decoding are also estimated more accurately.",
+      "Image library: pictures made from this version on keep their prompt after a page reload or a restart.",
+      "Installation and startup: fixed problems with the first installation on Mac, updating an offline installation from 0.6, and installing one component on Windows. On a Mac where installation did not finish, trying again with this version continues it.",
+      "Canvas, deleted characters: when a canvas that used a deleted character is reopened, its other cards show their pictures and state as usual.",
+      "Two fixes already included in 0.7.3 but not listed in its notes: a picture changed with “Edit image” on the canvas is saved as the card's new version; a conversation with the AI assistant stays on the page when the assistant uses FreeVideo's tools.",
+      "Also: the performance card can be folded and no longer flickers; unread tasks and notifications have a dot on the corner of their picture; Settings › Storage is laid out more evenly; icons line up with the words beside them; when a generation starts, the video being shown fades out fully; parts of the page opened while FreeVideo is restarting wait for it, with no need to reload."
     ]
   },
   "zh": {
-    "summary": "新增“性能”滑块和一键清理，画布卡片标出当前是第几版；更多问题会自动修复，新安装时下载更小。",
+    "summary": "画布可以拼接视频，也可以把常用设置存为自己的节点；同时修复了部分安装和启动问题。",
     "changes": [
-      "性能：运行状态最上方新增“性能”卡，在“电脑更流畅”和“生成更快”之间调节（50%–100%），并显示这个值下这段视频的预计用时；调回 100% 时恢复原来的速度。",
-      "一键清理：检查这台电脑上拖慢生成的原因，清理 FreeVideo 留下的、可以重新生成的文件；Windows 上还会把其他程序暂时不用的内存交给系统换出，程序不会关闭；清理后显示释放了多少内存、显存和磁盘空间；清理后能更快时，生成前会提示一句，可以在设置里关掉；生成结果的详情里写明这次主要被什么拖慢（内存换页、磁盘、省电或其他程序占用显存）。",
-      "内存：其他程序占着内存时，默认请系统把它们暂时不用的部分换出，为 FreeVideo 腾出最多 8 GB（之后按这台电脑的实测调整），模型就能留在内存里，不用每一步都从磁盘重读；如果换页让生成明显变慢，会自动改回原来的方式重新生成。Mac 上不变。",
-      "画布：卡片标出当前显示的是第几版（例如 4/4），工具栏的下载键保存这一版，文件名带“第 n 版”；批量生成图片后，最后完成的一张成为当前版本；“画幅与尺寸”改为分行排列，图片卡新增“跟随图片”，与连入的图片保持同样的比例；双击卡片有时打不开大图，已修复。",
-      "单位：下载大小、磁盘空间和下载速度改用与系统一致的十进制 GB 和 MB；显存和内存不变。时长显示到 0.1 秒。",
-      "新手指引：新增“提示词写法”“快捷键和命令面板”“更新和回到上一版本”“释放硬盘空间”“白模预览和自动画布”“安装和管理模型”，以及画布上的选择和移动、管理画布、一次生成多张图片等章节，并配图。",
-      "自动修复：Windows 上模型文件夹的权限被拒时，询问后自动修复；生成前发现预备的模型文件缺失，自动重新下载后继续；电脑拒绝运行本机编译的模块时，自动改用兼容方式继续这次生成，速度会慢一些；生成图片时工作进程被系统结束，自动再生成一次；“放大”用到的采样表和自动字幕用到的组件，现在也可以从魔搭下载。",
-      "速度和下载：在显卡上，配音模型的加载时间约为原来的三分之一；极速档首次使用后，以后通常加载更快（Mac 不变）；新安装时下载更小，视频解码器和音乐模型分别少约 4.8 GB 和 4.1 GB；已经安装的会在本机转换，通常不用重新下载。",
-      "报错：新建对话、删除、开始拍摄或白模失败时，按原因说一句完整的话，不再显示原始错误；剪辑打不开时打开最新或空白的剪辑，原来的文件保留在电脑上；剪辑文件损坏时，不再挡住其他作品的删除；白模按钮、现成场景和 AI 全自动示例不再总是显示“白模未能生成”；尺寸超出这台电脑的显存或分页文件时，可以直接改用能生成的最大尺寸；诊断报告附上失败前的引擎日志。",
-      "启动器：内存不够时说明需要多少、现在有多少；端口被别的程序占用时自动换下一个；离线安装包没有写明文件夹位置时也能正常导入；启动器状态更新稍晚时，“立即更新”仍会直接升级，不再只给出下载页。",
-      "其他：Mac 上的配音改用处理器运行，不再失败，速度比显卡慢；生成完成后的报告邀请卡更简洁；提示词增强会丢掉写定的时间点时，保留原句并说明一句；在高级选项里改过步数后，“质量”处显示“自定义”和预计用时；手机上发出的话，在电脑上的助手还没有连接时会保留，连接后自动继续；作品库的“角色·场景”标签标明其中也有场景和道具；Mac 上快捷方式修复过一次后，不再每次都复制整个应用。"
+      "画布 · 拼接视频：选中几张视频卡，右键选“拼接所选视频”，按顺序接成一段新视频；也可以在空白处右键选“拼接视频”，再把视频卡连到新卡上。顺序可以拖动调整，最多 64 段；画面大小按第 1 段，比例不同的加黑边。",
+      "画布 · 我的节点：右键图片卡或视频卡，选“存为节点…”，存下除提示词、素材和 LoRA 以外的设置；之后在空白处右键，从“我的节点”里选它，新建一张设置相同的卡。",
+      "画布 · 空卡片和菜单：空的图片卡和视频卡上新增“上传”，也可以把同类文件拖到卡上；在空白处右键，可以就地新建文字、图片、视频或音频卡。",
+      "长视频：第一段没有台词时，参考声音会用在后面有台词的段落。",
+      "进度：第一次生成某个尺寸时，按这台电脑生成其他尺寸的实际用时来估计；加载模型和极速档解码的用时也估得更准。",
+      "图片作品库：从这个版本起生成的图片，刷新页面或重新启动后仍会显示提示词。",
+      "安装和启动：修复了 Mac 首次安装、离线安装从 0.6 升级，以及 Windows 安装个别组件时遇到的问题。Mac 上没有装完的，用这个版本重试会继续安装。",
+      "画布 · 已删除的角色：重新打开用过这个角色的画布时，其他卡片照常显示画面和状态。",
+      "另有两处修复已包含在 0.7.3 中，当时没有写明：在画布上用“编辑图片”改过的图片，会保存为卡片的新版本；AI 助手使用 FreeVideo 的工具时，对话会保留在页面上。",
+      "其他：性能卡可以收起，不再闪动；未读的任务和通知在图片一角显示圆点；“设置 › 存储”排列更整齐；图标与旁边的文字对齐；开始生成时，正在显示的视频会完整淡出；FreeVideo 重新启动期间打开的内容会等它恢复，不用再刷新页面。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.7.3",
+      "en": {
+        "summary": "A Performance slider and Clean up are new, and canvas cards say which version they show; more problems are repaired automatically, and new installations download less.",
+        "changes": [
+          "Performance: a new card at the top of Run status sets the balance between “Smoother computer” and “Faster generation” (50%–100%) and shows the estimated time for this video at that setting; back at 100%, generation runs at its usual speed.",
+          "Clean up: checks what slows generation on this computer and removes files FreeVideo left behind that it can make again; on Windows it also has the system page out memory other programs are not using at the moment, without closing them; afterwards it shows how much memory, VRAM and disk space was freed. When cleaning up would make generation faster, a line says so beforehand (it can be turned off in Settings), and a result's details say what slowed it most: paging, the disk, power saving or VRAM used by other programs.",
+          "Memory: when other programs hold memory, the system is asked by default to page out the parts they are not using, freeing up to 8 GB for FreeVideo (later adjusted to what was measured on this computer), so the model stays in memory instead of being read from disk at every step. If paging makes generation clearly slower, FreeVideo returns to the earlier method and generates again. Nothing changes on Mac.",
+          "Canvas: a card says which version it shows (such as 4/4); the toolbar's download key saves that version, with its number in the file name; after a batch of images, the last one to finish becomes the current version. “Frame & size” is laid out in rows, and an image card has a new “Match image” choice that keeps the aspect ratio of the image linked to it. Double-clicking a card no longer sometimes fails to open the large view.",
+          "Units: download sizes, disk space and download speeds use decimal GB and MB, as the system does; VRAM and memory are unchanged. Durations are shown to 0.1 s.",
+          "Guide: new illustrated chapters on writing a prompt, shortcuts and the command palette, updating and going back to the previous version, freeing disk space, the white model preview and Auto canvas, installing and managing models, and, on the canvas, selecting and moving around, managing canvases and making several images at once.",
+          "Automatic repair: when Windows denies access to the model folder, FreeVideo asks and then repairs the permission; prepared model files found missing before generation are downloaded again and generation continues; when the computer refuses to run a module compiled on it, the same generation continues in a compatible way, a little slower; when the system ends the image process, the image is made once more; the sampling tables Upscale needs and the parts Auto subtitles needs can also be downloaded from ModelScope.",
+          "Speed and downloads: on a graphics card, the dubbing model loads in about a third of the time; after its first use, the Fast level usually loads faster (unchanged on Mac); new installations download about 4.8 GB less for the video decoder and 4.1 GB less for the music model; existing ones are converted on the computer, usually without downloading again.",
+          "Errors: when a new chat, a deletion, the start of shooting or a white model fails, one full sentence gives the reason instead of the raw error; when an edit cannot be opened, the latest or a blank one opens and the original file is kept; a damaged edit file no longer blocks deleting other creations; the white model key, ready-made scenes and Autopilot examples no longer always report a failure; when a size is too large for this computer's VRAM or paging file, the largest size it can make is offered instead; diagnostic reports include the engine log from before the failure.",
+          "Launcher: when there is too little memory, it says how much is needed and how much there is; when another program uses the port, the next one is taken; an offline package that does not name its folders can be imported; “Update now” still updates directly when the launcher's status arrives late, instead of only offering the download page.",
+          "Also: dubbing now works on Mac, on the processor and slower than on a graphics card; the report invitation is tidier; when prompt enhancement would lose a time point, the original sentence is kept and a line says so; after the steps are changed in Advanced options, Quality shows “Custom” with the estimated time; a message sent from a phone waits until an assistant is connected on the computer; the library's “Cast & sets” tab says that it holds scenes and props too; on Mac, a shortcut repaired once no longer copies the whole app every time."
+        ]
+      },
+      "zh": {
+        "summary": "新增“性能”滑块和一键清理，画布卡片标出当前是第几版；更多问题会自动修复，新安装时下载更小。",
+        "changes": [
+          "性能：运行状态最上方新增“性能”卡，在“电脑更流畅”和“生成更快”之间调节（50%–100%），并显示这个值下这段视频的预计用时；调回 100% 时恢复原来的速度。",
+          "一键清理：检查这台电脑上拖慢生成的原因，清理 FreeVideo 留下的、可以重新生成的文件；Windows 上还会把其他程序暂时不用的内存交给系统换出，程序不会关闭；清理后显示释放了多少内存、显存和磁盘空间；清理后能更快时，生成前会提示一句，可以在设置里关掉；生成结果的详情里写明这次主要被什么拖慢（内存换页、磁盘、省电或其他程序占用显存）。",
+          "内存：其他程序占着内存时，默认请系统把它们暂时不用的部分换出，为 FreeVideo 腾出最多 8 GB（之后按这台电脑的实测调整），模型就能留在内存里，不用每一步都从磁盘重读；如果换页让生成明显变慢，会自动改回原来的方式重新生成。Mac 上不变。",
+          "画布：卡片标出当前显示的是第几版（例如 4/4），工具栏的下载键保存这一版，文件名带“第 n 版”；批量生成图片后，最后完成的一张成为当前版本；“画幅与尺寸”改为分行排列，图片卡新增“跟随图片”，与连入的图片保持同样的比例；双击卡片有时打不开大图，已修复。",
+          "单位：下载大小、磁盘空间和下载速度改用与系统一致的十进制 GB 和 MB；显存和内存不变。时长显示到 0.1 秒。",
+          "新手指引：新增“提示词写法”“快捷键和命令面板”“更新和回到上一版本”“释放硬盘空间”“白模预览和自动画布”“安装和管理模型”，以及画布上的选择和移动、管理画布、一次生成多张图片等章节，并配图。",
+          "自动修复：Windows 上模型文件夹的权限被拒时，询问后自动修复；生成前发现预备的模型文件缺失，自动重新下载后继续；电脑拒绝运行本机编译的模块时，自动改用兼容方式继续这次生成，速度会慢一些；生成图片时工作进程被系统结束，自动再生成一次；“放大”用到的采样表和自动字幕用到的组件，现在也可以从魔搭下载。",
+          "速度和下载：在显卡上，配音模型的加载时间约为原来的三分之一；极速档首次使用后，以后通常加载更快（Mac 不变）；新安装时下载更小，视频解码器和音乐模型分别少约 4.8 GB 和 4.1 GB；已经安装的会在本机转换，通常不用重新下载。",
+          "报错：新建对话、删除、开始拍摄或白模失败时，按原因说一句完整的话，不再显示原始错误；剪辑打不开时打开最新或空白的剪辑，原来的文件保留在电脑上；剪辑文件损坏时，不再挡住其他作品的删除；白模按钮、现成场景和 AI 全自动示例不再总是显示“白模未能生成”；尺寸超出这台电脑的显存或分页文件时，可以直接改用能生成的最大尺寸；诊断报告附上失败前的引擎日志。",
+          "启动器：内存不够时说明需要多少、现在有多少；端口被别的程序占用时自动换下一个；离线安装包没有写明文件夹位置时也能正常导入；启动器状态更新稍晚时，“立即更新”仍会直接升级，不再只给出下载页。",
+          "其他：Mac 上的配音改用处理器运行，不再失败，速度比显卡慢；生成完成后的报告邀请卡更简洁；提示词增强会丢掉写定的时间点时，保留原句并说明一句；在高级选项里改过步数后，“质量”处显示“自定义”和预计用时；手机上发出的话，在电脑上的助手还没有连接时会保留，连接后自动继续；作品库的“角色·场景”标签标明其中也有场景和道具；Mac 上快捷方式修复过一次后，不再每次都复制整个应用。"
+        ]
+      }
+    },
     {
       "product_version": "0.7.2",
       "en": {
@@ -382,39 +415,6 @@
           "作品库：视频在文件夹里另有一个名字的作品现在可以删除，文件夹大小只算一次。删掉的作品在重新打开页面后不再以进度的形式出现。“打开文件夹”只对在这台电脑上发出的请求打开窗口，经局域网访问从其他设备发出的请求不会打开。",
           "诊断报告：文件夹名里带括号、空格或点时，路径也会整段去掉；Windows 错误码、编译器的行号和原因，以及 FreeVideo 自己模型文件的名字会保留。安装崩溃时，附注写的是 Python 检查本身的退出码。",
           "语言：更多中文界面用语改为书面语；法语引号内保留不断行空格。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.21",
-      "en": {
-        "summary": "0.6.21 continues an installation from another download source when a mirror download fails, fixes generation stopping on a Mac after choosing Fast, removes background music from character voice samples on NVIDIA graphics cards, and improves the launcher, prompt rewriting, Autopilot, the edit view, Settings, the Create panel and diagnostic reports.",
-        "changes": [
-          "Installation: When downloading the ComfyUI source from a mirror in China fails or stalls, the installation continues from another download source, and the needed source code is also fetched when the installation folder belongs to a different user.",
-          "Launcher: When an engine update fails while waiting for the current video to finish, the launcher returns to its state before the update, and when the graphics acceleration check does not pass, the error details name each check that did not pass. In a narrow launcher window, settings tabs and choice names show in full without breaking inside a word, and choice sets work from the keyboard: Tab moves into a set, the arrow keys move between its choices, and Home and End go to the first and last.",
-          "Mac: Choosing Fast after opening the Create panel no longer makes generation and the queue stop with an error.",
-          "Character voices: When a character's voice sample has background music in its pauses, FreeVideo removes that music on NVIDIA graphics cards, so the voice-over no longer carries the sample's music; if it cannot be separated, the original sample is kept.",
-          "Prompt rewriting: Rewriting a prompt no longer fails for lack of graphics memory on cards with less memory; when there really is not enough, it says how much more is needed. On the Images page, a rewrite that leaves out a reference picture's label no longer fails as a whole: the label is added back and the notice says which pictures were added.",
-          "Autopilot: When the assistant service could not start this time, the Autopilot tab still shows and says to restart FreeVideo.",
-          "Edit view: Separating vocals from music and redoing a line's voice-over renew an expired page session by themselves instead of failing as unauthorized.",
-          "Settings: Version & updates shows a summary of each release's notes first, and the full notes when expanded.",
-          "Create panel: The Quality row shows the estimated time directly, with even spacing at every window width.",
-          "Diagnostic reports: The diagnostics sent with feedback now say why the engine last stopped."
-        ]
-      },
-      "zh": {
-        "summary": "0.6.21 让安装在国内镜像下载失败时自动换到其他下载源，修复 Mac 上选择“极速”后生成停止的问题，在 NVIDIA 显卡上去掉角色语音样本里的背景音乐，并改进了启动器、提示词改写、AI 全自动、剪辑视图、设置、创作面板和诊断报告。",
-        "changes": [
-          "安装：从国内镜像下载 ComfyUI 源码失败或卡住，会自动换到其他下载源继续；安装文件夹的所有者和当前用户不同时，也能正常取得所需的源码。",
-          "启动器：引擎更新在等待当前视频完成时失败，启动器会恢复到更新前的状态；显卡加速检查没有通过时，错误详情会写明是哪一项。启动器窗口较窄时，设置页签和选项名称完整显示，不在词中间断开；选项组可以用键盘操作：按 Tab 进入一组，用方向键在选项间移动，按 Home、End 跳到第一项和最后一项。",
-          "Mac：打开创作面板后选择“极速”，生成和队列不再报错停止。",
-          "角色配音：角色的语音样本在停顿处带有背景音乐时，FreeVideo 会在 NVIDIA 显卡上自动去掉这段音乐，配音时不再带上原样本里的配乐；未能分离时保留原样本。",
-          "提示词改写：显存较小的显卡改写提示词时不再因显存不足而失败；显存确实不够时，会写明还差多少。图片页的改写漏掉参考图的图号时，会自动补回并说明补了哪几张，不再因此整次改写失败。",
-          "AI 全自动：助手服务这次未能启动时，“AI 全自动”页签照常显示，并提示重启 FreeVideo。",
-          "剪辑视图：分离人声和伴奏、修改台词配音时，页面会话过期后会自动续上，不再因“未授权”而失败。",
-          "设置：“版本与更新”中，更新说明先显示摘要，展开后显示全文。",
-          "创作面板：“质量”一行直接显示预计用时，各种窗口宽度下间距一致。",
-          "诊断报告：反馈附带的诊断信息会写明引擎上一次停止的原因。"
         ]
       }
     }

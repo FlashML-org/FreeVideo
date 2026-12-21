@@ -49,20 +49,50 @@ class ComfyHost:
 
     concurrent = False
 
-    def continued(self, prompt, node):
-        """A continued part's media panel keeps only the pictures it uses (prompt is this submission's copy)."""
+    @staticmethod
+    def _media(prompt, node):
+        """The inputs of the media panel linked to a Generate node, or None."""
         link = prompt[node]['inputs'].get('media')
         if not (isinstance(link, list) and len(link) == 2 and link[0] in prompt):
-            return
+            return None
         media = prompt[link[0]]
         if not isinstance(media, dict) or media.get('class_type') != 'FreeVideoMedia':
+            return None
+        return media.setdefault('inputs', {})
+
+    @staticmethod
+    def _one_voice(inputs):
+        """Whether the panel holds exactly one reference sound: a continued part takes one, and with several the
+        first part keeps them all as before."""
+        from .comfy_assets import voices
+        return len(voices(inputs.get('assets'))) + (inputs.get('reference_audio') is not None) == 1
+
+    def continued(self, prompt, node, voice=False):
+        """A continued part's media panel keeps only the pictures it uses (prompt is this submission's copy), and
+        with voice the one reference sound (chain_runner.voice_part)."""
+        inputs = ComfyHost._media(prompt, node)
+        if inputs is None:
             return
-        inputs = media.setdefault('inputs', {})
-        for name in ('first', 'last', 'reference_audio'):
+        voice = voice and ComfyHost._one_voice(inputs)
+        for name in ('first', 'last', *(() if voice else ('reference_audio',))):
             inputs.pop(name, None)
         if isinstance(inputs.get('assets'), str):
             from .comfy_assets import continued_assets
-            inputs['assets'] = continued_assets(inputs['assets'])
+            inputs['assets'] = continued_assets(inputs['assets'], voice=voice)
+
+    def voice_waits(self, prompt, node):
+        """A first part without a spoken line leaves the one reference sound to the parts that speak."""
+        inputs = ComfyHost._media(prompt, node)
+        if inputs is None or not ComfyHost._one_voice(inputs):
+            return
+        inputs.pop('reference_audio', None)
+        if isinstance(inputs.get('assets'), str):
+            from .comfy_assets import without_voices
+            inputs['assets'] = without_voices(inputs['assets'])
+        own = prompt[node]['inputs']
+        if isinstance(own.get('text'), str):
+            from .chain_store import VOICE_TAG
+            own['text'] = VOICE_TAG.sub('', own['text'])
 
     def schema(self):
         """The All-in-One node's inputs by name, as this host runs it."""

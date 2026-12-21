@@ -11,6 +11,7 @@ FreeVideo code uses [Apache-2.0](LICENSE). Its dependencies and models retain th
 | Qt, PySide6 and Shiboken6 | LGPL-3.0; [component notices](freevideo_engine/launcher/licenses/NOTICE.txt) |
 | PyInstaller bootloader | GPL-2.0 with the bootloader exception |
 | CPython / psutil | PSF / BSD-3-Clause |
+| [ANTLR 4](https://github.com/antlr/antlr4/tree/4.9.3) 4.9.3 runtime for Python 3, © 2012-2017 The ANTLR Project (shipped as a wheel built unchanged from the source package on PyPI, `freevideo_engine/prebuilt_wheels.json`) | [BSD-3-Clause](freevideo_engine/licenses/ANTLR-BSD-3-Clause.txt) |
 | [QuickJS Python binding](https://github.com/PetterS/quickjs) 1.19.4 (author: Petter Strandmark) and QuickJS (© 2016–2021 Fabrice Bellard, © 2017–2021 Charlie Gordon) | [MIT notices](freevideo_engine/licenses/quickjs-MIT.txt) |
 | [VDN-H3](https://github.com/OpenVDN/vdn-minimax-h3), [Diffusers](https://github.com/huggingface/diffusers), [SageAttention](https://github.com/thu-ml/SageAttention) | Apache-2.0 |
 | [Hugging Face Transformers](https://github.com/huggingface/transformers/tree/v5.15.0) 5.15.0, `models/qwen3_vl` and `vision_utils.py`, © 2025 The Qwen Team and The HuggingFace Inc. team: the structure and arithmetic of the Qwen3-VL vision tower and language model are rewritten for inference in `freevideo_engine/text_encoder/` (no code from ComfyUI); the H3 conditioning layer follows diffusers `modular_pipelines/minimax_h3/encoders.py`, © MiniMax and HuggingFace Teams | [Apache-2.0](LICENSE) |

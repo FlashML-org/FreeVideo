@@ -54,14 +54,22 @@ class PortableController(Controller):
         any installation."""
         if self.bundled is None or (io_path(self.root)/'start_portable.py').is_file():
             return False
-        from .desktop_runtime import compare_source
-        from .offline_packages import runtime_fits
+        from .desktop_runtime import compare_source, source_damaged
+        from .offline_packages import runtime_serves
         try:
-            fits = runtime_fits(json.loads((io_path(self.root)/'runtime.json').read_text(encoding='utf-8')))
+            serves = runtime_serves(json.loads((io_path(self.root)/'runtime.json').read_text(encoding='utf-8')))
         except (OSError, ValueError, AttributeError):
             return False
         # A file that could not be read is no sign of other code, so no update is offered on it.
-        return fits and compare_source(self.bundled, self.source) is False
+        return serves and (compare_source(self.bundled, self.source) is False or source_damaged(self.source, self.bundled))
+
+    def needs_update_first(self):
+        """As for any installation, when this launcher's code can take its place. The launcher's own code is what the
+        folder is compared with: `source` names the installation's here."""
+        from . import installed_files
+        from .desktop_runtime import source_damaged
+        return (self.bundled is not None and (not installed_files.runs_alone(self.source) or source_damaged(self.source, self.bundled))
+                and self.engine_outdated())
 
     def owns_server(self):
         # The ComfyUI a launch started belongs to that connection's controller.

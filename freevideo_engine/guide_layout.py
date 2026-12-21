@@ -14,7 +14,27 @@ Requests without a guide return the builder's layout object unchanged.
 FRAME_RESCALE = 5. / 3.
 
 
+def check(references, condition_latents, audio_conditions):
+    """The packed layout takes the sounds in reference order: a sound-only reference and a video that has one each take
+    the next one, an image none. When the two lists disagree the builder runs out (StopIteration) or reads the wrong sound
+    deep inside the first pass; this says which reference is the one, before anything is loaded or run."""
+    wants = 0
+    for number, ref in enumerate(references, 1):
+        kind, has = getattr(ref, 'kind', None), bool(getattr(ref, 'has_audio', False))
+        if kind == 'audio' and not has:
+            raise ValueError('Reference %d is a sound but its sound was not prepared' % number)
+        if kind == 'image' and has:
+            raise ValueError('Reference %d is a picture that carries a sound; only a video or a sound can' % number)
+        wants += kind == 'audio' or (kind == 'video' and has)
+    visual = sum(1 for ref in references if getattr(ref, 'kind', None) in ('image', 'video'))
+    if len(audio_conditions) != wants:
+        raise ValueError('The references want %d sounds but %d are prepared' % (wants, len(audio_conditions)))
+    if len(condition_latents) != visual:
+        raise ValueError('The references have %d pictures or videos but %d are prepared' % (visual, len(condition_latents)))
+
+
 def build(builder, text_token_tags, references, condition_latents, audio_conditions, *args):
+    check(references, condition_latents, audio_conditions)
     layout = builder(text_token_tags, references, condition_latents, audio_conditions, *args)
     guides = [i for i, ref in enumerate(references) if getattr(ref, 'guide', False)]
     if not guides:

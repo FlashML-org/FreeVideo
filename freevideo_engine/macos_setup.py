@@ -2,7 +2,7 @@
 import json
 
 from .bootstrap import Installer as SharedInstaller, SOURCE
-from . import macos_bootstrap as native
+from . import macos_bootstrap as native, prebuilt_wheels
 from .monitoring import save
 
 
@@ -65,7 +65,8 @@ class Installer(SharedInstaller):
              self.command('unified-venv', [uv, 'venv', '--python', native.PYTHON_VERSION, self.root / 'envs/unified']),
              ('python',), writer)
         task('runtime', lambda: self.packages('unified-packages', [uv, 'pip', 'install', '--python', python,
-            '-r', SOURCE / 'constraints/macos-runtime-requirements.txt', '-c', native.constraints()]),
+            '-r', SOURCE / 'constraints/macos-runtime-requirements.txt', '-c', native.constraints(),
+            *prebuilt_wheels.arguments(self.root)]),
             ('unified-venv',), writer)
         task('engine', lambda: self.packages('unified-engine', [uv, 'pip', 'install', '--python', python,
             '--no-deps', '-e', SOURCE]), ('runtime',), writer)
@@ -74,15 +75,18 @@ class Installer(SharedInstaller):
         task('vdn-install', lambda: self.packages('vdn', [uv, 'pip', 'install', '--python', python,
             '--no-deps', '-e', self.root / 'vendor/vdn' / self.spec['vdn']['diffusers_subdirectory']]),
             ('engine', 'vdn-source'), writer)
-        task('models', lambda: self.command('models', [python, '-m', 'freevideo_engine.provision',
-            '--plan', self.run_dir / 'plan.json']), ('engine',))
+        # As on the other systems: a first start installs no model file, an image model alone nothing of the video model.
+        only = self.plan.get('only')
+        task('models', self.install_engine_only if only == 'engine' else self.install_image_only if only == 'image' else
+             lambda: self.command('models', [python, '-m', 'freevideo_engine.provision',
+                 '--plan', self.run_dir / 'plan.json']), ('engine',))
         return tasks, {'unified': python}, self.root / 'vendor/h3-text-encoder'
 
     def check_kernels(self, python, kernel_report):
         # A cheap native execution check is repeated on repair. Do not reuse
         # a CUDA receipt or claim a full model benchmark from this probe.
         self.command('kernels', [python, '-m', 'freevideo_engine.macos_doctor',
-            '--probe', '--require-paths', *(['--without-video-models'] if self.plan.get('only') == 'image' else []),
+            '--probe', '--require-paths', *(['--without-video-models'] if self.plan.get('only') in ('image', 'engine') else []),
             '--out', kernel_report])
         result = json.loads(kernel_report.read_text(encoding='utf-8'))
         if not result.get('ready') or result.get('device_backend') != 'mps':

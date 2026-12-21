@@ -23,7 +23,7 @@ import urllib.request
 import zipfile
 from urllib.parse import unquote, urlsplit
 
-from . import build_temp, execution_paths
+from . import build_temp, execution_paths, prebuilt_wheels
 from .log_tail import tail as log_tail
 from .hardware import Hardware, GiB, cgroup_capacity
 from . import __version__, subprocess_output
@@ -2070,6 +2070,7 @@ class Installer:
                    '-c', constraints_file(name, self.system), 'pip', 'ninja', 'packaging', 'wheel', 'setuptools']
         if self.layout == 'unified':
             command += ['-r', SOURCE / 'constraints/encoder-runtime.txt']
+        command += prebuilt_wheels.arguments(self.root)
         task('runtime', lambda: self.packages(name + '-packages', self.repairing(command, python, name)),
              (name + '-torch',), ('environment:' + name,))
         # Enqueue downloads as soon as their SDKs exist, before waiting for

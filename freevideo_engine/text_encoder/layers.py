@@ -57,8 +57,10 @@ class NVFP4Linear(nn.Module):
         self.pre_quant_scale = _param((in_features,), torch.bfloat16) if awq else None
 
     def dense_weight(self, device, dtype):
-        return formats.decode_nvfp4(on(self.weight, device), on(self.weight_scale, device),
-                                    on(self.weight_scale_2, device), dtype)
+        from . import fused_nvfp4
+        packed, scale, scale_2 = on(self.weight, device), on(self.weight_scale, device), on(self.weight_scale_2, device)
+        dense = fused_nvfp4.decode(packed, scale, scale_2, dtype)     # the same numbers in one GPU pass, when it can
+        return formats.decode_nvfp4(packed, scale, scale_2, dtype) if dense is None else dense
 
     def forward(self, x):
         if self.pre_quant_scale is not None:

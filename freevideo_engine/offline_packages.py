@@ -237,6 +237,28 @@ def runtime_fits(value):
     return value.get('schema_version') == 2 and found in (runtime_id(), *ACCEPTED_RUNTIMES.get(runtime_id(), ()))
 
 
+# Environments of offline installations made by 0.3.10 to 0.6.29: this version's packages and some of ComfyUI's, with
+# PyAV 18.1.0 in those before 0.6.28. New imports still take only the current one (runtime_fits); one already in
+# use keeps its packages and runs this version's code, or its installation could never leave a version that opened
+# inside ComfyUI. A later change of the runtime drops the entry.
+SERVING_RUNTIMES = {
+    'd5c2b8f8c102a54024e3f1fef151c355efffb2f779b1f849d349df7212f8fd56':
+        ('34a7b2acf0bc507e073dbc7f3ded5e82d7046aaf62e41c595e67eac65fdcd72b',    # 0.6.28, 0.6.29
+         'c6e31ccc0b3c0fbda9ea8c5b2030359f7753b21243012f3c6a6ecb545077f268',    # 0.6.6 to 0.6.27
+         'e17d644d0f627092cede3d596976fa906a2b6d645b41ad7b4208af05fcd19bc8',    # 0.4.37 to 0.6.5
+         '5237c88452f01b060b664dde4ac237329e28314c3f5a82fe4d1a01c9612543cb'),   # to 0.4.36
+}
+
+
+def runtime_serves(value):
+    """Whether the environment of an offline installation already in use runs this version's code."""
+    if runtime_fits(value):
+        return True
+    from .environments import windows_arm64
+    found = value.get('runtime_id') or EARLIER_RUNTIMES.get(value.get('dependency_id'))
+    return not windows_arm64() and value.get('schema_version') == 2 and found in SERVING_RUNTIMES.get(runtime_id(), ())
+
+
 def inventory(rows):
     seen = set()
     for row in rows:

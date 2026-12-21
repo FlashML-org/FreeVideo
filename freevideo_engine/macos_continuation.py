@@ -13,6 +13,7 @@ def prepare(args, canvas, media, artifacts, original_audio=None):
         raise ValueError('--continue-anchor requires --continue-from')
     if source is None:
         return None, media, {}
+    media, own_voice = chain.given_voice(media, getattr(args, 'voice_reference', False))
     if anchor is not None:
         media = chain.anchor_media(media, anchor)
     own_sound = original_audio is not None
@@ -82,6 +83,8 @@ def prepare(args, canvas, media, artifacts, original_audio=None):
                   'anchor' if anchor is not None else 'conditioning' if args.conditioning else
                   dialogue_reason(Path(args.prompt_file).read_text(encoding='utf-8') if args.prompt_file else None))
         details['voice_reference'] = dict(requested=True, used=False, reason=reason)
+        if own_voice is not None and reason is None:
+            request['given_voice'] = own_voice
     return request, media, details
 
 
@@ -110,27 +113,32 @@ def freeze(request, canvas, sampling, cache, base, artifacts):
 def voice(request, media, details, artifacts):
     """Use the film's opening sound only after final context compatibility checks."""
     report = details.get('voice_reference')
+    row = request.pop('given_voice', None) if request is not None else None
     if report is None or report['reason'] is not None:
         return media
-    if 'tail' in request:
+    if 'tail' in request and row is None:
+        # A film made before the opening sound was kept has none to read; a sound given here is at hand.
         report['reason'] = 'source_predates'
         return media
     from .media_request import MAX_REFERENCES
     if len(media.get('references') or []) >= MAX_REFERENCES:
         report['reason'] = 'references_full'
         return media
-    try:
-        kept = chain.chain_first_sound(request, request.get('source_video'))
-        raw = chain.unpack_first_sound(kept) if kept is not None else None
-    except ValueError:
-        raw = None
-    if raw is None:
-        report['reason'] = 'unreadable'
-        return media
     from .media_request import digest, task_for
-    path = artifacts / 'first-sound.wav'
-    path.write_bytes(raw)
-    row = dict(kind='audio', path=str(path), sha256=digest(path), bytes=path.stat().st_size)
+    if row is not None:
+        report['given'] = True
+    else:
+        try:
+            kept = chain.chain_first_sound(request, request.get('source_video'))
+            raw = chain.unpack_first_sound(kept) if kept is not None else None
+        except ValueError:
+            raw = None
+        if raw is None:
+            report['reason'] = 'unreadable'
+            return media
+        path = artifacts / 'first-sound.wav'
+        path.write_bytes(raw)
+        row = dict(kind='audio', path=str(path), sha256=digest(path), bytes=path.stat().st_size)
     result = dict(media, version=1, references=[*media.get('references', []), row])
     chain.validate_route(task=task_for(result), backend='mps', anchor=bool(request.get('anchor')),
                          sound=True, media=result)

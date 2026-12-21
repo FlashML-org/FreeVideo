@@ -33,6 +33,8 @@ SPLIT_NOTES = {
     'spread': 'The description has fewer events than parts, so some parts let the scene go on.',
     'too_long': 'The description is too long for the prompt model, so the parts took the sentences of the description in order.',
 }
+# A character's voice in the definitions of "@name" (web/cast_mention.js, agent/drama.py), with the ";" before it.
+VOICE_TAG = re.compile(r';\s*<Audio \d+> is its voice(?=\.)|\s*<Audio \d+> is its voice\.')
 # Parts one video may be continued through: the first part and seven continuations (fewer with a short part).
 MAX_PARTS = chain_plan.MAX_PARTS
 

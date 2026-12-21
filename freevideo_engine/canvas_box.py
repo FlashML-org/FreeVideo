@@ -20,7 +20,7 @@ import re
 CARD_SIZE = dict(w=320, h=180)   # a card that makes something, its frame unknown (cardBox.ts CARD_SIZE)
 AREA, LONGEST = CARD_SIZE['w'] * CARD_SIZE['h'], 400   # what such a card covers; the longest either side gets
 INPUT_W = 168
-INPUTS = dict(cast=dict(w=INPUT_W, h=210), script=dict(w=INPUT_W, h=150), lora=dict(w=280, h=132))
+INPUTS = dict(cast=dict(w=INPUT_W, h=210), script=dict(w=INPUT_W, h=150), lora=dict(w=280, h=132), join=dict(w=320, h=384))
 SOUND_SIZE = dict(w=320, h=128)   # a sound: an empty audio card, or an imported sound file (cardBox.ts SOUND_SIZE)
 TEXT = dict(least=76, most=360, pad=16, line=22, wide=14, narrow=7.5)   # words in a card: 14/22 inside 16 all round
 WORDS = dict(text=240, enhance=320)   # the cards that are words, and how wide each is

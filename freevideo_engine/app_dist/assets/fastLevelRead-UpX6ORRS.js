@@ -1,0 +1,1 @@
+import{Li as e,br as t,us as n,yr as r}from"./creation-C4a5BL1s.js";import{nl as i}from"./opening-D5dboi1U.js";function a(a,o){let s=!0,c=t(a,t=>{if(!s||!n(t.grid))return;let a=t.grid;a.fast_mode?.listed===!0?r().then(t=>{s&&o(e(a,t,i).find(e=>e.fast)??null)}):o(e(a,null,i).find(e=>e.fast)??null)});return()=>{s=!1,c()}}export{a as watchFastLevel};

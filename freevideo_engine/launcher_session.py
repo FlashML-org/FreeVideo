@@ -225,6 +225,7 @@ class Session:
     # #1505: a start ended because an environment's Python lost the interpreter it forwards to; its one repair was
     # started; that repair's plan installs without a review.
     lost_python_tried = lost_python_install = False
+    code_replaced = frozenset()   # the source folders a start that ended on their own code was replaced for
     # A page this launcher opened (it may still be open in the browser when FreeVideo starts again).
     page_opened = False
     # The controller's status and address when an engine update began (its inspection replaces the state): what a
@@ -1338,12 +1339,13 @@ class Session:
                     raise ValueError(self.t('Accept the installation plan and licenses.', '请先同意安装计划及许可证。'))
                 from .monitoring import save
                 save(consent, dict(accepted_at=time.time()))
+            if self.old_installation():   # an offline installation too: this version's code first, then open it
+                self._install_code_first()
+                return
             self.controller.run('launch', {'url': self.form['url'], 'lan_access': self.form.get('lan_access') is True})
         elif self.page == 'launcher' and self.old_installation():
             # It ran inside ComfyUI, which this version does not start: install this version, then open it.
-            self.update_intent, self.update_source = 'engine', 'launcher'
-            self.queue_state = None
-            self._update_engine_when_idle()
+            self._install_code_first()
             return
         elif self.page == 'launcher':
             self.controller.run('launch', {'installation': self.selected})
@@ -1359,6 +1361,34 @@ class Session:
             self.page = 'progress'
             self.model_groups = []
         self.started = time.monotonic()
+
+    def _install_code_first(self):
+        """This launcher's code goes into the installation, which opens when that is done."""
+        self.update_intent, self.update_source = 'engine', 'launcher'
+        self.queue_state = None
+        self._update_engine_when_idle()
+
+    def _replace_broken_code(self):
+        """#1563: a start that ended on FreeVideo's own modules not fitting together (two versions in one folder, whatever
+        the check before the start found) puts this launcher's code in once and starts again. Not when that code is
+        what just failed, or older than the installation's."""
+        row = self.controller.state
+        if (not row.get('broken_code') or row.get('status') != 'failed' or row.get('action') not in ('launch', 'connect')
+                or self.closing or self.page != 'launcher' or self.update_intent or self.pending_update or self.task_busy()
+                or self.update_after_failure or self.updater and self.updater.busy or self.failed_start_update_due(ask=False)):
+            return
+        source = (getattr(self.controller, 'selection', None) or {}).get('source')
+        if not source or source in self.code_replaced:
+            return
+        self.code_replaced = self.code_replaced | {source}
+        from .desktop_runtime import compare_source, source_damaged
+        from .release_notes import older
+        self.bundled_identity = self.stamped(self.source, self.bundled_identity)
+        self.engine_identity = self.stamped(source, self.engine_identity)
+        if (older(self.bundled_identity[1], self.engine_identity[1])
+                or compare_source(self.source, source) is not False and not source_damaged(source, self.source)):
+            return
+        self._install_code_first()
 
     def old_installation(self):
         """Whether the installation in use still runs a FreeVideo from before it opened without ComfyUI."""
@@ -3475,6 +3505,7 @@ class Session:
                 self.first_use_run = False
                 self._first_use_done()
         self._recover_silent_start()
+        self._replace_broken_code()
         self._repair_lost_python()
         self._start_after_relaunch()
         self._resume_interrupted_setup()

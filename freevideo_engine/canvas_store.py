@@ -25,7 +25,8 @@ import threading
 import time
 
 SCHEMA_VERSION = 1
-CARD_TYPES = ('shot', 'image', 'cast', 'media', 'text', 'script', 'segment', 'lora', 'enhance')
+# 'join' joins the videos linked into it ('clip' links, in their order) into one new video (video_concat).
+CARD_TYPES = ('shot', 'image', 'cast', 'media', 'text', 'script', 'segment', 'lora', 'enhance', 'join')
 # Each use names the request field the link fills (schema.py): references, first, last, middle, continue_from,
 # prompt, the sound items of references, refine_from, and the clips of an assembly.
 # 'lora' brings a LoRA card's file, strength and trigger words into the card it enters (C20).

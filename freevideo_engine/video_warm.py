@@ -250,6 +250,17 @@ def worker_card_bytes(gpu):
     return memory[0] if memory else None
 
 
+def preloaded_engine(video_model):
+    """The worker's decisions for a preload that left the video model on the card (engine_preload.place: loaded now, or
+    already there with these settings), in the form a video's own admission takes (resident_process.held_summary); None
+    for anything else, which says nothing of what the worker holds. Only the video model is named: its other parts are
+    not known here. The creation page's progress reads them to know, from the start, that the video model need not load
+    (comfy_bridge.resident_after)."""
+    if isinstance(video_model, dict) and video_model.get('state') in ('loaded', 'kept'):
+        return [dict(action='reuse', role='engine')]
+    return None
+
+
 def not_preloaded(settings, reason):
     """One line when a warm-up stops before the video model's preload began although the last video's settings are
     kept; without them there was nothing to preload."""
@@ -415,6 +426,7 @@ class VideoWarmer:
                 video_model, joined = self.preload(endpoint, environment, descriptor, halt, settings,
                                                    gpu=machine.get('gpu_uuid'))
                 if joined:
+                    self.joined_with(owner, video_model)
                     return dict(state='joined', video_model=video_model, video_model_first=True, **fast)
                 if halt.is_set():
                     return dict(state='cancelled', video_model=video_model, video_model_first=True, **fast)
@@ -430,6 +442,7 @@ class VideoWarmer:
                 video_model, joined = self.preload(endpoint, environment, descriptor, halt, settings,
                                                    gpu=machine.get('gpu_uuid'))
                 if joined:
+                    self.joined_with(owner, video_model)
                     return dict(placed, state='joined', video_model=video_model, **fast)
                 placed = dict(placed, video_model=video_model)
         finally:
@@ -438,7 +451,8 @@ class VideoWarmer:
         if halt.is_set():
             return dict(placed, state='cancelled', **fast)
         # The worker is kept as after a video: released when idle, under pressure or for another task.
-        owner.finished(warm=True, gpu=machine.get('gpu_uuid'))
+        held = preloaded_engine(video_model)
+        owner.finished(warm=True, gpu=machine.get('gpu_uuid'), **({'decisions': held} if held else {}))
         self.wait_for_file_read(halt)
         if halt.is_set():
             return dict(placed, state='cancelled', **fast)
@@ -483,6 +497,15 @@ class VideoWarmer:
         seconds = round(time.monotonic() - started, 1)
         logging.info('[FreeVideo] The fastest mode was prepared ahead in %.1f s', seconds)
         return dict(state='built', cache=cache, seconds=seconds)
+
+    @staticmethod
+    def joined_with(owner, video_model):
+        """A video waited for this preload and now takes the worker: what it finds there, as a kept worker's decision
+        says it (the video takes the decisions before its engine starts); nothing when the preload left no model."""
+        from .resident_process import held_summary
+        held = preloaded_engine(video_model)
+        if held is not None:
+            owner.record(action='kept', reason='joined', **held_summary(held))
 
     @staticmethod
     def wait_for_file_read(halt):

@@ -9,9 +9,23 @@ import contextvars
 import math
 from .hardware import Hardware, GiB
 from .system import HOST_WEIGHT_HEADROOM, weight_cache_headroom, residual_host_headroom, host_staging_growth
+import functools
+from . import backend_table, vram_models
+# The measured memory tables live in vram_models; their names stay importable from here.
+from .vram_models import (  # noqa: F401
+    BLOCK_BYTES, ALL_HEADS, ACTIVATION_BY_TOKENS, activation_bytes, REFERENCE_BASE_BYTES, REFERENCE_ROW_BYTES,
+    REFERENCE_KEY_BYTES, REFERENCE_QUERY_BYTES, REFERENCE_FIT_ROWS, REFERENCE_FIT_CAPABILITIES, REFERENCE_MARGIN,
+    REFERENCE_MARGIN_DEFAULT, AUDIO_ROWS_PER_FRAME, reference_activation_bytes, INT8_GPU_OUTPUT_PEAKS,
+    INT8_GPU_OUTPUT_PEAKS_WINDOWS, INT8_GPU_OUTPUT_PEAKS_FULL_TAIL, INT8_GPU_OUTPUT_MARGIN,
+    INT8_GPU_OUTPUT_MARGIN_WINDOWS, INT8_GPU_OUTPUT_PEAKS_WINDOWS_LOW, int8_gpu_output_need, FF_STASH_WIDTH,
+    SMALL_CANVAS_INT8_WORKSPACE, windows_gpu_output_workspace, linear_statistics_bytes,)
 
-# One prepared FP8 transformer block, as reserved on the host allocator.
-BLOCK_BYTES = 432_500_000
+
+@functools.lru_cache(maxsize=None)
+def _vram():
+    """The memory model the backend table names for the transformer the planner places."""
+    return vram_models.model(backend_table.vram_model('vdn'))
+
 
 # GPU bytes a request needs beyond resident block weights under the sub-10 GiB
 # chunking profile: activations, the block-output cache, the transfer slot, root
@@ -387,56 +401,7 @@ def prefetch_for_budget(gpu_budget, *, twelve=False, ampere=False, system='Linux
             or (gpu_budget >= PREFETCH_GPU_BUDGET and system == 'Windows')
             or (twelve and ampere))
 
-# The transformer's attention heads; a group this wide is unchunked.
-ALL_HEADS = 56
 
-# Whole-device bytes a request needs beside the resident blocks, by head
-# group and token count, with the attention outputs on the GPU. A head-group
-# slice is tokens x heads x 128 x 2 bytes, so this scales with the request
-# and cannot be one number per group: the same 10 GiB card takes sixteen
-# heads at 41472 tokens and not even eight at 102816.
-#
-# Read off complete eight-step runs as peak minus the blocks the run held,
-# from the cases where residency had been reduced until the plan just fit --
-# those are the ones at their true minimum. Four independent cards agreed on
-# head 16 at 72576 tokens to a hundredth of a GiB:
-#
-#   11 GiB card, 2 blocks   peak 10.86  ->  10.05
-#   12 GiB card, 4 blocks   peak 11.66  ->  10.05
-#   13 GiB card, 7 blocks   peak 12.86  ->  10.04
-#   13 GiB card, 6 blocks   peak 12.46  ->  10.05
-#
-# Cards with slack report more, because the allocator keeps a larger pool;
-# those readings describe the allocator, not the requirement.
-#
-# Selecting the widest group whose requirement fits the budget reproduces
-# every measured boundary: sixteen heads overran a 10 GiB card at 72576
-# tokens by 1.09 GiB and fit an 11 GiB card by 0.14; eight overran an 8 GiB
-# card by 0.02 and fit a 9 GiB card; at 102816 tokens eight overran 10 GiB
-# by 0.44 and fit 12, and sixteen overran 12 by 0.87 and fit 16.
-# See benchmarks/2026-09-15-consumer-capacity-grid.json.
-ACTIVATION_BY_TOKENS = {
-    4: ((41472, 6.11), (72576, 7.69), (102816, 9.97)),
-    8: ((41472, 6.11), (72576, 8.03), (102816, 10.53)),
-    16: ((41472, 6.75), (72576, 10.05), (102816, 14.21)),
-    # Wider groups for cards with room to spare. Linux RTX PRO 6000, eight
-    # resident blocks, complete requests from 672x384 to 1920x1088, measured
-    # with the feed-forward unchunked, which needs a little more than the
-    # 2048-row tiles kept here (0.6 GiB at 72576 tokens): whole-device peak
-    # minus the blocks, times 1.05 because FP8 measured 4% above int8 (20.66
-    # against 19.82 GiB at 72576 tokens), plus 0.25 GiB. The same method gave
-    # 4.79 / 7.15 / 10.31 / 13.72 / 18.09 GiB for sixteen heads, close to the
-    # anchors above. With the 2048-row tiles kept, complete 1344x768x243
-    # requests against sixteen heads: all 56 took 7.7% less time per
-    # full-resolution step and 9.3% per first-pass step (int8; FP8 8.1 and
-    # 11.3%), 28 heads 6.4% at full resolution; a 16 GiB budget, which widens
-    # only the first pass, sampled 6% faster, 20 GiB 8.6% and 96 GiB 10.8%.
-    # The tiles stay: a pass with a different group changes them in place,
-    # and the unchunked feed-forward would cost that path special cases for
-    # 2 to 3%.
-    28: ((18144, 6.32), (41472, 9.85), (72576, 14.89), (102816, 21.08), (146880, 28.83)),
-    ALL_HEADS: ((18144, 8.42), (41472, 13.73), (72576, 21.06), (102816, 29.0), (146880, 39.54)),
-}
 
 
 # Windows takes groups wider than sixteen only up to this many rows: the
@@ -444,63 +409,7 @@ ACTIVATION_BY_TOKENS = {
 WINDOWS_WIDE_GROUP_TOKENS = 18144
 
 
-def activation_bytes(head, tokens):
-    """Measured GPU bytes a head group needs beside the resident blocks.
 
-    Piecewise linear through the measured token counts, extrapolated with the
-    nearest measured slope.
-    """
-    tokens = 72576 if tokens is None else tokens
-
-    def interpolate(group):
-        anchors = ACTIVATION_BY_TOKENS[group]
-        for (low, at_low), (high, at_high) in zip(anchors, anchors[1:]):
-            if tokens <= high or (high, at_high) == anchors[-1]:
-                slope = (at_high - at_low) / (high - low)
-                return int((at_low + slope * (tokens - low)) * GiB)
-        raise AssertionError('unreachable: anchors are non-empty and ordered')
-
-    # A wider group cannot need less. Below the measured range the two slopes
-    # crossed, which is the extrapolation talking, not the requirement.
-    return max(interpolate(group) for group in ACTIVATION_BY_TOKENS if group <= head)
-
-# Reference requests. Every temporal window attends to the whole reference set
-# beside its own frames, and a window batch holds one copy of those keys per
-# window, so the memory grows with references times window_batch. The pictures
-# are in the sequence twice, as vision tokens of the text and as latents, and
-# the activation anchors above know only the latents: with 16 or more pictures
-# the first plan ran out of memory and was retried smaller.
-#
-# Fitted to 28 distinct sampling-pass peaks of complete requests (RTX PRO 6000,
-# int8, 124 frames, 672x384 and 1344x768), 5 to 40 pictures,
-# head groups 8 to 56, window batch 1 and 4, 0 and 8 resident blocks: rms error
-# 0.11 GiB, largest under-estimate 0.35 GiB.
-REFERENCE_BASE_BYTES = 992_000_000
-REFERENCE_ROW_BYTES = 52_290          # per sequence row, any head group
-REFERENCE_KEY_BYTES = 57_140          # per key row of one window batch, at all heads
-REFERENCE_QUERY_BYTES = 92_820        # per sequence row, at all heads
-# Under this many reference rows (about two pictures) the plan is left alone, as it is for first and last frames.
-# The floor does change plans: a long or large one-picture request on an 8 GB card keeps its measured window.
-REFERENCE_FIT_ROWS = 2048
-# The figures above were measured on these compute capabilities only (sm120). Others keep the plan they had
-# until their own peaks are measured: an estimate that is low there would leave a request short of memory.
-REFERENCE_FIT_CAPABILITIES = ((12, 0),)
-# Kept free beside the estimate. Windows backs an overrun with system memory in
-# silence instead of failing, so it keeps more.
-REFERENCE_MARGIN = {'Windows': 3 * GiB // 2}
-REFERENCE_MARGIN_DEFAULT = 3 * GiB // 4
-# Generated audio rows per video frame (414 at 124 frames).
-AUDIO_ROWS_PER_FRAME = 3.4
-
-
-def reference_activation_bytes(canvas, rows, head, window_batch):
-    """GPU bytes sampling holds beside resident weights and transfer slots for a reference request."""
-    frame = (canvas['width'] // 32) * (canvas['height'] // 32)
-    latent_frames = max(1, canvas['video_tokens'] // frame)
-    everywhere = rows - canvas['video_tokens']  # text, references and audio: keys of every window
-    keys = min(window_batch, -(-latent_frames // 5)) * (everywhere + min(17, latent_frames) * frame)
-    return int(REFERENCE_BASE_BYTES + REFERENCE_ROW_BYTES * rows
-               + head / ALL_HEADS * (REFERENCE_KEY_BYTES * keys + REFERENCE_QUERY_BYTES * rows))
 
 
 def reference_fit(canvas, rows, budget, *, head, window_batch, resident, prefetch, block_bytes, needed=0):
@@ -519,9 +428,9 @@ def reference_fit(canvas, rows, budget, *, head, window_batch, resident, prefetc
         for group in heads:
             for batch in batches:
                 held = (resident + bool(prefetch)) * block_bytes
-                if reference_activation_bytes(canvas, rows, group, batch) + held <= budget:
+                if _vram().reference(canvas, rows, group, batch) + held <= budget:
                     return group, batch, resident, prefetch
-            room = budget - reference_activation_bytes(canvas, rows, group, 1)
+            room = budget - _vram().reference(canvas, rows, group, 1)
             if room >= floor * block_bytes:
                 slot = bool(prefetch) and room >= (floor + 1) * block_bytes
                 return group, 1, min(resident, int((room - slot * block_bytes) // block_bytes)), slot
@@ -581,60 +490,6 @@ RESIDUAL_ACTIVATION_RESERVE = int(6.4 * GiB)
 # assume it. benchmarks/pro6000-verification/results-pro6000.md.
 RESIDUAL_ADMISSION_FLOOR = int(6.25 * GiB)
 
-# The int8 staging path -- four heads, the residual stream staged, no resident
-# blocks -- measured with the allocator capped on an RTX PRO 6000:
-#
-#   1344x768x243, 72576 tokens   outputs on the GPU    5.14 GiB reserved  20.6 s/step
-#                                outputs in host RAM   3.15 GiB           42.0 s/step
-#   1184x672x243, 55944 tokens   outputs on the GPU    4.48 GiB with one resident
-#                                block, at the 4.76 GiB budget of an RTX 3060
-#                                Laptop report (4.08 without the block)
-#
-# Keeping the outputs on the card costs about 2 GiB at 72576 tokens, not the
-# 0.3 GiB surcharge the FP8 path's larger estimate absorbed. Linear in the
-# token count between those anchors, plus a margin.
-#
-# Linux only. On an RTX 3090 under Windows -- no expandable segments, and an
-# Ampere attention path -- the same placement needed far more. Capped at that
-# laptop's 4.76 GiB, 1184x672x243 with one resident block ran out of memory in
-# its second pass and peaked at 4.38 GiB allocated, 4.67 reserved, without it.
-# Capped at 6.05 GiB, 1344x768x243 with no block ran out of memory in attention
-# at 5.89 GiB allocated (above the 5.14 peak with a 0.85 GiB margin), and the
-# retry at two heads was no faster than outputs in host memory at four (74-84
-# against 78-85 s/step). So 0.3.3 kept the FP8-derived choice 0.3.2 made on
-# Windows.
-#
-# Since the attention tail writes into the block's own input and the softmax
-# plane borrows that input's storage (head_chunk.py), the same placement holds
-# one sequence buffer less, and on Windows the output goes back into that input
-# too. The first attention call of each length compiles and used to leave dead
-# Q/K/V and the previous block's output in reference cycles until the
-# collector ran; that call now collects (head_chunk.py, packing.py). Second-pass
-# peaks reserved, four heads, no resident block, int8 ConvRot, measured
-# without instrumentation (the earlier Windows figures came from synchronizing
-# probes that hid the cycles: 7.03 GiB recorded where 8.23 was reserved):
-#
-#   tokens     PRO 6000 (Linux)    RTX 3090 (Windows)
-#    55944     3.40 GiB  16.1 s
-#    72576     4.18 GiB  20.0 s     4.21 GiB  61.5 s/step (host outputs 79.0)
-#   107856     5.95 GiB  29.2 s     5.97 GiB  91.8 s/step (host outputs 117)
-#   218280    11.10 GiB  64.6 s     11.27 GiB 231.5 s/step (host outputs 283)
-#
-# On Linux, 1184x672x243 with two resident blocks peaked at 4.20 GiB under the
-# 4.76 GiB budget of a 6 GiB laptop, and 1344x768x243 peaked at 4.18 under 4.55.
-#
-# Windows changes its local budget at run time: a larger margin, and below the
-# first measured token count the measurement is not extrapolated. There the
-# plan keeps whichever of the two estimates allows the outputs on the card, so
-# no request that 0.3.3 placed on the card moves to host memory.
-#
-# A LoRA branch on an attention projection keeps the full-height tail, so a
-# request with adapters is planned from the anchors measured before it.
-INT8_GPU_OUTPUT_PEAKS = ((55944, 3.4), (72576, 4.18), (107856, 5.95), (218280, 11.1))
-INT8_GPU_OUTPUT_PEAKS_WINDOWS = ((72576, 4.21), (107856, 5.97), (218280, 11.27))
-INT8_GPU_OUTPUT_PEAKS_FULL_TAIL = ((55944, 4.08), (72576, 5.14))
-INT8_GPU_OUTPUT_MARGIN = int(.25 * GiB)
-INT8_GPU_OUTPUT_MARGIN_WINDOWS = int(.5 * GiB)
 
 
 # Report 243, B200 on pinned OpenVDN/Diffusers, int8, cudnn/torch-flash,
@@ -669,9 +524,9 @@ def windows_int8_cpu_output_need(tokens, canvas=None):
         return None
     adjustment = int(4.6 * GiB * (tokens / (72 * 1008) - 1.))
     staged = max(decoder_workspace(canvas),
-                 RESIDUAL_ACTIVATION_RESERVE + adjustment - tokens * FF_STASH_WIDTH * 2)
+                 RESIDUAL_ACTIVATION_RESERVE + adjustment - _vram().ff_stash_bytes(tokens))
     extra = (WINDOWS_INT8_CPU_HEAD4_EXTRA * tokens + WINDOWS_INT8_CPU_HEAD_TOKENS - 1) // WINDOWS_INT8_CPU_HEAD_TOKENS
-    return staged + extra + INT8_GPU_OUTPUT_MARGIN_WINDOWS
+    return staged + extra + _vram().int8_output_margin(windows=True)
 
 
 def windows_int8_refinement_head_need(engine, canvas, *, windows=False, lora=False):
@@ -693,89 +548,12 @@ def windows_int8_refinement_heads(engine, canvas, allocator_limit, *, windows=Fa
     return {'head_chunk': 2} if need is not None and need > allocator_limit else None
 
 
-# Windows has no measurement below 72576 tokens, so int8_gpu_output_need holds
-# the 72576 figure there. Whether the outputs stay on the card is decided with
-# the PRO 6000 curve carried over instead: it measures 0.78 GiB less at 55944
-# tokens than at 72576, and the Windows figures run 0.03 GiB above it at 72576.
-# The 16-step reference schedule charges 0.22 GiB of modulation tables to the
-# budget, which moved a 56721-token request on a 4.75 GiB budget to host
-# outputs for a 0.18 GiB shortfall against the clamped figure.
-INT8_GPU_OUTPUT_PEAKS_WINDOWS_LOW = ((55944, 3.43),) + INT8_GPU_OUTPUT_PEAKS_WINDOWS
-
-
-def int8_gpu_output_need(tokens, windows=False, full_tail=False, below_measured=False):
-    """Bytes the int8 staging path needs with its attention outputs on the GPU.
-
-    Windows has no full-tail measurement, so it returns None there: the caller
-    keeps the FP8-derived estimate 0.3.3 used. ``below_measured`` carries the
-    PRO 6000 curve under the first Windows measurement instead of holding it."""
-    if full_tail and windows:
-        return None
-    peaks = (INT8_GPU_OUTPUT_PEAKS_FULL_TAIL if full_tail
-             else (INT8_GPU_OUTPUT_PEAKS_WINDOWS_LOW if below_measured else INT8_GPU_OUTPUT_PEAKS_WINDOWS) if windows
-             else INT8_GPU_OUTPUT_PEAKS)
-    margin = INT8_GPU_OUTPUT_MARGIN_WINDOWS if windows else INT8_GPU_OUTPUT_MARGIN
-    tokens = 72576 if tokens is None else tokens
-    if tokens <= peaks[0][0]:
-        peak = peaks[0][1]
-    else:
-        segment = next(((a, b) for a, b in zip(peaks, peaks[1:]) if tokens <= b[0]), peaks[-2:])
-        (low, at_low), (high, at_high) = segment
-        peak = at_low + (at_high - at_low) / (high - low) * (tokens - low)
-    return int(peak * GiB) + margin
 MIN_GPU_RESERVE_GIB = .2
 # The smallest default RAM growth headroom a Windows foreground request may be
 # admitted with: the floor Linux already uses.
 MIN_RAM_RESERVE_GIB = 1.
 
 
-FF_STASH_WIDTH = 14336  # BF16 SwiGLU output channels kept for the per-tensor FP8 scale
-
-# Int8 GPU-output workspace in GiB, second transfer slot included, for
-# canvases below the envelope's anchors: (video tokens, GiB). A two-pass
-# 960x544 / 4.5 s request on a Windows RTX 5060 Ti 16 GB peaked 2.48 GiB at
-# 4320 tokens and 3.46 GiB at 16320 tokens beyond its sixteen resident
-# blocks, against 7.14 and 7.82 from the envelope, so the plan held sixteen
-# and eighteen blocks where the budget held about twenty-five and streamed
-# the rest from disk on every step. Each figure carries one GiB of margin.
-# It rests on one card and holds only up to its last measured point. Joined
-# straight to the envelope's anchor, a 16 GB Windows laptop's 44370-token
-# refinement held three more blocks than the envelope gave, filled the card
-# beside other programs, and Windows moved memory to system RAM: each step
-# took five times as long. Above 16320 tokens the envelope applies.
-SMALL_CANVAS_INT8_WORKSPACE = (
-    (4320, 3.48),
-    (16320, 4.46),
-)
-
-
-def windows_gpu_output_workspace(video_tokens, *, prefetch=False, ff_stash=True, small_canvas=False):
-    """Starting workspace for head-8 GPU outputs with the full per-tensor FF stash.
-
-    Int8 projections scale each activation row on its own, so every FF row tile
-    finishes immediately and nothing is stashed; ff_stash=False removes that
-    term (1.94 GiB at 72576 tokens, linear in the token count).
-
-    Two complete Windows 5060 Ti requests constrain this estimate: 896-square
-    / 243 frames used 11.14 GiB reserved with zero resident blocks; 1344x768
-    / 243 used 13.75 GiB with eight blocks and FF recomputation. Subtracting
-    those weights and adding the avoided 1.96 GiB stash gives 12.49 GiB.
-    The 6.5 + 6 * token-ratio envelope covers both anchors. It is a cold-start
-    estimate, not a fitted throughput model or proof of capacity elsewhere.
-    The OS growth reserve has already been subtracted from the budget.
-
-    small_canvas=True counts resident blocks up to the last measured point
-    from the int8 curve (SMALL_CANVAS_INT8_WORKSPACE) instead of the envelope.
-    Head-group choices keep using the envelope.
-    """
-    tokens = 72576 if video_tokens is None else video_tokens
-    if small_canvas and not ff_stash and tokens <= SMALL_CANVAS_INT8_WORKSPACE[-1][0]:
-        for (low, at_low), (high, at_high) in zip(SMALL_CANVAS_INT8_WORKSPACE, SMALL_CANVAS_INT8_WORKSPACE[1:]):
-            if tokens <= high:
-                at = at_low + (at_high - at_low) * max(0, tokens - low) / (high - low)
-                return int(at * GiB) - (0 if prefetch else BLOCK_BYTES)
-    workspace = int((6.5 + 6. * tokens / 72576) * GiB) + (BLOCK_BYTES if prefetch else 0)
-    return workspace if ff_stash else workspace - tokens * FF_STASH_WIDTH * 2
 
 
 # Unified-memory architectures are ARM computers; their placement has no measurement behind this reserve. The CPU
@@ -786,10 +564,6 @@ UNIFIED_MEMORY_ARCHITECTURES = ('blackwell-unified', 'blackwell-tegra')
 WINDOWS_STATISTICS_RESERVE_FROM = 18 * GiB
 
 
-def linear_statistics_bytes(head, video_tokens):
-    """GPU bytes of the float32 [tokens, heads, head_dim] tensor the linear branch's statistics build for a head group."""
-    tokens = 72576 if video_tokens is None else video_tokens
-    return tokens * head * 128 * 4
 
 
 class ResourceBudgetError(ValueError):
@@ -1624,7 +1398,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
     # attention outputs in host memory, the residual stream staged -- completed
     # the second pass at a 3.15 GiB reserved peak and decoded at 3.01, where the
     # FP8-derived 6.4 GiB estimate refused the laptop outright.
-    stash = effective_tokens * FF_STASH_WIDTH * 2 if int8 and effective_tokens else 0
+    stash = _vram().ff_stash_bytes(effective_tokens) if int8 and effective_tokens else 0
     fp8_residual_need = max(fixed_workspace, RESIDUAL_ACTIVATION_RESERVE + small_adjustment)
     residual_need = max(fixed_workspace, RESIDUAL_ACTIVATION_RESERVE + small_adjustment - stash)
     residual_floor = (residual_need if desktop else
@@ -1702,7 +1476,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
     # until the larger path's actual workspace fits; entering that path only
     # to fall back to CPU residuals would waste the newly available memory.
     if (desktop and not ampere and gpu_budget < 11 * GiB
-            and gpu_budget < windows_gpu_output_workspace(effective_tokens, prefetch=False, ff_stash=not int8)):
+            and gpu_budget < _vram().windows_workspace(effective_tokens, prefetch=False, ff_stash=not int8)):
         small = True
     # No gap between the small and twelve bands. A 0.25 GiB sliver used to fall
     # through both and take an unmeasured branch with three resident blocks,
@@ -1772,7 +1546,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
         # the run -- so it is a lower bound here and may only narrow the group,
         # never widen it. A 11 GiB card at 345 frames took head 8 against a
         # 10.00 GiB budget for a group measuring 10.53.
-        while head > 4 and activation_bytes(head, effective_tokens) > gpu_budget:
+        while head > 4 and _vram().activation(head, effective_tokens) > gpu_budget:
             head //= 2
         # The GPU-output workspace below adds the wider group's surcharge to
         # its head-8 estimate, and a miss there moves attention outputs and
@@ -1783,13 +1557,13 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
         # 360-595 s/step; eight heads needed 25.07 of its 30.40 GiB budget.
         # Without this, 26 to 30 s at 1344x768 staged and 31 to 38 s did not.
         if not small and not ampere:
-            while head > 8 and (windows_gpu_output_workspace(effective_tokens, prefetch=False, ff_stash=not int8)
-                                + activation_bytes(head, effective_tokens)
-                                - activation_bytes(8, effective_tokens)) > gpu_budget:
+            while head > 8 and (_vram().windows_workspace(effective_tokens, prefetch=False, ff_stash=not int8)
+                                + _vram().activation(head, effective_tokens)
+                                - _vram().activation(8, effective_tokens)) > gpu_budget:
                 head //= 2
             def held(group):
-                workspace = (windows_gpu_output_workspace(effective_tokens, prefetch=prefetch, ff_stash=not int8)
-                             + activation_bytes(group, effective_tokens) - activation_bytes(8, effective_tokens))
+                workspace = (_vram().windows_workspace(effective_tokens, prefetch=prefetch, ff_stash=not int8)
+                             + _vram().activation(group, effective_tokens) - _vram().activation(8, effective_tokens))
                 return max(0, min(RESIDENT_VRAM_CEILING, int((gpu_budget - workspace) / block_bytes)))
             # Groups wider than sixteen where the head-8 workspace, the wider
             # group's surcharge and the blocks the card holds anyway all fit:
@@ -1832,8 +1606,8 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
         # RAM cannot take the rest (ram_wants below), so a wider group never
         # moves weights to disk.
         held = max(RESIDENT_TARGET, 50 - max(0, int((retention_budget - 2.5 * GiB) // block_bytes)))
-        head = next((group for group in sorted(ACTIVATION_BY_TOKENS, reverse=True)
-                     if gpu_budget >= activation_bytes(group, effective_tokens)
+        head = next((group for group in _vram().head_groups()
+                     if gpu_budget >= _vram().activation(group, effective_tokens)
                      + (held * block_bytes if group > 16 else 0)), 4)
     resident = (4 if ampere else 1) if twelve else 3
     residual_offload = False
@@ -1885,7 +1659,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
             # charge them twice -- doing that once bought a wider group by
             # moving the outputs to the host, which measured eight times
             # slower.
-            selected = (head, activation_bytes(head, effective_tokens) - GPU_ATTENTION_OUTPUT_BYTES)
+            selected = (head, _vram().activation(head, effective_tokens) - GPU_ATTENTION_OUTPUT_BYTES)
         else:
             available = [(heads, need) for heads, need in reserves
                          if heads <= 4 or not desktop or ((windows_small_head8 or windows_int8_full or windows_int8_long)
@@ -1916,7 +1690,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
                 no_weights_room = min(no_weights_room, commit_limit)
             # The route's peak was measured at 243 frames; longer requests must also fit the activation table's
             # four-head figure (measured with the residual and the outputs on the card, as this route keeps them).
-            if effective_tokens is None or activation_bytes(4, effective_tokens) > no_weights_room:
+            if effective_tokens is None or _vram().activation(4, effective_tokens) > no_weights_room:
                 no_weights_route = False
         if ((selected is None or outputs_would_leave_gpu) and no_weights_route
                 and no_weights_room >= SMALL_NO_WEIGHTS_PEAK + small_adjustment):
@@ -2051,7 +1825,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
             # was an FP8 surcharge absorbed by that path's larger estimate.
             # Windows has its own measurement (INT8_GPU_OUTPUT_PEAKS_WINDOWS)
             # and keeps the FP8-derived estimate wherever that one is lower.
-            need = int8_gpu_output_need(effective_tokens, windows=desktop, full_tail=lora, below_measured=desktop)
+            need = _vram().int8_output(effective_tokens, windows=desktop, full_tail=lora, below_measured=desktop)
             if desktop:
                 need = min(fp8_residual_need + GPU_ATTENTION_OUTPUT_BYTES, need or float('inf'))
             cpu_outputs = gpu_budget < need
@@ -2062,7 +1836,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
                     # lower FP8-derived estimate kept below its first token
                     # count. Never with the outputs in host memory: eight
                     # heads there measured eight times slower.
-                    wider = (max(reserve, int8_gpu_output_need(effective_tokens, windows=True))
+                    wider = (max(reserve, _vram().int8_output(effective_tokens, windows=True))
                              + int(WINDOWS_INT8_HEAD8_EXTRA * effective_tokens / WINDOWS_INT8_HEAD8_TOKENS))
                     if hardware.architecture == 'ampere':
                         wider += int(WINDOWS_INT8_HEAD8_AMPERE_EXTRA * effective_tokens / WINDOWS_INT8_HEAD8_TOKENS)
@@ -2100,7 +1874,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
             # The old linear geometry discount may undercut the measured
             # token table at intermediate canvases. Residency must fund that
             # difference instead of spending the smaller OS reserve.
-            reserve = max(reserve, activation_bytes(head, effective_tokens))
+            reserve = max(reserve, _vram().activation(head, effective_tokens))
         # Residency comes last because it buys under 1% here: measured H2D
         # weight traffic is 6.78 s of 878 s sampling, and block 45 on mapped
         # weights ran no slower than block 5 on pinned weights. It still
@@ -2122,20 +1896,20 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
     if not small:
         # One measured requirement for the group in use, so the block count is
         # continuous across the band edges rather than restarting at each.
-        card_blocks = int((gpu_budget - activation_bytes(head, effective_tokens)) / block_bytes)
+        card_blocks = int((gpu_budget - _vram().activation(head, effective_tokens)) / block_bytes)
         resident = max(0, min(RESIDENT_VRAM_CEILING, card_blocks))
         # The card holds every block with the activations to spare: keeping them
         # all there costs no host copy and no locked pages, and the sampling
         # latents come out the same (measured at 1280x704, 96 GB).
         # Windows keeps its own margin: the display can take card memory mid-run.
         whole_stack = (hardware.system != 'Windows' and
-                       gpu_budget - activation_bytes(head, effective_tokens) - WHOLE_STACK_MARGIN >= 50 * block_bytes)
+                       gpu_budget - _vram().activation(head, effective_tokens) - WHOLE_STACK_MARGIN >= 50 * block_bytes)
         # The pinned subset below keeps the size sixteen heads give it: a
         # wider group's activations come out of the same budget, and a lower
         # count here would only lock more host memory, which no run measured.
         if head > 16:
             pinned_like = max(0, min(RESIDENT_VRAM_CEILING,
-                                     int((gpu_budget - activation_bytes(16, effective_tokens)) / block_bytes)))
+                                     int((gpu_budget - _vram().activation(16, effective_tokens)) / block_bytes)))
     # Placement alone is numerically neutral. Scale the activation allowance
     # with the actual token count before spending memory on resident weights.
     # The small staging path is anchored to the complete 243-frame Ada run;
@@ -2160,9 +1934,9 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
         # FF stash. In addition, crediting a shorter geometry against its old
         # 345-frame anchor added five blocks to a request that already OOMed.
         # Budget the current execution path before host placement is planned.
-        windows_workspace = windows_gpu_output_workspace(effective_tokens, prefetch=prefetch, ff_stash=not int8,
+        windows_workspace = _vram().windows_workspace(effective_tokens, prefetch=prefetch, ff_stash=not int8,
                                                          small_canvas=True)
-        windows_workspace += max(0, activation_bytes(head, effective_tokens) - activation_bytes(8, effective_tokens))
+        windows_workspace += max(0, _vram().activation(head, effective_tokens) - _vram().activation(8, effective_tokens))
         if prefetch and gpu_budget < 14 * GiB:
             # Saving a transfer slot must not turn fully retained host weights
             # into per-step disk reads. Compare both placements, including the
@@ -2183,7 +1957,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
         # tensor had, and a Windows card that fragments could not hand it out.
         # The workspace curves of the 12 and 16 GB cards were fitted to measured peaks, which already hold that
         # tensor; only the larger cards, which have no such fit, reserve it separately.
-        statistics = (linear_statistics_bytes(head, effective_tokens) if gpu_budget > WINDOWS_STATISTICS_RESERVE_FROM
+        statistics = (_vram().linear_statistics(head, effective_tokens) if gpu_budget > WINDOWS_STATISTICS_RESERVE_FROM
                       and hardware.architecture not in UNIFIED_MEMORY_ARCHITECTURES else 0)
         resident = min(resident, max(0, int((gpu_budget - windows_workspace - statistics) / block_bytes)))
         # Do not enable FF recomputation merely to retain all host mappings.
@@ -2211,7 +1985,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
             # Windows (INT8_GPU_OUTPUT_PEAKS_WINDOWS): 1920x1088x362 peaked at
             # 11.27 GiB reserved, where outputs in host memory pinned another
             # 6 GiB of RAM for a slower step.
-            gpu_need = int8_gpu_output_need(effective_tokens, windows=True, full_tail=lora) if int8 else None
+            gpu_need = _vram().int8_output(effective_tokens, windows=True, full_tail=lora) if int8 else None
             cpu_outputs = gpu_need is None or gpu_budget < gpu_need
             prefetch = False
             # Do not immediately spend the saved activation space on weights.

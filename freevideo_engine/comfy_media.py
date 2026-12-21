@@ -52,7 +52,8 @@ def continued(exported, notes=None, voice=False):
     reference pictures; pre-encoded conditioning, clips and sound are left out, except a sound used
     as is, which every part plays its own range of. Frame images only take the room the reference
     limit leaves: one that does not fit is left out. notes gets a line for each thing used or left
-    out; voice says the opening voice was asked for, which also needs room."""
+    out; voice says the opening voice was asked for, which also needs room. A part asked for a voice keeps
+    the one reference sound it still carries: the voice it speaks with (chain_runner.voice_part)."""
     media = (exported or {}).get('media') or {}
     kept = {key: value for key, value in media.items()
             if key not in ('first', 'last', 'middle', 'references', 'conditioning_info')}
@@ -62,8 +63,11 @@ def continued(exported, notes=None, voice=False):
     room = max(0, MAX_REFERENCES - len(pictures) - len(original))
     keyframes, left = keyframes[:room], keyframes[room:]
     candidates = [_plain(row) for row in pictures] + [{'kind': 'image', 'path': media[name]} for name in keyframes]
-    if candidates or original:
-        kept['references'] = candidates + original
+    sounds = [row for row in media.get('references', []) if row.get('kind') == 'audio' and row not in original]
+    spoken = ([_plain(row) for row in sounds]
+              if voice and not original and len(sounds) == 1 and len(candidates) < MAX_REFERENCES else [])
+    if candidates or original or spoken:
+        kept['references'] = candidates + original + spoken
     lines = [continued_note(keyframes)]
     if left:
         lines.append('The limit is %d references, so the %s frame%s not used.' % (
@@ -72,7 +76,8 @@ def continued(exported, notes=None, voice=False):
         lines.append('The limit is %d references, so Voice reference is not used.' % MAX_REFERENCES)
     if media.get('middle'):
         lines.append('A continued part does not use middle frames.')
-    if any(row.get('kind') != 'image' and row not in original for row in media.get('references', [])) \
+    if any(row.get('kind') != 'image' and row not in original and not (spoken and row in sounds)
+           for row in media.get('references', [])) \
             or media.get('conditioning_info') \
             or (exported or {}).get('conditioning'):
         lines.append('A continued part uses picture references only. Video, audio and pre-encoded inputs are skipped.')

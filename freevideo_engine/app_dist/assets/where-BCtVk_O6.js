@@ -1,1 +1,0 @@
-export{Bn as goTo,Vn as placeOf,Hn as placeWord}from"./opening-DZGvXDqU.js";
