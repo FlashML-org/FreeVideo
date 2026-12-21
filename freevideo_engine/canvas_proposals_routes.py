@@ -68,6 +68,36 @@ def register(server=None, *, ops=None):
     async def waiting(request, body):
         return reply(await asyncio.to_thread(ops.waiting, request.match_info['id']))
 
+    # What the assistant did for one sentence, and that sentence taken back or made again as one step. `turn` is
+    # '<conversation>.<message seq>' of the person's message. Only a page decides this; the Agent API has no such route.
+    @routes.get(PREFIX + '/canvases/{id}/turns/{turn}')
+    @guarded(False)
+    async def turn(request, body):
+        return reply(await asyncio.to_thread(ops.turn, request.match_info['id'], request.match_info['turn']))
+
+    def turn_step(redo):
+        async def handler(request, body):
+            return reply(await asyncio.to_thread(lambda: ops.step_turn(
+                request.match_info['id'], request.match_info['turn'], body.get('key'), by=by(request), redo=redo)))
+        return handler
+    routes.post(PREFIX + '/canvases/{id}/turns/{turn}/undo')(guarded(True)(turn_step(False)))
+    routes.post(PREFIX + '/canvases/{id}/turns/{turn}/redo')(guarded(True)(turn_step(True)))
+
+    # Stop on a join card, whoever asked for the join: the page's own joins stop by themselves, an assistant's here.
+    @routes.post(PREFIX + '/canvases/{id}/joins/{card}/stop')
+    @guarded(True)
+    async def stop_join(request, body):
+        return reply(dict(stopped=await asyncio.to_thread(ops.joins.stop_cards, request.match_info['id'], [request.match_info['card']])))
+
+    # The cards the person is dragging, typing in or has open: an assistant's change to them waits.
+    @routes.post(PREFIX + '/canvases/{id}/hands')
+    @guarded(True)
+    async def hands(request, body):
+        return reply(await asyncio.to_thread(ops.hold, request.match_info['id'], by(request), body.get('cards'), body.get('ttl_s', 10)))
+
+    from .agent import canvas_tidy
+    canvas_tidy.page_routes(routes, guarded, reply, ops, PREFIX, by)       # the page's laid-out places for a tidy the assistant asked for
+
     @routes.post(PREFIX + '/canvases/{id}/keep')
     @guarded(True)
     async def keep(request, body):

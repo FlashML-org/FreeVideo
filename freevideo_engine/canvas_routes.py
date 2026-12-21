@@ -74,8 +74,9 @@ class Canvases:
         Every writer (the page routes, the Agent's routes, the built-in assistant) goes through here, so each page
         hears the same message whoever made the change. A replayed change was heard the first time."""
         if not result.get('replayed'):
+            turn = canvas_store.TURN.get()      # the sentence an assistant works on; a person's own change has none
             self.publish(canvas, dict(type='ops', revision=result['revision'], key=result['key'], by=result['by'], kind=kind,
-                                      ops=operations, patches=result['patches']))
+                                      ops=operations, patches=result['patches'], **(dict(turn=turn) if turn else {})))
         return dict(revision=result['revision'], applied=True, replayed=result.get('replayed', False), patches=result['patches'])
 
     def publish(self, canvas, message):

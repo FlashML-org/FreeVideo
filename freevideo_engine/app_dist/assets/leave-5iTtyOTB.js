@@ -1,0 +1,1 @@
+import{Gu as e,Tu as t}from"./opening-Bsj-35GR.js";var n=t;function r(t,r,i=n){e()?r():(t(),setTimeout(r,i))}export{r as t};

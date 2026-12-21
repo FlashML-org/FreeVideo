@@ -23,8 +23,8 @@ export const TUTORIAL_CHAPTERS = [
             settings: {},
         },
         limits: {
-            zh: ['首次生成需要加载模型，用时较长；之后会更快。', '每张显卡同一时间处理一个请求，其余请求在队列中等待。'],
-            en: ['The first run loads the models and takes longer. Later runs are faster.', 'Each graphics card runs one request at a time, and the others wait in the queue.'],
+            zh: ['首次生成需要加载模型，用时较长；之后会更快。', '每张显卡同一时间处理一个请求，其余请求在队列中等待。', '生成时电脑不会自动休眠；用笔记本时请接通电源，不要合上盖子。'],
+            en: ['The first run loads the models and takes longer. Later runs are faster.', 'Each graphics card runs one request at a time, and the others wait in the queue.', 'The computer does not go to sleep by itself while generating. On a laptop, keep it plugged in and the lid open.'],
         },
     },
     {
@@ -701,26 +701,26 @@ export const TUTORIAL_CHAPTERS = [
             en: ['Choose "Autopilot" at the top.', 'On the "Connect an assistant" card, choose the button to copy the connection details and paste them to the assistant you use.', 'When it shows "Assistant connected" or the assistant\'s name, describe the video under "Tell the assistant…", for example "Make a 1-minute vertical short film: a day in a coffee shop".', 'Choose "Send". The assistant generates and edits it. Choose "Stop" at any time, and "Open" or "Edit" when it finishes.', 'In the chat list, choose "More" next to a chat, then "Rename" to change its name.'],
         },
         limits: {
-            zh: ['需要先连接助手，未连接时只显示连接说明。', '镜头越多，用时越长。', '助手开拍整部片前、重拍耗时较长时是否先询问，可在“设置”的“AI 助手”中选择。'],
-            en: ['An assistant must be connected first. Until then only the connection card is shown.', 'More shots take longer.', 'Whether the assistant asks before starting a film or a long reshoot is set under "AI assistant" in Settings.'],
+            zh: ['需要先连接助手，未连接时只显示连接说明。', '镜头越多，用时越长。', '默认直接开拍，不会先询问。希望开拍整部片前、重拍耗时较长时先询问，可在“设置”的“助手”中打开。'],
+            en: ['An assistant must be connected first. Until then only the connection card is shown.', 'More shots take longer.', 'By default the assistant starts without asking. To be asked before a film or a long reshoot, turn it on under "Assistant" in Settings.'],
         },
     },
     {
         id: 'drama-outline',
         title: {zh: '短剧的大纲和站位', en: 'The outline and staging of a short drama'},
-        summary: {zh: '开拍前，确认卡片上列出助手写好的大纲；需要修改时先不拍，在对话中说明要改什么。', en: 'Before shooting, the confirmation card lists the outline the assistant wrote. To change it, choose not to start yet and say what to change in the chat.'},
+        summary: {zh: '助手先在对话中写出大纲，然后直接开拍；需要修改时，随时在对话中说明要改什么。', en: 'The assistant writes the outline in the chat and then starts shooting. To change it, say what to change in the chat at any time.'},
         media: {
             type: 'image',
             src: {zh: 'drama-outline-1.webp', en: 'drama-outline-2.webp'},
-            alt: {zh: 'AI 全自动：开拍确认卡片上的大纲和“开始”“先不”按钮已用红框标出。', en: 'Autopilot, with the outline on the confirmation card and the "Start" and "Not now" buttons outlined in red.'},
+            alt: {zh: 'AI 全自动：对话中的大纲和正在生成的镜头上的“停止”已用红框标出。', en: 'Autopilot, with the outline in the chat and "Stop" on the shot being made outlined in red.'},
         },
         steps: {
-            zh: ['在“AI 全自动”中连接助手，说明想拍的短剧，例如“做一条 1 分钟的竖屏短剧：守塔人收到妹妹的求救信”。', '助手先写一页大纲，每拍一行；再按场写好站位，即每个人在画面中的位置、坐或站、朝向和机位，并用在这一场的每个镜头中。', '开拍前，对话中出现确认卡片：上方是尺寸、时长和预计用时，下方按顺序列出大纲的各拍。超过 8 拍时只显示前 7 拍，点“另外 N 拍”可展开。', '满意时点“开始”；需要修改时点“先不”，再在对话中说明要改哪一拍，助手改好后会再次询问。'],
-            en: ['Connect an assistant in Autopilot and describe the short drama, for example "Make a 1-minute vertical short drama: a lighthouse keeper gets a letter from her sister asking for help".', 'The assistant first writes a one-page outline, one line per beat. It then sets the staging of each scene, that is where each person is in the picture, sitting or standing, which way they face and where the camera is, and uses it in every shot of that scene.', 'Before shooting, a confirmation card appears in the chat: the size, length and estimated time at the top, and the beats of the outline in order below. With more than 8 beats only the first 7 are shown; choose "N more" to see the rest.', 'Choose "Start" if it is right. To change it, choose "Not now" and say in the chat which beat to change. The assistant asks again once it is revised.'],
+            zh: ['在“AI 全自动”中连接助手，说明想拍的短剧，例如“做一条 1 分钟的竖屏短剧：守塔人收到妹妹的求救信”。', '助手先写一页大纲，每拍一行；再按场写好站位，即每个人在画面中的位置、坐或站、朝向和机位，并用在这一场的每个镜头中。', '大纲写好后显示在对话中，助手随即开拍，不需要确认。', '需要修改时，在对话中说明要改哪一拍；想先停下来，点“停止”。'],
+            en: ['Connect an assistant in Autopilot and describe the short drama, for example "Make a 1-minute vertical short drama: a lighthouse keeper gets a letter from her sister asking for help".', 'The assistant first writes a one-page outline, one line per beat. It then sets the staging of each scene, that is where each person is in the picture, sitting or standing, which way they face and where the camera is, and uses it in every shot of that scene.', 'The outline appears in the chat when it is written, and the assistant starts shooting without waiting for a confirmation.', 'To change it, say in the chat which beat to change. To pause first, choose "Stop".'],
         },
         limits: {
-            zh: ['在“设置”的“AI 助手”中取消“助手开拍整部片前先询问”后，不再出现确认卡片，助手直接开拍。', '助手没有写大纲时，卡片上只有尺寸、时长和预计用时。'],
-            en: ['With "Ask before the assistant starts a film" turned off under "AI assistant" in Settings, no card appears and the assistant starts at once.', 'When the assistant wrote no outline, the card shows only the size, length and estimated time.'],
+            zh: ['希望开拍前先看大纲再决定，可在“设置”的“助手”中打开“助手开拍整部片前先询问”：开拍前会出现确认卡片，列出大纲、尺寸、时长和预计用时。超过 8 拍时只显示前 7 拍，点“另外 N 拍”可展开。', '助手没有写大纲时，卡片上只有尺寸、时长和预计用时。'],
+            en: ['To check the outline before shooting, turn on "Ask before the assistant starts a film" under "Assistant" in Settings: a card then lists the outline, size, length and estimated time before it starts. With more than 8 beats only the first 7 are shown; choose "N more" to see the rest.', 'When the assistant wrote no outline, the card shows only the size, length and estimated time.'],
         },
     },
     {

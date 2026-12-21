@@ -75,7 +75,8 @@ def image_reference(port, relative):
 
 
 USER_STOP_NEXT = ('The user stopped this job on the page, and the page already shows it as stopped. Send no message '
-                  'about it, and do not retry or resume it unless they ask. Wait for what they say next.')
+                  'about it, and do not retry or resume it unless they ask. What is finished is kept. Do not leave: now wait '
+                  'for what they say next (GET /freevideo/agent/v1/inbox?wait=50; MCP: freevideo_wait without id).')
 
 
 def user_stop_notice(row):
@@ -2168,12 +2169,20 @@ class Jobs:
     def active(self):
         return [r for r in self.rows() if r['status'] in ACTIVE]
 
+    def moving(self):
+        """Whether something of this queue runs, or starts by itself: not what the person holds back, nor what waits for a
+        model to arrive (its download is work of its own). A job behind another one counts through that one."""
+        def waits(row):
+            return (self.paused or self.holds and row.get('held') is True or row.get('waiting_for') == ['model']
+                    or any(self.jobs[name]['status'] in ACTIVE for name in row.get('depends_on', ()) if name in self.jobs))
+        return any(row['status'] != 'waiting' or row.get('_dispatching') or not waits(row) for row in self.active())
+
     def stop_session(self, session):
         """The user stopped a work session: cancel its agent jobs and pause its films. Returns what was stopped."""
         stopped = dict(jobs=[], dramas=[])
         for row in [r for r in self.active() if r.get('session') == session]:
             try:
-                self.cancel(row['id'])
+                self.cancel(row['id'], by='user')
                 stopped['jobs'].append(row['id'])
             except (KeyError, JobError):
                 pass
@@ -2309,7 +2318,8 @@ class Jobs:
                         self.poll_vlm(row)
                     if row['status'] in ACTIVE:
                         generation_ahead |= kind == 'generate' and local
-                        vlm_ahead |= kind in GPU_KINDS
+                        # Music that is still fetching its model (an hour on a slow line) is not on the GPU yet.
+                        vlm_ahead |= kind in GPU_KINDS and row.get('_phase') != 'downloading'
                     continue
                 if self.parent_refused(row):
                     continue
@@ -2935,6 +2945,10 @@ class Jobs:
                           refine_hint='Submit {"refine_from": "%s"} for the full-resolution second pass' % row['id'])
         if isinstance(summary.get('upscale_route'), str):
             result['upscale_route'] = summary['upscale_route']
+        if isinstance(summary.get('level_note'), str):
+            result['level_note'] = summary['level_note']
+            from ..fast_fallback import SENTENCES
+            result['level_message'] = SENTENCES.get(summary['level_note'])
         return result
 
     def saved_video(self, relative):

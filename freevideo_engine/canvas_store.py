@@ -13,6 +13,7 @@ revision intact.
 """
 from __future__ import annotations
 
+import contextvars
 from copy import deepcopy
 import hashlib
 import json
@@ -75,9 +76,18 @@ OWN_NAME = ('showcase',)   # canvases the page names itself ("My works" in its l
 UNDO_DEPTH = 200
 
 
+# The person's sentence an assistant is working on, '<conversation>.<message number>', while it changes a canvas for it
+# (agent/canvas.py sets it): every change made meanwhile, and the versions its runs add, belong to that sentence, which
+# undo_turn takes back as one step. None for a person's own changes.
+TURN = contextvars.ContextVar('freevideo_canvas_turn', default=None)
+TURN_NAME = re.compile(r'^[A-Za-z0-9_-]{1,64}\.[0-9]{1,12}$')
+# A finished job's version becoming its saved work: nobody's change, whoever's request happened to write it down.
+SAVED_KEY = 'server.job.'
+
+
 class CanvasError(Exception):
     """code: not_found, stale_revision, invalid, idempotency_conflict, too_large, nothing_to_undo, undo_blocked,
-    link_refused (with reason unknown_card, self_link or cycle)."""
+    link_refused (with reason unknown_card, self_link or cycle), in_use (`cards`: those the person has in hand)."""
 
     def __init__(self, code, message='', *, path=None, revision=None, reason=None, dropped=None):
         super().__init__(message or code)
@@ -511,6 +521,75 @@ def _link(value, path, change):
 
 
 # Applying operations ------------------------------------------------------------------------------------------
+PLACED = ('rect', 'z')       # where a card stands on the canvas, not what it holds
+
+
+def _jobs(document):
+    return {version['ref'][4:] for card in document['cards'].values() for version in card.get('versions') or ()
+            if str(version.get('ref')).startswith('job:')}
+
+
+def _turn_back(document, start, end, others):
+    """The patches that take a sentence's changes back (CanvasStore._turn_net) from `document`, and the cards that stay as
+    they are because someone else changed them since: (patches, [card id]).
+
+    A card someone changed stays whole, with the links the sentence gave it to cards that stay too. Groups are put back
+    one by one, so a group the person made or changed since is still theirs and only loses the cards that go. Where a
+    card stands is not its content: a card that was only moved or raised since goes back like the others, and one that
+    stays keeps the place it was given."""
+    start, end = dict(start), dict(end)
+    for entry in others:
+        now, old = (_value(document, *entry), end[entry]) if entry[0] == 'cards' else (None, None)
+        if not now or not old or any(now.get(name) != old.get(name) for name in set(now) | set(old) if name not in PLACED):
+            continue
+        if start[entry] is not None:
+            start[entry] = dict(start[entry], **{name: now[name] for name in PLACED if name in now and now[name] != old.get(name)})
+        end[entry] = now
+    held = {entry for entry in others if _value(document, *entry) != end[entry]}
+    cards = document['cards']
+    segments = ('segments', None)
+    if segments in start:
+        held.discard(segments)
+        left = {segment['id']: set(segment['cards']) for segment in end[segments] or []}
+        for segment in document['segments']:
+            # A card the person put in a group is one they have used since.
+            held |= {('cards', card) for card in segment['cards'] if card not in left.get(segment['id'], ()) and ('cards', card) in start}
+    else:
+        held |= {('cards', card) for segment in document['segments'] for card in segment['cards']
+                 if ('cards', card) in start and start['cards', card] is None}
+    going = {identity for (area, identity), old in start.items() if area == 'cards' and old is None and (area, identity) not in held}
+    for (area, identity), old in start.items():
+        link = end[area, identity]
+        if area == 'links' and old is None and link is not None:
+            ends = {link['from']['card'], link['to']['card']}
+            if ends <= set(cards) and not ends & going and any(('cards', card) in held for card in ends):
+                held.add((area, identity))
+    grouped = document['segments']
+    if segments in start:
+        before = {segment['id']: segment for segment in start[segments] or []}
+        after = {segment['id']: segment for segment in end[segments] or []}
+        grouped = []
+        for segment in document['segments']:
+            if segment != after.get(segment['id']):
+                grouped.append(segment)                          # changed since, or never the sentence's: theirs
+            elif segment['id'] in before:
+                grouped.append(before[segment['id']])
+        there = {segment['id'] for segment in document['segments']}
+        grouped += [segment for identity, segment in before.items() if identity not in after and identity not in there]
+    without = lambda gone: [dict(segment, cards=[card for card in segment['cards'] if not gone(card)]) for segment in grouped]
+    entries = [entry for entry in start if entry != segments]
+    as_patches = lambda values: [dict(area=area, id=identity, value=values[area, identity]) for area, identity in entries]
+    patches, skipped = _step_back(dict(document, segments=without(going.__contains__)), as_patches(start), as_patches(end), held)
+    there = set(cards)
+    for patch in patches:
+        if patch['area'] == 'cards':
+            (there.discard if patch['value'] is None else there.add)(patch['id'])
+    final = without(lambda card: card not in there)
+    if final != document['segments']:
+        patches.append(dict(area='segments', id=None, value=final))
+    return patches, sorted({item['id'] for item in skipped if item['area'] == 'cards' and item['id'] in cards})
+
+
 class _Change:
     """Applies operations to a copy of the document and keeps each replaced top-level value for undo."""
 
@@ -848,7 +927,7 @@ SPENT = 'Later changes made everything this step changed different; it was dropp
 TOGETHER = ('versions', 'current')
 
 
-def _step_back(document, start, end):
+def _step_back(document, start, end, held=frozenset()):
     """The patches that take `document` from a change's `end` state back to its `start` (undo), or forward (redo, with the
     two swapped), and what they leave as it is now: (patches, skipped). Nothing a later change made is erased.
 
@@ -857,14 +936,17 @@ def _step_back(document, start, end):
     count as one field. Any other entry goes back only while it is still as the change left it. A card and its entry in
     the recently removed cards go back together or not at all, and so do a card's versions and the versions the change
     put in or took out of the recently removed versions. A link goes back only to cards that are there afterwards, and
-    the segments only when every card they name is. `skipped` names each entry that stayed ({area, id}) or each field
+    the segments only when every card they name is. An entry in `held` ({(area, id)}) stays as it is, whatever it holds.
+    `skipped` names each entry that stayed ({area, id}) or each field
     of a card that stayed ({area: 'cards', id, field})."""
     pairs = list(zip(start, end))
     plans = []
     for old, new in pairs:
         area, identity = new['area'], new['id']
         current = _value(document, area, identity)
-        if area == 'cards' and isinstance(old['value'], dict) and isinstance(new['value'], dict) and isinstance(current, dict):
+        if (area, identity) in held:
+            plans.append(dict(old=old, new=new, current=current, fields=None, back=False))
+        elif area == 'cards' and isinstance(old['value'], dict) and isinstance(new['value'], dict) and isinstance(current, dict):
             fields = {name for name in set(old['value']) | set(new['value']) if old['value'].get(name) != new['value'].get(name)}
             changed = {name for name in fields if current.get(name) != new['value'].get(name)}
             if changed & set(TOGETHER):
@@ -1022,6 +1104,12 @@ class CanvasStore:
             -- for cover_revision.
             CREATE TABLE IF NOT EXISTS canvas_meta (
                 canvas TEXT PRIMARY KEY, number INTEGER, deleted_at REAL, cover TEXT, cover_revision INTEGER);
+            -- Which sentence of the person's an assistant's change was made for (TURN), and the steps that took the
+            -- sentence's changes back or made them again; kind: change, undo or redo. A table of its own, as above.
+            CREATE TABLE IF NOT EXISTS turns (
+                canvas TEXT NOT NULL, revision INTEGER NOT NULL, turn TEXT NOT NULL, kind TEXT NOT NULL,
+                PRIMARY KEY (canvas, revision, turn));
+            CREATE INDEX IF NOT EXISTS turns_by_name ON turns (canvas, turn, revision);
         ''')
 
     def close(self):
@@ -1160,7 +1248,7 @@ class CanvasStore:
             self.db.execute('BEGIN IMMEDIATE')
             try:
                 for table, column in (('canvases', 'id'), ('operations', 'canvas'), ('snapshots', 'canvas'),
-                                      ('spent', 'canvas'), ('canvas_meta', 'canvas')):
+                                      ('spent', 'canvas'), ('canvas_meta', 'canvas'), ('turns', 'canvas')):
                     self.db.execute(f'DELETE FROM {table} WHERE {column} = ?', (identity,))
                 self.db.execute('COMMIT')
             except BaseException:
@@ -1462,7 +1550,7 @@ class CanvasStore:
             raise CanvasError('idempotency_conflict', 'This key was already used for a different change.')
         return dict(revision=row[1], key=key, by=row[2], patches=json.loads(row[3]), replayed=True)
 
-    def _commit(self, identity, revision, change, key, digest, kind, by, operations, now, target=None):
+    def _commit(self, identity, revision, change, key, digest, kind, by, operations, now, target=None, turn=None):
         document = change.document
         cutoff = now - TRASH_DAYS * 86400
         for area in ('trash', 'trash_versions'):
@@ -1480,7 +1568,17 @@ class CanvasStore:
             # A new change ends what its author's redo could bring back.
             self.db.execute("UPDATE operations SET undone = 2 WHERE canvas = ? AND kind = 'change' AND undone = 1 AND by IS ?",
                             (identity, by))
+        turn = turn if turn is not None else TURN.get() if kind == 'change' and not key.startswith(SAVED_KEY) else None
+        if turn is not None:
+            self.db.execute('INSERT INTO turns VALUES (?, ?, ?, ?)', (identity, new, turn, kind))
+            if kind != 'change' and TURN.get() not in (None, turn):
+                # An assistant took an earlier sentence back for this one: it is also something this one did.
+                self.db.execute('INSERT INTO turns VALUES (?, ?, ?, ?)', (identity, new, TURN.get(), 'change'))
         self.db.execute('DELETE FROM operations WHERE canvas = ? AND revision <= ?', (identity, new - KEEP_OPERATIONS))
+        # A sentence is forgotten with its last change: while one is left, the missing first ones say it is too old to undo.
+        self.db.execute('DELETE FROM turns WHERE canvas = ? AND revision <= ? AND turn NOT IN '
+                        '(SELECT turn FROM turns WHERE canvas = ? AND revision > ?)',
+                        (identity, new - KEEP_OPERATIONS, identity, new - KEEP_OPERATIONS))
         self.db.execute('DELETE FROM spent WHERE canvas = ? AND revision <= ?', (identity, new - KEEP_OPERATIONS))
         self._snapshots(identity, new, text, now, len(document['cards']))
         self.parsed[identity] = (new, document)
@@ -1504,6 +1602,132 @@ class CanvasStore:
             self.db.execute('INSERT OR REPLACE INTO snapshots VALUES (?, ?, ?, ?, ?, ?)', (identity, revision, 'daily', now, text, cards))
         self.db.execute("DELETE FROM snapshots WHERE canvas = ? AND kind = 'daily' AND at < ?",
                         (identity, now - KEEP_DAILY_DAYS * 86400))
+
+    # One sentence to an assistant, taken back whole ---------------------------------------------------------------
+    def _turn_rows(self, identity, turn):
+        if not isinstance(turn, str) or not TURN_NAME.match(turn):
+            raise _invalid('/turn', 'a conversation and the number of the message in it, such as s1.12')
+        return self.db.execute('SELECT revision, kind FROM turns WHERE canvas = ? AND turn = ? ORDER BY revision',
+                               (identity, turn)).fetchall()
+
+    @staticmethod
+    def _turn_step(rows, redo):
+        """The revisions the next undo (or redo) of a sentence takes back: its changes since it was last undone or made
+        again, with the step that made it again; for redo, the undo itself. Empty when there is nothing to do."""
+        marks = [index for index, (_, kind) in enumerate(rows) if kind != 'change']
+        last = marks[-1] if marks else -1
+        if redo:
+            return [rows[last][0]] if marks and last == len(rows) - 1 and rows[last][1] == 'undo' else []
+        return [revision for revision, kind in rows[last if marks and rows[last][1] == 'redo' else last + 1:]]
+
+    def _turn_net(self, identity, revision, members):
+        """What `members` (revisions) did together: ({entry: value before}, {entry: value they left}, entries someone else
+        changed since), an entry being (area, id); None when the log no longer reaches back to the first of them."""
+        rows = self.db.execute('SELECT revision, key, by, inverse, after FROM operations WHERE canvas = ? AND revision >= ? '
+                               'ORDER BY revision', (identity, members[0])).fetchall()
+        if len(rows) != revision - members[0] + 1:
+            return None
+        chosen, start, end, others = set(members), {}, {}, set()
+        for number, key, by, inverse, after in rows:
+            ours, saved = number in chosen, by == 'server' and key.startswith(SAVED_KEY)
+            for old, new in zip(json.loads(inverse), json.loads(after)):
+                entry = (new['area'], new['id'])
+                if entry not in start:
+                    if ours:
+                        start[entry], end[entry] = old['value'], new['value']
+                elif not ours and not saved:
+                    others.add(entry)
+                elif entry not in others:
+                    # A second change of ours, or a finished version becoming its saved work.
+                    end[entry] = new['value']
+        return start, end, others
+
+    def turns(self, identity, session):
+        """The messages of one conversation that changed this canvas, newest first, by their number."""
+        with self.lock:
+            rows = self.db.execute('SELECT DISTINCT turn FROM turns WHERE canvas = ?', (identity,)).fetchall()
+        found = [turn.rpartition('.') for turn, in rows]
+        return sorted((int(number) for name, _, number in found if name == session), reverse=True)
+
+    def turn(self, identity, turn):
+        """What an assistant did to the canvas for one sentence: {turn, state, added, changed, removed, ran, undo, redo}.
+
+        state: none (nothing yet), done or undone. added, changed, removed and ran are card ids, net: a card added and
+        removed again for the same sentence is in none of them. They are null when the log no longer reaches back so
+        far; undo and redo say whether that step can be made now."""
+        with self.lock:
+            revision, _ = self._document(identity)
+            rows = self._turn_rows(identity, turn)
+            changes = [number for number, kind in rows if kind == 'change']
+            back, again = self._turn_step(rows, False), self._turn_step(rows, True)
+            net = self._turn_net(identity, revision, changes) if changes else ({}, {}, set())
+        answer = dict(turn=turn, state='none' if not changes else 'undone' if again else 'done', added=None, changed=None,
+                      removed=None, ran=None, undo=bool(back) and net is not None, redo=bool(again) and net is not None)
+        if net is None:
+            return answer
+        start, end, _ = net
+        cards = {entry[1]: (start[entry], end[entry]) for entry in start if entry[0] == 'cards'}
+        versions = lambda card: {item['id'] for item in card['versions']} if card else set()
+        settled = lambda card: {name: value for name, value in card.items() if name not in TOGETHER}
+        answer.update(added=[card for card, (old, new) in cards.items() if old is None and new is not None],
+                      removed=[card for card, (old, new) in cards.items() if old is not None and new is None],
+                      changed=[card for card, (old, new) in cards.items() if old and new and settled(old) != settled(new)],
+                      ran=[card for card, (old, new) in cards.items() if new and versions(new) - versions(old)])
+        return answer
+
+    def undo_turn(self, identity, turn, key, *, by=None):
+        """Take back everything an assistant changed for one sentence, as one step. A card someone else changed since stays
+        as it is now, whole. Returns apply's answer with `kept`, the ids of those cards, and `gone`, the jobs whose versions
+        went (absent when the same key was sent before). It needs no revision: what it may
+        take back is worked out against the canvas as it is now."""
+        return self._take_turn(identity, turn, key, by, redo=False)
+
+    def redo_turn(self, identity, turn, key, *, by=None):
+        """Make what undo_turn took back again, under the same rule."""
+        return self._take_turn(identity, turn, key, by, redo=True)
+
+    def _take_turn(self, identity, turn, key, by, *, redo):
+        if not isinstance(key, str) or not KEY.match(key):
+            raise _invalid('/key', 'an idempotency key of 1-128 letters, digits, ., :, - or _')
+        kind = 'redo' if redo else 'undo'
+        digest = _digest(dict(step=kind, turn=turn))
+        with self.lock:
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                replay = self._replay(identity, key, digest)
+                if replay is not None:
+                    row = self.db.execute('SELECT operations FROM operations WHERE canvas = ? AND key = ?', (identity, key)).fetchone()
+                    self.db.execute('ROLLBACK')
+                    return dict(replay, kept=json.loads(row[0])[0]['kept'])
+                revision, document = self._document(identity)
+                members = self._turn_step(self._turn_rows(identity, turn), redo)
+                if not members:
+                    raise CanvasError('nothing_to_undo', 'There is nothing to redo.' if redo else 'There is nothing to undo.')
+                net = self._turn_net(identity, revision, members)
+                if net is None:
+                    raise CanvasError('undo_blocked', 'It is too long ago to be taken back.', reason='too_old', revision=revision)
+                patches, kept = _turn_back(document, *net)
+                making = _jobs(document)
+                if not patches:
+                    raise CanvasError('undo_blocked', SPENT, reason='changed_since', revision=revision)
+                change = _Change(document, self.clock())
+
+                def work():
+                    for patch in patches:
+                        change.patch(patch)
+                    if any(patch['area'] == 'links' for patch in patches) and not _acyclic(change.document):
+                        raise CanvasError('undo_blocked', 'Later links would make a card depend on itself.', reason='cycle',
+                                          revision=revision)
+                    result = self._commit(identity, revision, change, key, digest, kind, by, [dict(op=kind, turn=turn, kept=kept)],
+                                          change.now, turn=turn)
+                    self._record(lambda: self.db.execute('COMMIT'), result['patches'])
+                    self._note_held(identity, result)
+                    return dict(result, kept=kept, gone=sorted(making - _jobs(change.document)))
+                return self._change(identity, change, work)
+            except BaseException:
+                if self.db.in_transaction:
+                    self.db.execute('ROLLBACK')
+                raise
 
     def undo(self, identity, base_revision, key, *, by=None, revision=None):
         """Take back the author's newest change, or (`revision`) that one of theirs, leaving their later ones."""

@@ -23,6 +23,7 @@ def kernel32():
         'Thread32Next': (BOOL, [HANDLE, C.c_void_p]),
         'OpenThread': (HANDLE, [DWORD, BOOL, DWORD]),
         'ResumeThread': (DWORD, [HANDLE]),
+        'GetThreadTimes': (BOOL, [HANDLE, C.c_void_p, C.c_void_p, C.c_void_p, C.c_void_p]),
         'GetProcessIoCounters': (BOOL, [HANDLE, C.c_void_p]),
         'GetProcessTimes': (BOOL, [HANDLE, C.c_void_p, C.c_void_p, C.c_void_p, C.c_void_p]),
         'GlobalMemoryStatusEx': (BOOL, [C.c_void_p]),
@@ -199,8 +200,8 @@ class ThreadEntry(C.Structure):
                 ('base_priority', C.c_long), ('delta_priority', C.c_long), ('flags', DWORD)]
 
 
-def resume_suspended(pid):
-    """Resume the one initial thread of a process created with CREATE_SUSPENDED."""
+def thread_ids(pid):
+    """The threads of process `pid`, in the order Windows lists them (the order they were made in)."""
     lib = kernel32()
     snapshot = lib.CreateToolhelp32Snapshot(4, 0)  # TH32CS_SNAPTHREAD
     if snapshot == C.c_void_p(-1).value:
@@ -216,15 +217,44 @@ def resume_suspended(pid):
             more = lib.Thread32Next(snapshot, C.byref(entry))
     finally:
         lib.CloseHandle(snapshot)
-    # A process that has not run yet has exactly its initial thread.
-    if len(threads) != 1:
-        raise OSError('Expected one suspended thread in process %d, found %d' % (pid, len(threads)))
-    thread = checked(lib.OpenThread(0x0002, False, threads[0]))  # THREAD_SUSPEND_RESUME
+    return threads
+
+
+def thread_created(tid):
+    """When a thread was made (100 ns since 1601), or None when it cannot be read or has ended."""
+    lib = kernel32()
+    thread = lib.OpenThread(0x0800, False, tid)  # THREAD_QUERY_LIMITED_INFORMATION
+    if not thread:
+        return None
+    try:
+        times = [QWORD() for _ in range(4)]
+        return times[0].value if lib.GetThreadTimes(thread, *(C.byref(t) for t in times)) else None
+    finally:
+        lib.CloseHandle(thread)
+
+
+def resume_suspended(pid):
+    """Resume the initial thread of a process created with CREATE_SUSPENDED; how many threads the process had.
+
+    Such a process has run nothing yet, so more than one thread means that another program (an overlay, security
+    software) put its own in. Those are its business and stay as they are; ours is the one Windows made with the
+    process, the earliest (the clock can read the same for several: then the first listed)."""
+    lib = kernel32()
+    threads = thread_ids(pid)
+    if not threads:
+        raise OSError('No thread was found in the new process %d' % pid)
+    first = threads[0]
+    if len(threads) > 1:
+        made = [(created, place) for place, created in enumerate(map(thread_created, threads)) if created is not None]
+        if made:
+            first = threads[min(made)[1]]
+    thread = checked(lib.OpenThread(0x0002, False, first))  # THREAD_SUSPEND_RESUME
     try:
         if lib.ResumeThread(thread) == 0xFFFFFFFF:
             raise C.WinError(C.get_last_error())
     finally:
         lib.CloseHandle(thread)
+    return len(threads)
 
 
 class ProcessCounters(C.Structure):

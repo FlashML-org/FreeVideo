@@ -218,6 +218,8 @@ class PortableController(Controller):
                     self.child = processes.popen(command, env=launch_view.environment_view(portable.environment(self.root, self.bundle), view),
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8',
                         start_new_session=True, supervise=True)
+                if processes.start_note(self.child):
+                    log.write(processes.start_note(self.child) + '\n')
                 for line in self.child.stdout:
                     line = launch_view.line_back(line, view)
                     log.write(plain_text(line)); log.flush()

@@ -1173,7 +1173,7 @@ class Session:
             # An installation with MiniMax H3 Image alone adds the video model: its model step opens with
             # MiniMax H3 Video chosen. "Check & continue" plans it, and the review downloads only once accepted;
             # files already there are kept.
-            if not self.can_repair():
+            if self.open_offline_models() or not self.can_repair():
                 return
             self.remember(self.selected, persist=False)
             if self.installed_machine().get('video_model') is not False:
@@ -1188,6 +1188,11 @@ class Session:
             # The Models page installs models into the installation in use (CEO 12-18: the first install sets up the
             # environment alone): downloaded, taken from the model folders added there, or from imported offline
             # packages. It is planned as the model step's "Check & continue" plans it, and reviewed before anything downloads.
+            if self.open_offline_models():
+                if self.form['offline_models'] or self.form['model_dirs']:
+                    self.import_retry = ('prepare',)
+                    self.prepare_offline()
+                return
             if not self.can_repair():
                 self.explain_busy()
                 return
@@ -1310,6 +1315,13 @@ class Session:
             if self.form['new_comfy'] and self.field_error.get('key') == 'destination':
                 raise ValueError(self.field_error.get('message') or self.t('Choose a valid installation folder first.', '请先选择有效的安装位置。'))
             installed_files.chosen(self.form['destination']) if self.form['new_comfy'] else installed_files.existing(self.form['comfy'])
+            if self.environment_alone():
+                # As the automatic first install: the environment, and FreeVideo opens. Models come later, or with the
+                # model packages imported together with it, which keep the model step.
+                self.persist()
+                self.import_retry = ('prepare',)
+                self.prepare_offline()
+                return
             if self.start_mode():
                 # The first install sets up the environment alone and FreeVideo opens (CEO 12-18): no model step. Models are
                 # installed later from the Models page (download, offline packages, existing folders) or where the app needs one.
@@ -1398,9 +1410,45 @@ class Session:
     def can_repair(self):
         """An installed engine this launcher can check and reinstall again."""
         return (bool(self.selected) and getattr(self.controller, 'fixed_environment', False) is not True
-                and not (self.controller.busy or self.importer.busy or self.cleaner.busy or self.archives_busy or self.closing
-                         or self.engine_updating or self.upgrade.active or self.model_switch
-                         or self.background_download_busy()))
+                and not self.busy_with_files())
+
+    def busy_with_files(self):
+        """A task that reads or changes the installation is running."""
+        return bool(self.controller.busy or self.importer.busy or self.cleaner.busy or self.archives_busy or self.closing
+                    or self.engine_updating or self.upgrade.active or self.model_switch or self.background_download_busy())
+
+    def environment_alone(self):
+        """A first installation from the environment package with no model package and no model folder chosen."""
+        f = self.form
+        if not (f['new_comfy'] and f['environment_method'] == 'manual' and f['offline_runtime'] and f['model_method'] == 'manual'
+                and not f['offline_models'] and not f['model_dirs']):
+            return False
+        return not (io_path(f['offline_runtime']) / 'portable.json').exists()
+
+    def can_add_video(self):
+        """The video model can be added now: by a check of the installation, or, in one from offline packages (which is
+        never checked or repaired), by its own model step."""
+        return self.can_repair() or self.can_add_offline_video()
+
+    def can_add_offline_video(self):
+        return bool(self.selected and getattr(self.controller, 'fixed_environment', False) is True and not self.bundled
+                    and self.offline_installation() is not None and self.video_missing() and not self.busy_with_files())
+
+    def open_offline_models(self):
+        """Open the model step of an installation from an environment package alone. "Check & continue" there assembles
+        it again with the models (downloaded, or from packages and folders); every start reads that record, so a model
+        added any other way would be gone after a restart. Whether the step was opened."""
+        if not self.can_add_offline_video():
+            return False
+        self.edit('environment_method', 'manual')
+        if not self.form['offline_models'] and not self.form['model_dirs']:
+            self.edit('model_method', 'auto')   # nothing imported yet: downloading is what goes on without another step
+        self.form['install_model'] = 'video'
+        self.repair_request = None
+        self.persist()
+        self.page = 'models'
+        self.attention += 1
+        return True
 
     def repair_unavailable(self):
         """Why Repair is missing: it appears once a task ends, never in an offline
@@ -3720,7 +3768,7 @@ class Session:
             if abs(time.time() - at) >= 60:
                 self.add_video_seen = at
             # A busy launcher, or an installation review on screen, takes the click once it is free again.
-            elif self.can_repair() and self.page != 'progress':
+            elif self.can_add_video() and self.page != 'progress':
                 self.add_video_seen = at
                 self.action('add-video', False)
 
@@ -4399,11 +4447,11 @@ class Session:
                                model_list=launcher_models.model_list(self, image_pack, prompt_model),
             prompt_model=prompt_model, bytes_per_second=speed,
             disk=disk, decimal_sizes=True, zh=self.chinese(), ui_language=self.ui_language(), **self.language_view(),
-            form=dict(self.form), start_mode=self.start_mode(), first_start=self.first_start(), first_models=self.first_start('models'), env_only_steps=bool(self.first_use_run or self.first_use_installing() or self.first_use_failure()),
+            form=dict(self.form), start_mode=self.start_mode(), first_start=self.first_start(), first_models=self.first_start('models'), environment_alone=self.page == 'comfy' and self.environment_alone(), env_only_steps=bool((self.page == 'comfy' and self.environment_alone()) or self.first_use_run or self.first_use_installing() or self.first_use_failure()),
             model_choice=self.model_choice(), image_only=self.image_only_choice(),
             image_installed=self.installed_machine().get('video_model') is False,
             image_models_installed=self.image_models_installed(),
-            video_missing=self.page == 'launcher' and self.video_missing(), can_add_video=self.can_repair(),
+            video_missing=self.page == 'launcher' and self.video_missing(), can_add_video=self.can_add_video(),
             page=self.page, status=('review' if offline_review else self.importer.state['status'] if offline_progress
                                     else row.get('status', 'idle')), busy=busy, working=working,
             action_notice=self.t(*ACTION_COPY[self.action_notice]) if self.action_notice else '',

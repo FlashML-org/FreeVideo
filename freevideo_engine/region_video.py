@@ -296,7 +296,7 @@ def _pictures(path):
     from .continuation_tail import _picture
     with av.open(str(path)) as container:
         for frame in container.decode(video=0):
-            yield _picture(frame)
+            yield _picture(frame, container.streams.video[0].sample_aspect_ratio)
 
 
 def compose(drawn, region, pictures, masks, total, output, kept=None):

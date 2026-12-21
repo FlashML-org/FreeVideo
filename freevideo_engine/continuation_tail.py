@@ -16,6 +16,8 @@ from pathlib import Path
 
 from .continuation import (LATENT_FRAMES, MISSING, OVERLAP_FRAMES, SIZE_MISMATCH, audio_origin, validate_frames,
                            validate_path)
+from .editor_frames import orientation, shown_size, turned
+from .hdr_frames import sdr
 from .video_rate import stream_rate
 
 
@@ -35,8 +37,18 @@ def _fit(image, width, height):
     return image if image.size == (width, height) else image.resize((width, height), Image.Resampling.LANCZOS)
 
 
-def _picture(frame):
-    """The frame as an RGB image.
+def _picture(frame, pixel=None):
+    """The frame as an RGB image, as a player shows it (upright, and square where `pixel` says its pixels are not)."""
+    image, size = _colours(frame), shown_size(frame, pixel)
+    if any(orientation(frame)):
+        import numpy as np
+        from PIL import Image
+        image = Image.fromarray(np.ascontiguousarray(turned(np.asarray(image), frame)))
+    return _fit(image, *size)
+
+
+def _colours(frame):
+    """The frame as an RGB image, as it is saved.
 
     The decoder library's own conversion comes out about 1/255 darker than the picture that was saved,
     which would show as a step where the next part begins. An 8-bit 4:2:0 frame of the usual range is
@@ -44,6 +56,9 @@ def _picture(frame):
     """
     import numpy as np
     from PIL import Image
+    size, frame = (frame.width, frame.height), sdr(frame)
+    if (frame.width, frame.height) != size:
+        return frame.to_image().convert('RGB').resize(size)
     if frame.format.name != 'yuv420p' or getattr(frame.color_range, 'value', frame.color_range) not in (0, 1):
         return frame.to_image().convert('RGB')
     y, cb, cr = frame.reformat(format='yuv444p', interpolation='BICUBIC').to_ndarray().astype(np.float32)
@@ -77,7 +92,7 @@ def _admit(count, rate, width, height, canvas):
 def check(video_path, canvas):
     """Whether the ending of this video can be encoded for `canvas`; a ValueError says why not.
 
-    Reads the file's packets and decodes nothing, so a caller can ask before it queues a run.
+    Reads the file's packets and decodes one frame (which says how it is turned), so a caller can ask before it queues a run.
     """
     import av
     try:
@@ -86,7 +101,10 @@ def check(video_path, canvas):
                 raise ValueError(UNREADABLE)
             stream = container.streams.video[0]
             count = sum(1 for packet in container.demux(stream) if packet.size)
-            return _admit(count, _rate(stream), stream.width or 0, stream.height or 0, canvas)
+            container.seek(0)
+            first = next(container.decode(stream), None)
+            size = shown_size(first, stream.sample_aspect_ratio) if first else (stream.width or 0, stream.height or 0)
+            return _admit(count, _rate(stream), *size, canvas)
     except (av.FFmpegError, OSError) as error:
         raise ValueError(UNREADABLE) from error
 
@@ -118,19 +136,20 @@ def read(video_path, canvas, first, directory):
                 raise ValueError(UNREADABLE)
             rate = _rate(container.streams.video[0])
             kept, count = deque(maxlen=math.ceil(OVERLAP_FRAMES * rate / FPS) + 2), 0
+            pixel = container.streams.video[0].sample_aspect_ratio
             for frame in container.decode(video=0):
                 kept.append(frame)
                 count += 1
             if not count:
                 raise ValueError(UNREADABLE)
-            frames = _admit(count, rate, kept[-1].width, kept[-1].height, canvas)
+            frames = _admit(count, rate, *shown_size(kept[-1], pixel), canvas)
             oldest = count - len(kept)
             if abs(rate - FPS) <= .01:
                 picked = range(count - OVERLAP_FRAMES, count)
             else:
                 picked = [min(count - 1, max(oldest, round((frames - OVERLAP_FRAMES + index) * rate / FPS)))
                           for index in range(OVERLAP_FRAMES)]
-            images = [_picture(kept[index - oldest]) for index in picked]
+            images = [_picture(kept[index - oldest], pixel) for index in picked]
             del kept
         sound = _sound(video_path, count / rate)
     except (av.FFmpegError, OSError) as error:

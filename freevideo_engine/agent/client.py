@@ -138,6 +138,8 @@ class Client:
             raise ApiError(0, 'no_token', 'The local token is unavailable.')
         url = self.relative_url(path) + ('?' + urllib.parse.urlencode(query) if query else '')
         data = encoded if encoded is not None else None if body is None else json.dumps(body).encode()
+        if timeout is None and query and query.get('wait'):
+            timeout = max(self.timeout, float(query['wait']) + 10)       # an answer the server holds back that long
         headers = {'Authorization': 'Bearer ' + self.token, 'X-FreeVideo-Client': self.name}
         headers.update(getattr(self.call_headers, 'value', None) or {})
         if data is not None:

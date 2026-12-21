@@ -1,1 +1,0 @@
-export{Hr as productVersion}from"./opening-D5dboi1U.js";

@@ -18,6 +18,7 @@ import uuid
 
 from . import backends, pack
 from ..disk_space import ran_out
+from ..keep_awake import awake_for
 from ..prompt_vlm.service import Worker
 
 OUTPUT = 'freevideo-dubbing'
@@ -208,7 +209,7 @@ class Service:
             self.report = {}
             self.keep = keep
             self.folder = None
-            self.thread = threading.Thread(target=self.work, args=(root, machine, action, value),
+            self.thread = threading.Thread(target=awake_for('dubbing', self.work), args=(root, machine, action, value),
                                            name='freevideo-dubbing', daemon=True)
             self.thread.start()
         return dict(job=self.key)

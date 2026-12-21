@@ -417,31 +417,48 @@ def run(inputs, host):
     from .stopped_run import text_only
     exported_inputs.text_only = text_only(first, last, references, loras, conditioning, media)
     try:
-        output = comfy_bridge.generate(text, width, height, seconds, seed, output_root,
-            metadata=metadata.get('workflow', metadata), progress=progress, two_pass=two_pass,
-            prompt_rewrite_report=rewrite_report,
-            encoder_prewarm=prewarm, force_regenerate=force_regenerate,
-            base_steps=base_steps, refine_steps=refine_steps, comfy_metadata=graph,
-            preview=bool(preview), refine_from=refine_from or None,
-            interrupted=host.interrupted, release_models=release,
-            export_inputs=exported_inputs,
-            **options,
-            # Only a part that continues another can use it; other requests keep the existing bridge call.
-            **({'first_frame_reference': True} if first_frame_reference is True and options.get('continue_from') else {}),
-            **({'voice_reference': True} if voice_reference is True and options.get('continue_from') else {}),
-            **({'hide_tail': True} if hide_tail is True else {}),
-            **({'allow_empty_prompt': True} if allow_empty_prompt is True else {}),
-            **({'upscale_from': upscale_from} if upscale_from else {}),
-            **({'upscale_to': upscale_to} if frames_upscale else {}),
-            **({'region_edit': region} if region is not None else {}),
-            **step_cache_option(step_cache),
-            **upscale_option(upscale_factor),
-            **fast_mode_option(fast_mode),
-            **({'shown_estimate': shown_estimate} if shown_estimate else {}),
-            **({'requested_level': requested_level} if requested_level else {}),
-            # A part an earlier attempt stopped making goes on from its run folder (chain_runner keeps it).
-            **({'resume_run': chain['resume_run']} if chain is not None and chain.get('resume_run') else {}),
-            **({'report_extra': {'chain': report_fields(chain)}} if chain is not None else {}))
+        from . import fast_fallback
+        from .tiers import REFINE_STEPS, TIERS
+        light = TIERS['light']
+
+        def with_light(reason):
+            return lambda message: progress(dict(message, route_note=fast_fallback.notes(reason)[0]))
+
+        def once(reason=None):
+            return comfy_bridge.generate(text, width, height, seconds, seed, output_root,
+                metadata=metadata.get('workflow', metadata), progress=progress if reason is None else with_light(reason),
+                two_pass=two_pass if reason is None else light['two_pass'],
+                prompt_rewrite_report=rewrite_report,
+                encoder_prewarm=prewarm, force_regenerate=force_regenerate,
+                base_steps=base_steps if reason is None else light['steps'],
+                refine_steps=refine_steps if reason is None else REFINE_STEPS, comfy_metadata=graph,
+                preview=bool(preview), refine_from=refine_from or None,
+                interrupted=host.interrupted, release_models=release,
+                export_inputs=exported_inputs,
+                **options,
+                # Only a part that continues another can use it; other requests keep the existing bridge call.
+                **({'first_frame_reference': True} if first_frame_reference is True and options.get('continue_from') else {}),
+                **({'voice_reference': True} if voice_reference is True and options.get('continue_from') else {}),
+                **({'hide_tail': True} if hide_tail is True else {}),
+                **({'allow_empty_prompt': True} if allow_empty_prompt is True else {}),
+                **({'upscale_from': upscale_from} if upscale_from else {}),
+                **({'upscale_to': upscale_to} if frames_upscale else {}),
+                **({'region_edit': region} if region is not None else {}),
+                **step_cache_option(step_cache),
+                **upscale_option(upscale_factor),
+                **(fast_mode_option(fast_mode) if reason is None else {'after_fast': reason}),
+                **({'shown_estimate': shown_estimate} if shown_estimate and reason is None else {}),
+                **({'requested_level': requested_level} if requested_level and reason is None else {}),
+                # A part an earlier attempt stopped making goes on from its run folder (chain_runner keeps it).
+                **({'resume_run': chain['resume_run']} if chain is not None and chain.get('resume_run') else {}),
+                **({'report_extra': {'chain': report_fields(chain)}} if chain is not None else {}))
+        if fast_mode_option(fast_mode):
+            output, light_used = fast_fallback.make(once, cancelled=host.cancel_requested, queued=host.queued)
+        else:
+            try:
+                output, light_used = once(), None
+            finally:
+                fast_fallback.ROW.passed(host.queued())
         relative = output.relative_to(output_root)
         if not output.is_file():   # as ComfyUI's preview would have found, inside this try
             raise FileNotFoundError(output)
@@ -457,6 +474,8 @@ def run(inputs, host):
             summary['enhance_fallback'] = 'not_rewritten'
         if detailed_instead:
             summary['upscale_route'] = detailed_instead
+        if light_used:
+            summary['level_note'] = light_used
         from .comfy_progress import REPORTS
         known = REPORTS.tokens(output_root).get(relative.as_posix().removeprefix('FreeVideo/'))
         if known:
@@ -470,7 +489,7 @@ def run(inputs, host):
                       'phase': phase, 'overall': {'status': phase}})
         raise
     host.publish({'label': 'Reused previous result' if result_reused[0] else 'Video saved', 'phase': 'complete',
-                  **({'route_note': detailed_instead} if detailed_instead else {}),
+                  **({'route_note': detailed_instead or summary['level_note']} if detailed_instead or summary.get('level_note') else {}),
                   'overall': {'status': 'complete', 'fraction': 1.}, 'result': summary})
     host.chain_finished(chain, relative.as_posix(), result_report[0], measured.get('continuation'))
     from .encoder_prewarm import warm_target

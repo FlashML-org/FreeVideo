@@ -759,6 +759,10 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
                 cleaned['engine_exit'] = stopped
         except Exception:
             pass
+        after_fast = bridge.get('after_fast')
+        if isinstance(after_fast, str) and after_fast:
+            # The Fast level did not finish and this run made the video with Light: Fast's own failure, redacted.
+            cleaned['after_fast'] = redactor.text(after_fast[:4000], engine=True)
         fallback = multi_gpu_fallback(bridge.get('multi_gpu_fallback'))
         if fallback is not None:
             # The launcher started this ComfyUI for the multi-GPU queue, which could not start: why, as fixed words and counts.

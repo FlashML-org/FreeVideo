@@ -563,6 +563,15 @@ def page_service_command(selected, hostname, port):
     return command
 
 
+def page_service_install_environment(selected):
+    """What the page service needs to show and retry the first start's engine install (engine_install_routes.py). Passed in
+    the environment, not as arguments: a page service older than the launcher (components not updated yet) ignores
+    an unknown variable, and exits on an unknown argument."""
+    values = dict(FREEVIDEO_INSTALL_ENGINE=selected.get('engine'), FREEVIDEO_INSTALL_PYTHON=selected.get('install_python'),
+                  FREEVIDEO_INSTALL_SOURCE=selected.get('source'))
+    return {name: str(value) for name, value in values.items() if value}
+
+
 def node_target(root):
     parent = io_path(root) / 'custom_nodes'
     found = []
@@ -1108,6 +1117,9 @@ class Controller:
                                   exception=exception_details(error), denied=describe(error, roots),
                                   silent_exit=isinstance(error, SilentStartExit) or None,
                                   broken_code=isinstance(error, BrokenCodeExit) or None)
+        if operation in ('install', 'first_use'):
+            from .keep_awake import awake_for
+            work = awake_for('setup', work)
         self.thread = threading.Thread(target=work, daemon=True)
         self.thread.start()
 
@@ -1665,7 +1677,8 @@ class Controller:
         env.pop(BRIDGE, None)
         if self.update_bridge:
             env[BRIDGE] = str(self.update_bridge)
-        command = page_service_command(dict(selected, python=python), parsed.hostname, parsed.port or 80)
+        command = page_service_command(dict(selected, python=python, install_python=selected.get('python')), parsed.hostname, parsed.port or 80)
+        env.update(page_service_install_environment(dict(selected, install_python=selected.get('python'))))
         context = dict(environment='freevideo-managed' if managed else 'existing-comfyui', custom_nodes='none',
                        host='freevideo-pages')
         from .comfy_environment import configure_pages, drop_unwritable_ssl_keylog
@@ -1696,6 +1709,9 @@ class Controller:
             self.server_oom_kills = oom_baseline(server.pid)
             self.server_url = url
             self.server_address = selected['url']
+        # Not in the server's log: what stands there after the start counts as the service's own output.
+        if processes.start_note(server):
+            context = dict(context, start_note=processes.start_note(server))
         save(directory / 'launch.json', dict(command=command, pid=server.pid, root=selected['root'], url=url, **context))
         self.state = dict(self.state, task=dict(progress=dict(label='Starting FreeVideo', detail=''), log=plain(directory)))
         waiting_since = time.monotonic()

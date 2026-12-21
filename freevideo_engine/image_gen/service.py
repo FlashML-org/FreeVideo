@@ -548,7 +548,7 @@ class Service:
                     max_images=MAX_IMAGES, sizes=self.size_tiers(machine), install=self.pack_state(ready, problem),
                     face_box=True,
                     segment=dict(ready=bool(self.pack_checked(image_pack.ready, root, group='segment')[0]),
-                                 max_points=16, device='cpu',
+                                 max_points=16, device='cpu', bytes=sum(row['bytes'] for row in image_pack.rows(group='segment')),
                                  install=self.segment_installer.state() if self.segment_installer else None),
                     disk_free_bytes=self.disk_free(machine['model_root']),
                     bytes_per_second=None if ready else observed_speed(engine_root), history_trash=True, history_save=True,
@@ -603,6 +603,10 @@ class Service:
         mac = sys.platform == 'darwin'
         if not mac:
             self.forget_stale_shared_failure(root)
+        # Read before the installers' own states: a model whose turn comes meanwhile then says queued once more, not missing.
+        with self.mutex:
+            waiting = list(self.pack_queue)
+            active = self._active_pack()
         h3_ready, h3_problem = False, None
         if not mac:
             h3_ready, h3_problem = self.pack_checked(image_pack.ready, root, group=H3_GROUP)
@@ -615,9 +619,6 @@ class Service:
                       else self.outside_download(root, h3_status))
         qwen_state = None if qwen_ready else self.pack_state(False, qwen_problem)
         qwen_status = {} if qwen_ready or qwen_problem else image_pack.status(root)
-        with self.mutex:
-            waiting = list(self.pack_queue)
-            active = self._active_pack()
         h3_rows = image_pack.rows(group=H3_GROUP)
         queued = dict(state='queued', done=0, total=0, bytes_per_second=0)
         rows = [dict(id=image_model.H3, label='MiniMax H3 Image', available=not mac, ready=h3_ready,
@@ -632,7 +633,7 @@ class Service:
         if mac:
             rows[0]['unavailable_reason'] = 'platform'
         rows.append(dict(id=image_model.QWEN, label='Qwen-Image 2.1', available=True, ready=qwen_ready, max_images=MAX_IMAGES,
-                         downloading=qwen_downloading and not h3_active,
+                         downloading=qwen_downloading and not h3_active and image_model.QWEN not in waiting,
                          bytes_total=sum(row['bytes'] for row in image_pack.catalog()['groups']['image']),
                          bytes_done=(qwen_state or {}).get('done', 0), bytes_needed=qwen_status.get('remaining_bytes', 0),
                          checking=bool(qwen_status.get('checking')),
@@ -919,12 +920,15 @@ class Service:
                 self._paused_installer(target).continue_anyway()
             elif not self._pack_ready(target, root):
                 other = self._active_pack()
-                if other is not None and other != target:
+                # The lease is every pack's: held by a download made elsewhere (the music model's, the launcher's) this
+                # one waits its turn, as behind a picture model. Were it this very model, it is here when the turn comes.
+                held = other is None and image_pack.downloading(root, engine_root)
+                if other is not None and other != target or held:
                     self.pack_queue.append(target)
                     if self.pack_drain is None:
                         self.pack_drain = threading.Thread(target=self._drain_packs, daemon=True)
                         self.pack_drain.start()
-                elif not image_pack.downloading(root, engine_root):
+                else:
                     self._pack_installer(target, root, engine_root).start('install', background=True)
         return self.info()
 

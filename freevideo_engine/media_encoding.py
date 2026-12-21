@@ -329,12 +329,16 @@ def prepare(media, canvas, directory):
             ref_items.append({'type': 'image', 'data': torch.from_numpy(np.array(image)).float().div_(255)[None]})
         elif kind == 'video':
             import av
+            from .editor_frames import shown_pixels, shown_size
             with av.open(path) as container:
                 if not container.streams.video:
                     raise ValueError('Reference video has no video stream')
                 stream = container.streams.video[0]
-                width, height = reference_size(stream.width, stream.height, canvas)
                 length = clip_seconds(container, stream)
+                # As a player shows it: a phone held upright saves its picture lying, with a mark to turn it by.
+                first, pixel = next(container.decode(stream), None), stream.sample_aspect_ratio
+                width, height = reference_size(*(shown_size(first, pixel) if first else (stream.width, stream.height)), canvas)
+                del first
                 pixels = np.lib.format.open_memmap(target, mode='w+', dtype=np.uint8, shape=(limit, height, width, 3))
                 count = 0
                 previous = held = None
@@ -350,9 +354,9 @@ def prepare(media, canvas, directory):
                             longer = True
                             break
                         continue
-                    image = frame.reformat(width=width, height=height, format='rgb24').to_ndarray()
+                    image = shown_pixels(frame, size=(width, height))
                     if previous is None and held is not None:
-                        previous = held.reformat(width=width, height=height, format='rgb24').to_ndarray()
+                        previous = shown_pixels(held, size=(width, height))
                     # Explicit 24 fps reference normalization, independent of output geometry.
                     while count / 24. <= timestamp + 1e-6 and count < limit:
                         pixels[count] = image if previous is None or abs(count / 24. - timestamp) < .5 / fps else previous

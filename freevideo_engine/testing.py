@@ -23,7 +23,7 @@ from .monitoring import Monitor, save
 from .ram import ProcessMemory
 from .terminal_ui import TerminalUI, LogProgress
 from .validation import read_case_reports, validate_metrics, validate_artifacts
-from . import processes
+from . import network, processes
 from .system import (windows, system_memory, cpu_info, nvidia_smi, memory_peak, memory_sample,
                      inference_headroom, inference_memory_sample)
 
@@ -363,7 +363,9 @@ def provenance(machine, env):
                           ('nvidia_smi', [nvidia_smi(), '-q']),
                           ('engine_packages', [machine['python'], '-m', 'pip', 'freeze']),
                           ('encoder_packages', [machine['comfy_python'], '-m', 'pip', 'freeze'])]:
-        p = execution_paths.run(command, capture_output=True, text=True, env=env, timeout=30, encoding='utf-8', errors='replace')
+        p = execution_paths.run(command, capture_output=True, text=True, timeout=30,
+                                env=network.checkout_environment(PACKAGE.parent, env) if name.startswith('git_') else env,
+                                encoding='utf-8', errors='replace')
         result[name] = {'returncode': p.returncode, 'stdout': p.stdout, 'stderr': p.stderr}
     return result
 

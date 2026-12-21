@@ -274,9 +274,15 @@ def cache_key(prompt, media, canvas):
                              for row in value] if isinstance(value, list) else value['sha256']
             if key == 'references':
                 from .original_audio import identity as audio_identity
-                for row in identity[key]:
+                from .editor_frames import shown_mark
+                for row, source in zip(identity[key], value):
                     if row.get('original_audio'):
                         row['original_audio'] = audio_identity(row['original_audio'])
+                    if row.get('kind') == 'video' and not row.get('voice_only') and source.get('path'):
+                        # Such a video was once encoded as it is saved, lying on its side: that encoding is not used again.
+                        shown = shown_mark(source['path'])
+                        if shown:
+                            row['shown'] = shown
     return 'multimodal:' + json.dumps(identity, sort_keys=True, ensure_ascii=False)
 
 

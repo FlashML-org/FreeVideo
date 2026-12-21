@@ -19,6 +19,7 @@ https://github.com/user-attachments/assets/ecda7d0d-7fbe-4e0c-8c29-8f3315bafc15
 
 ## News
 
+- **2026-12-21** · **[v0.7.5](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.5): one sentence, one short film.** Tell AI on the canvas what you want: it writes the story, makes the shots and joins them. An AI assistant such as Claude Code or Codex has to be connected first.
 - **2026-12-18** · **[v0.7.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.0): Infinite canvas and a newly optimized standalone FreeVideo model scheduler.**
 - **2026-11-16** · **[v0.6.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.6.0): a new interface.** The interface was redesigned, every running and queued video and picture can be managed from any page, and privacy protection is stronger.
 - **2026-11-10** · **[v0.5.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.5.0): H3 Image.** Pictures up to 16 MP locally, from 8 GB of VRAM.
@@ -64,7 +65,7 @@ Community MiniMax H3 LoRAs can be added when generating. See [examples](docs/LoR
 
 **Security software:** FreeVideo.exe is code-signed. If security software blocks FreeVideo.exe or quarantines files in the FreeVideo folder, check that the SHA-256 of FreeVideo.exe matches the value on the release page, then restore the files and add the FreeVideo folder to the software's exclusion list.
 
-**Offline installation:** Download the model packages from [Quark](https://pan.quark.cn/s/c51235b84618) and the environment package from [ModelScope](https://modelscope.cn/models/BowenXue/FreeVideo-releases/tree/master/offline). On the setup page, choose **Offline install**, click **Next** and drag the ZIP files in without extracting them. A fully offline installation needs the four model packages (video model, text encoder, video & audio decoder, and sampling caches) and the environment package. After importing only the environment package, **Automatic download** can be chosen for the models. The audio reference cache is optional and is used only when a reference includes audio.
+**Offline installation:** Download the model packages from [Quark](https://pan.quark.cn/s/c51235b84618) and the environment package from [ModelScope](https://modelscope.cn/models/BowenXue/FreeVideo-releases/tree/master/offline). On the setup page, choose **Offline install**, click **Next** and drag the ZIP files in without extracting them. A fully offline installation needs the four model packages (video model, text encoder, video & audio decoder, and sampling caches) and the environment package. The environment package alone is also enough to install; the video model can then be downloaded or imported on the **Models** page. The audio reference cache is optional and is used only when a reference includes audio.
 
 **Removing FreeVideo:** Delete the install location folder and the launcher's data folder `%LOCALAPPDATA%\FreeVideo-launcher`. To remove everything, also delete the folder `%LOCALAPPDATA%\FreeVideo` and, in `Documents\FreeVideo`, the files `launcher.json` and `launcher.previous.json`.
 

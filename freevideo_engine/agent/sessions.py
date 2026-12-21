@@ -18,6 +18,7 @@ from .jobs import JobError
 from .spec import SpecError
 
 MAX_EVENT_BYTES = 16 * 1024
+STORY_BYTES, STORY_LINE = 12_000, 2000  # A film's outline in the chat: bytes of one message, characters of one line.
 MAX_LINE_TEXT = 8000  # Characters of a message's text in a line of the conversation file.
 MAX_LINE_TITLE = 120  # Characters of a conversation's name in a line of the file.
 
@@ -668,9 +669,22 @@ class Sessions:
             self._get(sid)
             return self._readers.get((sid, reader), self._initial_seq[sid])
 
+    def give_back(self, sid, reader, after):
+        """What unread() gave this reader after `after` never reached it: it is unread again."""
+        with self.lock:
+            self._get(sid)
+            self._readers[(sid, reader)] = min(after, self._readers.get((sid, reader), after))
+
     def stopped(self, sid) -> bool:
         with self.lock:
             return self._get(sid)['stopped']
+
+    def turn(self, sid) -> str | None:
+        """The message the user last wrote there, '<conversation>.<seq>': what the agent works on; None before the first."""
+        with self.lock:
+            self._get(sid)
+            said = self._turn.get(sid, (0, 0))[0]
+            return f'{sid}.{said}' if said else None
 
     def abandoned(self, sid) -> bool:
         """The user gave up on the turn they last spoke in, and has not spoken since."""
@@ -725,23 +739,47 @@ class Confirmations:
         self.lock = threading.Lock()
         self._used = set()
 
-    def settings(self) -> dict:
+    def _kept(self) -> dict:
+        """What the user set; nothing for a setting never changed."""
         try:
             value = json.loads(self.path.read_text('utf-8'))
             _check(schema.confirm_settings(), value)
         except (OSError, ValueError, SessionError):
             value = {}
-        return dict(schema.CONFIRM_DEFAULTS, **value)
+        return value
+
+    def settings(self) -> dict:
+        return dict(schema.CONFIRM_DEFAULTS, **self._kept())
 
     def update(self, values: dict) -> dict:
         _check(schema.confirm_settings(), values)
         with self.lock:
-            value = dict(self.settings(), **values)
+            value = dict(self._kept(), **values)   # only what was set: a default is never written down as a choice
             temporary = self.path.with_name('.' + self.path.name + '.tmp')
             temporary.parent.mkdir(parents=True, exist_ok=True)
             temporary.write_text(json.dumps(value), 'utf-8')
             os.replace(temporary, self.path)
-        return value
+        return dict(schema.CONFIRM_DEFAULTS, **value)
+
+    def story(self, sid, text):
+        """The outline of a film that started: in the chat, where nothing asked first (the question lists it otherwise).
+        A long one is several messages, a line never in two. The film is already being made: whatever fails here is only
+        logged, for a caller answered with an error would start the film again."""
+        try:
+            if self.settings()['start']:
+                return
+            parts = ['']
+            for line in text.split('\n'):
+                line = line if len(line) <= STORY_LINE else line[:STORY_LINE - 1] + '…'
+                more = parts[-1] + '\n' * bool(parts[-1]) + line
+                if parts[-1] and len(more.encode('utf-8')) > STORY_BYTES:
+                    parts.append(line)
+                else:
+                    parts[-1] = more
+            for part in parts:
+                self.sessions.append(sid, dict(type='message', text=part), by='agent')
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).warning('The outline of a film could not be put in its conversation', exc_info=True)
 
     def gate(self, action, *, by, estimate_seconds, refs, question, shape=None, beats=None):
         sid, digest = errors.SESSION.get(), errors.CONFIRM.get()

@@ -1,0 +1,1 @@
+export{Zn as goTo,Qn as placeOf,$n as placeWord}from"./opening-Bsj-35GR.js";

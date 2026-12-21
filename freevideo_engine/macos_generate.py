@@ -161,7 +161,7 @@ def _check_admission(admission, sampling):
 
 def run(args):
     from .macos_bootstrap import require_native, environment, inventory
-    from .macos_power import awake
+    from .sleep_guard import awake
     from .generate import child
     from .support_report import write as write_debug, code_identity
     from .two_pass import plan
@@ -283,6 +283,8 @@ def run(args):
         env = environment(data_root(), dict(os.environ, PYTHONUNBUFFERED='1', OMP_NUM_THREADS='2', MKL_NUM_THREADS='2'))
         with runtime_lock() as descriptor, awake() as idle_sleep_prevented:
             report['idle_sleep_prevented'] = idle_sleep_prevented
+            from .keep_awake import record
+            report['keep_awake'] = record()
             env[LOCK_ENV] = str(descriptor)
             def execute(value, name, module='freevideo_engine.macos_generate'):
                 request = artifacts / (name + '-request.json')

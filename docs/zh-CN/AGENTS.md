@@ -228,7 +228,7 @@ print(done['result']['video']['path'])
 
 ## 一次请求生成一部短剧
 
-开始拍摄时，应向用户说明预计总用时（`plan.estimate.seconds` 或 `progress.estimate_seconds`）；当 `over_budget` 提示累计用时超过预计的 1.5 倍，或本次重拍预计用时达到 600 秒时，再判断是否需要征询用户意见，没有预计时只说明当前工作、版数与镜头数及已用时间。拍摄记录中的 `progress` 提供已完成与总版数、已选定与总镜头数、正在生成的版的进度、最终拼接进度及扣除用户暂停后的已用秒数：取消或 stale 的版不计入总数，失败和中断的版计为已完成的尝试；整片 `fraction` 优先按预计用时加权，没有完整估计时退回工作项计数，任一版或拼接缺少本机匹配历史时预计与剩余秒数为 null，未变化的简短回复仅新增 `fraction` 与 `elapsed_seconds`。
+预计总用时在 `plan.estimate.seconds` 或 `progress.estimate_seconds` 里；`over_budget` 提示累计用时超过预计的 1.5 倍，或本次重拍预计用时达到 600 秒时，继续拍，不用问用户。用户问进度时，没有预计就只说明当前工作、版数与镜头数及已用时间。拍摄记录中的 `progress` 提供已完成与总版数、已选定与总镜头数、正在生成的版的进度、最终拼接进度及扣除用户暂停后的已用秒数：取消或 stale 的版不计入总数，失败和中断的版计为已完成的尝试；整片 `fraction` 优先按预计用时加权，没有完整估计时退回工作项计数，任一版或拼接缺少本机匹配历史时预计与剩余秒数为 null，未变化的简短回复仅新增 `fraction` 与 `elapsed_seconds`。
 
 短剧工具用于由多个镜头组成、每个镜头从几版里挑选的片子。只要一段视频（不论分几段）就用一次 `generate`；达到 30 秒或超过设备单次能力时自动接续、拼接。一条视频最多 8 段：接着已保存的视频生成时，那条视频已有的段数算在内，超出的请求会被拒绝，并给出还能生成的最长秒数；要先润色想法，先用 `enhance` 再 `generate`。
 
@@ -308,7 +308,7 @@ for shot in report['shots']:
 
 ## 人物库
 
-人物库保存人物卡和场景卡，所有片子都可以复用。拍摄之前先定演员：先查人物库，用用户点名的卡或明显匹配的卡（拿不准就问用户）；都不合适时才新建，用户给了照片就用照片，没给就生成参考图。开拍前用一句话告诉用户谁演谁。自己建的卡保留下来，以后的片子还能用。
+人物库保存人物卡和场景卡，所有片子都可以复用。拍摄之前先定演员：先查人物库，用用户点名的卡或明显匹配的卡（拿不准就用最接近的一张，并说明用了哪张）；都不合适时才新建，用户给了照片就用照片，没给就生成参考图。开拍前用一句话告诉用户谁演谁。自己建的卡保留下来，以后的片子还能用。
 
 一张卡有 `id`（`c` 加 12 位十六进制）、`kind`（`character`、`setting` 或 `prop`）、`name`、`description`（一句英文，会写进提示词）、最多六张 `images`（`{media, label}`，label 为 `front`、`three_quarter`、`side`、`back`、`face`、`sheet` 或 `other`），可选的 `voice`（`{media, start, end}`，2 到 15 秒），以及可选的 `loras`（最多 32 项 `{name, strength, enabled}`，即这张卡的图片生成用过的图片 LoRA，强度 -100 到 100，默认 1，由卡片窗口填写和显示）。图片和声音的写法与任务的 media 相同：上传得到的 `file`、任务或已保存视频的某一帧 `frame`，MCP 和命令行还可以用本地 `path`。服务会把它们复制到自己的输入目录，返回 `{file, url}`；卡里不会出现本机路径。
 
@@ -320,7 +320,7 @@ for shot in report['shots']:
 ./freevideo agent cast generate c0123456789ab --face true
 ```
 
-`origin`（`user`、`agent` 或 `builtin`）、`made_for`、`used_by`、`by`、`revision` 和 `edited_by_user` 由服务填写，请求里带上会被拒绝。每次修改都要带上读到的版本号（`revision` 或 `If-Match`）；版本不一致返回 `stale_revision`，`error.card` 是当前的卡，在它上面重做修改再发。用户改过的字段（`edited_by_user` 里的 name、description、images、voice）agent 不能改，会返回 `changed_by_user`，保留用户的版本。agent 只能删除自己建的、用户没改过、也没有未完成的片子在用的卡；否则返回 `not_allowed` 或 `card_in_use`，应先问用户。删除的卡移到 `<任务目录>/cast/.deleted/`，输入文件保留。写操作接受 `ref` 或 `Idempotency-Key`。列表返回 `{cards, total}`，每行带一个 `thumbnail` 引用，可按 `q`、`kind`、`origin`、`production` 过滤。MCP 工具 `freevideo_cast_create`、`_list`、`_get`、`_update`、`_delete`、`_generate` 执行同样的操作。创作面板的人物库页面走 `/freevideo/agent/cast...`，需要页面会话，代表用户操作。
+`origin`（`user`、`agent` 或 `builtin`）、`made_for`、`used_by`、`by`、`revision` 和 `edited_by_user` 由服务填写，请求里带上会被拒绝。每次修改都要带上读到的版本号（`revision` 或 `If-Match`）；版本不一致返回 `stale_revision`，`error.card` 是当前的卡，在它上面重做修改再发。用户改过的字段（`edited_by_user` 里的 name、description、images、voice）agent 不能改，会返回 `changed_by_user`，保留用户的版本。agent 只能删除自己建的、用户没改过、也没有未完成的片子在用的卡；否则返回 `not_allowed` 或 `card_in_use`，这时保留这张卡并说明。删除的卡移到 `<任务目录>/cast/.deleted/`，输入文件保留。写操作接受 `ref` 或 `Idempotency-Key`。列表返回 `{cards, total}`，每行带一个 `thumbnail` 引用，可按 `q`、`kind`、`origin`、`production` 过滤。MCP 工具 `freevideo_cast_create`、`_list`、`_get`、`_update`、`_delete`、`_generate` 执行同样的操作。创作面板的人物库页面走 `/freevideo/agent/cast...`，需要页面会话，代表用户操作。
 
 `POST P/cast/{id}/generate` 为没有用户图片的卡生成参考图。它提交一个普通的生成任务（同样排队，可用 `POST P/jobs/{id}/cancel` 取消）：人物站在纯色背景前，从正面慢慢转到背面；`face: true` 再加一段面部近景。返回 `{job, jobs, card}`，卡上显示 `generating: {job, face_job, replace, at, by}`；生成期间再调用返回 `already_generating`，`error.job` 是正在跑的任务。任务结束后，卡上加入转身每一段里最清楚的一帧（跳过糊帧和开头结尾），标为 `front`、`three_quarter`、`side`、`back`，带 `label_guess: true`（面部近景标 `face`），每张记 `from_job`，版本号加一；`generated` 记下任务、种子和提示词版本，每次调用换新种子。新图默认填空位；`replace: true` 时替换不是用户加的图。任务进行中用户改了图，或者用户改过图的卡由 agent 发起生成，新图放进 `candidates`（最多六张），用 `PATCH` 挪进 `images`。失败或取消时卡上记 `generate_error`（片子读不了是 `clip_unreadable`，片子里没有清楚的帧是 `no_sharp_frame`），原有的图不变。
 
@@ -505,10 +505,10 @@ MCP 工具：`freevideo_image_create`、`freevideo_image_read`、`freevideo_imag
 接入后先在那里用一句话介绍自己，然后一直等收件：收到话就去做，做完把回复作为留言发到同一条会话，再接着等。
 这期间你提交的任务会连同进度和成片出现在对话里。没有新消息（`"again": true`）不是结束：接着再等，用户还可能说话时不要结束这一轮回复。用命令行工具时，每次等待单独发一条命令，超时设到 60 秒以上，返回后接着发下一条。
 
-有些操作要等用户同意：开拍一部片子，以及预计要五分钟以上的重拍（用户可以在 FreeVideo 里改这两项，
-见 `GET P/confirmations`）。这样的调用不改动任何东西，返回 409 `needs_confirmation`，
+默认什么都不用等用户同意：直接开始，一直做到用户要的全部完成。用户可以在 FreeVideo 里打开“开拍前先询问”和“重拍耗时较长时先询问”
+（`GET P/confirmations` 可以看到打开了哪些）。只有打开后，这样的调用才不改动任何东西，返回 409 `needs_confirmation`，
 `details` 里是确认的 ID，问题会出现在会话里。用不带 `id` 的 `freevideo_wait` 等用户回答，
-同意后原样再发同一个调用（`ref` 可以换）。收到 `declined_by_user` 时不要再发，改计划或问用户。
+同意后原样再发同一个调用（`ref` 可以换）。收到 `declined_by_user` 时不要再发，用一句话说明没有开始，等用户的下一条消息。
 
 MCP：`freevideo_session_create`、`freevideo_sessions`、`freevideo_session_events`、
 `freevideo_session_post`（留言或计划）。命令行：
@@ -563,7 +563,7 @@ agent 任务运行时以及结束后 30 分钟内，创作面板顶部会显示 
 
 用户消息可带 `attachments: [{name, original_name, width, height}]`，默认当参考图。
 按用户的话把 `name` 直接用于 `media.references`（例如 `{"references": ["<64hex>.png"]}`）、
-`media.first` 或 `media.last`；拿不准用途时问一句。有附件时 `text` 可以为空串。
+`media.first` 或 `media.last`；拿不准用途时就当参考图，并用一句话说明。有附件时 `text` 可以为空串。
 附件随会话保存，页面 `GET /freevideo/agent/chat`、会话 JSON/SSE 事件、inbox、
 MCP `freevideo_session_events` / `freevideo_wait` 和 CLI `sessions events` 返回同样的附件字段。
 

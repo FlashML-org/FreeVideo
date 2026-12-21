@@ -4,6 +4,7 @@ from pathlib import Path
 import threading
 import time
 
+from ..keep_awake import awake_for
 from ..locking import runtime_lock
 from . import assets
 
@@ -47,7 +48,7 @@ class Installer:
             self.stop = threading.Event()
             self.samples.clear()
             self.value = dict(state='running', done=0, total=0, reason=None)
-            self.thread = threading.Thread(target=self._run, args=(self.stop,), daemon=True)
+            self.thread = threading.Thread(target=awake_for('download', self._run), args=(self.stop,), daemon=True)
             self.thread.start()
 
     def cancel(self):

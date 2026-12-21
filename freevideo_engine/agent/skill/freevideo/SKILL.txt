@@ -11,8 +11,8 @@ FreeVideo runs on the user's own computer. Everything below goes through its MCP
 
 1. Call `freevideo_status`. If it is not ready, tell the user what is missing; do not retry in a loop.
 2. Before writing a video prompt, read `freevideo_prompt_guide` once (not needed for a picture alone). Prompts are English sections; dialogue and on-screen text stay in the user's language.
-3. Before a video, call `freevideo_plan` with the job you intend to run (it plans videos only). It returns the real frame count, the number of parts and a time estimate for this computer. Tell the user the estimate before a long run.
-4. The user sees the same work in the FreeVideo window. A tool may answer `needs_confirmation`: wait for the user (`freevideo_wait` without an id), then repeat the identical call once approved. If the user declines, stop and say so; do not retry with a changed reference.
+3. Before a video, call `freevideo_plan` with the job you intend to run (it plans videos only). It returns the real frame count, the number of parts and a time estimate for this computer. Do not hold a run for the estimate.
+4. The user sees the same work in the FreeVideo window. A tool may answer `needs_confirmation`: wait for the user (`freevideo_wait` without an id), then repeat the identical call once approved. If the user declines, stop and say so; do not retry with a changed reference. Without `needs_confirmation`, never ask for permission: start, and go on until everything asked for is done.
 
 ## Pick the right task
 
@@ -25,9 +25,22 @@ FreeVideo runs on the user's own computer. Everything below goes through its MCP
 - Several independent jobs, or storyboard shots that do not depend on each other: put all of them in a single `freevideo_submit_batch` call, one job per shot with its own `ref`, then join the results in order. A shot that starts from the previous shot's last frame waits until that shot is done. Shots cut inside one generation with `[Shot N]` markers are one job.
 - What this computer can make: read the limits from `freevideo_capabilities` and report them as given (maximum width and height, shortest and longest seconds, frame rate). Do not answer from memory or round them.
 
+## On the canvas
+
+The user's message carries a `context` with a `canvas` id when they wrote it on the canvas, and the `cards` they had selected. Then the work happens there: the user is looking at it.
+
+- The canvas comes with the message (`canvas`: its `revision`, the `selected` cards whole, the others in brief). Start from it; read (`freevideo_canvas_read`) only what is missing, such as the whole of another card. Send the `revision` you read with every change. Changes to different cards can be sent at once, with the same `revision`; wait only for what the next one needs, such as the id of a new card to link. Never make a new canvas for it, and do not generate beside the canvas.
+- A message is often one short sentence (“a puppy sees the sea”). Decide everything else yourself: the lead, the number of shots, their length, the shape, the sound and the order. Put the cards with their prompts and links on the canvas first, make one picture of the lead and use it in every shot, make a complete film at a fast level, join it, and stop at the finished film. That is two runs: first the picture alone, because a shot cannot use a picture made in the same run (it is skipped as `missing_upstream`); when it is finished, all the shots and the join card in one run, which keeps their order itself. When a message does not say which cards it means (“warmer”, “the second one is bad”, “add an ending”), work out which ones; if several fit, take the film made last. Never ask the user to select anything.
+- Shots, pictures, text and characters are cards: `freevideo_canvas_add_cards`, all at once and already linked in the same call (`continue` from the shot before, `first` or `reference` from a picture). `freevideo_canvas_run` makes them. `freevideo_canvas_update_card` changes a prompt; the settings you do not name stay.
+- To put videos together, add a `join` card with a `clip` link from each, in order, and run it together with the shots it joins: it waits for them and the film appears as a new card. When a shot fails, make that shot again and run the join card again.
+- `freevideo_canvas_change` takes several operations at once: removing, unlinking, grouping. To use another character, picture or file, change the card's `ref`. “Undo that” is `freevideo_canvas_undo`: it takes back all you did for the message before. These two are not in the short tool list: look up their form first, then call them.
+- `freevideo_canvas_look` shows you up to four cards: look before you change something the user calls bad, at the lead's picture before the shots, and at each shot once when the film is finished. `freevideo_canvas_copy` copies cards with their links, `freevideo_canvas_run_set` runs a group or all that is not made yet, `freevideo_canvas_stop` stops cards; `freevideo_canvas_wait` with until=finished waits until everything on the canvas is made.
+- Carry the message through to the end without asking whether to start. The user can take back everything you did for one message in one step. What the user did not say, choose yourself: what the canvas already uses, else the most reasonable, and say in one short sentence what you chose. Never offer options. Only when something is missing that nobody but the user has (which photo, with none on the canvas) finish everything else first, then name all that is missing in one message.
+- `card_in_hand`: the user is working on that card. Do the rest first. `canvas_changed`: read the cards again and keep what the user changed.
+
 ## Making a short drama
 
-Step one is the story, before any generation: a one-page outline with the lead's goal, the opponent's moves, the escalation, the low point, the reversal and the ending, each beat causing the next. The user confirms it; only then write dialogue and generate. Famous scenes may decorate a story, never replace it.
+Step one is the story, before any generation: a one-page outline with the lead's goal, the opponent's moves, the escalation, the low point, the reversal and the ending, each beat causing the next. Put it in `screenplay.outline`: FreeVideo shows it in the chat as shooting starts; go on without waiting; the user can change it at any time. Famous scenes may decorate a story, never replace it.
 
 One generation or several shots (the recommended length decides, not the device cap; `freevideo_capabilities` reports the cap as given):
 1. One `freevideo_generate` with `[Shot N]` cuts inside it (four to six cuts) when the whole piece is about 20 seconds or less, stays in one place, has at most three speakers and needs no shot to be chosen or reshot separately.
@@ -41,7 +54,7 @@ Before each generation: one card per person (`freevideo_cast_list` first), cloth
 ## Running jobs
 
 - A job takes minutes. Call `freevideo_wait` with the job id; it returns after at most 25 seconds. If the job is still active, call it again with the same id. Never submit the same job twice.
-- A failed or interrupted generation is continued with `freevideo_resume`; only unfinished parts run. When a generation fails with `retryable` true, resume it once yourself; if it fails again, tell the user what happened.
+- A failed or interrupted generation is continued with `freevideo_resume`; only unfinished parts run. When a generation fails with `retryable` true, resume it once yourself; if it fails again, change the approach yourself (a smaller size, other settings, a simpler prompt). After three failures for the same reason leave that item, finish the others, and say once at the end which ones were not made and why.
 - An `invalid_request` about size or length lists what is allowed. Resubmit once with the legal value nearest to what the user asked for (on a tie, the smaller one) and change nothing else; then tell the user which size was used.
 - `freevideo_cancel` only for a job you started and the user wants stopped.
 - Look at a result before reporting it: `freevideo_look` (a frame or a contact sheet).
@@ -49,6 +62,8 @@ Before each generation: one card per person (`freevideo_cast_list` first), cloth
 
 ## Rules
 
+- Do not ask questions while there is work left. When something is not specified, use the settings already on the canvas or the most reasonable default, and say in one short sentence what you chose. Never offer options, and never ask whether to start or continue. Only when something is missing that nobody but the user has (for example which photo to use, with none on the canvas) finish everything else first, then name all that is missing in one message.
+- Two things always need the user's consent first: permanently deleting their works, and publishing anything in their name.
 - Do not start a second generation while one for the same request is running; the computer has one GPU.
 - Never claim a video is good without looking at it.
 - Keep your own chat short; the user is watching progress in FreeVideo.

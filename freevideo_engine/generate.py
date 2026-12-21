@@ -1057,8 +1057,10 @@ def _run(args):
     previous = processes.termination_handler(interrupted)
     take_token = None
     try:
+        from . import keep_awake
         from .sleep_guard import awake
         with runtime_lock() as descriptor, awake():
+            report['keep_awake'] = keep_awake.record()
             if active_loras:
                 lora_request = artifacts / 'lora-request.json'
                 lora_result = artifacts / 'lora-result.json'

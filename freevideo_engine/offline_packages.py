@@ -1126,19 +1126,44 @@ def check_bound_source(runtime, source, value=None):
     check_source_release(source, inside(runtime, value['source']))
 
 
+# What portable.json names while no video model is installed: readers of the record expect a variant. The model
+# installed afterwards brings its own.
+ENGINE_ONLY_VARIANT = 'int8_convrot'
+
+
+def finish_environment(runtime, source):
+    """Bind the environment alone to this launcher's engine: a first installation without a video model."""
+    runtime = io_path(runtime)
+    check_bound_source(runtime, source)
+    record = runtime / 'portable.json'
+    first = not record.exists()
+    try:
+        return finish(runtime, runtime_config(runtime), None, source)
+    except BaseException:
+        # A disk that filled up half way: without the record, Retry is a first installation again, not one asking for models.
+        if first:
+            record.unlink(missing_ok=True)
+        raise
+
+
 def finish(runtime, config, model, source, here=None, *, optional=(), placed=None):
     """Write portable.json for verified models and trust them.
 
     With the plan's own stamps in `here`, a model file is trusted only if this
     assembly placed it or it still has the stamp it was verified with.
+
+    `model` None is a first installation from the environment package alone: it opens without a video model, as an
+    automatic one does, and the first assembly with models writes this record again.
     """
     from .desktop_runtime import materialize_source
     runtime = io_path(runtime)
     check_bound_source(runtime, source)
     code = materialize_source(source, runtime / 'engine/launcher/source')
+    engine_only = model is None
+    model = model or dict(variant=ENGINE_ONLY_VARIANT, files=[])
     variant = model['variant']
     from .prepared_model import catalog
-    value = dict(config['configuration'], schema_version=1, variant=variant,
+    value = dict(config['configuration'], schema_version=1, variant=variant, **({'engine_only': True} if engine_only else {}),
         source=str(io_path(code).relative_to(runtime).as_posix()),
         source_commit=code.name, cache='models/edge/' + catalog()['variants'][variant]['cache_prefix'],
         files=config['files'] + model['files'])
@@ -1258,7 +1283,9 @@ class Importer:
     def _work(self, work, root, *, log_subdir=None):
         failure = None
         try:
-            work()
+            from .keep_awake import work as working
+            with working('offline', root=Path(root) / 'engine'):   # where this installation keeps its settings
+                work()
         except Exception as error:
             failure = error
         finally:
@@ -1305,6 +1332,12 @@ class Importer:
                     root = assemble(runtime, models, source, update, reviewed=reviewed,
                                    cancelled=self.cancelled.is_set, **options)
                 except MissingModels as error:
+                    if (error.needs_inventory and not models and not model_dirs and not download_missing
+                            and not (io_path(runtime) / 'portable.json').exists()):
+                        # A first installation with only the environment package: FreeVideo opens, and the models are
+                        # added from the Models page. An installation that was assembled before is asking for models.
+                        self.state = dict(self.state, status='prepared', ready_root=plain(finish_environment(runtime, source)))
+                        return
                     if not download_missing and not (error.needs_inventory and model_dirs):
                         raise
                     # A directory-only check needs the installation's Python to

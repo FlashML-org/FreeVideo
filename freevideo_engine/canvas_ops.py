@@ -17,6 +17,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import threading
 import time
 
@@ -25,12 +26,18 @@ from .canvas_box import card_box, card_size
 from .canvas_store import CanvasError
 
 GAP = 40
+BESIDE = 120                         # room to the card a new one stands right of: a link between them runs level (links/geometry.ts)
+LAID_ACROSS, LAID_DOWN = 160, 48     # room between the cards of a whole laid out together: links and their labels stand in it
+LAID_MOST = 6                        # cards one above the other before a second column begins
 READ_LIMIT = 200
 READ_DEFAULT = 50
 WAIT_MOST = 25.0
+FINISHED_EVERY = 1.0                # seconds between two looks of finished()
 PRESENCE_SECONDS = 10.0
 RUN_SCOPES = ('card', 'segment', 'downstream')
 DIGEST = 16                         # hex digits of a request's digest in the store key of a worked-out write
+ADD_MOST = 64                       # cards one request adds together (add_cards)
+FOLLOW_TRIES = 12                   # a write that keeps meeting others tries again on the newest revision this often (follow)
 RUN_ATTEMPTS = 3                    # an accepted run retried on a newer revision when someone wrote in between
 FINISHED = ('done', 'failed', 'cancelled', 'missing')   # object states after which a job uses no more time
 CAST_LIMIT = 10000
@@ -41,6 +48,7 @@ RUN_PATHS = {'invalid_scope': '/scope', 'invalid_cards': '/cards', 'invalid_requ
 RUN_RULES = {'invalid_scope': 'one of card, segment, downstream',
              'invalid_cards': 'a list of card ids, or segment ids with scope segment',
              'invalid_request': 'cards whose settings and links make a valid request; plan names the problem of each card',
+             'not_a_picture': 'cards that show a finished picture; to change a video, change its prompt and run it',
              'nothing_to_run': 'at least one card that runs; plan says why each was skipped'}
 # What a brief card keeps: enough to choose which cards to read in full.
 BRIEF = ('id', 'type', 'title', 'rect', 'locked', 'current', 'ref')
@@ -105,7 +113,7 @@ def free_place(document, size, anchor=None):
     if not rects:
         return dict(x=0, y=0, **size)
     base = card_box(cards[anchor]) if anchor in cards else rects[-1]
-    place = dict(x=base['x'] + base['w'] + GAP, y=base['y'], **size)
+    place = dict(x=base['x'] + base['w'] + BESIDE, y=base['y'], **size)
     # Each step moves below at least one more rectangle, so the walk ends within len(rects) steps.
     for _ in range(len(rects) + 1):
         hit = [r for r in rects if overlaps(place, r, GAP - 1)]
@@ -113,6 +121,64 @@ def free_place(document, size, anchor=None):
             break
         place['y'] = max(r['y'] + r['h'] for r in hit) + GAP
     return place
+
+
+def numbers_of(links):
+    """The place of each of these links into one new card among those of its use, from 1: by the order given, and as they
+    are written where none is given or two are the same (0, 1, 2 and 1, 1, 1 are both seen)."""
+    places, by_use = [0] * len(links), {}
+    for index, link in enumerate(links):
+        by_use.setdefault(str(link.get('use')), []).append(index)
+    for rows in by_use.values():
+        given = lambda index: links[index].get('order')
+        numbers = [given(index) for index in rows]
+        if all(isinstance(number, (int, float)) and not isinstance(number, bool) for number in numbers):
+            rows = sorted(rows, key=given)
+        for place, index in enumerate(rows, 1):
+            places[index] = place
+    return places
+
+
+def lay_out(document, rows):
+    """Places for cards added together, [(id, card, [(source id, use)])]: read from left to right, a card stands to the right of
+    all it is made from, those made from the same step one above the other, so that no link runs behind a card, and every step
+    is about one middle line. Cards nothing is made from stand as a square. `continue` does not count: shots that carry on
+    from one another belong together. The whole stands where no card lies, right of the card there
+    already that it is made from. Returns {id: rect}."""
+    size = {name: card_size(card) for name, card, _ in rows}
+    step = dict.fromkeys(size, 0)
+    for _ in rows:                                  # whatever order they are written in; a circle ends with the rounds
+        before = dict(step)
+        for name, _, sources in rows:
+            step[name] = min(len(rows) - 1, 1 + max((step[source] for source, use in sources if source in step and use != 'continue'), default=-1))
+        if step == before:
+            break
+    columns = [[name for name, _, _ in rows if step[name] == at] for at in sorted(set(step.values()))]
+    places, x, used = {}, 0, {source for _, _, sources in rows for source, _ in sources}
+    for names in columns:
+        wide = math.ceil(len(names) / LAID_MOST)
+        if len(names) > 3 and not used & set(names):
+            wide = math.ceil(math.sqrt(len(names)))
+        lines = [names[at:at + wide] for at in range(0, len(names), wide)]
+        width, y = max(size[name]['w'] for name in names), 0
+        for line in lines:
+            for at, name in enumerate(line):
+                places[name] = dict(x=x + at * (width + LAID_ACROSS), y=y, **size[name])
+            y += max(size[name]['h'] for name in line) + LAID_DOWN
+        for name in names:                          # each step about the same middle line
+            places[name]['y'] -= (y - LAID_DOWN) / 2
+        x += wide * (width + LAID_ACROSS)
+    top = min(place['y'] for place in places.values())
+    whole = dict(w=max(p['x'] + p['w'] for p in places.values()), h=max(p['y'] + p['h'] for p in places.values()) - top)
+    there = [source for _, _, sources in rows for source, _ in sources if source in document['cards']]
+    anchor = max(there, key=lambda card: card_box(document['cards'][card])['x'] + card_box(document['cards'][card])['w']) if there else None
+    at = free_place(document, whole, anchor)
+    if anchor:                                      # about the middle of what it is made from, where that is free
+        box = card_box(document['cards'][anchor])
+        middle = dict(at, x=box['x'] + box['w'] + LAID_ACROSS, y=box['y'] + box['h'] / 2 + top)
+        if not any(overlaps(middle, card_box(card), GAP - 1) for card in document['cards'].values()):
+            at = middle
+    return {name: dict(place, x=round(at['x'] + place['x']), y=round(at['y'] + place['y'] - top)) for name, place in places.items()}
 
 
 def shared(canvases):
@@ -133,6 +199,9 @@ class CanvasOps:
     def __init__(self, canvases, *, presence=None, runner=None, proposals=None, cast=None, clock=time.monotonic):
         self.canvases, self.store = canvases, canvases.store
         self.presence, self._runner, self.clock = presence, runner, clock
+        from .canvas_proposals import Presence
+        self._pointers = {}             # canvas -> {n: steps so far, busy: the pointers under way} (step)
+        self._hands = Presence()        # the cards a person has in hand: an assistant leaves them alone (hold)
         # The assistant's proposals (canvas_proposals.Proposals), made on first use so that their items are written
         # through change() like every other write. `cast` returns the cast library now ({id: {revision, title,
         # updated_at}}); by default it is read through the run layer's Jobs.
@@ -146,6 +215,9 @@ class CanvasOps:
         # cannot both fit in the same remaining time.
         self._budget_locks = {}
         self._lock = threading.RLock()
+        from .canvas_join import Joins
+        self.joins = Joins(self)
+        self.working = None         # canvas_working.Working, set where the assistant's conversations are (agent/routes)
         canvases.listeners.append(self._heard)
 
     # Reads ------------------------------------------------------------------------------------------------
@@ -211,7 +283,7 @@ class CanvasOps:
                     counts=dict(cards=len(document['cards']), links=len(document['links']),
                                 segments=len(document['segments']), removed=len(document['trash']), types=types_count),
                     cards=shown, links=links, segments=document['segments'],
-                    objects=self._views(page), next=page[-1]['id'] if more and page else None)
+                    objects=self._views(page), joins=self.joins.states(canvas), next=page[-1]['id'] if more and page else None)
 
     def _card(self, card, detail):
         if detail != 'brief':
@@ -334,7 +406,7 @@ class CanvasOps:
         caller = stored[:-DIGEST]
         for row in self._keyed(canvas, caller):
             if row['key'] == stored:
-                return dict(revision=row['revision'], applied=True, replayed=True, patches=row['patches'])
+                return self.canvases.committed(canvas, dict(row, key=stored, replayed=True), 'change', ())
             if len(row['key']) == len(stored):
                 raise CanvasError('idempotency_conflict', 'This key was already used for a different change.')
         found = self.store.get(canvas)
@@ -342,6 +414,66 @@ class CanvasOps:
             error = CanvasError('stale_revision', 'The canvas changed since this change was made.', revision=found['revision'])
             raise self._with_changes(error, canvas, base_revision)
         return self.change(canvas, base_revision, stored, build(found['document']), by=by)
+
+    def change_worked(self, canvas, base_revision, key, operations, *, by):
+        """change() for a request that may be sent again at another revision: the same `key` and operations find their
+        first answer whatever revision either was sent at (follow)."""
+        stored = self._request_key(key, base_revision, dict(op='change', operations=operations))
+        return self._worked_out(canvas, base_revision, stored, by, lambda document: operations)
+
+    def follow(self, canvas, base_revision, conflicts, send):
+        """send(revision) for a write asked for at `base_revision`, so that several can be under way at once.
+
+        When the canvas moved on meanwhile, the write goes on the newest revision, unless conflicts(changes) says that
+        something it depends on changed since the caller read it: then it is refused as stale, with those changes. The
+        ones that clash keep their order that way, and the others need not wait for each other."""
+        revision = base_revision
+        for left in reversed(range(FOLLOW_TRIES)):
+            try:
+                return send(revision)
+            except CanvasError as error:
+                if error.code != 'stale_revision' or not isinstance(getattr(error, 'revision', None), int):
+                    raise
+                error = self._with_changes(error, canvas, base_revision)
+                if not left or not error.changed or conflicts(error.changed):
+                    raise error from None
+                revision = error.revision
+
+    # What an assistant does, step by step ------------------------------------------------------------------
+    def step(self, canvas, action, acts, *, turn=None, say=None):
+        """An assistant starts something on the canvas: the open pages hear {type: 'step', turn, n, pointer, action, acts,
+        state: 'start', say?} and may show it. `n` counts the steps of this canvas; `pointer` is the lowest number no
+        other step under way has, so steps made at once have one each. Returns end(state, acts=None, **more), which
+        tells them how it went ('done' or 'refused') and frees the pointer."""
+        with self._lock:
+            row = self._pointers.setdefault(canvas, dict(n=0, busy=set()))
+            row['n'] += 1
+            pointer = next(n for n in range(len(row['busy']) + 1) if n not in row['busy'])
+            row['busy'].add(pointer)
+            message = dict(type='step', turn=turn, n=row['n'], pointer=pointer, action=action, acts=acts)
+        self.canvases.publish(canvas, dict(message, state='start', **({'say': say} if say else {})))
+
+        def end(state, acts=None, **more):
+            with self._lock:
+                row['busy'].discard(pointer)
+            self.canvases.publish(canvas, dict(message, state=state, acts=message['acts'] if acts is None else acts, **more))
+        end.n, end.pointer = message['n'], pointer      # a step that asks a page for something (tidy) names itself by them
+        return end
+
+    def _cancel(self, jobs):
+        """Cancel those of `jobs` that are not over; the ones that were cancelled."""
+        if not jobs or self.canvases.cancel is None:
+            return []
+        views, cancelled = self.canvases.resolve({'job:' + job for job in jobs}) or {}, []
+        for job in sorted(jobs):
+            if (views.get('job:' + job) or {}).get('state') not in ('waiting', 'queued', 'running'):
+                continue
+            try:
+                self.canvases.cancel(job)
+                cancelled.append(job)
+            except Exception:
+                log.warning('[FreeVideo] A canvas job could not be cancelled', exc_info=True)
+        return cancelled
 
     def add_card(self, canvas, base_revision, key, card, links=(), *, by, near=None, segment=None):
         """Add one card and, with it, links to or from cards already there, as one change.
@@ -362,6 +494,12 @@ class CanvasOps:
         link_ids = [link.get('id') or made_id('l', stored, 'link', index) if isinstance(link, dict) else None
                     for index, link in enumerate(links)]
 
+        def numbered(link, index):
+            # Several links of one use into the new card play, or are read, in the order they were written.
+            if links[index].get('order') is not None or link['to']['card'] != identity:
+                return link
+            return dict(link, order=1 + sum(1 for other in links[:index] if isinstance(other, dict) and other.get('use') == link['use'] and 'to' not in other))
+
         def build(document):
             value = dict(card, id=identity)
             group = None
@@ -378,7 +516,7 @@ class CanvasOps:
                 value['rect'] = free_place(document, card_size(value), anchor)
             operations = [dict(op='add', card=value)]
             for index, link in enumerate(links):
-                operations.append(dict(op='link', link=self._link(document, link, link_ids[index], f'/links/{index}', new=identity)))
+                operations.append(dict(op='link', link=numbered(self._link(document, link, link_ids[index], f'/links/{index}', new=identity), index)))
             if group is not None:
                 operations.append(dict(op='join', segment=segment, cards=[identity]))
             return operations
@@ -389,6 +527,48 @@ class CanvasOps:
         except CanvasError as error:
             raise renamed(error, paths) from None
         return dict(answer, card=identity, links=link_ids)
+
+    def add_cards(self, canvas, base_revision, key, cards, *, by):
+        """Add several cards and the links between them as one change. Each is {key, card, links}: a link names a card of
+        this same request by its key, or one already there by its id, and leads from it into the new card. They are placed
+        together from left to right (lay_out), where no card lies. Returns `cards`, {key: card id}."""
+        if not isinstance(cards, list) or not cards or len(cards) > ADD_MOST or not all(
+                isinstance(row, dict) and isinstance(row.get('key'), str) and isinstance(row.get('card'), dict) for row in cards):
+            raise _invalid('/cards', 'a list of 1-%d {key, card, links}' % ADD_MOST)
+        names = [row['key'] for row in cards]
+        if len(set(names)) != len(names):
+            raise _invalid('/cards', 'cards with a different key each')
+        stored = self._request_key(key, base_revision, dict(op='add_cards', cards=cards))
+        ids = {name: made_id('a', stored, 'card', index) for index, name in enumerate(names)}
+
+        def build(document):
+            there = dict(document['cards'])
+            placed, adding, linking = dict(document, cards=there), [], []
+            rows = []
+            for at, row in enumerate(cards):
+                links = row.get('links') or []
+                if not isinstance(links, list) or not all(isinstance(link, dict) and isinstance(link.get('from'), str) for link in links):
+                    raise _invalid(f'/cards/{at}/links', 'links {from, use} into this card')
+                value = dict(row['card'], id=ids[row['key']])
+                rows.append((value['id'], value, [(ids.get(link['from'], link['from']), link.get('use')) for link in links]))
+                there[value['id']] = dict(value, type=value.get('type'))
+                adding.append(dict(op='add', card=value))
+                for index, (link, (source, _), number) in enumerate(zip(links, rows[-1][2], numbers_of(links))):
+                    linking.append((f'/cards/{at}/links/{index}', self._link(
+                        placed, dict(link, **{'from': source, 'to': value['id'], 'order': number}),
+                        made_id('l', stored, 'link', at, index), f'/cards/{at}/links/{index}')))
+            places = lay_out(document, rows)
+            for op in adding:
+                op['card']['rect'] = places[op['card']['id']]
+            paths.update({f'/operations/{index}/card': f'/cards/{index}/card' for index in range(len(adding))})
+            paths.update({f'/operations/{len(adding) + index}/link': path for index, (path, _) in enumerate(linking)})
+            return adding + [dict(op='link', link=link) for _, link in linking]
+        paths = {}
+        try:
+            answer = self._worked_out(canvas, base_revision, stored, by, build)
+        except CanvasError as error:
+            raise renamed(error, paths) from None
+        return dict(answer, cards=ids)
 
     def link(self, canvas, base_revision, key, link, *, by):
         """Join two cards: {from, to, use} with optional ports, order and (for a middle frame) time."""
@@ -427,13 +607,67 @@ class CanvasOps:
         return value
 
     def update_card(self, canvas, base_revision, key, card, fields, *, by):
-        """Change fields of one card (title, text, settings, rect, locked, current)."""
+        """Change fields of one card (title, text, settings, rect, locked, current). The settings named are changed and
+        the card's others stay (null takes one away); the raw update operation replaces them whole."""
         if not isinstance(fields, dict) or not fields:
             raise _invalid('/set', 'the fields to change: ' + ', '.join(canvas_store.UPDATABLE))
+        settings = fields.get('settings')
+
+        def build(document):
+            now = (document['cards'].get(card) or {}).get('settings') if isinstance(card, str) else None
+            merged = {name: value for name, value in dict(now or {}, **settings).items() if value is not None}
+            return [dict(op='update', id=card, set=dict(fields, settings=merged))]
         try:
-            return self.change(canvas, base_revision, key, [dict(op='update', id=card, set=fields)], by=by)
+            if not isinstance(settings, dict):
+                return self.change_worked(canvas, base_revision, key, [dict(op='update', id=card, set=fields)], by=by)
+            stored = self._request_key(key, base_revision, dict(op='update_card', card=card, set=fields))
+            return self._worked_out(canvas, base_revision, stored, by, build)
         except CanvasError as error:
             raise renamed(error, {'/operations/0/id': '/card', '/operations/0/set': '/set', '/operations/0': ''}) from None
+
+    # A person's hands on the canvas ------------------------------------------------------------------------
+    def hold(self, canvas, by, cards, ttl_s):
+        """A page says which cards its person is dragging, typing in or has open, for `ttl_s` seconds (0: let go). Said
+        again while it lasts; a page that is gone lets go by itself."""
+        self.store.get(canvas)          # not_found for a canvas that does not exist
+        self._hands.mark(canvas, by, cards, ttl_s)
+        return dict(cards=self.in_hand(canvas))
+
+    def in_hand(self, canvas, cards=None):
+        """The cards a person has in hand now; only those among `cards` when given."""
+        held = sorted({row['card'] for row in self._hands.editing(canvas)})
+        return held if cards is None else [card for card in held if card in cards]
+
+    # One sentence as one step ------------------------------------------------------------------------------
+    def turn(self, canvas, turn):
+        """What an assistant did for one message (CanvasStore.turn), `work`, how far it is (canvas_working; None when not
+        known), `doing`, what it is at between two steps, `missing`, what it said only the person can add, or None, and `film`, {card, shots, seconds} of the last
+        video it joined for it, or None."""
+        answer = self.store.turn(canvas, turn)
+        document, film = self.store.get(canvas)['document'], None
+        for card in document['cards'].values():
+            joined = (card.get('settings') or {}).get('joined') if card['type'] == 'join' else None
+            if isinstance(joined, dict) and joined.get('card') in (answer['added'] or ()) and joined['card'] in document['cards']:
+                try:
+                    shots = len(json.loads(joined['sources']))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                view = (self.canvases.resolve({joined['ref']}) or {}).get(joined['ref']) or {}
+                film = dict(card=joined['card'], shots=shots, seconds=view.get('seconds'))
+        return dict(answer, work=self.working.work(turn) if self.working else None,
+                    doing=self.working.doing(turn) if self.working else None,
+                    missing=self.working.missing(turn) if self.working else None, film=film)
+
+    def step_turn(self, canvas, turn, key, *, by, redo=False):
+        """Take back (or make again) everything an assistant changed for one sentence. What was still being made for a
+        card that goes, or a version that goes, is cancelled; a finished work stays in the library."""
+        result = (self.store.redo_turn if redo else self.store.undo_turn)(canvas, turn, key, by=by)
+        kind = 'redo' if redo else 'undo'
+        answer = self.canvases.committed(canvas, result, kind, [dict(op=kind)])
+        if not redo:
+            self.joins.stop(turn=turn)
+        cancelled = [] if redo or answer['replayed'] else self._cancel(result['gone'])
+        return dict(answer, kept=result['kept'], cancelled=cancelled)
 
     # Running ----------------------------------------------------------------------------------------------
     @property
@@ -463,14 +697,98 @@ class CanvasOps:
         except ValueError as error:
             raise self._run_error(error, canvas, None) from None
 
-    def run(self, canvas, base_revision, key, cards, scope='card', *, by):
+    def run(self, canvas, base_revision, key, cards, scope='card', *, by, edit=None):
         """Run cards as they stand at `base_revision`; each gets a new version at once. A canvas that changed since
-        is refused like any other write: what would run is no longer what the caller read."""
+        is refused like any other write: what would run is no longer what the caller read. With `edit` the pictures the
+        cards show are changed as those words say (canvas_objects.edited_in_place)."""
+        if edit is not None and (scope != 'card' or not edit.strip()):
+            raise _invalid('/edit', 'what to change, for named cards (scope card)')
         if isinstance(base_revision, bool) or not isinstance(base_revision, int):
             raise _invalid('/base_revision', 'the revision the change was based on')
+        joins = []
+        if scope == 'card' and isinstance(cards, list):
+            found = self.store.get(canvas)
+            joins = [card for card in cards if isinstance(card, str) and (found['document']['cards'].get(card) or {}).get('type') == 'join']
+        if edit is not None and isinstance(cards, list):
+            return self._run_edit(canvas, base_revision, key, cards, edit, by)
+        if joins and len(joins) == len(cards):
+            if found['revision'] != base_revision and not self.joins.asked(canvas, joins, key):
+                error = CanvasError('stale_revision', 'The canvas changed since it was read.', revision=found['revision'])
+                raise self._with_changes(error, canvas, base_revision)
+            return dict(revision=found['revision'], runs=[], skipped=[], joins=[self.joins.start(canvas, card, key, by=by) for card in joins])
         runner = self._need_runner()
         try:
-            return runner.run(canvas, cards, scope, key, base_revision=base_revision, by=by)
+            answer = runner.run(canvas, [card for card in cards if card not in joins] if joins else cards, scope, key,
+                                base_revision=base_revision, by=by)
+            # Only now: the videos this same request makes are the ones to wait for.
+            return dict(answer, joins=[self.joins.start(canvas, card, key, by=by) for card in joins]) if joins else answer
+        except CanvasError as error:
+            raise self._with_changes(error, canvas, base_revision) from None
+        except ValueError as error:
+            raise self._run_error(error, canvas, base_revision) from None
+
+    def _run_edit(self, canvas, base_revision, key, cards, words, by):
+        """Change the pictures `cards` show as `words` say: a picture card gets a new version; a photo the user brought
+        (a media card) stays as it is, and a new picture card linked from it is made beside it, in its shape. The new
+        cards stand to one another as the photos do. Answers {cards: [{from, card}]} for those."""
+        from . import canvas_objects
+        runner = self._need_runner()
+        if runner.jobs is None:
+            raise CanvasError('not_ready', 'Cards cannot be run in this installation yet.')
+        cards = list(dict.fromkeys(card for card in cards if isinstance(card, str)))
+        before = self.store.get(canvas)['document']['cards']
+        photos = []
+        for index, card in enumerate(cards):
+            found = before.get(card)
+            if found is None:
+                raise _invalid(f'/cards/{index}', 'a card on this canvas')
+            if found['type'] == 'media' and canvas_objects.source_kind(found) == 'image':
+                photos.append(card)
+            elif found['type'] != 'image':
+                raise _invalid(f'/cards/{index}', RUN_RULES['not_a_picture'])
+        try:
+            made = {}
+            if not runner.earlier_run(key):     # asked again: nothing to look at, the answer is known
+                runner.shown_pictures(dict(cards=before), [card for card in cards if card not in photos])
+            if photos:
+                stored = self._request_key(key, base_revision, dict(op='edit', cards=cards, edit=words))
+                made = {card: made_id('a', stored, 'edit', card) for card in photos}
+
+                def build(document):
+                    boxes = {card: card_box(document['cards'][card]) for card in photos}
+                    left, top = (min(box[side] for box in boxes.values()) for side in ('x', 'y'))
+                    size = dict(w=max(box['x'] + box['w'] for box in boxes.values()) - left,
+                                h=max(box['y'] + box['h'] for box in boxes.values()) - top)
+                    place = free_place(document, size, max(photos, key=lambda card: boxes[card]['x'] + boxes[card]['w']))
+                    operations = []
+                    for card in photos:
+                        photo, shape = document['cards'][card], runner.photo_size(document['cards'][card])
+                        new = dict(id=made[card], type='image', settings=dict(prompt=words, **shape), **(dict(title=photo['title']) if photo.get('title') else {}))
+                        new['rect'] = dict(card_size(new), x=place['x'] + boxes[card]['x'] - left, y=place['y'] + boxes[card]['y'] - top)
+                        operations.append(dict(op='add', card=new))
+                        operations.append(dict(op='link', link=self._link(document, {'from': card, 'use': 'refine'}, made_id('l', stored, 'edit', card),
+                                                                          '/cards', new=made[card])))
+                    return operations
+                written = self._worked_out(canvas, base_revision, stored, by, build)
+                base_revision = max(base_revision, written['revision'])
+                if written.get('replayed') and not runner.earlier_run(key):
+                    # Asked again after a refusal took the new cards away: they come back with their links, and the run is tried again.
+                    now = self.store.get(canvas)
+                    away = [card for card in made.values() if card not in now['document']['cards']]
+                    if away:
+                        base_revision = self.change(canvas, now['revision'], made_id('k', stored, 'again', now['revision']),
+                                                    [dict(op='restore', id=card) for card in away], by=by)['revision']
+            try:
+                answer = runner.run(canvas, [made.get(card, card) for card in cards], 'card', key, base_revision=base_revision, by=by,
+                                    edit=words, beside=list(made.values()))
+            except Exception as error:
+                # Refused with nothing under way: no empty card stays behind. Otherwise the same request goes on with them.
+                if made and getattr(error, 'code', None) not in ('stale_revision', 'busy') and not runner.earlier_run(key):
+                    now = self.store.get(canvas)['revision']
+                    self.change(canvas, now, made_id('k', stored, 'refused', now),
+                                [dict(op='remove', id=card) for card in made.values()], by=by)
+                raise
+            return dict(answer, cards=[dict({'from': card}, card=new) for card, new in made.items()]) if made else answer
         except CanvasError as error:
             raise self._with_changes(error, canvas, base_revision) from None
         except ValueError as error:
@@ -723,9 +1041,38 @@ class CanvasOps:
         for waiter in list(self._waiters.get(canvas, ())):
             if message.get('type') == 'objects' and isinstance(message.get('views'), dict):
                 waiter['objects'].update(message['views'])
+            elif message.get('type') == 'join' and message['state'] in ('done', 'failed'):
+                waiter['objects']['join:' + message['card']] = {name: value for name, value in message.items() if name != 'type'}
             elif message.get('type') != 'ops':
                 continue
             waiter['event'].set()
+
+    def under_way(self, canvas):
+        """What the canvas is being made at now: {revision, making: [card], ended: [{card, state}] (the newest version of a
+        card that could not be made), joins}."""
+        from .canvas_join import ACTIVE
+        found = self.document(canvas)
+        cards, joins = found['document']['cards'], self.joins.states(canvas)
+        views, making, ended = self._views(cards.values()), [], []
+        for card in cards.values():
+            states = [(views.get(version.get('ref')) or {}).get('state') for version in card.get('versions') or ()]
+            if any(state in ACTIVE for state in states):
+                making.append(card['id'])
+            elif states and states[-1] in ('failed', 'cancelled'):
+                ended.append(dict(card=card['id'], state=states[-1]))
+        making += [row['card'] for row in joins if row['state'] in ('waiting', 'running')]
+        return dict(revision=found['revision'], making=making, ended=ended, joins=joins)
+
+    async def finished(self, canvas, seconds, broken=lambda: False):
+        """Wait until nothing on the canvas is being made, `broken` says to stop waiting, or `seconds` pass. Returns
+        under_way, with again: something is still being made."""
+        deadline = self.clock() + max(0.0, float(seconds))
+        while True:
+            state = await asyncio.to_thread(self.under_way, canvas)
+            left = deadline - self.clock()
+            if not state['making'] or left <= 0 or await asyncio.to_thread(broken):
+                return dict(state, id=canvas, again=bool(state['making']))
+            await asyncio.sleep(min(FINISHED_EVERY, left))
 
     async def wait(self, canvas, cursor, seconds=WAIT_MOST):
         """Wait until the canvas has changes after revision `cursor`, or an object on it changes state, or `seconds`

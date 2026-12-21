@@ -193,14 +193,7 @@ export function createImageGenClient(fetchImpl = globalThis.fetch.bind(globalThi
 }
 
 export function imagePackMessage(info, t) {
-    const name = t(info?.pack_name_en || 'Image generation models', info?.pack_name_zh || '图像生成模型');
-    // Match the launcher's binary size display; its optional pack_size can supply
-    // the exact platform-specific label (macOS uses decimal sizes).
-    const bytes = info?.[IMAGE_GEN_PROTOCOL.bytes];
-    // A non-breaking space keeps the number and its unit on one line.
-    const size = (info?.pack_size || (bytes > 0 ? (bytes / 1e9).toFixed(1) + ' GB' : '17.3 GB'))
-        .replace(/ (?=[KMGT]i?B$)/, '\u00a0');
-    return t('Download "{name}" in the launcher first, {size}.', '先在启动器里下载“{name}”，{size}。', { name, size });
+    return t('The image model is not installed. It can be downloaded under "Models" in Settings.', '图像生成模型还没有安装，可以在“设置”的“模型”里下载。');
 }
 // What the page offers while the image models are missing: one button, one muted line, and the bar once loading.
 export function packView(info, t) {

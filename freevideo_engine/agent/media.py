@@ -7,6 +7,7 @@ import uuid
 
 from .. import video_threads
 from ..comfy_assets import media_kind_of
+from ..editor_frames import display_frame, shown_pixels, shown_size
 
 FPS = 24
 MAX_SAMPLES = 64
@@ -46,11 +47,9 @@ def inspect(path):
             context = video.codec_context
             rate = video.average_rate or video.guessed_rate
             fps = float(rate) if rate else None
-            rotation = 0
-            for frame in container.decode(video):
-                rotation = _rotation(frame)
-                break
-            width, height = (context.height, context.width) if rotation % 180 else (context.width, context.height)
+            frame = next(container.decode(video), None)
+            rotation = _rotation(frame) if frame else 0
+            width, height = shown_size(frame, video.sample_aspect_ratio) if frame else (context.width, context.height)
             frames, exact = video.frames, video.frames > 0
             if not exact:
                 frames = round(seconds * fps) if seconds and fps else None
@@ -135,7 +134,7 @@ def extract_frame(path, out, at='last'):
         if chosen is None:
             raise ValueError('%s contains no frames' % path.name)
         time, frame = chosen
-        image = _upright(frame.to_image(), _rotation(frame))
+        image = display_frame(frame, stream.sample_aspect_ratio).to_image()
     _save(image, out, 'PNG')
     return dict(path=str(out), width=image.width, height=image.height, seconds=float(time),
                 frame_index=round(time * rate))
@@ -364,14 +363,13 @@ def _clip(row, index):
                    else Fraction(_stream_seconds(stream, container) or 0))
         audio = next(iter(container.streams.audio), None)
         sample_rate = audio.codec_context.sample_rate if audio is not None else None
-        width, height = stream.codec_context.width, stream.codec_context.height
+        pixel = stream.sample_aspect_ratio
+        width, height = shown_size(first, pixel)
     stop = seconds if end is None else min(end, seconds)
     if start >= stop:
         raise ValueError('%s: start %.3f s is not before its end %.3f s' % (name, start, stop))
-    if rotation % 180:
-        width, height = height, width
     return dict(path=str(path), start=start, end=stop, frames=math.ceil((stop - start) * FPS - EPSILON),
-                width=width, height=height, rotation=rotation, sample_rate=sample_rate)
+                width=width, height=height, rotation=rotation, pixel=pixel, sample_rate=sample_rate)
 
 
 def _frames(plan, width, height):
@@ -394,7 +392,7 @@ def _frames(plan, width, height):
                         produced += 1
                 if produced >= total:
                     return
-                pending = _fit(frame, plan['rotation'], width, height)
+                pending = _fit(frame, plan['pixel'], width, height)
             else:
                 break
     if pending is None:
@@ -404,21 +402,15 @@ def _frames(plan, width, height):
         produced += 1
 
 
-def _fit(frame, rotation, width, height):
+def _fit(frame, pixel, width, height):
     import numpy as np
-    turns = round(rotation / 90) % 4
-    source_width, source_height = frame.width, frame.height
-    shown_width, shown_height = (source_height, source_width) if turns % 2 else (source_width, source_height)
-    if not turns and (shown_width, shown_height) == (width, height):
-        return frame.to_ndarray(format='rgb24')
+    shown_width, shown_height = shown_size(frame, pixel)
     scale = min(width / shown_width, height / shown_height)
     fit_width, fit_height = max(2, round(shown_width * scale)), max(2, round(shown_height * scale))
-    if (fit_width, fit_height) != (shown_width, shown_height):
-        size = (fit_height, fit_width) if turns % 2 else (fit_width, fit_height)
-        frame = frame.reformat(width=size[0], height=size[1], format='rgb24', interpolation='LANCZOS')
-    array = np.rot90(frame.to_ndarray(format='rgb24'), turns)
+    resized = (fit_width, fit_height) != (shown_width, shown_height)
+    array = shown_pixels(frame, size=(fit_width, fit_height), **(dict(interpolation='LANCZOS') if resized else {}))
     if array.shape[:2] == (height, width):
-        return np.ascontiguousarray(array)
+        return array
     canvas = np.zeros((height, width, 3), np.uint8)
     top, left = (height - array.shape[0]) // 2, (width - array.shape[1]) // 2
     canvas[top:top + array.shape[0], left:left + array.shape[1]] = array
@@ -543,7 +535,7 @@ def sharpest_frames(path, outs, *, edge=.08, blur=.35):
             part = min(count - 1, (index - skip) * count // usable)
             score = sharpness(frame)
             if best[part] is None or score > best[part][0]:
-                best[part] = score, index, time, _upright(frame.to_image(), _rotation(frame))
+                best[part] = score, index, time, display_frame(frame, stream.sample_aspect_ratio).to_image()
     top = max((row[0] for row in best if row), default=0)
     result = []
     for out, row in zip(outs, best):
@@ -573,14 +565,14 @@ def _picked(path, count):
         for index, (time, frame) in enumerate(_timed(container, stream, _origin(stream))):
             last = index, time, frame
             if index in wanted:
-                result.append((index, time, _upright(frame.to_image(), _rotation(frame))))
+                result.append((index, time, display_frame(frame, stream.sample_aspect_ratio).to_image()))
                 if len(result) == len(wanted):
                     break
         if last is None:
             raise ValueError('%s contains no frames' % path.name)
         if len(result) < len(wanted) and (not result or result[-1][0] != last[0]):
             # Fewer decodable frames than packets: the true last frame stands in.
-            result.append((last[0], last[1], _upright(last[2].to_image(), _rotation(last[2]))))
+            result.append((last[0], last[1], display_frame(last[2], stream.sample_aspect_ratio).to_image()))
     return result
 
 
@@ -660,13 +652,6 @@ def _rotation(frame):
         return round(frame.rotation or 0) % 360
     except (AttributeError, ValueError):
         return 0
-
-
-def _upright(image, rotation):
-    from PIL import Image
-    turns = round(rotation / 90) % 4
-    return image.transpose((None, Image.Transpose.ROTATE_90, Image.Transpose.ROTATE_180,
-                            Image.Transpose.ROTATE_270)[turns]) if turns else image
 
 
 def _stream_seconds(stream, container):

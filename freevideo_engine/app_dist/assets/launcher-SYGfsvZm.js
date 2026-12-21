@@ -1,0 +1,1 @@
+export{Xr as productVersion}from"./opening-Bsj-35GR.js";

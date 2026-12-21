@@ -57,14 +57,26 @@ def run_music(jobs, row, *, poll=.5):
                 generate_seconds=numbers.get('generate_s'), load_seconds=numbers.get('load_s'))
 
 
+def _fetch(row, phase):
+    """The first piece downloads the music model, as the tool says (guide, schema): the model table's row, shown in Settings."""
+    from .. import editor_music
+    try:
+        editor_music.fetch_model(editor_music.MusicPack(), phase=phase, cancelled=lambda: bool(row.get('_cancel')))
+    except InterruptedError:
+        raise JobError('cancelled', 'Cancelled') from None
+    except editor_music.MusicFailed as error:
+        raise JobError('music_download_failed', 'The music model was not downloaded (%s)' % error.code, kind='music') from None
+
+
 def _compose(jobs, row, service, out, frames, seed, quiet, phase, poll, *, caption=None):
-    for attempt in range(PREEMPTIONS + 1):
+    fetched = False
+    for attempt in range(PREEMPTIONS + 2):       # one more than the videos waited for: the model's download
         try:
             return service.compose(out, row['spec']['caption'] if caption is None else caption, frames, seed=seed, quiet=quiet, fps=comfy_editor.FPS,
                                    server=getattr(jobs.port, 'server', None), cancelled=lambda: bool(row.get('_cancel')),
                                    phase=phase)
         except service.Preempted:
-            if attempt == PREEMPTIONS:
+            if attempt >= PREEMPTIONS + fetched:
                 raise JobError('music_failed', 'Videos kept starting while the music was being made') from None
             phase('waiting')
             # Wait out the video (and anything queued with it) before the GPU is taken again.
@@ -79,4 +91,8 @@ def _compose(jobs, row, service, out, frames, seed, quiet, phase, poll, *, capti
         except service.MusicError as error:
             if error.code == 'invalid_request':
                 raise JobError('invalid_request', 'The timeline is too long for one piece of music') from None
+            if error.code == 'models_missing' and not fetched:
+                fetched = True
+                _fetch(row, phase)
+                continue
             raise JobError(error.code, 'The music was not made (%s)' % (error.reason or error.code), kind='music') from None

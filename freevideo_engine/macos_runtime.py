@@ -372,9 +372,10 @@ class Engine:
                         # No schedule table: the adapter's modulation, and its whole matrices in blocks 46-49. Those
                         # matrices stay on the GPU (unified memory) and are left out of the streamed block weights.
                         layer.adaln_proj = fast.modulation(index)
+                        # The request's own LoRAs first, as on CUDA: a matrix the adapter replaces takes its LoRA with it.
+                        factors = attach_lora(layer, index, self.cache, manifest)
                         replaced = fast.replace_matrices(index, layer, True)
                         fast_replaced += replaced
-                        factors = attach_lora(layer, index, self.cache, manifest)
                         files = [path(f'blocks/{index:02d}'), factors] if factors is not None else path(f'blocks/{index:02d}')
                         excluded = ('adaln_proj.',) + (tuple(module + '.' for _, module in FAST_REPLACED) if replaced else ())
                         self.specs.append((layer, files, f'transformer_blocks.{index}.', excluded))

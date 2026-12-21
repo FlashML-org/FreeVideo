@@ -32,6 +32,7 @@ from .comfy_library import _ID, _plain, _video, finished
 from .system import windows
 from .editor_frames import frame_not_after, last_frame_end
 from .editor_limits import PROJECT_BYTES
+from . import keep_awake
 from .editor_speed import validate_clip, register_reverse
 from .editor_transport import marker_fields
 from .editor_audio import STEM_TRACKS, clip_fields, track_fields
@@ -1237,7 +1238,7 @@ def probe(path):
         width = height = 0
         if video is not None:
             video.thread_count = 1
-            picture = display_frame(next(container.decode(video)))
+            picture = display_frame(next(container.decode(video)), video.sample_aspect_ratio)
             width, height = (max(2, side // 2 * 2) for side in (picture.width, picture.height))
         return dict(frames=int(frames), fps=fps, width=width,
                     height=height, has_video=video is not None,
@@ -1604,14 +1605,17 @@ def transcode(root, identity):
                     aout.bit_rate = 128000
                     aout.codec_context.thread_count = 1
                     resampler = av.AudioResampler(format='fltp', layout='stereo', rate=32000)
-                next_video, previous, previous_time, previous_end = 0, None, 0., 0.
+                next_video, previous, scaled, previous_time, previous_end = 0, None, None, 0., 0.
                 audio_pos, decoded_audio, damaged = None, 0, 0
                 last_update, fraction = 0., 0.
 
                 def emit_video(until):
-                    nonlocal next_video
+                    nonlocal next_video, scaled
                     while previous is not None and not frame_not_after(until, next_video):
-                        frame = previous.reformat(width=width, height=height, format='yuv420p')
+                        if not scaled:  # Only what is written: a 60 fps source has more frames than that.
+                            scaled = display_frame(previous, vin.sample_aspect_ratio, size=(width, height)).reformat(
+                                width=width, height=height, format='yuv420p')
+                        frame = scaled.reformat(width=width, height=height, format='yuv420p')
                         frame.pts, frame.time_base = next_video, Fraction(1, FPS)
                         for packet in vout.encode(frame):
                             writer.mux(packet)
@@ -1653,13 +1657,12 @@ def transcode(root, identity):
                         frame_time = Fraction(frame.pts) * frame.time_base - origin if frame.pts is not None else 0.
                         if packet.stream == vin:
                             step[0] = 'video'
-                            picture = display_frame(frame)
                             if previous is not None:
                                 emit_video(max(previous_time, frame_time))
                             else:
-                                _poster(picture.to_image(), poster)
-                            # Keep one scaled frame for dropping/duplicating to CFR.
-                            previous = picture.reformat(width=width, height=height, format='yuv420p')
+                                _poster(display_frame(frame, vin.sample_aspect_ratio, size=(width, height)).to_image(), poster)
+                            # Keep one frame for dropping/duplicating to CFR.
+                            previous, scaled = frame, None
                             previous_time = max(Fraction(0), frame_time)
                             previous_end = last_frame_end(previous_time, frame, vin.average_rate or vin.guessed_rate or FPS)
                         else:
@@ -1753,7 +1756,8 @@ class ImportManager:
 
     def prepare(self, identity):
         try:
-            transcode(self.root, identity)
+            with keep_awake.work('import'):
+                transcode(self.root, identity)
         except Exception as error:
             # A full disk is not the file's fault, so the page says so instead of listing formats.
             reason = _disk_full(error).get('reason', 'unreadable')

@@ -1,1 +1,0 @@
-export{t as default,n as firstFrame,r as warm}from"./creation-C4a5BL1s.js";

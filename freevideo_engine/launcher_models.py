@@ -121,7 +121,7 @@ def model_list(session, image=None, prompt=None):
     video_bytes = sum(int(g.get('total_bytes') or 0) for g in groups) if engine and not missing and len(groups) == len(VIDEO_GROUPS) else 0
     rows.append(_row('video', 'video', 'video', session.t(*NAMES['video']),
                      # Installed with the environment alone: Install plans the video model, as the Models page's methods do.
-                     dict(ready=engine and not missing, busy=False, can_act=bool(engine and missing and session.can_repair()), total_bytes=video_bytes,
+                     dict(ready=engine and not missing, busy=False, can_act=bool(engine and missing and session.can_add_video()), total_bytes=video_bytes,
                           detail='' if engine and not missing else session.t('Not installed', '未安装'))))
     for key in ('qwen', 'h3'):
         group, model, icon = MODELS[key]

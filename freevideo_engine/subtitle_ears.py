@@ -26,6 +26,7 @@ from pathlib import Path
 
 from . import editor_export as export
 from . import editor_export_options
+from .keep_awake import awake_for
 
 FPS = 24
 RATE = 16000
@@ -375,7 +376,7 @@ class EarsQueue:
             self.pending.append(job['id'])
             initial = self._view(job)
             if self.worker is None:
-                self.worker = threading.Thread(target=self._run, name='freevideo-subtitle-ears', daemon=True)
+                self.worker = threading.Thread(target=awake_for('subtitles', self._run), name='freevideo-subtitle-ears', daemon=True)
                 self.worker.start()
             return initial
 

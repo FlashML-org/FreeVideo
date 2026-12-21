@@ -1,0 +1,1 @@
+export{c as videoFromPicture}from"./creation-DfQLI2n5.js";

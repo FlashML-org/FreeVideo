@@ -543,6 +543,7 @@ ApplicationWindow {
         if (s.offline.status === "review") return t("Confirm & continue", "确认并继续")
         if (needsRuntime) return t("Next", "下一步")
         // Automatic install sets up the environment and opens FreeVideo; Offline install goes on to its import page.
+        if (s.page === "comfy" && s.environment_alone) return t("Install", "安装")  // the environment package alone: no model step
         if (s.page === "comfy" && s.first_start) return firstPickOffline || reuseSelected ? t("Next", "下一步") : t("Install", "安装")
         if (s.page === "comfy") return t("Continue", "继续")
         if (needsPackages) return t("Choose offline packages", "选择离线包")

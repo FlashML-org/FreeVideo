@@ -36,6 +36,10 @@ STATUS_SECONDS = 10.
 AGENT_HOLD_SECONDS = 30.
 KEEP_IDLE_SECONDS = None
 OTHER_GPU_GROWTH = 512 * 2**20
+# Another program's growth asks for the kept models only when the card runs short: with this share of it still free, and
+# at least this many bytes, that program has room and the next video starts with the models loaded. A large card only:
+# with 24 GB or less, kept video models leave less than this.
+ROOMY_CARD_SHARE, ROOMY_CARD_BYTES = .25, 8 * GiB
 # How many of the programs that took the card a release record names.
 OTHER_PROGRAMS_NAMED = 3
 PRELOAD_CONTEXT_BYTES = 1536 * 2**20  # what the preload's process adds beside its weights (context, allocator, staging; measured 1.4 GiB)
@@ -844,6 +848,15 @@ def gpu_used(gpu):
     return memory[0] if memory else None
 
 
+def roomy(gpu):
+    """Whether the card has plenty free beside everything on it now."""
+    memory = gpu_memory(gpu)
+    if not memory or len(memory) < 2 or not memory[1]:
+        return False
+    used, total = memory
+    return total - used >= max(ROOMY_CARD_BYTES, total * ROOMY_CARD_SHARE)
+
+
 def gpu_own(gpu):
     """Card bytes held by this process tree (the kept worker and its leases), or None if not listed."""
     try:
@@ -930,7 +943,7 @@ def pressure(gpu, baseline):
         used = gpu_used(gpu)
         if used is None:
             return 'gpu_unreadable'
-        if used - baseline >= OTHER_GPU_GROWTH:
+        if used - baseline >= OTHER_GPU_GROWTH and not roomy(gpu):
             return 'other_program_gpu'
     return None
 
@@ -944,7 +957,7 @@ def server_pressure(gpu, foreign):
     used, own = gpu_used(gpu), gpu_own(gpu)
     if used is None or own is None:
         return 'gpu_unreadable'
-    return 'other_program_gpu' if used - own - foreign >= OTHER_GPU_GROWTH else None
+    return 'other_program_gpu' if used - own - foreign >= OTHER_GPU_GROWTH and not roomy(gpu) else None
 
 
 def worker_memory(pid):

@@ -1,1 +1,0 @@
-import{Bl as e,El as t,ta as n,tu as r,zi as i}from"./opening-D5dboi1U.js";import{n as a,r as o,t as s}from"./CanvasList-BeMzjTB5.js";var c=r(),l=t();function u({id:t,card:r}){let u=e();(0,c.useEffect)(()=>()=>n(null),[t]);let d=a(u,t);return(0,l.jsx)(s,{current:r.settings?.name??null,taken:o(u,t),kind:d,onPick:e=>{i(u,t,e).then(()=>n(null))}})}export{u as default};

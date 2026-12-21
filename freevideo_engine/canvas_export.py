@@ -22,6 +22,8 @@ import threading
 from urllib.parse import parse_qs, urlsplit
 import zipfile
 
+from .keep_awake import awake_for
+
 CHUNK = 1024 * 1024
 
 _UNSAFE = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]+')
@@ -252,5 +254,5 @@ def stream(entries, info, loop, queue):
         except Exception as error:  # noqa: BLE001 - told to the route, which ends the download
             put(error)
 
-    threading.Thread(target=work, name='canvas-export', daemon=True).start()
+    threading.Thread(target=awake_for('export', work), name='canvas-export', daemon=True).start()
     return stopped

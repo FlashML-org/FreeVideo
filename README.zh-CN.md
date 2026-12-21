@@ -19,6 +19,7 @@ https://github.com/user-attachments/assets/ecda7d0d-7fbe-4e0c-8c29-8f3315bafc15
 
 ## 更新动态
 
+- **2026-12-21** · **[v0.7.5](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.5)：说一句话，做成一部短片。** 在画布上告诉 AI 想做什么，它会写故事、生成各段视频并拼接成片；使用前需要连接 Claude Code、Codex 等 AI 助手。
 - **2026-12-18** · **[v0.7.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.0)：无限画布，全新优化的 FreeVideo 独立模型调度。**
 - **2026-11-16** · **[v0.6.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.6.0)：全新界面。** 界面重新设计，正在生成和排队的视频与图片在任何页面都可以查看和管理，隐私保护进一步加强。
 - **2026-11-10** · **[v0.5.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.5.0)：H3 Image 生图。** 8GB 显存起，可在本机生成最高 16 MP 的图片。
@@ -64,7 +65,7 @@ FreeVideo 是独立的应用。启动器完成安装后在浏览器中打开它�
 
 **安全软件：** FreeVideo.exe 带有代码签名。如果安全软件拦截 FreeVideo.exe 或隔离 FreeVideo 文件夹中的文件，请先核对 FreeVideo.exe 的 SHA-256 与发布页上的值一致，再恢复这些文件，并将 FreeVideo 文件夹加入该软件的排除列表。
 
-**离线安装：** 从[夸克网盘](https://pan.quark.cn/s/c51235b84618)下载模型包，从[魔搭](https://modelscope.cn/models/BowenXue/FreeVideo-releases/tree/master/offline)下载运行环境包。在安装页面选择**离线包安装**，点击**下一步**，将 ZIP 文件直接拖入，无需解压。完全离线安装需要四个模型包（视频模型、文本编码器、视频与音频解码器、采样缓存）和运行环境包。只导入运行环境包时，模型也可以选择**自动下载**。音频参考缓存为可选项，仅在参考素材包含音频时使用。
+**离线安装：** 从[夸克网盘](https://pan.quark.cn/s/c51235b84618)下载模型包，从[魔搭](https://modelscope.cn/models/BowenXue/FreeVideo-releases/tree/master/offline)下载运行环境包。在安装页面选择**离线包安装**，点击**下一步**，将 ZIP 文件直接拖入，无需解压。完全离线安装需要四个模型包（视频模型、文本编码器、视频与音频解码器、采样缓存）和运行环境包。只导入运行环境包也可以完成安装，视频模型之后在**模型**页下载或导入。音频参考缓存为可选项，仅在参考素材包含音频时使用。
 
 **移除 FreeVideo：** 删除安装位置的文件夹和启动器的数据文件夹 `%LOCALAPPDATA%\FreeVideo-launcher`。要完全移除，还需删除 `%LOCALAPPDATA%\FreeVideo` 文件夹，以及 `文档\FreeVideo` 中的 `launcher.json` 和 `launcher.previous.json` 两个文件。
 
