@@ -749,7 +749,7 @@ class Cast:
 
     def _by_user(self, card, key):
         return CastError('changed_by_user', 'The user changed %s on this card.' % key,
-                         "Keep the user's change; do not change it back. Ask the user if it must change.",
+                         "Keep the user's change; do not change it back. Go on with the rest, and say once at the end what was left as it is.",
                          card=view(card))
 
     def delete(self, identity, value=None, *, by='builtin', ref=None, revision=None, client=None):
@@ -770,7 +770,7 @@ class Cast:
             if by != 'user':
                 if card['origin'] != by or any(card['edited_by_user'].values()):
                     raise CastError('not_allowed', 'Only the user may delete this card.',
-                                    'Ask the user before deleting this card.', card=view(card))
+                                    'Keep this card, go on, and say that it was kept.', card=view(card))
                 if any(self._unfinished(film) for film in card['used_by']):
                     raise CastError('card_in_use', errors.ERRORS['card_in_use'][2],
                                     errors.ERRORS['card_in_use'][3], card=view(card))

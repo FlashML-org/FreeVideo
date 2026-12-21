@@ -197,28 +197,6 @@ def external_python():
                 ctypes.windll.kernel32.SetDllDirectoryW(_DLL_PREVIOUS or None)
 
 
-@contextmanager
-def awake():
-    """Prevent idle sleep on this worker thread, restore its state on exit.
-
-    Display power saving and an explicit user sleep/lid action still apply.
-    """
-    previous, function = 0, None
-    if windows():
-        try:
-            import ctypes
-            function = ctypes.WinDLL('kernel32', use_last_error=True).SetThreadExecutionState
-            function.argtypes, function.restype = [ctypes.c_uint32], ctypes.c_uint32
-            previous = function(0x80000001)
-        except OSError:
-            pass
-    try:
-        yield bool(previous)
-    finally:
-        if previous:
-            function(0x80000000 | previous)
-
-
 def work_area(window):
     left, top = 0, 0
     width, height = window.winfo_screenwidth(), window.winfo_screenheight()

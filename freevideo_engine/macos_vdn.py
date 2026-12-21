@@ -9,7 +9,6 @@ import importlib
 import json
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 
@@ -60,8 +59,9 @@ def adapt(name, content):
 def prepare(source, directory):
     source, directory = Path(source).resolve(), Path(directory).resolve()
     spec = json.loads(Path(__file__).with_name('dependencies.json').read_text())['vdn']
+    from . import network
     def git(*args):
-        return subprocess.check_output(['git', *args], cwd=source).decode('utf-8')
+        return network.own_git(source, *args)
     if git('rev-parse', 'HEAD').strip() != spec['commit'] or git('status', '--porcelain', '--untracked-files=no').strip():
         raise ValueError('Mac overlay requires the clean pinned VDN checkout')
     files = [name for name in git('ls-files', '-z', 'src').split('\0') if name]

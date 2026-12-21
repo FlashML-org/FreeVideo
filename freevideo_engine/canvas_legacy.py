@@ -49,16 +49,16 @@ def pixel_size(path):
                     width, height = height, width
         elif kind == 'video':
             import av
+            from .editor_frames import shown_size
             with av.open(str(path)) as container:
                 stream = next(iter(container.streams.video), None)
                 if stream is None:
                     return None
-                width, height = stream.codec_context.width, stream.codec_context.height
                 # A phone's upright video is stored on its side with a turn to show it by (the display matrix):
-                # the page's videoWidth is the turned frame, so the sides swap at 90 and 270 degrees.
+                # the page's videoWidth is the turned frame, its pixels square.
                 frame = next(container.decode(stream), None)
-                if frame is not None and round(getattr(frame, 'rotation', 0) or 0) % 180 == 90:
-                    width, height = height, width
+                width, height = (shown_size(frame, stream.sample_aspect_ratio) if frame is not None
+                                 else (stream.codec_context.width, stream.codec_context.height))
         else:
             return None
     except Exception:  # noqa: BLE001 - a file that cannot be read keeps the page's default size

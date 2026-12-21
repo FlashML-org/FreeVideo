@@ -20,6 +20,7 @@ import time
 import zipfile
 
 from . import disk_space
+from .keep_awake import awake_for
 
 GROUPS = ('runtime', 'speech', 'language')
 RESERVE = 256 * 2**20
@@ -324,7 +325,7 @@ class Installer:
                 return dict(self.value)
             self.stop = threading.Event()
             self.value = dict(state='running', done=0, total=0, reason=None, started=time.time())
-            self.thread = threading.Thread(target=self._run, args=(tuple(groups), self.stop),
+            self.thread = threading.Thread(target=awake_for('download', self._run), args=(tuple(groups), self.stop),
                                            name='freevideo-subtitle-pack', daemon=True)
             self.thread.start()
             return dict(self.value)

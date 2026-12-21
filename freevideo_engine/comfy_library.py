@@ -1052,6 +1052,9 @@ def run_settings(folder, root):
             result['preview_first'] = True
     elif actual is None and steps is not None:
         result['steps'] = steps
+    if state.get('after_fast') and result.get('level') == 'light':
+        from .fast_fallback import notes
+        result['level_note'] = notes(state['after_fast'])[1]   # asked for as Fast (fast_fallback)
     # The run's own media.json only (the command names it): LoRAs by their file name, as the LoRA list writes them.
     if '--media' in arguments:
         media = _saved_json(folder / 'media.json', root)

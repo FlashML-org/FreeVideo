@@ -1847,7 +1847,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
              prompt_rewrite_report=None, preview=False, refine_from=None, report_extra=None,
              continue_from=None, frames=None, first_frame_reference=False, voice_reference=False, hide_tail=False,
              step_cache=None, upscale_factor=2, allow_empty_prompt=False, upscale_from=None, upscale_to=None,
-             fast_mode=None, shown_estimate=None, resume_run=None, requested_level=None, region_edit=None):
+             fast_mode=None, shown_estimate=None, resume_run=None, requested_level=None, region_edit=None, after_fast=None):
     from .comfy_environment import NOT_DISPATCHED, control_process
     # Not only under the first `continue_from` check: the second pass of a preview takes continue_from from the
     # preview's saved command further down, and the checks after that use this name too.
@@ -2104,6 +2104,9 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     # The id of the request that made this work, so deleting the work also removes the history's record of it.
     if (prompt_id := _request_id()) is not None:
         state['comfy_prompt_id'] = prompt_id
+    if after_fast:
+        # Why the Fast level did not finish: this run makes the same video with the Light level (fast_fallback).
+        state['after_fast'] = after_fast
     if preview:
         state['preview'] = True
     if upscale:
@@ -2501,6 +2504,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             from .comfy_launcher_api import repair_hint
             from .failure_details import generation_failure
             raise RuntimeError('FreeVideo did not complete the requested video.\n' + generation_failure(run, repair=repair_hint()))
+        if after_fast:
+            report_extra = dict(report_extra or {}, after_fast=True)
         if report_extra:
             # Only the newly generated, verified result is annotated. Cache hits
             # return earlier and retain their historical report byte for byte.

@@ -3,7 +3,8 @@
 A source is a creation of the library ({'work': 'FreeVideo/<day>/<id>/video.mp4'}, or the identity '<day>/<id>') or an
 uploaded clip ({'upload': 'freevideo/<hash>/media.mp4'}, the "file" the upload route answered). Clips that differ
 are made alike first, and the whole is encoded once, so the result has one picture size, one frame rate and one
-sound format from the first frame to the last:
+sound format from the first frame to the last. Clips whose pictures were all encoded with the same settings, as the
+videos of one size and length made here are, keep their pictures as they are: nothing is encoded again but the sound.
 
 - Picture size: the first clip's, unless width and height are given. A clip of another shape is scaled to fit inside
   it with its proportions kept and black bars on the other two sides, never stretched or cut.
@@ -24,10 +25,14 @@ import logging
 import os
 from pathlib import Path
 import re
+import threading
+import time
 import uuid
 
 from . import video_threads
 from .editor_frames import orientation, shown_size
+from .hdr_frames import is_hdr, sdr
+from .keep_awake import awake_for
 
 MIN_SOURCES = 2
 MAX_SOURCES = 64
@@ -37,6 +42,9 @@ MAX_FPS = 120
 JOB_ID = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 SOUND_RATE = 48000
 SOUND_LAYOUT = 'stereo'
+
+
+ONE_AT_A_TIME = threading.Lock()     # joining decodes and encodes every frame: one at a time on this computer
 
 
 class ConcatError(ValueError):
@@ -156,13 +164,13 @@ def _letterbox(frame, width, height, pixel=None):
     lying, upside, mirrored = turned = orientation(frame)
     own_w, own_h = shown_size(frame, pixel)
     # Full-range colour (some phones and cameras) is brought to the range every video here is saved in.
-    levels = dict(src_color_range=2, dst_color_range=1) if frame.color_range == 2 else {}
+    levels = dict(src_color_range=2, dst_color_range=1) if frame.color_range == 2 and not is_hdr(frame) else {}
     scale = min(width / own_w, height / own_h)
     inner_w, inner_h = min(_even(round(own_w * scale)), width), min(_even(round(own_h * scale)), height)
     if (inner_w, inner_h) == (width, height) and not any(turned):
-        return frame.reformat(width=width, height=height, format='yuv420p', **levels)
-    small = frame.reformat(width=inner_h if lying else inner_w, height=inner_w if lying else inner_h, format='yuv420p',
-                          **levels)
+        return sdr(frame, width, height).reformat(width=width, height=height, format='yuv420p', **levels)
+    size = (inner_h, inner_w) if lying else (inner_w, inner_h)
+    small = sdr(frame, *size).reformat(width=size[0], height=size[1], format='yuv420p', **levels)
     whole = av.VideoFrame(width, height, 'yuv420p')
     left, top = (width - inner_w) // 2 // 2 * 2, (height - inner_h) // 2 // 2 * 2
     # Each plane by its own rows and row length: U and V are half as wide and half as high as Y, and FFmpeg pads the rows.
@@ -202,17 +210,67 @@ def _pictures(path, width, height, rate, seconds, cancelled):
             next_out += 1
 
 
+def _copied(container):
+    """The picture stream of an open clip, and its packets as they are stored."""
+    stream = container.streams.video[0]
+    return stream, (packet for packet in container.demux(stream) if packet.dts is not None)
+
+
+def _alike(found, infos, width, height, rate, cancelled):
+    """Whether the clips' pictures can follow one another as they are stored: H.264 encoded with the same settings, at
+    the size and rate asked for, shown upright, each beginning with a whole picture and going on evenly to its end."""
+    import av
+    same, ended = None, None
+    for (path, *_), info in zip(found, infos):
+        _check(cancelled)
+        with av.open(str(path)) as container:
+            stream, packets = _copied(container)
+            codec = stream.codec_context
+            if (codec.name != 'h264' or not codec.extradata or codec.pix_fmt != 'yuv420p' or info['fps'] != rate
+                    or (stream.width, stream.height) != (width, height) or stream.start_time
+                    or stream.sample_aspect_ratio not in (None, 0, 1)):
+                return False
+            settings = (bytes(codec.extradata), stream.time_base, codec.color_range, codec.colorspace,
+                        codec.color_primaries, codec.color_trc)
+            if same is None:
+                same = settings
+            step = 1 / rate / stream.time_base
+            if settings != same or step.denominator != 1:
+                return False
+            times, whole = [], None
+            for packet in packets:
+                if whole is None:
+                    whole = packet.is_keyframe and packet.pts == 0
+                # Stored in rising order, over the joins too: `ended` is the last one before, counted from this clip's start.
+                if packet.pts is None or not whole or ended is not None and packet.dts <= ended:
+                    return False
+                times.append(packet.pts)
+                ended = packet.dts
+            if (len(times) != max(1, round(info['seconds'] * float(rate)))
+                    or sorted(times) != [number * int(step) for number in range(len(times))]):
+                return False
+            ended -= len(times) * int(step)
+        with av.open(str(path)) as container:
+            # Stored turned or mirrored, in full-range colour or HDR, as phones do: made like the others only by encoding.
+            shown = next(container.decode(container.streams.video[0]), None)
+            if shown is None or any(orientation(shown)) or shown.color_range == 2 or is_hdr(shown):
+                return False
+    return True
+
+
 # ---------------------------------------------------------------- the sound
 
 def _sound(path, samples, cancelled):
     """Yield 48 kHz stereo float planar frames: exactly `samples` samples of the clip's sound, silence for what it lacks."""
     import av
     import numpy as np
-    resampler = av.AudioResampler(format='fltp', layout=SOUND_LAYOUT, rate=SOUND_RATE)
     given = 0
     if path is not None:
         with av.open(str(path)) as container:
             if container.streams.audio:
+                # One channel goes to both sides as loud as it is; the library's own way to stereo makes it 3 dB quieter.
+                one = container.streams.audio[0].codec_context.channels == 1
+                resampler = av.AudioResampler(format='fltp', layout='mono' if one else SOUND_LAYOUT, rate=SOUND_RATE)
                 for frame in container.decode(container.streams.audio[0]):
                     _check(cancelled)
                     for part in resampler.resample(frame):
@@ -220,7 +278,7 @@ def _sound(path, samples, cancelled):
                         if take <= 0:
                             break
                         array = part.to_ndarray()[:, :take]
-                        yield array
+                        yield np.repeat(array, 2, 0) if one else array
                         given += take
                     if given >= samples:
                         break
@@ -229,7 +287,8 @@ def _sound(path, samples, cancelled):
                         take = min(part.samples, samples - given)
                         if take <= 0:
                             break
-                        yield part.to_ndarray()[:, :take]
+                        array = part.to_ndarray()[:, :take]
+                        yield np.repeat(array, 2, 0) if one else array
                         given += take
     while given < samples:
         take = min(SOUND_RATE, samples - given)
@@ -245,6 +304,7 @@ def concat_videos(sources, *, output_root=None, input_root=None, width=None, hei
 
     cancelled: a function that says whether to stop (raises ConcatCancelled; nothing is left behind).
     progress: called as progress(frames_written, frames_expected)."""
+    started = time.monotonic()
     if output_root is None or input_root is None:
         from . import host
         folders = host.folders()
@@ -278,7 +338,7 @@ def concat_videos(sources, *, output_root=None, input_root=None, width=None, hei
             sound=dict(rate=SOUND_RATE, channels=2) if with_sound else None)
         report = dict(success=True, geometry=dict(width=out_width, height=out_height, frames=written, fps=float(rate),
                                                   seconds=seconds),
-                      request_seconds=seconds, video={}, encoding={}, concat=concat)
+                      request_seconds=round(time.monotonic() - started, 3), video={}, encoding={}, concat=concat)
         with temporary.open('w', encoding='utf-8') as stream:
             json.dump(report, stream, ensure_ascii=False)
             stream.flush()
@@ -301,23 +361,44 @@ def concat_videos(sources, *, output_root=None, input_root=None, width=None, hei
 
 
 def _write(found, infos, target, width, height, rate, with_sound, cancelled, progress, expected):
-    """Encode every source, in order, into `target`; (frames written, frames each source gave)."""
+    """Write every source, in order, into `target`; (frames written, frames each source gave)."""
     import av
     from av.audio.frame import AudioFrame
+    copied = _alike(found, infos, width, height, rate, cancelled)
     lengths = []
     written = 0
     sound_written = 0
     with av.open(str(target), 'w', format='mp4', options={'movflags': 'faststart'}) as output:
-        picture = video_threads.pin(output.add_stream('libx264', rate=rate))
-        picture.width, picture.height, picture.pix_fmt = width, height, 'yuv420p'
-        picture.time_base = 1 / rate
+        if copied:
+            with av.open(str(found[0][0])) as container:
+                first = container.streams.video[0]
+                picture = output.add_stream_from_template(first)
+                picture.time_base = first.time_base
+        else:
+            picture = video_threads.pin(output.add_stream('libx264', rate=rate))
+            picture.width, picture.height, picture.pix_fmt = width, height, 'yuv420p'
+            picture.time_base = 1 / rate
         audio = None
         if with_sound:
             audio = output.add_stream('aac', rate=SOUND_RATE)
             audio.layout = SOUND_LAYOUT
         for path, kind, reference, identity in found:
             count = 0
-            frames = _pictures(path, width, height, rate, infos[len(lengths)]['seconds'], cancelled)
+            if copied:
+                with av.open(str(path)) as container:
+                    stream, packets = _copied(container)
+                    offset = int(written / rate / stream.time_base)
+                    for packet in packets:
+                        _check(cancelled)
+                        packet.pts, packet.dts, packet.stream = packet.pts + offset, packet.dts + offset, picture
+                        output.mux(packet)
+                        count += 1
+                written += count
+                if progress is not None:
+                    progress(written, max(expected, written))
+                frames = ()
+            else:
+                frames = _pictures(path, width, height, rate, infos[len(lengths)]['seconds'], cancelled)
             for frame in frames:
                 _check(cancelled)
                 frame.pts, frame.time_base = written, 1 / rate
@@ -339,8 +420,9 @@ def _write(found, infos, target, width, height, rate, with_sound, cancelled, pro
                     for packet in audio.encode(frame):
                         output.mux(packet)
                     sound_written += array.shape[1]
-        for packet in picture.encode(None):
-            output.mux(packet)
+        if not copied:
+            for packet in picture.encode(None):
+                output.mux(packet)
         if audio is not None:
             for packet in audio.encode(None):
                 output.mux(packet)
@@ -362,14 +444,12 @@ def register():
     {"stopped": false}); the stopped join answers 409 {"code": "stopped"} and leaves nothing behind. A job id already
     waiting or running is refused with 409 {"code": "busy"}; a job is forgotten when its join ends, however it ends."""
     import asyncio
-    import threading
     from aiohttp import web
     from . import host
     server = host.server()
     if server is None or getattr(server, '_freevideo_concat_registered', False):
         return
     server._freevideo_concat_registered = True
-    lock = threading.Lock()
     # job id -> {'state', 'written', 'expected', 'stop': threading.Event}; guarded by `table`.
     jobs, table = {}, threading.Lock()
 
@@ -378,7 +458,7 @@ def register():
 
         def progress(written, expected):
             entry.update(written=int(written), expected=int(expected))
-        with lock:
+        with ONE_AT_A_TIME:
             if stop is not None and stop.is_set():
                 raise ConcatCancelled('Joining was stopped')
             if entry is not None:
@@ -404,7 +484,7 @@ def register():
                     return web.json_response(dict(error='This job is already waiting or running', code='busy'), status=409)
                 entry = jobs[job] = dict(state='waiting', written=0, expected=0, stop=threading.Event())
         try:
-            return web.json_response(await asyncio.to_thread(run, body, entry))
+            return web.json_response(await asyncio.to_thread(awake_for('join', run), body, entry))
         except ConcatCancelled:
             return web.json_response(dict(error='Joining was stopped', code='stopped'), status=409)
         except ConcatError as error:

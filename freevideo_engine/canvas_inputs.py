@@ -49,6 +49,12 @@ class VersionInputs:
             self.db.execute('INSERT OR REPLACE INTO canvas_version_inputs VALUES (?, ?, ?, ?, ?)',
                             (canvas, card, version, json.dumps(clean, sort_keys=True), self.clock()))
 
+    def carry(self, canvas, card, version, made):
+        """`made` was made from `version` itself, not from the cards before it: what is known of `version` holds for it."""
+        with self.lock:
+            self.db.execute('INSERT OR REPLACE INTO canvas_version_inputs SELECT canvas, card, ?, marks, ? FROM canvas_version_inputs '
+                            'WHERE canvas = ? AND card = ? AND version = ?', (made, self.clock(), canvas, card, version))
+
     def read(self, canvas, document, *, before=None):
         """{card: {version, marks}} for the cards of `document` whose current version has a record. Records of versions
         the canvas holds nowhere (not on a card, not in its recently removed cards or versions) are dropped; with

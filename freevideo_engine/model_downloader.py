@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 
+from .keep_awake import work
 from .locking import runtime_lock
 from .model_store import Cancelled, Paused, Store
 
@@ -93,7 +94,8 @@ def serve(store, *, idle=IDLE_SECONDS, sleep=time.sleep, clock=time.monotonic):
                     return True
                 sleep(0.5)
                 continue
-            run_one(store, row_id, clock)
+            with work('download'):
+                run_one(store, row_id, clock)
             quiet = clock()
     finally:
         lease.__exit__(None, None, None)
@@ -167,8 +169,13 @@ def ensure_running(folder, base, *, python=None, environ=None, idle=IDLE_SECONDS
     folder = Path(folder)
     if running(folder):
         return 'running'
-    command = [python or sys.executable, '-u', '-B', '-m', 'freevideo_engine.model_downloader', '--folder', str(folder),
-               '--base', str(base), '--idle', str(idle)]
+    # Not `-m`: the Python of a portable Windows ComfyUI ignores PYTHONPATH and the working folder (module_command), so
+    # the process ended at once with "No module named" and the row waited in the queue for ever. -u for the same reason.
+    from . import processes
+    command = processes.module_command('freevideo_engine.model_downloader', '--folder', str(folder), '--base', str(base),
+                                       '--idle', str(idle), python=python)
+    if command[1] == '-B':                        # not the packaged Linux launcher, which runs its own helpers
+        command.insert(1, '-u')
     log = folder / 'model-downloader.log'
     folder.mkdir(parents=True, exist_ok=True)
     with log.open('ab') as out:

@@ -11,7 +11,7 @@ function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.
 export function confirmView(policy, seconds = DEFAULT_SECONDS) {
     const limit = policy?.reshoot_seconds;
     const long = typeof limit === 'number';
-    return {start: policy?.start !== false, long, seconds: long ? limit : seconds};
+    return {start: policy?.start === true, long, seconds: long ? limit : seconds};
 }
 
 export const minutesOf = seconds => Number((seconds / 60).toFixed(2));

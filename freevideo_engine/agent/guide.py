@@ -71,7 +71,7 @@ GUIDE = {
         'wave module and numpy, nothing to install) built the same way and import it.',
     ],
     'references': [
-        "User message attachments are reference images by default. Use each name directly in media.references, media.first or media.last according to the user's words; if the intended role is unclear, ask one question. Text can be empty when a message has attachments.",
+        "User message attachments are reference images by default. Use each name directly in media.references, media.first or media.last according to the user's words; if the intended role is unclear, use them as reference images and say so in one sentence. Text can be empty when a message has attachments.",
         'Tags are numbered per kind in reference order: <Picture 1>, <Picture 2>, <Video 1>, <Audio 1>. '
         'For keyframes the first frame is <Picture 1> and the last frame the next picture.',
         'A reference video marked voice_only is an audio reference: its sound is <Audio N> and it has no <Video N> tag.',
@@ -82,8 +82,8 @@ GUIDE = {
     ],
     'camera_draft': [
         'Optional, never the default. When the user asks for a specific camera path, placement or order of actions '
-        'and two direct generations did not get it, offer to make a rough camera draft first and tell them it '
-        'takes you 10 to 30 minutes, more the more there is in the shot. Do not offer it for an ordinary shot.',
+        'and two direct generations did not get it, make a rough camera draft first and say in one sentence that you are doing so. '
+        'Not for an ordinary shot.',
         'The draft is a video you render yourself from a simple 3D scene: 960x544, 24 fps, 124 frames. Only the '
         'camera path, the positions of things and the timing of the action need to be right.',
         'Generate at 960x544 for 5 s with the draft as the only media.references video. Write the description as '
@@ -192,7 +192,8 @@ GUIDE = {
         'Read /sessions/{id}/events?after=<last event seq>&wait=25 for user messages or confirmation answers. With Accept: text/event-stream, use Last-Event-ID to reconnect.',
         'Only the page user may stop or resume. On stopped_by_user, wait for the user to continue; do not start another session to bypass the stop.',
         'On needs_confirmation nothing changed: wait with freevideo_wait (no id) for the answer, then repeat the same call unchanged. '
-        'On declined_by_user do not repeat it; change the plan or ask the user. GET /confirmations shows what asks first.',
+        'On declined_by_user do not repeat it: say in one sentence that it was not started, and wait for the next message. '
+        'Nothing asks first unless the user turned it on; GET /confirmations shows what does. Without needs_confirmation never ask for permission.',
     ],
     'session_routes': [dict(operation=name, method=method, path=path, description=summary)
                        for name, (method, path, summary) in SESSION_OPERATIONS.items()],
@@ -201,7 +202,7 @@ GUIDE = {
         'job (30 s or more, or beyond the device limit, continues and joins automatically); to polish an idea first, run enhance, then generate with "prompt": {"from_job": "<enhance id>"} rather than retyping the text. '
         'A film is cut into shots: see the rule "Cut by default" before making one long continued video.',
         'Use drama plan → start → get → sheet → choose/reshoot → finish; inspect todo after every change.',
-        'Write the story the user agreed on into the screenplay as outline {beats: [{what, why}]}; the start confirmation shows the beats to the user. '
+        'Write the story into the screenplay as outline {beats: [{what, why}]}; when the user has turned the start confirmation on, it shows the beats. '
         'Write where people stand once a scene in blocking {scene: who is left, right or centre, sitting or standing, facing whom, where the camera is} '
         'and give each shot its scene; a shot that changes it writes its own blocking. Blocking and continuity go into every shot prompt.',
         'Each finished output also gives project_id: the film opened as an editing project, one part per shot with its action as the note. '
@@ -212,8 +213,8 @@ GUIDE = {
         '[{take, start, end}] to take the best part of every cut from different takes. Cut only where the takes cut, '
         'never inside speech (in_speech), and skip a part with parts_ok false. The last part comes from the chosen take. Pass the cut times back exactly as returned, unrounded. '
         'finish accepts pieces for any shot too. One whole take stays the fallback.',
-        'At start tell the user the estimated total time; on over_budget decide whether to ask them; '
-        'without an estimate report only the current work and elapsed time.',
+        'on over_budget go on with the film and do not ask; the page shows the user its progress. '
+        'When asked how it is going, without an estimate say only the current work and elapsed time.',
         'Use get with since=revision and wait=25. changed=false is a compact timeout; retain the last full board.',
         'If paused is set, stop acting and long-wait until the user continues. Only the user may pause/resume.',
         'Continuations wait for the preceding chosen take and use real video continuation; upstream changes reconnect downstream shots.',
@@ -239,7 +240,7 @@ GUIDE = {
 
 # How an agent is expected to work once a user has asked for something. Only what this version can honour.
 RULES = [
-    "User message attachments are reference images by default. Use each name directly in media.references, media.first or media.last according to the user's words; if the intended role is unclear, ask one question. Text can be empty when a message has attachments.",
+    "User message attachments are reference images by default. Use each name directly in media.references, media.first or media.last according to the user's words; if the intended role is unclear, use them as reference images and say so in one sentence. Text can be empty when a message has attachments.",
     'Finish the job. When the user asks for a video, keep going until the finished video exists. Decide ordinary '
     'things yourself: how to split shots, how many takes, which take to keep. Tell the user what you decided in '
     'one or two sentences at the end, not along the way. Name every video you submit: label is a short name of what '
@@ -248,7 +249,7 @@ RULES = [
     'steps that work on this computer. Not enough graphics memory: use a listed alternative (a lower resolution '
     'or a shorter video) and try again. A take is not good: make another; if it is still not good after two more, '
     'describe it a different way instead of repeating the request. When what stays wrong is the camera path, where '
-    'things are or the order of actions, the guide (camera_draft) has a slower way: offer it to the user. '
+    'things are or the order of actions, the guide (camera_draft) has a slower way: use it, and say so in one sentence. '
     'The queue is busy: wait with wait=25 on the '
     'job, never in a tight loop. The connection dropped or FreeVideo restarted: connect again, read the job list, '
     'and continue; resend an unanswered request with the same ref, and never generate again what is already done.',
@@ -256,9 +257,14 @@ RULES = [
     'When a video is done, tell the user it is in "Creations" in FreeVideo, in plain words. Do not read out job, library '
     'or project ids; give a file path only when the user asks for one. If the length differs from what was asked, '
     'say the real length in seconds and do not explain frame counts.',
-    'Ask the user only when you would have to change the content or style they asked for, when the work will '
-    'take clearly longer than you told them at the start, or when you would have to delete or overwrite their '
-    'own works or edits.',
+    'Do not ask questions while there is work left. When something is not specified, use the most reasonable '
+    'default and say in one short sentence what you chose. Never offer options, and never ask whether to start or '
+    'continue. After three failures for the same reason leave that item, finish the others, and say once at the end '
+    'what was not made and why. What is locked stays as it is: do the rest and name it at the end. Only when '
+    'something is missing that nobody but the user has (for example a photo of a real person) finish everything '
+    'else first, then name all that is missing in one message.',
+    'Two things always need the user\'s consent first: permanently deleting their works, and publishing anything in '
+    'their name. Never overwrite a work or an edit of theirs: save a new one beside it.',
     'Stay inside FreeVideo. Do not touch other files on this computer. Never change back something the user '
     'edited. When the user tells you to stop, stop: cancel what you started and start nothing new. '
     'When cancelled_by is "user", the user stopped this job on the page and the page already shows it as stopped: '
@@ -268,9 +274,10 @@ RULES = [
     'A control event with action "retried" means the user ran job refs.job again on the page: do not start it '
     'again yourself; follow it like a job you started.',
     'Cast before you shoot. Search the cast library first. Use the card the user named, or one that clearly '
-    'matches; ask if you are unsure. Create a card only when none fits: from the user\'s photos if they gave any, '
+    'matches; if you are unsure, use the closest one and say which. Create a card only when none fits: from the user\'s photos if they gave any, '
     'otherwise make its reference pictures with POST /cast/{id}/generate. '
-    'Before shooting, tell the user the casting in one sentence. Later shots use the card\'s current pictures. '
+    'Before shooting, tell the user the casting in one sentence. The outline in the screenplay is shown in the chat '
+    'as shooting starts: do not post it again, and wait for no answer. Later shots use the card\'s current pictures. '
     'Keep cards you made so later films can reuse them.',
     'Pictures. When the user wants a picture, make it with freevideo_generate_image and stop there: do not read the video '
     'prompt guide, plan or start a video, and tell the user where the picture is. The same tool makes a first frame or '
@@ -294,29 +301,33 @@ RULES = [
 
 
 RULES_ZH = [
-    '用户消息里的 attachments 默认当参考图。按用户的话把每张图的 name 直接用在 media.references、media.first 或 media.last；拿不准用途时问一句。有附件的消息 text 可以为空串。',
+    '用户消息里的 attachments 默认当参考图。按用户的话把每张图的 name 直接用在 media.references、media.first 或 media.last；拿不准用途时就当参考图，并用一句话说明。有附件的消息 text 可以为空串。',
     '把任务做完。用户要求生成视频时，持续推进，直到成片生成。如何拆分镜头、拍几条、选哪一条等普通决定，'
     '由你自己做。最后用一两句话告诉用户你做了哪些决定，不要每做一步都请用户决定。'
     '提交的每条视频都起个名字：label 写拍的是什么，用用户的语言，2 到 8 个字，例如“清晨海边”。',
     '先自己解决问题。每个错误都有 next 字段，details 里也常有可选方案；这些是在本机可行的处理步骤。'
     '显存不足时，从列出的方案中选择较低分辨率或较短时长重试。一条拍得不好就再拍；再拍两条仍不满意，'
     '换一种描述，不要反复提交同一个要求。一直不对的是镜头路线、位置或动作先后时，指南的 camera_draft 一节有一种更慢的做法，'
-    '可以向用户提议。队列繁忙时，用 wait=25 等待该任务，不要不停查询。'
+    '直接改用它，并用一句话说明。队列繁忙时，用 wait=25 等待该任务，不要不停查询。'
     '连接中断或 FreeVideo 重启后，重新连接，读取任务列表并继续；未收到响应的请求用相同的 ref 重发，'
     '已经完成的内容不要重新生成。',
     '不要为了汇报进度而停下。任务耗时较长，不是停止工作或询问是否继续的理由。',
     '视频做好后，用通俗的话告诉用户它已经放进 FreeVideo 的“作品”里。不要念任务、作品或剪辑的编号；'
     '文件路径在用户问起时再给。实际长度和要求的不一样时，只说实际约几秒，不解释帧数。',
-    '只有需要改变用户要求的内容或风格、预计耗时明显超过开始时告诉用户的时间，'
-    '或者需要删除或覆盖用户自己的作品或修改时，才询问用户。',
+    '还有事没做完时不要提问。用户没说明的，用最合理的默认做法，并用一句短话说明你定了什么。'
+    '不要给选项让用户挑，不要问要不要开始或继续。同一个原因失败三次就放下这一项，先做完其余的，'
+    '最后一次说清哪些没做成、为什么。锁定的内容保持不动，做其余部分，最后说明。'
+    '只有缺了用户才有的东西（例如真人的照片）时，先做完其余的，再用一条消息把缺的一次说全。',
+    '只有两件事一定要先得到用户同意：永久删除用户的作品，以用户的名义公开发布。'
+    '不要覆盖用户的作品或修改，另存一份新的。',
     '只在 FreeVideo 内工作，不要改动本机的其他文件，不要撤销用户做的修改。'
     '用户要求停止时，取消你启动的任务，不再启动新任务。'
     'cancelled_by 为 "user" 时，表示用户在页面上停止了该任务，页面已显示已停止：不要为此发消息；除非用户要求，否则不要重试或恢复。',
     '带 revises=N 的用户消息取代 seq N 那条及其之后你写的内容，按新消息重新理解；为旧消息开的任务已被停掉，不要续旧的。'
     'action 为 "retried" 的 control 事件表示用户在页面上重新运行了 refs.job 这个任务：不要自己再提交一次，像你自己提交的任务一样跟进。',
-    '先选角，再拍摄。先搜索角色库，使用用户指定的卡片或明确符合要求的卡片；拿不准时询问用户。'
+    '先选角，再拍摄。先搜索角色库，使用用户指定的卡片或明确符合要求的卡片；拿不准时用最接近的一张，并说明用了哪张。'
     '只有找不到合适卡片时才新建：用户提供了照片就用照片，否则通过 POST /cast/{id}/generate 生成参考图。'
-    '开拍前用一句话告诉用户选角结果。后续镜头使用卡片当前的图片。保留你创建的卡片，方便以后拍片复用。',
+    '开拍前用一句话告诉用户选角结果。剧本里的大纲会在开拍时显示到对话里：不要再发一遍，也不等回答。后续镜头使用卡片当前的图片。保留你创建的卡片，方便以后拍片复用。',
     '图片。用户要一张图时，用 freevideo_generate_image 生成，到此为止：不读视频提示词指南，不做视频规划，也不生成视频，告诉用户图片在哪里。'
     '缺一张首帧、参考图时也用它生成；要改一张图，把它放进 images。'
     '结果是一个输入文件：result.file 可以当首帧、当参考图，也可以再放进 images。镜头里人物站位要紧时，'
@@ -335,6 +346,7 @@ RULES_ZH = [
 CAPABILITIES_ZH = {
     ('GET', ''): '查看可用功能、就绪状态和队列',
     ('GET', '/guide'): '阅读提示词和接口使用指南',
+    ('GET', '/canvases/{id}/how'): '阅读在这张画布上为用户做事的方法',
     ('GET', '/schema'): '查看任务的数据结构',
     ('GET', '/openapi.json'): '查看接口契约',
     ('GET', '/capabilities'): '查看设备能力',
@@ -362,10 +374,10 @@ CAPABILITIES_ZH = {
     ('POST', '/whitebox'): '发送你写好的白模场景代码，由用户打开的 FreeVideo 页面渲染成短视频并存入作品库；页面没打开返回 page_required',
     ('GET', '/whitebox/{id}'): '查看白模场景进度：waiting、rendering、ready（work 是作品库编号，放进 media.references 并加 early_steps）或 failed（error）',
     ('GET', '/editor/sources/content'): '下载剪辑项目的源素材或缩略图；使用 GET /projects/{id} 返回的素材标识',
-    ('GET', '/inbox'): '等待当前工作会话中用户的消息或答复，最多 50 秒；again=true 表示暂时没有，再调一次',
+    ('GET', '/inbox'): '等待当前工作会话中用户的消息或答复，最多 600 秒；again=true 表示暂时没有，再调一次',
     ('POST', '/drama/plan'): '预览多镜头影片的剧本和各镜头拍摄条数，不保存、不提交。'
         '多镜头影片可以逐镜选片；单条视频（最长 60 秒）用一个 generate 任务',
-    ('POST', '/drama'): '确认计划后开始拍摄，进度会保存；查看各条画面并逐镜选片',
+    ('POST', '/drama'): '计划检查通过后开始拍摄，进度会保存，大纲会显示在用户的对话里；查看各条画面并逐镜选片',
     ('GET', '/drama'): '查看影片列表；status=active 返回未完成影片的摘要',
     ('GET', '/drama/{id}'): '读取待办事项 todo 和版本 revision；用 since 和 wait=25 等待变化。'
         'paused 有值时停止操作，持续等待用户继续',
@@ -381,7 +393,7 @@ CAPABILITIES_ZH = {
     ('GET', '/cast'): '选角前搜索角色库，复用符合要求的卡片',
     ('GET', '/cast/{id}'): '查看卡片的图片、声音和版本',
     ('PATCH', '/cast/{id}'): '修改卡片时提交读取到的 revision；保留用户修改过的字段',
-    ('DELETE', '/cast/{id}'): '删除你创建且没有未完成影片使用的卡片；其他情况先询问用户',
+    ('DELETE', '/cast/{id}'): '删除你创建且没有未完成影片使用的卡片；其他卡片保留不动',
     ('POST', '/cast/{id}/generate'): '用户没有提供图片时，按描述生成参考图；任务结束后重新读取卡片',
     ('GET', '/projects'): '查看与剪辑页面共用的项目列表，再读取具体项目的 revision 和片段标识',
     ('GET', '/projects/{id}'): '读取时间线和需要鉴权的源素材地址；编辑前先读取 revision 和片段标识',
@@ -557,11 +569,11 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False):
                      '{"type":"message","text":"…"}（MCP 用 freevideo_session_post）。在这里先只说一句话，不超过 20 个字，'
                      '不列条目、不举例（页面上已经有例句），例如“连上了。请说明想做什么视频。”'
                      '你自己窗口里的那段介绍照常说，但它不是这一轮的结尾：说完紧接着去调等待接口。'
-                     '然后守在这段对话里：再调等待接口，它最多约 50 秒返回；"again": true 表示用户还没说话，'
+                     '然后守在这段对话里：再调等待接口，用户一说话它马上返回，否则到 wait 的秒数才返回。它的回答要完整打印，不要截断：里面的 next 写着用户要的事怎么做。能让一条命令等 10 分钟的（例如 Claude Code，把 Bash 的 timeout 设为 600000），以后都用 wait=540，空等就不会反复消耗额度；做不到的用 wait=50。"again": true 表示用户还没说话，'
                      '马上再调下一次，一次接一次，不限次数。页面只在等待接口开着、或你上一次调用后 90 秒内显示你在听；'
                      '这期间以外用户发的话也会留着，你下一次调用的回应里 inbox 会带上。没有消息不是结束的理由：不要结束这一轮回复，'
                      '不要停下来问用户——你一停，用户在 FreeVideo 里说的话就没人听了。'
-                     '用命令行调接口时，每次等待单独发一条命令（一条命令里不写循环，超时设到 60 秒以上），'
+                     '用命令行调接口时，每次等待单独发一条命令（一条命令里不写循环，超时设得比 wait 长 10 秒以上），'
                      '返回后接着发下一条。'
                      '收到要求（inbox 里每条的 text）先回一句再动手，例如“好的，开始生成。”：只一句，不复述尺寸、'
                      '时长这些参数，也不说预计时间（任务卡上都有）。做完再说一句短的，例如“好了。”，'
@@ -575,12 +587,12 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False):
                      'with {"type":"message","text":"..."} (MCP: freevideo_session_post). Say only one short sentence '
                      'there first, at most 12 words, no list and no examples (the page already shows examples), for example '
                      '"Connected. Describe the video or picture you want.", in the language the user writes to you in. Give the introduction in your own window as usual, but it '
-                     'does not end your turn: right after it, call the wait. Then stay in this conversation: call the wait again; it answers within about 50 seconds, and '
+                     'does not end your turn: right after it, call the wait. Then stay in this conversation: call the wait again; it answers as soon as the user speaks, or after the seconds in wait. Print its answer whole, never cut: `next` in it says how to do what the user asks. If one command of yours may run for 10 minutes (Claude Code: Bash with timeout 600000), use wait=540 from now on, so that waiting does not keep using up the user\'s allowance; otherwise wait=50. '
                      '"again": true means the user has not spoken yet, so call it again at once, time after time, with no '
                      'limit. The page shows you as listening only while a wait is open or within 90 seconds of your last call; what the user '
                      'sends at other times is kept, and the next answer you get carries it in inbox. Nothing new is not a reason to finish: do not end your reply and do not stop to ask the '
                      'user, because once you stop nobody hears what the user says in FreeVideo. From a command line, '
-                     'each wait is its own command (no loop inside one command, timeout above 60 seconds); when it '
+                     'each wait is its own command (no loop inside one command, timeout at least 10 seconds longer than wait); when it '
                      'returns, run the next one. '
                      'When a request arrives (text of each inbox row; a question about progress is answered, not started), answer with one sentence before you start, for example '
                      '"OK, starting.": one sentence only, without repeating size or length and without an estimate (the '

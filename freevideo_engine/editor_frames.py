@@ -2,6 +2,8 @@
 from fractions import Fraction
 import struct
 
+from .hdr_frames import is_hdr, sdr
+
 
 def orientation(frame):
     """(rows and columns swapped, then rows reversed, then columns reversed): what a player does to a saved picture to
@@ -25,17 +27,54 @@ def shown_size(frame, pixel=None):
     return (height, width) if orientation(frame)[0] else (width, height)
 
 
-def display_frame(frame):
-    """Bake the container's display rotation into pixels (PyAV does not autorotate)."""
-    rotation = frame.rotation % 360
-    if not rotation:
-        return frame
+def shown_mark(path):
+    """What a player changes in a video's saved pictures (turned, mirrored, pixels made square, HDR), or None for a video
+    shown as it is saved, or one that cannot be read. For keys of what was made from the pictures."""
     import av
+    try:
+        with av.open(str(path)) as container:
+            stream = container.streams.video[0]
+            frame = next(container.decode(stream))
+            turn, pixel, hdr = orientation(frame), stream.sample_aspect_ratio, is_hdr(frame)
+    except (av.FFmpegError, IndexError, StopIteration, OSError):
+        return None
+    square = not pixel or pixel == 1
+    return None if square and not any(turn) and not hdr else [*map(int, turn), '1' if square else str(pixel), *['hdr'] * hdr]
+
+
+def turned(pixels, frame):
+    """`pixels` (rows, columns, ...) of `frame` turned as a player shows them; the array itself when nothing is to be done."""
+    lying, upside, mirrored = orientation(frame)
+    if lying:
+        pixels = pixels.swapaxes(0, 1)
+    if upside or mirrored:
+        pixels = pixels[::-1 if upside else 1, ::-1 if mirrored else 1]
+    return pixels
+
+
+def shown_pixels(frame, pixel=None, *, size=None, format='rgb24', **options):
+    """The frame as a player shows it, as an array: upright, its pixels square, HDR as an ordinary screen shows it; or
+    fitted to `size` (width, height). An ordinary frame with nothing to turn is converted once, exactly as `reformat` alone does it."""
     import numpy as np
-    if rotation % 90 == 0:
-        pixels = np.rot90(frame.to_ndarray(format='rgb24'), rotation // 90)
-        return av.VideoFrame.from_ndarray(np.ascontiguousarray(pixels), format='rgb24')
-    return av.VideoFrame.from_image(frame.to_image().rotate(rotation, expand=True))
+    width, height = size or shown_size(frame, pixel)
+    if orientation(frame)[0]:
+        width, height = height, width
+    ordinary = sdr(frame, width, height)
+    return np.ascontiguousarray(turned(ordinary.reformat(width=width, height=height, format=format, **options).to_ndarray(), frame))
+
+
+def display_frame(frame, pixel=None, *, size=None):
+    """Bake the container's display rotation into pixels (PyAV does not autorotate), make the pixels square, and HDR ordinary.
+    `size` (width, height), when known: what the picture will be drawn in. A larger HDR one comes back in it, since its
+    colours take six times as long at 4K; an ordinary one is never made smaller here."""
+    import av
+    if frame.rotation % 90:
+        return av.VideoFrame.from_image(sdr(frame).to_image().rotate(frame.rotation, expand=True))
+    if not is_hdr(frame) and not any(orientation(frame)) and shown_size(frame, pixel) == (frame.width, frame.height):
+        return frame
+    if not is_hdr(frame) or size and any(drawn > own for drawn, own in zip(size, shown_size(frame, pixel))):
+        size = None
+    return av.VideoFrame.from_ndarray(shown_pixels(frame, pixel, size=size), format='rgb24')
 
 
 def frame_not_after(timestamp, number, fps=24):

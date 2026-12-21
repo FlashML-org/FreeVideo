@@ -15,6 +15,7 @@ import numpy as np
 
 from .continuation import validate_path
 from .continuation_tail import AUDIO_RATE, FPS, UNREADABLE, _fit, _picture, _rate
+from .editor_frames import shown_size
 from .geometry import aligned_frames
 
 MIN_FRAMES = 39          # the shortest video the model draws
@@ -76,7 +77,7 @@ def _passes(video_path, canvas, total, rate):
     held = {}                # 24 fps frame index -> picture at the canvas size
     try:
         with av.open(str(validate_path(video_path))) as container:
-            decoded = container.decode(video=0)
+            decoded, pixel = container.decode(video=0), container.streams.video[0].sample_aspect_ratio
             number, picture, fitted = -1, None, None
             for start in starts:
                 held = {index: value for index, value in held.items() if index >= start}
@@ -92,7 +93,7 @@ def _passes(video_path, canvas, total, rate):
                     if picture is None:
                         raise ValueError(UNREADABLE)
                     if fitted is None:
-                        fitted = np.asarray(_fit(_picture(picture), canvas['width'], canvas['height']))
+                        fitted = np.asarray(_fit(_picture(picture, pixel), canvas['width'], canvas['height']))
                     held[index] = fitted
                 yield np.stack([held[index] for index in range(start, start + frames)])
     except (av.FFmpegError, OSError) as error:
@@ -105,13 +106,13 @@ def read(video_path, canvas):
     total = probe(video_path)
     try:
         with av.open(str(validate_path(video_path))) as container:
-            rate = _rate(container.streams.video[0])
+            rate, pixel = _rate(container.streams.video[0]), container.streams.video[0].sample_aspect_ratio
             first = next(container.decode(video=0), None)
     except (av.FFmpegError, OSError) as error:
         raise ValueError(UNREADABLE) from error
     if first is None:
         raise ValueError(UNREADABLE)
-    width, height = _picture(first).size
+    width, height = shown_size(first, pixel)
     if abs(width * canvas['height'] - height * canvas['width']) > 32 * max(width, height):
         raise ValueError(SIZE_MISMATCH)
     return {'frames': total, 'source': {'width': width, 'height': height, 'fps': rate},

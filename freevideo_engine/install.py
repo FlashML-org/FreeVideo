@@ -104,6 +104,7 @@ def prepare_diffusers(root, dependencies):
             # Git that cannot start is a problem of this machine, not of the folder.
             if not isinstance(error, subprocess.CalledProcessError) and io_path(target / '.git' / 'HEAD').exists():
                 raise
+            print('Git could not read %s: %s' % (target.name, error), file=sys.stderr, flush=True)
             # A folder Git cannot read (its .git removed by a cleaner or a sync
             # tool, objects lost) can never pass the check below, so every retry
             # would fail the same way. Keep it beside the new one and build again.
@@ -129,13 +130,12 @@ def prepare_diffusers(root, dependencies):
                 raise RuntimeError('Expected the two pinned VDN Diffusers patches')
             for path in patches:
                 # The patch path carries the long-path prefix, which Git cannot open; pass the content instead.
-                execution_paths.run(['git', '-c', 'core.longpaths=true', 'apply', '--index', '-'],
-                                    cwd=checkout, input=path.read_bytes(), check=True)
-            tree = subprocess_output.output_external(['git', '-c', 'core.longpaths=true', 'write-tree'], cwd=checkout).strip()
+                network.own_git(checkout, 'apply', '--index', '-', input=path.read_bytes())
+            tree = network.own_git(checkout, 'write-tree').strip()
             if tree != spec['patched_tree']:
                 raise RuntimeError('Patched Diffusers source tree does not match the tested dependency')
-            execution_paths.run(['git', '-c', 'core.longpaths=true', '-c', 'user.name=VDN Engine dependency setup', '-c', 'user.email=engine@localhost',
-                            'commit', '--quiet', '-m', 'Apply pinned OpenVDN MiniMax H3 patches'], cwd=checkout, check=True)
+            network.own_git(checkout, '-c', 'user.name=VDN Engine dependency setup', '-c', 'user.email=engine@localhost',
+                            'commit', '--quiet', '-m', 'Apply pinned OpenVDN MiniMax H3 patches')
             if scratch:
                 partial = root / ('engine-diffusers-' + str(time.time_ns()))
                 network.relocate(checkout, partial)

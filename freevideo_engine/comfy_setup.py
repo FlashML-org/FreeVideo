@@ -587,6 +587,9 @@ def register():
                 result = setup.resource_settings(value)
             elif name == 'preview-style':
                 result = setup.preview_style(value)
+            elif name == 'keep-awake':
+                from .keep_awake import choose
+                result = choose(installation_root(setup.source), value.get('enabled'))
             elif name == 'output-settings':
                 result = setup.output_settings(value)
             elif name == 'calibrate':

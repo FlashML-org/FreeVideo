@@ -124,21 +124,11 @@ def first_frame_poster(path):
     import io
     import av
     from PIL import Image
-    from .editor_frames import orientation, shown_size
+    from .editor_frames import display_frame
     with av.logging.Capture(local=True), av.open(str(path)) as reader:
         stream = reader.streams.video[0]
         stream.thread_count = 1
-        frame = next(reader.decode(stream))
-        lying, upside, mirrored = orientation(frame)
-        image, size = frame.to_image(), shown_size(frame, stream.sample_aspect_ratio)
-    if lying:
-        image = image.transpose(Image.Transpose.TRANSPOSE)
-    if upside:
-        image = image.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
-    if mirrored:
-        image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-    if image.size != size:
-        image = image.resize(size)
+        image = display_frame(next(reader.decode(stream)), stream.sample_aspect_ratio).to_image()
     image.thumbnail(POSTER_SIZE, Image.Resampling.LANCZOS)
     target = io.BytesIO()
     image.convert('RGB').save(target, format='JPEG', quality=80)
@@ -311,7 +301,8 @@ class Objects:
                 value['frame_preview'] = preview
         result = view.get('result') if isinstance(view.get('result'), dict) else {}
         # Why an upscale used the quick route, said while it runs and when it is done.
-        route = progress.get('route_note') if value['state'] in ACTIVE else result.get('upscale_route') if value['state'] == 'done' else None
+        route = progress.get('route_note') if value['state'] in ACTIVE else (
+            result.get('upscale_route') or result.get('level_note')) if value['state'] == 'done' else None
         if isinstance(route, str):
             value['route_note'] = route
         # A video made from the original prompt because its rewrite did not come through: the code of why.
@@ -1332,6 +1323,56 @@ def image_request(document, card, links, names, pictures):
     return request
 
 
+EDIT_LEAST = 256            # the smallest side a picture is made in
+EDIT_MOST = 2048            # the longer side of a new card made from a photo, as its settings show it
+EDIT_STEP = 32              # a picture is made in multiples of this; any other side is rounded down by itself
+EDIT_ROOM = .9              # how far a side may be from the one asked so that the picture keeps its shape
+
+
+def edited_size(size, most=None):
+    """{width, height} to change a picture of `size` in: its own shape, no smaller than a picture is made and, for a
+    card that keeps it as a setting, no larger than `most` along its longer side. {} for a picture that cannot be read.
+    The sides are ones a picture can be made in: of those near it the pair nearest to its shape, then to its size, so
+    that the new picture lies edge to edge with the old one (1600x1067 is made in 1632x1088, not in 1600x1056)."""
+    if not size:
+        return {}
+    grow = max(1., EDIT_LEAST / min(size))
+    if most is not None:
+        grow = min(grow, max(most / max(size), EDIT_LEAST / min(size)))
+    asked = [round(side * grow) for side in size]
+
+    def near(side):
+        down = side // EDIT_STEP
+        # A large one is never made larger still.
+        up = min(EDIT_MOST // EDIT_STEP, max(down + 1, int(side / EDIT_ROOM) // EDIT_STEP)) if side < EDIT_MOST else down
+        least = min(down, math.ceil(max(EDIT_LEAST, side * EDIT_ROOM) / EDIT_STEP))
+        return [step * EDIT_STEP for step in range(least, up + 1)]
+
+    def off(pair):
+        shape = abs(pair[0] * size[1] / (pair[1] * size[0]) - 1)
+        return max(.001, shape), abs(pair[0] * pair[1] - asked[0] * asked[1])
+    width, height = min(((w, h) for w in near(asked[0]) for h in near(asked[1])), key=off)
+    return dict(width=width, height=height)
+
+
+def edited_in_place(document, sources, words, size_of):
+    """The canvas as it is compiled when finished pictures are changed as `words` say, instead of made anew: each card
+    of `sources` ({card: the picture it is made from}) reads that picture and those words, nothing else, and keeps its
+    shape. size_of(ref): the (width, height) of a picture, or None. The canvas itself is not touched: only the new
+    versions are written."""
+    table, links = card_table(document), [link for link in link_list(document) if link['to']['card'] not in sources]
+    for identity, ref in sources.items():
+        card = table[identity]
+        now, settings = '~now.' + identity, dict(prompt=words, **edited_size(size_of(ref)))
+        model = (card.get('settings') or {}).get('model')
+        if model not in (None, WORDS_ONLY_MODEL):
+            settings['model'] = model
+        table[now] = dict(id=now, type='image', ref=ref)
+        table[identity] = dict(card, settings=settings)
+        links.append({'id': now, 'from': dict(card=now), 'to': dict(card=identity), 'use': 'refine', 'order': 1})
+    return dict(document, cards=table, links={link['id']: link for link in links})
+
+
 def card_request(document, card, links, names, *, cast_card=None, shot_prompt=None, accepts=None, unsupported=None,
                  pictures=None, left_out=None, refused=None, one_run=None):
     """One card's request and the cast cards' revisions it used. ObjectError when a source has nothing to give. Settings
@@ -1510,8 +1551,12 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
         if 'prompt' not in request and isinstance(settings.get('prompt'), str):
             request['prompt'] = settings['prompt'].strip()
         from .prompt_gaps import without_gaps
-        written = without_gaps(request.get('prompt') or '').strip()
+        typed = written = without_gaps(request.get('prompt') or '').strip()
         if 'prompt' in request:
+            from .prompt_english import sent as in_english
+            written = in_english(typed)
+            if written != typed and not same_marks(typed, written, strip_names(table, links, cast_card).values()):
+                written = typed     # a person or a picture lost from the English would be another one in the video
             request['prompt'] = relabelled(written, links, sent, media['references'])
     accepts = accepts or dict(top=set(TOP_SETTINGS) | {'sampling'}, sampling=set(SAMPLING_SETTINGS) | {'two_pass'}, enums={})
     unsupported = unsupported if unsupported is not None else []
@@ -1566,13 +1611,15 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
                                                media['references'], shown, continued=continued)
     if card.get('title'):
         request['label'] = card['title'][:120]
-    elif written is not None and request.get('prompt', '') != written:
+    elif written is not None and request.get('prompt', '') != typed:
         # Listed by what was typed, not by the definitions put in front of it.
-        request['label'] = title_of(written, 'Video')
+        request['label'] = title_of(typed, 'Video')
     if written and '@' in written and request.get('prompt', '') != written and len(written) <= TYPED_KEPT:
         # Kept with the video, which is named by these words and not by the text sent (comfy_library.typed_prompt).
         # Longer words are not kept in part: the names are put back into the whole prompt instead.
         request['metadata'] = dict(prompt_text=written)
+    if written is not None and typed != written and len(typed) <= TYPED_KEPT:
+        request['metadata'] = dict(request.get('metadata') or {}, prompt_text=typed)     # named by the person's words
     if any(media.get(key) for key in ('first', 'last', 'middle', 'references')):
         request['media'] = {key: value for key, value in media.items() if value}
     return request, cast_revisions
@@ -1677,6 +1724,15 @@ def strip_names(table, links, cast_card):
             seen[name] += 1
             names[card] = '%s #%d' % (name, seen[name])
     return names
+
+
+def same_marks(one, other, names):
+    """Whether two versions of a prompt name the same people ("@name") and media (<Picture 1>)."""
+    from .agent import cast_mention
+    names = [name for name in names if name]
+    marks = [{name for _, _, name in cast_mention.mention_ranges(text, names)} | set(re.findall(r'<(?:Picture|Video|Audio) \d+>', text))
+             for text in (one, other)]
+    return marks[0] == marks[1]
 
 
 def mention_prompt(prompt, names, linked, references, shown, *, continued):
@@ -1825,6 +1881,7 @@ class Runner:
         # record_inputs(canvas, card, version, {source card: mark}) keeps what each new version is made from
         # (canvas_inputs), for the page's "Upstream changed".
         self.record_inputs = None
+        self.carry_inputs = None
 
     @property
     def jobs(self):
@@ -1858,6 +1915,44 @@ class Runner:
             return {}
         views = self.objects.views(refs)
         return {ref: view['file'] for ref, view in views.items() if view.get('state') == 'done' and isinstance(view.get('file'), str)}
+
+    def shown_pictures(self, document, cards):
+        """{card: (version, ref)} of the finished picture each of `cards` shows: its current version or, when that one
+        failed or was stopped, the newest before it that was made. ref None: the current one is still being made."""
+        table, found = card_table(document), {}
+        for identity in cards:
+            card = table.get(identity)
+            if card is None or card['type'] != 'image':
+                raise RunError('not_a_picture', 'Only picture cards can be changed as told.')
+            versions = [version for version in card.get('versions') or [] if version.get('ref')]
+            at = next((index for index, version in enumerate(versions) if version['id'] == card.get('current')), None)
+            rows = [(None, card['ref'])] if at is None and card.get('ref') else [(v['id'], v['ref']) for v in reversed(versions[:at + 1])] if at is not None else []
+            views = self.objects.views([ref for _, ref in rows]) if rows else {}
+            for version, ref in rows:
+                state = views[ref].get('state')
+                if state not in ('failed', 'cancelled', 'missing'):
+                    found[identity] = (version, ref if state == 'done' else None)
+                    break
+            else:
+                raise RunError('not_a_picture', 'This card shows no finished picture.')
+        return found
+
+    def photo_size(self, card):
+        """{width, height} of the new picture made from a photo the user brought, in its shape."""
+        return edited_size(self.picture_size({}, current_ref(card)), EDIT_MOST)
+
+    def picture_size(self, pictures, ref):
+        """The width and height of a picture as it is shown, or None when it cannot be read."""
+        from PIL import Image
+        file, root = picture_file(ref, pictures), self.objects.input_root.resolve()
+        try:
+            path = (root / file).resolve()
+            path.relative_to(root)
+            with Image.open(path) as picture:
+                turned = picture.getexif().get(0x0112, 1) in (5, 6, 7, 8)
+                return picture.size[::-1] if turned else picture.size
+        except (OSError, ValueError, TypeError, Image.DecompressionBombError):
+            return None
 
     def plan(self, canvas, cards, scope, *, repeat=None):
         from .agent import spec as specs
@@ -1955,12 +2050,14 @@ class Runner:
             return None
         return seconds if isinstance(seconds, (int, float)) else None
 
-    def run(self, canvas, cards, scope, key, *, base_revision=None, by=None, repeat=None):
+    def run(self, canvas, cards, scope, key, *, base_revision=None, by=None, repeat=None, edit=None, beside=()):
+        """With `edit`, pictures are changed as it says: each of `cards` in place, but those in `beside`, new cards made
+        from the photo they are linked to, as they stand."""
         count = repeat_count(repeat)
         with self.canvas_lock(canvas):
             answer = self.answers.get((canvas, key))
             if answer is None:
-                answer = self.run_once(canvas, cards, scope, key, base_revision=base_revision, repeat=count)
+                answer = self.run_once(canvas, cards, scope, key, base_revision=base_revision, repeat=count, edit=edit, beside=beside)
                 self.answers[(canvas, key)] = answer
                 while len(self.answers) > ANSWERS_KEPT:  # the oldest go first; Jobs and the store still replay them
                     self.answers.pop(next(iter(self.answers)))
@@ -1968,7 +2065,7 @@ class Runner:
         self.tick(only=canvas)
         return answer
 
-    def run_once(self, canvas, cards, scope, key, *, base_revision=None, repeat=1):
+    def run_once(self, canvas, cards, scope, key, *, base_revision=None, repeat=1, edit=None, beside=()):
         from .agent import spec as specs
         if self.jobs is None:
             raise RunError('not_ready', 'Generation is not available yet.')
@@ -1982,8 +2079,17 @@ class Runner:
         document = found['document']
         from .prompt_english import waiting
         # A shot whose texts are being put into English now waits for them (a few seconds), as its prompt is sent once.
+        shown, making, asked, seen = {}, [], cards, document
+        if edit is not None:
+            shown = self.shown_pictures(document, [card for card in cards if card not in beside])
+            making = [card for card, (_, ref) in shown.items() if ref is None]
+            asked = [card for card in cards if card not in making]
+            sources = {card: ref for card, (_, ref) in shown.items() if ref is not None}
+            seen = edited_in_place(document, sources, edit, lambda ref: self.picture_size(self.pictures(
+                dict(cards={'now': dict(id='now', type='image', ref=ref)})), ref))
         with waiting(ENGLISH_WAIT):
-            requests, rows, skipped = self.compiled(canvas, cards, scope, document)
+            requests, rows, skipped = self.compiled(canvas, asked, scope, seen) if asked else ([], [], [])
+        skipped = skipped + [dict(card=card, reason='being_made') for card in making]
         if not requests:
             return dict(revision=found['revision'], runs=[], skipped=skipped)
         requests, rows = repeat_batch(document, requests, rows, repeat, canvas=canvas, key=key)
@@ -2039,13 +2145,20 @@ class Runner:
                         self.record_cast(canvas, run['card'], run['version'], dict(used))
                     except Exception:  # a note for later prompts; the run itself is in place
                         pass
+        if self.carry_inputs is not None:
+            for index, run in enumerate(runs):
+                if index in added and shown.get(run['card'], (None,))[0]:
+                    try:
+                        self.carry_inputs(canvas, run['card'], shown[run['card']][0], run['version'])
+                    except Exception:  # a note for the page's mark; the run itself is in place
+                        pass
         if self.record_inputs is not None:
             # What each new version is made from, for "Upstream changed": the canvas as it was run, a card given a new
             # version by this run marked by that version.
             made = {run['card']: run['version'] for index, run in enumerate(runs) if index in added}
             into, recorded = incoming_index(document), set()
             for index, run in enumerate(runs):
-                if index not in added or (run['card'], run['version']) in recorded:
+                if index not in added or run['card'] in shown or (run['card'], run['version']) in recorded:
                     continue
                 recorded.add((run['card'], run['version']))
                 try:
@@ -2299,6 +2412,7 @@ def register(server=None):
     from .canvas_inputs import VersionInputs
     inputs = VersionInputs(canvases.store.path)
     runner.record_inputs = inputs.record
+    runner.carry_inputs = inputs.carry
 
     def heard(canvas, message):
         # A change that names objects its pages were not sent yet (a file dropped on the canvas, a work brought in, a

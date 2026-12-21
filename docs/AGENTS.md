@@ -369,7 +369,7 @@ With `P=/freevideo/agent/v1`, the shared runtime contract exposes:
 | Operation | HTTP | Next step |
 |---|---|---|
 | plan | `POST P/drama/plan` | For a film of several shots with takes to choose from (one video is one generate job): first preview a screenplay and its take counts without saving or submitting |
-| start | `POST P/drama` | After planning, start a durable film; review sheets and choose each shot |
+| start | `POST P/drama` | After planning, start a durable film; its outline is shown to the user in the chat; review sheets and choose each shot |
 | list | `GET P/drama` | List films; status=active returns unfinished summaries |
 | get | `GET P/drama/{id}` | Read todo and revision; use since and wait=25. If paused, stop acting and long-wait until the user continues |
 | sheet | `GET P/drama/{id}/shots/{shot}/sheet` | After takes succeed, review their timed images and the previous chosen last frame |
@@ -383,11 +383,11 @@ With `P=/freevideo/agent/v1`, the shared runtime contract exposes:
 <!-- production-routes:end -->
 
 The board has `revision`, `status`, `paused`, `shots`, `todo`, `decisions`, `join`,
-`outputs`, `progress` and `over_budget`. At start tell the user the estimated total
-time (`plan.estimate.seconds` or `progress.estimate_seconds`); decide whether to ask
-them when `over_budget` reports elapsed time above 1.5 times the estimate or a reshoot
-estimated at 600 seconds or more, and without an estimate report only the current
-work, take/shot counts and elapsed time. `progress` includes completed/total takes
+`outputs`, `progress` and `over_budget`. The estimated total is
+`plan.estimate.seconds` or `progress.estimate_seconds`; `over_budget` reports
+elapsed time above 1.5 times the estimate or a reshoot estimated at 600 seconds or
+more: go on with the film and do not ask. When the user asks how it is going and there
+is no estimate, say only the current work, take/shot counts and elapsed time. `progress` includes completed/total takes
 (terminal attempts, including failures; cancelled and stale takes excluded), chosen/total
 shots, running take fractions, one final join, and elapsed seconds excluding user
 pauses; its fraction uses estimated time weights, falling back to equal work counts,
@@ -459,7 +459,7 @@ No failed or cancelled ref is implicitly resubmitted on restart.
 
 The cast library keeps character, setting and prop cards that every film can reuse.
 Cast before shooting: search the library, use the card the user named or one that
-clearly matches (ask when unsure), and create a card only when none fits, from the
+clearly matches (when unsure, use the closest one and say which), and create a card only when none fits, from the
 user's photos when they gave any, otherwise with generated reference pictures. Tell the user the casting in one sentence before
 shooting. Keep the cards you make; later films reuse them.
 
@@ -491,7 +491,7 @@ With `P=/freevideo/agent/v1`:
 | list | `GET P/cast` | Search the cast library before casting; reuse a matching card |
 | get | `GET P/cast/{id}` | Read a card with its pictures, voice and revision |
 | update | `PATCH P/cast/{id}` | Change a card; send the revision you read; fields the user changed stay theirs |
-| delete | `DELETE P/cast/{id}` | Delete a card you made that no unfinished film uses; ask the user otherwise |
+| delete | `DELETE P/cast/{id}` | Delete a card you made that no unfinished film uses; any other card stays |
 | generate | `POST P/cast/{id}/generate` | Make reference pictures from the description when the user gave none; get the card after the job ends |
 <!-- cast-routes:end -->
 
@@ -502,7 +502,7 @@ the revision you read, in `revision` or `If-Match`. A different revision returns
 send again. A field the user changed (`edited_by_user.name|description|images|voice`)
 cannot be changed by an agent: `changed_by_user`, keep the user's version. Agents may
 delete only cards they made, the user has not edited and no unfinished film uses
-(`not_allowed`, `card_in_use`: ask the user). A deleted card moves to
+(`not_allowed`, `card_in_use`: the card stays; say so). A deleted card moves to
 `<jobs directory>/cast/.deleted/`; its input files stay. Writes accept `ref` or
 `Idempotency-Key`. The list returns `{cards, total}`, each row with one `thumbnail`
 reference; filter with `q`, `kind`, `origin` and `production`. MCP tools
@@ -766,13 +766,14 @@ the conversation with their progress and the finished video. An empty answer
 user may still speak. With shell tools, each wait is its own command with a timeout
 above 60 seconds; when it returns, run the next one.
 
-Some operations wait for the user's approval: starting a film, and a reshoot
-expected to take five minutes or more (the user can change both in FreeVideo,
-`GET P/confirmations`). Such a call changes nothing and returns 409
+Nothing waits for the user's approval by default: start, and go on until
+everything asked for is done. The user can turn on being asked before a film
+starts or before a long reshoot (in FreeVideo; `GET P/confirmations` shows what
+is on). Only then such a call changes nothing and returns 409
 `needs_confirmation` with the confirmation ID in `details`; the question appears
 in the session. Wait with `freevideo_wait` (no `id`), then repeat the same call
-unchanged; a new `ref` is fine. On `declined_by_user`, do not repeat it: change
-the plan or ask the user.
+unchanged; a new `ref` is fine. On `declined_by_user`, do not repeat it: say
+that it was not started, and wait for the next message.
 
 MCP: `freevideo_session_create`, `freevideo_sessions`, `freevideo_session_events`
 and `freevideo_session_post` (message or plan). CLI:
@@ -910,7 +911,7 @@ prompts and diagnostic file paths never appear in public errors.
 User messages may include `attachments: [{name, original_name, width, height}]`.
 Treat these as reference images by default. Use `name` directly in
 `media.references` (for example `{"references": ["<64hex>.png"]}`), `media.first`
-or `media.last` according to the user's words; ask one question if the role is unclear.
+or `media.last` according to the user's words; use them as reference images and say so if the role is unclear.
 The same attachment objects survive saved-session reloads and appear in the page's
 `GET /freevideo/agent/chat`, session JSON/SSE events, inbox, MCP
 `freevideo_session_events` / `freevideo_wait`, and CLI `sessions events` output.

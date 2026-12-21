@@ -1,0 +1,1 @@
+export{t as openTarget,n as targetOf}from"./target-D18eag_e.js";

@@ -28,6 +28,7 @@ FOREIGN = re.compile('[\u0370-\u03ff\u0400-\u052f\u0590-\u05ff\u0600-\u06ff\u090
                      '\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]')
 FILE = 'prompt-english.json'
 LIMIT = 4000        # texts kept; the oldest go first
+TOLD_CHARS = 12000 # a prompt and its English together, as an assistant writes them
 BATCH = 12          # texts in one question (an answer of 1500 tokens at most)
 
 
@@ -176,6 +177,19 @@ def who(name):
     """Who a person is, in English ('a young woman'), as the local model told it with the English of their name; None
     when not known."""
     return memory().get(WHO + name.strip()) if isinstance(name, str) else None
+
+
+def told(text, english):
+    """Keep the English an assistant wrote together with a prompt in the person's language: the card shows their words, the
+    video model is sent these."""
+    text, english = (value.strip() if isinstance(value, str) else '' for value in (text, english))
+    if text and english and english != text and len(text) + len(english) <= TOLD_CHARS:
+        memory().put({text: english})
+
+
+def sent(text):
+    """A whole prompt as the video model gets it: the English kept for exactly these words, else as written."""
+    return memory().get(text.strip()) or text
 
 
 def translate(texts, ask, *, names=(), about=None):

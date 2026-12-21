@@ -16,6 +16,8 @@ import time
 import uuid
 
 from . import processes
+from .editor_frames import orientation, shown_pixels, shown_size
+from .hdr_frames import is_hdr
 from .paths import data_root
 
 
@@ -137,15 +139,15 @@ def _rotation(frame):
         return 0
 
 
-def _upright_bgr(frame):
-    import numpy as np
-    return np.ascontiguousarray(np.rot90(frame.to_ndarray(format='bgr24'), round(_rotation(frame) / 90) % 4))
+def _mirrored(frame):
+    lying, upside, mirrored = orientation(frame)
+    return (lying + upside + mirrored) % 2 == 1
 
 
 def inspect_video(path, check=lambda: None, *, depth=False):
     """Decode every frame, rather than trusting container frame-count headers."""
     import av
-    pts, dimensions, rotation = [], None, None
+    pts, dimensions, rotation, mirrored, hdr = [], None, None, False, False
     with av.open(str(path)) as container:
         if not container.streams.video:
             raise ValueError('Depth reference needs a decodable video')
@@ -163,7 +165,9 @@ def inspect_video(path, check=lambda: None, *, depth=False):
             if rotation is not None and current_rotation != rotation:
                 raise ValueError('Depth reference video changes display rotation')
             rotation = current_rotation
-            size = (frame.width, frame.height)
+            size = shown_size(frame, stream.sample_aspect_ratio)
+            mirrored = mirrored or _mirrored(frame)
+            hdr = hdr or is_hdr(frame)
             if dimensions is not None and dimensions != size:
                 raise ValueError('Depth reference video changes dimensions')
             dimensions = size
@@ -172,10 +176,9 @@ def inspect_video(path, check=lambda: None, *, depth=False):
         raise ValueError('Depth reference video has no decodable frames')
     if depth and rotation:
         raise ValueError('Depth reference cache unexpectedly contains display rotation')
-    if round(rotation / 90) % 2:
-        dimensions = dimensions[::-1]
     return dict(width=dimensions[0], height=dimensions[1], fps_num=rate.numerator, fps_den=rate.denominator,
-                frames=len(pts), pts=pts, time_base=str(time_base), rotation=rotation)
+                frames=len(pts), pts=pts, time_base=str(time_base), rotation=rotation,
+                **(dict(mirrored=True) if mirrored else {}), **(dict(hdr=True) if hdr else {}))
 
 
 def identity(source, video, device, check=lambda: None, mode='depth'):
@@ -183,7 +186,8 @@ def identity(source, video, device, check=lambda: None, mode='depth'):
     output.update(fit='source', audio=False)
     pix_fmt = 'yuv420p' if video['width'] % 2 == video['height'] % 2 == 0 else 'yuv444p'
     selection = dict(source_start_pts=video['pts'][0], source_end_pts=video['pts'][-1], source_time_base=video['time_base'],
-                     crop_rect=None, rotation=video['rotation'], tail_policy='none')
+                     crop_rect=None, rotation=video['rotation'], tail_policy='none',
+                     **{key: True for key in ('mirrored', 'hdr') if video.get(key)})
     if mode == 'lines':
         # No model: what identifies the drawing is the source, the recipe and the encoder. A depth key never matches.
         return dict(mode='lines', source_sha256=digest(source, check), source_size=Path(source).stat().st_size,
@@ -195,9 +199,7 @@ def identity(source, video, device, check=lambda: None, mode='depth'):
     return dict(source_sha256=digest(source, check), source_size=Path(source).stat().st_size,
                 model_id=spec['repo'], weights_sha256=spec['files'][0]['sha256'], source_commit=spec['source_commit'],
                 code_version=CODE_VERSION, preprocessing_version=PREPROCESSING_VERSION,
-                selection_spec=dict(source_start_pts=video['pts'][0], source_end_pts=video['pts'][-1],
-                                    source_time_base=video['time_base'], crop_rect=None,
-                                    rotation=video['rotation'], tail_policy='none'),
+                selection_spec=selection,
                 output_spec=output,
                 inference_spec=dict(input_size=518, precision='fp16' if device == 'cuda' else 'fp32',
                     normalization='whole_clip_p1_p99_from_240x136_near_white_v1',
@@ -368,7 +370,7 @@ def _lines(source, stage, video, emit, check):
             count = 0
             for frame in container.decode(video=0):
                 check()
-                bgr = _upright_bgr(frame)
+                bgr = shown_pixels(frame, container.streams.video[0].sample_aspect_ratio, format='bgr24')
                 if (count >= video['frames'] or bgr.shape[:2] != (height, width)
                         or _rotation(frame) != video['rotation']):
                     raise ValueError(LINES_SOURCE_CHANGED)
@@ -447,7 +449,7 @@ def _infer(source, stage, video, weights, device, emit, check):
             count = 0
             for frame in container.decode(video=0):
                 check()
-                bgr = _upright_bgr(frame)
+                bgr = shown_pixels(frame, container.streams.video[0].sample_aspect_ratio, format='bgr24')
                 if (count >= video['frames'] or bgr.shape[:2] != shape[1:]
                         or _rotation(frame) != video['rotation']):
                     raise ValueError('Source video changed during depth conversion')

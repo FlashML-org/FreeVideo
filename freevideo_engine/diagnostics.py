@@ -25,6 +25,7 @@ from . import engine_text
 from .long_paths import io_path, resolved, plain, plain_text, AUTHORIZATION, EMAIL
 from . import report_addresses
 from . import log_tail
+from . import network
 from . import __version__
 from .bootstrap import DEFAULT_ROOT
 from .system import windows, venv_python, system_memory, nvidia_smi, bootstrap_root
@@ -698,10 +699,11 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
             smi = nvidia_smi()
         except RuntimeError:
             smi = 'nvidia-smi'
-        git = machine.get('git') or 'git'
+        git, source = machine.get('git') or 'git', Path(__file__).resolve().parent.parent
+        own_folder = network.checkout_environment(source, None)  # this code's own folder, whoever owns it
         commands = [('nvidia-smi', [smi, '-q']),
-                    ('git-head', [git, '-C', str(Path(__file__).resolve().parent.parent), 'rev-parse', 'HEAD']),
-                    ('git-status', [git, '-C', str(Path(__file__).resolve().parent.parent), 'status', '--porcelain'])]
+                    ('git-head', [git, '-C', str(source), 'rev-parse', 'HEAD']),
+                    ('git-status', [git, '-C', str(source), 'status', '--porcelain'])]
         pythons = {str(p) for key in ('python', 'comfy_python') if (p := machine.get(key))}
         pythons.update(str(p) for name in ('unified', 'engine', 'encoder')
                        if installed and (p := venv_python(root / 'envs' / name)).is_file())
@@ -711,7 +713,8 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
             commands.append(('packages-' + str(index), [plain(python), '-B', '-c', code]))
         for name, command in commands:
             try:
-                result = execution_paths.run(command, capture_output=True, text=True, timeout=15, encoding='utf-8', errors='replace')
+                result = execution_paths.run(command, capture_output=True, text=True, timeout=15, encoding='utf-8', errors='replace',
+                                             **({'env': own_folder} if name.startswith('git-') else {}))
                 if name == 'nvidia-smi' and not installed:
                     # machine.json's gpu_uuid hides the graphics card's identifier everywhere in a report; without an
                     # installation, the identifiers nvidia-smi names are hidden the same way, here and in the logs after it.

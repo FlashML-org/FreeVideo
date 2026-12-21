@@ -28,6 +28,7 @@ import uuid
 from urllib.parse import urlsplit
 
 from .. import disk_space, model_repair, network, provision
+from ..keep_awake import awake_for
 from ..locking import runtime_lock
 from ..monitoring import save
 from ..failure_details import (Redactor, image_pack_busy_lock, image_pack_error_code, image_pack_write_details,
@@ -1566,7 +1567,7 @@ class Installer:
             self.events.clear()
             self.started = time.monotonic()
             self.value = dict(state='running', action=action, done=0, total=0, bytes_per_second=0, reason=None, report_id=None)
-            self.thread = threading.Thread(target=self._run, args=(action, self.stop, background),
+            self.thread = threading.Thread(target=awake_for('download', self._run), args=(action, self.stop, background),
                                            name='freevideo-image-pack', daemon=True)
             self.thread.start()
             return dict(self.value)

@@ -76,6 +76,9 @@ def read(engine):
         value = None
     if not isinstance(value, dict) or value.get('state') not in STATES:
         return dict(state='ready' if installed(engine) else 'absent', step='', done=0, total=0, reason=None)
+    if value['state'] == 'failed' and installed(engine):
+        # Installed another way since (offline packages, the full setup, Repair): only this module writes the record.
+        value = dict(value, state='ready', reason=None)
     if value['state'] == 'installing' and not _alive(value.get('pid')):
         value = dict(value, state='ready' if installed(engine) else 'failed',
                      reason=None if installed(engine) else (value.get('reason') or 'stopped'))

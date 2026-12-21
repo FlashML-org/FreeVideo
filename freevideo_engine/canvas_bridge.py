@@ -297,7 +297,7 @@ def read_frame(path, at=None):
             chosen, shown = frame, seconds
         if chosen is None:
             raise FileNotFoundError(str(path))
-        pixels = display_frame(chosen).to_ndarray(format='rgb24')
+        pixels = display_frame(chosen, stream.sample_aspect_ratio).to_ndarray(format='rgb24')
     return pixels, int(round(shown * rate)) + 1
 
 

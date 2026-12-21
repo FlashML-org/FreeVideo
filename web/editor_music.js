@@ -90,11 +90,11 @@ export function createEditorMusic({state, store, t, completeSources = async () =
         if (watching.has(jobId)) return;
         watching.set(jobId, store.watchMusic(jobId, job => deliver(id, jobId, job), () => deliver(id, jobId, {id: jobId, state: 'failed', reason: 'missing'})));
     }
-    async function begin(id, words) {
+    async function begin(id, words, download) {
         state.select({kind: 'clip', ids: [id]});
         chosen = null;
         let job;
-        try { job = await store.startMusic(music.musicRequest(state.record, id, {seed: Math.floor(random() * 2 ** 32)})); }
+        try { job = await store.startMusic({...music.musicRequest(state.record, id, {seed: Math.floor(random() * 2 ** 32)}), ...(download ? {download} : {})}); }
         catch (value) {
             settle(record => music.failMusic(record, id, undefined, value?.reason === 'unsupported' ? 'unsupported' : 'music_failed'));
             onStatus();
@@ -157,12 +157,14 @@ export function createEditorMusic({state, store, t, completeSources = async () =
             if (!found) return null;
             if (pressing || api.running()) return {say: t('This part is generating.', '这一段正在生成。')};
             pressing = true;
-            let id = found.id, words;
+            let id = found.id, words, download = false;
             try {
                 const current = info || await refreshInfo();
                 if (current && current.available === false) return {say: musicFailureText('unsupported', t)};
                 const pack = await Promise.resolve().then(() => store.musicPack()).catch(() => null);
                 if (pack && !pack.ready && pack.disk_ok === false) return {say: musicFailureText('disk_space', t)};
+                // The bar has said what is downloaded first: the piece waits for the model.
+                download = !!pack && !pack.ready;
                 const pick = preset(); words = text.trim();
                 state.apply(found.replace ? t('Replace music', '替换配乐') : t('Generate', '生成'), record => {
                     const next = music.rememberPreset(record, pick);
@@ -172,7 +174,7 @@ export function createEditorMusic({state, store, t, completeSources = async () =
                 }, {selectionAfter: null});
                 starting.add(id);
             } finally { pressing = false; }
-            try { return await begin(id, words); } finally { starting.delete(id); }
+            try { return await begin(id, words, download); } finally { starting.delete(id); }
         },
         async cancel(selection = state.selection) {
             const found = target(selection);

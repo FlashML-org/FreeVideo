@@ -363,7 +363,9 @@ REASON_LIMIT = 120
 
 
 def judge(shot_view, sheets, *, ask):
-    """Score all selectable takes; invalid/missing evidence leaves a human choice.
+    """Score all selectable takes. The user is never asked to pick: without a usable answer the first take that
+    passed the check is used, and a shot with no take at all is shot once more, then left while the others go on.
+    Every take is kept, so the user can choose another one at any time.
 
     Optional screenplay/characters/style/captions fields carry visual intent;
     run supplies them from the public board. Optional decisions distinguish a
@@ -373,7 +375,6 @@ def judge(shot_view, sheets, *, ask):
     if shot.get('chosen_by') == 'user' or shot.get('chosen') is not None:
         return Decision('keep', shot['id'], 'The chosen take stays.')
     shooting = shot.get('state') in ('waiting', 'shooting')
-    uncertain = Decision('ask_user', shot['id'], 'No take is clearly best; the user picks one.')
     finished = _selectable(shot)
     unchecked = any('qa' in t and t['qa'] is None for t in finished)
     if shooting and (not finished or any(t.get('qa') is None for t in finished)) or unchecked:
@@ -383,17 +384,29 @@ def judge(shot_view, sheets, *, ask):
     if not takes:
         if shooting:
             return Decision('wait', shot['id'], 'The finished takes failed the check; waiting for the others.')
-        if not finished or _retaken(shot):
-            return uncertain
+        if not finished:
+            # A take the user cancelled is not shot again behind their back.
+            if _retaken(shot) or any(t['state'] == 'cancelled' for t in shot['takes']):
+                return Decision('leave', shot['id'], 'This shot could not be made; the other shots go on.')
+            return Decision('reshoot', shot['id'], 'No take of this shot could be made; trying once more.',
+                            takes=_take_count(shot))
+        if _retaken(shot):
+            best = min(finished, key=lambda t: (len(t['qa']['problems']), -t['take']))
+            return Decision('choose', shot['id'], 'No take passed the check after a reshoot; this one has the fewest faults.',
+                            take=best['take'])
         faults = '；'.join(sorted({p for t in finished for p in t['qa']['problems']}))
         return Decision('reshoot', shot['id'], 'No take passed the check.',
                         note=('上一次的问题：' + faults)[:300], takes=_take_count(shot))
+    # The model gave no usable answer: wait for the takes still being made, then use the first that passed the check.
+    unsure = (Decision('wait', shot['id'], 'The finished takes could not be compared; waiting for the others.') if shooting else
+              Decision('choose', shot['id'], 'The takes could not be compared; the first one that passed the check is used.',
+                       take=min(t['take'] for t in takes)))
     try:
         rows = sheets['takes']
         images = {row['take']: row['image'] for row in rows}
         numbers = [t['take'] for t in takes]
         if len(images) != len(rows) or not set(numbers) <= set(images):
-            return uncertain
+            return unsure
         previous = sheets.get('previous')
         batch_size = 15 if previous is not None else 16
         ratings = []
@@ -414,7 +427,7 @@ def judge(shot_view, sheets, *, ask):
                       + ('；最后一张是上一镜选定版的末帧，仅供接续参考。' if previous is not None else '。'))
             reply = _ask(ask, prompt, [images[n] for n in batch] + ([previous] if previous is not None else []), schema)
             if reply is None or sorted(r['take'] for r in reply['ratings']) != sorted(batch):
-                return uncertain
+                return unsure
             ratings.extend(reply['ratings'])
         for row in ratings:
             spec._text(row['reason'], '/reason', REASON_LIMIT)
@@ -430,7 +443,7 @@ def judge(shot_view, sheets, *, ask):
             return Decision('choose', shot['id'], 'Still not good after a reshoot: ' + best['reason'], take=best['take'])
         return Decision('reshoot', shot['id'], best['reason'], note=best['note'], takes=_take_count(shot))
     except (KeyError, TypeError, ValueError):
-        return uncertain
+        return unsure
 
 
 CUT_AGREE = 0.3  # seconds by which the same cut may differ between takes
@@ -627,7 +640,7 @@ def run(tools, production_id, *, ask, stop, wait=25):
                 if _context(latest, shot['id']) != shot:
                     since, acted = None, True
                     break
-                if decision.action == 'ask_user':
+                if decision.action == 'leave':
                     handed_off.add(fingerprint)
                 elif decision.action in ('choose', 'reshoot'):
                     ref = _ref(production_id, decision.action, shot)
@@ -643,6 +656,8 @@ def run(tools, production_id, *, ask, stop, wait=25):
                                       takes=decision.takes, reason=decision.reason, ref=ref)
                     since, acted = None, True
                 else:
+                    if decision.action == 'wait':
+                        handed_off.add(fingerprint)  # the same takes are not judged again; a new one changes this
                     continue
                 errors = conflicts = 0
                 yield dict(shot=decision.shot, action=decision.action, reason=decision.reason)

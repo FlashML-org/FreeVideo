@@ -1403,5 +1403,8 @@ class UpdateClient:
                     return
                 row['error'] = error_text(row)
                 self.state = row
+        if operation != 'check':
+            from .keep_awake import awake_for
+            work = awake_for('update', work)
         self.thread = threading.Thread(target=work, daemon=True)
         self.thread.start()

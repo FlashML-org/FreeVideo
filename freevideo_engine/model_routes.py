@@ -1,16 +1,23 @@
 """GET /freevideo/models and the actions on it: one table of every model, one queue, one set of actions.
 
 The page service holds no download. It writes the queue (model_store) and makes sure the downloader process runs; a
-downloader that is already running is left alone, and one that was stopped is started again by the next action.
+downloader that is already running is left alone, and one that ended is started again by the next action, or by the
+next read of the table while a row still waits (keep_running).
 """
 import asyncio
 import logging
+import threading
+import time
+from pathlib import Path
 
 from . import model_downloader, model_reuse, model_store
 from .model_providers import default_providers
+from .locking import runtime_lock
 
 HEADERS = {'Cache-Control': 'no-store'}
 WAKE = ('install', 'resume')
+WAKE_SECONDS = 30.
+_WAKING, _gone = threading.Lock(), {}          # when each folder's downloader was first seen gone
 
 
 def build(folder=None, base=None, engine_root=None):
@@ -21,13 +28,38 @@ def build(folder=None, base=None, engine_root=None):
     return model_store.Store(folder or engine_root, default_providers(base, engine_root)), base
 
 
+def keep_running(store, base, rows, *, clock=time.monotonic):
+    """Start the downloader again where a row still waits or downloads and none runs: it ended with the computer, with
+    the job that started it, or by itself, and the row would stand still for ever. Only once it has been gone for
+    WAKE_SECONDS, and not while a setup holds the installation: an update stops it on purpose just before it replaces
+    the files (launcher_session._downloads_stopped). Returns whether it was started."""
+    key = str(store.folder)
+    if not any(row['state'] in model_store.LIVE for row in rows) or model_downloader.running(store.folder):
+        with _WAKING:
+            _gone.pop(key, None)
+        return False
+    with _WAKING:
+        if clock() - _gone.setdefault(key, clock()) < WAKE_SECONDS:
+            return False
+        _gone[key] = clock()                    # one that ends at once is not started again at every read
+    try:
+        with runtime_lock(Path(store.folder) / 'setup.lock', inherit=False):
+            pass
+        model_downloader.ensure_running(store.folder, base)
+    except OSError as error:
+        if not isinstance(error, BlockingIOError):
+            logging.warning('[FreeVideo] The model downloader could not be started again', exc_info=True)
+        return False
+    return True
+
+
 def snapshot(store, base):
     from . import disk_space
-    from pathlib import Path
     folder = Path(base)
     while not folder.exists() and folder.parent != folder:
         folder = folder.parent
     table = store.table()
+    keep_running(store, base, table['models'])
     table.update(free_bytes=disk_space.free_bytes(folder), folder=str(base),
                  downloader=dict(running=model_downloader.running(store.folder)))
     return table
@@ -42,7 +74,6 @@ def act(store, base, row_id, action):
 
 def register(store=None, base=None):
     from aiohttp import web
-    from pathlib import Path
     from . import host
     server = host.server()
     if server is None or getattr(server, '_freevideo_models', None) is not None:

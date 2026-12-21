@@ -601,8 +601,8 @@ class Runner:
         threading.Thread(target=stop, daemon=True).start()
 
     def _run(self, action, root, arguments):
-        from .windows_ux import awake
-        with awake():
+        from .keep_awake import work
+        with work('setup', root=root):
             self._run_awake(action, root, arguments)
 
     def entry_script(self):
@@ -695,6 +695,8 @@ class Runner:
                         if dll_directory is not None:
                             ctypes.windll.kernel32.SetDllDirectoryW(dll_directory)
                     process = self.process
+                    if processes.start_note(process):
+                        log.write(json.dumps({'event': 'process_start', 'message': processes.start_note(process)}) + '\n')
                     if self.cancelled.is_set():
                         processes.stop(process)
                 for line in process.stdout:

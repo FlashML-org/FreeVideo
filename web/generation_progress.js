@@ -22,6 +22,11 @@ const ROUTE_NOTES = {
     size_step: ['This video cannot use the detailed upscale, so it uses the quick one: its width or height is not a multiple of 64.', '这段视频不能用精细放大，已改用快速放大：它的宽或高不是 64 的倍数。'],
     clip_short: ['This video cannot use the detailed upscale, so it uses the quick one: it is too short.', '这段视频不能用精细放大，已改用快速放大：它的时长太短。'],
     sound_short: ['This video cannot use the detailed upscale, so it uses the quick one: its sound ends before its pictures.', '这段视频不能用精细放大，已改用快速放大：它的声音比画面先结束。'],
+    // The Fast level did not finish and the video is made with Light (fast_fallback.py).
+    light_instead: ['Fast did not finish. Generating again with Light', '极速档未完成，正在用轻量档重新生成'],
+    light_used: ['Fast did not finish, so Light was used.', '极速档未完成，已改用轻量档。'],
+    light_row: ['Fast did not finish for the last two videos. Using Light for this one', '前两条极速档未完成，这条改用轻量档生成'],
+    light_row_used: ['Fast did not finish for the last two videos, so Light was used.', '前两条极速档未完成，这条已改用轻量档。'],
 };
 // The approved substage sentences. Unknown engine labels never reach the UI.
 const SUBACTIVITY = {

@@ -768,7 +768,7 @@ jobs:
           @'
           """Release check: which installed code folders this launcher takes as whole, and which as holding two versions.
 
-              python folders.py <work folder> <new FreeVideo.exe> <0.6.29 FreeVideo.exe> <0.7.3 FreeVideo.exe>
+              python folders.py <work folder> <new FreeVideo.exe> <0.6.29 FreeVideo.exe> <0.7.3 FreeVideo.exe> <0.7.4 FreeVideo.exe>
 
           Each launcher's own code writes its folder, as at an installation. A whole folder taken for a damaged one would be
           installed again at every start; a mixed one taken for whole does not start.
@@ -818,7 +818,7 @@ jobs:
           def main():
               work = Path(sys.argv[1]).resolve() / 'Free Video \u4e2d\u6587 (1)'
               os.environ.update(FREEVIDEO_LAUNCHER_HOME=str(work / 'launcher-home'))
-              new, *earlier = [unpack(Path(p).resolve(), work / name) for name, p in zip(('new', '0.6.29', '0.7.3'), sys.argv[2:5])]
+              new, *earlier = [unpack(Path(p).resolve(), work / name) for name, p in zip(('new', '0.6.29', '0.7.3', '0.7.4'), sys.argv[2:6])]
               sys.path.insert(0, str(new))
               from freevideo_engine import installed_files
               from freevideo_engine.desktop_runtime import compare_source, own_code_broken, source_damaged
@@ -830,7 +830,7 @@ jobs:
               deep = deploy(new, work / ('long ' * 24).strip() / 'engine')
               check('also below a long path (%d characters)' % len(str(deep)), not source_damaged(deep) and not source_damaged(deep, ours), deep)
               folders = {}
-              for name, bundle in zip(('0.6.29', '0.7.3'), earlier):
+              for name, bundle in zip(('0.6.29', '0.7.3', '0.7.4'), earlier):
                   folders[name] = folder = deploy(bundle, work / ('engine ' + name))
                   check('the folder %s wrote is whole, and other code than ours' % name,
                         not source_damaged(folder) and not source_damaged(folder, ours) and compare_source(ours, folder) is False, folder)
@@ -866,7 +866,8 @@ jobs:
               check('an offline installation of 0.6.29 gets this code before it starts', first(folders['0.6.29']) is True)
               check('a mixed one too', first(halfway) is True)
               check('one that has it starts as it is, not again and again', not first(again) and not first(ours))
-              check('one of 0.7.3 starts as it is', not first(folders['0.7.3']) and installed_files.runs_alone(folders['0.7.3']))
+              for name in ('0.7.3', '0.7.4'):
+                  check('one of %s starts as it is' % name, not first(folders[name]) and installed_files.runs_alone(folders[name]))
               print('%d failed' % len(failed), flush=True)
               sys.exit(1 if failed else 0)
 
@@ -874,13 +875,560 @@ jobs:
           if __name__ == '__main__':
               main()
           '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'folders.py') -Encoding utf8
-          foreach ($tag in 'v0.6.29', 'v0.7.3') {
+          foreach ($tag in 'v0.6.29', 'v0.7.3', 'v0.7.4') {
             gh release download $tag -R FlashML-org/FreeVideo -p FreeVideo.exe -D (Join-Path $env:RUNNER_TEMP $tag)
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
-          python -B (Join-Path $env:RUNNER_TEMP 'folders.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe (Join-Path $env:RUNNER_TEMP 'v0.6.29/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.3/FreeVideo.exe')
+          python -B (Join-Path $env:RUNNER_TEMP 'folders.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe (Join-Path $env:RUNNER_TEMP 'v0.6.29/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.3/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.4/FreeVideo.exe')
           if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The code-folder check failed on Windows; read it before promoting.' }
+          exit $LASTEXITCODE
+
+  windows-folder-owner:
+    # A stage run's check on Windows: this run's launcher downloads and checks the model code on an exFAT drive and in
+    # folders other accounts own, starts a worker that another program put threads in, and asks Windows to stay awake.
+    # It is read before the release is promoted; it does not stop the stage.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r constraints/windows-launcher.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: The model code in folders of other owners
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          @'
+          """Release check: the model code is downloaded, checked and used again where Windows or the drive says another account
+          owns the folder (an exFAT drive, a folder of the Administrators group, a folder of the system account).
+
+              python owner.py <work folder> <new FreeVideo.exe> <0.7.4 FreeVideo.exe> <exFAT folder>
+
+          This is the launcher's own step before "Install encoder support", from an empty folder, with the published sources.
+          """
+          import os, subprocess, sys, time
+          from concurrent.futures import ThreadPoolExecutor
+          from pathlib import Path
+
+          STEP = 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from freevideo_engine.install import install; install(Path(sys.argv[2]))'
+          failed = []
+
+
+          def check(name, good, *facts):
+              print('PASS' if good else 'FAIL', name, *([] if good else [str(fact)[-3000:] for fact in facts]), flush=True)
+              if not good:
+                  failed.append(name)
+
+
+          def unpack(launcher, folder):
+              from PyInstaller.archive.readers import CArchiveReader
+              archive = CArchiveReader(str(launcher))
+              for name in archive.toc:
+                  plain = name.replace('\\', '/')
+                  if plain.startswith('engine-source/'):
+                      (folder / plain).parent.mkdir(parents=True, exist_ok=True)
+                      (folder / plain).write_bytes(archive.extract(name))
+              return folder / 'engine-source'
+
+
+          def run(*command):
+              return subprocess.run([str(part) for part in command], capture_output=True, text=True, encoding='utf-8', errors='replace')
+
+
+          def install(source, target):
+              done = run(sys.executable, '-X', 'utf8', '-B', '-c', STEP, source, target)
+              return done.returncode, done.stdout[-1500:] + done.stderr[-3000:]
+
+
+          def owner(folder, account):
+              """Give folder and what is in it to the account (a well-known SID); the permissions stay as they are."""
+              done = run('icacls', folder, '/setowner', '*' + account, '/T', '/C', '/Q')
+              if done.returncode:
+                  raise SystemExit('the owner was not changed: ' + done.stdout + done.stderr)
+
+
+          def git_refuses(folder):
+              done = run('git', '-C', folder, 'rev-parse', 'HEAD')
+              return done.returncode != 0 and 'dubious ownership' in done.stderr
+
+
+          def stamps(target):
+              return [(target / name).stat().st_mtime_ns for name in ('.git/HEAD', 'diffusers/.git/HEAD')]
+
+
+          def place(name, folder, source, account=None, refused=None):
+              """From an empty folder to the checked model code, then the retry and the next start in the same folder."""
+              folder.mkdir(parents=True)
+              if account:
+                  owner(folder, account)
+              target = folder / 'FreeVideo' / 'vendor' / 'vdn'
+              code, text = install(source, target)
+              check(name + ': installed from nothing', code == 0, text)
+              if code:
+                  return
+              if account:
+                  owner(folder, account)
+              if refused:
+                  check(name + ': Git alone refuses the folder here (what this check is about)', git_refuses(target))
+              before = stamps(target)
+              code, text = install(source, target)
+              check(name + ': checked and used again', code == 0 and stamps(target) == before, text)
+              check(name + ': nothing was set aside', [p.name for p in target.parent.iterdir()] == ['vdn']
+                    and not list(target.glob('engine-diffusers-*')), sorted(target.parent.iterdir()))
+
+
+          def main():
+              work, exfat = Path(sys.argv[1]).resolve(), Path(sys.argv[4])
+              new, old = (unpack(Path(p).resolve(), work / name) for name, p in (('new', sys.argv[2]), ('0.7.4', sys.argv[3])))
+              settings = run('git', 'config', '--global', '--list').stdout
+              print('Git', run('git', '--version').stdout.strip(), flush=True)
+              with ThreadPoolExecutor(5) as pool:
+                  jobs = [pool.submit(place, *row) for row in (
+                      ('own folder', work / 'own', new),
+                      ('exFAT drive', exfat / 'Free Video 1', new, None, True),
+                      ('folder of the Administrators group', work / 'admins', new, 'S-1-5-32-544'),
+                      ('folder of the system account', work / 'system', new, 'S-1-5-18', True))]
+                  before = pool.submit(install, old, exfat / 'old' / 'vendor' / 'vdn')
+                  for job in jobs:
+                      job.result()
+              # Not judged: what the released 0.7.4 does on the same drive.
+              code, text = before.result()
+              print('0.7.4 on the exFAT drive: exit %d%s' % (code, ', status 128' if 'exit status 128' in text else ''), flush=True)
+              check('the user\'s Git settings are as they were', run('git', 'config', '--global', '--list').stdout == settings)
+              print('%d failed' % len(failed), flush=True)
+              sys.exit(1 if failed else 0)
+
+
+          if __name__ == '__main__':
+              main()
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'owner.py') -Encoding utf8
+          gh release download v0.7.4 -R FlashML-org/FreeVideo -p FreeVideo.exe -D (Join-Path $env:RUNNER_TEMP 'v0.7.4')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The runner's Git trusts every folder (safe.directory=* in its system settings); a user's does not.
+          git config --system --unset-all safe.directory
+          if (@(git config --get-all safe.directory) -contains '*') { Write-Host '::warning::Git here still trusts every folder; the folder-owner check did not run.'; exit 1 }
+          # An exFAT drive in a file: it has no owners, as a removable drive.
+          $disk = Join-Path $env:RUNNER_TEMP 'exfat.vhdx'
+          @("create vdisk file=`"$disk`" maximum=4096 type=expandable", "select vdisk file=`"$disk`"", 'attach vdisk',
+            'create partition primary', 'format fs=exfat quick label=FV', 'assign letter=X') | Set-Content (Join-Path $env:RUNNER_TEMP 'disk.txt') -Encoding ascii
+          diskpart /s (Join-Path $env:RUNNER_TEMP 'disk.txt')
+          if ((Get-Volume X).FileSystem -ne 'exFAT') { Write-Host '::warning::No exFAT drive could be made; the folder-owner check did not run.'; exit 1 }
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          python -B (Join-Path $env:RUNNER_TEMP 'owner.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe (Join-Path $env:RUNNER_TEMP 'v0.7.4/FreeVideo.exe') 'X:\'
+          if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The folder-owner check failed on Windows; read it before promoting.' }
+          exit $LASTEXITCODE
+
+      - name: A worker that holds threads of another program
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          @'
+          """Release check: a worker starts although another program put threads in it before it ran (issue 1571).
+
+              python threads.py <work folder that owner.py unpacked the launchers in>
+
+          The launcher's own start of a worker (processes.popen in the packaged launcher), with four threads put in between the
+          making of the process and its first instruction, as an overlay or security software does.
+          """
+          import subprocess, sys
+          from pathlib import Path
+
+          START = r'''
+          import ctypes as C, subprocess, sys
+          sys.path.insert(0, sys.argv[1])
+          from freevideo_engine import processes, win32
+          suspended = int(sys.argv[2])
+          lib = C.WinDLL('kernel32', use_last_error=True)
+          lib.GetModuleHandleW.restype, lib.GetModuleHandleW.argtypes = C.c_void_p, [C.c_wchar_p]
+          lib.GetProcAddress.restype, lib.GetProcAddress.argtypes = C.c_void_p, [C.c_void_p, C.c_char_p]
+          lib.CreateRemoteThread.restype = C.c_void_p
+          lib.CreateRemoteThread.argtypes = [C.c_void_p, C.c_void_p, C.c_size_t, C.c_void_p, C.c_void_p, C.c_uint32, C.c_void_p]
+          begin = lib.GetProcAddress(lib.GetModuleHandleW('ntdll.dll'), b'RtlExitUserThread')
+          assign = win32.Job.assign
+          def assigned(job, handle):
+              assign(job, handle)
+              for _ in range(int(sys.argv[3])):
+                  if not lib.CreateRemoteThread(int(handle), None, 0, begin, None, 4 if suspended else 0, None):
+                      raise C.WinError(C.get_last_error())
+          win32.Job.assign = assigned
+          sys.frozen = True
+          for _ in range(5):
+              child = processes.popen([sys.executable, '-c', 'print(6 * 7)'], stdout=subprocess.PIPE, text=True)
+              print('ANSWER', child.communicate(timeout=60)[0].strip(), child.returncode, getattr(child, 'start_note', ''))
+          '''
+          failed = []
+
+
+          def check(name, good, *facts):
+              print('PASS' if good else 'FAIL', name, *([] if good else [str(fact)[-3000:] for fact in facts]), flush=True)
+              if not good:
+                  failed.append(name)
+
+
+          def start(source, suspended, count):
+              try:
+                  done = subprocess.run([sys.executable, '-X', 'utf8', '-B', '-c', START, str(source), str(suspended), str(count)],
+                                        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
+              except subprocess.TimeoutExpired as error:
+                  return 0, 'timed out: ' + str(error)
+              return done.stdout.count('ANSWER 42 0'), done.stdout + done.stderr
+
+
+          def main():
+              work = Path(sys.argv[1]).resolve()
+              new, old = work / 'new/engine-source', work / '0.7.4/engine-source'
+              count, text = start(new, 1, 0)
+              check('a worker with its own thread only starts, 5 of 5, with no note', count == 5 and 'had' not in text, text)
+              count, text = start(new, 1, 4)
+              check('one with four waiting threads of another program starts, 5 of 5', count == 5, text)
+              check('and the log says so', text.count('had 5 threads before it ran: another program put 4 in') == 5, text)
+              count, text = start(new, 0, 4)
+              check('one with four running threads of another program starts, 5 of 5', count == 5, text)
+              # Not judged: what the released 0.7.4 does.
+              text = start(old, 1, 4)[1]
+              print('0.7.4 with four waiting threads:', next((line for line in text.splitlines() if 'suspended thread' in line), text[-300:]), flush=True)
+              print('%d failed' % len(failed), flush=True)
+              sys.exit(1 if failed else 0)
+
+
+          if __name__ == '__main__':
+              main()
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'threads.py') -Encoding utf8
+          python -B (Join-Path $env:RUNNER_TEMP 'threads.py') (Join-Path $env:RUNNER_TEMP 'fv')
+          if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The added-threads check failed on Windows; read it before promoting.' }
+          exit $LASTEXITCODE
+
+      - name: Windows lists the request to stay awake
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          @'
+          """Release check: Windows itself lists FreeVideo's request to stay awake while there is work, and not after it.
+
+              python awake.py <work folder that owner.py unpacked the launchers in>
+
+          The packaged launcher's own code, with `powercfg /requests` (needs an administrator, as the runner is) as the witness.
+          A real sleep cannot be made here: that stays a check for a computer.
+          """
+          import subprocess, sys
+          from pathlib import Path
+
+          HOLD = r'''
+          import json, subprocess, sys, tempfile
+          sys.path.insert(0, sys.argv[1])
+          from freevideo_engine import keep_awake, sleep_guard, windows_power
+          def listed():
+              done = subprocess.run(['powercfg', '/requests'], capture_output=True, text=True, errors='replace', timeout=30)
+              return sleep_guard.WHY in done.stdout if done.returncode == 0 else 'powercfg: ' + done.stdout + done.stderr
+          root = tempfile.mkdtemp()
+          facts = dict(before=listed())
+          with keep_awake.work('video', root=root) as held:
+              facts.update(held=held, status=keep_awake.KEEPER.status(), during=listed())
+              keep_awake.choose(root, False)
+              with keep_awake.work('export', root=root):
+                  facts['switched_off'] = listed()
+              keep_awake.choose(root, True)
+              with keep_awake.work('export', root=root):
+                  facts['switched_on'] = listed()
+          facts['after'] = listed()
+          facts.update(reading=keep_awake.reading(root), standby=windows_power.modern_standby(), sleep_after=windows_power.sleep_after_on_battery())
+          older = windows_power._kernel32().SetThreadExecutionState
+          facts['older_call'] = [bool(older(0x80000001)), bool(older(0x80000000))]
+          try:
+              from freevideo_engine import slept
+              facts['slept'] = slept.total()
+          except ImportError:
+              facts['slept'] = 'not in this version'
+          print('FACTS', json.dumps(facts))
+          '''
+
+
+          def main():
+              source = Path(sys.argv[1]).resolve() / 'new/engine-source'
+              done = subprocess.run([sys.executable, '-X', 'utf8', '-B', '-c', HOLD, str(source)], capture_output=True, text=True,
+                                    encoding='utf-8', errors='replace', timeout=240)
+              line = next((line for line in done.stdout.splitlines() if line.startswith('FACTS ')), None)
+              if line is None:
+                  print('FAIL the check did not finish', (done.stdout + done.stderr)[-3000:], flush=True)
+                  sys.exit(1)
+              import json
+              facts = json.loads(line[6:])
+              print(line, flush=True)
+              reading, slept = facts['reading'], facts['slept']
+              failed = 0
+              for name, good in (
+                      ('Windows does not list the request before the work', facts['before'] is False),
+                      ('Windows lists it during the work', facts['during'] is True),
+                      ('by a power request, not by the older call', facts['status'] == dict(held=True, method='power-request', error=None)),
+                      ('switching the setting off gives it back while the work goes on', facts['switched_off'] is False),
+                      ('switching it on takes it again', facts['switched_on'] is True),
+                      ('Windows does not list it after the work', facts['after'] is False),
+                      ('the page is told that the setting works here, and whether this is a battery', reading['supported'] is True and reading['battery'] in (True, False)),
+                      ('the kind of sleep can be read', facts['standby'] in (True, False) and isinstance(facts['sleep_after'], (int, type(None)))),
+                      ('the older call is taken too', facts['older_call'] == [True, True]),
+                      ('the seconds slept can be read', slept == 'not in this version' or isinstance(slept, (int, float)) and slept >= 0)):
+                  print('PASS' if good else 'FAIL', name, flush=True)
+                  failed += not good
+              print('%d failed' % failed, flush=True)
+              sys.exit(1 if failed else 0)
+
+
+          if __name__ == '__main__':
+              main()
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'awake.py') -Encoding utf8
+          python -B (Join-Path $env:RUNNER_TEMP 'awake.py') (Join-Path $env:RUNNER_TEMP 'fv')
+          if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The stay-awake check failed on Windows; read it before promoting.' }
+          exit $LASTEXITCODE
+
+  windows-offline-first:
+    # A stage run's check on Windows: the published environment package alone makes a first offline installation that starts
+    # without a video model and keeps one added later. It is read before the release is promoted; it does not stop the stage.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      # The environment package of this release (its size and SHA-256 as in the offline packages' list).
+      PACKAGE: https://modelscope.cn/models/BowenXue/FreeVideo-releases/resolve/master/offline/FreeVideo-%E8%BF%90%E8%A1%8C%E7%8E%AF%E5%A2%83.zip
+      PACKAGE_BYTES: '2339818087'
+      PACKAGE_SHA256: bff54e0c77c4019ca1eaefa276a843aee79ffc4ed5a0b44757fb2693e97f19a8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r constraints/windows-launcher.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: The environment package alone
+        continue-on-error: true
+        timeout-minutes: 40
+        shell: pwsh
+        run: |
+          @'
+          """Release check: a first offline installation from the environment package alone installs, starts without a video model, and
+          keeps a model added later over the next starts.
+
+              python offline_first.py <work folder> <new FreeVideo.exe> <environment package .zip, or its address> [<bytes> <SHA-256>]
+
+          The launcher's own functions from this run's FreeVideo.exe, with the published package and its own Python. No graphics card
+          here: the card and its kernel check are stand-ins, and the added model is a few bytes. Not checked: a real card, a real
+          model, a video, and the clicks in the launcher's window. Whether the page opens is told and only judged when it does.
+          """
+          import hashlib, json, os, subprocess, sys, time, urllib.request, zipfile
+          from concurrent.futures import ThreadPoolExecutor
+          from pathlib import Path
+
+          SOURCE = 'import json, sys; from pathlib import Path; sys.path.insert(0, sys.argv[1])\n'
+          IMPORT = SOURCE + '''
+          from freevideo_engine import offline_packages as packs
+          print('ANSWER', json.dumps([str(packs.import_archive(Path(path), Path(sys.argv[2]))['root']) for path in sys.argv[3:]]))
+          '''
+          PREPARE = SOURCE + '''
+          from freevideo_engine import offline_packages as packs
+          importer = packs.Importer()
+          importer.prepare(Path(sys.argv[2]), [Path(path) for path in sys.argv[3:]], Path(sys.argv[1]))
+          importer.thread.join()
+          print('ANSWER', json.dumps({key: str(value)[:3000] for key, value in importer.state.items()}))
+          '''
+          # The start's own check (portable.initialize), in the package's own Python, with the card and its kernels replaced.
+          START = SOURCE + '''
+          import os
+          from unittest.mock import patch
+          from freevideo_engine import portable
+          from freevideo_engine.hardware import Hardware
+          GiB, root = 2**30, Path(sys.argv[2])
+          card = Hardware('NVIDIA GeForce RTX 4070', (8, 9), 12 * GiB, 10 * GiB, 32 * GiB, 20 * GiB, system='Windows',
+                          gpu_uuid='GPU-00000000-0000-0000-0000-000000000000')
+          receipt = root / 'engine/check-receipt.json'
+          receipt.parent.mkdir(exist_ok=True)
+          receipt.write_text(json.dumps(dict(kernel_probes=[])), encoding='utf-8')
+          kernels = 'freevideo_engine.kernel_capabilities.'
+          with patch('freevideo_engine.hardware.driver_reading', return_value=None), patch('freevideo_engine.hardware.driver_too_old', return_value=None), \\
+                  patch('freevideo_engine.hardware.detect', return_value=card), patch(kernels + 'available_backends'), \\
+                  patch(kernels + 'receipt_path', return_value=receipt), patch(kernels + 'readiness', return_value=dict(int8_ready=False)), \\
+                  patch('freevideo_engine.long_paths.long_paths_unavailable', return_value=False), \\
+                  patch('freevideo_engine.prepared_model.preferred_format', return_value='fp8'):
+              portable.initialize(root)
+          print('ANSWER', json.dumps(json.loads((root / 'engine/machine.json').read_text(encoding='utf-8'))))
+          '''
+          OPEN = SOURCE + '''
+          import urllib.request
+          from freevideo_engine import portable
+          root, kept = Path(sys.argv[2]), []
+          machine = json.loads((root / 'engine/machine.json').read_text(encoding='utf-8'))
+          try:
+              url = portable.connect(root, portable.manifest(root), machine, on_controller=kept.append)
+              base = url.split('/app')[0].split('?')[0].rstrip('/')
+              page = urllib.request.urlopen(url, timeout=60).status
+              models = json.load(urllib.request.urlopen(base + '/freevideo/launcher/models', timeout=60))
+              print('ANSWER', json.dumps(dict(page=page, video=models.get('video'))))
+          finally:
+              for controller in kept:
+                  controller.close()
+          '''
+          failed = []
+
+
+          def check(name, good, *facts):
+              print('PASS' if good else 'FAIL', name, *([] if good else [str(fact)[-3000:] for fact in facts]), flush=True)
+              if not good:
+                  failed.append(name)
+              return good
+
+
+          def unpack(launcher, folder):
+              from PyInstaller.archive.readers import CArchiveReader
+              archive = CArchiveReader(str(launcher))
+              for name in archive.toc:
+                  plain = name.replace('\\', '/')
+                  if plain.startswith('engine-source/'):
+                      (folder / plain).parent.mkdir(parents=True, exist_ok=True)
+                      (folder / plain).write_bytes(archive.extract(name))
+              return folder / 'engine-source'
+
+
+          def fetch(address, size, target):
+              """The published package, in parts side by side; each part is asked for again where it stopped."""
+              step = 32 * 2**20
+              with target.open('wb') as file:
+                  file.truncate(size)
+
+              def part(start):
+                  at, end = start, min(start + step, size)
+                  for attempt in range(8):
+                      try:
+                          request = urllib.request.Request(address, headers={'Range': 'bytes=%d-%d' % (at, end - 1), 'User-Agent': 'curl/8'})
+                          with urllib.request.urlopen(request, timeout=30) as answer, target.open('r+b') as file:
+                              if answer.status != 206:
+                                  raise OSError('no part, but status %d' % answer.status)
+                              file.seek(at)
+                              while at < end and (body := answer.read(min(2**20, end - at))):
+                                  file.write(body)
+                                  at += len(body)
+                          if at >= end:
+                              return
+                      except OSError as error:
+                          last = error
+                          time.sleep(2 * attempt)
+                  raise SystemExit('the package was not downloaded: part %d stopped at %d (%s)' % (start, at, locals().get('last')))
+              began = time.monotonic()
+              with ThreadPoolExecutor(8) as pool:
+                  list(pool.map(part, range(0, size, step)))
+              print('     %d MB in %.0f s' % (size // 10**6, time.monotonic() - began), flush=True)
+
+
+          def ask(python, code, *arguments, limit=600, isolated=True):
+              """The answer of one step in a process of its own, and its text."""
+              began = time.monotonic()
+              try:
+                  done = subprocess.run([str(python), *(['-I'] if isolated else []), '-B', '-X', 'utf8', '-c', code, *map(str, arguments)], capture_output=True,
+                                        text=True, encoding='utf-8', errors='replace', timeout=limit)
+                  text, line = done.stdout[-2000:] + done.stderr[-4000:], next((l for l in reversed(done.stdout.splitlines()) if l.startswith('ANSWER ')), None)
+              except subprocess.TimeoutExpired as error:
+                  text, line = 'timed out: ' + str(error), None
+              print('     %.0f s' % (time.monotonic() - began), flush=True)
+              return (json.loads(line[7:]) if line else None), text
+
+
+          def small_models(folder, config, prefix):
+              """Two model packages of a few bytes, laid out as the real ones (tests/test_offline_packages.py, components)."""
+              common = {config['model_root'] + '/config.json': b'{}', config['encoder_root'] + '/weights.bin': b'encoder'}
+              model = {'models/edge/rowwise/cache/manifest.json': b'{}', 'models/edge/weights.bin': b'weights'}
+              rows = lambda files: [dict(path=name, bytes=len(body), sha256=hashlib.sha256(body).hexdigest()) for name, body in files.items()]
+              model['models/model-pack.json'] = json.dumps(dict(schema_version=1, variant='rowwise', files=rows(dict(common, **model)))).encode()
+              made = []
+              for name, variant, files in (('common', 'common', common), ('card', 'rowwise', model)):
+                  record = dict(schema_version=1, kind='models', variant=variant, files=rows(files))
+                  with zipfile.ZipFile(folder / (name + '.zip'), 'w') as archive:
+                      for path, body in dict(files, **{'offline-package.json': json.dumps(record).encode()}).items():
+                          archive.writestr(prefix + path, body)
+                  made.append(folder / (name + '.zip'))
+              return made
+
+
+          def main():
+              work = Path(sys.argv[1]).resolve()
+              work.mkdir(parents=True, exist_ok=True)
+              package = Path(sys.argv[3])
+              if len(sys.argv) > 4:
+                  package = work / 'environment.zip'
+                  fetch(sys.argv[3], int(sys.argv[4]), package)
+                  with package.open('rb') as file:
+                      if not check('the published package is the one of this check', hashlib.file_digest(file, 'sha256').hexdigest() == sys.argv[5]):
+                          return
+              with zipfile.ZipFile(package) as archive:
+                  prefix = archive.namelist()[0].split('/')[0] + '/'
+              source = unpack(sys.argv[2], work) if Path(sys.argv[2]).is_file() else Path(sys.argv[2]).resolve()
+              os.environ.update(FREEVIDEO_LAUNCHER_HOME=str(work / 'launcher-home'))
+              roots, text = ask(sys.executable, IMPORT, source, work / 'FreeVideo', package.resolve())
+              if not check('the published environment package is imported by this launcher', roots, text):
+                  return
+              runtime = Path(roots[0])
+              state, text = ask(sys.executable, PREPARE, source, runtime)
+              if not check('alone it is installed', state and state.get('status') == 'prepared', state, text):
+                  return
+              record = lambda: json.loads((runtime / 'portable.json').read_text(encoding='utf-8'))
+              check('its record says there is no video model yet', record().get('engine_only') is True and not [r for r in record()['files'] if r['path'].startswith('models/')])
+              python = os.environ.get('OFFLINE_CHECK_PYTHON') or runtime / 'python/python.exe'
+
+              def start(name):
+                  machine, text = ask(python, START, source, runtime)
+                  good = machine and (machine['ready'], machine.get('video_model'), machine.get('engine_only')) == (True, False, True) and 'cache' not in machine
+                  check(name + ': it starts without a video model, in the package\'s own Python', good, machine, text)
+                  page, text = ask(sys.executable, OPEN, source, runtime, limit=240)
+                  if page:
+                      check(name + ': the page opens and says that there is no video model', page == dict(page=200, video=False), page)
+                  else:
+                      print('NOTE', name + ': the page was not opened on this computer without a graphics card:', text[-1500:], flush=True)
+              start('first start')
+              start('next start')
+              packages = small_models(work, json.loads((runtime / 'runtime.json').read_text(encoding='utf-8')).get('configuration') or record(), prefix)
+              models, text = ask(sys.executable, IMPORT, source, work / 'FreeVideo', *packages)
+              state, more = ask(sys.executable, PREPARE, source, runtime, *(models or ()))
+              check('a model added later is installed', models and state and state.get('status') == 'prepared' and 'engine_only' not in record(), state, text, more)
+              for name in ('the start after it', 'and the one after that'):
+                  machine, text = ask(python, START, source, runtime)
+                  check(name + ': the model is there', machine and machine['ready'] is True and not {'video_model', 'engine_only'} & set(machine) and machine.get('cache')
+                        and (runtime / 'models/edge/weights.bin').is_file(), machine, text)
+
+
+          if __name__ == '__main__':
+              try:
+                  main()
+              except Exception as error:   # the log must say that the check did not finish
+                  check('the check runs to its end', False, repr(error))
+                  raise
+              finally:
+                  print('%d failed' % len(failed), flush=True)
+              sys.exit(1 if failed else 0)
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'offline_first.py') -Encoding utf8
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          python -B (Join-Path $env:RUNNER_TEMP 'offline_first.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe $env:PACKAGE $env:PACKAGE_BYTES $env:PACKAGE_SHA256
+          if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The offline first installation check failed on Windows; read it before promoting.' }
           exit $LASTEXITCODE
 
   windows-update:
@@ -897,7 +1445,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        from: [v0.6.17, v0.6.18, v0.7.2, v0.7.3]
+        from: [v0.6.17, v0.6.18, v0.7.3, v0.7.4]
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -1180,7 +1728,7 @@ jobs:
           exit $LASTEXITCODE
       - name: The small update, made here, in place of the whole launcher
         # Decides only whether the small update is offered (read its log before that); the stage goes on without it.
-        if: matrix.from == 'v0.7.3' && !cancelled()
+        if: matrix.from == 'v0.7.4' && !cancelled()
         continue-on-error: true
         shell: pwsh
         timeout-minutes: 8
@@ -1305,6 +1853,154 @@ jobs:
           $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
           python -B (Join-Path $env:RUNNER_TEMP 'deltaupdate.py') $env:GITHUB_WORKSPACE $env:UP $exe $build
           if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The small update failed its check on Windows; do not offer it.' }
+          exit $LASTEXITCODE
+      - name: The desktop icon opens and names the new launcher
+        # Its log is read before the release; the stage goes on without it.
+        continue-on-error: true
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          @'
+          """Release check: after the update, the desktop icon of an earlier version opens the new launcher and names it from then on.
+
+              python iconupdate.py <this tree> <the earlier version's tree> <work folder> <new FreeVideo.exe>
+
+          Runs after oldupdate.py, in its work folder, where the earlier launcher has just taken this run's launcher. The installation is
+          a stand-in with no engine in it: only the files both versions read to know that one is there. The earlier version's own code
+          makes the icon, for its own launcher; then the icon is opened as a double click does. A picture of the screen is kept.
+          """
+          import json, os, subprocess, sys, time
+          from pathlib import Path
+          sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+          from oldupdate import check, sha
+
+          # The earlier version's own code: its record of the installation, its settings, and its icon for its own launcher.
+          BEFORE = '''import json, os, sys; from pathlib import Path
+          old, launcher, manifest, home, place = sys.argv[1:6]; sys.path.insert(0, old)
+          from freevideo_engine import comfy_launcher_runtime as runtime, desktop_shortcut, launcher_update
+          from freevideo_engine.desktop_runtime import materialize_source
+          from freevideo_engine.launcher_settings import Store
+          engine = Path(place) / 'FreeVideo-engine'
+          (engine / 'launcher').mkdir(parents=True)
+          source = materialize_source(old, engine / 'launcher/source')
+          try:
+              from freevideo_engine import installed_files
+          except ImportError:   # it ran inside ComfyUI
+              files = Path(place) / 'ComfyUI'
+              files.mkdir()
+              for name in ('main.py', 'folder_paths.py'):
+                  (files / name).write_text('', encoding='utf-8')
+              runtime.deploy(files, source, engine)
+          else:
+              files = Path(place) / 'FreeVideo-files'
+              installed_files.record(files, source, engine)
+          machine = dict.fromkeys(('cache', 'base', 'checkpoint', 'comfy_root', 'vdn_root', 'model_paths', 'model_root', 'encoder', 'gpu_uuid'), 'stand-in')
+          machine.update(ready=True, root=str(engine), python=sys.executable, comfy_python=sys.executable)
+          (engine / 'machine.json').write_text(json.dumps(machine), encoding='utf-8')
+          store = Store(home)
+          store.write({k: v for k, v in store.read().items() if k not in ('language', 'installation', 'setup', 'saved_at_ns')}, 'zh',
+                      dict(root=str(files), engine=str(engine), source=str(source), python=sys.executable, url='http://127.0.0.1:8188'))
+          build = launcher_update.build_identity({k: v for k, v in json.loads(Path(manifest).read_text(encoding='utf-8')).items() if k != 'asset'})
+          launcher_update.current_build = lambda: build
+          sys.frozen, sys.executable = True, launcher
+          print(json.dumps(desktop_shortcut.create(engine, source)))'''
+
+          # What an icon starts, read by Windows.
+          NAMED = '''import json, sys; sys.path.insert(0, sys.argv[1])
+          from freevideo_engine.desktop_shortcut import read_link_targets
+          print(json.dumps(read_link_targets(sys.argv[2:])))'''
+
+          PICTURE = '''Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $area = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $picture = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+          $picture.Save($env:PICTURE)'''
+
+
+          def main():
+              new, old, here, exe = (Path(p).resolve() for p in sys.argv[1:5])
+              if os.name != 'nt' or os.environ.get('GITHUB_ACTIONS') != 'true':
+                  raise SystemExit('this check writes the desktop icon and belongs on a throwaway Windows runner')
+              import psutil
+              logs, home, old_exe = here / 'logs', here / 'launcher-home', here / 'old/FreeVideo.exe'
+              os.environ.update(FREEVIDEO_LAUNCHER_HOME=str(home), FREEVIDEO_DOCUMENTS_HOME=str(here / 'Documents'), QT_QUICK_BACKEND='software',
+                                LOCALAPPDATA=str(here / 'LocalAppData'), TEMP=str(here / 'Temp'), TMP=str(here / 'Temp'))
+
+              def python(code, *arguments):
+                  return subprocess.run([sys.executable, '-X', 'utf8', '-B', '-c', code, *map(str, arguments)],
+                                        capture_output=True, text=True, encoding='utf-8')
+
+              def names(icon):
+                  """The launcher this icon starts, or None."""
+                  done = python(NAMED, new, icon)
+                  found = json.loads(done.stdout).get(str(icon)) if done.returncode == 0 else None
+                  return Path(found) if found else None
+
+              def running(*launchers):
+                  rows = []
+                  for process in psutil.process_iter(['exe']):
+                      try:
+                          if process.info['exe'] and any(os.path.samefile(process.info['exe'], path) for path in launchers):
+                              rows.append(process)
+                      except OSError:
+                          pass
+                  return rows
+
+              def close(*launchers):
+                  """A one-file launcher is two processes: either may be gone already, and both are before the next one opens."""
+                  rows = running(*launchers)
+                  for process in rows:
+                      try:
+                          process.kill()
+                      except psutil.Error:
+                          pass
+                  psutil.wait_procs(rows, timeout=20)
+
+              def until(ready, seconds=150):
+                  end = time.monotonic() + seconds
+                  while not ready() and time.monotonic() < end:
+                      time.sleep(1)
+                  return ready()
+
+              def picture(name):
+                  shot = subprocess.run(['powershell', '-NoProfile', '-Command', PICTURE], env=dict(os.environ, PICTURE=str(logs / name)), capture_output=True, text=True)
+                  print('picture', name, 'kept' if shot.returncode == 0 and (logs / name).is_file() else 'not made: ' + shot.stderr[-300:], flush=True)
+
+              taken = Path(json.loads((logs / 'update.json').read_text(encoding='utf-8'))['target'])
+              made = python(BEFORE, old, old_exe, here / 'old/update-windows.json', home, here / 'my FreeVideo')
+              (logs / 'icon before.txt').write_text(made.stdout + '\n' + made.stderr, encoding='utf-8')
+              check('the earlier version makes its icons', made.returncode == 0, made.stderr)
+              receipt = json.loads(made.stdout.splitlines()[-1])
+              check('one on the desktop and one in the Start menu', receipt.get('path') and (receipt.get('start_menu') or {}).get('path'), receipt)
+              icons = dict(desktop=Path(receipt['path']), menu=Path(receipt['start_menu']['path']))
+              first = {name: names(icon) for name, icon in icons.items()}
+              check('both start the earlier launcher', all(path and sha(path) == sha(old_exe) for path in first.values()), first)
+              started = [taken, old_exe, *first.values()]
+              try:
+                  os.startfile(icons['desktop'])
+                  check('opening the icon after the update starts the new launcher', until(lambda: running(taken)))
+                  renewed = lambda: all(path and path.is_file() and sha(path) == sha(exe) for path in map(names, icons.values()))
+                  good = until(renewed)
+                  time.sleep(5)
+                  picture('launcher on Windows.png')
+                  now = {name: names(icon) for name, icon in icons.items()}
+                  check('the desktop and Start menu icons now name the new launcher', good, now)
+                  close(*started)
+                  os.startfile(icons['desktop'])
+                  check('the icon then opens the new launcher itself', until(lambda: running(now['desktop']), 90))
+                  time.sleep(10)
+                  check('it stays open', running(now['desktop']))
+                  started.append(now['desktop'])
+              finally:
+                  close(*started)
+              print('all passed', flush=True)
+
+
+          if __name__ == '__main__':
+              main()
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'iconupdate.py') -Encoding utf8
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          python -B (Join-Path $env:RUNNER_TEMP 'iconupdate.py') $env:GITHUB_WORKSPACE (Join-Path $env:GITHUB_WORKSPACE 'earlier') $env:UP $exe
           exit $LASTEXITCODE
       - name: Keep the update check's logs
         if: always()

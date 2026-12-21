@@ -128,6 +128,9 @@ class PageHost:
             return web.Response(status=302, headers={'Location': at + ('?' + query if query else ''),
                                                      'Cache-Control': 'no-store'})
 
+        from . import engine_install_routes
+        engine_install_routes.register(routes)
+
         @routes.get('/freevideo/service')
         async def service(request):
             # The launcher's health check: this answer says the port is FreeVideo's own service, which
@@ -295,7 +298,7 @@ def listen_hosts(value):
     return [part.strip() for part in str(value or '').split(',') if part.strip()] or ['127.0.0.1']
 
 
-def build(base, *, models=None, web_root=WEB, listen='127.0.0.1', port=8190):
+def build(base, *, models=None, web_root=WEB, listen='127.0.0.1', port=8190, engine=None, engine_python=None, engine_source=None):
     """The service with every FreeVideo route group registered; `page.app` is its aiohttp application."""
     page = PageHost(web_root=web_root, listen=listen, port=port)
     folders = host.Folders(base, models)
@@ -309,6 +312,8 @@ def build(base, *, models=None, web_root=WEB, listen='127.0.0.1', port=8190):
     page_native.register(page.routes)
     page.add_own_routes()
     page.app['failed_groups'] = failed
+    # The first start's engine install the page shows and retries (engine_install_routes.py); none when not given.
+    page.app['engine'], page.app['engine_python'], page.app['engine_source'] = engine, engine_python, engine_source
     return page
 
 
@@ -320,7 +325,8 @@ def main(argv=None):
     parser.add_argument('--port', type=int, default=8190)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(message)s')
-    page = build(args.base, models=args.models, listen=args.listen, port=args.port)
+    page = build(args.base, models=args.models, listen=args.listen, port=args.port, engine=os.environ.get('FREEVIDEO_INSTALL_ENGINE'),
+                 engine_python=os.environ.get('FREEVIDEO_INSTALL_PYTHON'), engine_source=os.environ.get('FREEVIDEO_INSTALL_SOURCE'))
     page.app.on_startup.append(startup_work.started)
     if 'torch' in sys.modules:
         logging.warning('[FreeVideo] The page service imported torch; it should not.')

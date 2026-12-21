@@ -23,11 +23,12 @@ from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
 
-from .editor_frames import display_frame, frame_not_after, last_frame_end
+from .editor_frames import display_frame, frame_not_after, last_frame_end, shown_size
 from .comfy_continuation import audio_lead_in, apply_audio_lead_in
 from .editor_limits import PROJECT_BYTES
 from .editor_text import is_text_track, has_text_data, validate_text_project, paint_project, check_export_text, MissingGlyphs
 from . import editor_export_options
+from .keep_awake import awake_for
 from .audio_loudness import Limiter
 from .editor_speed import validate_clip, changed as speed_changed, audio_changed, independent_join, VideoReader, AudioReader
 from .editor_audio import (clip_fields, track_fields, clip_audible, track_audible, crossfade_reads, apply_track_audio,
@@ -235,8 +236,11 @@ class _VideoReader:
                 raise ExportError('unreadable')
             frame = chosen[1]
             if frame is not self.cached_frame:
-                picture = display_frame(frame)
                 from .editor_picture import place, plan
+                size = shown_size(frame, self.stream.sample_aspect_ratio)
+                drawn = plan(self.clip, *size, self.width, self.height)
+                scale = drawn['size']['width'] / drawn['rotated']['width']
+                picture = display_frame(frame, self.stream.sample_aspect_ratio, size=[max(1, round(side * scale)) for side in size])
                 # Anything but the default placement uses the shared routine: crop, flip,
                 # rotate, fit, scale, offset, and a blurred fill where the picture leaves room.
                 if not plan(self.clip, picture.width, picture.height, self.width, self.height)['legacy']:
@@ -1305,7 +1309,7 @@ class ExportQueue:
             self.pending.append(job['id'])
             initial = self._view(job)
             if self.worker is None:
-                self.worker = threading.Thread(target=self._run, name='freevideo-editor-export', daemon=True)
+                self.worker = threading.Thread(target=awake_for('export', self._run), name='freevideo-editor-export', daemon=True)
                 self.worker.start()
             return initial
 

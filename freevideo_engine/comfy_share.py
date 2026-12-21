@@ -19,6 +19,7 @@ import threading
 import uuid
 
 from .comfy_library import _video, _report
+from .keep_awake import awake_for
 
 
 def saved_graph(path):
@@ -218,7 +219,7 @@ def register():
         if not isinstance(data, dict): raise web.HTTPBadRequest(text='Invalid sharing request')
         identity = data.get('id'); stop = threading.Event()
         async with exports:
-            task = asyncio.create_task(asyncio.to_thread(video_export, folder_paths.get_output_directory(), identity, data, stop))
+            task = asyncio.create_task(asyncio.to_thread(awake_for('export', video_export), folder_paths.get_output_directory(), identity, data, stop))
             try:
                 while not task.done():
                     await asyncio.wait({task}, timeout=.25)

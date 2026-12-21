@@ -62,7 +62,15 @@ def module_command(module, *arguments, python=None, source=None):
     return [sys.executable, '-B', '-X', 'utf8', '-c', code, str(source), module, *map(str, arguments)]
 
 
+def start_note(process):
+    """What was unusual when `process` was started, one line for the log of the run, or ''."""
+    note = getattr(process, 'start_note', '')
+    return note if isinstance(note, str) else ''
+
+
 class WindowsPopen(subprocess.Popen):
+    start_note = ''
+
     def __init__(self, command, *, pass_fds=(), env=None, **kwargs):
         import ctypes
         import msvcrt
@@ -114,7 +122,10 @@ class WindowsPopen(subprocess.Popen):
                                  creationflags=flags, **kwargs)
                 self.job.assign(self._handle)
                 if frozen:
-                    resume_suspended(self.pid)
+                    threads = resume_suspended(self.pid)
+                    if threads > 1:
+                        self.start_note = ('The new process %d had %d threads before it ran: another program put %d in. '
+                                           'It was started.' % (self.pid, threads, threads - 1))
                 else:
                     checked(lib.SetEvent(gate))
         except BaseException:

@@ -474,9 +474,10 @@ def inventory(gpu=None):
             'git_found': shutil.which('git'), **detection}
 
 
-# Windows reuses a detected Git from 2.35, the oldest tested there, and
-# otherwise installs its own MinGit.
-WINDOWS_MIN_GIT = (2, 35)
+# Windows reuses a detected Git from 2.38 and otherwise installs its own MinGit. 2.35.2 to 2.37 refuse a folder on a
+# drive without owners (exFAT) or of another account and cannot be told, for one command, that it is FreeVideo's own
+# (network.trust_own_folders).
+WINDOWS_MIN_GIT = (2, 38)
 # Seconds to wait before creating an environment again after another program held a file.
 ENVIRONMENT_BUSY_WAITS = (3, 10, 30)
 # Creating the environment waits longer: security software that scans the freshly

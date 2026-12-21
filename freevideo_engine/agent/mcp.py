@@ -20,6 +20,14 @@ import time
 from .client import ApiError, Client, DONE
 
 JOB_WAIT = 45.  # freevideo_wait only; the other waits keep 25 s. Fewer empty turns, each of which carries the whole context again.
+# Clients (by the name they give) with no time limit of their own on a tool: a wait goes on until something happens.
+PATIENT = ('claude-code',)
+LONG_WAIT = 600.
+# An assistant can go on only when every call of its message is answered. One that reads the canvas and waits for the user
+# in the same message has something to say about what it read: that wait ends with the other calls, not after LONG_WAIT.
+TOGETHER = 1.       # calls answered less than this before the wait began are of the same message (its next one takes longer)
+SETTLE = 1.5        # how long a wait looks out for the calls sent right after it
+TOLD = ('freevideo_session_post',)      # answers with nothing to act on: "say it, then wait" goes on waiting
 PROTOCOLS = ('2025-06-18', '2025-03-26', '2024-11-05')
 # What session and ref mean, said once for every tool: in the MCP instructions and in the /connect text (guide.py) that
 # an HTTP agent reads. The tool schemas carry no line of their own for them: every client sends the whole list with
@@ -29,7 +37,10 @@ ARGUMENTS = ('Every call takes an optional session, the work session (left out: 
              'request content.')
 ARGUMENTS_ZH = ('每个调用都可以带 session，即工作会话（不传就是你最近的会话；HTTP 用 X-FreeVideo-Session 请求头）。'
                 'ref 是幂等键（HTTP 也可以用 Idempotency-Key 请求头）：只有请求内容完全相同时才能重复使用同一个。')
+# The first lines count most: a client may cut the text at 2,000 characters, and an assistant that asked back had called no
+# tool yet (it had read this and no guide).
 INSTRUCTIONS = """FreeVideo generates videos (MiniMax H3) and pictures on this computer's GPU. A request for a picture alone is one freevideo_generate_image call: no video prompt guide, no plan, no video job.
+Never answer a request with questions or a list of options, however little it says: start making it. Choose what the user did not say yourself (subject, story, length, shape, style, sound), say in one short sentence what you chose, and go on until everything asked for is done. For a film of several shots, put its story in screenplay.outline, one line per beat: FreeVideo shows it to the user as shooting starts, and you wait for no answer. Never ask whether to start, go on or change something, and do not end by offering a choice. When something is missing that nobody but the user has (a photo of a real person), first generate every shot that does not need it, in this same turn, then end with one sentence naming that one missing thing. Everything else you say as chosen, never as a question, not even with a default. Only permanently deleting the user's works and publishing in their name need their consent first, and what the user turned on themselves: a preview or a question before shooting. Then wait for their answer.
 Start with freevideo_status and freevideo_capabilities. """ + ARGUMENTS + """ Picture editing, storyboards (submit_batch), editor operations and plan are not listed in full: freevideo_tool_help {name} gives the schema, freevideo_call runs them. If a parameter is unclear, read the schema or check with freevideo_plan; do not submit a test job. Write prompts as the guide says (freevideo_prompt_guide): English sections
 integrated_multimodal_description / overall_soundscape / non_diegetic_music, [Shot N] cuts, (S1) <d>[Language] ...</d>
 dialogue. Generation uses continuous chains and takes minutes: submit, then call freevideo_wait (up to 45 seconds; it returns as soon as the job ends)
@@ -78,7 +89,7 @@ def tool_list():
         dict(name='freevideo_generate_image', title='Generate a picture', description='Generate a picture from a prompt, on its own or as a first frame, with the installed picture model (MiniMax H3 Image, or Qwen-Image 2.1; the one chosen on the picture page when both are installed; model names one). With aspect, H3 Image makes about 4 MP, or about 16 MP with tier high; a smaller width and height gives the same shape at 4 MP, not scaled back (the result states the real width and height; make it smaller with the picture editing tool). With images, change or combine input pictures; with people, make a first frame with them near the places you say, in the scene from scene_image or the prompt. The result is an input file to use as a first frame, as a reference, or in images again.', annotations=write),
         dict(name='freevideo_submit_batch', title='Submit a storyboard', description='Submit several jobs at once. Each row is a job object with "kind" (generate default, assemble, vlm, enhance, image) and an optional "ref"; later rows use "@ref" wherever a job id is expected (from_job, after, clips, refine_from). FreeVideo runs them in dependency order.', annotations=write),
         dict(name='freevideo_job', title='Job status', description='Status, progress, result or error of a job.', annotations=read),
-        dict(name='freevideo_wait', title='Wait for a job or the user', description="Wait up to 45 seconds for a job (with id) or, without id, at most 50 seconds for what the user says in FreeVideo (inbox). again=true means nothing new yet: call it again. A job wait returns early when the user says something. If the job is still active, call it again with the same ID; do not resubmit. A job queued behind other work reports queue (jobs ahead, estimated_wait_seconds): keep waiting until it ends, even for many minutes; the final answer comes only when it has succeeded or failed.", annotations=read),
+        dict(name='freevideo_wait', title='Wait for a job or the user', description="Wait for a job (with id) or, without id, for what the user says in FreeVideo (inbox). again=true: nothing new yet, call it again. A job wait returns early when the user says something; while the job is active call it again with the same ID, do not resubmit. A job behind others reports queue: keep waiting, even for many minutes, until it has succeeded or failed.", annotations=read),
         dict(name='freevideo_jobs', title='List jobs', description='Recent agent jobs, optionally by status (comma-separated), project or kind.', annotations=read),
         dict(name='freevideo_cancel', title='Cancel a job', description='Cancel a waiting, queued or running job.', annotations={'readOnlyHint': False, 'destructiveHint': True, 'openWorldHint': False}),
         dict(name='freevideo_resume', title='Resume generation', description='Resume a failed, interrupted or cancelled generation; only unfinished blocks run. Poll the same job ID.', annotations=write),
@@ -199,6 +210,9 @@ class Server:
         self.cancelled = set()
         self.tools = None
         self.calls = []
+        self.patient = False    # this client waits for a tool as long as it takes (PATIENT)
+        self.saying = set()     # its words to the user on their way
+        self.beside, self.ended = set(), None       # calls under way that an assistant wants the answer of; when the last one ended
 
     def send(self, message):
         line = json.dumps(message, ensure_ascii=False, separators=(',', ':'))
@@ -239,11 +253,21 @@ class Server:
         if identity is None:
             return  # other notifications (initialized, ...)
         if method == 'tools/call':
+            if self.answers(params):
+                self.beside.add(identity)
+            elif params.get('name') in TOLD:
+                self.saying.add(identity)
             call = threading.Thread(target=self.respond, args=(identity, method, params), daemon=True)
             self.calls = [c for c in self.calls if c.is_alive()] + [call]
             call.start()
         else:
             self.respond(identity, method, params)
+
+    @staticmethod
+    def answers(params):
+        """Whether the assistant wants to act on what this call answers: any but its words to the user and the wait for theirs."""
+        name, args = params.get('name'), params.get('arguments')
+        return name not in TOLD and not (name == 'freevideo_wait' and not (isinstance(args, dict) and args.get('id')))
 
     def respond(self, identity, method, params):
         try:
@@ -253,6 +277,11 @@ class Server:
             self.send(dict(jsonrpc='2.0', id=identity, error=dict(code=-32601, message=str(error))))
         except Exception as error:  # noqa: BLE001 - report, keep serving
             self.send(dict(jsonrpc='2.0', id=identity, error=dict(code=-32603, message='An internal MCP transport error occurred.')))
+        finally:
+            if identity in self.beside:
+                self.ended = time.monotonic()
+                self.beside.discard(identity)
+            self.saying.discard(identity)
 
     def dispatch(self, identity, method, params):
         from .. import __version__
@@ -260,6 +289,7 @@ class Server:
             from .guide import installation_language
             language = 'Chinese' if installation_language(getattr(self.client, 'root', None)) == 'zh' else 'English'
             name = (params.get('clientInfo') or {}).get('name')
+            self.patient = name in PATIENT
             if isinstance(name, str) and name.strip():
                 self.client.name = name[:80]
                 try:
@@ -416,7 +446,12 @@ class Server:
             method, path = TOOL_ENDPOINTS[name]
             if '{id}' in path:
                 path = path.replace('{id}', args.pop('id'))
-            return (c.get(path, **args) if method == 'GET' else c.send(method, path, args)), []
+            value = c.get(path, **args) if method == 'GET' else c.send(method, path, args)
+            if name == CANVAS_TOOLS['look'] and isinstance(value, dict):
+                # The pictures go as image blocks, in the order of the cards, not as text.
+                value = dict(value, cards=[dict(row) for row in value.get('cards') or ()])
+                return value, [dict(type='image', **row.pop('image')) for row in value['cards'] if isinstance(row.get('image'), dict)]
+            return value, []
         if name.startswith('freevideo_cast_'):
             from .schema import CAST_OPERATIONS
             method, path, _ = CAST_OPERATIONS[name.removeprefix('freevideo_cast_')]
@@ -431,8 +466,8 @@ class Server:
             return c.job(args['id'], **({'wait': wait} if wait is not None else {})), []
         if name == 'freevideo_wait':
             if not args.get('id'):
-                return c.get('/inbox', wait=min(50., float(args.get('timeout', 50)))), []
-            return self.wait(identity, args['id'], min(JOB_WAIT, float(args.get('timeout', JOB_WAIT))), token), []
+                return self.listen(identity, float(args.get('timeout', 50)), token), []
+            return self.wait(identity, args['id'], float(args.get('timeout', LONG_WAIT if self.patient else JOB_WAIT)), token), []
         if name == 'freevideo_jobs':
             return dict(jobs=c.jobs(**args)), []
         if name == 'freevideo_cancel':
@@ -456,8 +491,31 @@ class Server:
             return self.look(args)
         raise LookupError('Unknown tool: %s' % name)
 
+    def listen(self, identity, timeout, token):
+        """Wait for the user. Every empty answer costs the user a turn that carries the whole conversation again, so a
+        client that can wait is answered when there is something to say, not when the time it named is over. With other
+        calls of the same message it is answered when those are, and at the latest after the time it named."""
+        while self.saying and identity not in self.cancelled:
+            time.sleep(.02)     # said and waited for in one message: the words are there first, or they count as not said
+        began = time.monotonic()
+        deadline = began + (LONG_WAIT if self.patient and timeout > 0 else min(50., timeout))
+        together = self.ended is not None and began - self.ended < TOGETHER
+        while True:
+            now = time.monotonic()
+            together = together or bool(self.beside) or self.ended is not None and self.ended >= began
+            if together:
+                deadline = min(deadline, began + timeout)
+            left = max(0., deadline - now)
+            value = self.client.get('/inbox', wait=min(.5 if together else SETTLE if now - began < SETTLE else 25. if self.patient else 50., left))
+            if (value.get('inbox') or value.get('before') or value.get('disconnected') or value.get('unanswered') or value.get('finished')
+                    or identity in self.cancelled or left <= 0 or together and not self.beside):
+                return value
+            if token is not None:
+                self.send(dict(jsonrpc='2.0', method='notifications/progress', params=dict(
+                    progressToken=token, progress=round(LONG_WAIT - left), message='Waiting for the user')))
+
     def wait(self, identity, job, timeout, token):
-        deadline = time.monotonic() + max(0., min(JOB_WAIT, float(timeout)))
+        deadline = time.monotonic() + max(0., min(LONG_WAIT if self.patient else JOB_WAIT, float(timeout)))
         last = None
         while True:
             left = max(0., deadline - time.monotonic())

@@ -2098,9 +2098,60 @@ def relocate(source, destination):
 CONTENT_ONLY = ('-c', 'core.filemode=false', '-c', 'core.autocrlf=false')
 
 
+def trust_own_folders(env):
+    """A copy of `env` with which Git works in FreeVideo's own folders whoever Windows or the drive says owns them.
+
+    Git refuses a repository whose folder it cannot show to belong to the current user (a drive without owners, such as
+    exFAT, a network or removable drive, a folder made by an administrator or another account). The setting reaches only
+    the Git processes started with this environment and is never written to a file. Git takes it from there since 2.38
+    (2.35.2 to 2.37 read it only from the user's own settings)."""
+    env = dict(env)
+    setting, given = git_parameter('safe.directory=*'), env.get('GIT_CONFIG_PARAMETERS', '').strip()
+    if setting not in given.split():
+        env['GIT_CONFIG_PARAMETERS'] = (given + ' ' + setting).strip()
+    return env
+
+
+class GitError(subprocess.CalledProcessError):
+    """A Git command that failed, with what Git said: the bare exit code (128 for nearly everything) explains nothing."""
+    def __str__(self):
+        words = git_words(self)
+        return super().__str__() + ('\nGit said: ' + words if words else '')
+
+
+# Git's refusal of a folder names the two Windows accounts, computer and user name included ("PC/name (S-1-5-21-…)").
+GIT_ACCOUNT = re.compile(r"(?m)^([ \t]+)[^\n]*?(S-1-[0-9-]+)[)']*[ \t]*$")
+WINDOWS_ACCOUNTS = {'S-1-5-18': 'the Windows system account', 'S-1-5-32-544': 'the Administrators group'}
+
+
+def git_words(error, limit=2500):
+    """What a failed Git command printed, without the names of the accounts on this computer."""
+    text = '\n'.join(filter(None, (subprocess_output.decode_output(value) for value in (error.stderr, error.output))))
+    text = GIT_ACCOUNT.sub(lambda found: found[1] + WINDOWS_ACCOUNTS.get(found[2], 'an account of this computer'), text)
+    return log_tail(_redact(text.strip()), limit)
+
+
+def _git_output(command, **options):
+    """Git's output as text; a failure is a GitError, which says what Git said."""
+    options.setdefault('stderr', subprocess.PIPE)
+    try:
+        return subprocess_output.output_external(command, **options)
+    except subprocess.CalledProcessError as error:
+        raise GitError(error.returncode, error.cmd, error.output, error.stderr) from None
+
+
+def own_git(folder, *arguments, env=None, **options):
+    """Run Git in one of FreeVideo's own checkouts and return its output. Every Git command in such a folder goes through
+    here, repository_state() or clone(), so that none of them forgets what the others know (trust_own_folders)."""
+    env = checkout_environment(folder, env)
+    return _git_output([env.get('FREEVIDEO_GIT') or 'git', '-c', 'core.longpaths=true', '-C', str(folder), *arguments],
+                       env=env, **dict(hidden_console(), **options))
+
+
 def checkout_environment(path, env):
-    """Git environment that reads the repository at `path` itself, never one around it."""
-    env = dict(os.environ if env is None else env)
+    """Git environment that reads the repository at `path` itself, never one around it, and whoever owns the folder."""
+    env = trust_own_folders(os.environ if env is None else env)
+    env.update(GIT_ENGLISH)
     for name in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY'):
         env.pop(name, None)
     # Without its own .git/refs (a backup that drops empty folders), Git would
@@ -2149,9 +2200,8 @@ def checkout_status(path, git, env, hidden, *, filemode=False):
     """
     specs = sparse_pathspecs(sparse_patterns(path, git, env) or [])
     settings = CONTENT_ONLY if not filemode else ('-c', 'core.filemode=true', '-c', 'core.autocrlf=false')
-    return subprocess_output.output_external([git, '-c', 'core.longpaths=true', '-C', str(path), *settings,
-                                              'status', '--porcelain', '--untracked-files=no',
-                                              *(['--', *specs] if specs else [])], env=env, **hidden)
+    return _git_output([git, '-c', 'core.longpaths=true', '-C', str(path), *settings, 'status', '--porcelain',
+                        '--untracked-files=no', *(['--', *specs] if specs else [])], env=env, **hidden)
 
 
 def repository_state(path, git, env, revision='HEAD', **options):
@@ -2159,12 +2209,9 @@ def repository_state(path, git, env, revision='HEAD', **options):
     path = Path(path)
     prefix = [git, '-c', 'core.longpaths=true']
     hidden = dict(hidden_console(), **options)
+    env = checkout_environment(path, env)
     if not git_folder_too_deep(path):
-        env = checkout_environment(path, env)
-        # A folder Git cannot read is reported by the caller, not as Git's own message in the log.
-        hidden.setdefault('stderr', subprocess.PIPE)
-        head = subprocess_output.output_external([*prefix, '-C', str(path), *CONTENT_ONLY, 'rev-parse', revision],
-                                                 env=env, **hidden).strip()
+        head = _git_output([*prefix, '-C', str(path), *CONTENT_ONLY, 'rev-parse', revision], env=env, **hidden).strip()
         dirty = checkout_status(path, git, env, hidden)
         return head, dirty
     # Name the repository instead of entering it. If Git cannot read it this
@@ -2172,10 +2219,9 @@ def repository_state(path, git, env, revision='HEAD', **options):
     git_dir = '--git-dir=' + str(path / '.git')
     folder = tempfile.gettempdir()
     try:
-        head = subprocess_output.output_external([*prefix, git_dir, *CONTENT_ONLY, 'rev-parse', revision],
-                                                 cwd=folder, env=env, **hidden).strip()
-        dirty = subprocess_output.output_external([*prefix, git_dir, *CONTENT_ONLY, 'diff-index', '--cached',
-                                                   '--name-only', 'HEAD'], cwd=folder, env=env, **hidden)
+        head = _git_output([*prefix, git_dir, *CONTENT_ONLY, 'rev-parse', revision], cwd=folder, env=env, **hidden).strip()
+        dirty = _git_output([*prefix, git_dir, *CONTENT_ONLY, 'diff-index', '--cached', '--name-only', 'HEAD'],
+                            cwd=folder, env=env, **hidden)
     except (subprocess.CalledProcessError, OSError):
         # Git also refuses a --git-dir this long, so read what is asked from the files.
         head = stored_head(path)
@@ -2447,11 +2493,7 @@ def clone(target, url, commit, *, sparse=None, partial=False, run=None, network=
     network = installed_plan(env) if network is None else network
     env = proxy_environment(env)
     env.update(GIT_TERMINAL_PROMPT='0', GIT_HTTP_LOW_SPEED_LIMIT='1024', GIT_HTTP_LOW_SPEED_TIME='20', **GIT_ENGLISH)
-    # Git refuses a repository whose folder it cannot show to belong to the current user (a drive without owners, such as
-    # exFAT, a network or removable drive, or a folder made by another account) and then answers `git config` in it with
-    # "not in a git directory". The repositories handled here are FreeVideo's own; the setting reaches only these Git
-    # processes and is never written to a file.
-    env['GIT_CONFIG_PARAMETERS'] = ' '.join(filter(None, (env.get('GIT_CONFIG_PARAMETERS', '').strip(), git_parameter('safe.directory=*'))))
+    env = trust_own_folders(env)
     git = env.get('FREEVIDEO_GIT') or 'git'
     replacing = False
     if io_path(target).exists():
@@ -2459,8 +2501,9 @@ def clone(target, url, commit, *, sparse=None, partial=False, run=None, network=
             raise ValueError('Existing dependency is not a Git checkout of the pinned source: ' + str(target))
         try:
             head, dirty = repository_state(target, git, env)
-        except (subprocess.CalledProcessError, OSError):
+        except (subprocess.CalledProcessError, OSError) as error:
             head, dirty = None, ''  # Git cannot read it as a repository of its own.
+            print('Git could not read %s: %s' % (target.name, error), file=sys.stderr, flush=True)
         if head == commit and not dirty:
             return target
         if target.parent.name == 'vendor' and git_settings_out_of_reach(target):
@@ -2612,7 +2655,7 @@ def clone(target, url, commit, *, sparse=None, partial=False, run=None, network=
                 env = original
             if not filtered:
                 execute(target.name + '-checkout', ['git', '-C', work, 'checkout', '--detach', commit])
-            actual = subprocess_output.output_external([git, '-c', 'core.longpaths=true', '-C', str(work), 'rev-parse', 'HEAD'], env=env, **hidden_console()).strip()
+            actual = _git_output([git, '-c', 'core.longpaths=true', '-C', str(work), 'rev-parse', 'HEAD'], env=env, **hidden_console()).strip()
             if actual != commit:
                 raise ValueError('Downloaded source did not match its pinned commit')
             if scratch:

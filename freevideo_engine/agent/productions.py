@@ -51,7 +51,7 @@ def _quoted(title):
 
 
 def _beats(play):
-    """The outline the user confirms before shooting: what happens in each beat, one line each; none without an outline."""
+    """The outline the user reads, and is asked about when that is turned on: what happens in each beat, one line each; none without an outline."""
     outline = play.get('outline') if isinstance(play.get('outline'), dict) else {}
     return [' '.join(beat['what'].split()) for beat in outline.get('beats') or []] or None
 
@@ -187,6 +187,8 @@ class Productions:
         self._waiter_lock = threading.Lock()
         # gate(action, *, by, estimate_seconds, refs, question, shape, beats) raises when the user must approve first.
         self.gate = None
+        # story(session, text): a film the agent started without being asked about: its outline, for the chat.
+        self.story = None
         # transcribe(path) -> heard text; a machine without a speech model gets a note instead of a comparison.
         self.transcribe = take_qa.recognise
         self._inspecting = set()
@@ -757,7 +759,12 @@ class Productions:
             if cards:
                 self.jobs.cast.used(sorted(cards), identity)
             self._run(identity)
-            return deepcopy(result)
+        beats = _beats(state['screenplay'])
+        if self.story is not None and by == 'agent' and beats and record.get('session'):
+            # Told here, not left to the assistant: it passes the outline and then starts, saying nothing of it (12-21).
+            title = ' '.join((state.get('title') or '').split())
+            self.story(record['session'], '\n'.join([title] * bool(title) + ['%d. %s' % (i, beat) for i, beat in enumerate(beats, 1)]))
+        return deepcopy(result)
 
     def _english(self, screenplay, began=None):
         """Put the screenplay's prompt texts that are not English into English through the local model (prompt_english),

@@ -36,9 +36,10 @@ MAX_SUMMARY = 500
 MAX_RETRIES = 8
 RUN_SCOPES = ('card', 'segment', 'downstream')
 ITEM_STATES = ('pending', 'applied', 'declined', 'reverted', 'conflict')
-# How far the assistant may go without asking. Each level is what the session's confirm settings already say
-# (ask before starting, ask before a long reshoot), plus a time budget.
-AUTONOMY = ('ask_each', 'ask_before_run', 'budget')
+# How far the assistant may go without asking. finish, the level of a canvas where none was set: it carries the person's
+# sentence through to the end and one step takes it back (canvas_store undo_turn). The others are kept for a canvas that
+# was set to one.
+AUTONOMY = ('finish', 'ask_each', 'ask_before_run', 'budget')
 BUDGET_MAX = 24 * 3600
 ID = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 PRESENCE_MAX_TTL = 30.0
@@ -724,7 +725,9 @@ class Proposals:
 
 # How far the assistant goes on its own ------------------------------------------------------------------------
 def autonomy(value):
-    """{level, budget_s} from a stored setting; unknown or missing values ask before every change."""
+    """{level, budget_s} from a stored setting: finish when none was set; one this version does not know asks first."""
+    if value is None:
+        return dict(level='finish', budget_s=None)
     if not isinstance(value, dict) or value.get('level') not in AUTONOMY:
         return dict(level='ask_each', budget_s=None)
     budget = value.get('budget_s')
@@ -742,6 +745,8 @@ def decide(setting, *, changes, run_estimate_s=None, spent_s=0.0):
     an unknown estimate for a run is passed as float('inf')). spent_s: estimated seconds already used from the budget."""
     setting = autonomy(setting)
     runs = run_estimate_s is not None
+    if setting['level'] == 'finish':
+        return 'apply'
     if setting['level'] == 'ask_each':
         return 'propose' if changes or runs else 'apply'
     if not runs:

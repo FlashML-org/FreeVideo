@@ -181,20 +181,22 @@ def configuration(root, value, hardware):
     allowed = {'per_tensor' if hardware.capability[0] >= 10 else 'rowwise'}
     if preferred_format(hardware) == 'int8_convrot':
         allowed.add('int8_convrot')
-    if hardware.capability < (8, 0) or value['variant'] not in allowed:
+    engine_only = value.get('engine_only') is True  # no video model yet: nothing here has to match this GPU's format
+    if hardware.capability < (8, 0) or (value['variant'] not in allowed and not engine_only):
         raise ValueError('This GPU needs the %s bundle; this archive contains %s. No models were downloaded or changed.'
                          % (' or '.join(sorted(allowed)), value['variant']))
     from . import __version__
     spec = json.loads((io_path(__file__).with_name('dependencies.json')).read_text(encoding='utf-8'))
     models = inside(root, value['model_root'])
+    prepared_format = 'int8_convrot' if (preferred_format(hardware) if engine_only else value['variant']) == 'int8_convrot' else 'fp8'
     return plain_data(dict(schema_version=1, root=str(root/'engine'), source=str(inside(root, value['source'])),
         environment_layout='unified', system=hardware.system, engine_version=__version__,
         python=str(inside(root, value['python'])), comfy_python=str(inside(root, value['python'])),
         comfy_root=plain(files_folder(root, value)), vdn_root=plain(inside(root, value['vdn'])),
         model_root=str(models), encoder_model_root=str(inside(root, value['encoder_root'])),
         base=str(models/'h3-base'), checkpoint=str(models/'stage-dmd-step-250'),
-        cache=str(inside(root, value['cache'])), encoder=spec['models']['encoder_file'].split('/')[-1],
-        prepared_format='int8_convrot' if value['variant'] == 'int8_convrot' else 'fp8',
+        **(dict(video_model=False, engine_only=True) if engine_only else dict(cache=str(inside(root, value['cache'])))), encoder=spec['models']['encoder_file'].split('/')[-1],
+        prepared_format=prepared_format,
         model_paths=str(root/'engine/encoder-paths.yaml'), kernel_capabilities=str(root/'engine/kernel-capabilities.json'),
         gpu_uuid=hardware.gpu_uuid, gpu_name=hardware.gpu_name, model_revision=spec['models']['vdn_revision'],
         vram_gib=None, ram_gib=None, ready=False, portable=True,
@@ -237,15 +239,17 @@ def initialize(root, progress=lambda **kw: None):
             # A launcher error arrives as pasted text: it names each failed check and its last line, as a request's does.
             from .failure_details import with_kernel_check_lines
             raise with_kernel_check_lines(error, hardware) from None
-        if machine['prepared_format'] == 'int8_convrot':
+        # Without a video model there is none that needs these kernels yet; the start after one was added asks.
+        if machine['prepared_format'] == 'int8_convrot' and 'cache' in machine:
             rows = json.loads(io_path(receipt_path()).read_text(encoding='utf-8')).get('kernel_probes', [])
             if not readiness(rows).get('int8_ready'):
                 raise ValueError('The int8 model needs int8 GPU kernels, and they did not pass on this GPU. '
                                  'No models were changed. Details: ' + plain(receipt_path()))
         machine['ready'] = True
         save(root/'engine/machine.json', machine)
-        save(root/'engine/prepared-cache.json', dict(cache=machine['cache'],
-             model_revision=machine['model_revision'], verified_at_epoch=time.time()))
+        if 'cache' in machine:
+            save(root/'engine/prepared-cache.json', dict(cache=machine['cache'],
+                 model_revision=machine['model_revision'], verified_at_epoch=time.time()))
         progress(stage='gpu', detail=hardware.gpu_name, done=1, total=1)
     return machine
 

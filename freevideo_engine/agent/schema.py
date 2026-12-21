@@ -125,15 +125,22 @@ FRAME = {'oneOf': [enum(('first', 'last')), number(0, 86400)]}  # Seconds into t
 WAIT = number(0, default=0, description='x-clamp caps accepted wait values at 25 seconds without rejecting larger values.', **{'x-clamp': 25})
 CLIENT_WAIT = number(0, 25, default=25)
 # Waiting for the user's words is longer: a person types slowly, and each wait is one tool call.
-INBOX_WAIT = number(0, default=0, description='x-clamp caps accepted wait values at 50 seconds without rejecting larger values.', **{'x-clamp': 50})
+# An empty answer costs the user a turn that carries the whole conversation again: a caller that can wait longer may.
+INBOX_MOST = 600
+INBOX_WAIT = number(0, default=0, description='Seconds; x-clamp caps accepted wait values without rejecting larger ones.', **{'x-clamp': INBOX_MOST})
 CHAT_ID = string(64, pattern=r'^[A-Za-z0-9_-]{1,64}$')
 CHAT_ATTACHMENT_NAME = string(69, pattern=r'^[0-9a-f]{64}\.(png|jpg|jpeg|webp)$')
 CANVAS_ID = string(64, pattern=r'^[A-Za-z0-9_-]{1,64}$')
 # What a message from the canvas page is about: the canvas, the cards selected when it was sent, the proposal the
 # user asked to change. The assistant reads those cards with the canvas tools.
-CHAT_CONTEXT = obj(dict(canvas=CANVAS_ID, cards=array(CANVAS_ID, 0, 256), proposal=CANVAS_ID), ('canvas',),
+# Files put on the message: already uploaded the way the canvas uploads a dropped file, so named as a card names them.
+CHAT_FILE = string(262, pattern=r'^input:[A-Za-z0-9_][A-Za-z0-9._ /-]*$')
+CHAT_DOCUMENT = obj(dict(name=string(255), text=string(200000)), ('name', 'text'))
+CHAT_CONTEXT = obj(dict(canvas=CANVAS_ID, cards=array(CANVAS_ID, 0, 256), proposal=CANVAS_ID, files=array(CHAT_FILE, 0, 8),
+                        documents=array(CHAT_DOCUMENT, 0, 4)), ('canvas',),
                    description='Sent from the canvas: the canvas, the cards the user selected for this message, and the '
-                               'proposal they asked to change. Read those cards with the canvas tools.')
+                               'proposal they asked to change. Read those cards with the canvas tools. files: pictures, '
+                               'videos and sounds they put on it (a media card takes one as its ref); documents: texts.')
 CHAT_ATTACHMENT = obj(dict(name=CHAT_ATTACHMENT_NAME, original_name=string(255),
                            width=number(1, integer=True), height=number(1, integer=True)),
                       ('name', 'original_name', 'width', 'height'))
@@ -146,7 +153,9 @@ def chat_request():
     return obj(dict(text=dict(type='string', minLength=0), id=CHAT_ID,
                     session=SESSION, whitebox={'type': 'boolean'}, revises=number(1, integer=True), context=CHAT_CONTEXT,
                     attachments=array(attachment, 0, MAX_CHAT_ATTACHMENTS)), ('text', 'id'),
-               **{'if': {'required': ['attachments'], 'properties': {'attachments': {'minItems': 1}}},
+               **{'if': {'anyOf': [{'required': ['attachments'], 'properties': {'attachments': {'minItems': 1}}}] + [
+                   {'required': ['context'], 'properties': {'context': {'required': [name], 'properties': {name: {'minItems': 1}}}}}
+                   for name in ('files', 'documents')]},
                   'else': {'properties': {'text': string(None)}}})
 
 
@@ -711,7 +720,7 @@ def contracts(*, local=False):
         ('POST', '/connect/hello'): route('Report a connected client', body=obj(dict(client=string(80),
             via=enum(('mcp', 'http'))), ('client', 'via'))),
         ('GET', '/connect/status'): route('Read recent connection status', auth=False, local=True),
-        ('GET', '/inbox'): route("Wait at most 50 seconds for the user's words or answers in this session; "
+        ('GET', '/inbox'): route("Wait (at most 600 seconds) for the user's words or answers in this session; "
             "again=true means nothing new yet, call it again", query=obj({'wait': INBOX_WAIT})),
     }
     for name, (method, suffix, summary) in DRAMA_OPERATIONS.items():
@@ -739,6 +748,7 @@ def contracts(*, local=False):
         else:
             extra.update(body=shape, idempotent=True, **({'status': 201} if name in ('create', 'generate', 'export', 'listen', 'music', 'stems', 'finish_sound', 'voice_lines', 'voice_replace', 'voice_say') else {}))
         routes[method, suffix] = route(summary, **extra)
+    routes['GET', '/canvases/{id}/how'] = route('How to work on this canvas for its user', path=obj({'id': canvas_id()}, ('id',)))
     for name, (method, suffix, summary) in CANVAS_OPERATIONS.items():
         shape = canvas_schema(name)
         extra = dict(path=obj({'id': canvas_id()}, ('id',))) if '{id}' in suffix else {}
@@ -842,7 +852,7 @@ def contracts(*, local=False):
 
 DRAMA_OPERATIONS = {
     'plan': ('POST', '/drama/plan', 'For a film of several shots with takes to choose from (one video is one generate job): first preview a screenplay and its take counts without saving or submitting'),
-    'start': ('POST', '/drama', 'After planning, start a durable film; review sheets and choose each shot'),
+    'start': ('POST', '/drama', 'After planning, start a durable film; its outline is shown to the user in the chat; review sheets and choose each shot'),
     'list': ('GET', '/drama', 'List films; status=active returns unfinished summaries'),
     'get': ('GET', '/drama/{id}', 'Read todo and revision; use since and wait=25. If paused, stop acting and long-wait until the user continues'),
     'sheet': ('GET', '/drama/{id}/shots/{shot}/sheet', 'After takes succeed, review their timed images and the previous chosen last frame'),
@@ -905,7 +915,7 @@ CAST_OPERATIONS = {
     'list': ('GET', '/cast', 'Search the cast library before casting; reuse a matching card'),
     'get': ('GET', '/cast/{id}', 'Read a card with its pictures, voice and revision'),
     'update': ('PATCH', '/cast/{id}', 'Change a card; send the revision you read; fields the user changed stay theirs'),
-    'delete': ('DELETE', '/cast/{id}', 'Delete a card you made that no unfinished film uses; ask the user otherwise'),
+    'delete': ('DELETE', '/cast/{id}', 'Delete a card you made that no unfinished film uses; any other card stays'),
     'generate': ('POST', '/cast/{id}/generate', 'Make reference pictures from the description when the user gave none; get the card after the job ends'),
 }
 
@@ -1191,7 +1201,7 @@ SESSION_OPERATIONS = {
     'create': ('POST', '/sessions', 'Create a work conversation for messages and plans shared with the user.'),
     'list': ('GET', '/sessions', 'List work conversations, most recently updated first.'),
     'get': ('GET', '/sessions/{id}', 'Read conversation metadata and whether the user stopped it.'),
-    'events': ('GET', '/sessions/{id}/events', 'Read events, including user image attachments (name, original_name, width, height); text may be empty with attachments. Wait up to 25 seconds or request an SSE stream.'),
+    'events': ('GET', '/sessions/{id}/events', 'Read events, including user image attachments (name, original_name, width, height); text may be empty with attachments. To wait for the user, call freevideo_wait without id.'),
     'post': ('POST', '/sessions/{id}/events', 'Append a message or plan for the user. Steps are recorded by the server.'),
     'stop': ('POST', '/sessions/{id}/stop', 'Only the page user may stop a work conversation.'),
     'resume': ('POST', '/sessions/{id}/resume', 'Only the page user may continue a work conversation.'),
@@ -1201,7 +1211,8 @@ SESSION_TOOLS = dict(create='freevideo_session_create', list='freevideo_sessions
                      events='freevideo_session_events', post='freevideo_session_post', stage='freevideo_report_stage')
 
 
-CONFIRM_DEFAULTS = dict(start=True, reshoot_seconds=300)
+# Autopilot goes on to the end by itself: nothing asks first unless the user turned that on in Settings.
+CONFIRM_DEFAULTS = dict(start=False, reshoot_seconds=None)
 
 
 def confirm_settings():
@@ -1226,14 +1237,17 @@ def session_view():
     return obj(fields, fields)
 
 
-def session_event(*, stored=False, agent_only=False, line=False):
+def session_event(*, stored=False, agent_only=False, line=False, posting=False):
     """One event vocabulary for storage, HTTP, MCP and CLI; writers never supply envelope fields.
 
-    line: a line of the conversation file itself, which keeps 0.6.18's shape (no context, see Sessions)."""
+    line: a line of the conversation file itself, which keeps 0.6.18's shape (no context, see Sessions).
+    posting: what a caller sends; `missing` goes to the canvas's turn and never into the conversation."""
     text = dict(type='string', maxLength=8000)
     variants = [obj(dict(type={'const': 'message'}, text=dict(type='string')), ('type', 'text')),
         obj(dict(type={'const': 'plan'}, shots=array(obj(dict(text=text, seconds=number(0)), ('text',)),
             1, 20000), total_seconds=number(0)), ('type', 'shots'))]
+    if posting or agent_only:
+        variants[0]['properties']['missing'] = string(80, description='On a last message about a canvas: what only the user can add, a few words')
     if not agent_only:
         variants[0]['properties']['mid'] = CHAT_ID
         variants[0]['properties']['attachments'] = array(CHAT_ATTACHMENT, 1, MAX_CHAT_ATTACHMENTS)
@@ -1254,7 +1268,7 @@ def session_event(*, stored=False, agent_only=False, line=False):
             obj(dict(type={'const': 'confirm'}, id=string(12, pattern=r'^cf[0-9a-f]{10}$'),
                 question=text, estimate_seconds=number(0), state=enum(('asked', 'approved', 'declined')),
                 width=number(0, integer=True), height=number(0, integer=True), seconds=number(0),
-                beats=array(string(500), 1, 24, description='start: the outline of the film, one line a beat, as the user confirms it.'),
+                beats=array(string(500), 1, 24, description='start: the outline of the film, one line a beat, as the user reads it.'),
                 action=enum(('start', 'reshoot')), refs=obj(dict(drama=PRODUCTION, shot=SLUG)),
                 whitebox=obj(dict(work=SAVED, seconds=number(0), summary=text), ('work',),
                              description='The rendered white-model preview the user is asked to approve.'),
@@ -1284,7 +1298,7 @@ def session_schema(name):
         return obj(dict(after=number(0, integer=True, default=0), wait=number(0, 25, default=0),
                         limit=number(1, 500, integer=True, default=500)))
     if name == 'post':
-        return session_event()
+        return session_event(posting=True)
     if name == 'stage':
         return obj(dict(stage=STAGE), ('stage',))
     return EMPTY
@@ -1834,7 +1848,7 @@ def openapi():
                                        card={'$ref': '#/components/schemas/CastCard'}), ('job', 'jobs', 'card'))
         elif suffix.startswith('/sessions'):
             response_schema = (obj(dict(events=array(session_event(stored=True), 0, 500),
-                last_seq=number(0, integer=True), stopped={'type': 'boolean'}), ('events', 'last_seq', 'stopped'))
+                last_seq=number(0, integer=True), stopped={'type': 'boolean'}, next=string(600)), ('events', 'last_seq', 'stopped'))
                 if suffix.endswith('/events') and method == 'GET' else session_event(stored=True)
                 if suffix.endswith(('/events', '/stop', '/resume')) else
                 obj(dict(sessions=array(session_view(), 0, 200), next_before=nullable(SESSION)), ('sessions', 'next_before'))
@@ -2013,6 +2027,9 @@ def mcp_tool_schema(name):
     fixes is not repeated. Calls still validate against tool_schema(name) here and on
     the server."""
     value = drop_implied_lengths(tool_schema(name))
+    if name == 'freevideo_session_events':
+        # A model shown a wait here listens with it: woken every 25 seconds, and without what the inbox brings. Still taken.
+        value = dict(value, properties={k: v for k, v in value['properties'].items() if k != 'wait'})
     if name != RECIPE_TOOL:
         def brief(node):
             if node.get('x-editor-recipe'):
@@ -2070,12 +2087,12 @@ def tool_schema(name):
 def _tool_schema(name):
     if name == 'freevideo_session_post':
         message, plan = session_event(agent_only=True)['oneOf']
-        return obj(dict(id=SESSION, type=enum(('message', 'plan')), text=message['properties']['text'],
+        return obj(dict(id=SESSION, type=enum(('message', 'plan')), text=message['properties']['text'], missing=message['properties']['missing'],
             shots=plan['properties']['shots'], total_seconds=plan['properties']['total_seconds']), ('id', 'type'),
             oneOf=[{'properties': {'type': {'const': 'message'}}, 'required': ['text'],
                     'not': {'anyOf': [{'required': ['shots']}, {'required': ['total_seconds']}]}},
                    {'properties': {'type': {'const': 'plan'}}, 'required': ['shots'],
-                    'not': {'required': ['text']}}])
+                    'not': {'anyOf': [{'required': ['text']}, {'required': ['missing']}]}}])
     if name in TOOL_KINDS or name == 'freevideo_plan':
         kind = TOOL_KINDS.get(name, 'generate')
         value = KINDS[kind](local=True)
@@ -2104,7 +2121,7 @@ def _tool_schema(name):
             value['required'].append('shot')
         if name == 'freevideo_wait':
             value['properties'].pop('wait')
-            value['properties']['timeout'] = number(0, 50, default=45, description='With id up to 45 seconds; without id (the user) up to 50, default 50.')
+            value['properties']['timeout'] = number(0, 50, description='Leave it out to wait as long as this client can.')
             value['required'] = [k for k in value['required'] if k != 'id']
         return value
     if name == 'freevideo_asset':

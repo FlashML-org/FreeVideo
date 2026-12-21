@@ -119,7 +119,7 @@ def check(play, single_seconds=BLOCK_SECONDS):
             for key, text in play['continuity'].items():
                 validate(specs._text, text, '/continuity/' + str(key).replace('~', '~0').replace('/', '~1'), empty=True)
     if 'outline' in play:
-        # The story the user confirms before shooting: beats in order, each what happens and why.
+        # The story, posted in the chat before shooting: beats in order, each what happens and why.
         outline = play['outline']
         beats = outline.get('beats') if isinstance(outline, dict) else None
         if not isinstance(beats, list) or not 1 <= len(beats) <= MAX_BEATS or set(outline) - {'beats'}:

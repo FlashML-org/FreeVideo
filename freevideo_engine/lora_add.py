@@ -27,6 +27,8 @@ import uuid
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
+from .keep_awake import awake_for
+
 CHUNK = 1 << 20
 RESERVE = 64 * 2**20          # free space kept beyond the file itself
 REDIRECTS = 5
@@ -519,7 +521,7 @@ class Adder:
                 return dict(self.value)
             self.stop = threading.Event()
             self.value = dict(state='running', done=0, total=0, name=None, started=time.time())
-            self.thread = threading.Thread(target=self._run, args=(url.strip(), self.stop), name='freevideo-lora-add', daemon=True)
+            self.thread = threading.Thread(target=awake_for('download', self._run), args=(url.strip(), self.stop), name='freevideo-lora-add', daemon=True)
             self.thread.start()
             return dict(self.value)
 

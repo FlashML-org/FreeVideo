@@ -14,6 +14,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+from .keep_awake import awake_for
 from .music.words import drop_clauses, split as split_words
 
 FPS = 24
@@ -25,7 +26,7 @@ MAX_TEXT = 512
 PREEMPTIONS = 8
 POLL_SECONDS = .5
 _JOB_ID = re.compile(r'm-[0-9a-f]{32}')
-_FIELDS = {'frames', 'text', 'style', 'mood', 'seed', 'quiet'}
+_FIELDS = {'frames', 'text', 'style', 'mood', 'seed', 'quiet', 'download'}
 REASONS = ('music_download_failed', 'disk_space', 'out_of_memory', 'music_failed', 'invalid_request', 'busy', 'unsupported', 'failed')
 
 
@@ -106,6 +107,9 @@ def validate_request(body):
                 or not _whole(span['frames'], 1, frames - span['start'])):
             raise ValueError('Invalid quiet span')
         spans.append((span['start'], span['frames']))
+    download = body.get('download', False)
+    if type(download) is not bool:
+        raise ValueError('Invalid download')
     # The user's own words alone: a preset after them outweighed them (a festival parade came out calm piano).
     # What they rule out ("不要鼓") leaves the words and goes to the planner as what to steer away from.
     # The full preset when there are no words, without its clauses naming a ruled-out thing.
@@ -116,7 +120,8 @@ def validate_request(body):
         if style is None:
             style, mood = DEFAULT_STYLE, DEFAULT_MOOD
         words, stem = drop_clauses(caption(style, mood), avoid), 'text' if text else '%s-%s' % (style, mood)
-    return dict(frames=frames, caption=words, stem=stem, style=style, mood=mood, seed=seed, quiet=spans, avoid=avoid)
+    return dict(frames=frames, caption=words, stem=stem, style=style, mood=mood, seed=seed, quiet=spans, avoid=avoid,
+                download=download)
 
 
 def _gpu_busy(server):
@@ -157,11 +162,47 @@ def run_job(request, *, root, out, phase, cancelled, server=None, service=None, 
                     break
 
 
+def fetch_model(pack, *, phase, cancelled, poll=1.):
+    """Bring in the music model for a piece whose user said yes to the download; returns once it is there.
+
+    The download is the model table's row, the one Settings shows: one that runs already is waited for, not started
+    again. A piece that is stopped stops only the download it started itself; what was fetched is kept.
+    """
+    value = pack.status()
+    mine = not value['ready'] and not value['running']
+    if mine:
+        phase('downloading', 0.)
+        try:
+            if not pack.start():
+                raise MusicFailed('disk_space')
+        except MusicFailed:
+            raise
+        except Exception:  # noqa: BLE001 - another page may have started it since it was read: then it is that one's
+            value = pack.status()
+            if not value['running'] and not value['ready']:
+                raise
+            mine = False
+    while True:
+        value = pack.status()
+        if value['ready'] and not value['running']:
+            return
+        if cancelled():
+            if mine and value['running']:
+                pack.cancel()
+            raise InterruptedError('cancelled')
+        if not value['running']:
+            # Paused, stopped or failed there: the next press goes on from what is on the disk.
+            raise MusicFailed('disk_space' if value['reason'] == 'disk_space' or not value['disk_ok'] else 'music_download_failed')
+        phase('downloading', value['fraction'])
+        time.sleep(poll)
+
+
 class MusicQueue:
     """One worker, first in first out, cancellable; keeps the last MAX_JOBS jobs for the page to read back."""
-    def __init__(self, root, *, runner=None, read=None, clock=time.monotonic, **kwargs):
+    def __init__(self, root, *, runner=None, read=None, clock=time.monotonic, pack=None, **kwargs):
         self.root = Path(root).absolute()
         self.runner = runner or run_job
+        self.pack = pack
         self.read = read or self._read
         self.clock = clock
         self.kwargs = kwargs
@@ -203,7 +244,7 @@ class MusicQueue:
             self.pending.append(job['id'])
             initial = self._view(job)
             if self.worker is None:
-                self.worker = threading.Thread(target=self._run, name='freevideo-editor-music', daemon=True)
+                self.worker = threading.Thread(target=awake_for('music', self._run), name='freevideo-editor-music', daemon=True)
                 self.worker.start()
             return initial
 
@@ -256,6 +297,8 @@ class MusicQueue:
             out = self.root / job['relative']
             try:
                 out.parent.mkdir(parents=True, exist_ok=True)
+                if job['request']['download'] and self.pack is not None:
+                    fetch_model(self.pack, phase=phase, cancelled=job['stop'].is_set)
                 began = self.clock()
                 numbers = self.runner(job['request'], root=self.root, out=out, phase=phase, cancelled=job['stop'].is_set,
                                       **self.kwargs) or {}
@@ -323,11 +366,15 @@ class MusicPack:
         if not self.through:
             return None
         try:
-            store, _base = self.table()
-            return next((row for row in store.table()['models'] if row['id'] == 'music-pack'), None)
+            store, base = self.table()
+            row = next((row for row in store.table()['models'] if row['id'] == 'music-pack'), None)
         except Exception:  # noqa: BLE001 - no table here: the pack falls back to its own download
             self.through = False
             return None
+        if row is not None:
+            from . import model_routes
+            model_routes.keep_running(store, base, [row])
+        return row
 
     def installation(self):
         if self._installation is not None:
@@ -343,6 +390,14 @@ class MusicPack:
 
     def status(self):
         root, machine = self.installation()
+        # Whether it runs is read before the files: one that ends in between reads as running still, not as stopped short.
+        with self.lock:
+            value = dict(self.value)
+        row = self.row()
+        if row is not None:
+            running = row['state'] in ('queued', 'downloading', 'checking')
+            value = dict(running=running, fraction=min(.99, row['done'] / row['total']) if running and row['total'] else 0.,
+                         reason=row['reason'] if row['state'] in ('failed', 'paused', 'queued') else None)
         if self._status is not None:
             pack = self._status(machine['model_root'])
         else:
@@ -359,13 +414,6 @@ class MusicPack:
             free = disk_space.free_bytes(folder)
         remaining = int(pack.get('remaining_bytes', pack.get('bytes', 0)))
         from .image_gen.image_pack import RESERVE
-        with self.lock:
-            value = dict(self.value)
-        row = self.row()
-        if row is not None:
-            running = row['state'] in ('queued', 'downloading', 'checking')
-            value = dict(running=running, fraction=min(.99, row['done'] / row['total']) if running and row['total'] else 0.,
-                         reason=row['reason'] if row['state'] in ('failed', 'paused', 'queued') else None)
         value.update(ready=bool(pack['ready']), bytes=remaining,
                      disk_ok=bool(pack['ready']) or free >= remaining + RESERVE)
         return value
@@ -390,7 +438,7 @@ class MusicPack:
                 return True
             self.stop = threading.Event()
             self.value = dict(running=True, fraction=0., reason=None)
-            self.worker = threading.Thread(target=self._run, args=(root, machine['model_root'], self.stop),
+            self.worker = threading.Thread(target=awake_for('download', self._run), args=(root, machine['model_root'], self.stop),
                                            name='freevideo-editor-music-pack', daemon=True)
             self.worker.start()
         return True
@@ -498,7 +546,7 @@ class SpeechSpans:
                     return dict(spans=None, reason='busy')
                 self.pending.append(key)
             if self.worker is None or not self.worker.is_alive():
-                self.worker = threading.Thread(target=self._run, name='freevideo-editor-speech', daemon=True)
+                self.worker = threading.Thread(target=awake_for('speech', self._run), name='freevideo-editor-speech', daemon=True)
                 self.worker.start()
         return dict(state='pending')
 
@@ -549,8 +597,8 @@ def register():
     server = host.server()
     if server is None or getattr(server, '_freevideo_editor_music', None) is not None:
         return
-    queue = MusicQueue(_output_root(), server=server)
     pack = MusicPack()
+    queue = MusicQueue(_output_root(), pack=pack, server=server)
     server._freevideo_editor_music = queue
     server._freevideo_editor_speech = speech = SpeechSpans(_output_root())
     headers = {'Cache-Control': 'no-store'}
@@ -567,10 +615,10 @@ def register():
             body = await request.json()
             if not await asyncio.to_thread(available):
                 return refused('unsupported', 409)
-            # The model is never fetched by a piece itself: the page asks first (/freevideo/models/missing) and the
-            # download is a row of the model queue, where every page sees it.
+            # The model is several GB: a piece fetches it only once the user has said yes (`download`), and then as a
+            # row of the model queue, where every page sees it (fetch_model). Without the yes, the page is told to ask.
             value = await asyncio.to_thread(pack.status)
-            if not value['ready']:
+            if not value['ready'] and not (isinstance(body, dict) and body.get('download') is True):
                 return web.json_response(dict(reason='models_missing', ids=['music-pack'], bytes=value['bytes']),
                                          status=409, headers=headers)
             return response(await asyncio.to_thread(queue.submit, body))
