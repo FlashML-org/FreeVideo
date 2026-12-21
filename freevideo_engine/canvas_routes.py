@@ -118,6 +118,19 @@ def default_held():
         return None
 
 
+def measured(ref):
+    """(width, height) of an uploaded picture or video as it is shown, a phone's turn applied; None when it cannot be read."""
+    from . import host
+    from .canvas_legacy import pixel_size
+    from .canvas_objects import parse
+    try:
+        root = Path(host.folders().get_input_directory()).resolve()
+        path = root / parse(ref)[1]
+        return pixel_size(path) if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(root) else None
+    except Exception:  # noqa: BLE001 - a size that cannot be read never holds up the change
+        return None
+
+
 def register(server=None, *, path=None, held_dir=None):
     from aiohttp import WSMsgType, web
     from .agent import access
@@ -129,7 +142,7 @@ def register(server=None, *, path=None, held_dir=None):
     if server is None or getattr(server, '_freevideo_canvas', None) is not None:
         return getattr(server, '_freevideo_canvas', None)
     try:
-        store = CanvasStore(path or default_path(), held_dir=held_dir if held_dir is not None else default_held())
+        store = CanvasStore(path or default_path(), held_dir=held_dir if held_dir is not None else default_held(), measure=measured)
     except Exception as error:
         log.warning('[FreeVideo] Canvas storage unavailable (%s); canvas routes are off.', type(error).__name__)
         return None

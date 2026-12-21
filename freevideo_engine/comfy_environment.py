@@ -107,16 +107,24 @@ def isolated_environment(root, source, environ=None):
         if (name.startswith(('PYTHON', 'CONDA_', 'UV_', 'PIP_')) and name != 'PIP_PROXY' or name == 'VIRTUAL_ENV'
                 or name.startswith('FREEVIDEO_BOOTSTRAP_') or name in
                 ('FREEVIDEO_PYTHON', 'FREEVIDEO_FORCE_BOOTSTRAP', 'FREEVIDEO_RUNTIME_LOCK_FD',
-                 'FREEVIDEO_RUNTIME_LOCK_HANDLE')):
+                 'FREEVIDEO_RUNTIME_LOCK_HANDLE', 'FREEVIDEO_NETWORK_RUN')):
             env.pop(name, None)
+    if sys.platform != 'darwin':
+        # Another program's compiler and torch settings are its own: FreeVideo sets what it needs itself.
+        from .triton_compat import without_foreign_settings
+        env = without_foreign_settings(env)
     # A CUDA_VISIBLE_DEVICES that hides every card would only stop FreeVideo; one that chooses cards stays.
     from .cuda_visible import repair
     repair(env)
     env.update(FREEVIDEO_HOME=str(root), FREEVIDEO_PROXY_MODE=proxy_mode, PYTHONPATH=str(source), PYTHONNOUSERSITE='1',
                PYTHONUTF8='1', PYTHONIOENCODING='utf-8', NO_COLOR='1', FREEVIDEO_UI_EVENTS='1')
     with_private_compiler(root, env)
-    from .triton_compat import temporary_environment
+    from .triton_compat import environment, temporary_environment
     # Pruning sys.prefix above also prunes the frozen launcher's static curl.
     # Restore its fallback for managed Python after isolating Python packages.
     from .linux_bundle import child_environment
-    return temporary_environment(root, child_environment(env))
+    env = child_environment(env)
+    if sys.platform == 'darwin':
+        return temporary_environment(root, env)
+    # Every kind of worker (video, picture, prompt, music, dubbing) compiles into FreeVideo's own folders.
+    return environment(root, env)

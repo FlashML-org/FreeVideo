@@ -1,0 +1,1 @@
+export{Hr as productVersion}from"./opening-DDJwCh5a.js";

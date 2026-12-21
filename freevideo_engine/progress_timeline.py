@@ -279,6 +279,8 @@ RETRY_KINDS = frozenset((
     'code_error',
     'cuda_error',
     'gpu_oom',
+    'kernel_failed',
+    'local_build_refused',
     'memory_monitor_unavailable',
     'memory_pressure',
     'other',

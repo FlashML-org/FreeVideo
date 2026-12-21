@@ -159,6 +159,22 @@ export function photoPlan(plan, outfit = '', {outfitImage = false, frontAsThird 
 // front's size); outfitImage: a clothes picture is given; faceModel: photoFaceModel's answer (Qwen-Image 2.1 makes the
 // close-up when ready; with H3 Image the only one ready, every view names it).
 export function aiPlan(plan, description, {outfitImage = false, faceModel = ''} = {}) {
+    // The engine judges what the description is about (image_gen/cast_subject.py) and says so on every row: an animal, a bird
+    // or a fish has prompts and references of its own, used as they come; a person's are the ones below.
+    const first = plan.find(row => row.view === 'front');
+    if (first && typeof first.subject === 'string' && first.subject !== 'person') {
+        const withH3 = faceModel === PHOTO_FACE_MODELS.h3;
+        return ['front', 'face', 'side', 'back'].flatMap(name => {
+            const row = plan.find(found => found.view === name);
+            if (!row) return [];
+            return [{view: name, width: row.width || (name === 'face' ? 1024 : 832), height: row.height || (name === 'face' ? 1280 : 1472),
+                ...(name === 'face' ? (faceModel ? {model: faceModel} : {}) : withH3 ? {model: faceModel} : {}),
+                refs: Array.isArray(row.refs) ? row.refs.map(String) : [],
+                prompt: name === 'face' && withH3 && typeof row.prompt_h3 === 'string' ? row.prompt_h3 : row.prompt, animal: true}];
+        });
+    }
+    // A description that names no clothes gets everyday ones (the engine says so on the front row).
+    const dressed = first && typeof first.wear === 'string' && first.wear ? `${first.wear} ` : '';
     const who = String(description || '').trim().replace(/[.。]+$/, '');
     const front = plan.find(row => row.view === 'front') || {}, size = {width: front.width || 832, height: front.height || 1472};
     const h3 = faceModel === PHOTO_FACE_MODELS.h3, viewModel = h3 ? {model: faceModel} : {};
@@ -168,7 +184,7 @@ export function aiPlan(plan, description, {outfitImage = false, faceModel = ''} 
     return [
         {view: 'front', ...size, ...viewModel, refs: outfitImage ? ['outfit'] : [],
             prompt: (outfitImage ? '<Picture 1> shows the clothes to wear. ' : '') + AI_PROMPTS.front.replace('{WHO}', who)
-                .replace('{WEAR}', outfitImage ? 'This person wears the clothes, shoes and accessories shown in <Picture 1>. ' : '')},
+                .replace('{WEAR}', outfitImage ? 'This person wears the clothes, shoes and accessories shown in <Picture 1>. ' : dressed)},
         {view: 'face', width: 1024, height: 1280, refs: ['front'], ...(faceModel ? {model: faceModel} : {}), prompt: AI_PROMPTS[h3 ? 'face_h3' : 'face']},
         later('side'),
         later('back'),
@@ -304,7 +320,7 @@ export function createCastGenerator({client, kind = 'character', views = null, f
     // A back view that came out facing the camera (the face found on it) is drawn once more from another seed; the second
     // one stays whatever it shows, and a failed redraw keeps the first. null: the run was stopped.
     async function turned(index, file, alive) {
-        if (plan[index].view !== 'back' || !facing) return file;
+        if (plan[index].view !== 'back' || plan[index].animal || !facing) return file;
         let face = false;
         try { face = await facing(file); } catch { face = false; }
         if (!alive()) return null;
@@ -325,7 +341,7 @@ export function createCastGenerator({client, kind = 'character', views = null, f
     // A face close-up that came out framed too wide (the head small in a half-length picture) is drawn once more from another
     // seed; whichever shows the larger face stays, and a failed redraw keeps the first. null: the run was stopped.
     async function framed(index, file, alive) {
-        if (plan[index].view !== 'face' || !framing) return file;
+        if (plan[index].view !== 'face' || plan[index].animal || !framing) return file;
         let share = null;
         try { share = await framing(file); } catch { share = null; }
         if (!alive()) return null;

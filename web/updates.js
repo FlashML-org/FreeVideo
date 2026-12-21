@@ -341,6 +341,7 @@ export function createUpdateNotice(cn, {asked = false} = {}) {
                 : offline || phase === 'restarting' || phase === 'engine'
                 ? t('Restarting FreeVideo to finish the update. The page refreshes by itself.', '正在重启 FreeVideo 完成更新，页面会自动刷新。')
                 : phase === 'downloading' ? t('Downloading the update', '正在下载更新') + percent
+                : phase === 'waiting' && launcher?.waits_for === 'download' ? t('Stopping the model download, then updating. The download goes on afterwards.', '正在停止模型下载，然后更新；更新后接着下载。')
                 : phase === 'waiting' && launcher?.held ? t('The queue is paused. The update installs after you resume it and it finishes.', '队列已暂停，继续并完成后更新。')
                 : phase === 'waiting' ? t('The update installs as soon as the current video finishes.', '当前视频生成完成后会自动更新。')
                 : t('Checking for updates…', '正在检查更新…');

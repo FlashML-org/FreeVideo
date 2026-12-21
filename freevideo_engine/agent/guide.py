@@ -139,7 +139,8 @@ GUIDE = {
         'After a video the model stays on the graphics card and in memory, so the next '
         'video starts quickly; it goes at once when another program needs the memory. An agent that runs its own '
         'model on the same card between videos (for example to check a result) calls POST /gpu/release (MCP freevideo_release_gpu) first '
-        '(it answers released=false while a video is running), or sets release_gpu_after=true on the generate job.',
+        '(it answers released=false while a video is running), or sets release_gpu_after=true on the generate job. '
+        'With several cards released=true means none is still held; cards says how each one answered.',
         'Results include the joined library_id and each block library_id/report_id. Fetch videos and thumbnails '
         'with the token at /library/{day}/{run}/file and /thumbnail. MCP freevideo_asset and CLI agent asset use HTTP.',
     ],

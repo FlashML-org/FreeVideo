@@ -21,7 +21,8 @@ decides is decided by 0.6's own code (q10-design-1207.md):
 Everything else is EngineExecutor's: the records, what the job store, the chain runner and /prompt read, how a run ends.
 A run's events come back from its worker in order and are handled by EngineHost, as on one card.
 """
-from collections import deque
+from collections import OrderedDict, deque
+from http.client import HTTPException
 import itertools
 import json
 import logging
@@ -46,6 +47,8 @@ NO_EXECUTOR = 'No GPU is available: every GPU process has stopped. Restart FreeV
 EXITED_AGAIN = 'The GPU process exited again while running this task, so it was not moved to another GPU'
 READY_SECONDS = 60
 READ_AGAIN_SECONDS = (3, 10)
+RELEASE_SECONDS = 10               # a card's worker stops its idle engine process within this
+USED_JOBS = 64                     # jobs whose cards are remembered (release_gpu_after)
 DISPATCH_SECONDS = .5              # Front's poll
 EVENT_SECONDS = 1.                 # a lost event poll is asked again after this
 UNANSWERED_SECONDS = 60            # /freevideo/pool marks a card unanswering after this long without an answer
@@ -112,6 +115,8 @@ class Card:
             body = error.read()
             if error.code not in (409,):
                 raise
+        except HTTPException as error:   # the worker went while it answered (IncompleteRead): an answer that was lost
+            raise ConnectionError('The answer broke off: %s' % type(error).__name__) from error
         self.answered = time.monotonic()
         return json.loads(body) if body else None
 
@@ -215,6 +220,7 @@ class PooledEngineExecutor(EngineExecutor):
             from .activity import ACTIVITY as activity
         self.activity = activity
         self._holds = {}                  # run id -> its token in the register
+        self.used = OrderedDict()         # chain id (else run id) -> the cards its runs went to, newest jobs last
 
     # Requests -------------------------------------------------------------------------------------------
     def add(self, inputs, extra=None, *, node=None, run_id=None, runner=None, shown=None, named=False):
@@ -232,7 +238,8 @@ class PooledEngineExecutor(EngineExecutor):
             run_id = super().add(inputs, extra, node=node, run_id=run_id, runner=runner, shown=shown,
                                  named=named)
             record = self.records[run_id]
-            record.update(number=next(self.numbers), pool=None, card=None, seen=0)
+            record.update(number=next(self.numbers), pool=None, card=None, seen=0,
+                          job_key=chain.get('id') if isinstance(chain, dict) and chain.get('id') else run_id)
             self.scheduler.submit(Task(id=run_id, kind='engine', envelope=estimate,
                                        chain_id=chain.get('id') if isinstance(chain, dict) else None,
                                        client_id=record.get('client') or ''))
@@ -294,6 +301,65 @@ class PooledEngineExecutor(EngineExecutor):
     def snapshot(self):
         with self.lock:
             return list(self.running), list(self.waiting)
+
+    def release_idle(self, reason, job=None):
+        """OWNER.release_idle over the cards: each card's worker gives back what its idle engine process holds, and so
+        does this process. job (a chain or run id): only the cards that job's runs went to. released is true only when
+        nothing is held on any card asked: an Agent puts its own model there on that word. cards says how each answered."""
+        with self.lock:
+            asked = [card for uuid, card in self.cards.items() if job is None or uuid in self.used.get(job, ())]
+            working = self._working()
+        rows, threads = {}, []
+
+        def ask(card):
+            rows[card] = self._release_card(card, reason)
+        for card in asked:
+            if card.device.uuid in working:
+                rows[card] = dict(released=False, reason='busy')
+            else:
+                threads.append(threading.Thread(target=ask, args=(card,), daemon=True))
+                threads[-1].start()
+        for thread in threads:
+            thread.join()
+        from ..resident_process import OWNER
+        own = OWNER.release_idle(reason)
+        with self.lock:
+            working = self._working()
+        for card in asked:   # a waiting run that went to the card meanwhile holds it again
+            if card.device.uuid in working:
+                rows[card] = dict(released=False, reason='busy')
+        answers = [rows[card] for card in asked] + [own]
+        held = next((why for why in ('busy', 'no_answer') if any(row['reason'] == why for row in answers)), None)
+        released = held is None and any(row['released'] for row in answers)
+        return dict(released=released, reason=held or (reason if released else 'nothing_held'),
+                    cards=[dict(rows[card], index=card.device.index, uuid=card.device.uuid) for card in asked])
+
+    def _working(self):
+        """Under the lock: the cards a run is on."""
+        return {self.records[run_id].get('card') for run_id in self.running}
+
+    @staticmethod
+    def _release_card(card, reason):
+        try:
+            answer = card.request('/release', dict(reason=reason), timeout=RELEASE_SECONDS)
+            if isinstance(answer, dict) and isinstance(answer.get('released'), bool):
+                return dict(answer, reason=str(answer.get('reason')))
+        except (OSError, ValueError):
+            pass
+        # A worker's end takes its engine process with it (supervised): nothing is held there.
+        return dict(released=False, reason='exited' if card.exited() else 'no_answer')
+
+    def held_bytes(self):
+        """(memory, graphics memory) bytes the cards' idle engine processes would give back, or None."""
+        found = []
+        for card in list(self.cards.values()):
+            try:
+                value = (card.request('/held', timeout=RELEASE_SECONDS) or {}).get('bytes')
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(value, list) and len(value) == 2:
+                found.append(value)
+        return (sum(row[0] for row in found), sum(row[1] for row in found)) if found else None
 
     def close(self):
         with self.lock:
@@ -372,6 +438,10 @@ class PooledEngineExecutor(EngineExecutor):
                 record.update(state='running', started_at=self.clock(), card=device.uuid, pool='submitting',
                               seen=0, attempt=attempt, worker_run='%s.%d' % (task.id, attempt))
                 self._hold(task.id, device.uuid)
+                self.used.setdefault(record['job_key'], set()).add(device.uuid)
+                self.used.move_to_end(record['job_key'])
+                while len(self.used) > USED_JOBS:
+                    self.used.popitem(last=False)
                 assignments.append((record, card))
             if moved:   # a retry joins the scheduler's tail: its turn is kept
                 self.scheduler.reprioritize(list(self.waiting))

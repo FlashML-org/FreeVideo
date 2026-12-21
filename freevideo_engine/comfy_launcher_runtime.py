@@ -228,6 +228,17 @@ def loopback_host(hostname):
         return False
 
 
+def network_access(url, lan, host=None):
+    """(address of the page, whether LAN access is on, its one address or None) for a saved or typed address.
+
+    An address other devices can reach asks for LAN access: the page itself answers only this computer, and they come
+    through the access proxy, with its link. 0.0.0.0 opens every address; one address of this computer only that one."""
+    hostname = urlsplit(url).hostname
+    if loopback_host(hostname):
+        return url, lan is True, host if lan is True and host else None
+    return loopback_url(url), True, None if ipaddress.ip_address(hostname).is_unspecified else hostname
+
+
 def listen_hosts(hostname):
     # A specific interface (including IPv6 loopback) does not accept IPv4
     # loopback. ComfyUI supports a comma-separated list of listening addresses.
@@ -359,17 +370,17 @@ def address(hostname, port):
     return 'http://%s:%d' % ('[%s]' % hostname if ':' in hostname else hostname, port)
 
 
-def lan_access_links(engine, port, *, password_set=None):
+def lan_access_links(engine, port, *, password_set=None, host=None, scheme='http'):
     """Use the same phone entry and authentication policy for launcher and page."""
     from .comfy_service import token
     from .proxy import local_addresses
-    hosts = local_addresses()
+    hosts = local_addresses() if host in (None, '', '0.0.0.0', '::') else [host]
     if not hosts:
         return []
     if password_set is None:
         password_set = lan_password.is_set(engine)
     suffix = '/m/' if password_set else '/m/?freevideo=launch&token=' + token(engine)
-    return [address(host, port) + suffix for host in hosts]
+    return [scheme + address(each, port)[len('http'):] + suffix for each in hosts]
 
 
 def reserved_port(error):
@@ -406,6 +417,51 @@ def same_installation(info, selected):
             and resolved(info['engine_root']) == resolved(selected['engine']))
 
 
+def network_wide(info):
+    """Whether the FreeVideo answering there listens for other devices itself, as earlier versions did for 0.0.0.0, without
+    a link. No version does from 0.7.6 on."""
+    return info.get('status') == 'freevideo' and not all(map(loopback_host, (info.get('listen') or '127.0.0.1').split(',')))
+
+
+def at_rest(url):
+    """Whether the FreeVideo page service at `url` surely makes nothing now and has nothing waiting: videos, videos in parts,
+    pictures, voices, prompts, and whatever else it keeps the computer awake for. What gives no clear answer is work."""
+    if work_running(url) or held_waiting(url):
+        return False
+    for path, key in (('image-gen', 'busy'), ('dubbing', 'busy'), ('prompt-vlm', 'busy'), ('awake', 'held')):
+        try:
+            if get_json(loopback_url(url) + '/freevideo/' + path, timeout=3).get(key):
+                return False
+        except HTTPError as error:
+            if error.code not in (400, 404):    # not set up on this installation, or not in that version
+                return False
+        except (OSError, ValueError, AttributeError):
+            return False
+    return True
+
+
+def close_network_wide(info, selected, url):
+    """(what answers at `url` now, why it was left running or '') for a service of this installation that an earlier version
+    left open to the network (network_wide). FreeVideo's own page service is closed when it is at rest, so this version can
+    start its own. A ComfyUI the user runs, which may answer for this installation too, is theirs to close."""
+    if not network_wide(info) or not same_installation(info, selected):
+        return info, ''
+    if info.get('host') != 'freevideo-pages':
+        return info, RUNNING_EARLIER
+    if not at_rest(url):
+        return info, RUNNING_JOB
+    try:
+        service = get_json(loopback_url(url) + '/freevideo/service', timeout=3)
+        pid = service.get('pid') if service.get('service') == 'freevideo-pages' else None
+    except (OSError, ValueError, AttributeError):
+        pid = None
+    if type(pid) is not int:
+        return info, RUNNING_EARLIER
+    from .processes import stop_service
+    ended = stop_service(pid, urlsplit(url).port or 80, lambda: at_rest(url))
+    return (dict(status='offline'), '') if ended else (info, RUNNING_JOB if ended is None else RUNNING_EARLIER)
+
+
 ENGINE_UPDATE_WAITS = 'FreeVideo is running a job, so the engine update waits'
 # Setup or Repair never starts beside a job; the launcher continues it when the queue is empty.
 SETUP_WAITS_FOR_JOB = 'FreeVideo is running a job. Try again after it finishes; the job is left running.'
@@ -428,6 +484,10 @@ NETWORK_CHECK_SECONDS = 10
 
 
 START_UNANSWERED = 'FreeVideo is still starting or could not load; choose "Retry launch".'
+
+
+class StartStopped(RuntimeError):
+    """The user stopped FreeVideo while it was starting: not a failure."""
 
 
 class SilentStartExit(RuntimeError):
@@ -878,7 +938,7 @@ class Controller:
         self.access_polled = time.monotonic()
         password_set = lan_password.is_set(self.selection['engine'])
         self.access_links = lan_access_links(self.selection['engine'], self.selection['lan_port'],
-                                            password_set=password_set)
+                                            password_set=password_set, host=self.selection.get('lan_host'))
         self.state = dict(self.state, lan_status='' if self.access_links else 'no-address', lan_password_set=password_set)
 
     def check_server_exit(self):
@@ -1016,11 +1076,13 @@ class Controller:
             if not io_path(source / 'freevideo_engine/bootstrap.py').is_file():
                 return False
             _, machine = installation(source, {'FREEVIDEO_HOME': str(engine)})
+            url, lan, lan_host = network_access(local_url(record.get('url') or values.get('url', '')),
+                                                record.get('lan_access', values.get('lan_access', False)),
+                                                # A plain start names no installation: the one address stays the one.
+                                                record.get('lan_host') if record else (self.selection or {}).get('lan_host'))
             self.selection = dict(root=found['files'], source=str(source), engine=str(engine),
                 python=kept_python(found['files'], engine, record.get('python') or values.get('python'), machine),
-                url=local_url(record.get('url') or values.get('url', '')), ready=True,
-                lan_access=record.get('lan_access', values.get('lan_access', False)) is True,
-                lan_port=record.get('lan_port'))
+                url=url, ready=True, lan_access=lan, lan_port=record.get('lan_port'), **(dict(lan_host=lan_host) if lan_host else {}))
             from .desktop_runtime import matching_source
             self.state = dict(status='ready', engine_update_available=not matching_source(self.source, source),
                               selection=dict(self.selection))
@@ -1092,7 +1154,7 @@ class Controller:
         self.cancelled.clear()
         self.stop_reason = 'stop'
         self.state = dict(self.state, status='running', action=operation, error=None, exception=None, denied=None, silent_exit=None, broken_code=None,
-                          task={}, overall={},
+                          start_stopped=None, task={}, overall={},
                           model_groups=[] if operation == 'inspect' else self.state.get('model_groups', []))
         if operation in ('connect', 'launch', 'configure_access', 'first_use'):
             self.sections = [('open', 1)]
@@ -1100,6 +1162,14 @@ class Controller:
             try:
                 getattr(self, '_' + operation)(*args)
             except Exception as error:
+                if (isinstance(error, StartStopped) and self.cancelled.is_set() and self.stop_reason == 'stop'
+                        and operation != 'configure_access'):
+                    # As if nothing had been started: no failure card. The launcher says it once (Session.tick).
+                    logging.getLogger(__name__).info('[FreeVideo] %s', error)
+                    state = {key: value for key, value in self.state.items() if key not in ('url', 'moved_from', 'engine_exit')}
+                    self.state = dict(state, status='ready' if (self.selection or {}).get('ready') else 'idle',
+                                      task={}, overall={}, start_stopped=True)
+                    return
                 from .diagnostic_resources import exception_details
                 opened = self.state.get('status') == 'open'
                 if operation == 'configure_access':
@@ -1353,7 +1423,7 @@ class Controller:
         source = materialize_source(self.source, engine / 'launcher' / 'source')
         def stopped():
             if self._closed or self.cancelled.is_set():
-                raise RuntimeError('FreeVideo startup cancelled')
+                raise StartStopped('FreeVideo startup cancelled')
         python = page_environment.ensure(engine, base=values.get('base'), uv=values.get('uv'), cancelled=stopped)
         shield_engine(engine)
         installed_files.record(files, source, engine)
@@ -1432,12 +1502,13 @@ class Controller:
     def _configure_access(self, values, *, connect=False):
         if not self.selection or not (self.selection.get('ready') or self.selection.get('page_only')):
             raise ValueError('Choose a completed installation first')
-        enabled = values.get('lan_access') is True
-        url = local_url(values.get('url') or self.selection['url'])
-        if enabled and not loopback_host(urlsplit(url).hostname):
-            url = loopback_url(url)
+        url, enabled, lan_host = network_access(local_url(values.get('url') or self.selection['url']), values.get('lan_access'),
+                                                values.get('lan_host'))
         changed = url != self.selection['url'] or (self.owns_server() and self.server_address != url)
         self.selection = dict(self.selection, url=url, lan_access=False)
+        self.selection.pop('lan_host', None)
+        if lan_host:
+            self.selection['lan_host'] = lan_host
         self.state = dict(self.state, selection=dict(self.selection))
         if changed:
             self.stop_access_proxy()
@@ -1453,7 +1524,8 @@ class Controller:
 
     @plain_errors
     def _connect(self):
-        self._configure_access(dict(lan_access=(self.selection or {}).get('lan_access')), connect=True)
+        saved = self.selection or {}
+        self._configure_access(dict(lan_access=saved.get('lan_access'), **({'lan_host': saved['lan_host']} if saved.get('lan_host') else {})), connect=True)
 
     def _start_access_proxy(self):
         from . import lan_page
@@ -1476,7 +1548,8 @@ class Controller:
             hosts = (info.get('listen') or '').split(',')
             if not hosts or not all(loopback_host(host) for host in hosts):
                 raise lan_error('comfy_on_network', 'The FreeVideo already running is open to the network directly. After its jobs finish, restart it on 127.0.0.1, then turn on LAN access.')
-        configuration = tuple(selected[k] for k in ('root', 'engine', 'source', 'python', 'url'))
+        host = selected.get('lan_host') or '0.0.0.0'
+        configuration = (*(selected[k] for k in ('root', 'engine', 'source', 'python', 'url')), host)
         if (self.access_configuration != configuration or
                 self.access_proxy is not None and self.access_proxy.poll() is not None):
             self.stop_access_proxy()
@@ -1484,7 +1557,15 @@ class Controller:
             port = selected.get('lan_port')
             if type(port) is not int or not 1 <= port <= 65535:
                 port = (urlsplit(selected['url']).port or 80) + 1
-            candidate = next_free_address(address('0.0.0.0', port - 1)) if port <= 65535 else None
+            try:
+                if host != '0.0.0.0':
+                    bind_check(host, 0)
+            except OSError as error:
+                if error.errno != errno.EADDRNOTAVAIL:
+                    raise
+                # The one address the user opened is gone (another network): never open the others in its place.
+                raise lan_error('failed', 'This address does not belong to this computer. Enter one of its IP addresses or 0.0.0.0.') from error
+            candidate = next_free_address(address(host, port - 1)) if port <= 65535 else None
             if candidate is None:
                 raise lan_error('ports_in_use', 'The ports for LAN access and the ports after them are in use or reserved by the system. Close the programs using these ports, then turn it on again.')
             port = urlsplit(candidate).port
@@ -1495,11 +1576,11 @@ class Controller:
             with self._server_lock, external_python():
                 if self._closed or self.cancelled.is_set():
                     raise RuntimeError('LAN access startup cancelled')
-                self.access_proxy = start_proxy(selected, listen='0.0.0.0', port=port,
+                self.access_proxy = start_proxy(selected, listen=host, port=port,
                     upstream=loopback_url(selected['url']), token_file=folder(selected['engine']) / TOKEN, tls=None,
                     hop_secret=self.hop_secret if self.owns_server() else None)
             try:
-                check_proxy(self.access_proxy, scheme='http', port=port, secret=secret)
+                check_proxy(self.access_proxy, scheme='http', port=port, secret=secret, listen=host)
                 if self._closed or self.cancelled.is_set():
                     raise RuntimeError('LAN access startup cancelled')
             except Exception:
@@ -1526,7 +1607,7 @@ class Controller:
 
         def stopped():
             if self._closed or self.cancelled.is_set():
-                raise RuntimeError('FreeVideo startup cancelled')
+                raise StartStopped('FreeVideo startup cancelled')
         waited = time.monotonic()
         while True:
             self.stage('open', label=PAGE_PREPARING)
@@ -1572,6 +1653,11 @@ class Controller:
                 pass
         self.stage('open', label='Open FreeVideo')
         info = server_info(url)
+        if not self.owns_server():
+            info, left = close_network_wide(info, selected, url)
+            if left:
+                self.state = dict(self.state, status='restart-required', url=url, error=left)
+                return
         matched = matches_server(info, selected['root'], selected['engine'], selected['source'])
         if matched and not self.owns_server() and not matches_listener(info, selected['url']):
             self.state = dict(self.state, status='restart-required', url=url, error=RUNNING_ELSEWHERE)
@@ -1688,7 +1774,7 @@ class Controller:
         from .windows_ux import external_python
         with self._server_lock, external_python(), io_path(self.server_log).open('wb') as log:
             if self._closed or self.cancelled.is_set():
-                raise RuntimeError('FreeVideo startup cancelled')
+                raise StartStopped('FreeVideo startup cancelled')
             if ignored_keylog:
                 log.write(('[FreeVideo] SSLKEYLOGFILE points to a file that cannot be written (%s): '
                            'ignored for this start.\n' % ignored_keylog).encode('utf-8', 'replace'))
@@ -1733,7 +1819,7 @@ class Controller:
                 with self._server_lock:
                     if self.server is server:
                         self.stop_owned_server(grace=3)
-                raise RuntimeError('FreeVideo startup cancelled')
+                raise StartStopped('FreeVideo startup cancelled')
             if server.poll() is not None:
                 from .failure_details import startup_failure
                 from . import crash_event

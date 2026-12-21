@@ -44,6 +44,8 @@ KEYS = {
     'freevideo.canvas.input': 1 * KB, 'freevideo.canvas.wheel': 1 * KB, 'freevideo.canvas.backdrop': 1 * KB,
     # What a drag on the empty canvas does (select or pan), and whether its one notice (canvas/dragNotice.ts) has been said.
     'freevideo.canvas.drag': 1 * KB, 'freevideo.canvas.dragNotice': 1 * KB,
+    # Whether finished videos in view keep playing: 'on' or 'off'.
+    'freevideo.canvas.loop': 1 * KB,
     # The creation panel's draft (app/src/studio/keep): prompt and its versions, size, length, steps, LoRAs, media rows.
     'freevideo.app.studio_draft': 256 * KB,
     # The text of a problem report not sent yet (app/src/report): kept until it is sent or cleared.

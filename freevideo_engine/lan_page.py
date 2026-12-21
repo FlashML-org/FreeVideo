@@ -52,14 +52,47 @@ class InvalidRequest(ValueError):
         super().__init__('%s must be %s' % (field or 'body', allowed))
 
 
-def read(engine):
+def last_switched(copies):
+    """(when, on) of the last use of the switch among saved settings, here or in the launcher; (0, True) before the first.
+    A later save of another setting may still carry an older lan_access: this is what the use of the switch itself said."""
+    last = max(copies, key=lambda saved: saved.get('lan_switched_at_ns', 0), default={})
+    return last.get('lan_switched_at_ns', 0), 'lan_switched_at_ns' not in last or last.get('lan_switched_on') is True
+
+
+def run_open(run, engine=None):
+    """Whether `freevideo server --listen` (proxy_identity.RUN_KEY of the page service) still lets other devices in: until
+    network access is turned off, here or in the launcher, after it started."""
+    from .comfy_bridge import installation_root
+    from .desktop_runtime import launcher_root
+    from .launcher_settings import read as saved_copy
+    try:
+        at, on = last_switched(saved_copy(path) for root in (engine or installation_root(), launcher_root()) for path in Store(root).paths)
+    except (OSError, ValueError):
+        return False
+    return at <= run['since'] or on
+
+
+def read_run(engine, run):
+    from urllib.parse import urlsplit
+    from .comfy_launcher_runtime import lan_access_links
+    enabled, password_set, outward = run_open(run, engine), lan_password.is_set(engine), urlsplit(run['url'])
+    auth = lan_auth.PasswordAuth(engine)
+    auth.reload()
+    links = lan_access_links(engine, outward.port, password_set=password_set, host=outward.hostname, scheme=outward.scheme) if enabled else []
+    return dict(available=True, enabled=enabled, starting=False, link=links[0] if links else '', password_set=password_set,
+                devices=len(auth.devices(time.time())), min_length=lan_password.MIN_LENGTH, reason='no_address' if enabled and not links else '')
+
+
+def read(engine, run=None):
+    if run:
+        return read_run(engine, run)
     installation = Store(engine).read().get('installation')
     flag = bool(installation and installation.get('lan_access') is True)
     port = installation.get('lan_port') if installation else None
     enabled = False
     if flag and port is not None:
         try:
-            with socket.create_connection(('127.0.0.1', port), timeout=.3):
+            with socket.create_connection((installation.get('lan_host') or '127.0.0.1', port), timeout=.3):
                 enabled = True
         except OSError:
             pass
@@ -69,7 +102,7 @@ def read(engine):
     link = ''
     if enabled:
         from .comfy_launcher_runtime import lan_access_links
-        links = lan_access_links(engine, port, password_set=password_set)
+        links = lan_access_links(engine, port, password_set=password_set, host=installation.get('lan_host'))
         link = links[0] if links else ''
     # Listening without a network address, or the launcher's last attempt failed.
     reason = ('no_address' if enabled and not link else '' if enabled or installation is None
@@ -79,7 +112,7 @@ def read(engine):
                 min_length=lan_password.MIN_LENGTH, reason=reason)
 
 
-def apply(engine, body):
+def apply(engine, body, run=None):
     if not isinstance(body, dict) or not body:
         raise InvalidRequest('', 'a nonempty object containing enabled or password', body)
     for field in body:
@@ -98,7 +131,7 @@ def apply(engine, body):
     with store.exclusive():
         saved = store.read()
         installation = saved.get('installation')
-        if installation is None:
+        if installation is None and not run:
             raise LanUnavailable()
         # Validate the whole request and installation before changing authentication.
         if 'password' in body:
@@ -109,8 +142,11 @@ def apply(engine, body):
         if 'enabled' in body:
             # A new attempt (or turning it off) replaces the last failure.
             forget_failure(engine)
-            installation = dict(installation, lan_access=body['enabled'])
+            if installation is not None:
+                installation = dict(installation, lan_access=body['enabled'])
+                installation.pop('lan_host', None)      # switched by hand: every address, as the switch says
+            saved.update(lan_switched_at_ns=time.time_ns(), lan_switched_on=body['enabled'])
             # access.lan_enabled() checks the current top-level permission copies.
             saved['lan_access'] = body['enabled']
             store.write_locked(saved, saved.get('language', default_language()), installation, saved.get('setup'))
-    return read(engine)
+    return read(engine, run)

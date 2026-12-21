@@ -112,10 +112,14 @@ def add(routes, tasks, *, allowed, write_allowed, feed=None):
     async def document(request):
         if request.content_type != 'application/json':
             raise TaskError('unsupported_media_type', 'Send JSON', status=415)
-        if request.content_length is None or request.content_length > BODY_LIMIT:
+        # A request that came in chunks says no size: it is counted as it is read.
+        body = bytearray()
+        while (request.content_length or 0) <= BODY_LIMIT and len(body) <= BODY_LIMIT and (part := await request.content.read(1 << 16)):
+            body += part
+        if (request.content_length or 0) > BODY_LIMIT or len(body) > BODY_LIMIT:
             raise TaskError('too_large', 'A task request is at most 1 MiB', status=413)
         try:
-            return json.loads(await request.read())
+            return json.loads(bytes(body))
         except ValueError:
             raise TaskError('bad_request', 'The body is not JSON') from None
 

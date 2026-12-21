@@ -116,16 +116,30 @@ def reference_prompt(card, *, face=False):
     if card['kind'] == 'prop':
         return ('%s. The object alone in the centre of the frame, slowly turning in place, in front of a plain '
                 'light grey backdrop, even soft light, a static camera, sharp focus, no people, no text.' % who)
+    from ..image_gen import cast_subject
+    subject = cast_subject.subject_of(card.get('description') or '')
+    if subject != cast_subject.PERSON:
+        # An animal has no arms and wears nothing: it stands, perches or swims, turning slowly, and the close-up is its head.
+        if face:
+            return ('%s. A tight close-up of the animal\'s head: the head fills most of the frame, looking straight at the camera, in '
+                    'front of a plain light grey studio backdrop. The animal stays still. Even soft studio light, a static camera, '
+                    'sharp focus, no text.' % who)
+        pose = {'animal': 'on all four legs in a natural pose', 'bird': 'perched on two legs with the wings folded',
+                'fish': 'swimming with the fins spread'}[subject]
+        return ('%s. The animal stands alone in the centre of the frame, %s, the whole body from head to tail, in front of a plain '
+                'light grey studio backdrop. The animal turns slowly in place from facing the camera to facing away from it. Even '
+                'soft studio light, a static camera, sharp focus, no people, no other animals, no text.' % (who, pose))
     if face:
         # Only the head is in a close-up: the description's clothes and what the person carries would widen the picture.
         return ('%s. A tight close-up of the face: the face fills most of the frame, from the top of the head to just '
                 'below the chin, looking straight at the camera with a neutral expression, in front of a plain light '
                 'grey studio backdrop. The person stays still. Even soft studio light, a static camera, sharp focus, '
                 'no text.' % (face_words(card.get('description') or '') or card['name'].strip().rstrip('.')))
-    return ('%s. The person stands alone in the centre of the frame, the whole body from head to feet, in front '
-            'of a plain light grey studio backdrop, in a neutral pose with the arms relaxed. The person turns '
-            'slowly in place from facing the camera to facing away from it. Even soft studio light, a static '
-            'camera, sharp focus, no other people, no text.' % who)
+    wear = ' ' + cast_subject.WEAR_SENTENCE.strip() if cast_subject.needs_everyday_clothes(card.get('description') or card.get('name') or '') else ''
+    return (('%s.' + wear + ' The person stands alone in the centre of the frame, the whole body from head to feet, in front '
+             'of a plain light grey studio backdrop, in a neutral pose with the arms relaxed. The person turns '
+             'slowly in place from facing the camera to facing away from it. Even soft studio light, a static '
+             'camera, sharp focus, no other people, no text.') % who)
 
 
 def turn_label(progress):
@@ -929,6 +943,7 @@ class Cast:
             return result
 
     def _image_items(self, card, views, seed, front=None, from_photo=False, loras=None):
+        from ..image_gen import cast_subject
         from ..image_gen.cast_views import size, uses_front, view_prompt, photo_prompt
         # A picture somebody put on the card (the user, or an agent passing on the user's photo) is the person.
         photo = next((row['media'] for row in card.get('images', []) if not row.get('generated')), None)
@@ -937,7 +952,7 @@ class Cast:
             width, height = size(part)
             images = [front] if uses_front(part) else [photo] if part == 'front' and photo else []
             # When the front was made from a photo, the photo and not the text says what the person looks like.
-            prompt = (photo_prompt() if part == 'front' and photo else
+            prompt = (photo_prompt(cast_subject.subject_of(card.get('description') or '')) if part == 'front' and photo else
                       view_prompt(dict(card, photo=True) if from_photo else card, part))
             items.append(dict(kind='image', prompt=prompt, width=width, height=height, seed=seed,
                               images=images, label=('Cast · %s · %s' % (card['name'], part))[:120],

@@ -168,6 +168,9 @@ interruption error. `refine_from` keeps its separate preview second-pass path.
 video starts quickly; it is released at once when another program needs the memory. An agent that runs its own
 model on the same card between videos calls `POST /gpu/release` (MCP `freevideo_release_gpu`) first (it answers `released: false` while a
 video is running), or sets `"release_gpu_after": true` on the generate job.
+With several cards, `POST /gpu/release` asks every card: `released` is `true` only when none of them is still held. `cards`
+says how each one answered (`index`, `uuid`, `released`, `reason`): `busy` (a video is running there; the others were
+released), `no_answer`, or `nothing_held` (already free). `release_gpu_after` releases the cards that job ran on.
 
 ## Generate
 

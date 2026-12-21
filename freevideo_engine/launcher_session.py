@@ -15,8 +15,8 @@ import uuid
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from . import __version__
-from . import disk_space, installed_files, windows_names
-from .comfy_launcher_runtime import (ENGINE_UPDATE_WAITS, announce_stop, SETUP_WAITS_FOR_JOB, Controller, local_url,
+from . import disk_space, installed_files, lan_page, windows_names
+from .comfy_launcher_runtime import (ENGINE_UPDATE_WAITS, announce_stop, SETUP_WAITS_FOR_JOB, Controller, local_url, network_access,
                                      paused_waiting, queue_busy, queue_state)
 from .desktop_runtime import launcher_root, materialize_source
 from .download_settings import Probe, read as download_preferences, speed_text
@@ -41,6 +41,9 @@ SETTLE_SECONDS = 60
 # A dismissed update stays closed until the launcher is opened again (the state is in memory only);
 # a newer release reminds at once.
 SNOOZE_SECONDS = 365 * 24 * 3600
+DOWNLOAD_STOP_QUIET_SECONDS = 2.   # a model download that stops this soon needs no word about it
+IMAGE_FILES_SECONDS = 2.           # how old the reading of an image model's files may be when the window draws
+DOWNLOAD_STOP_SECONDS = 45         # an image model's own end may take 30
 QUEUE_POLL_SECONDS = 3
 VERSION_WAIT_SECONDS = 15   # how long a version switch waits for the first answer about the queue
 
@@ -193,6 +196,7 @@ def _running_overlay():
 
 
 class Session:
+    lan_switched = None        # when the LAN access switch was used here, until it is saved
     # A launcher started from an offline package (portable_launcher.PortableSession).
     bundled = False
     # Update flow defaults; __init__ starts each launcher session from these.
@@ -210,6 +214,7 @@ class Session:
     update_intent = None
     update_source = 'launcher'
     update_waiting = update_restarting = False
+    update_waits_since = None   # when an update began to wait for the model download to stop, None while it does not
     update_hold = False
     update_background = False   # downloaded by itself for the next start: no bar, nothing restarts
     update_after_failure = False   # taken by itself because this start failed (failed_start_update_due)
@@ -291,7 +296,7 @@ class Session:
                          imported_archives=[], kept_archives=[], sampling_caches=not saved.get('installation'),
                          image_model=False, prompt_model=False, prompt_hint_dismissed=False,
                          install_model='video', install_image='h3')
-        self.form['lan_access'] = False
+        self.form['lan_access'] = self.form['lan_moved'] = False
         self.form.update({k: v for k, v in saved.items() if k in self.form})
         if 'environment_method' not in saved and self.form['offline_runtime']:
             self.form['environment_method'] = 'manual'
@@ -331,6 +336,7 @@ class Session:
         self.log_source = None
         self.model_groups = []
         self.image_installer = self.h3_installer = self.prompt_installer = None
+        self.image_files = {}               # the last reading of each image model's files (_image_files)
         self.download_export = self.download_error = self.download_error_key = ''
         self._download_view = None
         # 'image' opens the image model's own list, which needs no file check; any other value is the video list.
@@ -365,9 +371,12 @@ class Session:
         # Before this start binds the engine to this build's source, the installation still names the source of the
         # build that ran here last: on a build's first start that is where it came from (update_rollback.note_replaced).
         replaced = _recorded_source(self.selected)
+        self.network_address = self.take_network_address()
         if self.controller.restore(dict(saved, engine=self.form['engine'])):
             self.remember(self.controller.selection, persist=False)
             self.page = 'launcher'
+            if not smoke:
+                self.keep_network_address()
         elif self.saved_setup.get('status') in ('running', 'failed', 'cancelled'):
             self.page = 'progress'
         self.updater = updater
@@ -535,25 +544,22 @@ class Session:
             record = engine_install.read(selection['engine'])
             if record['state'] != 'failed':
                 return ''
-            try:
-                lines = engine_install.log_path(selection['engine']).read_text(encoding='utf-8', errors='replace').splitlines()[-80:]
-            except OSError:
-                lines = []
+            lines = engine_install.failure_text(selection['engine']).splitlines()
         except (OSError, ValueError, KeyError):
             return ''
-        lines = [line.rstrip() for line in lines if line.strip()]
         code = str(record.get('reason') or '').replace('exit_', '') or 'unknown'
         if not any(line.startswith('Failed step: ') for line in lines):
             step = re.sub(r'[^\w.-]+', '-', record.get('step') or 'engine').strip('-') or 'engine'
             lines.insert(0, 'Failed step: %s (exit code %s)' % (step, code))
         return '\n'.join(lines)
 
-    def task_busy(self):
-        """Work that must finish before another installation operation starts."""
+    def task_busy(self, downloads=True):
+        """Work that must finish before another installation operation starts. downloads=False: a picture model's download is
+        no such work, for an update, which stops it itself just before it replaces files (_waits_for_downloads)."""
         return bool(self.controller.busy or self.first_use_installing() or self.importer.busy or self.cleaner.busy
                     or self.archives_busy or self.closing or self.upgrade and self.upgrade.active
                     or self.model_switch or self.engine_updating
-                    or self.background_download_busy())
+                    or self.background_download_busy(downloads))
 
     def can_manage(self):
         return not (self.task_busy() or self.update_intent)
@@ -616,7 +622,9 @@ class Session:
             except ValueError:
                 pass  # Save the editable draft while retaining a valid installation.
         self.follow_saved_language()
-        self.store.write(self.form, self.language, self.selected, self.saved_setup)
+        # Only with the save of the switch itself: a server command running on this installation stops at once (lan_page.run_open).
+        switched, self.lan_switched = self.lan_switched, None
+        self.store.write(dict(self.form, lan_switched_at_ns=switched, lan_switched_on=self.form.get('lan_access') is True) if switched else self.form, self.language, self.selected, self.saved_setup)
         self._language_seen = self.language
 
     def follow_saved_language(self):
@@ -642,6 +650,27 @@ class Session:
         # Messages already shown are reworded too, not left in the old language until the next failure.
         for name in ('browser_error', 'notice', 'download_error'):
             setattr(self, name, follow_language(getattr(self, name), self.ui_language()))
+
+    def take_network_address(self):
+        """Turn an address in the form that other devices reach into this computer's and LAN access: its one address of this
+        computer, '' for all of them, None when the form's was this computer's already or is unfinished."""
+        try:
+            url, lan, host = network_access(local_url(self.form['url']), self.form.get('lan_access'))
+            if url == local_url(self.form['url']):
+                return None
+        except ValueError:
+            return None
+        self.form.update(url=url, lan_access=lan)
+        self.lan_switched = time.time_ns()
+        return host or ''
+
+    def keep_network_address(self):
+        """An address an earlier version opened to the network without a link is LAN access from here on: saved once, the
+        address and the switch together, so a switch turned off later stays off. The launcher then says which link to use."""
+        if self.network_address is None or not self.selected:
+            return
+        self.network_address, self.form['lan_moved'] = None, True
+        self.persist()
 
     def remember(self, selection, persist=True):
         self.selected = dict(selection)
@@ -686,7 +715,7 @@ class Session:
             found = windows_names.refused(value)
             if found:
                 raise ValueError(self.folder_name_problem(found))
-        if key in ('separate', 'repair', 'new_comfy', 'sampling_caches', 'lan_access', 'image_model', 'prompt_model', 'prompt_hint_dismissed'):
+        if key in ('separate', 'repair', 'new_comfy', 'sampling_caches', 'lan_access', 'lan_moved', 'image_model', 'prompt_model', 'prompt_hint_dismissed'):
             value = bool(value)
         if key == 'url':
             try:
@@ -720,10 +749,21 @@ class Session:
                 self.page, self.offline_review_page = self.offline_review_page, None
         self.repair_request = None
         self.form[key] = value
+        lan_host = self.take_network_address() if key == 'url' else None
+        if key == 'lan_moved':
+            self.persist()
+            return
+        if key == 'lan_access':
+            self.lan_switched = time.time_ns()
+        if key == 'lan_access' and not value:
+            self.form['lan_moved'] = False
         if (key in ('url', 'lan_access') and self.selected and not self.form['new_comfy']
                 and self.form['comfy'] == self.selected.get('root') and self.form['engine'] == self.selected.get('engine')):
             selected = dict(self.controller.selection or self.selected, url=local_url(self.form['url']),
                             lan_access=self.form.get('lan_access') is True)
+            selected.pop('lan_host', None)              # switched by hand: every address, as the switch says
+            if lan_host:
+                selected['lan_host'] = lan_host
             previous_status = self.controller.state.get('status')
             self.selected = selected
             if key == 'url':
@@ -732,7 +772,8 @@ class Session:
             self.browser_error = self.error = ''
             self.persist()
             if previous_status == 'open':
-                self.controller.run('configure_access', dict(url=selected['url'], lan_access=selected['lan_access']))
+                self.controller.run('configure_access', dict(url=selected['url'], lan_access=selected['lan_access'],
+                                                              **({'lan_host': lan_host} if lan_host else {})))
             else:
                 self.controller.selection = dict(selected)
                 self.controller.state = dict(status='ready', selection=dict(selected), engine_update_available=bool(
@@ -1082,7 +1123,7 @@ class Session:
         self.persist()
 
     def action(self, name, accepted=False, *, retry=None):
-        if self.action_notice in ('installation_unavailable', 'engine_current'):
+        if self.action_notice in ('installation_unavailable', 'engine_current', 'start_stopped'):
             self.action_notice = ''
         if name == 'stop':
             self.pending_action = None
@@ -1596,8 +1637,8 @@ class Session:
         # "h3:install" acts on MiniMax H3 Image, a plain action on the image model that was there before.
         h3 = action.startswith('h3:')
         action = action[3:] if h3 else action
-        installer = self.h3_installer if h3 else self.image_installer
         if action == 'cancel':
+            installer = self._image_download(h3)
             if installer:
                 installer.cancel()
             return
@@ -1610,18 +1651,30 @@ class Session:
         if action in ('repair', 'remove', 'verify') and self._image_engine_state(engine, fresh=True) == 'running':
             self.image_engine_clicked = True
             return
-        # Both packs share one lease and one disk: one download at a time.
-        if any(item and item.busy for item in (self.image_installer, self.h3_installer)):
+        # Both packs share one lease and one disk: a repair, check or removal waits for the download; a second download
+        # takes its place in the queue the page shows too.
+        if action != 'install' and any(item and item.live for item in (self._image_download(False), self._image_download(True))):
             return
         # An install is the quiet kind: it stops while a video is generating and carries on afterwards.
+        self._image_download(h3).start(action, background=action == 'install')
+
+    def _image_download(self, h3):
+        """The download of an image model: the row of the model table the page draws too (image_download). None before an
+        installation is chosen."""
+        from .image_gen import image_download
+        if not self.installation_engine():
+            return None
+        root, engine = self._image_location()
         group = self.h3_group() if h3 else 'image'
+        installer = self.h3_installer if h3 else self.image_installer
         if not (installer and installer.root == root and installer.engine_root == engine and installer.group == group):
-            installer = image_pack.Installer(root, engine_root=engine, busy=self.generating, group=group)
+            installer = image_download.Download(root, engine_root=engine, group=group, 
+                                                busy=lambda: self._queue_busy(any_server=True) is True)
             if h3:
                 self.h3_installer = installer
             else:
                 self.image_installer = installer
-        installer.start(action, background=action == 'install')
+        return installer
 
     def generating(self):
         """Whether the opened ComfyUI is running or holding a job (read from the download thread)."""
@@ -1629,6 +1682,12 @@ class Session:
         return queue_busy(url)
 
     close_waiting = 0   # the videos the last close_choice() found waiting in a paused queue
+
+    def models_downloading(self):
+        """Whether the downloader has a model to fetch: it goes on after this program and FreeVideo have closed."""
+        from . import model_store
+        engine = self.installation_engine()
+        return bool(engine) and any(kept.get('state') in model_store.LIVE for kept in model_store.Store(engine).read()['rows'].values())
 
     def close_choice(self):
         """What closing the window asks about the ComfyUI this launcher started.
@@ -1689,7 +1748,20 @@ class Session:
         except Exception:  # A page reading the disk must never fail to draw.
             return True
 
-    def image_pack_view(self, model='image'):
+    def _image_files(self, root, group, now_doing, kept):
+        """image_pack.status and the bytes a removal frees. kept: the window draws four times a second and each reading asks
+        the disk about every file of the model, so a drawing takes the last one again for IMAGE_FILES_SECONDS, unless what
+        is being done with the model has changed (now_doing)."""
+        from .image_gen import image_pack
+        key, now = (str(root), now_doing), time.monotonic()
+        found = self.image_files.get(group)
+        if kept and found and found[0] == key and now - found[1] < IMAGE_FILES_SECONDS:
+            return dict(found[2]), found[3]
+        value, removable = image_pack.status(root, group=group), image_pack.removal_plan(root, group=group)['bytes']
+        self.image_files[group] = key, now, value, removable
+        return dict(value), removable
+
+    def image_pack_view(self, model='image', kept=False):
         from .image_gen import image_pack
         from .failure_details import image_pack_failure, image_pack_write_known
         group = self.h3_group() if model == 'h3-image' else 'image'
@@ -1705,16 +1777,17 @@ class Session:
                         install={}, can_act=False, removable_bytes=0, repairable=False, failure={}, report_id=None, report_line='', report_offered=True,
                         engine_state='unknown', engine_note='', engine_clicked=False)
         root, engine = self._image_location()
+        installer = self._image_download(model == 'h3-image')
+        active = installer.state()
         try:
-            value = image_pack.status(root, group=group)
-            removable = image_pack.removal_plan(root, group=group)['bytes']
+            value, removable = self._image_files(root, group, (active['state'], active.get('action')), kept)
         except (OSError, ValueError, image_pack.PackError):
             value = dict(installable=False, ready=False, state='invalid', downloaded_bytes=0, verified_bytes=0,
                          total_bytes=total, bytes=0)
             removable = 0
-        installer = self.h3_installer if model == 'h3-image' else self.image_installer
-        active = installer.state() if installer and installer.root == root and installer.engine_root == engine else {}
-        busy = bool(active and installer.busy)
+        busy = active['state'] in ('running', 'queued', 'paused_for_generation')
+        if active['state'] == 'idle' or active['state'] == 'done' and active.get('action') == 'install' and value['state'] != 'ready':
+            active = {}                 # nothing under way, or downloaded once and removed since
         failure = {}
         labels = {'missing': ('Not installed', '未安装'), 'partial': ('Paused', '已暂停'),
                   'ready': ('Ready', '已就绪'), 'invalid': ('Needs repair', '需要修复')}
@@ -1744,6 +1817,8 @@ class Session:
                 detail = self.t('Checking {percent}%', '检查中 {percent}%', {'percent': percent})
             if active.get('action') == 'install' and active.get('phase') == 'verify':
                 detail = self.t('Checking', '正在校验')
+        elif active.get('state') == 'queued':
+            detail = self.t('Queued', '排队中')
         elif active.get('action') == 'verify' and active.get('state') == 'done':
             detail = self.t('Files intact', '文件完好')
         elif active.get('state') == 'paused_for_generation':
@@ -1812,15 +1887,16 @@ class Session:
         if (not self.form['image_model'] or sys.platform == 'darwin' or not self.installation_engine()
                 or self.controller.state.get('status') != 'open' or self.controller.busy):
             return
-        if self.image_installer and self.image_installer.busy:
+        if self.image_installer and self.image_installer.live:
             return
         self.image_pack_action('install')
-        if self.image_installer and self.image_installer.busy:
+        if self.image_installer and self.image_installer.live:
             self.form['image_model'] = False
             self.persist()
 
-    def background_download_busy(self):
-        return bool(any(item and item.busy for item in (self.image_installer, self.h3_installer)) or self.prompt_installer and self.prompt_installer.busy)
+    def background_download_busy(self, downloads=True):
+        return bool(any(item and (item.busy if downloads else item.local.busy) for item in (self.image_installer, self.h3_installer))
+                    or self.prompt_installer and self.prompt_installer.busy)
 
     def model_actions_blocked(self):
         """Installation work that is running: no model is installed, repaired or removed meanwhile."""
@@ -2014,6 +2090,10 @@ class Session:
             self.model_switch = None
             if row.get('status') in ('open', 'restart-required') or row.get('deployed'):
                 upgrade.release(self.engine_root())
+            elif row.get('status') == 'ready':
+                # Installed, and the user cancelled the start that follows. The old model stays until the new one has
+                # opened or the user removes it: the card looks again and says it is still on disk.
+                upgrade.state = dict(status='idle')
             else:
                 # Setup marks the installation unfinished when it starts; then
                 # Retry on the setup page restores the previous model.
@@ -2476,7 +2556,7 @@ class Session:
             self.action_notice = ''
         self._snooze_update()
         self.update_intent = None
-        self.update_waiting = False
+        self.update_waiting, self.update_waits_since = False, None
         if self.updater and (self.updater.state['status'] == 'downloading'
                              or self.updater.state.get('retry_operation') == 'download'):
             self.updater.cancelled.set()
@@ -2538,10 +2618,10 @@ class Session:
                 and not self.importer.busy and not self.cleaner.busy and not self.archives_busy
                 and not self.closing and not self.upgrade.active and not self.model_switch):
             # An explicit update goes first. The image model download is the long, quiet kind and
-            # keeps what it has; it carries on from there when the user continues it.
+            # keeps what it has; it carries on from there after the update.
             for installer in (self.image_installer, self.h3_installer):
                 if installer:
-                    installer.cancel()
+                    installer.hold()
             if self.prompt_installer:
                 self.prompt_installer.cancel()
         if self.task_busy() or self.updater and self.updater.busy:
@@ -2567,7 +2647,7 @@ class Session:
             if row['status'] == 'ready':
                 if self.update_hold:
                     self._remember_held(row)
-                    self.update_intent, self.update_waiting = None, False
+                    self.update_intent, self.update_waiting, self.update_waits_since = None, False, None
                 else:
                     self._restart_when_idle()
             elif not self.updater.busy:
@@ -2715,7 +2795,7 @@ class Session:
             self.error = str(error)
 
     def _restart_when_idle(self):
-        if self.task_busy():
+        if self.task_busy(downloads=False):
             return
         row = self.updater.state
         if row.get('status') != 'ready' or self.update_restarting:
@@ -2727,14 +2807,17 @@ class Session:
             if busy:
                 # Generations still run from before: keep the note, try at the next start.
                 self.next_start_install = False
-                self.update_intent, self.update_waiting = None, False
+                self.update_intent, self.update_waiting, self.update_waits_since = None, False, None
                 self.updater.run('check', background=True)
                 return
         else:
             # A restart the page confirmed does not wait for the queue.
             busy = False if self.update_force else self._queue_busy()
         self.update_waiting = bool(busy)
-        if busy is not False or not self._downloads_stopped():
+        if busy is not False:
+            self.update_waits_since = None          # it waits for the generation now, not for the download
+            return
+        if self._waits_for_downloads():
             return
         from .launcher_update import (DownloadedLauncherUnavailable, LauncherStartBlocked, START_RETRY_WAITS, handoff,
                                       launch_download)
@@ -2780,18 +2863,19 @@ class Session:
         if outdated is None or outdated():
             return True
         self.controller.state = dict(self.controller.state, engine_update_available=False)
-        self.update_waiting = False
+        self.update_waiting, self.update_waits_since = False, None
         self.action_notice = 'engine_current'
         return False
 
     def _update_engine_when_idle(self):
-        if self.task_busy():
+        if self.task_busy(downloads=False):
             return
         busy = self._queue_busy(any_server=True)
         self.update_waiting = bool(busy)
         if busy is not False:
+            self.update_waits_since = None          # it waits for the generation now, not for the download
             return
-        if not self._downloads_stopped():
+        if self._waits_for_downloads():
             return                      # a model download still holds files: tick comes back to this
         self.repair_request = None
         self.update_intent = None
@@ -2884,11 +2968,11 @@ class Session:
             if row.get('status') == 'ready':
                 if self.update_hold:
                     self._remember_held(row)
-                    self.update_intent, self.update_waiting = None, False
+                    self.update_intent, self.update_waiting, self.update_waits_since = None, False, None
                 else:
                     self._restart_when_idle()
             elif row.get('status') != 'downloading' and not row.get('retry_at'):
-                self.update_intent, self.update_waiting = None, False
+                self.update_intent, self.update_waiting, self.update_waits_since = None, False, None
                 self.next_start_install = False
         elif self.update_intent == 'engine':
             self._update_engine_when_idle()
@@ -3025,6 +3109,7 @@ class Session:
                     current_release=public_details(self.updater.current) if self.updater else self.release_details,
                     engine_release=self.engine_release(),
                     installed=self.installed_version(), phase=self.update_phase(), key=key, held=self.held_videos(),
+                    waits_for='download' if self.update_waiting and self.update_waits_since is not None else '',
                     channel=self.updater.current.get('channel') if self.updater else None,
                     track=self.updater.current.get('track', 'stable') if self.updater else 'stable',
                     manual=bool(self.updater and manual_install(self.updater.current, self.updater)),
@@ -3309,6 +3394,19 @@ class Session:
         folder = self._downloader_folder()
         return True if ask is None or folder is None else ask(folder)     # no waiting: the window's tick asks again
 
+    def _waits_for_downloads(self):
+        """True while an update has to wait for the model download to stop. It stops within a moment, or once the file it
+        checks is done; from DOWNLOAD_STOP_QUIET_SECONDS on the update says that it waits, and for what."""
+        if self._downloads_stopped():
+            self.update_waits_since = None
+            return False
+        now = time.monotonic()
+        if self.update_waits_since is None:
+            self.update_waits_since = now
+        elif now - self.update_waits_since >= DOWNLOAD_STOP_QUIET_SECONDS:
+            self.update_waiting = True
+        return True
+
     def _stop_model_downloads(self):
         """The model download runs apart from this program and holds files of the version that is about to be
         replaced (Windows will not replace a file in use): it stops first and carries on after the switch."""
@@ -3318,17 +3416,20 @@ class Session:
             return
         wait = getattr(model_downloader, 'stop_and_wait', None)
         folder = self._downloader_folder()
-        if wait is not None and folder is not None and not wait(folder, 30):
+        if wait is not None and folder is not None and not wait(folder, DOWNLOAD_STOP_SECONDS):
             raise VersionSwitchFailed('downloads_running')
 
     def _downloader_folder(self):
-        """The folder that holds the model queue and the downloader's lease: the user's installation, never the program's
-        own (read-only) folder. None before an installation is chosen: nothing downloads then."""
+        """The folder that holds the model queue and the downloader's lease: the engine folder of the user's installation,
+        where the page keeps them (comfy_bridge.installation_root), not the folder around it and never the program's own.
+        None before an installation is chosen: nothing downloads then."""
         try:
-            chosen = self.install_location()
-        except (AttributeError, KeyError):
+            engine = self.installation_engine()
+            if not engine and self.install_location():
+                engine = self.engine_root()
+        except (AttributeError, KeyError, OSError, ValueError):
             return None
-        return Path(chosen) if chosen else None
+        return Path(engine) if engine else None
 
     def release_media_view(self, view):
         """The cover and file of the update's and the current version's media, for the notes windows."""
@@ -3390,9 +3491,7 @@ class Session:
             self.upgrade.close()
             for installer in (self.image_installer, self.h3_installer):
                 if installer:
-                    installer.cancel()
-                    if installer.thread:
-                        installer.thread.join(5)
+                    installer.close()      # its own repair or check; a download goes on
             if self.prompt_installer:
                 self.prompt_installer.cancel()
                 if self.prompt_installer.thread:
@@ -3483,12 +3582,15 @@ class Session:
         if self.controller.busy or self.importer.busy or self.cleaner.busy or self.archives_busy:
             return  # edit() would refuse and tell the user the app is busy; follow the store once it is idle
         self.lan_synced = now
-        saved = self.store.read().get('installation') or {}
+        settings = self.store.read()
+        saved = settings.get('installation') or {}
         if (saved.get('root') != self.selected.get('root') or saved.get('engine') != self.selected.get('engine')
                 or type(saved.get('lan_access')) is not bool):
             return
-        if saved['lan_access'] != (self.form.get('lan_access') is True):
-            self.edit('lan_access', saved['lan_access'])
+        # A later save of another setting may still carry an older lan_access: the last use of the switch decides.
+        opened = saved['lan_access'] and lan_page.last_switched([settings])[1]
+        if opened != (self.form.get('lan_access') is True):
+            self.edit('lan_access', opened)
 
     def setup_replayable(self):
         """Whether the accepted plan can still be installed as it is. The engine's own install consumes
@@ -3689,6 +3791,17 @@ class Session:
                 self.inspect_compatibility()
             if row.get('action') == 'install' or row.get('status') in ('open', 'restart-required'):
                 self.page = 'launcher'
+        if not busy and row.get('start_stopped'):
+            # Stopped while starting: no card, one line, and the page that starts it.
+            self.controller.state = row = dict(row, start_stopped=None)
+            self.action_notice = 'start_stopped'
+            if self.page == 'progress' and row.get('status') == 'ready':
+                if selection and selection != self.selected:
+                    self.remember(selection)
+                    self.inspect_compatibility()
+                self.page = 'launcher'
+            elif self.page == 'progress' and self.first_use_run and not self.first_use_installing():
+                self.page, self.first_use_run = 'comfy', False
         if row.get('action') == 'install':
             saved = dict(status=row.get('status', ''), action='install', phase=row.get('overall', {}).get('label', ''))
             if self.saved_setup != saved:
@@ -4079,7 +4192,7 @@ class Session:
 
     def snapshot(self):
         from .failure_details import REPAIR_KINDS, launcher_failure, redacted_launcher_error, display_launcher_error, model_mismatch_package
-        from .launcher_copy import display, progress_view, source_name
+        from .launcher_copy import display, log_name, progress_view, source_name
         language = self.ui_language()     # engine progress text in any language with a file
         row = self.controller.state
         first_use = self.first_use_installing()
@@ -4210,7 +4323,7 @@ class Session:
                 detail=self.t(*shown), done=done, total=total,
                 found=item.get('existing_bytes', 0), download=item.get('download_bytes', 0),
                 rate='%.1f MiB/s' % (item['bytes_per_second']/2**20) if item.get('bytes_per_second') else ''))
-        image_pack = self.image_pack_view()
+        image_pack = self.image_pack_view(kept=True)
         image_pack['enough_disk'] = self.image_disk_fits(image_pack['total_bytes'])
         if self.video_missing() and image_pack['state'] == 'missing' and not self.installed_machine().get('engine_only'):
             # Set up with an image model alone: Qwen-Image is shown only when its files are here (or on their way). An
@@ -4222,7 +4335,7 @@ class Session:
             speed = observed_speed(self.engine_root()) or 0
         except Exception:
             speed = 0
-        h3 = self.image_pack_view('h3-image')
+        h3 = self.image_pack_view('h3-image', kept=True)
         if h3['visible'] and sys.platform != 'darwin' and 'h3-image' not in by_id:
             models.append(dict(id='h3-image', title=h3['title'], state=h3['state'], detail=h3['detail'],
                                done=h3['downloaded_bytes'], total=h3['total_bytes'], found=h3['verified_bytes'],
@@ -4492,7 +4605,7 @@ class Session:
             source=source, source_name=self.both(lambda zh: source_name(source, zh)), proxy_mode=preferences['proxy_mode'],
             probe=probe, speeds=speeds, token_set=bool(self.token),
             log=self.t(*ACTION_COPY['first_use_log']) if first_use else self.tail.text,
-            logs=[] if first_use else [dict(label=display(n, language), path=str(p)) for n, p in self.controller.terminal_sources()],
+            logs=[] if first_use else [dict(label=log_name(n, language), path=str(p)) for n, p in self.controller.terminal_sources()],
             url=(self._browser_url(row.get('url', '')) if row.get('status') == 'open' else ''), shortcut=shortcut,
             access_links=(list(self.controller.access_links) if row.get('status') == 'open'
                           and isinstance(self.controller.access_links, list) else []),

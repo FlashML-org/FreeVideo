@@ -78,6 +78,7 @@ def _opening(row):
     return row['text'][:kept] + '…'
 
 
+HELD_SECONDS = 600          # how long the one that took a message counts as the one at work on it
 STAGE_SECONDS = 120
 
 
@@ -94,6 +95,9 @@ class Sessions:
         self._clients = {}
         self._initial_seq = {}
         self._readers = {}
+        self._shares = {}       # conversation: {reader: the readers it shares the user's messages with, each given to one}
+        self._holds = {}        # conversation: (the reader whose wait took the user's last message there, when)
+        self._taken = {}        # (conversation, reader): messages up to here went to one it shares them with
         self._stops, self._stops_heard = {}, {}  # The user's last stop since FreeVideo started, and which agent was told of it.
         self._user_seq = {}  # Last event the user wrote; unread() skips the file when nothing is newer.
         self._turn = {}  # [last message the user wrote, the one they gave up on]: a turn is given up until they speak again.
@@ -382,6 +386,10 @@ class Sessions:
             self._partial.discard(sid)
             for key in [key for key in self._readers if key[0] == sid]:
                 del self._readers[key]
+            self._shares.pop(sid, None)
+            self._holds.pop(sid, None)
+            for key in [key for key in self._taken if key[0] == sid]:
+                del self._taken[key]
         for loop, signal in waiters:
             try:
                 loop.call_soon_threadsafe(signal.set)
@@ -641,7 +649,8 @@ class Sessions:
     def listens_in(self, client, named=None, last=None) -> str | None:
         """The conversation a waiting agent hears: the one its user is in, also when it names another one (agents pass the
         session they worked in last, or pick one from the list, even another agent's). One of its own that it names is heard
-        until the user has opened or spoken in any; what they said in it, or in the `last` one it heard, before they left comes first."""
+        until the user has opened or spoken in any; what they said in it, or in the `last` one it heard, before they left comes
+        first, then what they said in others since then, the earliest first."""
         with self.lock:
             rows = [sid for sid in self._meta if client in self._clients[sid]]
             if named in rows and not self._chosen.intersection(rows):
@@ -649,16 +658,26 @@ class Sessions:
         for before in (last, named):
             if before in rows and self.unread(before, client, peek=True):
                 return before
+        if last in rows:
+            with self.lock:
+                since = sorted((self._acted[sid], sid) for sid in rows if sid in self._acted and self._acted[sid] > self._acted[last])
+            for _, sid in since[:-1]:           # the newest is where the user is
+                if any(row['type'] == 'message' for row in self.unread(sid, client, peek=True)):
+                    return sid
         return self.current_for(client)
 
-    def joins(self, sid, client, other):
+    def joins(self, sid, client, other, *, shares=False):
         """This agent goes on in the conversation the user is in with `other` (maybe itself under another name), from where
-        that one had read to."""
+        that one had read to. With `shares`, a message of the user goes to whichever of the two takes it first, and to it alone."""
         with self.lock:
             self._get(sid)
             self._clients[sid].add(client)
             first = self._initial_seq[sid]
             self._readers[sid, client] = max(self._readers.get((sid, reader), first) for reader in (client, other))
+            if shares:
+                group = self._shares.setdefault(sid, {})
+                group.setdefault(client, set()).add(other)
+                group.setdefault(other, set()).add(client)
 
     def known(self, sid) -> bool:
         with self.lock:
@@ -703,6 +722,22 @@ class Sessions:
         with self.lock:
             self._get(sid)
             self._readers[(sid, reader)] = min(after, self._readers.get((sid, reader), after))
+            if self._holds.get(sid, (None,))[0] == reader:
+                del self._holds[sid]
+            for other in self._shares.get(sid, {}).get(reader, ()):
+                self._taken[(sid, other)] = min(after, self._taken.get((sid, other), after))
+
+    def holds(self, sid, reader) -> None:
+        """This reader's wait took the user's message: it is the one at work on it."""
+        with self.lock:
+            self._holds[sid] = reader, self.clock()
+
+    def held(self, sid, reader) -> bool:
+        """Whether another one this reader shares the conversation with is at work on the user's last message there: waiting
+        there says nothing of that work. Not for ever: one assistant may take it under one name and wait under the other."""
+        with self.lock:
+            holder, since = self._holds.get(sid, (reader, 0))
+            return holder in self._shares.get(sid, {}).get(reader, ()) and self.clock() - since < HELD_SECONDS
 
     def stop_unheard(self, sid, client) -> bool:
         """Whether the user stopped this conversation and this agent has not been told: asked once, it has been told. Speaking
@@ -768,7 +803,11 @@ class Sessions:
             if self._user_seq.get(sid, 0) <= after:
                 return []
             rows = self._with_context(sid, self._events(sid, after, self.max_events))
-            return [row for row in rows if row['by'] == 'user' and (row['type'] == 'message'
+            taken = self._taken.get(key, 0)
+            if not peek:
+                for other in self._shares.get(sid, {}).get(reader, ()):
+                    self._taken[(sid, other)] = meta['last_seq']
+            return [row for row in rows if row['by'] == 'user' and (row['type'] == 'message' and row['seq'] > taken
                     or row['type'] == 'confirm' and row['state'] in ('approved', 'declined')
                     or row['type'] == 'control' and row['action'] in ('abandoned', 'retried'))]
 

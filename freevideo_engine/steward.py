@@ -29,7 +29,7 @@ STEPS = dict(
     upscale=('compile_final', 'video_warm'),
     image=('compile_before_warm', 'video_busy', 'prewarm', 'video_warm', 'idle_encoder'),
     audio=('compile', 'image_worker', 'video_busy', 'prewarm', 'idle_encoder'),
-    vlm=('compile', 'image_worker', 'video_busy', 'prewarm', 'idle_encoder'),
+    vlm=('compile', 'image_worker', 'video_busy', 'prewarm', 'video_warm', 'idle_encoder'),
     setup=('compile', 'image_worker'),
 )
 

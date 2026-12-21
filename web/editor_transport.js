@@ -59,8 +59,7 @@ export function registerEditorShortcuts(audioRows = [], speedRows = []) {
         row('boxSelection', 'Shift + drag', 'Select parts in a box', '框选多段', 'edit'),
         row('closeGap', 'Delete / Backspace', 'Close the selected gap', '移除选中的空隙', 'edit'),
         ...audioRows.map(value => row(`audio.${value.key}`, value.key === 'escape' ? 'Esc' : value.key === 'delete' ? 'Delete' : 'Backspace',
-            value.action === 'clearCrossfade' ? 'Deselect crossfade' : 'Remove selected crossfade',
-            value.action === 'clearCrossfade' ? '取消选择交叉淡化' : '移除选中的交叉淡化', 'audio')),
+            ...(value.action === 'clearCrossfade' ? ['Deselect crossfade', '取消选择交叉淡化'] : ['Remove selected crossfade', '移除选中的交叉淡化']), 'audio')),
         ...speedRows,
     ]);
 }

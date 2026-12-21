@@ -261,12 +261,14 @@ def reference_stages(media):
              if 'early_steps' not in row or step < row['early_steps']])) for step in boundaries]
 
 
-def cache_key(prompt, media, canvas):
+def cache_key(prompt, media, canvas, first_pass=None):
     # LoRA affects the denoiser, not the encoder. Paths do not identify content.
     if not any(media.get(k) for k in ('first', 'last', 'references')):
         return prompt
     identity = {'version': 1, 'prompt': prompt, 'task': task_for(media),
                 'width': canvas['width'], 'height': canvas['height'], 'frames': canvas['frames']}
+    if first_pass and (media.get('first') or media.get('last')):
+        identity['first_pass'] = first_pass   # keyframes are encoded for that size as well (keyframes.first_pass_size)
     for key in ('first', 'last', 'middle', 'references'):
         value = media.get(key)
         if value:

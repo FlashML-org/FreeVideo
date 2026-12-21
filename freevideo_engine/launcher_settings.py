@@ -70,7 +70,7 @@ def sanitize(value):
     value = plain_data(value) if isinstance(value, dict) else {}
     result = {k: value[k] for k in TEXT if isinstance(value.get(k), str)}
     for key in ('separate', 'new_comfy', 'sampling_caches', 'lan_access', 'image_model', 'prompt_model', 'prompt_hint_dismissed',
-                'auto_update', 'auto_update_asked'):
+                'auto_update', 'auto_update_asked', 'lan_moved', 'lan_switched_on'):
         if type(value.get(key)) is bool:
             result[key] = value[key]
     if value.get('model_method') in ('auto', 'manual', 'reuse'):
@@ -106,8 +106,11 @@ def sanitize(value):
         result['installation']['lan_access'] = record.get('lan_access') is True
         if type(record.get('lan_port')) is int and 1 <= record['lan_port'] <= 65535:
             result['installation']['lan_port'] = record['lan_port']
-    if type(value.get('saved_at_ns')) is int:
-        result['saved_at_ns'] = value['saved_at_ns']
+        if isinstance(record.get('lan_host'), str) and re.fullmatch(r'[0-9A-Fa-f.:]{2,45}', record['lan_host']):
+            result['installation']['lan_host'] = record['lan_host']
+    for key in ('saved_at_ns', 'lan_switched_at_ns'):       # the second: when the page's switch was last used
+        if type(value.get(key)) is int:
+            result[key] = value[key]
     resume = value.get('setup')
     if isinstance(resume, dict):
         result['setup'] = {k: resume[k] for k in ('status', 'action', 'phase') if isinstance(resume.get(k), str)}
@@ -251,7 +254,7 @@ class Store:
         # A launcher form opened before a node-panel save does not own this
         # field. Preserve its current value when other preferences are saved.
         values = dict(values)
-        for key in ('extra_model_dirs', 'auto_update', 'auto_update_asked'):
+        for key in ('extra_model_dirs', 'auto_update', 'auto_update_asked', 'lan_switched_at_ns', 'lan_switched_on'):
             if key not in values:
                 current = self.read()
                 if key in current:

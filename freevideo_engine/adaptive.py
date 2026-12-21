@@ -137,6 +137,11 @@ def decode_resumable(error, failure, metrics, attempts):
     return not any(row.get('decision', {}).get('decode_resume') for row in attempts)
 
 
+def kernel_failure_text(text):
+    from .kernel_failure import text_says_so
+    return text_says_so(text)
+
+
 def local_build_refusal(error, text=None):
     from .local_build import REFUSAL_WORDS, refusal
     return refusal(error) or any(words in (text if text is not None else str(error).lower()) for words in REFUSAL_WORDS)
@@ -181,6 +186,10 @@ def classify_failure(error, metrics=None):
         # The computer refused a module built on it (Smart App Control, #1373): the same video goes on in a fresh
         # worker on the route that builds nothing here. Not a resource failure: the placement stays.
         kind, outcome, retry = 'local_build_refused', 'discarded', False   # its own try in execute_attempts
+    elif kernel_failure_text(text):
+        # A kernel did not compile, or the driver refused its compiled file (#1582): nothing is wrong with the card or
+        # the placement. The same video goes on in a fresh worker that compiles into a clean folder.
+        kind, outcome, retry = 'kernel_failed', 'discarded', False   # its own tries in execute_attempts
     elif INSTALL_UNREADABLE.lower() in text:
         # The same files are there for the next try: only repairing the installation changes this.
         kind, outcome, retry = 'install_unreadable', 'discarded', False
@@ -830,10 +839,11 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
     evidence = {'reason': 'Initial automatic placement' if automatic else 'Explicit reproducible profile'}
     rescue, failure_kind, first_oom = False, None, None
     portable = bool(current.get('portable'))   # the route that builds nothing here: one try of its own
+    recompiled = False   # kernels compiled again in a clean folder: one try of its own
     index = -1
     while True:
         index += 1
-        if index > max_retries + rescue + (portable and not profile.get('portable')):
+        if index > max_retries + rescue + recompiled + (portable and not profile.get('portable')):
             break
         if prepare is not None:
             prepare(current)
@@ -878,7 +888,7 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                                        and second_pass_resumable(error, failure, metrics, report['resource_attempts']))
             if first_oom is None and failure['kind'] in ('gpu_oom', 'ram_pressure'):
                 first_oom = failure['kind']
-            last = index >= max_retries + rescue
+            last = index >= max_retries + rescue + recompiled
             if (last and automatic and max_retries and not rescue and failure['kind'] in ('gpu_oom', 'ram_pressure')
                     and failure['retryable'] and not resume):
                 # The ladder is used up: one more try with the card to this request alone and the floor settings.
@@ -905,6 +915,26 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                 row['recovery_note'] = 'This computer refused a module built on it; the request goes on with PyTorch\'s own kernels.'
                 row['retained'] = archive(index, row)
                 evidence = dict(reason=row['recovery_note'], numerical_class='portable-kernels', local_build_refused=True)
+                persist()
+                if on_retry is not None:
+                    on_retry(index, row, current, evidence)
+                continue
+            if failure['kind'] == 'kernel_failed' and automatic and not portable:
+                # Its own tries, outside the resource ladder: first the same request with its kernels compiled again
+                # in a clean folder, then without compiling. Finished sampling is taken up again (archive).
+                if not recompiled:
+                    recompiled = True
+                    row['recovery_note'] = 'A compiled kernel could not be used; the request goes on with its kernels compiled again.'
+                    evidence = dict(reason=row['recovery_note'], numerical_class='unchanged', kernels_renewed=True)
+                else:
+                    from .local_build import portable_attention
+                    portable = True
+                    current = copy.deepcopy(current)
+                    current['portable'] = True
+                    current['engine']['attention'] = portable_attention(current['engine'].get('attention'))
+                    row['recovery_note'] = 'Kernels could not be compiled on this computer; the request goes on with PyTorch\'s own.'
+                    evidence = dict(reason=row['recovery_note'], numerical_class='portable-kernels')
+                row['retained'] = archive(index, row)
                 persist()
                 if on_retry is not None:
                     on_retry(index, row, current, evidence)

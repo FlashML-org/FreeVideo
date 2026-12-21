@@ -43,7 +43,7 @@ MESSAGES = {
     'pack_missing': ('The image model is not installed. It can be downloaded under "Models" in Settings.',
                     '图像生成模型还没有安装，可以在“设置”的“模型”里下载。'),
     'model_unavailable': ('The chosen image model needs an NVIDIA graphics card, which this computer does not have. Use Qwen-Image 2.1 instead.',
-                         '所选的图片模型需要 NVIDIA 显卡，这台电脑没有。请改用 Qwen-Image 2.1。'),
+                         '所选的图像模型需要 NVIDIA 显卡，这台电脑没有。请改用 Qwen-Image 2.1。'),
     'model_unreadable': ('The image generation model files could not be read. Repair them in the launcher and try again.',
                         '无法读取图像生成模型的文件。请在启动器里修复后再试。'),
     'device_unavailable': ('The graphics card is not available right now. Try again later.',

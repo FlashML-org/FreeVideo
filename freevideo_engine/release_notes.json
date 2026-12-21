@@ -1,39 +1,76 @@
 {
   "schema": 1,
-  "product_version": "0.7.5",
+  "product_version": "0.7.6",
   "en": {
-    "summary": "Tell AI on the canvas what you want: it writes the story, makes the shots and joins them into one short film.",
+    "summary": "One searchable Add menu on the canvas, a new Prompt enhance card, and Autopilot goes on with a film that is already joined.",
     "changes": [
-      "Canvas, Autopilot: choose “Autopilot” at the right end of the bar at the bottom of the canvas and write what you want, for example “Make a short film about a puppy seeing the sea for the first time”. AI writes the story, draws a reference image, makes the shots and joins them into one short film, all in view on the canvas. Then keep talking to change images, add a shot or tidy the cards. You can stop it at any time, or undo everything done for one sentence at once. An AI assistant on this computer, for example Claude Code or Codex, has to be connected first.",
-      "Autopilot: by default it now goes on to the finished video without stopping to confirm; the outline is written in the chat. To confirm before shooting starts, turn that on in Settings › Assistant.",
-      "Canvas, shot cards: a finished video no longer flashes before it plays, and it loops once opened.",
-      "Images, Batch: enter how many images to make from the same prompt, each with its own seed; one prompt per line is now an optional switch.",
-      "Model downloads: the first time music, character images, image editing or redrawing needs a model, it can be downloaded right there, and the work goes on by itself afterwards.",
-      "Fast level: a video that does not finish is made again with Light automatically, and the result says so; on Mac, the Fast level finishes its videos and works with more LoRAs.",
-      "Phone videos: videos filmed upright keep their direction after uploading, and HDR videos keep their colors.",
-      "Joining videos: videos of the same format are joined without encoding the picture again, which is faster and keeps the quality.",
-      "The computer no longer goes to sleep by itself while generating, on battery too; the screen still turns off as usual. This can be turned off in Settings › Generation.",
-      "Installation and startup: if components are still installing when FreeVideo first opens, the page says so, and a press on Generate starts by itself once they are ready; installing and starting work better on external drives, in another account's folder and on some Windows computers. Offline, the environment package alone is enough to install and open FreeVideo; the video model can be downloaded or imported later.",
-      "Also: the ground of Edit, Autopilot and the prompt box follows the light of the work; the hint before generating is one row; Creations and Settings can be left while they are still loading; a join that does not finish says so on the canvas and keeps the earlier result; when another FreeVideo is running, Autopilot says so, and goes on once that one is closed and you retry."
+      "Canvas, Add: every card is in one menu, grouped by text, image, video and sound, and found by typing its name. Add in the bar, a double-click on an empty spot, a right-click and a link pulled from a card all open it.",
+      "Canvas, Prompt enhance: a new card between a text card and shot or image cards that rewrites a short sentence into a detailed prompt. It can be edited by hand, and what you edited is not replaced automatically.",
+      "Canvas, Autopilot: after a shot is changed, the film joined again is a new version on the same card; when a shot has no video yet, it says which one and offers “Make and join”; when the AI assistant disconnects, it says so, and starts with your last message once connected; you can drop images, videos, sounds and text files onto the text box.",
+      "Canvas, videos: videos in view can keep playing; turn it on in Settings › Canvas (off by default). The last preview stays until the finished video appears.",
+      "Canvas, going on from an uploaded video: link it to a shot card, and the new shot starts from its last frame, in the same shape.",
+      "Image to video: colors and details stay closer to the first and last frame images you give, and the start and end join more smoothly.",
+      "Images: the same shape and size gives the same dimensions in the image view, on the canvas and through an AI assistant.",
+      "Characters: with “Generate with AI”, clothes fit the description better, and a LoRA can be chosen there too.",
+      "Opening from other devices: phones and computers on the same network can open FreeVideo again, also when it was started with freevideo server on Linux. Jobs in the queue can be cancelled and paused from other devices, and a computer that opens the access link gets the full interface. If the server address in the launcher was set to 0.0.0.0 or a LAN address, other devices used to open FreeVideo without a link; they now need the access link. On those devices, open the new link shown in the launcher.",
+      "Model downloads: an image model shows the same progress on the page and in the launcher, and can be stopped or continued from either; updating FreeVideo stops a model download first and continues it afterwards.",
+      "Prompt enhance: a rewrite keeps the main character and names more accurately, and enhancing the same words again gives a different version.",
+      "Also: decoding a video is no longer affected by the compile cache of other software, and continues another way if a problem occurs; the task list says about when everything will be done; what could not be read is tried again automatically, and says so with Retry if it still fails; Back from Creations returns to the canvas you came from; in the launcher, Cancel while starting no longer shows as a failure, also after switching models, and messages about LAN access follow the language of the interface."
     ]
   },
   "zh": {
-    "summary": "在画布上告诉 AI 想做什么，它会写故事、生成各段视频，拼成一部短片。",
+    "summary": "画布的“添加”合成一个可以搜索的菜单，新增“提示词增强”卡；AI 全自动能接着修改已经拼好的短片。",
     "changes": [
-      "画布 · AI 全自动：点画布底部最右边的“AI 全自动”，写一句想做的，例如“做一个小狗第一次看见海的短片”。AI 会在画布上写故事、画参考图、逐段生成视频并拼成一部短片，过程都看得到；之后可以接着说，让它修改画面、加一段或整理卡片。随时可以停止，也可以一次撤销一句话做的全部改动。需要先连接电脑上的 AI 助手，例如 Claude Code 或 Codex。",
-      "AI 全自动：默认直接做到完成，中途不再停下来确认；大纲会写在对话里。想先确认再开拍的，可以在“设置 › 助手”里打开。",
-      "画布 · 视频卡：播放成片时不再先闪一下，点开后循环播放。",
-      "图片 · 批量：可以直接填要生成几张，同一条提示词每张用不同的种子；每行一条提示词改为可选的开关。",
-      "模型下载：第一次使用配乐、角色出图、图片编辑或局部重绘时，可以就地下载需要的模型，下载完自动继续。",
-      "极速档：没有完成时，会用轻量档自动重新生成，并在结果旁说明；Mac 上的极速档修复了未能完成的问题，并可以和更多 LoRA 一起使用。",
-      "手机拍的视频：竖拍的视频上传后方向正确，HDR 视频保持原来的颜色。",
-      "拼接视频：格式相同的视频直接拼接，不重新编码画面，更快，画质不变。",
-      "生成时电脑不自动休眠，用电池时也一样；屏幕仍会照常关闭。可以在“设置 › 生成”里关闭。",
-      "安装和启动：第一次打开时如果运行组件还在安装，页面会写明，先点“生成”也会在装好后自动开始；改进了在外接硬盘、其他账户的文件夹和部分 Windows 电脑上的安装和启动。离线安装时，只导入运行环境包也可以装好打开，视频模型之后再下载或导入。",
-      "其他：剪辑、AI 全自动和提示词框的底色跟随作品的光线；生成前的提示改为一行；作品库和设置还在载入时，也可以直接返回；画布上拼接未完成时会写明，并保留上一次的结果；另一个 FreeVideo 正在运行时，AI 全自动会写明，关闭它再重试就可以继续。"
+      "画布 · 添加：所有卡片都在一个菜单里，按文字、图片、视频、声音等分组，也可以直接输入名称搜索。底栏的“添加”、双击空白处、右键和从卡片拖出连线，打开的都是它。",
+      "画布 · 提示词增强：新的卡片，放在文字卡和视频卡、图片卡之间，把简单的一句话改写成详细的提示词。可以手动修改，改过的内容不会被自动换掉。",
+      "画布 · AI 全自动：修改某一段后重新拼接，新的短片成为原来那张卡的新版本；有镜头还没生成视频时，会写明是第几段，并可以直接“生成并拼接”；AI 助手断开时会写明，重新连接后先处理刚才说的话；可以把图片、视频、声音或文本文件拖到输入框上一起发送。",
+      "画布 · 视频：可以让画面里的视频保持循环播放，在“设置 › 无限画布”中打开，默认关闭。生成结束到视频出现之间，会一直显示最后的预览。",
+      "画布 · 接着上传的视频往下拍：把上传的视频连到视频卡，新的一段从它的最后一帧开始，画幅也和它一致。",
+      "图片生成视频：画面的颜色和细节更贴近所给的首帧、尾帧图片，开头和结尾的衔接更平稳。",
+      "图片：同样的画幅和大小，在图像视图、画布和 AI 助手中做出的尺寸一致。",
+      "角色：用“AI 生成”新建角色时，服装更贴合描述；在这里也可以选择 LoRA。",
+      "从其他设备打开：手机和同一网络的电脑又可以打开 FreeVideo，Linux 上用 freevideo server 启动的也一样；队列可以在其他设备上取消和暂停，电脑打开访问链接会进入完整界面。以前在启动器的服务地址里填过 0.0.0.0 或局域网地址的，其他设备不用链接就能打开；现在需要访问链接，请在其他设备上打开启动器里显示的新链接。",
+      "模型下载：图像模型在页面和启动器中显示同一个进度，在哪一边都可以停止或继续；更新 FreeVideo 时会先停下模型下载，更新后自动继续。",
+      "提示词增强：改写时更准确地保持原来的主角和人名；对同一段文字再次增强，会给出不同的写法。",
+      "其他：视频解码不再受其他软件的编译缓存影响，解码遇到问题时会换一种方式接着完成；任务列表会写明全部完成的大致时间；内容没有读取成功时会自动再试，仍不成功会写明并提供“重试”；从画布打开作品库后，“返回”会回到画布；启动器在启动时按“取消”不再显示为失败，切换模型后取消启动也一样，局域网访问的提示会按界面语言显示。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.7.5",
+      "en": {
+        "summary": "Tell AI on the canvas what you want: it writes the story, makes the shots and joins them into one short film.",
+        "changes": [
+          "Canvas, Autopilot: choose “Autopilot” at the right end of the bar at the bottom of the canvas and write what you want, for example “Make a short film about a puppy seeing the sea for the first time”. AI writes the story, draws a reference image, makes the shots and joins them into one short film, all in view on the canvas. Then keep talking to change images, add a shot or tidy the cards. You can stop it at any time, or undo everything done for one sentence at once. An AI assistant on this computer, for example Claude Code or Codex, has to be connected first.",
+          "Autopilot: by default it now goes on to the finished video without stopping to confirm; the outline is written in the chat. To confirm before shooting starts, turn that on in Settings › Assistant.",
+          "Canvas, shot cards: a finished video no longer flashes before it plays, and it loops once opened.",
+          "Images, Batch: enter how many images to make from the same prompt, each with its own seed; one prompt per line is now an optional switch.",
+          "Model downloads: the first time music, character images, image editing or redrawing needs a model, it can be downloaded right there, and the work goes on by itself afterwards.",
+          "Fast level: a video that does not finish is made again with Light automatically, and the result says so; on Mac, the Fast level finishes its videos and works with more LoRAs.",
+          "Phone videos: videos filmed upright keep their direction after uploading, and HDR videos keep their colors.",
+          "Joining videos: videos of the same format are joined without encoding the picture again, which is faster and keeps the quality.",
+          "The computer no longer goes to sleep by itself while generating, on battery too; the screen still turns off as usual. This can be turned off in Settings › Generation.",
+          "Installation and startup: if components are still installing when FreeVideo first opens, the page says so, and a press on Generate starts by itself once they are ready; installing and starting work better on external drives, in another account's folder and on some Windows computers. Offline, the environment package alone is enough to install and open FreeVideo; the video model can be downloaded or imported later.",
+          "Also: the ground of Edit, Autopilot and the prompt box follows the light of the work; the hint before generating is one row; Creations and Settings can be left while they are still loading; a join that does not finish says so on the canvas and keeps the earlier result; when another FreeVideo is running, Autopilot says so, and goes on once that one is closed and you retry."
+        ]
+      },
+      "zh": {
+        "summary": "在画布上告诉 AI 想做什么，它会写故事、生成各段视频，拼成一部短片。",
+        "changes": [
+          "画布 · AI 全自动：点画布底部最右边的“AI 全自动”，写一句想做的，例如“做一个小狗第一次看见海的短片”。AI 会在画布上写故事、画参考图、逐段生成视频并拼成一部短片，过程都看得到；之后可以接着说，让它修改画面、加一段或整理卡片。随时可以停止，也可以一次撤销一句话做的全部改动。需要先连接电脑上的 AI 助手，例如 Claude Code 或 Codex。",
+          "AI 全自动：默认直接做到完成，中途不再停下来确认；大纲会写在对话里。想先确认再开拍的，可以在“设置 › 助手”里打开。",
+          "画布 · 视频卡：播放成片时不再先闪一下，点开后循环播放。",
+          "图片 · 批量：可以直接填要生成几张，同一条提示词每张用不同的种子；每行一条提示词改为可选的开关。",
+          "模型下载：第一次使用配乐、角色出图、图片编辑或局部重绘时，可以就地下载需要的模型，下载完自动继续。",
+          "极速档：没有完成时，会用轻量档自动重新生成，并在结果旁说明；Mac 上的极速档修复了未能完成的问题，并可以和更多 LoRA 一起使用。",
+          "手机拍的视频：竖拍的视频上传后方向正确，HDR 视频保持原来的颜色。",
+          "拼接视频：格式相同的视频直接拼接，不重新编码画面，更快，画质不变。",
+          "生成时电脑不自动休眠，用电池时也一样；屏幕仍会照常关闭。可以在“设置 › 生成”里关闭。",
+          "安装和启动：第一次打开时如果运行组件还在安装，页面会写明，先点“生成”也会在装好后自动开始；改进了在外接硬盘、其他账户的文件夹和部分 Windows 电脑上的安装和启动。离线安装时，只导入运行环境包也可以装好打开，视频模型之后再下载或导入。",
+          "其他：剪辑、AI 全自动和提示词框的底色跟随作品的光线；生成前的提示改为一行；作品库和设置还在载入时，也可以直接返回；画布上拼接未完成时会写明，并保留上一次的结果；另一个 FreeVideo 正在运行时，AI 全自动会写明，关闭它再重试就可以继续。"
+        ]
+      }
+    },
     {
       "product_version": "0.7.4",
       "en": {
@@ -382,37 +419,6 @@
           "Mac：用最快档生成时，不再在第一步报错停止。",
           "启动器：更换显卡后，分辨率上限和时间估算会跟随新显卡；有多块显卡时，提示会写明生成用的是哪一块。元数据损坏的包在重试时会重新安装。权限错误现在会说明要检查什么。",
           "视频请求：不符合模型要求的帧数会向上取整，并同时报告两个数，通过 API 和命令行也一样。深度参考视频的文件没有给出平均帧率时，使用检测到的帧率。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.23",
-      "en": {
-        "summary": "0.6.23 lists, when FreeVideo is opened again, a video that was cut off by a computer restart or a power loss, leaves more graphics memory free when decoding whole pictures on Windows, makes <Audio N> in a prompt name the intended sound after a reference video with its own sound, and improves the launcher, Settings, the Create panel, generation progress and the edit view.",
-        "changes": [
-          "Interrupted videos: A video cut off by a computer restart, a power loss or a forced stop is now listed in Notifications when FreeVideo is opened again, and its diagnostic report, with the graphics card's last readings, can be exported.",
-          "Pictures on Windows: Decoding a whole picture leaves more graphics memory free, and on cards with less memory the picture is decoded in tiles.",
-          "Reference sounds: When a reference video with its own sound comes before them, <Audio N> tags in a prompt now name the sound intended. Saved prompt encodings are made again once after updating.",
-          "Launcher: Export report works before an installation folder is chosen; the report then contains the launcher's logs and a summary of this computer.",
-          "Repair: When torchvision cannot load, the card offers Repair, as for other components that cannot load, and the diagnostic report lists the missing package files and the installed PyTorch versions.",
-          "Settings: When the installation check finds problems, Settings lists them under \"Fix these before installing\" instead of showing the whole log as a failure. The card keeps listing them after the list is closed, and its button's tip says installation cannot start until they are fixed.",
-          "Create panel: The menu beside Generate that chooses a video or a preview is now available in Batch and Loop as well. With a preview chosen, the key says how many previews will be added, and Loop says \"Start preview loop\"; the words fit the key in every language.",
-          "Generation progress: While a video waits for memory or for another FreeVideo task, the time left is not shown; it returns when generation continues.",
-          "Edit view: In narrow windows, Cancel stays on the Generate key when a long note above the bar takes a row of its own while a part generates, and the Generate key lent to the edit view is sized by its own words again."
-        ]
-      },
-      "zh": {
-        "summary": "0.6.23 让因电脑重启或断电而中断的视频在重新打开 FreeVideo 后列出，在 Windows 上整张解码图片时留出更多显存，修复参考视频自带声音时提示词中 <Audio N> 指错声音的问题，并改进了启动器、设置、创作面板、生成进度和剪辑视图。",
-        "changes": [
-          "中断的视频：视频生成因电脑重启、断电或程序被强行结束而中断时，重新打开 FreeVideo 后会在通知中列出，并可导出这次的诊断报告（带中断前的显卡采样）。",
-          "Windows 上的图片：整张解码图片时留出更多显存；显存较小的显卡改为分块解码。",
-          "参考声音：前面有自带声音的参考视频时，提示词中的 <Audio N> 现在指向想要的那段声音。更新后，已保存的提示词编码会重新生成一次。",
-          "启动器：还没选择安装文件夹时也能导出报告，报告中包含启动器的日志和这台电脑的概况。",
-          "修复：torchvision 无法载入时，卡片会像其他无法载入的组件一样提供“修复”，诊断报告会列出缺少的包文件和已安装的 PyTorch 各版本。",
-          "设置：安装检查发现问题时，设置页会在“安装前需要先处理”下列出，不再把整段日志当作失败显示。关闭清单后卡片上仍列出这些问题，按钮的提示写明问题解决前无法开始安装。",
-          "创作面板：“生成”旁选择视频或预览的菜单，现在在“批量”和“循环”中也可用。选了预览时，按键会写明将添加几个预览，“循环”显示“开始循环预览”；各语言的文字都能放进按键。",
-          "生成进度：视频在等待内存或等待 FreeVideo 的其他任务时，不显示剩余时间，继续生成后恢复显示。",
-          "剪辑视图：窄窗口下片段生成时，上方较长的提示单独占一行，“取消”仍留在“生成”键上；借给剪辑视图的“生成”键重新按自己的文字确定大小。"
         ]
       }
     }

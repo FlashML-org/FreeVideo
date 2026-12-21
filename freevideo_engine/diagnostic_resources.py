@@ -140,7 +140,8 @@ def encoder_runtime(value):
 
 
 PREWARM_FAILURE_KINDS = ('cuda_error', 'worker_stop_unconfirmed', 'cancelled', 'timeout', 'gpu_oom',
-                         'ram_pressure', 'unknown_worker_exit', 'code_error', 'install_unreadable')
+                         'ram_pressure', 'unknown_worker_exit', 'code_error', 'install_unreadable', 'kernel_failed',
+                         'local_build_refused')
 
 
 # The Quality level a request ran at; custom is any other step plan.
@@ -336,6 +337,8 @@ def decoder_measurements(value):
                 'streamed_video_output', 'streamed_vae_weights', 'decode_retried'):
         if type(value.get(key)) is bool:
             result[key] = value[key]
+    if value.get('decode_without_compiling'):
+        result['decode_without_compiling'] = True   # the reason is an error text and stays in the log
     prepared = numbers(value.get('vae_compute_cache_preparation'),
                        ('linear_parameter_count', 'prepared_parameter_bytes',
                         'streamed_parameter_count', 'streamed_parameter_bytes'))
@@ -784,6 +787,8 @@ def sampling_passes(value):
                 'requested_resident_blocks', 'workspace_peak_bytes', 'peak_cache_bytes', 'device_headroom_bytes')),
             kernels=kernel_receipt(row))
         item['config'].update({key: config[key] for key in ENGINE_KNOBS if type(config.get(key)) is bool})
+        if row.get('first_pass_keyframes') in ('pictures', 'resized encoding'):
+            item['first_pass_keyframes'] = row['first_pass_keyframes']
         refinement = mapping(row.get('refinement'))
         if refinement.get('schedule') in ('community-sigma3-v1', 'original-tail'):
             item['refinement'] = dict(numbers(refinement, ('base_steps', 'steps', 'start_index')),
@@ -851,7 +856,8 @@ def failure(value):
     if isinstance(value.get('memory_at_start'), dict):
         result['memory_at_start'] = clean_sample(value['memory_at_start'])
     if value.get('kind') in ('gpu_oom', 'ram_pressure', 'cuda_error', 'timeout', 'cancelled',
-                            'code_error', 'unknown_worker_exit', 'worker_stop_unconfirmed', 'install_unreadable'):
+                            'code_error', 'unknown_worker_exit', 'worker_stop_unconfirmed', 'install_unreadable',
+                            'kernel_failed', 'local_build_refused'):
         result['kind'] = value['kind']
     for key in ('exception', 'controller_exception'):
         result[key] = [trace(row) for row in sequence(value.get(key))[:4]]

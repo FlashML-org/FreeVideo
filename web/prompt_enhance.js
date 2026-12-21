@@ -328,11 +328,12 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         ? t('The rewrite left out {label}; it was added at the end.', '改写漏掉了 {label}，已补在改写末尾。', { label: labels[0] })
         : t('The rewrite left out {labels}; they were added at the end.', '改写漏掉了 {labels}，已补在改写末尾。',
             { labels: labels.slice(0, -1).join(t(', ', '、')) + t(' and ', '、') + labels.at(-1) });
-    // The rewrite would have lost the prompt's fixed time points, so the engine kept the person's own text (#1530):
-    // a note, not a failure.
-    const keptOf = row => row?.diagnostics?.timing_kept_original === true;
-    const keptText = () => t('Rewriting would have lost the time points in your prompt, so your original text was kept.',
-        '改写会丢失原文中的时间点，因此保留了原文。');
+    // The rewrite would have lost the prompt's fixed time points (#1530), or shown something else than it names, so the
+    // engine kept the person's own text: a note, not a failure.
+    const keptOf = row => row?.diagnostics?.timing_kept_original === true ? 'timing' : row?.diagnostics?.subject_kept_original === true ? 'subject' : null;
+    const keptText = kind => kind === 'subject'
+        ? t('The rewrite did not match what your prompt describes, so your original text was kept.', '改写后的内容与原文不符，因此保留了原文。')
+        : t('Rewriting would have lost the time points in your prompt, so your original text was kept.', '改写会丢失原文中的时间点，因此保留了原文。');
     // A request past the input limit: its token count, the limit and the number of pictures, whole numbers only.
     const contextOf = row => {
         const found = row?.context, whole = value => Number.isInteger(value) && value >= 0;
@@ -653,6 +654,8 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             if (disposed || cancelling) throw new Error('cancelled');
             versions.value.useOriginal = false;
             const scene = context(), key = versions.key(scene), original = versions.value.original, edits = versions.value.edits;
+            // The same words and settings once more: the person wants other words than the ones there (rules.request).
+            const again = Boolean(versions.value.rewritten) && versions.value.context === key;
             // The server counts what it receives, which includes the character descriptions the mentions are written out as.
             const text = prepare(original), characters = [...text].length;
             if (characters > PROMPT_LIMIT) throw Object.assign(new Error('invalid_prompt'), {characters, expanded: text !== original});
@@ -672,13 +675,13 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
                 // resolve turns the scene into what the server reads (the image page uploads its pictures here).
                 const sent = await resolve(scene);
                 if (disposed || cancelling) throw new Error('cancelled');
-                result = await poll('rewrite', {text, ...sent}, clock);
+                result = await poll('rewrite', {text, ...sent, ...(again ? {variation: Math.floor(Math.random() * 2 ** 31)} : {})}, clock);
             } finally { clock.stop(); }
             if (disposed || cancelling) throw new Error('cancelled');
             const restored = restore(result.text);
             if (edits !== versions.value.edits || !versions.accept(key, context(), display(restored), restored)) throw new Error('stale');
             const added = addedOf(result);
-            const note = keptOf(result) ? keptText() : added.length ? addedText(added.map(restore)) : '';
+            const note = keptOf(result) ? keptText(keptOf(result)) : added.length ? addedText(added.map(restore)) : '';
             apply(); show(note, note ? 'note' : '', null, undefined, false);
         };
         running = Promise.resolve().then(execute).catch(error => {

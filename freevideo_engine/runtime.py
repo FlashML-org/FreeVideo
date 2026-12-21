@@ -696,6 +696,7 @@ class Engine:
         progress.start()
         continuation_offset = continuation_audio_offset = 0
         early_receipt = None
+        keyframes_from = None   # a smaller first pass: whether its keyframes were encoded from the pictures
         condition_schedule = None
         sampling_kwargs = {}
         if self.task == 't2va' and (self.canvas or {}).get('early_reference'):
@@ -755,8 +756,10 @@ class Engine:
             validate_conditioning(prompt, tags, conditions, self.task,
                                   source_canvas['width'], source_canvas['height'])
             if conditions and (width, height) != (source_canvas['width'], source_canvas['height']):
-                from .keyframes import first_pass_conditions
-                conditions = first_pass_conditions(conditions, source_canvas, canvas)
+                from .keyframes import first_pass_conditions, used_pictures
+                encoded = torch.load(str(conditioning), map_location='cpu', weights_only=True).get('first_pass_latents')
+                keyframes_from = 'pictures' if used_pictures(encoded, conditions, canvas) else 'resized encoding'
+                conditions = first_pass_conditions(conditions, source_canvas, canvas, encoded)
                 validate_conditioning(prompt, tags, conditions, self.task, width, height)
             if conditions:
                 canvas['reference_video_tokens'] = len(conditions[0]) * (width // 32) * (height // 32)
@@ -1060,6 +1063,8 @@ class Engine:
                         start_index=1 if refine_schedule else self.steps - refine_steps, restart_seed=seed,
                         schedule=refine_schedule or 'original-tail', resumed_steps=resumed,
                         audio_policy='first_pass_preserved_with_audio_clock_conditioning')
+                if keyframes_from is not None:
+                    sampled['first_pass_keyframes'] = keyframes_from
                 if early_receipt is not None:
                     sampled['early_reference'] = early_receipt
                 if first_steps:

@@ -57,15 +57,22 @@ class ImagePack(Provider):
         groups = [('image-qwen', 'image', False), ('image-moss', self.pack.MOSS_GROUP, mac)]
         groups += [('image-' + tier, 'h3-image:' + tier, mac) for tier in self.pack.H3_TIERS]
         for row_id, group, unsupported in groups:
-            value = self.pack.status(self.base, group=group)
+            try:
+                value = self.pack.status(self.base, group=group)
+            except (OSError, ValueError, self.pack.PackError):
+                # A folder that cannot be read (a link leading nowhere) fails that model when it is asked for, not the table.
+                value = dict(total_bytes=sum(row['bytes'] for row in self.pack.rows(group=group)), downloaded_bytes=0, ready=False)
             found.append(dict(id=row_id, kind='image', bytes=value['total_bytes'],
                               have_bytes=min(value['total_bytes'], value['downloaded_bytes']), ready=value['ready'],
                               unsupported='platform' if unsupported else None, needs=[]))
         return found
 
     def run(self, row_id, progress, check):
-        installer = self.pack.Installer(self.base, engine_root=self.engine_root, group=self._group(row_id))
+        from .image_gen import image_download
+        installer = self.pack.Installer(self.base, engine_root=self.engine_root, group=self._group(row_id),
+                                        holder=lambda: image_download.lease_holder(self.engine_root))
         installer.start('install', background=True)
+        anyway = getattr(check, 'anyway', None)
         try:
             while True:
                 try:
@@ -77,14 +84,20 @@ class ImagePack(Provider):
                     raise
                 state = installer.state()
                 waiting = state['reason'] if state['state'] == 'paused_for_generation' else None
-                progress(state.get('done', 0), state.get('total', 0), waiting)
+                if waiting and anyway is not None and anyway():
+                    installer.continue_anyway()
+                more = {key: state[key] for key in image_download.MORE if state.get(key) is not None}
+                progress(state.get('done', 0), state.get('total', 0), waiting, more)
                 if state['state'] in ('done', 'cancelled', 'failed'):
                     break
                 self.sleep(self.POLL)
         finally:
             installer.cancel()
         if state['state'] == 'failed':
-            raise ModelError(state.get('reason') or 'failed')
+            more = {key: state[key] for key in image_download.MORE if state.get(key) is not None}
+            if more.get('report_id') and self.engine_root is not None:
+                image_download.keep_report(self.engine_root, more['report_id'], installer.failure_report())
+            raise ModelError(state.get('reason') or 'failed', more)
         if state['state'] == 'cancelled':
             raise Cancelled('cancelled')
 

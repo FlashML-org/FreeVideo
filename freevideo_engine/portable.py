@@ -147,8 +147,7 @@ def environment(root, value, environ=None):
     env.update(FREEVIDEO_MODEL_ROOT=plain(inside(root, value['model_root'])),
                FREEVIDEO_VDN_ROOT=plain(inside(root, value['vdn'])),
                FREEVIDEO_COMFY_ROOT=plain(files_folder(root, value)),
-               TORCHINDUCTOR_CACHE_DIR=plain(root/'engine/cache/inductor'),
-               TRITON_CACHE_DIR=plain(root/'engine/cache/triton'),
+               FREEVIDEO_COMPILER_CACHE=plain(root/'engine/cache'),   # where this package has always kept compiled kernels
                HF_HOME=plain(root/'engine/cache/huggingface'),
                HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1')
     # Bundled Python/Triton provide their DLLs and compiler. An unrelated CUDA
@@ -268,13 +267,13 @@ def files_folder(root, value):
 
 
 def connect(root, value, machine, progress=lambda **kw: None, cancelled=None, *, url='http://127.0.0.1:8188',
-            on_controller=None, previous=None, lan_access=False, lan_port=None):
+            on_controller=None, previous=None, lan_access=False, lan_port=None, lan_host=None):
     """Open FreeVideo as any installation does, without installing.
 
     previous: the controller of an earlier attempt, whose page service may still run.
     """
     from . import installed_files
-    from .comfy_launcher_runtime import Controller, shield_engine
+    from .comfy_launcher_runtime import Controller, StartStopped, shield_engine
     files = files_folder(root, value)
     shield_engine(machine['root'])
     installed_files.record(files, machine['source'], machine['root'])
@@ -291,7 +290,7 @@ def connect(root, value, machine, progress=lambda **kw: None, cancelled=None, *,
     if cancelled is not None:
         controller.cancelled = cancelled
         if cancelled.is_set():
-            raise RuntimeError('Startup cancelled')
+            raise StartStopped('Startup cancelled')
     if previous is not None and previous.owns_server():
         # A ComfyUI this launcher started for an earlier attempt, e.g. one that
         # came up without FreeVideo: connecting restarts it instead of asking to.
@@ -302,7 +301,8 @@ def connect(root, value, machine, progress=lambda **kw: None, cancelled=None, *,
             previous.server = previous.access_proxy = None
     controller.selection = dict(ready=True, root=plain(files), engine=machine['root'],
         source=machine['source'], python=machine['python'], url=url,
-        portable=False, separate=False, lan_access=lan_access is True, lan_port=lan_port)
+        portable=False, separate=False, lan_access=lan_access is True, lan_port=lan_port,
+        **(dict(lan_host=lan_host) if lan_host else {}))
     controller.restore_terminal(machine['root'])
     if on_controller:
         on_controller(controller)

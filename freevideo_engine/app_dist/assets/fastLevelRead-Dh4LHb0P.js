@@ -1,1 +1,0 @@
-import{Gi as e,ir as t,rr as n,vs as r}from"./creation-DfQLI2n5.js";import{hl as i}from"./opening-Bsj-35GR.js";function a(a,o){let s=!0,c=t(a,t=>{if(!s||!r(t.grid))return;let a=t.grid;a.fast_mode?.listed===!0?n().then(t=>{s&&o(e(a,t,i).find(e=>e.fast)??null)}):o(e(a,null,i).find(e=>e.fast)??null)});return()=>{s=!1,c()}}export{a as watchFastLevel};

@@ -1,0 +1,1 @@
+import{Ju as e,md as t}from"./opening-DDJwCh5a.js";var n=e;function r(e,r,i=n){t()?r():(e(),setTimeout(r,i))}export{r as t};

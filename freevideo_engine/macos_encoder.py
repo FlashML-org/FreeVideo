@@ -141,7 +141,7 @@ def install_weight_reader(encoder, backend, checkpoint, *, decoder=nvfp4_weight,
 
 def encode(prompt, output, *, root, budget_bytes=3 * 2**30, reserve_bytes=2 * 2**30,
            library=None, checkpoint=None, weight_decoder='cpu', media=None, canvas=None, base=None,
-           media_budget_bytes=None, allow_empty_prompt=False):
+           media_budget_bytes=None, allow_empty_prompt=False, first_pass=None):
     if sys.platform != 'darwin' or os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK', '0') not in ('', '0'):
         raise RuntimeError('This encoder requires native Mac with CPU fallback disabled')
     if not isinstance(prompt, str) or not (prompt.strip() or allow_empty_prompt is True):
@@ -271,7 +271,7 @@ def encode(prompt, output, *, root, budget_bytes=3 * 2**30, reserve_bytes=2 * 2*
                 tick = time.monotonic()
                 value.update(task=task, width=canvas['width'], height=canvas['height'])
                 print(json.dumps(dict(event='encoder_phase', stage='media_vae', budget=media_policy)), flush=True)
-                info = encode_latents(normalized, value, base, canvas, device='mps')
+                info = encode_latents(normalized, value, base, canvas, device='mps', first_pass=first_pass)
                 backend.synchronize()
                 media_metrics.update(conditioning_info=info, media_vae_seconds=time.monotonic() - tick,
                                      media_budget=media_policy,

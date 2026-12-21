@@ -28,8 +28,9 @@ UPSCALE_FACTORS = (2, 1.5, 1.2)
 UPSCALE_SIZES = ('', 'fast', '4k')
 ASPECTS = {'16:9': (16, 9), '9:16': (9, 16), '1:1': (1, 1), '4:3': (4, 3), '3:4': (3, 4),
            '21:9': (21, 9), '2:3': (2, 3), '3:2': (3, 2)}
-IMAGE_ASPECTS = {'1:1': (1024, 1024), '16:9': (1344, 768), '9:16': (768, 1344),
-                 '4:3': (1152, 896), '3:4': (896, 1152)}
+# The shapes a picture request names, each at Qwen-Image's size (image_model.size); the job sizes it again for its model.
+IMAGE_ASPECTS = {'1:1': (1024, 1024), '16:9': (1376, 768), '9:16': (768, 1376),
+                 '4:3': (1184, 896), '3:4': (896, 1184)}
 MAX_UPLOAD_BYTES = 2 * 1024 ** 3
 MAX_JSON_UPLOAD_BYTES = 96 * 1024 ** 2
 MAX_BODY_BYTES = 1024 * 1024
@@ -245,8 +246,8 @@ def media(image=False, *, local=False, clip=False, video=False, early=False, tim
     sources = [k for k in ('file', 'path', 'from_job', 'library') if k in properties]
     rules = [dict(oneOf=[{'required': [key]} for key in sources])]
     if not clip and not video:
-        rules.append({'if': {'anyOf': [{'required': [k]} for k in ('file', 'path')]},
-                      'then': {'not': {'required': ['frame']}}})
+        # A video file of the input folder gives a frame too; a picture file has none to name.
+        rules.append({'if': {'required': ['path']}, 'then': {'not': {'required': ['frame']}}})
         if image:
             rules.append({'if': {'anyOf': [{'required': [k]} for k in ('from_job', 'library')]},
                           'then': {'required': ['frame']}})

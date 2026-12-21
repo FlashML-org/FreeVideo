@@ -55,6 +55,9 @@ def doctor(*, probe=False, hardware=None, backends=None, progress=None, lease=No
             'installed_attention_packages': sorted(backends),
             'paths': {k: {'path': str(p), 'exists': p.exists()} for k, p in paths.items()},
             'validation': 'Package and path discovery only. Run bench to check actual kernels and performance.'}
+    from .triton_compat import settings_left_out
+    if settings_left_out():
+        result['settings_left_out'] = settings_left_out()   # set on this computer for other programs, not used by FreeVideo
     if probe:
         result['kernel_probes'] = []
         with (nullcontext(lease) if lease is not None else runtime_lock()) as descriptor:

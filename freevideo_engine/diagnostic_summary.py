@@ -163,7 +163,8 @@ def summary_report(report):
     failures = [engine.get('failure') or {}] + [r.get('failure') or {} for r in (summary.get('failed_attempts') or [])[:3]]
     for row in failures:
         kind = row.get('kind')
-        if kind in ('gpu_oom','ram_pressure','cuda_error','timeout','cancelled','code_error','unknown_worker_exit','install_unreadable'):
+        if kind in ('gpu_oom','ram_pressure','cuda_error','timeout','cancelled','code_error','unknown_worker_exit','install_unreadable',
+                    'kernel_failed','local_build_refused'):
             error = dict(kind=kind, ram_guard=_measurements(row.get('ram_guard'),
                 ('working_bytes','budget_bytes','available_bytes','emergency_floor_bytes')))
             if isinstance(row.get('worker_exit'), dict):

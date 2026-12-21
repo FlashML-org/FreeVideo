@@ -125,7 +125,7 @@ def model_list(session, image=None, prompt=None):
                           detail='' if engine and not missing else session.t('Not installed', '未安装'))))
     for key in ('qwen', 'h3'):
         group, model, icon = MODELS[key]
-        view = image if image is not None and model == 'image' else session.image_pack_view(model)
+        view = image if image is not None and model == 'image' else session.image_pack_view(model, kept=True)
         if not view.get('visible'):
             continue
         row = _row(key, group, icon, view['title'], view, view.get('removable_bytes', 0))

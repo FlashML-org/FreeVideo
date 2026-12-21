@@ -548,10 +548,19 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PROCESS_SET_QUOTA = 0x0100
 
 
-def engine_cache_bytes(environment=None):
-    """(memory, graphics memory) bytes FreeVideo's idle video worker would give back, or None when it holds none."""
-    from .resident_process import status
-    state = status(environment)
+def engine_cache_bytes():
+    """(memory, graphics memory) bytes FreeVideo's idle video workers would give back, or None when they hold none."""
+    from .tasks.engine_executor import pool
+    cards = pool()
+    found = [value for value in (own_cache_bytes(), cards.held_bytes() if cards is not None else None) if value]
+    return (sum(value[0] for value in found), sum(value[1] for value in found)) if found else None
+
+
+def own_cache_bytes():
+    """engine_cache_bytes of this process's own idle video worker (with several cards each has a process of its own)."""
+    from .resident_process import ENV, OWNER, status
+    endpoint = OWNER.endpoint
+    state = status({ENV: str(endpoint)}) if endpoint else None
     if not state or not state.get('idle'):
         return None
     ram, gpu = state.get('reclaimable_ram_bytes'), state.get('reclaimable_gpu_bytes')
@@ -560,9 +569,16 @@ def engine_cache_bytes(environment=None):
     return (ram, gpu) if ram or gpu else None
 
 
-def gpu_used(device=0):
-    """Bytes in use on the card (every program's), or None without NVML."""
+def gpu_used(device=None):
+    """Bytes in use on the card (every program's), or None without NVML; with several cards, on all of them."""
     from .background_room import Gpu
+    if device is None:
+        from .tasks.engine_executor import pool
+        cards = pool()
+        if cards is not None:
+            used = [gpu_used(uuid) for uuid in cards.cards]
+            return None if None in used else sum(used)
+        device = 0
     gpu = Gpu(device)
     try:
         memory = gpu.memory()
@@ -572,8 +588,10 @@ def gpu_used(device=0):
 
 
 def release_engine_cache():
-    from .resident_process import OWNER
-    return OWNER.release_idle('clean')
+    """What was given back counts, though another card may be at work (its models stay)."""
+    from .tasks.engine_executor import release_idle
+    answer = release_idle('clean')
+    return dict(answer, released=answer['released'] or any(row['released'] for row in answer.get('cards') or ()))
 
 
 def _foreground_family(table):
@@ -651,12 +669,12 @@ def trim_others(pids):
     return trimmed, refused
 
 
-def plan(*, engine_root=None, environment=None):
+def plan(*, engine_root=None):
     """{'actions': [{key, kind, bytes_est, ...}]}: what a clean can do now, in the order it does it."""
     from .paths import data_root
     engine_root = engine_root or data_root()
     actions = []
-    cache = _part('engine cache', lambda: engine_cache_bytes(environment))
+    cache = _part('engine cache', engine_cache_bytes)
     if cache:
         actions.append(dict(key='engine_cache', kind='memory', bytes_est=cache[0], vram_bytes_est=cache[1]))
     items = _part('leftovers', lambda: leftovers(engine_root)) or []
@@ -676,7 +694,7 @@ def plan(*, engine_root=None, environment=None):
     return dict(actions=actions, faster_after=trimmed >= FASTER_AFTER_BYTES)
 
 
-def clean(keys, *, engine_root=None, environment=None, output_directory=None, sleep=time.sleep,
+def clean(keys, *, engine_root=None, output_directory=None, sleep=time.sleep,
           keep_partial_downloads=True):
     """Do the actions named in keys, in ORDER; {'actions': [{key, done, bytes_freed}], 'before', 'after'}.
 

@@ -143,43 +143,130 @@ COMPILER_ENVIRONMENT_KEYS = (
 CUDA_CACHE_MAXSIZE = str(4 << 30)
 
 
-def torch_default_inductor_cache():
-    """torch.compile's own default, as torch._inductor.runtime.cache_dir_utils builds it.
+# Variables of the computer that change how kernels are compiled, kept or run. Another program may set them for
+# itself (#1582: a TORCHINDUCTOR_CACHE_DIR of another program; its folder then held a kernel the driver refused).
+# FreeVideo's processes start without them; what it needs it sets itself afterwards. Which cards are used
+# (CUDA_VISIBLE_DEVICES, CUDA_DEVICE_ORDER) and where torch keeps downloads (TORCH_HOME) stay the user's; the memory
+# allocator is chosen by ComfyUI and by each worker (native_allocator), and no kernel depends on it.
+FOREIGN_PREFIXES = ('TORCHINDUCTOR_', 'INDUCTOR_', 'AOT_INDUCTOR_', 'AOTINDUCTOR_', 'TORCHDYNAMO_', 'TORCH_', 'PYTORCH_',
+                    'TRITON_', 'CUDA_CACHE_')
+FOREIGN_NAMES = frozenset(('CUDA_LAUNCH_BLOCKING', 'CUDA_FORCE_PTX_JIT', 'CUDA_DISABLE_PTX_JIT', 'CUDA_MODULE_LOADING',
+                           'NVIDIA_TF32_OVERRIDE', 'CUBLAS_WORKSPACE_CONFIG', 'PTXAS_OPTIONS', 'DISABLE_PTXAS_OPT', 'USE_IR_LOC',
+                           'CUTLASS_EPILOGUE_FUSION', 'ENABLE_PERSISTENT_TMA_MATMUL', 'ENABLE_TEMPLATE_TMA_STORE',
+                           'ENABLE_TMA_LOAD_FOR_TEMPLATE_EPILOGUE'))
+FOREIGN_KEPT = frozenset(('TORCH_HOME', 'PYTORCH_ALLOC_CONF', 'PYTORCH_CUDA_ALLOC_CONF'))
+CACHE_ENV = 'FREEVIDEO_COMPILER_CACHE'  # another folder for FreeVideo's compiled kernels (the offline package, measurements)
+RENEWED = 'renewed.json'
+LEFT_OUT_ENV = 'FREEVIDEO_SETTINGS_LEFT_OUT'  # the names FreeVideo's processes started without, for the check and the report
 
-    The first time torch needs this folder it writes it back into os.environ.
-    A ComfyUI process that has touched torch.compile then hands the temporary
-    folder to every child as if a caller had chosen it, and system cleanup of
-    temporary files deletes the compiled graphs.
-    """
-    import getpass
-    import re
-    import tempfile
+
+def foreign_settings(environ):
+    """The names in ``environ`` that would change how kernels are compiled (Windows spells names in capitals)."""
+    return sorted(name for name, value in environ.items() if value and name.upper() not in FOREIGN_KEPT
+                  and (name.upper().startswith(FOREIGN_PREFIXES) or name.upper() in FOREIGN_NAMES))
+
+
+def without_foreign_settings(environ):
+    """``environ`` without them; their names (never their values) go along in LEFT_OUT_ENV."""
+    found = foreign_settings(environ)
+    env = {name: value for name, value in environ.items() if name not in found}
+    names = settings_left_out(environ)
+    env[LEFT_OUT_ENV] = ','.join(names)
+    if names and LEFT_OUT_ENV not in environ and tuple(names) not in _TOLD:
+        import logging
+        _TOLD.add(tuple(names))
+        logging.getLogger(__name__).warning('Set on this computer for other programs, not used by FreeVideo: %s', ', '.join(names))
+    return env
+
+
+_TOLD = set()
+
+
+def settings_left_out(environ=None):
+    """The names left out for FreeVideo's processes. One of those processes carries them along; what it has set under
+    such names since then is FreeVideo's own."""
+    environ = os.environ if environ is None else environ
+    if LEFT_OUT_ENV in environ:
+        return [name for name in environ[LEFT_OUT_ENV].split(',') if name]
+    return foreign_settings(environ)
+
+
+def cache_folder(root, environ=None):
+    chosen = (os.environ if environ is None else environ).get(CACHE_ENV)
+    return Path(chosen) if chosen else Path(root) / 'kernel-cache'
+
+
+def _renewals(cache):
+    import json
+    from .long_paths import io_path
     try:
-        username = getpass.getuser()
-    except (KeyError, ModuleNotFoundError, OSError):
-        getuid = getattr(os, 'getuid', None)
-        username = f'uid_{getuid()}' if callable(getuid) else 'unknown_user'
-    return os.path.join(tempfile.gettempdir(), 'torchinductor_' + re.sub(r'[\\/:*?"<>|]', '_', username))
+        count = json.loads(io_path(cache / RENEWED).read_text(encoding='utf-8')).get('count')
+    except (OSError, ValueError, AttributeError):
+        return 0
+    return count if type(count) is int and count > 0 else 0
 
 
-def _same_path(first, second):
-    return os.path.normcase(os.path.abspath(first)) == os.path.normcase(os.path.abspath(second))
+def renew(root, reason, environ=None):
+    """From the next process on, compiled kernels go to a new folder: one in the present folder could not be used.
+
+    The present folder may be in use, so it is left where it is and removed later (discard_replaced). Returns the
+    folder's number, or None when it could not be written."""
+    import json
+    import time
+    from .long_paths import io_path
+    cache = io_path(cache_folder(root, environ))
+    count = _renewals(cache) + 1
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+        temporary = cache / (RENEWED + '.tmp')
+        temporary.write_text(json.dumps(dict(count=count, at=int(time.time()), reason=str(reason)[:300])), encoding='utf-8')
+        os.replace(temporary, cache / RENEWED)
+    except OSError:
+        return None
+    return count
+
+
+def renew_for_retry(engine_env):
+    """A kernel of the present folder could not be used: this request, in a fresh worker, and later ones compile into
+    a clean one. A decode that met it has renewed the folder already (decode.kernel_failure). Changes engine_env."""
+    from .paths import data_root
+    from .resident_process import ENV as RESIDENT
+    root = data_root()
+    clean = environment(root, engine_env)
+    if clean['TORCHINDUCTOR_CACHE_DIR'] == engine_env.get('TORCHINDUCTOR_CACHE_DIR'):
+        renew(root, 'a video worker could not use a compiled kernel', engine_env)
+        clean = environment(root, engine_env)
+    engine_env.update(clean)
+    engine_env.pop(RESIDENT, None)
+
+
+def discard_replaced(root, environ=None):
+    """Remove compiled kernels of folders replaced by renew(); a file still in use stays for the next time."""
+    import shutil
+    from .long_paths import io_path
+    cache = io_path(cache_folder(root, environ))
+    count = _renewals(cache)
+    for number in range(max(0, count - 8), count):
+        suffix = f'-{number}' if number else ''
+        for name in ('triton', 'inductor'):
+            folder = cache / (name + suffix)
+            if folder.is_dir() and not folder.is_symlink():
+                shutil.rmtree(folder, ignore_errors=True)
 
 
 def environment(root, environ):
-    """Configure child compilers before imports, including encoder prewarming."""
+    """Configure child compilers before imports, including encoder prewarming.
+
+    The three caches are FreeVideo's own, whatever the variables of the computer say: generation and background
+    precompiling share them, and another program's folder can hold kernels that do not load here (#1582).
+    """
     env = dict(temporary_environment(root, environ))
-    cache = Path(root) / 'kernel-cache'
-    for key, folder in (('TRITON_CACHE_DIR', 'triton'),
-                        ('TORCHINDUCTOR_CACHE_DIR', 'inductor'),
-                        ('CUDA_CACHE_PATH', 'cuda')):
-        if not env.get(key):
-            env[key] = str(cache / folder)
-    # Generation and background precompiling must share one folder, and it
-    # belongs to the installation. Only torch's inherited default is replaced;
-    # a folder someone set on purpose stays.
-    if _same_path(env['TORCHINDUCTOR_CACHE_DIR'], torch_default_inductor_cache()):
-        env['TORCHINDUCTOR_CACHE_DIR'] = str(cache / 'inductor')
+    cache = cache_folder(root, env)
+    count = _renewals(cache)
+    suffix = f'-{count}' if count else ''
+    env.update(TRITON_CACHE_DIR=str(cache / ('triton' + suffix)),
+               TORCHINDUCTOR_CACHE_DIR=str(cache / ('inductor' + suffix)),
+               CUDA_CACHE_PATH=str(Path(root) / 'kernel-cache' / 'cuda'))   # the driver's own, never replaced
     if not env.get('CUDA_CACHE_MAXSIZE'):
         env['CUDA_CACHE_MAXSIZE'] = CUDA_CACHE_MAXSIZE
     if os.name == 'nt' and any(not os.path.abspath(env[key]).isascii()

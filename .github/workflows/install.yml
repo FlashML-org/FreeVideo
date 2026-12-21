@@ -768,7 +768,7 @@ jobs:
           @'
           """Release check: which installed code folders this launcher takes as whole, and which as holding two versions.
 
-              python folders.py <work folder> <new FreeVideo.exe> <0.6.29 FreeVideo.exe> <0.7.3 FreeVideo.exe> <0.7.4 FreeVideo.exe>
+              python folders.py <work folder> <new FreeVideo.exe> <0.6.29 FreeVideo.exe> <0.7.3 FreeVideo.exe> <0.7.4 FreeVideo.exe> <0.7.5 FreeVideo.exe>
 
           Each launcher's own code writes its folder, as at an installation. A whole folder taken for a damaged one would be
           installed again at every start; a mixed one taken for whole does not start.
@@ -818,7 +818,7 @@ jobs:
           def main():
               work = Path(sys.argv[1]).resolve() / 'Free Video \u4e2d\u6587 (1)'
               os.environ.update(FREEVIDEO_LAUNCHER_HOME=str(work / 'launcher-home'))
-              new, *earlier = [unpack(Path(p).resolve(), work / name) for name, p in zip(('new', '0.6.29', '0.7.3', '0.7.4'), sys.argv[2:6])]
+              new, *earlier = [unpack(Path(p).resolve(), work / name) for name, p in zip(('new', '0.6.29', '0.7.3', '0.7.4', '0.7.5'), sys.argv[2:7])]
               sys.path.insert(0, str(new))
               from freevideo_engine import installed_files
               from freevideo_engine.desktop_runtime import compare_source, own_code_broken, source_damaged
@@ -830,7 +830,7 @@ jobs:
               deep = deploy(new, work / ('long ' * 24).strip() / 'engine')
               check('also below a long path (%d characters)' % len(str(deep)), not source_damaged(deep) and not source_damaged(deep, ours), deep)
               folders = {}
-              for name, bundle in zip(('0.6.29', '0.7.3', '0.7.4'), earlier):
+              for name, bundle in zip(('0.6.29', '0.7.3', '0.7.4', '0.7.5'), earlier):
                   folders[name] = folder = deploy(bundle, work / ('engine ' + name))
                   check('the folder %s wrote is whole, and other code than ours' % name,
                         not source_damaged(folder) and not source_damaged(folder, ours) and compare_source(ours, folder) is False, folder)
@@ -866,7 +866,7 @@ jobs:
               check('an offline installation of 0.6.29 gets this code before it starts', first(folders['0.6.29']) is True)
               check('a mixed one too', first(halfway) is True)
               check('one that has it starts as it is, not again and again', not first(again) and not first(ours))
-              for name in ('0.7.3', '0.7.4'):
+              for name in ('0.7.3', '0.7.4', '0.7.5'):
                   check('one of %s starts as it is' % name, not first(folders[name]) and installed_files.runs_alone(folders[name]))
               print('%d failed' % len(failed), flush=True)
               sys.exit(1 if failed else 0)
@@ -875,13 +875,221 @@ jobs:
           if __name__ == '__main__':
               main()
           '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'folders.py') -Encoding utf8
-          foreach ($tag in 'v0.6.29', 'v0.7.3', 'v0.7.4') {
+          foreach ($tag in 'v0.6.29', 'v0.7.3', 'v0.7.4', 'v0.7.5') {
             gh release download $tag -R FlashML-org/FreeVideo -p FreeVideo.exe -D (Join-Path $env:RUNNER_TEMP $tag)
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
-          python -B (Join-Path $env:RUNNER_TEMP 'folders.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe (Join-Path $env:RUNNER_TEMP 'v0.6.29/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.3/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.4/FreeVideo.exe')
+          python -B (Join-Path $env:RUNNER_TEMP 'folders.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe (Join-Path $env:RUNNER_TEMP 'v0.6.29/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.3/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.4/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.5/FreeVideo.exe')
           if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The code-folder check failed on Windows; read it before promoting.' }
+          exit $LASTEXITCODE
+
+  windows-own-cache:
+    # A stage run's check on Windows: another program's compiler settings on this account do not reach FreeVideo, and its
+    # folder of compiled kernels can be renewed under a long path. No graphics card. It does not stop the stage.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: installation
+    runs-on: windows-2025
+    timeout-minutes: 15
+    continue-on-error: true   # also when torch cannot be downloaded: the packages must still be made
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The page's packages and torch for the processor
+        shell: pwsh
+        run: |
+          python -m pip install (python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))")
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
+          exit $LASTEXITCODE
+      - name: Compiled kernels stay in FreeVideo's own folder
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          @'
+          """FreeVideo's compiled kernels stay in its own folder, whatever this computer's variables say; that folder can be renewed
+          under a path beyond 260 characters. No graphics card. On Windows the variable is set for the account, as another program's
+          installer does, and the check runs in a process that Windows gives the account's variables; the long path is checked with
+          Windows' long paths on and off. FV_SOURCE: the source to check."""
+          import contextlib
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import socket
+          import subprocess
+          import sys
+          import tempfile
+          import unittest
+
+          NAME, OTHER = 'TORCHINDUCTOR_CACHE_DIR', r'C:\tc' if os.name == 'nt' else '/tmp/tc-of-another-program'
+          MORE = dict(PTXAS_OPTIONS='--opt-level 1', TORCH_COMPILE_DISABLE='1')
+          KEYS = (NAME, 'TRITON_CACHE_DIR', 'CUDA_CACHE_PATH')
+          LONG = r'SYSTEM\CurrentControlSet\Control\FileSystem'
+
+
+          def source():
+              return Path(os.environ['FV_SOURCE']).resolve()
+
+
+          class ForeignSettings(unittest.TestCase):
+              def setUp(self):
+                  self.root = Path(tempfile.mkdtemp(prefix='fv-own-cache-')).resolve()
+                  self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+                  self.engine, self.files = self.root / 'engine', self.root / 'files'
+                  self.engine.mkdir(), self.files.mkdir()
+
+              def own(self, env, who):
+                  for key in KEYS:
+                      value = env.get(key) or ''
+                      self.assertTrue(Path(value).is_relative_to(self.engine / 'kernel-cache'), '%s: %s = %r' % (who, key, value))
+                  self.assertEqual([key for key in MORE if key in env], [], who)
+                  print('%s: %s' % (who, env[NAME].replace(str(self.root), '<root>')), flush=True)
+
+              def test_the_page_service_and_a_worker_have_their_own_folder(self):
+                  import psutil
+                  from unittest.mock import patch
+                  from freevideo_engine import comfy_bridge, comfy_launcher_runtime as launcher
+                  self.assertEqual(os.environ.get(NAME), OTHER, 'this process has the variable of the account')
+                  for key in MORE:
+                      self.assertIn(key, os.environ)
+                  with socket.socket() as probe:
+                      probe.bind(('127.0.0.1', 0))
+                      port = probe.getsockname()[1]
+                  with patch.object(launcher.Controller, 'ensure_shortcut'):
+                      controller = launcher.Controller(source())   # its child gets what a real start gives it
+                      controller.own_page_environment = False
+                      controller.selection = dict(root=str(self.files), engine=str(self.engine), source=str(source()), python=sys.executable,
+                                                  url='http://127.0.0.1:%d' % port, ready=True, separate=True)
+                      try:
+                          controller._connect()
+                          self.assertEqual(controller.state['status'], 'open', controller.state.get('error'))
+                          served = [row.pid for row in psutil.net_connections('tcp') if row.status == psutil.CONN_LISTEN
+                                    and row.laddr.port == int(controller.state['url'].split('//', 1)[1].split('/', 1)[0].rsplit(':', 1)[1])]
+                          self.assertTrue(served, 'the page service listens')
+                          page = psutil.Process(served[0]).environ()
+                      finally:
+                          with contextlib.suppress(Exception):
+                              controller.stop_owned_server(grace=3)
+                  self.own(page, 'page service')
+                  # What comfy_bridge gives the process that makes a video, from the page service's own variables; a real process.
+                  worker = comfy_bridge.engine_environment(self.engine, source(), page)
+                  code = ('import json, os\ntry:\n from torch._inductor.runtime.cache_dir_utils import cache_dir\n used = cache_dir()\n'
+                          'except ImportError:\n used = None\nprint(json.dumps(dict(env=dict(os.environ), used=used)))')
+                  ran = subprocess.run([sys.executable, '-c', code], env=worker, capture_output=True, encoding='utf-8', timeout=300)
+                  self.assertEqual(ran.returncode, 0, ran.stderr[-2000:])
+                  told = json.loads(ran.stdout.strip().splitlines()[-1])
+                  self.own(told['env'], 'video process')
+                  print('torch itself uses: %s' % (told['used'] or 'not installed here').replace(str(self.root), '<root>'), flush=True)
+                  if told['used']:
+                      self.assertTrue(Path(told['used']).is_relative_to(self.engine / 'kernel-cache'))
+
+
+          class LongPath(unittest.TestCase):
+              def test_the_folder_is_renewed_and_the_old_one_removed(self):
+                  from freevideo_engine import triton_compat
+                  from freevideo_engine.long_paths import io_path
+                  top = Path(tempfile.mkdtemp(prefix='fv-long-')).resolve()
+                  self.addCleanup(shutil.rmtree, io_path(top), ignore_errors=True)
+                  root = top
+                  while len(str(root)) < 300:
+                      root = root / ('n' * 40)
+                  self.assertGreater(len(str(root)), 260)
+                  cache = io_path(root) / 'kernel-cache'
+                  env = {key: value for key, value in os.environ.items() if key.upper() != 'FREEVIDEO_COMPILER_CACHE'}
+                  folder = lambda key: Path(triton_compat.environment(root, env)[key]).name
+
+                  def fill(*names):
+                      for name in names:
+                          (cache / name / 'ab').mkdir(parents=True)
+                          (cache / name / 'ab' / 'kernel.bin').write_bytes(b'x')
+                  self.assertEqual((folder(NAME), folder('TRITON_CACHE_DIR')), ('inductor', 'triton'))
+                  fill('inductor', 'triton', 'cuda')
+                  self.assertEqual(triton_compat.renew(root, 'a check', env), 1, 'written')
+                  self.assertEqual((folder(NAME), folder('TRITON_CACHE_DIR')), ('inductor-1', 'triton-1'), 'read by the next process')
+                  fill('inductor-1', 'triton-1')
+                  with open(cache / 'inductor' / 'ab' / 'kernel.bin', 'rb'):   # a video still running uses it
+                      triton_compat.discard_replaced(root, env)
+                  triton_compat.discard_replaced(root, env)
+                  self.assertEqual(sorted(path.name for path in cache.iterdir() if path.is_dir()), ['cuda', 'inductor-1', 'triton-1'])
+                  self.assertEqual(triton_compat.renew(root, 'a check', env), 2)
+                  self.assertEqual(folder(NAME), 'inductor-2')
+                  print('path of %d characters: renewed, read and removed' % len(str(cache)), flush=True)
+
+
+          def inside(name, **more):
+              """Run one case in a new process: on Windows one that gets the account's variables from Windows, not from this one."""
+              arguments = ['-B', '-X', 'utf8', str(Path(__file__).resolve()), '--inside', str(source()), name]
+              if os.name != 'nt':
+                  return subprocess.run([sys.executable, *arguments], env=dict(os.environ, **more), timeout=600).returncode
+              with tempfile.TemporaryDirectory() as folder:
+                  out, err = Path(folder) / 'out', Path(folder) / 'err'
+                  quoted = ','.join("'%s'" % value.replace("'", "''") for value in ('"%s"' % item for item in arguments))
+                  code = ("$p = Start-Process -FilePath '%s' -ArgumentList %s -UseNewEnvironment -Wait -PassThru -NoNewWindow "
+                          "-RedirectStandardOutput '%s' -RedirectStandardError '%s'; exit $p.ExitCode" % (sys.executable, quoted, out, err))
+                  result = subprocess.run(['pwsh', '-NoProfile', '-Command', code], timeout=600).returncode
+                  for file in (out, err):
+                      print(file.read_text(encoding='utf-8', errors='replace') if file.is_file() else '(no %s)' % file.name, flush=True)
+                  return result
+
+
+          @contextlib.contextmanager
+          def registry(hive, path, values, kind):
+              """Values of the registry for as long as this lasts; what was there is put back."""
+              import winreg
+              with winreg.CreateKeyEx(hive, path, 0, winreg.KEY_READ | winreg.KEY_WRITE) as key:
+                  before = {}
+                  for name in values:
+                      try:
+                          before[name] = winreg.QueryValueEx(key, name)
+                      except FileNotFoundError:
+                          before[name] = None
+                  try:
+                      for name, value in values.items():
+                          winreg.SetValueEx(key, name, 0, kind, value)
+                      yield
+                  finally:
+                      for name, old in before.items():
+                          if old is None:
+                              winreg.DeleteValue(key, name)
+                          else:
+                              winreg.SetValueEx(key, name, 0, old[1], old[0])
+
+
+          def main():
+              if '--inside' in sys.argv:
+                  at = sys.argv.index('--inside')
+                  os.environ['FV_SOURCE'] = sys.argv[at + 1]
+                  sys.path.insert(0, sys.argv[at + 1])
+                  unittest.main(argv=[sys.argv[0], '-v', sys.argv[at + 2]])
+              results, foreign = {}, {NAME: OTHER, **MORE}
+              if os.name == 'nt':
+                  import winreg
+                  with registry(winreg.HKEY_CURRENT_USER, 'Environment', foreign, winreg.REG_SZ):
+                      results['foreign settings of the account'] = inside('ForeignSettings')
+                  for value in (1, 0):
+                      with registry(winreg.HKEY_LOCAL_MACHINE, LONG, dict(LongPathsEnabled=value), winreg.REG_DWORD):
+                          results['long path, LongPathsEnabled=%d' % value] = inside('LongPath')
+              else:
+                  results['foreign settings'] = inside('ForeignSettings', **foreign)
+                  results['long path'] = inside('LongPath')
+              for name, code in results.items():
+                  print('%s  %s' % ('FAIL' if code else 'PASS', name), flush=True)
+              sys.exit(any(results.values()))
+
+
+          if __name__ == '__main__':
+              main()
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'own_cache_check.py') -Encoding utf8
+          $env:FV_SOURCE = $env:GITHUB_WORKSPACE
+          python -B (Join-Path $env:RUNNER_TEMP 'own_cache_check.py') -v
           exit $LASTEXITCODE
 
   windows-folder-owner:
@@ -1445,7 +1653,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        from: [v0.6.17, v0.6.18, v0.7.3, v0.7.4]
+        from: [v0.6.17, v0.6.18, v0.7.3, v0.7.4, v0.7.5]
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -1728,7 +1936,7 @@ jobs:
           exit $LASTEXITCODE
       - name: The small update, made here, in place of the whole launcher
         # Decides only whether the small update is offered (read its log before that); the stage goes on without it.
-        if: matrix.from == 'v0.7.4' && !cancelled()
+        if: matrix.from == 'v0.7.5' && !cancelled()
         continue-on-error: true
         shell: pwsh
         timeout-minutes: 8
@@ -2101,7 +2309,7 @@ jobs:
           ver() { /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$1/Contents/Info.plist" 2>/dev/null; }
           count() { pgrep -f "$1/Contents/MacOS/" | wc -l | tr -d ' '; }
           stop() { for p in $(pgrep -f "$1/Contents/MacOS/"); do kill "$p" 2>/dev/null; done; }
-          for v in v0.6.17 v0.6.18 v0.7.3 v0.7.4; do
+          for v in v0.6.17 v0.6.18 v0.7.3 v0.7.4 v0.7.5; do
             W="$WORK/$v"; APP="$W/FreeVideo.app"; U="$W/home/updates/x"; mkdir -p "$U" "$W/docs" "$W/mnt" "$W/old"
             gh release download $v -R FlashML-org/FreeVideo -p FreeVideo-Mac-arm64.dmg -p SHA256SUMS.txt -D "$W/old"
             want=$(awk '$2 ~ /FreeVideo-Mac-arm64.dmg$/ {print $1}' "$W/old/SHA256SUMS.txt"); have=$(shasum -a 256 "$W/old/FreeVideo-Mac-arm64.dmg" | cut -c1-64)

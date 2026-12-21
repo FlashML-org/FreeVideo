@@ -6,10 +6,12 @@
     done = fv.wait(shot['id'])                      # {'status': 'succeeded', 'result': {'video': {...}}}
 """
 import base64
+import http.client
 import json
 import ipaddress
 import os
 from pathlib import Path
+import socket
 import threading
 import time
 import urllib.error
@@ -103,8 +105,32 @@ class CredentialRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def controlled_opener():
-    return urllib.request.build_opener(LocalProxyHandler(), CredentialRedirect())
+class HeldHandler(urllib.request.HTTPHandler):
+    """Keeps the connection each thread asks on, so that another thread can hang up a wait nobody wants any more."""
+    def __init__(self):
+        super().__init__()
+        self.held = {}
+
+    def http_open(self, req):
+        def connection(host, **options):
+            made = self.held[threading.get_ident()] = http.client.HTTPConnection(host, **options)
+            return made
+        try:
+            return self.do_open(connection, req)
+        finally:
+            self.held.pop(threading.get_ident(), None)
+
+    def hang_up(self, thread):
+        sock = getattr(self.held.get(thread), 'sock', None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass        # it has just ended by itself
+
+
+def controlled_opener(*handlers):
+    return urllib.request.build_opener(LocalProxyHandler(), CredentialRedirect(), *handlers)
 
 
 class Client:
@@ -117,7 +143,8 @@ class Client:
         except (OSError, ValueError):
             pass
         self.url = endpoint_url(url or os.environ.get('FREEVIDEO_URL') or (endpoint.get('url') if isinstance(endpoint, dict) else None) or 'http://127.0.0.1:8188')
-        self.opener = controlled_opener()
+        self.calls = HeldHandler()
+        self.opener = controlled_opener(self.calls)
         if token is None:
             try:
                 token = (root / 'agent' / 'token').read_text(encoding='ascii').strip()

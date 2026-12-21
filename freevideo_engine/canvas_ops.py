@@ -104,16 +104,38 @@ def overlaps(a, b, gap=0):
             and a['y'] < b['y'] + b['h'] + gap and b['y'] < a['y'] + a['h'] + gap)
 
 
+def below_the_others(document, size, anchor):
+    """The place for a card made from `anchor` where others made from it stand near its right: on their left edge, under the
+    lowest of them; None without any, or when something lies there."""
+    made = {link['to']['card'] for link in document.get('links', {}).values() if link['from']['card'] == anchor and link.get('use') != 'continue'}
+    source = card_box(document['cards'][anchor])
+    edge = source['x'] + source['w']
+    boxes = [box for box in (card_box(document['cards'][card]) for card in made if card in document['cards']) if edge <= box['x'] <= edge + 2 * LAID_ACROSS]
+    if not boxes:
+        return None
+    column = max(boxes, key=lambda box: (sum(other['x'] == box['x'] for other in boxes), -box['x']))
+    lowest = max((box for box in boxes if box['x'] == column['x']), key=lambda box: box['y'] + box['h'])
+    place = dict(x=lowest['x'], y=lowest['y'] + lowest['h'] + LAID_DOWN, **size)
+    return None if any(overlaps(place, card_box(card), GAP - 1) for card in document['cards'].values()) else place
+
+
 def free_place(document, size, anchor=None):
     """A rectangle of `size` that covers no card: right of `anchor` (a card id) when given, else right of the
-    newest card, moving down the column until it is clear. Cards are where the page draws them (canvas_box), whatever
+    newest card, moving down until it is clear, on the left edge of the card that stands in its way. Cards are where the page draws them (canvas_box), whatever
     width and height they store."""
     cards = document['cards']
     rects = [card_box(card) for card in cards.values()]
     if not rects:
         return dict(x=0, y=0, **size)
     base = card_box(cards[anchor]) if anchor in cards else rects[-1]
-    place = dict(x=base['x'] + base['w'] + BESIDE, y=base['y'], **size)
+    beside = below_the_others(document, size, anchor) if anchor in cards else None
+    if beside is not None:
+        return beside
+    edge = base['x'] + base['w']
+    place = dict(x=edge + (BESIDE if anchor in cards else GAP), y=base['y'], **size)      # no link runs to the newest card
+    column = [r['x'] for r in rects if r['x'] >= edge + GAP and overlaps(place, r, GAP - 1)]
+    if column:
+        place['x'] = min(column)
     # Each step moves below at least one more rectangle, so the walk ends within len(rects) steps.
     for _ in range(len(rects) + 1):
         hit = [r for r in rects if overlaps(place, r, GAP - 1)]
@@ -173,7 +195,7 @@ def lay_out(document, rows):
     there = [source for _, _, sources in rows for source, _ in sources if source in document['cards']]
     anchor = max(there, key=lambda card: card_box(document['cards'][card])['x'] + card_box(document['cards'][card])['w']) if there else None
     at = free_place(document, whole, anchor)
-    if anchor:                                      # about the middle of what it is made from, where that is free
+    if anchor and below_the_others(document, whole, anchor) is None:     # about the middle of what it is made from, where that is free
         box = card_box(document['cards'][anchor])
         middle = dict(at, x=box['x'] + box['w'] + LAID_ACROSS, y=box['y'] + box['h'] / 2 + top)
         if not any(overlaps(middle, card_box(card), GAP - 1) for card in document['cards'].values()):
@@ -189,6 +211,32 @@ def shared(canvases):
         from . import canvas_proposals
         found = canvases.ops = CanvasOps(canvases, presence=canvas_proposals.Presence())
     return found
+
+
+def rewrite_of(card):
+    """The object ref of the job writing a prompt enhance card's words now, or None."""
+    state = (card.get('settings') or {}).get('enhance')
+    job = state.get('job') if isinstance(state, dict) else None
+    return 'job:' + job if isinstance(job, str) else None
+
+
+def by_hand(document, operations):
+    """The operations with words written straight into a prompt enhance card marked as written by hand (settings.enhance.
+    edited), as the page marks them: the next run keeps them and writes nothing over them."""
+    marked = []
+    for operation in operations:
+        kind = operation.get('op') if isinstance(operation, dict) else None
+        fields = operation.get('card' if kind == 'add' else 'set') if kind in ('add', 'update') else None
+        now = document['cards'].get(operation.get('id')) if kind == 'update' and isinstance(operation.get('id'), str) else fields if kind == 'add' else None
+        if isinstance(fields, dict) and isinstance(now, dict) and now.get('type') == 'enhance' and isinstance(fields.get('text'), str) and fields['text'].strip():
+            before = now.get('settings') if isinstance(now.get('settings'), dict) else {}
+            settings = fields['settings'] if isinstance(fields.get('settings'), dict) else before
+            state = settings.get('enhance') if isinstance(settings.get('enhance'), dict) else {}
+            if kind == 'add' and not state or kind == 'update' and settings.get('enhance') == before.get('enhance') and fields['text'] != now.get('text'):
+                state = dict({name: value for name, value in state.items() if name != 'failed'}, edited=True)
+                operation = dict(operation, **{'card' if kind == 'add' else 'set': dict(fields, settings=dict(settings, enhance=state))})
+        marked.append(operation)
+    return marked
 
 
 class CanvasOps:
@@ -298,6 +346,8 @@ class CanvasOps:
             if card.get('ref'):
                 refs.add(card['ref'])
             refs.update(version['ref'] for version in card.get('versions') or () if version.get('ref'))
+            if card.get('type') == 'enhance' and rewrite_of(card):
+                refs.add(rewrite_of(card))
         if not refs:
             return {}
         try:
@@ -413,7 +463,7 @@ class CanvasOps:
         if found['revision'] != base_revision:
             error = CanvasError('stale_revision', 'The canvas changed since this change was made.', revision=found['revision'])
             raise self._with_changes(error, canvas, base_revision)
-        return self.change(canvas, base_revision, stored, build(found['document']), by=by)
+        return self.change(canvas, base_revision, stored, by_hand(found['document'], build(found['document'])), by=by)
 
     def change_worked(self, canvas, base_revision, key, operations, *, by):
         """change() for a request that may be sent again at another revision: the same `key` and operations find their
@@ -616,6 +666,8 @@ class CanvasOps:
         def build(document):
             now = (document['cards'].get(card) or {}).get('settings') if isinstance(card, str) else None
             merged = {name: value for name, value in dict(now or {}, **settings).items() if value is not None}
+            if settings.get('aspect', 'input') != 'input' or settings.get('width') or settings.get('height'):
+                merged.pop('aspect_free', None)      # a frame named here is chosen (canvas_store._chosen)
             return [dict(op='update', id=card, set=dict(fields, settings=merged))]
         try:
             if not isinstance(settings, dict):
@@ -647,7 +699,11 @@ class CanvasOps:
         document, film = self.store.get(canvas)['document'], None
         for card in document['cards'].values():
             joined = (card.get('settings') or {}).get('joined') if card['type'] == 'join' else None
-            if isinstance(joined, dict) and joined.get('card') in (answer['added'] or ()) and joined['card'] in document['cards']:
+            if not isinstance(joined, dict) or joined.get('card') not in document['cards']:
+                continue
+            versions = document['cards'][joined['card']].get('versions') or [{}]
+            # Its last version is the film: the card made again by itself is no film joined.
+            if joined['card'] in (answer['added'] or ()) or joined['card'] in (answer['ran'] or ()) and versions[-1].get('ref') == joined.get('ref'):
                 try:
                     shots = len(json.loads(joined['sources']))
                 except (KeyError, TypeError, ValueError):
@@ -1056,8 +1112,10 @@ class CanvasOps:
         views, making, ended = self._views(cards.values()), [], []
         for card in cards.values():
             states = [(views.get(version.get('ref')) or {}).get('state') for version in card.get('versions') or ()]
-            if any(state in ACTIVE for state in states):
+            if any(state in ACTIVE for state in states) or card['type'] == 'enhance' and (views.get(rewrite_of(card)) or {}).get('state') in ACTIVE:
                 making.append(card['id'])
+            elif card['type'] == 'enhance' and ((card.get('settings') or {}).get('enhance') or {}).get('failed'):
+                ended.append(dict(card=card['id'], state='failed'))
             elif states and states[-1] in ('failed', 'cancelled'):
                 ended.append(dict(card=card['id'], state=states[-1]))
         making += [row['card'] for row in joins if row['state'] in ('waiting', 'running')]

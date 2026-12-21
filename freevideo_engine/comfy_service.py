@@ -316,9 +316,11 @@ def _check_from_network_address(scheme, port, secret):
 SERVICE_ROUTE = '/freevideo/service'
 
 
-def check_proxy(proxy, *, scheme, port, secret, timeout=30):
+def check_proxy(proxy, *, scheme, port, secret, timeout=30, listen='0.0.0.0'):
     """Refuse to serve unless requests without the token are turned away."""
-    base = '%s://127.0.0.1:%d' % (scheme, port)
+    # One address of this computer answers there only, not on 127.0.0.1.
+    asked = {'0.0.0.0': '127.0.0.1', '': '127.0.0.1', '::': '::1'}.get(listen, listen)
+    base = '%s://%s:%d' % (scheme, '[%s]' % asked if ':' in asked else asked, port)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if proxy.poll() is not None:
@@ -362,10 +364,11 @@ def serve(root, *, port=DEFAULT_PORT, listen='127.0.0.1', tls=None):
             controller = Controller(Path(record['source']))
             hop_secret = secrets.token_urlsafe(32) if proxied else None
             if proxied:
-                from .proxy_identity import ENV
-                from .comfy_launcher_runtime import isolated_environment
+                from .proxy_identity import ENV, NETWORK_RUN
+                from .comfy_launcher_runtime import address, isolated_environment
+                outward = address(listen, port).replace('http:', 'https:' if tls else 'http:', 1)
                 controller.child_environment = lambda: dict(
-                    isolated_environment(record['engine'], record['source']), **{ENV: hop_secret})
+                    isolated_environment(record['engine'], record['source']), **{ENV: hop_secret, NETWORK_RUN: outward})
             controller.move_when_taken = False  # Serve the port that was asked for, or say it is taken.
             for name in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
                 previous[name] = signal.signal(name, lambda *_: (stopping.set(), controller.cancelled.set()))
@@ -396,7 +399,7 @@ def serve(root, *, port=DEFAULT_PORT, listen='127.0.0.1', tls=None):
                 scheme = 'https' if tls else 'http'
                 proxy = start_proxy(record, listen=listen, port=port, upstream=local,
                                     token_file=folder(root) / TOKEN, tls=tls, hop_secret=hop_secret)
-                check_proxy(proxy, scheme=scheme, port=port, secret=secret)
+                check_proxy(proxy, scheme=scheme, port=port, secret=secret, listen=listen)
                 state.update(access=dict(scheme=scheme, port=port))
             save(state_file, dict(state, status='open'))
             while not stopping.wait(1):

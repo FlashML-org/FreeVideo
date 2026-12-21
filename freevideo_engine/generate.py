@@ -1004,8 +1004,11 @@ def _run(args):
     elif args.prompt_file:
         shutil.copyfile(args.prompt_file, artifacts / 'prompt.txt')
     repo = Path(__file__).resolve().parents[1]
+    from .triton_compat import settings_left_out
+    left_out = settings_left_out()
     report = {'profile': profile, 'seed': args.seed, 'success': False, 'geometry': canvas,
               **({'output_size': output_size} if output_size else {}),
+              **({'settings_left_out': left_out} if left_out else {}),
               'resource_planning': planning,
               'artifacts': str(artifacts),
               'idle_resources': dict(automatic=not bool(args.profile), system=hardware.system,
@@ -1213,7 +1216,16 @@ def _run(args):
                 if getattr(args, 'cache', None):
                     encoding.update(request_fields(args.cache, profile['engine'],
                                                    budget_is_estimate=ram_budget_is_estimate(args)))
-                conditioning_key = cache_key(encoding['prompt'], media, canvas)
+                first_pass = None
+                if media.get('first') or media.get('last'):
+                    from .keyframes import first_pass_size
+                    from .two_pass import plan as plan_first_pass
+                    first_pass = first_pass_size(plan_first_pass(
+                        canvas, two_pass, task_for(media), base_steps=base_steps, refine_steps=refine_steps,
+                        staged=bool(preview), scale=upscale_factor(args)))
+                    if first_pass:
+                        encoding['first_pass'] = first_pass
+                conditioning_key = cache_key(encoding['prompt'], media, canvas, first_pass)
                 encode_request = temporary / 'encode.json'
                 stopped = None
                 if resuming and not media:
@@ -1706,6 +1718,9 @@ def _run(args):
                 return str(retained)
             take_off = []
             def retry(index, row, selected, decision):
+                if decision.get('kernels_renewed'):
+                    from .triton_compat import renew_for_retry
+                    renew_for_retry(engine_env)
                 if decision.get('memory_take_off') and not take_off:
                     # Planned without taking for the rest of this request: the retry's budgets (forecast) too.
                     from .policy import memory_take_off

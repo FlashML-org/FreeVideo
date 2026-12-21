@@ -515,8 +515,13 @@ def load_model(folder, torch, stats, checkpoint):
     return model, device
 
 
-def generate(torch, model, inputs, max_new_tokens, started, on_token, stop=None):
-    """Greedy decoding; on_token(timing) sees first-output and decode speed, and stop(ids) may end it early."""
+# How far a rewrite asked for again may leave the first one: a little cooler than the model's own .7, which once put a
+# spoken line on the screen in thirty.
+VARIED = dict(do_sample=True, temperature=.5, top_p=.8, top_k=20)
+
+
+def generate(torch, model, inputs, max_new_tokens, started, on_token, stop=None, variation=None):
+    """Greedy decoding, or with `variation` another wording, the same for the same number; on_token(timing) sees first-output and decode speed, and stop(ids) may end it early."""
     from transformers import StoppingCriteria, StoppingCriteriaList
     prompt = inputs.input_ids.shape[-1]
     timing = {}
@@ -539,8 +544,11 @@ def generate(torch, model, inputs, max_new_tokens, started, on_token, stop=None)
                           decode_tokens_per_second=(tokens - 1) / (now - self.first) if now > self.first else None)
             on_token(timing)
             return bool(stop is not None and tokens % 16 == 0 and stop(input_ids[0, prompt:]))
+    if variation is not None:
+        torch.manual_seed(variation)
     with torch.inference_mode():
-        output = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False, use_cache=True,
+        output = model.generate(**inputs, max_new_tokens=max_new_tokens, use_cache=True,
+                                **(dict(do_sample=False) if variation is None else VARIED),
                                 stopping_criteria=StoppingCriteriaList([Progress()]))
     return output[0, prompt:], timing
 
@@ -586,8 +594,8 @@ def run_mode(folder, value, stats):
 
 def image(folder, value, stats):
     """One rewritten picture prompt, with the reference pictures in view; text leaves only via stdout."""
-    from .rules import (IMAGE_INPUT_TOKENS, IMAGE_OUTPUT_TOKENS, ContextLength, InvalidOutput, image_caption_added,
-                        image_instruction, image_picture_text, image_style, image_tokens, image_user_text)
+    from .rules import (IMAGE_INPUT_TOKENS, IMAGE_OUTPUT_TOKENS, ContextLength, InvalidOutput, ended_caption, facts_retry, image_caption_added,
+                        image_instruction, image_picture_text, image_style, image_tokens, image_user_text, lost_facts, notes_left)
     limit = IMAGE_OUTPUT_TOKENS
     stats.update(stage='imports', pid=os.getpid(), image_count=len(value['media']), mode='image', answer_tokens=limit,
                  image_style=image_style(value), dtype='bfloat16', attention='sdpa', kv_cache='dynamic',
@@ -620,23 +628,47 @@ def image(folder, value, stats):
         if time.monotonic() - shown[0] > .5:
             checkpoint('decode', 'rewriting')
             shown[0] = time.monotonic()
-    ids, _ = generate(torch, model, inputs.to(device), limit, loaded, on_token)
-    stats.update(rewrite_seconds=time.monotonic() - loaded, output_tokens=len(ids))
-    checkpoint('validate', 'rewriting')
-    text = processor.decode(ids, skip_special_tokens=True)
-    if len(ids) >= limit:
-        # The reply filled the output allowance: an output check, not a prompt that is too long.
-        error = InvalidOutput('output_token_limit', text, value)
-        stats.setdefault('output_rejections', []).append(error.details)
-        raise error
-    try:
-        caption, added = image_caption_added(text, value)
-        if added:
-            stats['references_added'] = added
-    except ValueError as error:
-        if hasattr(error, 'details'):
+    def draft(asked, variation):
+        ids, _ = generate(torch, model, asked.to(device), limit, loaded, on_token, **({} if variation is None else dict(variation=variation)))
+        stats.update(rewrite_seconds=time.monotonic() - loaded, output_tokens=len(ids))
+        checkpoint('validate', 'rewriting')
+        text = processor.decode(ids, skip_special_tokens=True)
+        cut = ended_caption(text) if len(ids) >= limit else None
+        if cut is not None:
+            text, stats['caption_cut'] = cut, True
+        elif len(ids) >= limit:
+            # The reply filled the output allowance: an output check, not a prompt that is too long.
+            error = InvalidOutput('output_token_limit', text, value)
             stats.setdefault('output_rejections', []).append(error.details)
-        raise
+            raise error
+        try:
+            caption, added = image_caption_added(text, value)
+            if added:
+                stats['references_added'] = added
+            else:
+                stats.pop('references_added', None)
+        except ValueError as error:
+            if hasattr(error, 'details'):
+                stats.setdefault('output_rejections', []).append(error.details)
+            raise
+        return caption, text
+    def write(variation):
+        caption, text = draft(inputs, variation)
+        facts = lost_facts(caption, value['text']) if image_style(value) != 'qwen-zh' else []
+        if facts:
+            again = tokenize(processor, messages + [{'role': 'assistant', 'content': [{'type': 'text', 'text': text}]},
+                                                    {'role': 'user', 'content': [{'type': 'text', 'text': facts_retry(facts)}]}],
+                             image_tokens(len(value['media'])) * 32 * 32)
+            if retry_allowed(again.input_ids.shape[-1], stats):
+                stats['facts_retry'] = [row['kind'] for row in facts]
+                try:
+                    second, _ = draft(again, None)
+                    if len(lost_facts(second, value['text'])) < len(facts) and not notes_left(caption, second):
+                        caption = second
+                except InvalidOutput:
+                    pass        # the first one stands
+        return caption if image_style(value) == 'qwen-zh' else own_words(caption, value, stats)
+    caption = varied(write, value, stats)
     stats['stage'] = 'complete'
     emit(phase='complete', text=caption, diagnostics=dict(stats))
 
@@ -739,6 +771,29 @@ def validate_rewrite(text, value, stats, retried=False):
         raise
 
 
+def own_words(text, value, stats):
+    """The rewrite, or the user's own text when even the corrected one names something else than they did."""
+    from .rules import InvalidOutput, lost_facts
+    if not any(row['kind'] == 'subject' for row in lost_facts(text, value['text'])):
+        return text
+    stats.setdefault('output_rejections', []).append(dict(InvalidOutput('subject_lost', text, value).details, retried=bool(stats.get('facts_retry'))))
+    stats['subject_kept_original'] = True
+    return value['text']
+
+
+def varied(write, value, stats):
+    """write(value's variation); one that came out unusable is written as the first time, so asking again never ends in a
+    failure that the first time had not."""
+    from .rules import InvalidOutput
+    if value.get('variation') is not None:
+        try:
+            return write(value['variation'])
+        except InvalidOutput:
+            for name in ('dialogue_retry', 'media_retry', 'picture_retry', 'timestamp_retry', 'left_words_retry', 'facts_retry', 'subject_kept_original'):
+                stats.pop(name, None)       # of the one not used
+    return write(None)
+
+
 def rewrite(folder, value, stats):
     stats.update(stage='imports', pid=os.getpid(), image_count=len(value['media']),
                  mode=value['mode'], dtype='bfloat16', attention='sdpa', kv_cache='dynamic',
@@ -746,7 +801,7 @@ def rewrite(folder, value, stats):
                  persistent_model=False)
     torch, checkpoint = begin(stats)
     from transformers import AutoProcessor
-    from .rules import DIALOGUE_RETRY, TIMESTAMP_RETRY, TIMING_RETRY, ContextLength, InvalidOutput, add_references, fit_time_points, instruction, label, language, lost_marks, missing_lines, user_text
+    from .rules import DIALOGUE_RETRY, TIMESTAMP_RETRY, TIMING_RETRY, ContextLength, InvalidOutput, LEFT_WORDS_RETRY, add_references, facts_retry, fit_time_points, instruction, label, language, left_words, lost_facts, lost_marks, lost_writing, missing_lines, notes_left, user_text, words_corrected
     checkpoint('preprocess')
     preparing = time.monotonic()
     processor = AutoProcessor.from_pretrained(folder, local_files_only=True, trust_remote_code=False)
@@ -783,111 +838,131 @@ def rewrite(folder, value, stats):
         if time.monotonic() - shown[0] > .5:
             checkpoint('decode', 'rewriting')
             shown[0] = time.monotonic()
-    ids, _ = generate(torch, model, inputs, 1800, loaded, on_token)
-    stats.update(rewrite_seconds=time.monotonic() - loaded, output_tokens=len(ids))
-    checkpoint('validate', 'rewriting')
-    text = processor.decode(ids, skip_special_tokens=True)
-    if len(ids) >= 1800:
-        # The draft filled the output allowance: an output check, not a prompt that is too long.
-        error = InvalidOutput('output_token_limit', text, value)
-        stats.setdefault('output_rejections', []).append(error.details)
-        raise error
-    missing, marks = missing_lines(text, value['text']), lost_marks(text, value['text'])
-    rewritten, rejected = None, None
-    references, late, last = [], False, text
-    try:
-        rewritten = validate_rewrite(text, value, stats)
-    except InvalidOutput as error:
-        rejected = error
-        if error.details['condition'] == 'missing_picture_reference':
-            references = error.details['missing_references']
-        late = error.details['condition'] == 'timestamp_not_before_duration'
-        if late:
-            # Time points are checked first; ask for any media reference the draft also left out.
-            references = error.details['missing_references']
-    if missing or marks or references or late:
-        # Every correction shares one turn and the existing context/cache allowance.
-        correction = ''
-        if references:
-            labels = ', '.join(references)
-            correction = (f'Your rewrite omitted these required media references: {labels}. '
-                          'Preserve all existing content and add each missing reference where it belongs. '
-                          'Return the complete prompt in the same required section format.\n')
-        if late:
-            correction += TIMESTAMP_RETRY % ((value['seconds'],) * 3)
-        if missing:
-            correction += DIALOGUE_RETRY + '\n'.join('- [%s] %s' % (language(line, value['text']), line)
-                                                    for line in missing) + '\n'
-        if marks:
-            correction += TIMING_RETRY + ', '.join(marks) + '\n'
-        retry = messages + [{'role': 'assistant', 'content': text}, {'role': 'user', 'content': correction}]
-        retry_inputs = tokenize(processor, retry, **shrunk)
-        if retry_allowed(retry_inputs.input_ids.shape[-1], stats):
-            again, _ = generate(torch, model, retry_inputs.to(device), 1800, time.monotonic(), lambda timing: None)
-            second = processor.decode(again, skip_special_tokens=True)
-            # A cut-off correction is never used, not even to scale: fall back to the first draft.
-            last = second if len(again) < 1800 else text
-            stats.update(retry_output_tokens=len(again), rewrite_seconds=time.monotonic() - loaded)
-            if missing or marks:
-                stats['dialogue_retry'] = True
+    def write(variation):
+        ids, _ = generate(torch, model, inputs, 1800, loaded, on_token, **({} if variation is None else dict(variation=variation)))
+        stats.update(rewrite_seconds=time.monotonic() - loaded, output_tokens=len(ids))
+        checkpoint('validate', 'rewriting')
+        text = processor.decode(ids, skip_special_tokens=True)
+        if len(ids) >= 1800:
+            # The draft filled the output allowance: an output check, not a prompt that is too long.
+            error = InvalidOutput('output_token_limit', text, value)
+            stats.setdefault('output_rejections', []).append(error.details)
+            raise error
+        def mended(second):
+            now = len(lost_facts(second, value['text']))
+            if facts and notes_left(text, second):
+                return False
+            return (words_corrected(text, second, value['text']) and now <= len(facts)
+                    or now < len(facts) and len(left_words(second, value['text'])) <= len(left) and not lost_writing(text, second, value['text']))
+        missing, marks = missing_lines(text, value['text']), lost_marks(text, value['text'])
+        rewritten, rejected = None, None
+        references, late, last = [], False, text
+        try:
+            rewritten = validate_rewrite(text, value, stats)
+        except InvalidOutput as error:
+            rejected = error
+            if error.details['condition'] == 'missing_picture_reference':
+                references = error.details['missing_references']
+            late = error.details['condition'] == 'timestamp_not_before_duration'
             if late:
-                stats['timestamp_retry'] = True
+                # Time points are checked first; ask for any media reference the draft also left out.
+                references = error.details['missing_references']
+        left, facts = left_words(text, value['text']), lost_facts(text, value['text'])
+        if missing or marks or references or late or left or facts:
+            # Every correction shares one turn and the existing context/cache allowance.
+            correction = ''
             if references:
-                stats['media_retry'] = True
-                if any(each.startswith('<Picture ') for each in references):
-                    stats['picture_retry'] = True  # Retain the existing image diagnostic.
-            try:
-                candidate = validate_rewrite(second, value, stats, retried=True)
-                if (references or late) and len(again) >= 1800:
-                    error = InvalidOutput('output_token_limit', second, value)
-                    error.details['retried'] = True
-                    stats['output_rejections'].append(error.details)
-                    raise error
-                if len(again) < 1800 and (references or late or len(missing_lines(second, value['text'])) + len(lost_marks(second, value['text'])) < len(missing) + len(marks)):
-                    rewritten = candidate
-            except InvalidOutput as error:
-                if references and not late:
-                    rejected = error  # Reported if the labels cannot be added below either.
-        elif late or references:
-            skipped = stats.get('dialogue_retry_skipped', 'context_length')
+                labels = ', '.join(references)
+                correction = (f'Your rewrite omitted these required media references: {labels}. '
+                              'Preserve all existing content and add each missing reference where it belongs. '
+                              'Return the complete prompt in the same required section format.\n')
             if late:
-                stats['timestamp_retry_skipped'] = skipped
-            if references:
-                stats['media_retry_skipped'] = skipped
-                if any(each.startswith('<Picture ') for each in references):
-                    stats['picture_retry_skipped'] = skipped
-    if rewritten is None and late:
-        # Still late after the correction (or no room for one): scale the time points, change nothing else.
-        for each in dict.fromkeys((last, text)):
-            try:
-                rewritten = validate_rewrite(fit_time_points(each, value['seconds']), value, stats,
-                                             retried=bool(stats.get('timestamp_retry')))
-            except InvalidOutput:
-                continue
-            stats['timestamp_rescaled'] = True
-            break
-    if rewritten is None and references and not late:
-        # Still without a media label after the correction (or no room for one, or a correction that came back broken
-        # or cut off): the label goes into a short sentence at the end of the scene instead of failing the rewrite.
-        for each in dict.fromkeys((last, text)):
-            added, labels = add_references(each, value)
-            if not labels:
-                continue
-            try:
-                rewritten = validate_rewrite(added, value, stats, retried=bool(stats.get('media_retry')))
-            except InvalidOutput:
-                continue
-            stats['references_added'] = labels
-            break
-    if rewritten is None:
-        rejected.details = dict(rejected.details, retried=bool(stats.get('media_retry') or stats.get('dialogue_retry') or stats.get('timestamp_retry')))
-        raise rejected
-    if lost_marks(rewritten, value['text']):
-        # Fixed times that survive neither pass (#1530): the person's own text, already in timed notation, is kept as the
-        # result rather than failing, and the page says why (diagnostics timing_kept_original).
-        stats.setdefault('output_rejections', []).append(dict(InvalidOutput('timing_lost', rewritten, value).details, retried=True))
-        stats['timing_kept_original'] = True
-        rewritten = value['text']
+                correction += TIMESTAMP_RETRY % ((value['seconds'],) * 3)
+            if missing:
+                correction += DIALOGUE_RETRY + '\n'.join('- [%s] %s' % (language(line, value['text']), line)
+                                                        for line in missing) + '\n'
+            if marks:
+                correction += TIMING_RETRY + ', '.join(marks) + '\n'
+            if left:
+                correction += LEFT_WORDS_RETRY % ', '.join(left) + '\n'
+            if facts:
+                correction += facts_retry(facts) + '\n'
+            retry = messages + [{'role': 'assistant', 'content': text}, {'role': 'user', 'content': correction}]
+            retry_inputs = tokenize(processor, retry, **shrunk)
+            if retry_allowed(retry_inputs.input_ids.shape[-1], stats):
+                again, _ = generate(torch, model, retry_inputs.to(device), 1800, time.monotonic(), lambda timing: None)
+                second = processor.decode(again, skip_special_tokens=True)
+                # A cut-off correction is never used, not even to scale: fall back to the first draft.
+                last = second if len(again) < 1800 else text
+                stats.update(retry_output_tokens=len(again), rewrite_seconds=time.monotonic() - loaded)
+                if missing or marks:
+                    stats['dialogue_retry'] = True
+                if late:
+                    stats['timestamp_retry'] = True
+                if left:
+                    stats['left_words_retry'] = True
+                if facts:
+                    stats['facts_retry'] = [row['kind'] for row in facts]
+                if references:
+                    stats['media_retry'] = True
+                    if any(each.startswith('<Picture ') for each in references):
+                        stats['picture_retry'] = True  # Retain the existing image diagnostic.
+                try:
+                    candidate = validate_rewrite(second, value, stats, retried=True)
+                    if (references or late) and len(again) >= 1800:
+                        error = InvalidOutput('output_token_limit', second, value)
+                        error.details['retried'] = True
+                        stats['output_rejections'].append(error.details)
+                        raise error
+                    lost = len(missing_lines(second, value['text'])) + len(lost_marks(second, value['text']))
+                    if len(again) < 1800 and (references or late or lost < len(missing) + len(marks)
+                                              or lost == len(missing) + len(marks) and mended(second)):
+                        rewritten = candidate
+                except InvalidOutput as error:
+                    if references and not late:
+                        rejected = error  # Reported if the labels cannot be added below either.
+            elif late or references:
+                skipped = stats.get('dialogue_retry_skipped', 'context_length')
+                if late:
+                    stats['timestamp_retry_skipped'] = skipped
+                if references:
+                    stats['media_retry_skipped'] = skipped
+                    if any(each.startswith('<Picture ') for each in references):
+                        stats['picture_retry_skipped'] = skipped
+        if rewritten is None and late:
+            # Still late after the correction (or no room for one): scale the time points, change nothing else.
+            for each in dict.fromkeys((last, text)):
+                try:
+                    rewritten = validate_rewrite(fit_time_points(each, value['seconds']), value, stats,
+                                                 retried=bool(stats.get('timestamp_retry')))
+                except InvalidOutput:
+                    continue
+                stats['timestamp_rescaled'] = True
+                break
+        if rewritten is None and references and not late:
+            # Still without a media label after the correction (or no room for one, or a correction that came back broken
+            # or cut off): the label goes into a short sentence at the end of the scene instead of failing the rewrite.
+            for each in dict.fromkeys((last, text)):
+                added, labels = add_references(each, value)
+                if not labels:
+                    continue
+                try:
+                    rewritten = validate_rewrite(added, value, stats, retried=bool(stats.get('media_retry')))
+                except InvalidOutput:
+                    continue
+                stats['references_added'] = labels
+                break
+        if rewritten is None:
+            rejected.details = dict(rejected.details, retried=bool(stats.get('media_retry') or stats.get('dialogue_retry') or stats.get('timestamp_retry')))
+            raise rejected
+        if lost_marks(rewritten, value['text']):
+            # Fixed times that survive neither pass (#1530): the person's own text, already in timed notation, is kept as the
+            # result rather than failing, and the page says why (diagnostics timing_kept_original).
+            stats.setdefault('output_rejections', []).append(dict(InvalidOutput('timing_lost', rewritten, value).details, retried=True))
+            stats['timing_kept_original'] = True
+            rewritten = value['text']
+        return own_words(rewritten, value, stats)
+    rewritten = varied(write, value, stats)
     stats['stage'] = 'complete'
     emit(phase='complete', text=rewritten, diagnostics=dict(stats))
 

@@ -150,6 +150,8 @@ def _recheck(root, spec, names):
                 if row['file'] not in names:
                     continue
                 ledger = _ledger(root, spec)
+                if _receipted(root, row, ledger):
+                    continue        # renewed since the caller read the receipt: a check that has just ended did it
                 if _intact(_target(root, row), row, lambda: None):
                     _receive(root, spec, ledger, row)
                 else:

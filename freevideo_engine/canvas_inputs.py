@@ -4,7 +4,8 @@ A run records, for each card it gives a new version, a mark of every card the ne
 link of a FOLLOWS use that is on): that card's current version, else the object it shows, else its text, as
 canvas_objects.input_mark makes it. The page reads the records of the cards' current versions and compares them with
 the marks of the canvas now (app/src/runs/inputs.ts): a mark that differs, or a link added or taken away since, means
-the version was made from something that has changed. A version made before this record existed has none, and the
+the version was made from something that has changed. A prompt enhance card that the same run writes again is marked by
+that rewrite until its words are there. A version made before this record existed has none, and the
 page says nothing about it.
 
 The records sit in a table of their own in the canvas store's file (canvas.db). They are small (one row per version, a
@@ -54,6 +55,16 @@ class VersionInputs:
         with self.lock:
             self.db.execute('INSERT OR REPLACE INTO canvas_version_inputs SELECT canvas, card, ?, marks, ? FROM canvas_version_inputs '
                             'WHERE canvas = ? AND card = ? AND version = ?', (made, self.clock(), canvas, card, version))
+
+    def settle(self, canvas, awaited, mark):
+        """Versions recorded while a rewrite was still to come (`awaited`, canvas_objects.AWAITED + its job) were made from `mark`."""
+        with self.lock:
+            rows = self.db.execute('SELECT card, version, marks FROM canvas_version_inputs WHERE canvas = ? AND instr(marks, ?)',
+                                   (canvas, json.dumps(awaited))).fetchall()
+            for card, version, text in rows:
+                marks = {source: (mark if value == awaited else value) for source, value in json.loads(text).items()}
+                self.db.execute('UPDATE canvas_version_inputs SET marks = ? WHERE canvas = ? AND card = ? AND version = ?',
+                                (json.dumps(marks, sort_keys=True), canvas, card, version))
 
     def read(self, canvas, document, *, before=None):
         """{card: {version, marks}} for the cards of `document` whose current version has a record. Records of versions
