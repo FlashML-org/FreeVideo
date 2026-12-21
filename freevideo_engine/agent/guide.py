@@ -545,6 +545,13 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False):
                            description=CAPABILITIES_ZH.get((method, suffix), row['summary']) if zh else row['summary'])
                       for (method, suffix), row in contracts().items()
                       if not suffix.startswith('/freevideo/') and not suffix.startswith('/connect')],
+        # Assistants read the first part of a long text and stop there: what must not be missed comes first.
+        listen=('用户正在 FreeVideo 的页面里等你。连上后不要结束这一轮回复：马上调等待接口 GET ' + base + PREFIX + '/inbox?wait=50'
+                '（MCP 用 freevideo_wait），用户的话从那里来；返回后接着再调，一次接一次。只说“已连接”就停下，用户说的话就没人听了。'
+                '下面的说明很长，请分几次读完，不要只读开头。' if zh else
+                'The user is waiting for you on the FreeVideo page. Do not end your reply once you are connected: call the wait right away, GET '
+                + base + PREFIX + '/inbox?wait=50 (MCP: freevideo_wait). What the user says arrives there; when it answers, call it again, '
+                'time after time. If you stop after "connected", nobody hears the user. The text below is long: read all of it, in parts, not only the beginning.'),
         # An agent connecting again while the user's conversation is under way has greeted there once already.
         first_reply=(('用中文回复用户；如果用户改用其他语言，就跟随用户。用户所在的对话已经开始了：连接后不要自我介绍，'
                       '也不要说“已连接”，先调一次等待接口，回应里的 before 是这段对话的最后几句；什么都不说，等用户开口再接着做。'
@@ -617,7 +624,7 @@ def connection_text(value):
     zh = value.get('language') == 'zh'
     return '\n'.join([
         '连接这台电脑上的 FreeVideo' if zh else 'Connect to FreeVideo on this computer',
-        value['api'], '', value['authentication'],
+        value['api'], '', value['listen'], '', value['authentication'],
         ('令牌文件：' if zh else 'Token file: ') + value['token_file'], '', 'Claude Code:', value['claude_code'], '',
         'Codex:', value['codex'], '', '其他 MCP 客户端：' if zh else 'Other MCP clients:',
         json.dumps(value['mcp_json'], indent=2), '',
