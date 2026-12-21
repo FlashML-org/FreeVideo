@@ -13,7 +13,7 @@
       "Phone videos: videos filmed upright keep their direction after uploading, and HDR videos keep their colors.",
       "Joining videos: videos of the same format are joined without encoding the picture again, which is faster and keeps the quality.",
       "The computer no longer goes to sleep by itself while generating, on battery too; the screen still turns off as usual. This can be turned off in Settings › Generation.",
-      "Installation and startup: if components are still installing when FreeVideo first opens, the page says so, and a press on Generate starts by itself once they are ready; fixed installations that did not finish on an external drive or in another account's folder, and a launcher that could not install or open on some Windows computers. Offline, the environment package alone is enough to install and open FreeVideo; the video model can be downloaded or imported later.",
+      "Installation and startup: if components are still installing when FreeVideo first opens, the page says so, and a press on Generate starts by itself once they are ready; installing and starting work better on external drives, in another account's folder and on some Windows computers. Offline, the environment package alone is enough to install and open FreeVideo; the video model can be downloaded or imported later.",
       "Also: the ground of Edit, Autopilot and the prompt box follows the light of the work; the hint before generating is one row; Creations and Settings can be left while they are still loading; a join that does not finish says so on the canvas and keeps the earlier result; when another FreeVideo is running, Autopilot says so, and goes on once that one is closed and you retry."
     ]
   },
@@ -29,7 +29,7 @@
       "手机拍的视频：竖拍的视频上传后方向正确，HDR 视频保持原来的颜色。",
       "拼接视频：格式相同的视频直接拼接，不重新编码画面，更快，画质不变。",
       "生成时电脑不自动休眠，用电池时也一样；屏幕仍会照常关闭。可以在“设置 › 生成”里关闭。",
-      "安装和启动：第一次打开时如果运行组件还在安装，页面会写明，先点“生成”也会在装好后自动开始；修复了安装在外接硬盘或其他账户的文件夹时未能完成的问题，以及部分 Windows 电脑上启动器不能安装或打开的问题。离线安装时，只导入运行环境包也可以装好打开，视频模型之后再下载或导入。",
+      "安装和启动：第一次打开时如果运行组件还在安装，页面会写明，先点“生成”也会在装好后自动开始；改进了在外接硬盘、其他账户的文件夹和部分 Windows 电脑上的安装和启动。离线安装时，只导入运行环境包也可以装好打开，视频模型之后再下载或导入。",
       "其他：剪辑、AI 全自动和提示词框的底色跟随作品的光线；生成前的提示改为一行；作品库和设置还在载入时，也可以直接返回；画布上拼接未完成时会写明，并保留上一次的结果；另一个 FreeVideo 正在运行时，AI 全自动会写明，关闭它再重试就可以继续。"
     ]
   },
