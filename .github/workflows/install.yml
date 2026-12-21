@@ -595,6 +595,148 @@ jobs:
           python -B (Join-Path $env:RUNNER_TEMP 'packages.py') $env:GITHUB_WORKSPACE (Join-Path $env:RUNNER_TEMP 'packages')
           exit $LASTEXITCODE
 
+  windows-video-join:
+    # A stage run's check on Windows: videos of other shapes join into one, with the versions setup installs there. Its
+    # result is read before the release is promoted; it does not stop the stage.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: installation
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Tall, wide, square and phone videos in one
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          @'
+          """Release check: videos of other shapes join into one, as the canvas and the library join them.
+
+              python join.py <FreeVideo source> <work folder>
+          """
+          import struct, sys, traceback
+          from pathlib import Path
+          sys.path.insert(0, sys.argv[1])
+          import av
+          import numpy as np
+          from freevideo_engine import video_concat
+
+          root = Path(sys.argv[2]).resolve() / 'Free Video \u4e2d\u6587 (1)'
+          failed = []
+
+
+          def check(name, good, *facts):
+              print('PASS' if good else 'FAIL', name, *([] if good else [str(fact)[-1500:] for fact in facts]), flush=True)
+              if not good:
+                  failed.append(name)
+
+
+          def clip(number, size, tone):
+              path = root / 'input' / 'freevideo' / ('%032x' % number) / 'media.mp4'
+              path.parent.mkdir(parents=True)
+              with av.open(str(path), 'w', format='mp4') as output:
+                  video = output.add_stream('libx264', rate=24)
+                  video.width, video.height, video.pix_fmt = *size, 'yuv420p'
+                  for _ in range(4):
+                      output.mux(video.encode(av.VideoFrame.from_ndarray(np.full((size[1], size[0], 3), tone, np.uint8), format='rgb24')))
+                  output.mux(video.encode(None))
+              return dict(upload=path.relative_to(root / 'input').as_posix())
+
+
+          PAIRS = [((768, 1344), (1344, 768)), ((1344, 768), (768, 1344)), ((544, 960), (960, 544)), ((960, 544), (544, 960)),
+                   ((352, 640), (640, 352)), ((720, 1280), (1280, 720)), ((1920, 1080), (1080, 1920)), ((480, 832), (854, 480)),
+                   ((1024, 576), (406, 720)), ((538, 960), (1024, 1024)), ((90, 160), (160, 90)), ((102, 180), (180, 102)), ((640, 352), (640, 352))]
+          for number, (first, second) in enumerate(PAIRS):
+              name = '%dx%d, then %dx%d' % (*first, *second)
+              try:
+                  made = video_concat.concat_videos([clip(2 * number, first, (60, 60, 60)), clip(2 * number + 1, second, (200, 90, 40))],
+                                                    output_root=root / 'output', input_root=root / 'input')
+                  with av.open(str(root / 'output' / made['output'])) as saved:
+                      frames = [frame.to_ndarray(format='rgb24').astype(int) for frame in saved.decode(video=0)]
+                  width, height = first
+                  scale = min(width / second[0], height / second[1])
+                  frame, wrong = frames[-1], []
+                  for line, side in ((frame[:, width // 2], second[1]), (frame[height // 2], second[0])):
+                      inside = np.flatnonzero(np.abs(line - (200, 90, 40)).max(axis=1) <= 14)
+                      black = int((line.max(axis=1) <= 14).sum())
+                      if (not len(inside) or abs(len(inside) - side * scale) > 6 or abs(inside[0] - (len(line) - 1 - inside[-1])) > 4
+                              or black < len(line) - side * scale - 8):
+                          wrong.append((len(line), len(inside), side * scale, black))
+                  check(name, len(frames) == 8 and frame.shape == (height, width, 3) and not wrong, len(frames), frame.shape, wrong)
+              except Exception:
+                  check(name, False, traceback.format_exc())
+
+
+          def phone(number, size, degrees):
+              """A clip as a phone held upright saves it: the picture lies on its side in the file (its left half is the top one,
+              orange above blue), and the track's matrix says by how much a player turns it."""
+              source = clip(number, size, (0, 0, 0))
+              path = root / 'input' / source['upload']
+              with av.open(str(path), 'w', format='mp4') as output:
+                  video = output.add_stream('libx264', rate=24)
+                  video.width, video.height, video.pix_fmt = *size, 'yuv420p'
+                  picture = np.full((size[1], size[0], 3), (200, 90, 40), np.uint8)
+                  picture[:, size[0] // 2:] = (40, 60, 200)
+                  if degrees == 270:
+                      picture = np.ascontiguousarray(picture[::-1, ::-1])
+                  for _ in range(4):
+                      output.mux(video.encode(av.VideoFrame.from_ndarray(picture, format='rgb24')))
+                  output.mux(video.encode(None))
+              data = bytearray(path.read_bytes())
+              at = data.index(b'tkhd') + 4
+              at += 52 if data[at] else 40
+              one, turn = 1 << 16, 1 if degrees == 90 else -1
+              matrix = (0, turn * one, 0, -turn * one, 0, 0, size[1] * one if turn == 1 else 0, 0 if turn == 1 else size[0] * one, 1 << 30)
+              assert data[at:at + 36] == struct.pack('>9i', one, 0, 0, 0, one, 0, 0, 0, 1 << 30), 'the matrix is not where it was looked for'
+              data[at:at + 36] = struct.pack('>9i', *matrix)
+              path.write_bytes(data)
+              return source
+
+
+          def upright(frame, width, height):
+              """Whether a width x height picture stands in the middle of the frame, orange above blue."""
+              line = frame[:, frame.shape[1] // 2]
+              orange, blue = (np.flatnonzero(np.abs(line - colour).max(axis=1) <= 16) for colour in ((200, 90, 40), (40, 60, 200)))
+              across = np.flatnonzero(np.abs(frame[orange[len(orange) // 2]] - (200, 90, 40)).max(axis=1) <= 16) if len(orange) else orange
+              return (len(orange) and len(blue) and orange[-1] < blue[0] and abs(len(orange) + len(blue) - height) <= 8 and abs(len(across) - width) <= 6,
+                      frame.shape, len(orange), len(blue), len(across))
+
+
+          for number, (name, size, degrees, first) in enumerate((('a phone clip held upright, then a wide one', (640, 352), 90, True),
+                  ('a phone clip held upright the other way round, then a wide one', (640, 352), 270, True),
+                  ('a wide clip, then a phone clip held upright', (640, 352), 90, False),
+                  ('two phone clips held upright', (640, 352), 90, None))):
+              try:
+                  turned = phone(100 + 2 * number, size, degrees)
+                  other = phone(101 + 2 * number, size, degrees) if first is None else clip(101 + 2 * number, size, (60, 60, 60))
+                  made = video_concat.concat_videos([other, turned] if first is False else [turned, other], output_root=root / 'output', input_root=root / 'input')
+                  with av.open(str(root / 'output' / made['output'])) as saved:
+                      shown = [(frame.to_ndarray(format='rgb24').astype(int), frame.rotation) for frame in saved.decode(video=0)]
+                  frames = [np.rot90(frame, round(turn / 90)) for frame, turn in shown]      # as a player shows them
+                  if first is False:
+                      good = [upright(frame, 352 * 352 / 640, 352) for frame in frames[4:]]
+                      size_kept = frames[0].shape == (352, 640, 3)
+                  else:
+                      good = [upright(frame, 352, 640) for frame in (frames if first is None else frames[:4])]
+                      size_kept = frames[0].shape == (640, 352, 3)
+                  check(name, len(frames) == 8 and size_kept and all(row[0] for row in good), len(frames), frames[0].shape, shown[0][1], good[:1])
+              except Exception:
+                  check(name, False, traceback.format_exc())
+          print('%d failed' % len(failed), flush=True)
+          sys.exit(1 if failed else 0)
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'join.py') -Encoding utf8
+          python -m pip install (Select-String -Path constraints/windows-unified.txt -Pattern '^(av|numpy)==' | ForEach-Object { $_.Line.Trim() })
+          if ($LASTEXITCODE -eq 0) { python -B (Join-Path $env:RUNNER_TEMP 'join.py') $PWD (Join-Path $env:RUNNER_TEMP 'join') }
+          if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The video-join check failed on Windows; read it before promoting.' }
+          exit $LASTEXITCODE
+
   windows-code-folders:
     # A stage run's check on Windows: the code folders of official launchers and of this run's, whole and holding two
     # versions, as this run's launcher takes them. It is read before the release is promoted; it does not stop the stage.
@@ -707,7 +849,7 @@ jobs:
               (bare / 'launcher-source.json').unlink()
               check('without its record too', source_damaged(bare, ours))
 
-              done = python('import sys; sys.path.insert(0, sys.argv[1]); from freevideo_engine import comfy_progress; comfy_progress.register()', halfway)
+              done = python('import sys, types; sys.modules["aiohttp"] = types.SimpleNamespace(web=None); sys.path.insert(0, sys.argv[1]); from freevideo_engine import comfy_progress; comfy_progress.register()', halfway)
               check('its start ends as a start on two versions, and is told as one', done.returncode != 0 and own_code_broken(done.stderr), done.stderr)
               again = deploy(new, halfway.parents[2])
               check('this launcher writes a whole folder beside it', again != halfway and not source_damaged(again, ours), again)

@@ -120,14 +120,25 @@ def picture_seconds(input_root, name):
 
 
 def first_frame_poster(path):
-    """A video's first picture as a small JPEG, made in memory (nothing is written)."""
+    """A video's first picture, upright, as a small JPEG, made in memory (nothing is written)."""
     import io
     import av
     from PIL import Image
+    from .editor_frames import orientation, shown_size
     with av.logging.Capture(local=True), av.open(str(path)) as reader:
         stream = reader.streams.video[0]
         stream.thread_count = 1
-        image = next(reader.decode(stream)).to_image()
+        frame = next(reader.decode(stream))
+        lying, upside, mirrored = orientation(frame)
+        image, size = frame.to_image(), shown_size(frame, stream.sample_aspect_ratio)
+    if lying:
+        image = image.transpose(Image.Transpose.TRANSPOSE)
+    if upside:
+        image = image.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+    if mirrored:
+        image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    if image.size != size:
+        image = image.resize(size)
     image.thumbnail(POSTER_SIZE, Image.Resampling.LANCZOS)
     target = io.BytesIO()
     image.convert('RGB').save(target, format='JPEG', quality=80)
