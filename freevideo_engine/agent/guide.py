@@ -546,11 +546,12 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False):
                       for (method, suffix), row in contracts().items()
                       if not suffix.startswith('/freevideo/') and not suffix.startswith('/connect')],
         # Assistants read the first part of a long text and stop there: what must not be missed comes first.
-        listen=('用户正在 FreeVideo 的页面里等你。连上后不要结束这一轮回复：马上调等待接口 GET ' + base + PREFIX + '/inbox?wait=50'
-                '（MCP 用 freevideo_wait），用户的话从那里来；返回后接着再调，一次接一次。只说“已连接”就停下，用户说的话就没人听了。'
+        listen=('用户正在 FreeVideo 的页面里等你。连上后不要结束这一轮回复：先调一次 GET ' + base + PREFIX + '/inbox?wait=0，' + ('' if resumed else '在回应里的 session 说一句连上了；') + '然后一直调 /inbox?wait=540'
+                '（在前台等，Claude Code 把 Bash 的 timeout 设为 600000；一条命令等不了 10 分钟的用 wait=50；MCP 用 freevideo_wait），用户的话从那里来；返回后接着再调，一次接一次。只说“已连接”就停下，用户说的话就没人听了。'
                 '下面的说明很长，请分几次读完，不要只读开头。' if zh else
-                'The user is waiting for you on the FreeVideo page. Do not end your reply once you are connected: call the wait right away, GET '
-                + base + PREFIX + '/inbox?wait=50 (MCP: freevideo_wait). What the user says arrives there; when it answers, call it again, '
+                'The user is waiting for you on the FreeVideo page. Do not end your reply once you are connected: call GET '
+                + base + PREFIX + '/inbox?wait=0 once' + ('' if resumed else ' and say in the session it names that you are connected') + ', then keep calling /inbox?wait=540 '
+                '(in the foreground; Claude Code: Bash with timeout 600000; if one command of yours cannot run for 10 minutes, wait=50; MCP: freevideo_wait). What the user says arrives there; when it answers, call it again, '
                 'time after time. If you stop after "connected", nobody hears the user. The text below is long: read all of it, in parts, not only the beginning.'),
         # An agent connecting again while the user's conversation is under way has greeted there once already.
         first_reply=(('用中文回复用户；如果用户改用其他语言，就跟随用户。用户所在的对话已经开始了：连接后不要自我介绍，'
@@ -571,7 +572,7 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False):
                         'the conversation is already under way, do not introduce yourself again; carry on from it.')),
         introduce=introduction(zh, offers or {}),
         conversation='用户会在 FreeVideo 的“AI 全自动”页里直接和你说话，你的话也显示在那里。'
-                     '连接后先调一次等待接口 GET ' + base + PREFIX + '/inbox?wait=50（MCP 用不带 id 的 freevideo_wait），'
+                     '连接后先调一次等待接口 GET ' + base + PREFIX + '/inbox?wait=0（MCP 用不带 id 的 freevideo_wait），'
                      '回应里的 session 就是用户现在所在的对话（用户新开或换到另一段对话时它会变，话总是发到最近一次等待给的那个 session）；往 POST ' + base + PREFIX + '/sessions/{session}/events 发 '
                      '{"type":"message","text":"…"}（MCP 用 freevideo_session_post）。在这里先只说一句话，不超过 20 个字，'
                      '不列条目、不举例（页面上已经有例句），例如“连上了。请说明想做什么视频。”'
@@ -589,7 +590,7 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False):
                      '用户的下一句话没人听），紧接着再调等待接口，空等多少轮都接着等。'
                      '这段对话里不要新建会话。只有用户明确让你停，才停。' if zh else
                      'The user talks to you inside FreeVideo, in the Autopilot view, and your words are shown there. '
-                     'After connecting, call the wait once: GET ' + base + PREFIX + '/inbox?wait=50 (MCP: freevideo_wait '
+                     'After connecting, call the wait once: GET ' + base + PREFIX + '/inbox?wait=0 (MCP: freevideo_wait '
                      'without id). Its "session" is the conversation the user is in (it changes when the user opens or returns to another one; always post to the session the latest wait named); POST ' + base + PREFIX + '/sessions/{session}/events '
                      'with {"type":"message","text":"..."} (MCP: freevideo_session_post). Say only one short sentence '
                      'there first, at most 12 words, no list and no examples (the page already shows examples), for example '
