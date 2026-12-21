@@ -27,6 +27,7 @@ import re
 import uuid
 
 from . import video_threads
+from .editor_frames import orientation, shown_size
 
 MIN_SOURCES = 2
 MAX_SOURCES = 64
@@ -102,7 +103,7 @@ def _resolve(index, source, output_root, input_root):
 
 
 def _probe(index, path):
-    """What a source is: width, height, fps (a Fraction), seconds, whether it has sound."""
+    """What a source is: width, height (as it is shown), fps (a Fraction), seconds, whether it has sound."""
     import av
     try:
         with av.open(str(path)) as container:
@@ -118,8 +119,9 @@ def _probe(index, path):
                 seconds = container.duration / av.time_base
             else:
                 seconds = (video.frames or 0) / float(rate)
-            return dict(width=video.width, height=video.height, fps=Fraction(rate).limit_denominator(1001),
-                        seconds=seconds, audio=bool(container.streams.audio))
+            audio, frame = bool(container.streams.audio), next(container.decode(video), None)
+            width, height = shown_size(frame, video.sample_aspect_ratio) if frame else (video.width, video.height)
+            return dict(width=width, height=height, fps=Fraction(rate).limit_denominator(1001), seconds=seconds, audio=audio)
     except ConcatError:
         raise
     except Exception as error:
@@ -146,22 +148,30 @@ def _target(infos, width, height, fps):
 
 # ---------------------------------------------------------------- the picture
 
-def _letterbox(frame, width, height):
-    """`frame` fitted inside width x height, proportions kept, black on the rest (yuv420p)."""
+def _letterbox(frame, width, height, pixel=None):
+    """`frame`, upright and with square pixels (`pixel`: the width of one to its height), fitted inside width x height,
+    proportions kept, black on the rest (yuv420p)."""
     import av
     import numpy as np
-    scale = min(width / frame.width, height / frame.height)
-    inner_w, inner_h = min(_even(round(frame.width * scale)), width), min(_even(round(frame.height * scale)), height)
-    if (inner_w, inner_h) == (width, height):
-        return frame.reformat(width=width, height=height, format='yuv420p')
-    small, whole = frame.reformat(width=inner_w, height=inner_h, format='yuv420p'), av.VideoFrame(width, height, 'yuv420p')
+    lying, upside, mirrored = turned = orientation(frame)
+    own_w, own_h = shown_size(frame, pixel)
+    # Full-range colour (some phones and cameras) is brought to the range every video here is saved in.
+    levels = dict(src_color_range=2, dst_color_range=1) if frame.color_range == 2 else {}
+    scale = min(width / own_w, height / own_h)
+    inner_w, inner_h = min(_even(round(own_w * scale)), width), min(_even(round(own_h * scale)), height)
+    if (inner_w, inner_h) == (width, height) and not any(turned):
+        return frame.reformat(width=width, height=height, format='yuv420p', **levels)
+    small = frame.reformat(width=inner_h if lying else inner_w, height=inner_w if lying else inner_h, format='yuv420p',
+                          **levels)
+    whole = av.VideoFrame(width, height, 'yuv420p')
     left, top = (width - inner_w) // 2 // 2 * 2, (height - inner_h) // 2 // 2 * 2
     # Each plane by its own rows and row length: U and V are half as wide and half as high as Y, and FFmpeg pads the rows.
     for source, target, part, black in zip(small.planes, whole.planes, (1, 2, 2), (16, 128, 128)):
         rows = np.frombuffer(target, np.uint8).reshape(-1, target.line_size)
         rows[:] = black
         w, h, x, y = inner_w // part, inner_h // part, left // part, top // part
-        rows[y:y + h, x:x + w] = np.frombuffer(source, np.uint8).reshape(-1, source.line_size)[:h, :w]
+        picture = np.frombuffer(source, np.uint8).reshape(-1, source.line_size)[:w if lying else h, :h if lying else w]
+        rows[y:y + h, x:x + w] = (picture.T if lying else picture)[::-1 if upside else 1, ::-1 if mirrored else 1]
     return whole
 
 
@@ -186,7 +196,7 @@ def _pictures(path, width, height, rate, seconds, cancelled):
             while held is not None and next_out < total and next_out * step < moment - 1e-9:
                 yield held
                 next_out += 1
-            held = _letterbox(frame, width, height)
+            held = _letterbox(frame, width, height, stream.sample_aspect_ratio)
         while held is not None and next_out < total:
             yield held
             next_out += 1

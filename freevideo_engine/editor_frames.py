@@ -1,5 +1,28 @@
 """Shared display-time rule for retained previews and original-media exports."""
 from fractions import Fraction
+import struct
+
+
+def orientation(frame):
+    """(rows and columns swapped, then rows reversed, then columns reversed): what a player does to a saved picture to
+    show it upright. From the file's own matrix, which also says mirrored; `frame.rotation` cannot."""
+    data = frame.side_data.get('DISPLAYMATRIX')
+    if data is None:
+        return False, False, False
+    a, b, _, c, d = struct.unpack('=9i', bytes(data))[:5]
+    if abs(b) + abs(c) > abs(a) + abs(d):
+        return True, b < 0, c < 0
+    return False, d < 0, a < 0
+
+
+def shown_size(frame, pixel=None):
+    """The width and height a frame is shown in: upright, its pixels square (`pixel`: the stream's sample aspect ratio)."""
+    width, height = frame.width, frame.height
+    if pixel and pixel > 1:
+        width = round(width * pixel)
+    elif pixel and pixel > 0:
+        height = round(height / pixel)
+    return (height, width) if orientation(frame)[0] else (width, height)
 
 
 def display_frame(frame):
