@@ -17,10 +17,12 @@ MODELS = (H3, QWEN, MOSS)
 FILE = 'image-model.json'
 
 # Side of the square whose area each size tier asks for. H3 Image starts at 4 MP (2048 x 2048) and goes to 16 MP;
-# the same table as the picture page. Qwen keeps its own sizes.
+# the same table as the picture page.
 H3_AREAS = {'standard': 2048, 'high': 4096}
-# MOSS-Image: side of the square whose area each tier asks for (1 MP, 4 MP), in steps of 16.
+# MOSS-Image: side of the square whose area each tier asks for (1 MP, 4 MP).
 MOSS_AREAS = {'standard': 1024, 'high': 2048}
+# Qwen-Image takes no tier by name: 1 MP.
+QWEN_SIDE = 1024
 RATIOS = {'1:1': (1, 1), '16:9': (16, 9), '9:16': (9, 16), '4:3': (4, 3), '3:4': (3, 4)}
 # The most pixels each model makes, from its own description: 2400x1792 is Qwen-Image 2.1's largest recommended
 # size, MOSS-Image takes any shape up to 4 MP, H3 Image up to 16 MP. The limit is the area, not a side.
@@ -28,6 +30,7 @@ MOST_PIXELS = {QWEN: 2400 * 1792, MOSS: MOSS_AREAS['high'] ** 2, H3: H3_AREAS['h
 # The longest side of a picture that can be saved and opened: JPEG holds 65500 pixels a side, a browser canvas 65535.
 # This is the largest step of 32 under both. Only H3 Image's area reaches it (256 x 65536).
 MOST_SIDE = 65472
+STEP, LEAST_SIDE = 32, 256
 
 
 def remembered(root):
@@ -57,19 +60,37 @@ def choose(info, remembered_model=None):
     return remembered_model if remembered_model in ready else (H3 if H3 in ready else ready[0])
 
 
+def size_for(model, ratio, area):
+    """Width and height at about this area and shape (width over height), in steps of 32 inside the model's limits.
+
+    The picture page's rule (web/image_view_size.js sizeFor), so a shape has one size wherever it is chosen: the page, a
+    canvas card or the AI. tests/image_sizes.json holds both to the same answers.
+    """
+    long = max(ratio, 1 / ratio)
+    most_side = min(MOST_SIDE, MOST_PIXELS[model] // LEAST_SIDE // STEP * STEP)
+    least = max(H3_AREAS['standard'] ** 2 if model == H3 else 0, LEAST_SIDE ** 2 * long)
+    most = min(MOST_PIXELS[model], most_side ** 2 / long)
+    target = min(most, max(least, area))
+    exact = math.sqrt(target * ratio)
+
+    def stepped(turn):
+        return tuple(min(most_side, max(LEAST_SIDE, turn(side / STEP) * STEP)) for side in (exact, exact / ratio))
+
+    sides = stepped(lambda steps: math.floor(steps + .5))
+    # Rounding may step outside the area limits: then both sides go the other way.
+    if sides[0] * sides[1] < least:
+        sides = stepped(math.ceil)
+    if sides[0] * sides[1] > most:
+        sides = stepped(math.floor)
+    return sides
+
+
 def size(model, aspect, tier='standard'):
-    """Width and height for an aspect at a tier: H3 Image at 4 or 16 MP in steps of 32, else None (Qwen's table)."""
-    if model == MOSS:
-        ratio_w, ratio_h = RATIOS[aspect]
-        side = MOSS_AREAS.get(tier, MOSS_AREAS['standard'])
-        scale = math.sqrt(side * side / (ratio_w * ratio_h))
-        return within_most(MOSS, *(max(256, round(value * scale / 16) * 16) for value in (ratio_w, ratio_h)))
-    if model != H3:
-        return None
+    """Width and height for a named shape at a tier: H3 Image at 4 or 16 MP, MOSS-Image at 1 or 4, Qwen-Image at 1."""
+    areas = {H3: H3_AREAS, MOSS: MOSS_AREAS}.get(model)
+    side = areas.get(tier, areas['standard']) if areas else QWEN_SIDE
     ratio_w, ratio_h = RATIOS[aspect]
-    side = H3_AREAS.get(tier, H3_AREAS['standard'])
-    scale = math.sqrt(side * side / (ratio_w * ratio_h))
-    return tuple(max(32, round(value * scale / 32) * 32) for value in (ratio_w, ratio_h))
+    return size_for(model, ratio_w / ratio_h, side * side)
 
 
 def within_most(model, width, height):

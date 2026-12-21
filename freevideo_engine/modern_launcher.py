@@ -780,6 +780,13 @@ def create_ui(session, *, show=True, instance=None):
         def closeWaiting(self):
             return session.close_waiting
 
+        @Slot(result=bool)
+        def closeDownloading(self):
+            try:
+                return session.models_downloading()
+            except Exception:
+                return False
+
         @Slot(result='QVariant')
         def stopChoice(self):
             try:

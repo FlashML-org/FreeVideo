@@ -17,6 +17,7 @@ import contextvars
 from copy import deepcopy
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import os
@@ -156,6 +157,33 @@ def wire(document):
     if document.get('notes'):
         value['notes'] = list(document['notes'].values())
     return value
+
+
+def _from_upload(document, link):
+    """Whether a link extends a video uploaded from the computer. Only a video FreeVideo made can be extended."""
+    source = document['cards'].get(link['from']['card'])
+    if link['use'] != 'continue' or source is None or source['type'] not in ('shot', 'media'):
+        return False
+    shown = next((item for item in source.get('versions') or () if item['id'] == source.get('current')), source)
+    return str(shown.get('ref') or '').startswith('input:')
+
+
+def _started(document, link):
+    """That link as a start from the video's last frame, off when the shot has another first frame."""
+    taken = any(other['use'] == 'first' and other.get('enabled') is not False and other['id'] != link['id']
+                and other['to']['card'] == link['to']['card'] for other in document['links'].values())
+    return dict(link, use='first', to=dict(link['to'], port='first'), **(dict(enabled=False) if taken else {}))
+
+
+def as_used(document):
+    """The document as it is read: a link stored before uploads stopped being extended is read as _started. What is
+    stored stays, so undo and the log still fit it."""
+    old = [link for link in document['links'].values() if _from_upload(document, link)]
+    if old:
+        document = dict(document, links=dict(document['links']))
+        for link in old:
+            document['links'][link['id']] = _started(document, link)
+    return document
 
 
 def refs(document):
@@ -525,8 +553,22 @@ PLACED = ('rect', 'z')       # where a card stands on the canvas, not what it ho
 
 
 def _jobs(document):
-    return {version['ref'][4:] for card in document['cards'].values() for version in card.get('versions') or ()
-            if str(version.get('ref')).startswith('job:')}
+    found = {version['ref'][4:] for card in document['cards'].values() for version in card.get('versions') or ()
+             if str(version.get('ref')).startswith('job:')}
+    for card in document['cards'].values():     # and the job writing a prompt enhance card's words
+        state = (card.get('settings') or {}).get('enhance') if card['type'] == 'enhance' else None
+        if isinstance(state, dict) and isinstance(state.get('job'), str):
+            found.add(state['job'])
+    return found
+
+
+def _no_rewrite(card, now=None):
+    """`card` as another canvas or an earlier state gives it, without the rewrite its prompt enhance card was waiting for:
+    its words go to the card as it is on its own canvas (`now`), and it would wait for them for ever."""
+    state = (card.get('settings') or {}).get('enhance') if card and card.get('type') == 'enhance' else None
+    if not isinstance(state, dict) or 'job' not in state or state['job'] == (((now or {}).get('settings') or {}).get('enhance') or {}).get('job'):
+        return card
+    return dict(card, settings=dict(card['settings'], enhance={k: v for k, v in state.items() if k != 'job'}))
 
 
 def _turn_back(document, start, end, others):
@@ -899,6 +941,8 @@ def dry_run(document, operations, now):
     for index, operation in enumerate(operations):
         _apply(change, operation, f'/operations/{index}')
     _consistent(change)
+    _start_uploads(change)
+    _follow_first(change)
     return change.document, change.inverse(), change.after()
 
 
@@ -908,6 +952,196 @@ def _consistent(change):
         card = change.document['cards'][identity]
         if card['current'] is not None and card['current'] not in [item['id'] for item in card['versions']]:
             raise _invalid(f'/cards/{identity}/current', 'the id of one of this card\'s versions, or null')
+
+
+def _start_uploads(change):
+    """The links a change leaves, and those from a card it changed (it may now show an upload), are stored as as_used
+    reads them, so an open page is sent what a reload would show."""
+    touched = {}
+    for area, identity in list(change.before):
+        if area == 'links':
+            touched[identity] = None
+        elif area == 'cards':
+            touched.update(dict.fromkeys(change.touching(identity)))
+    for identity in touched:
+        link = change.document['links'].get(identity)
+        if link is not None and _from_upload(change.document, link):
+            change.put('links', identity, _started(change.document, link))
+
+
+SIZE_TIERS = (0.5, 0.75, 0.98, 1.5, 2)                    # the panel's sizes, in 1024 x 1024 pixels
+FRAME, SIZE = re.compile(r'[1-9]\d?:[1-9]\d?'), re.compile(r'([1-9]\d{1,4})x([1-9]\d{1,4})')
+DEFAULT_FRAME = '16:9'
+FOLLOWS = 'input'                                         # settings.aspect of a shot that takes its first frame's shape
+
+
+def _size(settings):
+    """(width, height) when the settings have a whole size, else None."""
+    size = settings.get('width'), settings.get('height')
+    return size if all(isinstance(side, (int, float)) and not isinstance(side, bool) and side > 0 for side in size) else None
+
+
+def _pixels(settings):
+    """The pixels the settings ask for, in 1024 x 1024: one of the panel's sizes when it is near one."""
+    size = _size(settings)
+    asked = settings.get('megapixels')
+    asked = asked if isinstance(asked, (int, float)) and not isinstance(asked, bool) and 0 < asked <= 16 else 0.98
+    pixels = size[0] * size[1] / 1024 ** 2 if size else asked
+    tier = min(SIZE_TIERS, key=lambda known: abs(known - pixels))
+    return tier if abs(tier - pixels) < 0.06 * tier else pixels
+
+
+def _sized(settings, over):
+    """{width, height} of that shape at the size the settings have (web/studio_size.js canvasDimensions)."""
+    total = _pixels(settings) * 1024 ** 2
+    side = lambda value: min(4096, max(256, round(math.sqrt(value) / 32) * 32))
+    return dict(width=side(total * over), height=side(total / over))
+
+
+def _shape(change, card, measure):
+    """The width over the height of what a card shows. An uploaded file the page could not read is measured here and the
+    card keeps its size, so it is drawn in it too."""
+    from .canvas_box import ratio
+    shown = next((item for item in card.get('versions') or () if item['id'] == card.get('current')), card)
+    ref = str(shown.get('ref') or '')
+    if measure is not None and not card.get('natural') and ref.startswith('input:'):
+        size = measure(ref)
+        if size and max(size) <= NATURAL_MAX:
+            card = dict(card, natural=dict(width=size[0], height=size[1]))
+            change.put('cards', card['id'], card)
+    return ratio(card)
+
+
+def _followed(change, card, links, measure):
+    """The shot's settings as its first frame decides them, or None when they stay. Its frame is taken from the first
+    frame (a picture, or the video whose last frame starts it) until the person chooses one or a video is made in it;
+    `aspect_free` marks a frame or size that came with the card and was not chosen, `aspect_before` the one to go back to
+    (a frame's name, or 'width x height'), `aspect_drawn` the size each video made for an earlier first frame is still drawn at, by version."""
+    settings, document = card.get('settings') or {}, change.document
+    aspect, size = settings.get('aspect'), _size(settings)
+    following, made = aspect == FOLLOWS, bool(card.get('versions'))
+    free = not made and (settings.get('aspect_free') is True or not aspect and not size)
+    if card['type'] != 'shot' or card.get('locked') or not (following or free):
+        return None
+    into = [link for link in links if link['to']['card'] == card['id'] and link.get('enabled') is not False]
+    link = next((link for link in into if link['use'] == 'first'), None)
+    source = document['cards'].get(link['from']['card']) if link else None
+    # The pixels asked for are in the width and height from here on: a request takes those over `megapixels`.
+    kept = {key: value for key, value in settings.items() if key not in ('aspect', 'width', 'height', 'megapixels', 'aspect_before')}
+    if source is not None:
+        over = _shape(change, source, measure)
+        if over is None:
+            return None if size or not following else dict(kept, aspect=DEFAULT_FRAME)   # an unreadable file
+        before = settings.get('aspect_before') if following else aspect or (f'{size[0]}x{size[1]}' if size else None)
+        sized = _sized(settings, over)
+        was = change.before.get(('cards', card['id'])) or change.document['cards'][card['id']]
+        if made and size and (was.get('settings') or {}).get('aspect') == FOLLOWS and sized != dict(width=size[0], height=size[1]) \
+                and _size(was.get('settings') or {}) == size:
+            # Another first frame is for the next video: the one already made stays on the card as it is.
+            drawn, versions = settings.get('aspect_drawn'), [item['id'] for item in card['versions']]
+            drawn = {key: value for key, value in drawn.items() if key in versions} if isinstance(drawn, dict) else {}
+            kept['aspect_drawn'] = dict({key: dict(width=size[0], height=size[1]) for key in versions}, **drawn)
+        return dict(kept, aspect=FOLLOWS, **sized, **(dict(aspect_before=before) if before else {}))
+    # No first frame. A shot that has its size keeps it unless the link was just taken away: one with a video made in it,
+    # one that extends a video and a copy stay as they are.
+    unlinked = any(area == 'links' and was is not None and was['use'] == 'first' and was['to']['card'] == card['id']
+                   for (area, _), was in change.before.items())
+    earlier = change.before.get(('cards', card['id']))
+    # A page that has not heard yet that its first frame is gone sends "follows" again with its other settings.
+    unlinked = unlinked or earlier is not None and (earlier.get('settings') or {}).get('aspect') != FOLLOWS
+    if not following or size and (made or not unlinked or any(link['use'] == 'continue' for link in into)):
+        return None
+    before = str(settings.get('aspect_before') or '')
+    exact = SIZE.fullmatch(before)
+    if exact:
+        old = dict(width=int(exact[1]), height=int(exact[2]))
+        same = abs(_pixels(old) - _pixels(settings)) < 0.03 * _pixels(old)
+        return dict(kept, **(old if same else _sized(settings, old['width'] / old['height'])))
+    named = before if FRAME.fullmatch(before) else None
+    a, b = (int(side) for side in (named or DEFAULT_FRAME).split(':'))
+    if _sized(settings, a / b) == _sized({}, a / b):     # the usual size: the frame's name alone says it
+        return dict(kept, **(dict(aspect=named) if named else {}))
+    return dict(kept, **_sized(settings, a / b), **({} if named else dict(aspect_free=True)))
+
+
+def _chosen(change, card, links, measure):
+    """The shot's settings with the marks of _followed as this change leaves them: a frame or a size given by hand is the
+    person's (or the assistant's) own, and "Match first frame" remembers the frame it replaces."""
+    from .canvas_box import over
+    settings = card.get('settings') or {}
+    before = change.before.get(('cards', card['id']))
+    if card['type'] != 'shot' or before is None:
+        return settings
+    was = before.get('settings') or {}
+    old, aspect = was.get('aspect'), settings.get('aspect')
+    plain = {key: value for key, value in settings.items() if key not in ('aspect_free', 'aspect_before', 'aspect_drawn')}
+    size, before_size = _size(settings), _size(was)
+    if old == FOLLOWS and settings.get('aspect_free') is True and was.get('aspect_before') and \
+            (aspect or (f'{size[0]}x{size[1]}' if size else None)) == was['aspect_before']:
+        return settings          # sent before the page heard that the shot follows: the frame nobody chose, not a choice
+    if old == aspect == FOLLOWS:
+        # Sent before the page heard what "follows" came to: what the service added stays.
+        settings = dict({key: was[key] for key in ('aspect_before', 'aspect_drawn') if key in was}, **settings)
+        if not size and before_size and not settings.get('megapixels'):
+            settings.update(width=before_size[0], height=before_size[1])
+    if settings.get('megapixels') and settings.get('megapixels') != was.get('megapixels') and size and size == before_size \
+            and (aspect == FOLLOWS or settings.get('aspect_free') is True):
+        shape = size[0] / size[1]                        # another number of pixels in the shape it has
+        settings = {key: value for key, value in settings.items() if key not in ('width', 'height')}
+        return dict(settings, **_sized(settings, shape))
+    if aspect and aspect != old:
+        if aspect != FOLLOWS:
+            if (old == FOLLOWS or was.get('aspect_free') is True) and _size(settings) == _size(was):
+                # The size beside it was the earlier frame's: left there, the request would take it over the one named.
+                plain = {key: value for key, value in plain.items() if key not in ('width', 'height')}
+            return plain
+        size = _size(was)
+        earlier = old or (f'{size[0]}x{size[1]}' if size else None)
+        return dict(settings, aspect_before=earlier) if earlier and not settings.get('aspect_before') else settings
+    if _size(settings) and _size(settings) != _size(was):
+        if aspect != FOLLOWS:
+            return plain
+        first = next((change.document['cards'].get(link['from']['card']) for link in links if link['to']['card'] == card['id']
+                      and link['use'] == 'first' and link.get('enabled') is not False), None)
+        shape = _shape(change, first, measure) if first else None
+        # Another of the panel's sizes in the same shape still follows; a size of its own does not.
+        if shape and abs(over(settings) / shape - 1) > 0.05:
+            plain.pop('aspect')
+            return plain
+    return settings
+
+
+def _follow_first(change, measure=None):
+    """The shots a change concerns take their first frame's shape (_followed): those whose links or own settings
+    changed, and those started from a card that changed, one after another down a row of shots. `measure(ref)` gives
+    the size of an uploaded file the page could not read (a phone's HEVC video), as it is shown."""
+    waiting, ran = {}, 0
+    for area, identity in list(change.before):
+        if area == 'cards':
+            waiting[identity] = None
+        elif area == 'links':
+            for link in (change.before[(area, identity)], change.document['links'].get(identity)):
+                if link is not None:
+                    waiting[link['to']['card']] = None
+    given = set(waiting)
+    while waiting and ran < 10000:
+        ran += 1
+        identity = next(iter(waiting))
+        del waiting[identity]
+        card = change.document['cards'].get(identity)
+        if card is None:
+            continue
+        links = [change.document['links'][name] for name in change.touching(identity)]
+        settings = _chosen(change, card, links, measure)
+        followed = _followed(change, dict(card, settings=settings), links, measure)
+        settings = settings if followed is None else followed
+        changed = settings != (card.get('settings') or {})
+        if changed:
+            change.put('cards', identity, dict(change.document['cards'][identity], settings=settings))
+        if changed or identity in given:
+            given.discard(identity)
+            waiting.update(dict.fromkeys(link['to']['card'] for link in links
+                                         if link['from']['card'] == identity and link['use'] == 'first'))
 
 
 def _loaded(text):
@@ -1064,8 +1298,9 @@ def held_texts(path):
 class CanvasStore:
     """All canvases of one installation in one SQLite file. Safe to share between threads of one process."""
 
-    def __init__(self, path, *, clock=time.time, held_dir=None):
+    def __init__(self, path, *, clock=time.time, held_dir=None, measure=None):
         self.path, self.clock = Path(path), clock
+        self.measure = measure                           # the size of an uploaded file as it is shown (_follow_first)
         # Where each canvas lists the private files it names, as a plain record the cleanup of any version reads
         # (output/FreeVideo/.canvas): after going back to a version that cannot read this file, those files stay.
         self.held_dir = Path(held_dir) if held_dir is not None else None
@@ -1328,6 +1563,7 @@ class CanvasStore:
         title = _field('title', title, '/title')
         document = json.loads(_dumps(found['document']))
         left_out = set(without)
+        document['cards'] = {name: _no_rewrite(card) for name, card in document['cards'].items()}
         for card in document['cards'].values():
             if card.get('ref') in left_out:
                 del card['ref']
@@ -1374,19 +1610,19 @@ class CanvasStore:
         with self.lock:
             revision, document, project, episode, title = self._row(identity)
             meta = self.db.execute('SELECT number, deleted_at FROM canvas_meta WHERE canvas = ?', (identity,)).fetchone()
-        return dict(id=identity, project=project, episode=episode, title=title, revision=revision, document=_loaded(document),
-                    number=meta[0] if meta else None, deleted_at=meta[1] if meta else None)
+        return dict(id=identity, project=project, episode=episode, title=title, revision=revision,
+                    document=as_used(_loaded(document)), number=meta[0] if meta else None, deleted_at=meta[1] if meta else None)
 
     def since(self, identity, cursor):
         """Changes after `cursor`, or the whole document when the log no longer reaches back that far."""
         with self.lock:
             revision, document, *_ = self._row(identity)
             if not isinstance(cursor, int) or cursor > revision or cursor < 0:
-                return dict(type='reset', revision=revision, document=_loaded(document))
+                return dict(type='reset', revision=revision, document=as_used(_loaded(document)))
             rows = self.db.execute('SELECT revision, kind, key, by, after FROM operations WHERE canvas = ? AND revision > ? '
                                    'ORDER BY revision', (identity, cursor)).fetchall()
         if len(rows) != revision - cursor:
-            return dict(type='reset', revision=revision, document=_loaded(document))
+            return dict(type='reset', revision=revision, document=as_used(_loaded(document)))
         return dict(type='changes', revision=revision,
                     changes=[dict(revision=r[0], kind=r[1], key=r[2], by=r[3], patches=json.loads(r[4])) for r in rows])
 
@@ -1551,6 +1787,10 @@ class CanvasStore:
         return dict(revision=row[1], key=key, by=row[2], patches=json.loads(row[3]), replayed=True)
 
     def _commit(self, identity, revision, change, key, digest, kind, by, operations, now, target=None, turn=None):
+        if kind == 'change':                             # undo puts back what was stored, or the step before would not fit
+            _start_uploads(change)
+            if by != 'server':                           # a production's own shots keep the frame it gave them
+                _follow_first(change, self.measure)
         document = change.document
         cutoff = now - TRASH_DAYS * 86400
         for area in ('trash', 'trash_versions'):
@@ -1828,6 +2068,7 @@ class CanvasStore:
                 def work():
                     if revision:
                         self._auto_snapshot(identity, revision, _dumps(document), now, len(document['cards']))
+                    old['cards'] = {name: _no_rewrite(card, document['cards'].get(name)) for name, card in old['cards'].items()}
                     for area in AREAS:
                         for name in sorted(set(change.document[area]) | set(old[area])):
                             if change.document[area].get(name) != old[area].get(name):

@@ -153,7 +153,7 @@ class Terminal:
         if not self.frame.winfo_manager():
             return
         sources = getattr(self.app.controller, 'terminal_sources', lambda: [])()
-        labels = {'setup': self.app.t('Installation', '安装'), 'comfy': 'ComfyUI',
+        labels = {'setup': self.app.t('Installation', '安装'), 'comfy': 'FreeVideo',
                   'initialize': self.app.t('Bundle setup', '整合包初始化')}
         if sources != self.sources:
             previous = self.sources

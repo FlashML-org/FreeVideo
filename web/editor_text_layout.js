@@ -1,8 +1,11 @@
 // Canvas/Pillow use the same wrapping, baseline and backing geometry.
 import {fontCSS, fontStack, loadFonts, FONT_KEYS} from './fonts.js';
-let tablePromise;
-export function loadCoverage() {
-    return tablePromise ||= import('./editor_text_coverage.js').then(module => module.default).catch(e => { tablePromise=null; throw e; });
+let tablePromise, tableFailures = 0;
+// Chromium answers a failed import of an address with the same failure for as long as the page is open, so a read after a
+// failure asks another one. `again`: where the page has the table (its own build's address differs from this file's).
+export function loadCoverage(again = null) {
+    return tablePromise ||= (tableFailures && again ? import(/* @vite-ignore */ `${again}?again=${tableFailures}`) : import('./editor_text_coverage.js'))
+        .then(module => module.default).catch(e => { tablePromise=null; tableFailures++; throw e; });
 }
 export const loadTextFonts = () => loadFonts(FONT_KEYS.flatMap(k => [[k,400],[k,700]]));
 // Text and subtitles never borrow another family: a missing character shows the box, as export refuses it.

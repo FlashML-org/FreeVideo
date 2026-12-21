@@ -8,6 +8,11 @@ import hmac
 from functools import lru_cache
 
 ENV = 'FREEVIDEO_PROXY_HOP_SECRET'
+# Set, with the hop secret, by `freevideo server --listen ADDRESS` for the one page service it starts: the address other
+# devices open. That command is their permission while it runs, for requests its own proxy vouches for and no others
+# (agent.access.check), until network access is turned off on the page. Read once and dropped from the environment.
+NETWORK_RUN = 'FREEVIDEO_NETWORK_RUN'
+RUN_KEY = 'freevideo_network_run'
 HEADER = 'X-FreeVideo-Proxy-Hop'
 PEER = 'X-FreeVideo-Proxy-Peer'
 ORIGIN = 'X-FreeVideo-Proxy-Origin'

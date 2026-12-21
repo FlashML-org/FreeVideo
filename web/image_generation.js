@@ -272,7 +272,7 @@ export function imageGenError(code, info, t) {
             '显存不足，无法生成这张图。请重试。'],
         busy_video: ['A video is generating. Try again when it finishes.', '视频正在生成，完成后再试。'],
         busy: ['Another image task is running. Wait for it to finish, then try again.', '还有图片任务在进行，完成后再试。'],
-        model_unavailable: ['The chosen image model needs an NVIDIA graphics card, which this computer does not have. Use Qwen-Image 2.1 instead.', '所选的图片模型需要 NVIDIA 显卡，这台电脑没有。请改用 Qwen-Image 2.1。'],
+        model_unavailable: ['The chosen image model needs an NVIDIA graphics card, which this computer does not have. Use Qwen-Image 2.1 instead.', '所选的图像模型需要 NVIDIA 显卡，这台电脑没有。请改用 Qwen-Image 2.1。'],
         // The startup computation check failed: driver first, then the report.
         gpu_kernels_failed: ["The graphics card's computation check did not pass. Update the graphics card driver, then restart FreeVideo. Send us the report and we\'ll tune FreeVideo for your device.", "\u663e\u5361\u7684\u8ba1\u7b97\u68c0\u67e5\u672a\u901a\u8fc7\u3002\u8bf7\u66f4\u65b0\u663e\u5361\u9a71\u52a8\u540e\u91cd\u65b0\u542f\u52a8 FreeVideo\u3002\u628a\u62a5\u544a\u53d1\u7ed9\u6211\u4eec\uff0c\u6211\u4eec\u4f1a\u9488\u5bf9\u4f60\u7684\u8bbe\u5907\u4e13\u95e8\u4f18\u5316\u3002"],
         model_unreadable: ['The image generation model files could not be read. Repair them in the launcher and try again.',

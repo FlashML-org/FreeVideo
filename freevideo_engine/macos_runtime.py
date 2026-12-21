@@ -177,7 +177,7 @@ def load_conditioning(path, device, *, task, canvas, target=None, keep=False, re
         if (source['width'], source['height']) != (canvas['width'], canvas['height']):
             # Latents are still on the host. Use the shared deterministic input
             # resize before uploading; the original full-size anchors stay saved.
-            conditions = first_pass_conditions(conditions, source, canvas)
+            conditions = first_pass_conditions(conditions, source, canvas, value.get('first_pass_latents'))
         validate_conditioning(checked['prompt_embeds'], checked['text_token_tags'], conditions,
                               task, canvas['width'], canvas['height'])
         conditions = (conditions[0], [latent.to(device, torch.float32) for latent in conditions[1]])

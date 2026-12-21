@@ -89,6 +89,20 @@ def register(server=None, *, ops=None):
     async def stop_join(request, body):
         return reply(dict(stopped=await asyncio.to_thread(ops.joins.stop_cards, request.match_info['id'], [request.match_info['card']])))
 
+    # Asked for by the person while videos of it are still being made: joined by itself once they are there, as for an assistant.
+    @routes.post(PREFIX + '/canvases/{id}/joins/{card}')
+    @guarded(True)
+    async def join(request, body):
+        canvas, card, key = request.match_info['id'], request.match_info['card'], body.get('key')
+        if not isinstance(key, str) or not 0 < len(key) <= 128:
+            raise CanvasError('invalid', 'A join needs a key of its own.', path='/key')
+
+        def start():
+            if (ops.document(canvas)['document']['cards'].get(card) or {}).get('type') != 'join':
+                raise CanvasError('not_found', 'There is no such join card.')
+            return ops.joins.start(canvas, card, key, by=by(request))
+        return reply(await asyncio.to_thread(start))
+
     # The cards the person is dragging, typing in or has open: an assistant's change to them waits.
     @routes.post(PREFIX + '/canvases/{id}/hands')
     @guarded(True)

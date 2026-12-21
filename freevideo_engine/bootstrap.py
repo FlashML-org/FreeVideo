@@ -1633,7 +1633,11 @@ class Installer:
                                  and not (self.system == 'Windows' and environment_python_orphaned(self.pythons['engine'])))
         if not self.int8_check_first:
             self.mark_unfinished()
-        self.env = dict(os.environ, FREEVIDEO_HOME=str(self.root),
+        # The kernel checks of the installation are kept and decide every later video: they run without other programs'
+        # compiler settings, like the videos themselves.
+        from .triton_compat import without_foreign_settings
+        given = dict(os.environ) if self.system == 'Darwin' else without_foreign_settings(dict(os.environ))
+        self.env = dict(given, FREEVIDEO_HOME=str(self.root),
             FREEVIDEO_VDN_ROOT=str(self.root / 'vendor' / 'vdn'),
             FREEVIDEO_MODEL_ROOT=value['model_dir'],
             FREEVIDEO_COMFY_ROOT=str(self.root / 'vendor' / 'h3-text-encoder'),

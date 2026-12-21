@@ -55,9 +55,24 @@ def lan_enabled():
         stores = [Store(root()) for root in (installation_root, launcher_root)]
         copies = [read(path) for store in stores for path in store.paths]
         newest = max(copies, key=lambda saved: saved.get('saved_at_ns', 0))
-        return newest.get('lan_access') is True and any(store.currently_allows('lan_access') for store in stores)
+        from ..lan_page import last_switched
+        return (newest.get('lan_access') is True and last_switched(copies)[1]
+                and any(store.currently_allows('lan_access') for store in stores))
     except (OSError, ValueError):
         return False
+
+
+def others_allowed(request):
+    """Whether other devices may reach this FreeVideo now: the saved switch, or, only for a request the proxy vouches for,
+    the server command that started both."""
+    if lan_enabled():
+        return True
+    app = getattr(request, 'app', None)
+    run = app.get(proxy_identity.RUN_KEY) if app is not None else None
+    if not run or not proxy_identity.trusted(request):
+        return False
+    from ..lan_page import run_open
+    return run_open(run)
 
 
 def check(request, *, local=False, lan=False):
@@ -65,8 +80,8 @@ def check(request, *, local=False, lan=False):
     proxied = proxy_identity.HEADER in request.headers
     # Only explicitly listed browser routes may use a verified proxy device.
     local_only = local and not (proxied and lan and bool(proxy_identity.device(request)))
-    if (proxied and (not proxy_identity.trusted(request) or local_only or not lan_enabled())
-            or address is None or not address.is_loopback and (local_only or not address.is_private or not lan_enabled())):
+    if (proxied and (not proxy_identity.trusted(request) or local_only or not others_allowed(request))
+            or address is None or not address.is_loopback and (local_only or not address.is_private or not others_allowed(request))):
         raise JobError('local_only', 'Peer is not permitted')
     socket = request.transport.get_extra_info('sockname') if request.transport else None
     # Why the request was refused, in facts of this computer only (never what the request itself named): the page says

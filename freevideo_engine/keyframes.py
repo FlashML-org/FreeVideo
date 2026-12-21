@@ -2,8 +2,36 @@
 import torch
 
 
-def first_pass_conditions(conditions, target, canvas):
-    """Align target keyframe latents to the smaller first-pass canvas.
+def first_pass_size(sampling):
+    """What the encoder needs to encode a keyframe for the smaller first pass too, or None without one."""
+    first, lift = sampling['first'], sampling.get('upscale_target')
+    if not sampling.get('enabled') or not lift or first == lift:
+        return None
+    return dict(width=first['width'], height=first['height'], left=sampling['crop']['left'], top=sampling['crop']['top'])
+
+
+def first_pass_picture(picture, size):
+    """One [height, width, 3] uint8 keyframe at the first-pass size, with the border the upscaled video is cropped by."""
+    import numpy as np
+    from PIL import Image
+    left, top = size['left'], size['top']
+    if left or top:
+        picture = np.pad(picture, ((top, top), (left, left), (0, 0)), mode='edge')
+    return np.array(Image.fromarray(picture).resize((size['width'], size['height']), Image.Resampling.LANCZOS))
+
+
+def used_pictures(encoded, conditions, canvas):
+    """Whether ``encoded`` holds every keyframe of ``conditions`` at the size of ``canvas``."""
+    return bool(encoded and (encoded['width'], encoded['height']) == (canvas['width'], canvas['height'])
+                and len(encoded['latents']) == len(conditions[1]))
+
+
+def first_pass_conditions(conditions, target, canvas, encoded=None):
+    """The keyframe latents of the smaller first-pass canvas.
+
+    ``encoded`` is what the encoder made of the pictures at that size (first_pass_latents of the conditioning). A
+    latent is not a picture: resized, it no longer stands for the same picture made smaller, and thin dark lines of
+    the keyframe turn white in the frames between. Resizing it remains for conditioning without the pictures.
 
     Pad the same border that will be cropped after upscaling, then resample
     spatially with antialiasing. The original encoded anchors are untouched
@@ -20,6 +48,8 @@ def first_pass_conditions(conditions, target, canvas):
     else:
         raise ValueError('Keyframe resize must match the planned first-pass canvas')
     anchors, latents = conditions
+    if used_pictures(encoded, conditions, canvas):
+        return anchors, [small.to(latent.device, latent.dtype) for small, latent in zip(encoded['latents'], latents)]
     left, top = (sampling['crop'][key] // 16 for key in ('left', 'top'))
     size = (canvas['height'] // 16, canvas['width'] // 16)
     resized = []

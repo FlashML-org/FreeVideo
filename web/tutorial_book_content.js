@@ -285,7 +285,7 @@ export const TUTORIAL_CHAPTERS = [
             en: ['Expand "Media" in the creation panel, click the image (or "Edit" at its top) to open "Edit image".', 'Click "Generate with AI" at the top left and choose "Edit this".', 'Select the area to change on the image with "Marquee", "Lasso" or "Magic wand". Hold Shift while dragging to add an area, or Alt to take one away.', 'In the prompt field, describe how the selection should change.', 'Click "Generate". The selection stays after the result appears, so it can be changed again; click "Save" when satisfied.'],
         },
         limits: {
-            zh: ['没有选区时，“改这张”会按提示词修改整张图片。', '“点选”需要先下载一次选区模型，面板会显示进度。', '图片生成需要所用的图片模型已经下载完成。'],
+            zh: ['没有选区时，“改这张”会按提示词修改整张图片。', '“点选”需要先下载一次选区模型，面板会显示进度。', '图片生成需要所用的图像模型已经下载完成。'],
             en: ['Without a selection, "Edit this" changes the whole image according to the prompt.', '"Click select" needs a selection model downloaded once; the panel shows the progress.', 'Generating images needs the image model to be downloaded first.'],
         },
     },
@@ -828,8 +828,8 @@ export const TUTORIAL_CHAPTERS = [
             alt: {zh: '一个视频正在生成时，顶栏的运行状态和展开的“运行状态”面板：顶栏的运行状态和面板底部的“停止”按钮已用红框标出。', en: 'The status in the top bar while a video is being generated, with the Run status panel open; the status and the Stop button at the bottom of the panel are outlined in red.'},
         },
         steps: {
-            zh: ['点顶部的“设置”，在“外观”里打开“在运行状态中显示本机数据”。', '没有任务时，顶栏的运行状态显示显存占用和显卡温度；有任务时改为显示任务进度。', '点顶栏的运行状态打开“运行状态”面板：上面是进行中的任务，“本机”下是显存、温度、显卡占用和磁盘可用，面板开着时每 2 秒更新一次。', '要停下正在生成的视频，点面板底部的“停止”（有任务进行或排队时才有），再在提问下点“停止”确认；正在生成的不会保留，排队的任务会暂停，点“继续队列”恢复。'],
-            en: ['Choose "Settings" at the top, and under "Appearance" turn on "Show this computer in the status".', 'With no task running, the status in the top bar shows the video memory in use and the graphics card temperature; while a task runs it shows the task\'s progress instead.', 'Choose the status in the top bar to open the Run status panel: running tasks at the top, and under "This computer" the video memory, temperature, graphics card load and free disk, updated every 2 seconds while the panel is open.', 'To stop the video being generated, choose "Stop" at the bottom of the panel (there while a task runs or waits), then "Stop" again under the question. What is being made is not kept and waiting tasks pause; choose "Resume queue" to go on.'],
+            zh: ['点顶部的“设置”，在“外观”里打开“在运行状态中显示本机数据”。', '没有任务时，顶栏的运行状态显示显存占用和显卡温度；有任务时改为显示任务进度。', '点顶栏的运行状态打开“运行状态”面板：上面是进行中的任务（有多个任务时，列表顶上会写预计全部完成的时间），“本机”下是显存、温度、显卡占用和磁盘可用，面板开着时每 2 秒更新一次。', '要停下正在生成的视频，点面板底部的“停止”（有任务进行或排队时才有），再在提问下点“停止”确认；正在生成的不会保留，排队的任务会暂停，点“继续队列”恢复。'],
+            en: ['Choose "Settings" at the top, and under "Appearance" turn on "Show this computer in the status".', 'With no task running, the status in the top bar shows the video memory in use and the graphics card temperature; while a task runs it shows the task\'s progress instead.', 'Choose the status in the top bar to open the Run status panel: running tasks at the top (with several tasks, a line above them says when all of them should be done), and under "This computer" the video memory, temperature, graphics card load and free disk, updated every 2 seconds while the panel is open.', 'To stop the video being generated, choose "Stop" at the bottom of the panel (there while a task runs or waits), then "Stop" again under the question. What is being made is not kept and waiting tasks pause; choose "Resume queue" to go on.'],
         },
         limits: {
             zh: ['显存达到 95% 或温度达到 85 °C 时，数值以红色显示。', '顶栏变窄时先只留显存数字，再只留图标；点图标仍能打开面板。', '不打开这项设置时，顶栏不显示本机数据，也不在后台读取；“运行状态”面板里的“本机”照常显示。'],
@@ -850,8 +850,8 @@ export const TUTORIAL_CHAPTERS = [
             en: ['Close the launcher window while FreeVideo is running and "Close FreeVideo?" appears.', 'Choose "Run in background" (the default; Enter also works). The window closes, and FreeVideo and any video being generated keep running.', 'Choose "Exit" to stop FreeVideo. A video being generated stops as well.', 'While it runs in the background, click the tray icon (the menu bar icon on macOS) or choose "Open FreeVideo" in its menu to bring the window back.', 'Choose "Exit" in the tray menu to exit completely. It asks again only while a video is being generated.'],
         },
         limits: {
-            zh: ['只在 FreeVideo 由启动器启动时询问；由其他方式启动的不会被停止。', '启动器正在安装或下载时关闭窗口，会先询问“暂停并退出？”。', '系统没有托盘时，窗口缩到任务栏。'],
-            en: ['It asks only when the launcher started FreeVideo. FreeVideo started another way is not stopped.', 'Closing the window while the launcher is installing or downloading first asks "Pause and close?".', 'Without a system tray, the window goes to the taskbar.'],
+            zh: ['只在 FreeVideo 由启动器启动时询问；由其他方式启动的不会被停止。', '启动器正在安装或下载视频模型时关闭窗口，会先询问“暂停并退出？”。图像生成模型不询问，退出后在后台继续下载。', '系统没有托盘时，窗口缩到任务栏。'],
+            en: ['It asks only when the launcher started FreeVideo. FreeVideo started another way is not stopped.', 'Closing the window while the launcher is installing or downloading the video model first asks "Pause and close?". An image model is not asked about; it keeps downloading in the background after you exit.', 'Without a system tray, the window goes to the taskbar.'],
         },
     },
     {

@@ -4,7 +4,7 @@ The page sizes a card by what it is (app/src/core/cardBox.ts cardSize, Lane's ru
 picture) covers what 320 x 180 covers in its own frame, with neither side over 400: 16:9 320 x 180, 9:16 180 x 320,
 1:1 240 x 240, 4:3 277 x 208, 21:9 367 x 157. What goes into one stands in the inputs' column, 168 wide: a character
 168 x 210, a script 168 x 150. An imported file is as large as any card of its own frame (320 x 180 while its frame is not
-known). A text card is 240 wide (an enhanced prompt 320) and as high as its words make it within 76 to 360:
+known). A text card is 240 wide and as high as its words make it within 76 to 360, an enhanced prompt 320 with 3 to 13 lines:
 the lines are counted by the rule below, never measured. A sound (an empty audio card, or a file named as one) is 320 x 128. A card that makes something takes its frame from its own aspect
 ('w:h'), else its size to make (settings.width/height), else the size of the file it shows (card.natural, read only:
 a dropped picture's pixels); with none of these it is 320 x 180. An imported file's frame is its natural size only:
@@ -24,6 +24,7 @@ INPUTS = dict(cast=dict(w=INPUT_W, h=210), script=dict(w=INPUT_W, h=150), lora=d
 SOUND_SIZE = dict(w=320, h=128)   # a sound: an empty audio card, or an imported sound file (cardBox.ts SOUND_SIZE)
 TEXT = dict(least=76, most=360, pad=16, line=22, wide=14, narrow=7.5)   # words in a card: 14/22 inside 16 all round
 WORDS = dict(text=240, enhance=320)   # the cards that are words, and how wide each is
+ENHANCE = dict(more=60, least=3, most=13)   # a prompt enhance card: its name over 3 to 13 lines (cardBox.ts ENHANCE)
 SOUND_FILE = re.compile(r'\.(wav|flac|m4a|mp3|ogg|aac|opus)$', re.I)
 _FRAME = re.compile(r'(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)')
 DEFAULT_FRAME = dict(image='16:9', shot='16:9')   # the frame a card made here has until one is chosen (cardBox.ts DEFAULT_FRAME)
@@ -48,6 +49,10 @@ def over(size):
 def ratio(card):
     """The width over the height of a card that makes something: its own aspect ('w:h'), else its size to make, else
     its file's natural size; None when it has none of these."""
+    # A shot whose first frame was changed after its video was made keeps that video's shape (canvas_store._followed).
+    drawn = card['settings'].get('aspect_drawn') if isinstance(card.get('settings'), dict) else None
+    if isinstance(drawn, dict) and over(drawn.get(card.get('current'))):
+        return over(drawn[card['current']])
     # A picture the person edited (a version of their own, input:) is drawn in its own shape, whatever frame it was made in.
     versions = card.get('versions') if isinstance(card.get('versions'), list) else []
     shown = next((v for v in versions if isinstance(v, dict) and v.get('id') == card.get('current')), None)
@@ -105,6 +110,9 @@ def card_size(card):
     kind = card.get('type')
     if kind in WORDS:
         text = card.get('text') if isinstance(card.get('text'), str) else ''
+        if kind == 'enhance':
+            rows = min(ENHANCE['most'], max(ENHANCE['least'], lines(text, WORDS['enhance'])))
+            return dict(w=WORDS['enhance'], h=ENHANCE['more'] + TEXT['line'] * rows)
         # A text card standing in a column of frames is as wide as an enhanced prompt (settings.wide), as cardBox.ts does.
         settings = card.get('settings')
         width = WORDS['enhance'] if kind == 'text' and isinstance(settings, dict) and settings.get('wide') is True else WORDS[kind]

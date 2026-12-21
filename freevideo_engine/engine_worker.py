@@ -190,6 +190,14 @@ class Worker:
                 return 'forgotten'
         return 'ended' if run.ended else 'running'
 
+    def release(self, reason):
+        """Give back what this card's idle engine process holds (OWNER.release_idle); a run under way keeps it."""
+        with self.lock:
+            if self.current is not None and not self.runs[self.current].ended:
+                return dict(released=False, reason='busy')
+        from .resident_process import OWNER
+        return OWNER.release_idle(reason)
+
     def events(self, run_id, after, wait=2.):
         """The run's events after the first `after`, waiting up to `wait` s for one; None when it is not here."""
         with self.lock:
@@ -265,6 +273,19 @@ def app(worker):
             return web.json_response(dict(state='done'))
         target.cancel.set()
         return web.json_response(dict(state='running'))
+
+    @routes.post('/release')
+    async def release(request):
+        import asyncio
+        value = await request.json()
+        reason = value.get('reason') if isinstance(value, dict) else None
+        return web.json_response(await asyncio.to_thread(worker.release, str(reason or 'requested')[:40]))
+
+    @routes.get('/held')
+    async def held(request):
+        import asyncio
+        from .env_clean import own_cache_bytes
+        return web.json_response(dict(bytes=await asyncio.to_thread(own_cache_bytes)))
 
     @routes.get('/state')
     async def state(request):

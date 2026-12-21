@@ -28,8 +28,46 @@ _IPV6 = re.compile(r'(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){3,7}[0-9A-Fa-f]{0,4}\b'
 MIN_REPORT_WITH_LOG = 500
 
 
+# What a check's printed report says of each source file: a name and a checksum, which the redaction turns into <token>.
+_CHECKSUM = re.compile(r'^\s*"[^"]*"\s*:\s*"(?:<token>|[0-9A-Fa-f]{32,})",?$')
+_CHECKSUMS = re.compile(r'^\s*"\w*sha256\w*"\s*:\s*\{$')
+# A line that says what went wrong, looked for in the part of a long text that has to give way.
+_CAUSE = re.compile(r'(?:Error|Exception|Traceback|FAILED)\b|(?i:\b(?:failed|failure|missing|not found|denied|refused|cannot|could not|timed out|no space|killed)\b)'
+                    r'|"(?:status|error)": "(?!complete"|ok"|")')
+
+
 def _lines(error):
-    return [line for line in scrub(error).splitlines() if line.strip()]
+    lines = [line for line in scrub(error).splitlines() if line.strip()]
+    kept = []
+    for line in lines:
+        if _CHECKSUM.match(line):
+            continue
+        # A table of checksums is empty now: its first line goes with its last.
+        if kept and _CHECKSUMS.match(kept[-1]) and line.strip() in ('}', '},'):
+            kept.pop()
+            continue
+        kept.append(line)
+    return kept
+
+
+def _shortened(report, limit):
+    """The report in `limit` characters: its beginning and its end and, from what is left out between them, the lines that
+    say what went wrong (the last of them first)."""
+    if len(report) <= limit:
+        return report
+    third = limit // 3
+    said, room = [], third
+    for line in reversed(report[third:len(report) - third].splitlines()[1:-1]):
+        line = line.strip()[:300]
+        if not _CAUSE.search(line) or line in said:
+            continue
+        if len(line) >= room:
+            break
+        said.append(line)
+        room -= len(line) + 1
+    if not said:
+        return report[:third] + '\n...\n' + report[-(limit - third - 5):]
+    return report[:third] + '\n...\n' + '\n'.join(reversed(said)) + '\n...\n' + report[-(third - 10):]
 
 
 def product_version(fallback=None):
@@ -145,6 +183,8 @@ def issue_url(error, version=None, title=None, zh=False, environment='', diagnos
     from .failure_details import _without_ready_curl_diagnostics
     causes = _lines(_without_ready_curl_diagnostics(str(error))) or lines
     first = (causes[-1] if causes and causes[0].startswith('Traceback') else (causes[0] if causes else '')).strip()
+    if re.match(r'(?:[\w.]+: )?Failed step: ', first) and len(causes) > 1 and not causes[1].startswith(('Retained step log', 'Full step output', '{')):
+        first = first[:140] + '\n' + causes[1].strip()   # The step alone does not say why.
     place = '启动器' if zh else 'Launcher'
     problem = ('FreeVideo 启动器显示了一个错误。\n' if zh else 'The FreeVideo launcher showed an error.\n') + first[:300]
     report = '\n'.join(lines)
@@ -165,7 +205,7 @@ def issue_url(error, version=None, title=None, zh=False, environment='', diagnos
         head += '\n\n' if head else ''
 
         def fit(limit):
-            return head + (report if len(report) <= limit else report[:limit // 3] + '\n...\n' + report[-(limit - limit // 3 - 5):])
+            return head + _shortened(report, limit)
 
         limit = MAX_REPORT
         while len(build(fit(limit))) > MAX_ADDRESS and limit > floor:

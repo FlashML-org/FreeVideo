@@ -126,6 +126,8 @@ def copy_cards(ops, canvas, revision, key, cards, *, by, keep_inputs=True):
                     made[field] = _clone(card[field])
             if isinstance(made.get('settings'), dict) and 'joined' in made['settings']:
                 made['settings'].pop('joined')
+            if isinstance((made.get('settings') or {}).get('enhance'), dict):
+                made['settings']['enhance'].pop('job', None)     # the rewrite under way is the original's
             current = next((v for v in card.get('versions') or () if v.get('id') == card.get('current')), None)
             if current is not None:
                 made['versions'], made['current'] = [dict(current)], current['id']
@@ -210,10 +212,13 @@ def run_set(ops, canvas, revision, key, which, segment, *, by):
 
 # Stop ---------------------------------------------------------------------------------------------------------
 def jobs_of(document, cards):
-    """{card: [job ids]} of the versions each card has under way: a card's version refs that name a job."""
+    """{card: [job ids]} of the versions each card has under way: a card's version refs that name a job, and the
+    job writing a prompt enhance card's words."""
+    from ..canvas_ops import rewrite_of
     rows = {}
     for card in cards:
         refs = [version.get('ref') for version in (document['cards'][card].get('versions') or ())] + [document['cards'][card].get('ref')]
+        refs.append(rewrite_of(document['cards'][card]) if document['cards'][card]['type'] == 'enhance' else None)
         rows[card] = [ref[4:] for ref in refs if isinstance(ref, str) and ref.startswith('job:')]
     return rows
 

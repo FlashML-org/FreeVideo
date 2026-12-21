@@ -8,6 +8,7 @@ A download that was running when its process died is queued again on the next st
 already written. Standard library only.
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -16,6 +17,7 @@ import time
 
 from .keep_awake import work
 from .locking import runtime_lock
+from .long_paths import io_path
 from .model_store import Cancelled, Paused, Store
 
 IDLE_SECONDS = 30
@@ -58,12 +60,14 @@ def run_one(store, row_id, clock=time.monotonic):
         if stop is not None:
             raise stop
 
-    def progress(done, total, reason=None):
+    def progress(done, total, reason=None, more=None):
         now = clock()
         if now - last[0] >= REPORT_SECONDS or done >= total or reason != last[1]:
             last[0], last[1] = now, reason
-            store.report(row_id, done, total, 0 if reason else _speed(samples, done, now), reason)
+            store.report(row_id, done, total, 0 if reason else _speed(samples, done, now), reason, more)
 
+    # A provider that waits for a generation asks whether the user wants it to go on.
+    check.anyway = lambda: store.goes_on(row_id)
     try:
         provider.run(row_id, progress, check)
     except Stopping:
@@ -73,14 +77,15 @@ def run_one(store, row_id, clock=time.monotonic):
     except Cancelled:
         return store.finish(row_id, 'absent')
     except Exception as error:
-        return store.finish(row_id, 'failed', getattr(error, 'reason', None) or 'failed')
+        return store.finish(row_id, 'failed', getattr(error, 'reason', None) or 'failed', getattr(error, 'more', None))
     return store.finish(row_id, 'ready')
 
 
 def serve(store, *, idle=IDLE_SECONDS, sleep=time.sleep, clock=time.monotonic):
     """Run the queue until it has been empty for `idle` seconds. False when another downloader holds the lease."""
     try:
-        lease = runtime_lock(store.folder / 'model-downloader.lock', inherit=False)
+        # Waited for a moment: running() takes it for an instant to look, and must not end a downloader that starts just then.
+        lease = runtime_lock(store.folder / 'model-downloader.lock', inherit=False, wait_seconds=2)
         lease.__enter__()
     except BlockingIOError:
         return False
@@ -144,6 +149,8 @@ def ask_stop(folder):
 
 def running(folder):
     """Whether a downloader holds the lease now."""
+    if not Path(folder).is_dir():
+        return False    # asking must not make the folder: an engine folder that exists reads as an installation
     try:
         with runtime_lock(Path(folder) / 'model-downloader.lock', inherit=False):
             return False
@@ -163,6 +170,26 @@ def detached_options():
     return dict(start_new_session=True, close_fds=True)
 
 
+class NotStarted(OSError):
+    """The downloader cannot be started here: the installation has no Python or no code of its own to run it with."""
+
+
+def installed_python(folder):
+    """(python, source, environment) a packaged launcher starts the downloader with: the installation's own, never the
+    launcher itself. Its program cannot run a module (Windows, macOS), and its files are gone once it closes (an AppImage
+    is unmounted), while the download goes on. What the package set for its own program stays behind."""
+    try:
+        saved = json.loads(io_path(Path(folder) / 'machine.json').read_text(encoding='utf-8'))
+        python, source = Path(saved['python']), Path(saved['source'])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise NotStarted('The installation does not say which Python runs it') from error
+    if not io_path(python).is_file() or not io_path(source / 'freevideo_engine' / 'model_downloader.py').is_file():
+        raise NotStarted('The Python or the code of the installation is missing')
+    from .linux_bundle import child_environment
+    environ = {name: value for name, value in os.environ.items() if not name.upper().startswith(('_PYI_', '_MEI', 'PYINSTALLER_'))}
+    return python, source, child_environment(environ)
+
+
 def ensure_running(folder, base, *, python=None, environ=None, idle=IDLE_SECONDS):
     """Start the downloader for `folder` unless one runs. Returns 'running', 'started' or 'attached' (it started but
     could not leave this process tree, so it stops when this one is closed and resumes on the next start)."""
@@ -172,22 +199,27 @@ def ensure_running(folder, base, *, python=None, environ=None, idle=IDLE_SECONDS
     # Not `-m`: the Python of a portable Windows ComfyUI ignores PYTHONPATH and the working folder (module_command), so
     # the process ended at once with "No module named" and the row waited in the queue for ever. -u for the same reason.
     from . import processes
+    from .windows_ux import external_python
+    source = None
+    if python is None and getattr(sys, 'frozen', False):
+        python, source, own = installed_python(folder)
+        environ = dict(own if environ is None else environ, FREEVIDEO_HOME=str(folder))
     command = processes.module_command('freevideo_engine.model_downloader', '--folder', str(folder), '--base', str(base),
-                                       '--idle', str(idle), python=python)
-    if command[1] == '-B':                        # not the packaged Linux launcher, which runs its own helpers
-        command.insert(1, '-u')
+                                       '--idle', str(idle), python=python, source=source)
+    command.insert(1, '-u')
     log = folder / 'model-downloader.log'
     folder.mkdir(parents=True, exist_ok=True)
-    with log.open('ab') as out:
+    # Its working folder is the installation's: the caller's may be inside a package that is unmounted when it closes.
+    with log.open('ab') as out, external_python():
         try:
-            subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=environ,
+            subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=environ, cwd=str(folder),
                              **detached_options())
             return 'started'
         except OSError:
             if os.name != 'nt':
                 raise
         # The job forbids breakaway: stay inside it. The download still runs, and ends when the job does.
-        subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=environ,
+        subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=environ, cwd=str(folder),
                          creationflags=0x00000200 | 0x08000000, close_fds=True)
         return 'attached'
 
@@ -199,7 +231,7 @@ def main(argv=None):
     parser.add_argument('--idle', type=float, default=IDLE_SECONDS)
     arguments = parser.parse_args(argv)
     from .model_providers import default_providers
-    store = Store(arguments.folder, default_providers(arguments.base))
+    store = Store(arguments.folder, default_providers(arguments.base, arguments.folder))   # the queue is the installation's
     return 0 if serve(store, idle=arguments.idle) else 0
 
 

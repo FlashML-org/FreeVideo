@@ -2,7 +2,7 @@
 
 The page joins what is ready when the person presses Join (app/src/join/run.ts); an assistant asks for the join together
 with the videos it is still making. The result is what the page makes: a new shot card to the right with the joined work,
-and `settings.joined` on the join card. Kept in memory only: after a restart an unfinished join is asked for again."""
+or the next version on that card when it was joined before, and `settings.joined` on the join card. Kept in memory only: after a restart an unfinished join is asked for again."""
 import hashlib
 import json
 import logging
@@ -55,6 +55,23 @@ def film_of(canvases, document, card):
     sources = [source_of(ref, views.get(ref)) for ref in refs]
     same = None not in sources and joined['sources'] == json.dumps(sources, ensure_ascii=False, separators=(',', ':'))
     return joined['card'] if same else None
+
+
+def last_film(document, card):
+    """The card a join card's next film goes on as its next version: the one with its last film, as long as that card still
+    holds it, is not locked, is not one of the videos to join, and no other join card (a copy of this one) made it; else None
+    (app/src/join/model.ts lastFilm)."""
+    def made(row):
+        joined = (row.get('settings') or {}).get('joined') if row['type'] == 'join' else None
+        return joined if isinstance(joined, dict) and isinstance(joined.get('card'), str) else {}
+    cards, joined = document['cards'], made(document['cards'][card])
+    film = cards.get(joined.get('card'))
+    if (film is None or film['type'] != 'shot' or film.get('locked')
+            or not any(version.get('ref') and version['ref'] == joined.get('ref') for version in film.get('versions') or ())
+            or any(link['from']['card'] == film['id'] for link in clips_of(document, card))
+            or any(key != card and made(row).get('card') == film['id'] for key, row in cards.items())):
+        return None
+    return film['id']
 
 
 def film_key(key, card):
@@ -123,8 +140,11 @@ class Joins:
             row['stop'].set()
         return [card for card, _ in rows]
 
-    def busy(self, session, canvas):
+    def busy(self, session=None, canvas=None):
+        """Whether a film is being joined for a message of `session` on `canvas`; without them, for any message at all."""
         with self.lock:
+            if session is None:
+                return any(row['turn'] for row in self.running.values())
             return any(where == canvas and row['turn'] and row['turn'].rpartition('.')[0] == session for (where, _), row in self.running.items())
 
     def _tell(self, canvas, card, state, **more):
@@ -200,20 +220,30 @@ class Joins:
             return state, dict(more, **({'seconds': round(seconds, 1)} if isinstance(seconds, (int, float)) else {}))
 
     def _placed(self, canvas, card, work, sources, key, by):
-        """The new shot card with the joined video, beside the join card (run.ts placed)."""
+        """The joined video as a new version of the card that holds the last one, or, while there is none, on a new shot card
+        beside the join card (run.ts placed)."""
+        from .canvas_objects import next_version
         from .canvas_ops import card_size, free_place
-        made = 'j' + work.rpartition('/')[2][:16]
+        new = 'j' + work.rpartition('/')[2][:16]
         for _ in range(12):
             found = self.ops.document(canvas)
             document = found['document']
             if card not in document['cards']:
                 return 'done', dict(work='work:' + work)        # the card is gone; the video is in the library
-            shot = dict(id=made, type='shot', title='', current='v1', versions=[dict(id='v1', ref='work:' + work)], settings={})
-            shot['rect'] = free_place(document, card_size(shot), card)
+            made = last_film(document, card)
+            if made is not None:        # one more version takes nothing from a person who has the card open
+                film = document['cards'][made]
+                version = next_version(film)
+                put = dict(op='update', id=made, set=dict(versions=[*map(dict, film['versions']), dict(id=version, ref='work:' + work)], current=version))
+            else:
+                made = new
+                shot = dict(id=made, type='shot', title='', current='v1', versions=[dict(id='v1', ref='work:' + work)], settings={})
+                shot['rect'] = free_place(document, card_size(shot), card)
+                put = dict(op='add', card=shot)
             joined = dict(card=made, ref='work:' + work, sources=json.dumps(sources, ensure_ascii=False, separators=(',', ':')))
             settings = dict(document['cards'][card].get('settings') or {}, joined=joined)
             try:
-                self.ops.change(canvas, found['revision'], key, [dict(op='add', card=shot), dict(op='update', id=card, set=dict(settings=settings))], by=by)
+                self.ops.change(canvas, found['revision'], key, [put, dict(op='update', id=card, set=dict(settings=settings))], by=by)
                 return 'done', dict(work='work:' + work, made=made)
             except CanvasError as error:
                 if error.code != 'stale_revision':

@@ -71,6 +71,7 @@ ApplicationWindow {
     // could not be read); "" is no question.
     property string closeChoice: ""
     property int closeWaiting: 0
+    property bool closeDownloading: false
     property string closePlace: "tray"
     property var stopAsk: null
     property bool cleanupConfirm: false
@@ -501,6 +502,10 @@ ApplicationWindow {
         return count === 1 ? t("The queue is paused and 1 video is waiting. After you resume the queue and it finishes, FreeVideo restarts to complete the update.", "队列已暂停，有 {count} 个视频在等待。继续队列并全部完成后，FreeVideo 会自动重启并完成更新。", values)
                            : t("The queue is paused and {count} videos are waiting. After you resume the queue and they finish, FreeVideo restarts to complete the update.", "队列已暂停，有 {count} 个视频在等待。继续队列并全部完成后，FreeVideo 会自动重启并完成更新。", values)
     }
+    // The update waits for the model download to stop, which takes longer while a large file is checked.
+    function downloadStopText() {
+        return t("What was downloaded is kept, and the download goes on after the update.", "已下载的部分会保留，更新后接着下载。")
+    }
     function updateHeadline() {
         var phase = s.update.phase
         // This start failed and a newer version is known: it is fetched and started by itself (no button to press).
@@ -510,6 +515,7 @@ ApplicationWindow {
         if (phase === "downloading" && s.update.stage === "preparing") return t("Preparing to install", "正在准备安装")
         if (phase === "downloading" && s.update.stage === "switching") return t("Switching download source {percent}", "正在切换下载源 {percent}", {percent: percent(s.update.progress)})
         if (phase === "downloading") return t("Downloading update {percent}", "正在下载更新 {percent}", {percent: percent(s.update.progress)})
+        if (phase === "waiting" && s.update.waits_for === "download") return t("Stopping the model download, then updating", "正在停止模型下载，然后更新")
         if (phase === "waiting") return s.update.held ? t("Updates once you resume the queue and it finishes", "队列继续并完成后自动更新")
                                                        : t("Updating after the current video finishes", "当前视频生成完成后自动更新")
         if (phase === "restarting") return t("Restarting FreeVideo…", "正在重启 FreeVideo…")
@@ -523,6 +529,7 @@ ApplicationWindow {
         var phase = s.update.phase
         if (phase === "downloading" && s.update.background) return ""   // installs at the next start; nothing restarts now
         if (phase === "downloading") return t("FreeVideo restarts when the download finishes. Models and settings are kept.", "下载完成后自动重启，模型和设置都会保留。")
+        if (phase === "waiting" && s.update.waits_for === "download") return downloadStopText()
         if (phase === "waiting") return s.update.held ? heldUpdateText(s.update.held)
                                                        : t("Running videos are not interrupted. FreeVideo restarts on its own afterwards.", "不会中断正在生成的视频，完成后自动重启更新。")
         if (phase === "restarting" || phase === "engine") return t("FreeVideo restarts once; open pages refresh automatically.", "FreeVideo 会重启一次，已打开的页面会自动刷新。")
@@ -623,14 +630,14 @@ ApplicationWindow {
     }
     function askClose() {
         var choice = backend.closeChoice()
-        if (choice) { closePlace = backend.returnPlace(); closeWaiting = backend.closeWaiting(); closeChoice = choice }
+        if (choice) { closePlace = backend.returnPlace(); closeWaiting = backend.closeWaiting(); closeDownloading = backend.closeDownloading(); closeChoice = choice }
         else backend.close()
     }
     // The tray's Exit: only a video being generated, one that may be, or ones waiting in a paused queue still get the
     // choice, so none is stopped or dropped unasked.
     function exitAfterQuestions() {
         var choice = backend.closeChoice()
-        if (choice === "generating" || choice === "unknown" || choice === "paused") { closePlace = backend.returnPlace(); closeWaiting = backend.closeWaiting(); closeChoice = choice }
+        if (choice === "generating" || choice === "unknown" || choice === "paused") { closePlace = backend.returnPlace(); closeWaiting = backend.closeWaiting(); closeDownloading = backend.closeDownloading(); closeChoice = choice }
         else backend.close()
     }
     function askExit() {
@@ -1560,7 +1567,23 @@ ApplicationWindow {
                                 RowLayout {
                                     Layout.fillWidth: true; spacing: 8
                                     FField { objectName: "lanAccessLink"; Layout.fillWidth: true; readOnly: true; text: modelData; onTextChanged: cursorPosition = 0; Component.onCompleted: cursorPosition = 0 }
-                                    FButton { objectName: "copyLanAccessLink"; text: t("Copy link", "复制链接"); onClicked: backend.copy(modelData) }
+                                    FButton { objectName: "copyLanAccessLink"; text: t("Copy link", "复制链接"); onClicked: { backend.copy(modelData); if (s.form.lan_moved) backend.edit("lan_moved", false) } }
+                                }
+                                RowLayout {
+                                    objectName: "lanMovedHint"; visible: !!s.form.lan_moved; Layout.fillWidth: true; Layout.topMargin: 2; spacing: 8
+                                    // Each half stays whole: a narrow window starts a new line after the comma, not inside a word.
+                                    Flow {
+                                        Layout.fillWidth: true
+                                        FText { text: t("On other devices, open the link above. ", "其他设备请改用上面的链接打开，"); color: theme.muted; font.pixelSize: theme.micro; width: Math.min(implicitWidth, parent.width) }
+                                        FText { text: t("The old address no longer works.", "以前的地址不能再用。"); color: theme.muted; font.pixelSize: theme.micro; width: Math.min(implicitWidth, parent.width) }
+                                    }
+                                    // The sign's right edge meets the key above; its ground reaches 11 px past it.
+                                    FButton { objectName: "lanMovedClose"; text: "×"; flat: true; implicitHeight: 32; implicitWidth: 32; Layout.alignment: Qt.AlignTop; Layout.topMargin: -7; Layout.bottomMargin: -7; Layout.rightMargin: -11; leftPadding: 0; rightPadding: 0; Accessible.name: t("Close", "关闭"); onClicked: backend.edit("lan_moved", false) }
+                                }
+                                Flow {
+                                    objectName: "lanMovedFirewall"; visible: Qt.platform.os === "windows" && !!s.form.lan_moved; Layout.fillWidth: true
+                                    FText { text: t("Windows will ask for permission. Check \"Private networks\", then click \"Allow access\".", "Windows 会弹出确认框，"); color: theme.muted; font.pixelSize: theme.micro; width: Math.min(implicitWidth, parent.width) }
+                                    FText { text: t("Check \"Private networks\", then click \"Allow access\".", "请勾选“专用网络”，再点“允许访问”。"); visible: uiLanguage.indexOf("zh") === 0; color: theme.muted; font.pixelSize: theme.micro; width: Math.min(implicitWidth, parent.width) }
                                 }
                             }
                         }
@@ -2552,7 +2575,7 @@ ApplicationWindow {
                             Layout.fillWidth: true; title: t("Server address", "服务地址")
                             FField { objectName: "listenAddress"; Layout.fillWidth: true; value: s.form.url; enabled: !s.form.lan_access; onEditingFinished: backend.edit("url", text) }
                             FText { objectName: "addressError"; visible: s.field_error.key === "url"; text: visible ? s.field_error.message : ""; color: theme.danger; font.pixelSize: theme.micro; Layout.fillWidth: true }
-                            FText { objectName: "listenAddressHint"; text: s.lan_password_set ? t("With 0.0.0.0 or this computer's LAN IP, devices on the same network can open FreeVideo without the password.", "填 0.0.0.0 或本机的局域网 IP 后，同一网络中的设备不用密码就能打开 FreeVideo。") : t("With 0.0.0.0 or this computer's LAN IP, devices on the same network can open FreeVideo without the access link.", "填 0.0.0.0 或本机的局域网 IP 后，同一网络中的设备不需要访问链接就能打开 FreeVideo。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                            FText { objectName: "listenAddressHint"; text: t("Entering 0.0.0.0 or this computer's LAN IP turns on \"LAN access\"; other devices then need its link.", "填 0.0.0.0 或本机的局域网 IP，会开启“局域网访问”，其他设备要用它的链接打开。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                             FText { visible: Qt.platform.os === "windows"; text: t("Windows will ask for permission. Check \"Private networks\", then click \"Allow access\".", "Windows 会弹出确认框，请勾选“专用网络”，再点“允许访问”。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                         }
                         FGroup {
@@ -2882,7 +2905,7 @@ ApplicationWindow {
                 // An update is named by its version in the notes below; the window has no title for it.
                 FText { visible: !s.update.candidate; text: s.update.engine ? t("Engine update", "引擎更新") : t("Updates", "更新"); font.pixelSize: theme.section + 2; font.weight: Font.DemiBold; Layout.fillWidth: true; Layout.row: 0; Layout.column: 0 }
                 FButton { id: updateClose; objectName: "updateCloseButton"; text: "×"; flat: true; implicitWidth: implicitHeight; leftPadding: 0; rightPadding: 0; Layout.row: 0; Layout.column: 1; Layout.alignment: Qt.AlignTop | Qt.AlignRight; Accessible.name: t("Close", "关闭"); onClicked: { manualUpdate = false; backend.dismissUpdate() } }
-                FText { objectName: "updateDialogText"; text: s.update.phase === "waiting" && s.update.held ? heldUpdateText(s.update.held) : s.update.phase === "waiting" ? t("A video is still generating. FreeVideo restarts and updates as soon as it finishes.", "还有视频正在生成，完成后会自动重启并更新。") : s.update.status === "ready" && s.update.candidate ? t("Downloaded. Restart to finish; models and settings are kept.", "下载完成，重启可完成更新，模型和设置都会保留。") : s.update.candidate && s.update.manual ? t("FreeVideo ", "FreeVideo ") + releaseVersion(s.update.candidate) + t(" is available (current ", " 已发布（当前 ") + releaseVersion(currentRelease) + t("). Download it and replace this version; models and settings are kept.", "）。下载新版后替换当前版本，模型和设置会保留。") : s.update.candidate ? t("FreeVideo ", "FreeVideo ") + releaseVersion(s.update.candidate) + t(" is available (current ", " 已发布（当前 ") + releaseVersion(currentRelease) + t("). Updating keeps your models and settings. FreeVideo restarts after the download; running videos finish first.", "）。更新会保留模型和设置，下载完成后自动重启；正在生成的视频会先完成。") : s.update.engine ? t("This launcher already includes engine ", "启动器已带有新版引擎 ") + releaseVersion(currentRelease) + t(" (installed: ", "（已安装 ") + engineVersion + (s.status === "open" ? t("). Updating takes about a minute, restarts FreeVideo once and keeps your models and settings.", "）。更新约需 1 分钟，会重启一次 FreeVideo，模型和设置都会保留。") : t("). Updating takes about a minute, then FreeVideo starts; models and settings are kept.", "）。更新约需 1 分钟，完成后自动启动，模型和设置都会保留。")) : s.update.status === "current" ? t("You're up to date", "已是最新版本") : s.update.status === "development" ? t("Running from source. Update with Git.", "当前从源码运行，请通过 Git 更新。") : s.update.status === "error" ? t("Could not check for updates.", "暂时无法检查更新。") : t("Checking the latest release…", "正在检查最新版本…"); color: theme.muted; Layout.fillWidth: true
+                FText { objectName: "updateDialogText"; text: s.update.phase === "waiting" && s.update.waits_for === "download" ? t("Stopping the model download, then updating. What was downloaded is kept, and the download goes on after the update.", "正在停止模型下载，然后更新。已下载的部分会保留，更新后接着下载。") : s.update.phase === "waiting" && s.update.held ? heldUpdateText(s.update.held) : s.update.phase === "waiting" ? t("A video is still generating. FreeVideo restarts and updates as soon as it finishes.", "还有视频正在生成，完成后会自动重启并更新。") : s.update.status === "ready" && s.update.candidate ? t("Downloaded. Restart to finish; models and settings are kept.", "下载完成，重启可完成更新，模型和设置都会保留。") : s.update.candidate && s.update.manual ? t("FreeVideo ", "FreeVideo ") + releaseVersion(s.update.candidate) + t(" is available (current ", " 已发布（当前 ") + releaseVersion(currentRelease) + t("). Download it and replace this version; models and settings are kept.", "）。下载新版后替换当前版本，模型和设置会保留。") : s.update.candidate ? t("FreeVideo ", "FreeVideo ") + releaseVersion(s.update.candidate) + t(" is available (current ", " 已发布（当前 ") + releaseVersion(currentRelease) + t("). Updating keeps your models and settings. FreeVideo restarts after the download; running videos finish first.", "）。更新会保留模型和设置，下载完成后自动重启；正在生成的视频会先完成。") : s.update.engine ? t("This launcher already includes engine ", "启动器已带有新版引擎 ") + releaseVersion(currentRelease) + t(" (installed: ", "（已安装 ") + engineVersion + (s.status === "open" ? t("). Updating takes about a minute, restarts FreeVideo once and keeps your models and settings.", "）。更新约需 1 分钟，会重启一次 FreeVideo，模型和设置都会保留。") : t("). Updating takes about a minute, then FreeVideo starts; models and settings are kept.", "）。更新约需 1 分钟，完成后自动启动，模型和设置都会保留。")) : s.update.status === "current" ? t("You're up to date", "已是最新版本") : s.update.status === "development" ? t("Running from source. Update with Git.", "当前从源码运行，请通过 Git 更新。") : s.update.status === "error" ? t("Could not check for updates.", "暂时无法检查更新。") : t("Checking the latest release…", "正在检查最新版本…"); color: theme.muted; Layout.fillWidth: true
                 // Beside the close button when there is no title, its first line level with the ×; under the title otherwise.
                 Layout.row: s.update.candidate ? 0 : 1; Layout.column: 0; Layout.columnSpan: s.update.candidate ? 1 : 2
                 Layout.alignment: Qt.AlignTop
@@ -3239,7 +3262,9 @@ ApplicationWindow {
     FDialog {
         objectName: "closeChoiceDialog"; visible: closeChoice !== ""
         title: t("Close FreeVideo?", "关闭 FreeVideo？")
-        text: closeChoice === "paused" ? pausedCloseQuestion(closeWaiting, closePlace)
+        text: closeQuestion() + (closeDownloading ? (uiLanguage.indexOf("zh") === 0 ? "" : " ") + t("The model keeps downloading in the background; you can stop it after opening FreeVideo again.", "模型会在后台继续下载，再次打开后可以停止。") : "")
+        function closeQuestion() {
+            return closeChoice === "paused" ? pausedCloseQuestion(closeWaiting, closePlace)
               : closeChoice === "generating"
               ? (closePlace === "menubar" ? t("A video is being generated. Exit stops FreeVideo and this generation. In the background, the generation continues, and this window can be reopened from the menu bar icon.",
                   "正在生成视频。退出会停止 FreeVideo 和这次生成；后台运行时生成会继续，可从菜单栏图标重新打开此窗口。")
@@ -3260,6 +3285,7 @@ ApplicationWindow {
                   "退出会停止 FreeVideo。后台运行时 FreeVideo 继续运行，可从任务栏重新打开此窗口。")
                 : t("Exit stops FreeVideo. In the background, FreeVideo keeps running, and this window can be reopened from the tray icon.",
                   "退出会停止 FreeVideo。后台运行时 FreeVideo 继续运行，可从托盘图标重新打开此窗口。"))
+        }
         acceptText: t("Run in background", "后台运行"); altText: t("Exit", "退出"); rejectText: t("Cancel", "取消"); defaultFocus: true
         onAccepted: { closeChoice = ""; backend.runInBackground() }
         onAlternative: { closeChoice = ""; backend.close() }

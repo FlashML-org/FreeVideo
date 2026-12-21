@@ -40,6 +40,9 @@ from .whitebox_presets import PRESETS, preset as whitebox_preset
 SAID_MEANWHILE = ('The user said something new while you worked (inbox): read it now, it may change what you are doing. '
                   'Do it as soon as the step under way is finished, before any wait for new words: they will not come again.')
 SAID_ON_CANVAS = ' How to do it on that canvas: GET /freevideo/agent/v1/canvases/%s/how.'
+# Seconds without a call after which an agent has left, by its last call, and once words of the user lie there that it has
+# not had. It says what it is about to do and then thinks: real ones made no call for up to 163 s after such words.
+AWAY, UNHEARD = dict(wait=60., hello=60., word=300.), dict(wait=15., hello=60., word=180.)
 KEEP_WAITING = ('Nothing new yet. The user is still in FreeVideo and may speak at any moment: call this wait '
                 'again now. An empty wait never ends the conversation; do not end your turn or write a summary. '
                 'Print its answer whole, never cut: `next` in it says how to do what the user asks.')
@@ -47,7 +50,7 @@ KEEP_WAITING = ('Nothing new yet. The user is still in FreeVideo and may speak a
 UNANSWERED = ('The user has had no answer to their last message (`unanswered` is its seq). Answer it now, in their language: POST '
               '/freevideo/agent/v1/sessions/{id}/events {"type": "message", "text": ...} (MCP: freevideo_session_post), or do what it asks; then call this wait again.')
 FINISHED = ('What you started for the user\'s last message is finished, and they have not heard so from you. Look at it once, put right what is broken, '
-            'and tell them in one short message what was made; then call this wait again.')
+            'at most once, and tell them in one short message what was made; then call this wait again.')
 # Said with the first words after a stop the agent has not heard of, or instead of the first change it still tries to make.
 STOPPED_BEFORE = ('The user stopped what you were doing before, and then said this. What was stopped stays stopped: do only what they say now, and take it up again only when they ask for it. ')
 STOPPED_SAID = ('This was not done: the user stopped what you were doing, and has said something new since (inbox). Do only what they say now, and take up what was stopped '
@@ -478,9 +481,11 @@ def register():
             or getattr(server, '_freevideo_agent_registered', False)):
         return
     from .. import proxy_identity
-    hop_secret = os.environ.pop(proxy_identity.ENV, '')
+    hop_secret, network_run = os.environ.pop(proxy_identity.ENV, ''), os.environ.pop(proxy_identity.NETWORK_RUN, '')
     if getattr(server, 'app', None) is not None:
         server.app[proxy_identity.app_key()] = hop_secret
+        server.app[proxy_identity.RUN_KEY] = (dict(url=network_run, since=time.time_ns())
+                                              if hop_secret and network_run else None)
     if not enabled():
         # Off: a single answer, so the page shows no agent controls. No token, jobs or scheduler.
         if not getattr(server, '_freevideo_agent_off', False):
@@ -583,7 +588,8 @@ def register():
     page_sessions = {}
     # disconnected_at: when the user disconnected the agent from the page (until its next call that is not a wait);
     # refused_at: when a call last came with a key that is not this installation's (an old one, after a reset).
-    connection = dict(connected=False, client=None, via=None, last_seen_at=None, disconnected_at=None, refused_at=None)
+    connection = dict(connected=False, client=None, via=None, last_seen_at=None, disconnected_at=None, refused_at=None,
+                      rest=None)        # what its last call was when nothing need follow: 'wait' (for the user, ended with no words), 'word' (it spoke) or 'hello'
     refused_connects = set()
 
     def note_connect_refusal(code, request, reason=None):
@@ -618,13 +624,16 @@ def register():
     def work_sessions():
         return getattr(server, '_freevideo_agent_sessions', None)
 
+    def shared_canvas(canvases):
+        from ..canvas_ops import shared
+        return shared(canvases)
+
     def working():
         """How far the assistant is with the message written on a canvas (canvas_working); None without canvases."""
         canvases = getattr(server, '_freevideo_canvas', None)
         if canvases is None:
             return None
-        from ..canvas_ops import shared
-        ops = shared(canvases)
+        ops = shared_canvas(canvases)
         if ops.working is None:
             from ..canvas_working import Working
 
@@ -696,7 +705,7 @@ def register():
                         raise JobError('unauthorized', 'Token missing or incorrect')
                     # A wait after the user disconnected is not a new connection; any other call is.
                     if not (connection['disconnected_at'] is not None and suffix == '/inbox'):
-                        connection.update(connected=True, last_seen_at=time.time(), disconnected_at=None)
+                        connection.update(connected=True, last_seen_at=time.time(), disconnected_at=None, rest=None)
                     connection['client'] = connection['client'] or access.client_name(request, 'HTTP client')
                     connection['via'] = connection['via'] or 'http'
                     request['agent_client'] = access.client_name(request, 'HTTP client')
@@ -731,6 +740,7 @@ def register():
                     return web.Response(content_type='text/event-stream', headers={'Cache-Control': 'no-store'})
                 if 'agent_client' in request and await asyncio.to_thread(talks, request, suffix, method):
                     request['agent_before'], chat['client'] = chat['client'], request['agent_client']
+                    await asyncio.to_thread(brings, request['agent_before'], request['agent_client'])
                 attached = await session_before(request, suffix, method, definition)
                 return await handler(request)
             except specs.SpecError as error:
@@ -798,6 +808,16 @@ def register():
             sid = request.match_info['id']
             return store is not None and store.has(client, sid) and not store.has(here, sid)
         return False
+
+    def brings(before, client):
+        """What the person said and `before` has not read goes over with the page: said to an assistant whose MCP server had
+        connected and that then connects over HTTP under another name, or to one that had left."""
+        store = work_sessions()
+        if store is None or before in (None, client):
+            return
+        sid = store.current_for(before)
+        if sid is not None and not store.has(client, sid) and any(row['type'] == 'message' for row in store.unread(sid, before, peek=True)):
+            store.joins(sid, client, before, shares=True)
 
     async def session_before(request, suffix, method, definition):
         store = work_sessions()
@@ -871,9 +891,10 @@ def register():
         return request.transport is None or request.transport.is_closing()
 
     def elsewhere(request):
-        """The other conversation the user went to and said something in that this agent has not heard yet; else None."""
+        """The other conversation the user went to and said something in that this agent has not heard yet, the earliest
+        first; else None."""
         store, client, sid = work_sessions(), request.get('agent_client'), request.get('agent_session')
-        there = store.current_for(client) if store is not None and client is not None and sid is not None else None
+        there = store.listens_in(client, sid, chat['told'].get(client) or sid) if store is not None and client is not None and sid is not None else None
         return there if there not in (None, sid) and store.unread(there, client, peek=True) else None
 
     def given_words(store, sid, client, unread, moved=''):
@@ -1042,13 +1063,13 @@ def register():
         identity = errors.REQUEST_ID.set('r-' + uuid.uuid4().hex)
         try:
             access.check(request, local=True)
-            root = installation_root()
+            root, run = installation_root(), request.app.get(proxy_identity.RUN_KEY)
             if request.method == 'POST':
                 if not valid_page_session(request):
                     raise JobError('page_session_required', 'Page session required')
                 value = await read_body(request, contract.MAX_BODY_BYTES)
-                return reply(await asyncio.to_thread(lan_page.apply, root, value))
-            return reply(await asyncio.to_thread(lan_page.read, root))
+                return reply(await asyncio.to_thread(lan_page.apply, root, value, run))
+            return reply(await asyncio.to_thread(lan_page.read, root, run))
         except lan_page.InvalidRequest as error:
             field = error.field if error.field in ('enabled', 'password', '') else '<unknown>'
             row = contract.diagnostic('/' + field, error.allowed, error.got)
@@ -1169,12 +1190,29 @@ def register():
                 value.update(width=picture.get('width'), height=picture.get('height'))
         return value
 
+    def gone_away(idle, now):
+        """Whether the agent went without waiting for the user again, `idle` seconds after its last call: that call asked
+        nothing more of it, and nothing it started is still being made."""
+        rest = connection['rest']
+        if rest is None or chat['waiting'] > 0 or idle < UNHEARD[rest]:
+            return False
+        if idle < AWAY[rest]:
+            store, client = work_sessions(), chat['client']
+            here = store.current_for(client) if store is not None and client is not None else None
+            unheard = [row for row in store.unread(here, client, peek=True) if row['type'] == 'message'] if here is not None else []
+            if not unheard or now - datetime.fromisoformat(unheard[0]['at'].replace('Z', '+00:00')).timestamp() < UNHEARD['wait']:
+                return False
+        canvases = getattr(server, '_freevideo_canvas', None)
+        return not any(row.get('session') for row in jobs.active()) and (canvases is None or not shared_canvas(canvases).joins.busy())
+
     def link_state(now=None):
         """Whether an agent is connected and, when not, why: 'user' (disconnected from the page), 'refused' (its last
-        call came with a key that is not this installation's), 'quiet' (no call for ten minutes; quiet_s says how long)
-        or 'never' (none has called since FreeVideo started)."""
+        call came with a key that is not this installation's), 'away' (it neither waits for the user nor makes anything),
+        'quiet' (no call for ten minutes; quiet_s says how long) or 'never' (none has called since FreeVideo started)."""
         seen, now = connection['last_seen_at'], time.time() if now is None else now
-        connected = seen is not None and 0 <= now - seen < 600
+        recent = seen is not None and 0 <= now - seen < 600
+        left = recent and gone_away(now - seen, now)
+        connected = recent and not left
         refused = connection['refused_at']
         if connected:
             reason = None
@@ -1182,6 +1220,8 @@ def register():
             reason = 'user'
         elif refused is not None and (seen is None or refused > seen):
             reason = 'refused'
+        elif left:
+            reason = 'away'
         else:
             reason = 'never' if seen is None else 'quiet'
         return dict(connected=connected, reason=reason,
@@ -1880,7 +1920,7 @@ def register():
     @guarded
     async def hello(request):
         value = await body(request)
-        connection.update(connected=True, client=value['client'], via=value['via'], last_seen_at=time.time())
+        connection.update(connected=True, client=value['client'], via=value['via'], last_seen_at=time.time(), rest='hello')
         chat['told'].pop(request['agent_client'], None)   # a newly connected agent has heard from no conversation yet
         unfinished = await asyncio.to_thread(jobs.productions.list, status='active', limit=5)
         return reply(dict({key: connection[key] for key in ('connected', 'client', 'via', 'last_seen_at')}, unfinished=unfinished))
@@ -1971,8 +2011,8 @@ def register():
     @routes.post(PREFIX + '/gpu/release')
     @guarded
     async def gpu_release(request):
-        from ..resident_process import OWNER
-        return reply(await asyncio.to_thread(OWNER.release_idle, 'agent_requested'))
+        from ..tasks.engine_executor import release_idle
+        return reply(await asyncio.to_thread(release_idle, 'agent_requested'))
 
     @routes.post(PREFIX + '/jobs/{id}/cancel')
     @guarded
@@ -2128,6 +2168,8 @@ def register():
             if missing and working() is not None:
                 working().lacks(sid, missing)
             here = sessions.current_for(client) if client and value['type'] == 'message' else None
+            if by == 'agent' and here not in (None, sid) and not sessions.unread(sid, client, peek=True):
+                here = sessions.listens_in(client, sid, chat['told'].get(client) or sid)       # another they spoke in on the way comes first
             if here not in (None, sid):
                 # Said where the user no longer looks: the answer itself tells the agent where to say it.
                 row['next'] = MOVED % here
@@ -2137,7 +2179,10 @@ def register():
                     chat['told'][client] = here
                     row.update(given_words(sessions, here, client, unread))
             return row
-        return reply(await asyncio.to_thread(write), 201)
+        row = await asyncio.to_thread(write)
+        if by == 'agent' and value['type'] == 'message' and not row.get('inbox'):
+            connection['rest'] = 'word'
+        return reply(row, 201)
 
     @routes.get(PREFIX + '/confirmations')
     @guarded
@@ -2518,6 +2563,7 @@ def register():
             return reply(value)
         deadline = time.monotonic() + min(contract.INBOX_MOST, float(request[query_key].get('wait', '0') or 0))
         chat['waiting'] += 1
+        heard = False
         try:
             while True:
                 if left_us(request):
@@ -2530,16 +2576,24 @@ def register():
                     # Mark before reading so words arriving in between wake the wait below.
                     def read():
                         mark, before = store.get(sid)['last_seq'], store.read_until(sid, client)
-                        return mark, before, store.unread(sid, client)
+                        words = store.unread(sid, client)
+                        if any(row['type'] == 'message' for row in words):
+                            store.holds(sid, client)
+                        return mark, before, words
                     mark, before, pending = await asyncio.to_thread(read)
                     if (at := working()) is not None:
+                        await asyncio.to_thread(at.left, sid, lambda other: store.has(client, other) and not store.held(other, client))
+                    if at is not None and store.held(sid, client):
+                        at = None       # another one is at work on what the person said here
+                    if at is not None:
                         at.listens(sid, not pending)
-                        await asyncio.to_thread(at.left, sid, lambda other: store.has(client, other))
                         if pending:
                             at.reads(sid)
                         elif at.owes(sid):
+                            heard = True
                             return answer(dict(session=sid, inbox=[], again=True, unanswered=before, next=UNANSWERED.replace('{id}', sid)))
                         elif at.results(sid):
+                            heard = True
                             return answer(dict(session=sid, inbox=[], again=True, finished=True, next=FINISHED))
                     if pending:
                         value, canvases = dict(session=sid, inbox=pending[-20:]), getattr(server, '_freevideo_canvas', None)
@@ -2554,6 +2608,7 @@ def register():
                         if left_us(request):
                             await asyncio.to_thread(store.give_back, sid, client, before)
                             return let_go()
+                        heard = True
                         return answer(value)
                 left = deadline - time.monotonic()
                 if left <= 0:
@@ -2569,11 +2624,11 @@ def register():
                     return let_go()
         finally:
             chat['waiting'] -= 1
-            if (at := working()) is not None and sid is not None:
+            if (at := working()) is not None and sid is not None and not store.held(sid, client):
                 at.listens(sid, False)
             # The agent was here for the whole wait, not only when it began; not one the user disconnected.
             if not dropped():
-                connection['last_seen_at'] = time.time()
+                connection.update(last_seen_at=time.time(), rest=None if heard else 'wait')
 
     @routes.get(PREFIX + '/queue')
     @guarded
@@ -2723,6 +2778,7 @@ def register():
         getattr(routes, method.lower())(PREFIX + suffix)(project_handler(operation))
 
     from . import canvas as canvas_api
+    from .sessions import SessionError
 
     def canvas_turn(request):
         store, sid = work_sessions(), request.get('agent_session')

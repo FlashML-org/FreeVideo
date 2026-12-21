@@ -294,12 +294,21 @@ def same_origin(request):
 
 
 def listen_hosts(value):
-    """--listen takes one address or several separated by commas, as ComfyUI's does (the launcher passes two)."""
-    return [part.strip() for part in str(value or '').split(',') if part.strip()] or ['127.0.0.1']
+    """--listen takes one address or several separated by commas, as ComfyUI's does (the launcher passes two).
+
+    Only this computer's own: this service asks nobody who they are, so other devices come through the access proxy, with
+    its link (LAN access in the launcher, `freevideo server --listen ADDRESS`)."""
+    asked = [part.strip() for part in str(value or '').split(',') if part.strip()]
+    kept = [name for name in asked if loopback(name)]
+    if len(kept) != len(asked):
+        logging.warning('[FreeVideo] The page answers this computer only; other devices use the access link. Not opened: %s',
+                        ', '.join(name for name in asked if name not in kept))
+    return kept or ['127.0.0.1']
 
 
 def build(base, *, models=None, web_root=WEB, listen='127.0.0.1', port=8190, engine=None, engine_python=None, engine_source=None):
     """The service with every FreeVideo route group registered; `page.app` is its aiohttp application."""
+    listen = ','.join(listen_hosts(listen))
     page = PageHost(web_root=web_root, listen=listen, port=port)
     folders = host.Folders(base, models)
     folders.ensure_folders()
@@ -325,6 +334,7 @@ def main(argv=None):
     parser.add_argument('--port', type=int, default=8190)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(message)s')
+    args.listen = ','.join(listen_hosts(args.listen))
     page = build(args.base, models=args.models, listen=args.listen, port=args.port, engine=os.environ.get('FREEVIDEO_INSTALL_ENGINE'),
                  engine_python=os.environ.get('FREEVIDEO_INSTALL_PYTHON'), engine_source=os.environ.get('FREEVIDEO_INSTALL_SOURCE'))
     page.app.on_startup.append(startup_work.started)

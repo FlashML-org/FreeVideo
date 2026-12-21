@@ -8,6 +8,7 @@ import re
 
 from ..chain_plan import MAX_SECONDS
 from ..music_request import asks_for_no_music, writes_own_music
+from . import names
 from ..timed_prompt import language  # the tag timed lines get, so both paths agree
 
 BASE_FIELDS = ('integrated_multimodal_description', 'overall_soundscape', 'non_diegetic_music')
@@ -17,11 +18,23 @@ REF_FIELDS = ('subject_definitions', 'summary', 'retention_analysis', 'detailed_
 
 # The longest description the prompt model takes (the page and the chain runner say too_long past it).
 PROMPT_CHARS = 12000
+VARIATIONS = 2 ** 31                 # a rewrite asked for again: this number picks another wording of the same
 
 
 def request(value):
+    """The checked request. Without `variation` the same words give the same rewrite; with one it is worded differently,
+    the same way for the same number (the person asked again, the words unchanged)."""
     if not isinstance(value, dict):
         raise ValueError('invalid_request')
+    variation = value.get('variation')
+    if variation is None:
+        return checked(value)
+    if type(variation) is not int or not 0 <= variation < VARIATIONS:
+        raise ValueError('invalid_request')
+    return dict(checked(value), variation=variation)
+
+
+def checked(value):
     prompt, seconds, media = value.get('text'), value.get('seconds'), value.get('media', [])
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > PROMPT_CHARS:
         raise ValueError('invalid_prompt')
@@ -211,7 +224,7 @@ CHECKS = {
     'split_not_text': 'structure', 'split_sections': 'structure', 'split_event_repeats_shared': 'structure',
     'split_action_placed_twice': 'structure', 'split_empty_part': 'structure', 'parts_count': 'structure',
     'split_dropped_tail': 'structure',
-    'timestamp_not_before_duration': 'timing', 'timing_lost': 'timing',
+    'timestamp_not_before_duration': 'timing', 'timing_lost': 'timing', 'subject_lost': 'text',
     'picture_index_out_of_range': 'media', 'unsupported_audio_video_reference': 'media',
     'missing_picture_reference': 'media',
     'missing_text': 'text', 'split_text_changed': 'text', 'reverse_line_missing': 'text',
@@ -688,6 +701,65 @@ TIMING_RETRY = ('Your rewrite lost or reordered these fixed times. Keep every se
 DIALOGUE_RETRY = ('Your rewrite left out these spoken lines. Rewrite the whole prompt again in the same format and '
                   'include each line once, verbatim, at the moment it is spoken, as (S1) <d>[Language] ...</d>:\n')
 
+CJK_RUN = re.compile('[\u3041-\u3096\u30a1-\u30fa\u30fc\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3]+')
+LEFT_WORDS_RETRY = ('Your rewrite left these words of the user untranslated in the English description: %s. Write each in English '
+                    '(a name in Latin letters). Keep spoken lines and writing seen in the picture as they are. Return the complete '
+                    'prompt in the same required section format.')
+
+
+MARKED = re.compile("《([^》\n]{1,80})》|〈([^〉\n]{1,80})〉|\u2018([^\u2019\n]{1,80})\u2019|(?<![A-Za-z])'([^'\n]{1,80})'(?![A-Za-z])")
+
+
+def kept_words(scene):
+    """What the user put in quotes or title marks: writing or a name, never a word to translate."""
+    held = (next(filter(None, found.groups()), '').strip() for each in (QUOTED, MARKED) for found in each.finditer(scene))
+    return [words for words in held if words]
+
+
+def left_words(text, scene):
+    """The words an English rewrite of `scene` left in Chinese, Japanese or Korean ("A宇航员 in a white suit"), each once;
+    none for a rewrite in one of those languages. Spoken lines, what the user or the rewrite put in quotes or title marks, and
+    writing named right before it (a sign reads 欢迎光临) stay as the user gave them."""
+    rest = re.sub(r'<d>.*?</d>', ' ', text, flags=re.S)
+    for each in (QUOTED, MARKED):
+        rest = each.sub(' ', rest)
+    for words in kept_words(scene):
+        rest = rest.replace(words, ' ')
+    found = list(CJK_RUN.finditer(rest))
+    if sum(len(each.group()) for each in found) * 5 > len(re.findall('[A-Za-z]', rest)):
+        return []
+    return list(dict.fromkeys(each.group() for each in found if not WRITING.search(re.split(r'[.!?\n]', rest[max(0, each.start() - 60):each.start()])[-1])))
+
+
+FACTS_RETRY = ('Your rewrite changed or left out these facts of the user\'s scene. Write each one exactly so, with the rest as it '
+               'is, and return the complete prompt in the same required format: %s.')
+
+
+def facts_retry(facts):
+    return FACTS_RETRY % '; '.join('%s = %s' % (row['word'], row['english']) for row in facts)
+
+
+def lost_facts(text, scene):
+    """The names, numbers and colours of `scene` (names.lost) that its rewrite does not have."""
+    return names.lost(described(scene), text)
+
+
+def notes_left(before, after):
+    """Whether a correction carries words of the correction itself ("彼岸花 = red spider lilies.") or Chinese the draft had not."""
+    return bool(re.search(r'[\u3400-\u9fff]\s*=\s*[A-Za-z]', after)) or not set(CJK_RUN.findall(after)) <= set(CJK_RUN.findall(before))
+
+
+def lost_writing(before, after, scene):
+    """Whether `after` lacks some writing, title or name in the user's language that `before` rightly kept."""
+    held = set(CJK_RUN.findall(re.sub(r'<d>.*?</d>', ' ', before, flags=re.S))) - set(left_words(before, scene))
+    return not all(words in after for words in held)
+
+
+def words_corrected(before, after, scene):
+    """Whether `after` has fewer untranslated words than `before` and still every writing, title and name it had."""
+    return len(left_words(after, scene)) < len(left_words(before, scene)) and not lost_writing(before, after, scene)
+
+
 TIME_POINT = re.compile(r'\bAt (\d{2}):(\d{2}\.\d{3})')
 # A rewritten prompt that keeps time points from an earlier, longer version ("At 00:07.000" in a 5 s video)
 # is rejected; one correction turn asks for the same story fitted inside the requested length.
@@ -713,6 +785,15 @@ def fit_time_points(text, seconds):
     return TIME_POINT.sub(scaled, text)
 
 
+def described(scene):
+    """The user's scene without its spoken lines and the writing in it: what a rewrite puts into its own words."""
+    for line in spoken_lines(scene):
+        scene = scene.replace(line, ' ')
+    for each in (QUOTED, MARKED):
+        scene = each.sub(' ', scene)
+    return scene
+
+
 def user_text(value):
     """The user's scene, plus the spoken lines the rewrite must keep verbatim."""
     text = f'User scene to rewrite (preserve every requested action):\n{value["text"]}'
@@ -720,7 +801,7 @@ def user_text(value):
     if lines:
         text += '\n\nSpoken lines to keep verbatim inside <d>[Language] ...</d>:\n' + '\n'.join(
             '- [%s] %s' % (language(line, value['text']), line) for line in lines)
-    return text
+    return text + names.shown(described(value['text']))
 
 
 ASK_SYSTEM = """You are a precise visual assistant for video production. The user supplies images
@@ -892,10 +973,10 @@ def image_user_text(value):
     style, text = image_style(value), value['text']
     if style == 'h3':
         from .h3_image_prompt import TASK
-        return TASK.replace(IMAGE_INPUT, IMAGE_RULE + '\n\n' + IMAGE_INPUT).replace('{input text}', text)
+        return TASK.replace(IMAGE_INPUT, IMAGE_RULE + '\n\n' + IMAGE_INPUT).replace('{input text}', text) + names.shown(described(text))
     if style == 'h3-edit':
         return (IMAGE_RULE + '\n\nUser Editing Instruction (JSON string): ' + json.dumps(text, ensure_ascii=False) +
-                '\nUser Aspect Ratio Selection: ' + value.get('aspect', 'adaptive'))
+                '\nUser Aspect Ratio Selection: ' + value.get('aspect', 'adaptive') + names.shown(described(text)))
     from . import qwen_image_prompt as qwen
     system, line = dict(qwen_en=(qwen.SYSTEM_EN, qwen.INPUT_EN), qwen_zh=(qwen.SYSTEM_ZH, qwen.INPUT_ZH),
                         qwen_edit=(qwen.EDIT, qwen.INPUT_EDIT))[style.replace('-', '_')]
@@ -912,6 +993,24 @@ def image_picture_text(value, row, ratio):
 def image_caption(text, value):
     """The rewritten prompt from the model's reply: H3's JSON, Qwen's edit JSON or Qwen's plain text."""
     return image_caption_added(text, value)[0]
+
+
+CAPTION_CUT = 1200
+
+
+def ended_caption(text):
+    """A picture prompt the model never stopped writing, ended after a whole sentence within CAPTION_CUT characters; None
+    when there is none to keep. A usual one has 600 to 900 characters."""
+    import json
+    found = re.search(r'"(?:expanded_caption|Rewritten)"\s*:\s*"', text)
+    ends = [each.end() for each in re.finditer(r'[.!?。！？](?=\s|[\u3400-\u9fff]|$)', text[found.end():found.end() + CAPTION_CUT])] if found else []
+    if not ends:
+        return None
+    try:
+        words = json.loads('"%s"' % text[found.end():found.end() + ends[-1]], strict=False)
+    except ValueError:
+        return None
+    return json.dumps({found.group().split('"')[1]: words}, ensure_ascii=False)
 
 
 def image_caption_added(text, value):

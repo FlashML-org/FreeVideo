@@ -38,9 +38,9 @@ TRANSITIONS = {
 
 
 class ModelError(Exception):
-    def __init__(self, reason):
+    def __init__(self, reason, more=None):
         super().__init__(reason)
-        self.reason = reason
+        self.reason, self.more = reason, more
 
 
 class Provider:
@@ -179,8 +179,11 @@ class Store:
         kept = value['rows'].setdefault(row_id, {})
         if only_absent and kept.get('state', 'absent') not in ('absent', 'failed'):
             return
-        kept.update(state=state, reason=None)
+        if state == 'queued' and kept.get('state', 'absent') in ('absent', 'ready'):
+            kept.update(done=0, total=0, speed=0)       # from the beginning: not the count of a download that ended
+        kept.update(state=state, reason=None, more={})
         if state == 'queued':
+            kept.pop('anyway', None)
             kept['asked'] = time.time()
             if row_id not in value['queue']:
                 value['queue'].append(row_id)
@@ -219,16 +222,19 @@ class Store:
                     return list(row.get('needs', ()))
         return []
 
-    def report(self, row_id, done, total, speed=0, reason=None):
-        """Progress of a running row. `reason` says why it stands still (a picture is being made), or None."""
+    def report(self, row_id, done, total, speed=0, reason=None, more=None):
+        """Progress of a running row. `reason` says why it stands still (a picture is being made), or None. `more`: what else
+        its kind says of the moment (the check of a file, and how far it is), kept as it is and replaced each time."""
         def change(value):
             kept = value['rows'].setdefault(row_id, {})
-            if kept.get('state') == 'downloading':
-                kept.update(done=done, total=total, speed=speed, reason=reason)
+            if kept.get('state') in ('downloading', 'queued'):
+                # Queued: stopped and asked for again before the running download looked, so it simply goes on.
+                kept.update(state='downloading', done=done, total=total, speed=speed, reason=reason, more=dict(more or {}))
             return kept.get('state')
         return self.update(change)
 
-    def finish(self, row_id, state, reason=None):
+    def finish(self, row_id, state, reason=None, more=None):
+        """`more`: what a failure also says (its report, the room it needed)."""
         if state not in ('ready', 'failed', 'paused', 'absent'):
             raise ValueError(state)
 
@@ -236,13 +242,40 @@ class Store:
             kept = value['rows'].setdefault(row_id, {})
             if kept.get('state') in ('paused', 'absent') and state in ('ready', 'failed'):
                 state_now = kept['state']             # the user paused or cancelled while it ran: that stays
+            elif kept.get('state') == 'queued' and state != 'ready':
+                state_now = 'queued'                  # stopped, and asked for again while it was ending: it runs again
             else:
                 state_now = state
-            kept.update(state=state_now, reason=reason if state_now == 'failed' else None, speed=0)
+            kept.update(state=state_now, reason=reason if state_now == 'failed' else None, speed=0,
+                        more=dict(more or {}) if state_now == 'failed' else {})
+            kept.pop('anyway', None)
             if state_now != 'queued' and row_id in value['queue']:
                 value['queue'].remove(row_id)
             return state_now
         return self.update(change)
+
+    def give_up(self, row_id, reason, more=None):
+        """No downloader can be started for a waiting row: it fails, where finish() is a run that ended."""
+        def change(value):
+            kept = value['rows'].setdefault(row_id, {})
+            if kept.get('state') in LIVE:
+                kept.update(state='failed', reason=reason, speed=0, more=dict(more or {}))
+                kept.pop('anyway', None)
+                value['queue'] = [item for item in value['queue'] if item != row_id]
+            return kept.get('state')
+        return self.update(change)
+
+    def go_on(self, row_id):
+        """The user wants a download that waits for a generation to go on beside it, until it ends."""
+        def change(value):
+            kept = value['rows'].setdefault(row_id, {})
+            if kept.get('state') in LIVE:
+                kept['anyway'] = True
+            return kept.get('state')
+        return self.update(change)
+
+    def goes_on(self, row_id):
+        return bool(self.read()['rows'].get(row_id, {}).get('anyway'))
 
     def stopped(self, row_id):
         """What check() should raise for a running row: Paused, Cancelled or nothing."""

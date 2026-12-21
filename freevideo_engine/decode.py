@@ -407,9 +407,49 @@ def decode_again_when_invalid(decode):
     affected. When the second one is invalid too, nothing is saved and the first error is what is reported, with what
     both decodes knew; any other failure of the second one is raised as it is. Latents that are not numbers are not
     decoded again.
+
+    A kernel that cannot be compiled, or whose compiled file the driver refuses (#1582), does not lose the sampled
+    video either: the decode runs once more with its own settings and no compiled block. Its values then differ from a
+    compiled decode's by the rounding vae_tiles.compile_blocks describes.
     """
     @functools.wraps(decode)
     def run(latents, audio_latents, out_path, **options):
+        failed = None
+        if options.get('compile_decoder', True):
+            try:
+                return checked(latents, audio_latents, out_path, **options)
+            except Exception as error:
+                from .kernel_failure import compile_failed
+                if not compile_failed(error):
+                    raise
+                failed = kernel_failure(error)
+            # Outside the handler: the failed decode's frames, and the weights they hold, are released before loading.
+            release(options.get('model_cache'), 'Decoding without compiled blocks')
+            options = dict(options, compile_decoder=False)
+        result = checked(latents, audio_latents, out_path, **options)
+        return result if failed is None else dict(result, decode_without_compiling=failed)
+
+    def kernel_failure(error):
+        """The sampled video is kept: decoding goes on without compiling, and later processes compile into a clean folder."""
+        reason = f'{type(error).__name__}: {error}'.split('\n\nSet TORCH')[0][:300]
+        from .local_build import record, refusal
+        if refusal(error):
+            record(error)   # a computer that refuses modules built on it (#1373): a clean folder would not help
+        else:
+            from .paths import data_root
+            from .triton_compat import renew
+            renew(data_root(), reason)
+        print(json.dumps(dict(event='decode_without_compiling', reason=reason)), flush=True)
+        return reason
+
+    def release(cache, reason):
+        if cache is not None:
+            for role in ('video_vae', 'audio_vae'):
+                cache.drop(role, reason)
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    def checked(latents, audio_latents, out_path, **options):
         try:
             return decode(latents, audio_latents, out_path, **options)
         except InvalidPixels as error:
@@ -419,12 +459,7 @@ def decode_again_when_invalid(decode):
             raise InvalidPixels(first)
         # Outside the handler: the failed decode's frames, and the weights they hold, are released before loading again.
         print(json.dumps(dict(event='decode_retry', reason=first)), flush=True)
-        cache = options.get('model_cache')
-        if cache is not None:
-            for role in ('video_vae', 'audio_vae'):
-                cache.drop(role, 'Decoding again without compiled blocks')
-        gc.collect()
-        torch.cuda.empty_cache()
+        release(options.get('model_cache'), 'Decoding again without compiled blocks')
         from . import decoder_files
         damaged = decoder_files.damaged(options.get('base'))
         if damaged:

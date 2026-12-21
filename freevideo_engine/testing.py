@@ -226,8 +226,10 @@ def environment(machine):
     is the right default. Forcing it also pins the installation to one physical
     GPU: a caller that selected another device silently lost it, and on any
     other machine that UUID does not exist, so CUDA reported no device at all.
-    The compiler caches behave the same way; several measurements on one host
-    need their own.
+
+    Settings of the kernel compilers are not such a choice: another program may
+    have made them for itself (triton_compat). Several measurements on one host
+    name their own folder with FREEVIDEO_COMPILER_CACHE.
     """
     inherited = lambda name, fallback: os.environ.get(name) or fallback
     env = dict(os.environ, FREEVIDEO_HOME=machine['root'], FREEVIDEO_VDN_ROOT=machine['vdn_root'],
@@ -241,8 +243,8 @@ def environment(machine):
         from .macos_bootstrap import environment as native_environment
         return native_environment(machine['root'], dict(env, OMP_NUM_THREADS='2', MKL_NUM_THREADS='2'))
     env['CUDA_VISIBLE_DEVICES'] = inherited('CUDA_VISIBLE_DEVICES', machine['gpu_uuid'])
-    from .triton_compat import environment as compiler_environment
-    return compiler_environment(machine['root'], env)
+    from .triton_compat import environment as compiler_environment, without_foreign_settings
+    return compiler_environment(machine['root'], without_foreign_settings(env))
 
 
 def command_for(machine, case, destination, args):

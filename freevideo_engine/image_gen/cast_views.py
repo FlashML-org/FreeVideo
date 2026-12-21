@@ -7,6 +7,8 @@ a single wide picture from text.
 
 import re
 
+from . import cast_subject
+
 # A character's four views, as on the new-character dialog's 1 x 4 sheet (face close-up | front | side | back); the front
 # is made first, from the description or a photo, and the other three are edits of it.
 VIEWS = ('front', 'face', 'side', 'back')
@@ -82,9 +84,18 @@ def view_prompt(card, view):
     if card.get('kind') == 'prop':
         return ('%s. The single object alone, centred, in front of a plain light grey backdrop, even soft light, '
                 'sharp focus, no people, no text.' % who)
+    subject = cast_subject.subject_of(card.get('description') or '')
+    if subject != cast_subject.PERSON and not card.get('photo'):
+        if view not in VIEWS:
+            raise ValueError('unknown view')
+        return animal_prompt(subject, who, view)
     if view == 'front':
-        return ('%s. The person stands alone, the whole body from head to feet, facing the camera, neutral pose '
-                'with the arms relaxed, %s.' % (who, BACKDROP))
+        # A person drawn from a description that names no clothes is told to keep the clothes the description gives, or else to
+        # wear the outfit of their profession or role (everyday clothes when there is none), so no picture of a person is bare;
+        # the other views keep the front's clothes. The sentence agrees with any clothes the words name, so none are looked for.
+        wear = cast_subject.WEAR_SENTENCE if cast_subject.needs_everyday_clothes(card.get('description') or card.get('name') or '') else ''
+        return ('%s. %sThe person stands alone, the whole body from head to feet, facing the camera, neutral pose '
+                'with the arms relaxed, %s.' % (who, wear, BACKDROP))
     if view not in _VIEW_TEXT:
         raise ValueError('unknown view')
     eyewear = _eyewear(card)
@@ -96,8 +107,50 @@ def view_prompt(card, view):
     return '%s %s.%s' % (_VIEW_TEXT[view], eyewear, SAME)
 
 
-def photo_prompt():
+# A real animal's views. A four-legged animal stands on its four legs; a bird perches on two with the wings folded; a fish
+# swims. None of them has arms, shoulders, hands or clothes, and the words never say "person". Each view keeps the colours
+# and markings of the front (face and front are the pictures the edit sees, numbered as the dialog numbers them).
+_ANIMAL_BODY = {
+    cast_subject.ANIMAL: ('stands alone on all four legs in a natural animal pose', 'from the ears to the paws and the tail',
+                          'the nose, chest and front paws', 'the back of the head, the ears, the back, the hind legs and the tail'),
+    cast_subject.BIRD: ('perches alone on two legs, the wings folded, in a natural bird pose', 'from the beak to the feet and the tail feathers',
+                        'the beak, chest and feet', 'the back of the head, the folded wings, the back and the tail feathers'),
+    cast_subject.FISH: ('swims alone, the fins spread, in a natural swimming pose', 'from the mouth to the tail fin',
+                        'the mouth and the head', 'the back, the dorsal fin and the tail fin'),
+}
+ANIMAL_REFS = {'front': [], 'face': ['front'], 'side': ['face', 'front'], 'back': ['face', 'front']}
+
+
+def animal_prompt(subject, who, view, *, h3=False):
+    """The prompt for one view of an animal card. The close-up comes in two languages, as the person's does: Chinese for
+    H3 Image, English for Qwen-Image; the numbered pictures are the close-up (1) and the front (2)."""
+    stands, extent, leading, rear = _ANIMAL_BODY[subject]
+    end = 'A real photograph of one animal, sharp focus.'
+    if view == 'front':
+        return ('%s. One real animal %s, facing the camera, the whole body %s, %s. %s' % (who, stands, extent, BACKDROP, end))
+    same = ('<Picture 1> is a close-up of this animal\'s head and <Picture 2> is the full-body front view of the same animal. ')
+    if view == 'face':
+        if h3:
+            return ('把<Picture 1>中的动物改成同一只动物的近景正面特写：画面从头顶到嘴部，再带一点胸口，动物正对镜头，眼睛平视镜头。'
+                    '毛色或羽毛、花纹、脸型、眼睛、鼻子或喙、耳朵都与<Picture 1>一致。背景是干净的浅灰色，细节清晰，真实照片。')
+        return ('Image 1 shows the animal. A tight close-up portrait of this animal: the whole head fills most of the picture, '
+                'facing the camera at eye level; the fur or feathers, the markings, the eyes, the nose or beak and the ears match '
+                'image 1. On a plain light grey studio backdrop with soft even light, sharp focus. One picture of one animal.')
+    if view == 'side':
+        return (same + 'Turn this animal into a full-body side view: the whole body turned 90 degrees to the left, %s pointing to the '
+                'left edge of the picture, the animal %s, the whole body %s, %s. The colours, markings and tail are the same as in <Picture 1> '
+                'and <Picture 2>. %s' % (leading, stands.replace(' alone', ''), extent, BACKDROP, end))
+    return (same + 'Turn this animal into a full-body view from directly behind: %s face the camera, the head and the body point the '
+            'same way, the animal %s, the whole body %s, %s. The colours, markings and tail are the same as in <Picture 2>. %s'
+            % (rear, stands.replace(' alone', ''), extent, BACKDROP, end))
+
+
+def photo_prompt(subject=cast_subject.PERSON):
     """Edit a user's photo (image 1) into the clean front picture of a card."""
+    if subject != cast_subject.PERSON:
+        stands, extent = _ANIMAL_BODY[subject][:2]
+        return ('Image 1 shows the animal. Make it a clean reference photo: one real animal that %s, facing the camera, the whole '
+                'body %s, %s. Keep exactly the same animal, colours and markings as in image 1.' % (stands, extent, BACKDROP))
     return ('Image 1 shows the person. Make it a clean character reference photo: the whole body from head to '
             'feet. Turn the head and body to face us. Neutral pose with the arms relaxed, %s. Keep exactly '
             'the same person, face, hair and clothes as in image 1. Preserve all existing accessories; '
@@ -108,12 +161,28 @@ def page_views(description, kind='character'):
     """What the page needs to make the pictures of a new character itself: each view's prompt and size.
 
     The page runs the pictures one by one so each shows when it is done; the prompts stay here, so a
-    card made from a description and these pictures are made from the same words."""
+    card made from a description and these pictures are made from the same words. Every row of a character names
+    its `subject` (cast_subject), the page's one judgement: for an animal the rows carry the animal's own prompts and
+    the pictures each view is made from (`refs`), and the page's person checks (a face to find, a back to turn) do not
+    apply; for a person the front row says what to wear when the description does not (`wear`)."""
     if not isinstance(description, str) or not description.strip():
         raise ValueError('invalid_prompt')
     if kind not in ('character', 'setting', 'prop'):
         raise ValueError('invalid_request')
     card = dict(name=description.strip(), description=description.strip(), kind=kind)
     views = SETTING_VIEWS if kind == 'setting' else PROP_VIEWS if kind == 'prop' else VIEWS
-    return dict(views=[dict(view=view, prompt=view_prompt(card, view), width=SIZES[view][0],
-                            height=SIZES[view][1], from_front=uses_front(view)) for view in views])
+    rows = [dict(view=view, prompt=view_prompt(card, view), width=SIZES[view][0],
+                 height=SIZES[view][1], from_front=uses_front(view)) for view in views]
+    if kind != 'character':
+        return dict(views=rows)
+    subject = cast_subject.subject_of(card['description'])
+    dress = cast_subject.needs_everyday_clothes(card['description'])
+    for row in rows:
+        row['subject'] = subject
+        if subject != cast_subject.PERSON:
+            row['refs'] = list(ANIMAL_REFS[row['view']])
+            if row['view'] == 'face':
+                row['prompt_h3'] = animal_prompt(subject, card['description'], 'face', h3=True)
+        elif row['view'] == 'front' and dress:
+            row['wear'] = cast_subject.WEAR_SENTENCE.strip()
+    return dict(views=rows, subject=subject)

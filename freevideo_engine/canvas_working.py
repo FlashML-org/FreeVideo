@@ -18,7 +18,7 @@ import time
 
 EVERY = 1.0
 GONE = 600.
-SILENT = 60.                # and for one that has said its last word, with nothing being made: it went without listening again
+SILENT = 180.               # and for one that has said its last word, with nothing being made: it went without listening again
 KEPT = 200
 NEXT = ('shots',)           # what an assistant can say itself, with the step before
 
@@ -190,6 +190,8 @@ class Working:
                 if not await asyncio.to_thread(self.making, session, row['canvas']):
                     with self.lock:         # what it says from here on tells the person of it; not when it ran more meanwhile
                         row['finished'] = row['runs'] == runs
+            if not row['read'] and seen is not None:
+                continue            # no assistant has had it yet: it waits for the one that connects next
             over = row['said'] and row['reported'] and seen is not None and seen >= SILENT
             if not quiet and not over and seen is not None and seen < GONE:
                 continue

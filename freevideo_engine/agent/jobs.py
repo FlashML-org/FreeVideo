@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import spec as specs
 from . import schema, errors, assets, restart
+from .. import canvas_words
 from .length import limit_decides_parts, record_assumed, single_frame_limit
 from ..system import windows
 
@@ -1060,9 +1061,9 @@ class Jobs:
             return
         if row['kind'] == 'generate' and row.get('spec', {}).get('release_gpu_after') is True:
             # The agent runs another model on this card next, so the card is free before the job reads as done.
-            from ..resident_process import OWNER
+            from ..tasks.engine_executor import release_idle
             try:
-                OWNER.release_idle('agent_requested')
+                release_idle('agent_requested', row.get('chain_id') or (self.run_handle(row) or {}).get('run_id'))
             except Exception:
                 pass
         row.update(status=status, finished_at=self.clock(), updated_at=self.clock())
@@ -2018,11 +2019,12 @@ class Jobs:
                 note = one_pass_note(spec.get('base_steps', 8))
             if note:
                 result['notice'] = note
-            if row.get('prompt_fallback'):
-                result['prompt_fallback'] = True
-                result['prompt_fallback_code'] = row.get('prompt_fallback_code') or 'rewrite_failed'
-                said = 'The prompt rewrite did not finish, so the video was made from the original prompt.'
-                result['notice'] = said + (' ' + result['notice'] if result.get('notice') else '')
+        if row.get('prompt_fallback'):
+            result['prompt_fallback'] = True
+            result['prompt_fallback_code'] = row.get('prompt_fallback_code') or 'rewrite_failed'
+            said = 'The prompt rewrite did not finish, so the %s was made from the original prompt.' % (
+                'picture' if row['kind'] == 'image' else 'video')
+            result['notice'] = said + (' ' + result['notice'] if result.get('notice') else '')
         if row['status'] == 'waiting':
             pending = [d for d in row.get('depends_on', ()) if self.jobs.get(d, {}).get('status') not in DONE]
             result['waiting_for'] = pending or row.get('waiting_for') or (['gpu'] if row['kind'] in GPU_KINDS + ('generate',) else [])
@@ -2376,11 +2378,37 @@ class Jobs:
         return True
 
     @staticmethod
+    def rewrite_first(row):
+        """The rewrite a picture of the canvas waits for and takes its prompt from (canvas_objects.rewrites_first), or
+        None. A picture's own prompt is the words it falls back on."""
+        spec = row.get('spec') or {}
+        origin = (spec.get('metadata') or {}).get('canvas') if row.get('kind') == 'image' else None
+        return spec['after'][-1] if isinstance(origin, dict) and origin.get('rewritten') is True and spec.get('after') else None
+
+    def rewritten(self, row, dependency, fallback):
+        """The words the enhance job `dependency` wrote, as this job sends them; else `fallback`, the original words,
+        and the result says so. An error when there is nothing to fall back on."""
+        other = self.get(dependency)
+        words = (other.get('result') or {}).get('text') if other['status'] == 'succeeded' else None
+        if other['kind'] == 'enhance' and words:
+            origin = (row['spec'].get('metadata') or {}).get('canvas')
+            return canvas_words.finished(words, origin.get('words') if isinstance(origin, dict) else None)
+        # Only a rewrite that did not come through falls back; a job that writes no prompt is an error.
+        if other['kind'] != 'enhance' or not isinstance(fallback, str):
+            raise JobError('dependency_failed', 'Job %s produced no prompt text' % dependency)
+        with self.lock:
+            row['prompt_fallback'] = True
+            # Why, as the code the page puts into words (the rewrite job's own failure code).
+            error = other.get('error')
+            row['prompt_fallback_code'] = (error.get('code') if isinstance(error, dict) else None) or 'rewrite_failed'
+        return fallback
+
+    @staticmethod
     def prompt_fallback(row, dependency):
         """Whether a job's prompt comes from `dependency` with words to fall back on when it fails."""
         prompt = (row.get('spec') or {}).get('prompt')
         return (isinstance(prompt, dict) and prompt.get('from_job') == dependency and isinstance(prompt.get('fallback'), str)
-                and row.get('kind') == 'generate')
+                and row.get('kind') == 'generate') or Jobs.rewrite_first(row) == dependency
 
     def ready(self, row):
         for dependency in row.get('depends_on', ()):
@@ -2604,20 +2632,7 @@ class Jobs:
             else:
                 prompt = spec['prompt']
                 if isinstance(prompt, dict):
-                    other = self.get(prompt['from_job'])
-                    words = (other.get('result') or {}).get('text') if other['status'] == 'succeeded' else None
-                    if other['kind'] != 'enhance' or not words:
-                        # Only a rewrite that did not come through falls back; a job that writes no prompt is an error.
-                        if other['kind'] != 'enhance' or not isinstance(prompt.get('fallback'), str):
-                            raise JobError('dependency_failed', 'Job %s produced no prompt text' % spec['prompt']['from_job'])
-                        # As the panel's rewrite made in its turn: the original words, and the result says so.
-                        words = prompt['fallback']
-                        with self.lock:
-                            row['prompt_fallback'] = True
-                            # Why, as the code the page puts into words (the rewrite job's own failure code).
-                            error = other.get('error')
-                            row['prompt_fallback_code'] = (error.get('code') if isinstance(error, dict) else None) or 'rewrite_failed'
-                    prompt = words
+                    prompt = self.rewritten(row, prompt['from_job'], prompt.get('fallback'))
                 target = (spec['width'], spec['height'])
                 assets = specs.asset_rows(spec['media'],
                                           lambda item, name: self.media_file(row, item, name, target=target))
@@ -3101,8 +3116,7 @@ class Jobs:
         if model != 'qwen-image-2.1-turbo' or spec.get('model') or spec.get('mask'):
             value['model'] = model
         if 'aspect' in spec:
-            value.update(zip(('width', 'height'), image_model.size(model, spec['aspect'], spec.get('tier', 'standard')) or
-                             (spec['width'], spec['height'])))
+            value.update(zip(('width', 'height'), image_model.size(model, spec['aspect'], spec.get('tier', 'standard'))))
         else:
             value.update(zip(('width', 'height'), image_model.at_least_four_megapixels(model, value['width'], value['height'])))
         if spec.get('people'):
@@ -3115,7 +3129,8 @@ class Jobs:
                 value['scene'] = spec['prompt']
         else:
             action = 'generate'
-            value.update(prompt=spec['prompt'], images=[image_reference(self.port, name) for name in spec['images']])
+            first = self.rewrite_first(row)
+            value.update(prompt=self.rewritten(row, first, spec['prompt']) if first else spec['prompt'], images=[image_reference(self.port, name) for name in spec['images']])
             if spec.get('mask'):
                 value['mask'] = image_reference(self.port, spec['mask'])
             metadata = spec.get('metadata') or {}
@@ -3177,6 +3192,11 @@ class Jobs:
             for i, item in enumerate(spec['media'].get('references', []), 1):
                 media.append(dict(file=self.media_file(row, item, 'reference-%02d' % i), role='reference'))
             value, action = dict(text=spec['text'], seconds=spec['seconds'], media=media), 'rewrite'
+            origin = (spec.get('metadata') or {}).get('canvas_enhance')
+            if isinstance(origin, dict) and isinstance(origin.get('picture'), dict):
+                value = self.picture_rewrite(spec['text'], media, origin['picture'])
+            if isinstance(origin, dict) and origin.get('again') is True:
+                value['variation'] = int(hashlib.sha256(row['id'].encode('ascii')).hexdigest()[:7], 16)    # another at each press
         else:
             questions = []
             for q, item in enumerate(spec['questions'], 1):
@@ -3203,6 +3223,20 @@ class Jobs:
             raise JobError('cancelled', 'Cancelled before it started')
         row['_phase'] = 'starting'
         row['_vlm'] = self.port.vlm_start(action, value)
+
+    def picture_rewrite(self, text, media, picture):
+        """The rewrite of words that go to pictures, as the picture page asks for it: for the model that makes them and
+        their shape. `picture` is what the picture card is made with (canvas_objects.enhance_request)."""
+        from ..prompt_vlm.rules import IMAGE_MODELS
+        named = picture.get('model') if picture.get('model') in IMAGE_MODELS else None
+        model = self.port.image_model(named)
+        width, height = picture.get('width'), picture.get('height')
+        aspect = picture.get('aspect')
+        if not isinstance(aspect, str) and type(width) is int and type(height) is int and width > 0 and height > 0:
+            common = math.gcd(width, height)
+            aspect = '%d:%d' % (width // common, height // common)
+        return dict(text=text, target='image', image_model=model, media=media[:IMAGE_MODELS.get(model, 0)],
+                    **({'aspect': aspect} if isinstance(aspect, str) else {}))
 
     def poll_vlm(self, row):
         try:

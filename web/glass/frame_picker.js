@@ -48,8 +48,8 @@ const ratioName = ratio => {
     for (const [a, b] of [[16, 9], [9, 16], [1, 1], [4, 3], [3, 4], [21, 9], [9, 21], [3, 2], [2, 3]]) if (Math.abs(ratio - a / b) < .01) return `${a}:${b}`;
     return ratio >= 1 ? `${ratio.toFixed(2)}:1` : `1:${(1 / ratio).toFixed(2)}`;
 };
-// A size is named by its megapixels: 1M, 2M, 4M; under one, to one decimal (0.5M). A label given with it is used instead.
-export const sizeName = size => size.label || `${size.pixels >= .95 ? Math.round(size.pixels) : Math.round(size.pixels * 10) / 10}M`;
+// A size is named by its megapixels to one decimal, a whole number without one: 0.5M, 1M, 1.6M, 16M. A label given with it is used instead.
+export const sizeName = size => size.label || `${Math.round(size.pixels * 10) / 10}M`;
 export const pixelsText = (width, height) => `${width}\u2009×\u2009${height}`;
 
 // The same drawing for a frame anywhere else (a chip): a rectangle at the ratio in a square box; dashed when it

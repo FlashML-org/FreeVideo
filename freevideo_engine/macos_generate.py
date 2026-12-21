@@ -355,13 +355,15 @@ def run(args):
                 checkpoint = encoder_checkpoint(args)
                 library = Path(args.comfy_root or data_root() / 'vendor/h3-text-encoder').resolve()
                 cache = None if args.no_tuning else conditioning_cache(checkpoint)
-                key = cache_key(prompt, media, canvas)
+                from .keyframes import first_pass_size
+                first_pass = first_pass_size(sampling)
+                key = cache_key(prompt, media, canvas, first_pass)
                 metrics = cache.get(key, conditioning) if cache else None
                 if metrics is None:
                     report['encoding_resources'] = execute(dict(phase='encoding', root=str(data_root()),
                         prompt_file=str(prompt_file), output=str(conditioning),
                         report=str(output.with_suffix('.encoding.json')), checkpoint=str(checkpoint),
-                        library=str(library), resources=resource, media=media, canvas=canvas, base=base,
+                        library=str(library), resources=resource, media=media, canvas=canvas, base=base, first_pass=first_pass,
                         **({'allow_empty_prompt': True} if getattr(args, 'allow_empty_prompt', False) else {})), 'encoding')
                     metrics = json.loads(output.with_suffix('.encoding.json').read_text())
                     if cache:
@@ -503,7 +505,8 @@ def worker(value):
             media_budget_bytes=resource.get('allocator_capacity_bytes', resource['encoder_bytes']),
             weight_decoder=resource.get('encoder_weight_decoder', 'cpu'),
             allow_empty_prompt=value.get('allow_empty_prompt') is True,
-            media=value.get('media'), canvas=value.get('canvas'), base=value.get('base')))
+            media=value.get('media'), canvas=value.get('canvas'), base=value.get('base'),
+            first_pass=value.get('first_pass')))
         result['work_seconds'] = time.monotonic() - started
     except BaseException as error:
         result.update(error_type=type(error).__name__, error_message=str(error), exception=traceback.format_exc())

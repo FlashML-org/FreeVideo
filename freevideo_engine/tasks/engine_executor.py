@@ -487,6 +487,20 @@ HOLD_SECONDS = .5
 _SHARED = []
 
 
+def pool():
+    """The executor that runs on several cards, when this process has made one; None with one card."""
+    return _SHARED[0] if _SHARED and getattr(_SHARED[0], 'pooled', False) else None
+
+
+def release_idle(reason, job=None):
+    """Give the card (every card, or with job the ones that job ran on) and the memory back while nothing runs there."""
+    cards = pool()
+    if cards is not None:
+        return cards.release_idle(reason, job)
+    from ..resident_process import OWNER
+    return OWNER.release_idle(reason)
+
+
 def shared():
     """This process's engine executor when FreeVideo's own page service is the host (host.own()): made once, for the
     chain routes (comfy_chain.register) and the job store (agent.routes) alike. The GPU steward's host adapter does

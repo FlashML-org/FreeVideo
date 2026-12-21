@@ -6,7 +6,8 @@ import subprocess
 import time
 
 from . import component_licenses, launch_view, portable, processes
-from .comfy_launcher_runtime import Controller, local_url, loopback_url, matches_listener, matches_server, server_info
+from .comfy_launcher_runtime import (Controller, StartStopped, close_network_wide, local_url, loopback_url, matches_listener, matches_server, network_access,
+                                      server_info)
 from .monitoring import save
 from .log_tail import tail as log_tail
 from .long_paths import io_path, resolved, plain, plain_text
@@ -33,12 +34,15 @@ class PortableController(Controller):
     def restore(self, values):
         # Restoring the launcher is read-only. A bundled deployment is not yet
         # a GPU-ready machine; only initialize() may certify local kernels.
-        url = (values.get('installation') or {}).get('url') or values.get('url')
+        saved = values.get('installation') or {}
+        url, lan, lan_host = network_access(local_url(saved.get('url') or values.get('url') or 'http://127.0.0.1:8188'),
+                                            saved.get('lan_access', values.get('lan_access', False)),
+                                            # A plain start names no installation: the one address stays the one.
+                                            saved.get('lan_host') if saved else (self.selection or {}).get('lan_host'))
         self.selection = dict(root=plain(portable.files_folder(self.root, self.bundle)),
             engine=str(self.root/'engine'), source=str(self.source),
             python=plain(portable.inside(self.root, self.bundle['python'])),
-            url=local_url(url or 'http://127.0.0.1:8188'), ready=False, separate=False,
-            lan_access=(values.get('installation') or {}).get('lan_access', values.get('lan_access', False)) is True,
+            url=url, ready=False, separate=False, lan_access=lan, **(dict(lan_host=lan_host) if lan_host else {}),
             lan_port=(values.get('installation') or {}).get('lan_port', (self.selection or {}).get('lan_port')))
         self.state = dict(status='bundled', selection=dict(self.selection),
                           engine_update_available=self.engine_outdated())
@@ -156,6 +160,12 @@ class PortableController(Controller):
         self.state = dict(self.state, status='running', action='launch')
         url = self.selection['url']
         info = server_info(url)
+        if self.comfy_controller is None or not self.comfy_controller.owns_server():
+            info, left = close_network_wide(info, self.selection, url)
+            if left:
+                self.state = dict(self.state, status='restart-required', url=loopback_url(url), error=left)
+                return
+        own = {'lan_host': self.selection['lan_host']} if self.selection.get('lan_host') else {}
         if matches_server(info, self.selection['root'], self.selection['engine'], self.source):
             if self.comfy_controller is not None and self.comfy_controller.owns_server():
                 # Our own server on this port: its controller moves the listening
@@ -166,7 +176,7 @@ class PortableController(Controller):
                 self.attach_console(info)
                 try:
                     return self.comfy_controller._configure_access(
-                        dict(url=url, lan_access=self.selection['lan_access']), connect=True)
+                        dict(url=url, lan_access=self.selection['lan_access'], **own), connect=True)
                 finally:
                     self._sync_access()
             if not matches_listener(info, url):
@@ -178,7 +188,7 @@ class PortableController(Controller):
             self.attach_console(info)
             self.state = dict(self.state, status='open', url=page_url(loopback_url(url)), selection=dict(self.selection))
             if self.selection['lan_access']:
-                self._configure_access(dict(lan_access=True))
+                self._configure_access(dict(lan_access=True, **own))
             return
         # Windows keeps a folder made by a run as administrator, or under another
         # account, from this account; the bundled Python would only report a
@@ -210,11 +220,11 @@ class PortableController(Controller):
         self.progress(dict(stage='verify', done=0, total=None, detail='Check local files'))
         try:
             if self.cancelled.is_set():
-                raise RuntimeError('Startup cancelled; all files retained')
+                raise StartStopped('Startup cancelled; all files retained')
             with log_path.open('w', encoding='utf-8') as log:
                 with self._server_lock:
                     if self._closed or self.cancelled.is_set():
-                        raise RuntimeError('Startup cancelled; all files retained')
+                        raise StartStopped('Startup cancelled; all files retained')
                     self.child = processes.popen(command, env=launch_view.environment_view(portable.environment(self.root, self.bundle), view),
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8',
                         start_new_session=True, supervise=True)
@@ -235,7 +245,7 @@ class PortableController(Controller):
                         break
                 code = self.child.wait()
             if self.cancelled.is_set():
-                raise RuntimeError('Startup cancelled; all files retained')
+                raise StartStopped('Startup cancelled; all files retained')
             if code:
                 raise RuntimeError('Bundle startup failed (exit %s)\n%s\nLog: %s' % (code, plain_text(tail), plain(log_path)))
         finally:
@@ -250,7 +260,7 @@ class PortableController(Controller):
         opened = portable.connect(self.root, self.bundle, machine, self.progress_keywords,
                                   self.cancelled, url=url, on_controller=self.retain_comfy_controller,
                                   previous=self.comfy_controller, lan_access=self.selection['lan_access'],
-                                  lan_port=self.selection.get('lan_port'))
+                                  lan_port=self.selection.get('lan_port'), lan_host=self.selection.get('lan_host'))
         if self.comfy_controller is not None:
             self._sync_access()
         self.selection['ready'] = True
@@ -261,7 +271,8 @@ class PortableController(Controller):
 
     def _sync_access(self, status=True):
         child = self.comfy_controller
-        self.selection.update({key: child.selection[key] for key in ('url', 'lan_access', 'lan_port')
+        self.selection.pop('lan_host', None)
+        self.selection.update({key: child.selection[key] for key in ('url', 'lan_access', 'lan_port', 'lan_host')
                                if key in child.selection})
         self.access_links = child.access_links
         self.state = dict(self.state, selection=dict(self.selection), lan_status=child.state.get('lan_status', ''))
@@ -319,7 +330,7 @@ class PortableController(Controller):
         with self._server_lock:
             if self._closed or self.cancelled.is_set():
                 controller.close()
-                raise RuntimeError('Startup cancelled; all files retained')
+                raise StartStopped('Startup cancelled; all files retained')
             # An external connection can own a proxy directly on the package
             # controller. Retire it before handing startup to the inner controller;
             # later switch-off and polling operate through that inner controller.
@@ -365,9 +376,10 @@ def portable_session(root):
             super().__init__(controller.source, controller=controller, smoke=True)
             self.smoke = False
             self.page = 'launcher'
+            self.keep_network_address()
 
         def edit(self, key, value):
-            if key in ('url', 'lan_access', 'language', 'token'):
+            if key in ('url', 'lan_access', 'lan_moved', 'language', 'token'):
                 super().edit(key, value)
 
         def action(self, name, accepted=False):

@@ -130,7 +130,7 @@ print(done['result']['video']['path'])
 
 **任务记录。** 任务保存在 `output/FreeVideo/.agent/jobs/`，ComfyUI 重启后仍然可查。ComfyUI 停止时还在队列里的生成任务会标为 `lost`；正在运行的 VLM 或拼接任务以 `interrupted` 失败。
 
-**显卡。** 一条视频生成完后，模型会继续留在显存和内存里，下一条视频启动更快；别的程序需要内存时立即释放。Agent 要在两条视频之间用同一张显卡运行自己的模型时，先调用 `POST /gpu/release`（MCP 工具 `freevideo_release_gpu`）（有视频正在生成时返回 `released: false`），或在生成任务里设置 `"release_gpu_after": true`。
+**显卡。** 一条视频生成完后，模型会继续留在显存和内存里，下一条视频启动更快；别的程序需要内存时立即释放。Agent 要在两条视频之间用同一张显卡运行自己的模型时，先调用 `POST /gpu/release`（MCP 工具 `freevideo_release_gpu`）（有视频正在生成时返回 `released: false`），或在生成任务里设置 `"release_gpu_after": true`。有多张显卡时，`POST /gpu/release` 会询问每一张：没有任何一张仍被占用时，`released` 才是 `true`。`cards` 列出每张卡的结果（`index`、`uuid`、`released`、`reason`）：`busy` 表示这张卡正在生成视频，其他卡已经释放；`no_answer` 表示没有回答；`nothing_held` 表示本来就空闲。`release_gpu_after` 只释放这个任务用过的卡。
 
 ## 生成
 

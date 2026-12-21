@@ -20,7 +20,9 @@ import threading
 from pathlib import Path
 from urllib.parse import urlencode
 
+from . import canvas_words
 from .canvas_box import card_size
+from .canvas_store import TURN, TURN_NAME
 from .media_request import MAX_MIDDLE
 
 REF = re.compile(r'^(job|work|image|cast|input|import):(.{1,300})$')
@@ -250,6 +252,19 @@ class Objects:
                 result[ref] = missing(kind)
         return result
 
+    def waits_for_rewrite(self, row):
+        """Whether a job that has not started yet is held back by a prompt enhance rewrite that is still at work."""
+        if row.get('status') not in ('waiting', 'queued'):
+            return False
+        for dependency in row.get('depends_on') or ():
+            try:
+                other = self.jobs.get(dependency)
+            except (KeyError, LookupError):
+                continue
+            if other.get('kind') == 'enhance' and STATES.get(other.get('status')) in ACTIVE:
+                return True
+        return False
+
     def job(self, identity):
         if self.jobs is None:
             return missing('job')
@@ -268,6 +283,8 @@ class Objects:
                 value['fraction'] = max(0., min(1., float(progress['fraction'])))
             if isinstance(progress.get('remaining_seconds'), (int, float)) and progress['remaining_seconds'] > 0:
                 value['eta_s'] = round(progress['remaining_seconds'])
+            if self.waits_for_rewrite(row):
+                value['rewriting'] = True  # its prompt is being written first: the card says so instead of "queued"
             place = self.place(identity)
             if value['state'] == 'running':
                 # The engine's own time left wins; else the queue's (this machine's measured estimate less time spent).
@@ -625,6 +642,7 @@ def refs_of(document):
 # source card in the same run is named by its batch name (@c<n>), so Jobs starts it first; any other source gives its
 # current version. The store keeps the cards; Jobs keeps the jobs; nothing here is stored.
 RUNNABLE = ('shot', 'image')
+TEXT_CARDS = ('text', 'enhance')  # the cards whose words a prompt link carries
 FOLLOWS = ('first', 'last', 'middle', 'reference', 'sound', 'continue', 'refine', 'prompt', 'lora')
 PASSES = {'off': dict(two_pass=False), 'on': dict(two_pass=True), 'preview': dict(two_pass=True)}
 # Card settings (app/API.md, Cards) and where each goes in the request; seed_after is the page's, never sent.
@@ -779,6 +797,11 @@ def input_mark(card):
     return None
 
 
+# The mark of an enhance card whose words the same run writes first: this and the rewrite's job, until they are there
+# (canvas_inputs.settle).
+AWAITED = 'e:'
+
+
 def inputs_of(document, identity, made=None, into=None):
     """{source card: mark} of the cards a card takes something from (links of a FOLLOWS use that are on). `made`:
     {card: version} of the cards given a new version by the same run, whose mark is that version."""
@@ -815,12 +838,125 @@ def source_media(ref, *, frame=None, batch=None):
         elif kind == 'image':
             return dict(file=IMAGE_FOLDER + '/' + identity)
         elif kind == 'input':
-            return dict(file=identity)
+            from .comfy_assets import EXTENSIONS
+            item = dict(file=identity)
+            if not identity.lower().endswith(tuple(EXTENSIONS['video'])):
+                return item     # a picture is its own frame
         else:
             raise ObjectError('Not a media source: %r' % ref)
     if frame is not None:
         item['frame'] = frame
     return item
+
+
+# Prompt enhance cards (C21): the words of the text cards linked into one (in link order, a blank line between) and the
+# pictures linked as references (at most ENHANCE_PICTURES) are written as a prompt by the same engine as the creation
+# panel's enhance (an `enhance` job); a shot linked out of it takes those words. The card keeps them as its text and
+# what they were written from as settings.enhance.sig, with edited (the person wrote them: never replaced but by the
+# card's own re-enhance), job (the job writing them now) and failed. Written again before a run only when what they
+# are written from changed.
+ENHANCE_PICTURES = 8
+ENHANCE_ENDED = ('succeeded', 'failed', 'cancelled', 'interrupted')
+
+
+def enhance_state(card):
+    state = (card.get('settings') or {}).get('enhance')
+    return state if isinstance(state, dict) else {}
+
+
+def by_hand(card):
+    """Whether the person's own words stand in an enhance card: emptied again, it is written from its sources."""
+    return bool(enhance_state(card).get('edited')) and bool((card.get('text') or '').strip())
+
+
+def enhance_target(document, identity):
+    """'video' when a shot takes this card's words, else 'image': one text, written for the shots first."""
+    table = card_table(document)
+    for link in link_list(document):
+        if link['from']['card'] == identity and link['use'] == 'prompt' and link.get('enabled') is not False \
+                and table.get(link['to']['card'], {}).get('type') == 'shot':
+            return 'video'
+    return 'image'
+
+
+def enhance_source(document, card, into, table):
+    """(words, pictures, marks): what an enhance card is written from. pictures are refs of the linked picture cards'
+    current pictures (a card that has none yet is left out); marks is {source card: input_mark} of every card that
+    gave words or a picture, which the page compares with the cards now to say the words were written from others."""
+    texts, marks = [], {}
+    pictures = enhance_pictures(card, into, table)
+    for link in into.get(card['id'], []):
+        source = table.get(link['from']['card'])
+        if link.get('enabled') is False or source is None:
+            continue
+        if link['use'] == 'prompt' and source['type'] in TEXT_CARDS:
+            words = (source.get('text') or '').strip()
+            if not words and source['type'] == 'enhance':    # not written yet: what it would be written from
+                words = enhance_source(document, source, into, table)[0]
+            if words:
+                texts.append(words)
+                marks[source['id']] = input_mark(source)
+    marks.update({identity: input_mark(table[identity]) for identity, _ in pictures})
+    return '\n\n'.join(texts), [ref for _, ref in pictures], marks
+
+
+def enhance_pictures(card, into, table):
+    """[(picture card, its current picture)] an enhance card reads, in the order it numbers them (<Picture 1> first)."""
+    found = []
+    for link in into.get(card['id'], []):
+        source = table.get(link['from']['card'])
+        if link.get('enabled') is not False and source is not None and link['use'] == 'reference' \
+                and source_kind(source) == 'image' and current_ref(source):
+            found.append((source['id'], current_ref(source)))
+    return found[:ENHANCE_PICTURES]
+
+
+def enhance_labels(pictures, places):
+    """{an enhance card's <Picture N>: the same picture's label in the card that takes its words, '' for one it does not
+    have}. `places` is [(picture card, its picture, label)] of what that card sends."""
+    by_card, by_ref = {}, {}
+    for identity, ref, label in places:
+        by_card.setdefault(identity, label)
+        by_ref.setdefault(ref, label)
+    return {'<Picture %d>' % number: by_card.get(identity) or by_ref.get(ref) or ''
+            for number, (identity, ref) in enumerate(pictures, 1)}
+
+
+def enhance_sig(words, pictures, target):
+    return text_mark('\n'.join([target, words, *pictures]))
+
+
+def enhance_need(document, card, into, table, *, force=False):
+    """What to write for an enhance card before the cards after it run, or None when its words stand: written by the
+    person, nothing to write from, or written from the same (unless forced: the card's own re-enhance)."""
+    state = enhance_state(card)
+    words, pictures, marks = enhance_source(document, card, into, table)
+    if force and not words:     # no text linked: the words written in the card itself
+        words = (card.get('text') or '').strip()
+    if not words or (by_hand(card) and not force):
+        return None
+    target = enhance_target(document, card['id'])
+    sig = enhance_sig(words, pictures, target)
+    if not force and state.get('sig') == sig and (card.get('text') or '').strip() and not state.get('failed'):
+        return None
+    again = force and state.get('sig') == sig and bool((card.get('text') or '').strip()) and not state.get('failed')
+    return dict(card=card['id'], words=words, pictures=pictures, target=target, sig=sig, marks=marks, seconds=None, force=force, again=again)
+
+
+def enhance_request(info, canvas, ref, pictures_of):
+    """The enhance job for an enhance_need. pictures_of(ref) is the media item of a picture ref, or None. Words that go
+    to pictures only are written as the picture page writes them (metadata.canvas_enhance.picture, Jobs.start_vlm)."""
+    origin = dict(canvas=canvas, card=info['card'], sig=info['sig'], marks=info.get('marks') or {}, force=bool(info.get('force')),
+                  **(dict(again=True) if info.get('again') else {}),      # the same words once more: worded differently (Jobs.start_vlm)
+                  **(dict(turn=TURN.get()) if TURN.get() else {}))
+    if info['target'] == 'image':
+        origin['picture'] = info.get('picture') or {}
+    request = dict(kind='enhance', text=info['words'], ref=ref, label='Prompt enhance',
+                   seconds=info['seconds'] or DEFAULT_SECONDS, metadata=dict(canvas_enhance=origin))
+    items = [item for item in map(pictures_of, info['pictures']) if item]
+    if items:
+        request['media'] = dict(references=items)
+    return request
 
 
 def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, shot_prompt=None, versions=None,
@@ -834,6 +970,7 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
     into = incoming_index(document)
     requests, rows, skipped, names = [], [], [], {}
     dropped = set()
+    enhancing = {}  # {enhance card: its enhance_need or None}: one rewrite for all the shots that take its words
     for identity in order:
         card = table[identity]
         reason = None
@@ -853,14 +990,30 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
             reason = 'invalid_links'
         if reason is None:
             unsupported, left_out, refused = [], [], []
+            prompts, written_first = {}, []
+            # The one card whose words go into the request: a shot takes its last prompt link's, a picture its first's.
+            worded = [table[l['from']['card']] for l in links if l['use'] == 'prompt' and l.get('enabled') is not False
+                      and (table.get(l['from']['card']) or {}).get('type') in TEXT_CARDS]
+            for source in worded if picture else worded[-1:]:
+                if source['type'] == 'enhance':
+                    if source['id'] not in enhancing:
+                        # Asked for by name together with this card: written again, and this card waits for it.
+                        enhancing[source['id']] = enhance_need(document, source, into, table, force=source['id'] in explicit)
+                    if enhancing[source['id']] is not None:
+                        # Should the rewrite fail, one that has words keeps them, and they are what is sent.
+                        kept = (source.get('text') or '').strip() if enhancing[source['id']]['force'] else ''
+                        prompts[source['id']] = kept or enhancing[source['id']]['words']
+                        written_first.append(enhancing[source['id']])
+                if picture and (written_first or source.get('text')):
+                    break
             try:
                 if picture:
-                    request, cast_revisions = image_request(document, card, links, names, pictures or {}), {}
+                    request, cast_revisions = image_request(document, card, links, names, pictures or {}, prompts), {}
                 else:
                     request, cast_revisions = card_request(document, card, links, names, cast_card=cast_card,
                                                            shot_prompt=shot_prompt, accepts=accepts, unsupported=unsupported,
                                                            pictures=pictures, left_out=left_out, refused=refused,
-                                                           one_run=one_run)
+                                                           one_run=one_run, prompts=prompts)
             except ObjectError:
                 request, reason = None, 'missing_upstream'
             # A cast card is several references (its pictures and its voice), so the engine's number is counted on
@@ -891,14 +1044,22 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
         names[identity] = name
         version = next_version(card) if versions is None else versions(card)
         request['ref'] = name
-        request['metadata'] = dict(request.get('metadata') or {}, canvas=dict(canvas=canvas, card=identity, version=version))
+        words = request.pop('words', None)
+        request['metadata'] = dict(request.get('metadata') or {}, canvas=dict(canvas=canvas, card=identity, version=version,
+                                                                              **(dict(words=words) if words else {})))
         if cast_revisions:
             request['metadata']['cast_revisions'] = cast_revisions
         requests.append(request)
         dropped_loras = lora_left_out(document, links, 'image' if picture else 'video')
         rows.append(dict(card=identity, version=version, problems=problems,
                          **(dict(voice_left_out=left_out) if left_out else {}),
-                         **(dict(loras_left_out=dropped_loras) if dropped_loras else {})))
+                         **(dict(loras_left_out=dropped_loras) if dropped_loras else {}),
+                         **(dict(enhance=written_first) if written_first else {})))
+        for info in written_first:  # the longest of the videos written for sets how long the rewrite is
+            if picture:
+                info['picture'] = info.get('picture') or {k: request[k] for k in ('model', 'aspect', 'width', 'height') if k in request}
+            else:
+                info['seconds'] = max(info['seconds'] or 0, request.get('seconds') or DEFAULT_SECONDS)
     return requests, rows, skipped
 
 
@@ -1000,7 +1161,8 @@ def with_rewrites(requests):
         words = request.get('prompt')
         if not isinstance(body, dict) or not isinstance(words, str) or not words.strip():
             places.append(len(batch))
-            batch.append(request)
+            # Words an enhance card writes first are not written a second time by the shot's own switch.
+            batch.append({k: v for k, v in request.items() if k != 'freevideo_enhance'} if isinstance(words, dict) else request)
             continue
         ref = 'w%d' % len(batch)
         batch.append(dict(kind='enhance', ref=ref, text=body.get('text') if isinstance(body.get('text'), str) else words,
@@ -1057,6 +1219,8 @@ USE_TAKES = dict(continue_=('video',), refine=('video',), first=('video', 'image
 def source_kind(card):
     if card['type'] in ('shot',):
         return 'video'
+    if card['type'] == 'enhance':  # the words it wrote, as a text card's
+        return 'text'
     if card['type'] in ('image', 'text', 'cast', 'lora'):
         return card['type']
     ref = current_ref(card) or ''
@@ -1273,12 +1437,12 @@ def picture_file(ref, pictures):
     return pictures.get(ref) if kind == 'job' else None
 
 
-def image_request(document, card, links, names, pictures):
+def image_request(document, card, links, names, pictures, prompts=None):
     """A picture card's request. ObjectError when a source has no picture yet, or makes its picture in this same run
     (the request takes files, not a job of the batch)."""
     table = card_table(document)
     settings = dict(card.get('settings') or {})
-    request, images, mask = dict(kind='image'), [], None
+    request, images, mask, places = dict(kind='image'), [], None, []
     used = [link for link in links if link.get('enabled') is not False and link['use'] in ('refine', 'reference')]
     for link in sorted(used, key=lambda link: (link['use'] != 'refine', link.get('order', 0))):
         source = table.get(link['from']['card'])
@@ -1292,11 +1456,24 @@ def image_request(document, card, links, names, pictures):
         if file is None:
             raise ObjectError('The source card has no picture yet')
         images.append(file)
+        places.append((source['id'], current_ref(source), '<Picture %d>' % len(images)))
         if link['use'] == 'refine' and isinstance(link.get('mask'), str) and link['mask']:
             mask = link['mask']
-    prompt = next((table[link['from']['card']].get('text') for link in links if link.get('enabled') is not False
-                   and link['use'] == 'prompt' and link['from']['card'] in table
-                   and table[link['from']['card']]['type'] == 'text' and table[link['from']['card']].get('text')), None)
+    prompts, prompt = prompts or {}, None
+    for link in links:
+        source = table.get(link['from']['card']) if link.get('enabled') is not False and link['use'] == 'prompt' else None
+        if source is None or source['type'] not in TEXT_CARDS:
+            continue
+        labels = enhance_labels(enhance_pictures(source, incoming_index(document), table), places) if source['type'] == 'enhance' else {}
+        if source['id'] in prompts:  # an enhance card to be written first: what it is written from is the fallback
+            prompt = prompts[source['id']]
+            if prompt == (source.get('text') or '').strip():    # its own words, which number its own pictures
+                prompt = canvas_words.placed(prompt, labels)
+            request['words'] = canvas_words.frame(labels)
+        elif source.get('text'):
+            prompt = canvas_words.placed(source['text'], labels)
+        if prompt:
+            break
     if prompt is None and isinstance(settings.get('prompt'), str):
         prompt = settings['prompt'].strip()
     if prompt:
@@ -1374,7 +1551,7 @@ def edited_in_place(document, sources, words, size_of):
 
 
 def card_request(document, card, links, names, *, cast_card=None, shot_prompt=None, accepts=None, unsupported=None,
-                 pictures=None, left_out=None, refused=None, one_run=None):
+                 pictures=None, left_out=None, refused=None, one_run=None, prompts=None):
     """One card's request and the cast cards' revisions it used. ObjectError when a source has nothing to give. Settings
     the engine does not take (`accepts`, from accepted_settings) are left out and named in `unsupported`. A picture card
     gives its file (`pictures` names a finished picture job's): Jobs reads a job as a video, and a picture job has none.
@@ -1387,6 +1564,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
     settings = dict(card.get('settings') or {})
     request = dict(kind='generate')
     media, cast_revisions, cast_views = dict(references=[]), {}, []
+    worded, waits, labels = None, False, {}  # the card its words come from, whether they are written first, its labels here
     written = None  # the prompt as typed, when this card's own prompt is what is sent
     shown = {}  # id() of a reference item that is a library card's: the card, as the mentions read it
     sent = {}  # link: the reference item that is the media the link brings
@@ -1537,8 +1715,12 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
             media['references'].append(item)
         elif use == 'prompt':
             source = table.get(link['from']['card'])
-            if source is not None and source['type'] == 'text' and source.get('text'):
-                request['prompt'] = source['text']
+            if source is not None and source['type'] in TEXT_CARDS:
+                worded = source
+                if prompts and source['id'] in prompts:  # an enhance card to be written first: what it is written from is the fallback
+                    request['prompt'] = prompts[source['id']]
+                elif source.get('text'):
+                    request['prompt'] = source['text']
     if (card.get('settings') or {}).get('shot') and shot_prompt is not None:
         from .prompt_english import noted
         with noted() as as_written:
@@ -1557,7 +1739,13 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
             written = in_english(typed)
             if written != typed and not same_marks(typed, written, strip_names(table, links, cast_card).values()):
                 written = typed     # a person or a picture lost from the English would be another one in the video
-            request['prompt'] = relabelled(written, links, sent, media['references'])
+            read = enhance_pictures(worded, incoming_index(document), table) if worded and worded['type'] == 'enhance' else []
+            labels = enhance_labels(read, picture_places(table, links, sent, media)) if read else {}
+            # What a card to be written first is written from numbers this shot's pictures; words of its own number its own.
+            waits = bool(worded) and worded['id'] in (prompts or {})
+            own = not waits or prompts[worded['id']] == (worded.get('text') or '').strip()
+            request['prompt'] = (canvas_words.placed(written, labels) if labels and own else
+                                 relabelled(written, links, sent, media['references']))
     accepts = accepts or dict(top=set(TOP_SETTINGS) | {'sampling'}, sampling=set(SAMPLING_SETTINGS) | {'two_pass'}, enums={})
     unsupported = unsupported if unsupported is not None else []
     for key in TOP_SETTINGS:
@@ -1602,11 +1790,14 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
         request['sampling'] = dict(request.get('sampling') or {}, **sampling)
     # In the panel's order, after the settings that say how long the video is: the time lines, then the names (a time
     # line takes a speaker's name without its "@").
+    linked = {link['from']['card']: cast_links.get(link['id']) or alone_links.get(link['id']) for link in used}
+    if waits:
+        request['words'] = canvas_words.frame(labels, mention_people(strip_names(table, links, cast_card), linked,
+                                                                     media['references'], shown, continued=continued))
     if written:
         if not continued:
             request['prompt'] = timed_prompt_of(dict(request, media=media), one_run or one_generation)
         if '@' in written:
-            linked = {link['from']['card']: cast_links.get(link['id']) or alone_links.get(link['id']) for link in used}
             request['prompt'] = mention_prompt(request['prompt'], strip_names(table, links, cast_card), linked,
                                                media['references'], shown, continued=continued)
     if card.get('title'):
@@ -1706,6 +1897,25 @@ def relabelled(prompt, links, sent, references):
     return re.sub(r'<(?:Picture|Video|Audio) \d+>', lambda found: moved.get(found[0], found[0]), prompt)
 
 
+def picture_places(table, links, sent, media):
+    """[(picture card, its picture, its <Picture N>)] of what a shot sends: its references as the model numbers them,
+    or without any its frames in order."""
+    from .agent import cast_mention
+    numbers = cast_mention.picture_numbers([dict(file=reference_file(item)) for item in media['references']])
+    by_item = {id(media['references'][index]): number for index, number in numbers.items()}
+    frames = [use for use in ('first', 'last') if use in media] if not media['references'] and not media.get('middle') else []
+    places = []
+    for link in links:
+        source = table.get(link['from']['card'])
+        if source is None or link.get('enabled') is False:
+            continue
+        number = by_item.get(id(sent.get(link['id']))) if link['id'] in sent else \
+            frames.index(link['use']) + 1 if link['use'] in frames and source_kind(source) == 'image' else None
+        if number:
+            places.append((source['id'], current_ref(source), '<Picture %d>' % number))
+    return places
+
+
 def strip_names(table, links, cast_card):
     """{card: the name its strip and its prompt use} of the characters, scenes and props linked into a card, as the page
     names them (app/src/links/refs.ts refItems): the card's title, else the library name; "#N" in strip order when two
@@ -1736,9 +1946,14 @@ def same_marks(one, other, names):
 
 
 def mention_prompt(prompt, names, linked, references, shown, *, continued):
-    """A canvas card's prompt as the creation panel would send it for the same references. `names` is strip_names,
-    `linked` {card: library card} of the links in use, `references` the items in the order sent, `shown` the library
-    card behind id(item)."""
+    """A canvas card's prompt as the creation panel would send it for the same references (mention_people says who)."""
+    return canvas_words.said(prompt, **mention_people(names, linked, references, shown, continued=continued))
+
+
+def mention_people(names, linked, references, shown, *, continued):
+    """Who the @names of a card's prompt are, as canvas_words.said takes it. `names` is strip_names, `linked` {card:
+    library card} of the links in use, `references` the items in the order sent, `shown` the library card behind
+    id(item)."""
     from .agent import cast_mention
     handles = {card: names[card] for card, cast in linked.items() if cast and names.get(card)}
     rows = [dict(file=reference_file(item), voice_only=item.get('voice_only'), cast=shown.get(id(item)))
@@ -1758,10 +1973,7 @@ def mention_prompt(prompt, names, linked, references, shown, *, continued):
             instead[handle] = cast.get('name') or handle
         elif first[cast['id']] != handle:
             instead[handle] = '@' + first[cast['id']]
-    for start, end, name in reversed(cast_mention.mention_ranges(prompt, handles.values())):
-        if name in instead:
-            prompt = prompt[:start] + instead[name] + prompt[end:]
-    return cast_mention.expand_cast(prompt, rows, continued=continued)
+    return dict(names=list(handles.values()), instead=instead, rows=rows, continued=continued)
 
 
 def cast_lookup(cast_card, source):
@@ -1872,6 +2084,7 @@ class Runner:
         self.clock = clock or time.time
         self.lock = threading.Lock()
         self.watched, self.shown = {}, {}
+        self.enhancing = {}  # {enhance job: {canvas, card, sig, force}}: rewrites whose words go to their enhance card
         # One run at a time per canvas, so two runs never take the same version id; answers by key, so a retry of a
         # run that went through gets that run back instead of a stale_revision.
         self.canvas_locks, self.answers = {}, {}
@@ -1882,6 +2095,7 @@ class Runner:
         # (canvas_inputs), for the page's "Upstream changed".
         self.record_inputs = None
         self.carry_inputs = None
+        self.settle_inputs = None    # settle_inputs(canvas, mark of a rewrite to come, the mark of what it gave)
 
     @property
     def jobs(self):
@@ -1964,9 +2178,21 @@ class Runner:
         repeat_check(found['document'], requests, rows, count)
         table = card_table(found['document'])
         answer, total, low, high, ranged = [], 0, 0, 0, False
+        written, extra = set(), [0, 0, 0]  # enhance cards counted once; their time (total, low, high) is not repeated
         for request, row in zip(requests, rows):
             entry = dict(card=row['card'], estimate_s=None, frames=None, seconds=request.get('seconds'), warnings=[],
                          problems=list(row['problems']))
+            for info in row.get('enhance', ()):  # a prompt written before this card: its time, on the first row that waits
+                if info['card'] in written:
+                    continue
+                written.add(info['card'])
+                seconds, span = self.enhance_estimate(canvas, found['document'], info)
+                if seconds is not None:
+                    entry['enhance_s'] = entry.get('enhance_s', 0) + round(seconds)
+                    extra[0] += seconds
+                    extra[1] += span[0] if span else seconds
+                    extra[2] += span[1] if span else seconds
+                    ranged = ranged or bool(span)
             if entry['problems']:
                 pass
             elif self.jobs is None:
@@ -2008,7 +2234,7 @@ class Runner:
                 if (table[row['card']].get('settings') or {}).get('seed_after') == 'fixed':
                     entry['warnings'].append(dict(code='seed_fixed_repeat'))
             answer.append(entry)
-        total, low, high = total * count, low * count, high * count
+        total, low, high = total * count + extra[0], low * count + extra[1], high * count + extra[2]
         return dict(revision=found['revision'], rows=answer, total_s=round(total), skipped=skipped,
                     total_range=[round(low), round(high)] if ranged else None)
 
@@ -2090,17 +2316,21 @@ class Runner:
         with waiting(ENGLISH_WAIT):
             requests, rows, skipped = self.compiled(canvas, asked, scope, seen) if asked else ([], [], [])
         skipped = skipped + [dict(card=card, reason='being_made') for card in making]
-        if not requests:
+        forced = self.forced_enhance(document, cards, scope) if edit is None else []
+        skipped = [row for row in skipped if row['card'] not in {info['card'] for info in forced}]
+        if not requests and not forced:
             return dict(revision=found['revision'], runs=[], skipped=skipped)
         requests, rows = repeat_batch(document, requests, rows, repeat, canvas=canvas, key=key)
+        infos, enhances = self.rewrites_first(canvas, document, requests, rows, forced)
         submitted, places = with_rewrites(requests)
         try:
-            receipt, replayed = self.jobs.submit_request(dict(jobs=submitted), client='canvas', key='canvas.' + key)
+            receipt, replayed = self.jobs.submit_request(dict(jobs=enhances + submitted), client='canvas', key='canvas.' + key)
         except specs.SpecError as error:
             raise RunError('invalid_request', str(error), problems=[request_problem(problem) for problem in error.errors]) from None
         # Jobs answers rows, or on a replay of the same key the rows it made the first time (or a receipt).
         everything = (list(receipt['jobs']) if isinstance(receipt, dict) else [job['id'] for job in receipt])
-        identities = [everything[place] for place in places]
+        written = dict(zip(infos, everything[:len(enhances)]))  # {enhance card: its rewrite's job}
+        identities = [everything[len(enhances) + place] for place in places]
         added = {}
 
         def add_versions(table):
@@ -2123,7 +2353,15 @@ class Runner:
                 added[index] = version
                 if change['current'] is None:
                     change['current'] = version
-            return [dict(op='update', id=card, set=change) for card, change in changes.items()]
+            operations = [dict(op='update', id=card, set=change) for card, change in changes.items()]
+            for identity, job in written.items():  # the card shows its words being written until the job ends
+                card = table.get(identity)
+                if card is not None:
+                    state = dict(enhance_state(card), job=job)
+                    state.pop('failed', None)
+                    operations.append(dict(op='update', id=identity,
+                                           set=dict(settings=dict(card.get('settings') or {}, enhance=state))))
+            return operations
         # The new versions are bookkeeping for the run that already started: written by the server, outside every
         # undo stack, on the revision just read so a change made meanwhile is never overwritten.
         result = self.write(canvas, 'run.' + key, add_versions, 'run')
@@ -2162,12 +2400,158 @@ class Runner:
                     continue
                 recorded.add((run['card'], run['version']))
                 try:
-                    self.record_inputs(canvas, run['card'], run['version'], inputs_of(document, run['card'], made, into))
+                    marks = inputs_of(document, run['card'], made, into)
+                    marks.update({source: AWAITED + written[source] for source in marks if source in written})
+                    self.record_inputs(canvas, run['card'], run['version'], marks)
                 except Exception:  # a note for the page's mark; the run itself is in place
                     pass
         for run in runs:
             self.watch(run['ref'][4:], canvas, run['card'], run['version'], batch=batches.get(run['card']))
-        return dict(revision=result['revision'] if result else found['revision'], runs=runs, skipped=skipped)
+        for identity, job in written.items():
+            self.watch_enhance(job, canvas, identity, infos[identity]['sig'], infos[identity].get('force'), infos[identity].get('marks'), TURN.get())
+        return dict(revision=result['revision'] if result else found['revision'], runs=runs, skipped=skipped,
+                    **(dict(enhancing=[dict(card=identity, job=job) for identity, job in written.items()]) if written else {}))
+
+    def rewrites_first(self, canvas, document, requests, rows, forced):
+        """({enhance card: its enhance_need}, their jobs): one rewrite each, first in the batch. The cards that take its
+        words ask for them, with what they are written from as the fallback; a card asked for by name is written again
+        whatever it was written from."""
+        infos = {}
+        for row in rows:
+            for info in row.get('enhance', ()):
+                infos.setdefault(info['card'], info)
+        for info in forced:
+            infos[info['card']] = dict(info, **{k: v for k, v in infos.get(info['card'], {}).items() if k in ('seconds', 'picture')})
+        pictures, enhances, refs = self.pictures(document) if infos else {}, [], {}
+
+        def file_of(ref):
+            name = picture_file(ref, pictures)
+            return dict(file=name) if name else None
+        for identity, info in infos.items():
+            refs[identity] = 'e%d' % len(enhances)
+            if info['seconds'] is None:
+                info['seconds'] = self.enhance_seconds(document, identity)
+            if info['target'] == 'image' and not info.get('picture'):
+                info['picture'] = self.enhance_picture(document, identity)
+            enhances.append(enhance_request(info, canvas, refs[identity], file_of))
+        for request, row in zip(requests, rows):
+            if row.get('enhance') and isinstance(request.get('prompt'), str):
+                job = '@' + refs[row['enhance'][0]['card']]
+                if request.get('kind', 'generate') == 'generate':
+                    request['prompt'] = dict(from_job=job, fallback=request['prompt'])
+                else:   # a picture takes its words as it starts (Jobs.rewritten)
+                    request['after'] = [*request.get('after', ()), job]
+                    request['metadata']['canvas']['rewritten'] = True
+        return infos, enhances
+
+    def enhance_picture(self, document, identity):
+        """What the first picture card after an enhance card is made with: the model, the shape."""
+        table = card_table(document)
+        for link in link_list(document):
+            target = table.get(link['to']['card'])
+            if link['from']['card'] == identity and link['use'] == 'prompt' and target is not None and target['type'] == 'image':
+                return {k: v for k, v in (target.get('settings') or {}).items() if k in ('model', 'aspect', 'width', 'height') and v is not None}
+        return {}
+
+    def enhance_estimate(self, canvas, document, info):
+        """(seconds, span) of a rewrite by the queue's own forecast, (None, None) when it has none."""
+        from .agent import spec as specs
+        try:
+            seconds = info['seconds'] or self.enhance_seconds(document, info['card'])
+            spec = specs.normalize(enhance_request(dict(info, seconds=seconds, pictures=[]), canvas, 'e0', lambda ref: None),
+                                   port=getattr(self.jobs, 'port', None))
+        except Exception:  # an estimate is a view; the run itself is still checked on submit
+            return None, None
+        return self.queue_estimate(spec)
+
+    def forced_enhance(self, document, cards, scope):
+        """The enhance cards a run names itself (scope card): written again at once, as the card's own re-enhance."""
+        if scope != 'card':
+            return []
+        table, into, found = card_table(document), incoming_index(document), []
+        for identity in dict.fromkeys(cards):
+            card = table.get(identity)
+            if card is not None and card['type'] == 'enhance':
+                need = enhance_need(document, card, into, table, force=True)
+                if need is not None:
+                    found.append(need)
+        return found
+
+    def enhance_seconds(self, document, identity):
+        """How long the videos after an enhance card are: the longest, for the rewrite's timing."""
+        table, seconds = card_table(document), 0
+        for link in link_list(document):
+            target = table.get(link['to']['card'])
+            if link['from']['card'] == identity and link['use'] == 'prompt' and target is not None and target['type'] == 'shot':
+                value = (target.get('settings') or {}).get('seconds')
+                seconds = max(seconds, value if isinstance(value, (int, float)) and not isinstance(value, bool) else DEFAULT_SECONDS)
+        return seconds or DEFAULT_SECONDS
+
+    def watch_enhance(self, job, canvas, card, sig, force=False, marks=None, turn=None):
+        with self.lock:
+            self.enhancing[job] = dict(canvas=canvas, card=card, sig=sig, force=bool(force), marks=marks if isinstance(marks, dict) else {},
+                                       turn=turn if isinstance(turn, str) and TURN_NAME.match(turn) else None)
+
+    def tick_enhance(self, only=None):
+        """A finished rewrite's words become its card's text; a failed one marks the card failed."""
+        with self.lock:
+            pending = {job: dict(origin) for job, origin in self.enhancing.items() if only is None or origin['canvas'] == only}
+        for job, origin in pending.items():
+            try:
+                row = self.jobs.get(job)
+            except Exception:  # forgotten by Jobs: it will never answer
+                row = None
+            if row is not None and row.get('status') not in ENHANCE_ENDED:
+                continue
+            words = ((row or {}).get('result') or {}).get('text') if row is not None and row.get('status') == 'succeeded' else None
+            if self.finish_enhance(job, origin, words.strip() if isinstance(words, str) and words.strip() else None,
+                                   stopped=row is not None and row.get('status') == 'cancelled'):
+                with self.lock:
+                    self.enhancing.pop(job, None)
+
+    def finish_enhance(self, job, origin, words, *, stopped=False):
+        """Write a rewrite's end on its card, outside the undo stack. A card written by the person since (unless this
+        rewrite was asked for by name) or given another rewrite keeps what it has. Words an assistant's run asked for
+        belong to the sentence it ran for (TURN), so taking that back takes them too. True when done with the job."""
+        gave = 't:' + text_mark(words) if words else None
+
+        def build(table):
+            nonlocal gave
+            card = table.get(origin['card'])
+            if card is None:
+                return []
+            if not words:       # what waited for it was made from what the card has
+                gave = input_mark(card)
+            state = dict(enhance_state(card))
+            if state.get('job') != job:
+                return []
+            state.pop('job', None)
+            change = {}
+            if words and (origin.get('force') or not by_hand(card)):
+                state.update(sig=origin['sig'], marks=origin.get('marks') or {}, edited=False)
+                state.pop('failed', None)
+                change['text'] = words
+            elif not words and not stopped:     # one the person stopped has not failed
+                state['failed'] = True
+            change['settings'] = dict(card.get('settings') or {}, enhance=state)
+            return [dict(op='update', id=origin['card'], set=change)]
+        lock = self.canvas_lock(origin['canvas'])
+        if not lock.acquire(blocking=False):
+            return False
+        asked = TURN.set(origin.get('turn'))
+        try:
+            self.write(origin['canvas'], 'server.enhance.' + job, build, 'saved')
+        except Exception as error:  # the canvas is gone or kept changing: the next tick tries again
+            return getattr(error, 'code', None) == 'not_found'
+        finally:
+            TURN.reset(asked)
+            lock.release()
+        if self.settle_inputs is not None:
+            try:
+                self.settle_inputs(origin['canvas'], AWAITED + job, gave)
+            except Exception:  # a note for the page's mark; the words are in place
+                pass
+        return True
 
     def earlier_run(self, key):
         """The jobs a run with this key already started, in the order it gave them (Jobs' receipt for canvas.<key>),
@@ -2194,7 +2578,13 @@ class Runner:
         write is written now, as the run would have; skipped is empty, the cards left out then being unknown. Jobs'
         key names no canvas: jobs of another canvas's run under the same key are idempotency_conflict, never an
         answer here and never versions on this canvas's cards."""
-        origins = [((row.get('spec') or {}).get('metadata') or {}).get('canvas') for row in rows]
+        metadata = lambda row: (row.get('spec') or {}).get('metadata') or {}
+        for row in rows:  # a rewrite made first for the run: watched again, not a version
+            origin = metadata(row).get('canvas_enhance')
+            if isinstance(origin, dict) and origin.get('canvas') == canvas and origin.get('card'):
+                self.watch_enhance(row['id'], canvas, origin['card'], origin.get('sig'), origin.get('force'), origin.get('marks'), origin.get('turn'))
+        rows = [row for row in rows if not isinstance(metadata(row).get('canvas_enhance'), dict)]
+        origins = [metadata(row).get('canvas') for row in rows]
         if any(not isinstance(origin, dict) or origin.get('canvas') != canvas for origin in origins):
             raise RunError('idempotency_conflict', 'This key was already used for a run of another canvas.')
         runs, batches = [], {}
@@ -2271,7 +2661,14 @@ class Runner:
             return
         horizon = self.clock() - WATCH_DAYS * 86400
         for row in self.jobs.list(limit=None):
-            origin = ((row.get('spec') or {}).get('metadata') or {}).get('canvas')
+            metadata = (row.get('spec') or {}).get('metadata') or {}
+            origin = metadata.get('canvas')
+            rewrite = metadata.get('canvas_enhance')
+            if isinstance(rewrite, dict) and rewrite.get('canvas') and rewrite.get('card'):
+                finished = row.get('finished_at')
+                if row.get('status') not in ENHANCE_ENDED or (isinstance(finished, (int, float)) and finished >= horizon):
+                    self.watch_enhance(row['id'], rewrite['canvas'], rewrite['card'], rewrite.get('sig'), rewrite.get('force'), rewrite.get('marks'), rewrite.get('turn'))
+                continue
             if not isinstance(origin, dict) or not origin.get('canvas'):
                 continue
             ended = row.get('status') in ('succeeded', 'failed', 'cancelled', 'interrupted')
@@ -2283,6 +2680,7 @@ class Runner:
 
     def tick(self, only=None):
         """Send each watched job's view when it changed; a finished job's version becomes its saved work."""
+        self.tick_enhance(only)
         with self.lock:
             watched = {job: dict(origin) for job, origin in self.watched.items() if only is None or origin['canvas'] == only}
         if not watched:
@@ -2413,6 +2811,7 @@ def register(server=None):
     inputs = VersionInputs(canvases.store.path)
     runner.record_inputs = inputs.record
     runner.carry_inputs = inputs.carry
+    runner.settle_inputs = inputs.settle
 
     def heard(canvas, message):
         # A change that names objects its pages were not sent yet (a file dropped on the canvas, a work brought in, a
@@ -2622,6 +3021,20 @@ def register(server=None):
             found = await asyncio.to_thread(canvases.store.get, SHOWCASE)
             return reply(dict(id=SHOWCASE, revision=found['revision'], created=False))
         return reply(dict(id=SHOWCASE, revision=made['revision'], created=True, cards=len(document['cards'])), 201)
+
+    @routes.get(PREFIX + '/jobs/{id}')
+    @guarded(False)
+    async def job_state(request, body=None):
+        """Whether the job a card waits for (a prompt enhance card's rewrite) is still at work."""
+        ref = 'job:' + request.match_info['id']
+        try:
+            parse(ref)
+        except ObjectError:
+            raise CanvasError('not_found', 'No such job.') from None
+        view = (await asyncio.to_thread(objects.views, [ref]))[ref]
+        if view.get('state') == 'missing':
+            raise CanvasError('not_found', 'No such job.')
+        return reply(dict(state=view.get('state')))
 
     @routes.post(PREFIX + '/jobs/{id}/cancel')
     @guarded(True)

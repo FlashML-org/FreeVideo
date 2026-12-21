@@ -4,6 +4,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import time
 import threading
 from contextlib import contextmanager
 
@@ -243,6 +244,64 @@ def stop(process, grace=10):
             except ProcessLookupError:
                 pass
         process.wait(timeout=5)
+
+
+def _runs(process):
+    import psutil
+    try:
+        return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
+def stop_service(pid, port, at_rest, grace=10):
+    """End process `pid`, which said it is FreeVideo's page service, with the processes it started. True once they ended;
+    None when it is working after all; False, with nothing stopped, when it is not this user's process listening on `port`."""
+    import psutil
+    try:
+        service = psutil.Process(pid)
+        # Its own sockets only: looking through every process's needs an administrator on a Mac.
+        sockets = getattr(service, 'net_connections', None) or service.connections
+        if (pid in (os.getpid(), os.getppid()) or service.username() != psutil.Process().username()
+                or not any(row.status == psutil.CONN_LISTEN and row.laddr and row.laddr.port == port for row in sockets(kind='tcp'))):
+            return False
+
+        def spent(processes):
+            total = 0.
+            for each in processes:
+                try:
+                    total += sum(each.cpu_times()[:2])
+                except psutil.Error:
+                    pass
+            return total
+        tree = [service, *service.children(recursive=True)]
+        before = spent(tree)
+        time.sleep(1)
+        # Work it does not speak of (a piece of music, a file being joined) shows as processor time: at rest it is 0.01 s
+        # at most, while work on a crowded computer may get far less than the whole second.
+        if spent(tree) - before > .1 or not at_rest():
+            return None
+
+        def left(processes, seconds):
+            """Those still running after at most `seconds`; one that ended and only waits for its parent is not."""
+            until = time.monotonic() + seconds
+            while True:
+                processes = [each for each in processes if _runs(each)]
+                if not processes or time.monotonic() >= until:
+                    return processes
+                time.sleep(.1)
+        tree = [service, *service.children(recursive=True)]
+        service.terminate()
+        left([service], grace)
+        rest = left(tree, 1)
+        for process in rest:
+            try:
+                process.kill()
+            except psutil.NoSuchProcess:
+                pass
+        return not left(rest, 5)
+    except (psutil.Error, OSError):
+        return False
 
 
 def run(command, *, timeout=None, check=False, capture_output=False, input=None, **kwargs):

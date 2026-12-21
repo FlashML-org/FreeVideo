@@ -18,6 +18,7 @@ ACTION_COPY = {
                            '无法自动打开该文件夹，请在文件管理器中手动打开'),
     'installation_missing': ('There is no installation information yet. Complete installation first.',
                              '尚无安装信息，请先完成安装'),
+    'start_stopped': ('Startup canceled.', '已取消启动。'),
     # An engine update the user clicked found the engine already up to date: said, not silent.
     'engine_current': ('The engine is already up to date', '引擎已是最新版本'),
     'installation_unavailable': ('FreeVideo’s folder could not be opened. It may have been moved or renamed, or its drive may be disconnected. Connect the drive, or choose the folder’s current location below.',
@@ -239,21 +240,24 @@ def source_name(value, zh=False):
     return SOURCES.get(value, (value, value))[bool(zh)]
 
 
-LAN_ERRORS = {
-    'Enter localhost or an IP address of this computer, for example http://127.0.0.1:8188.': '请填写 localhost 或本机的 IP 地址，例如 http://127.0.0.1:8188。',
-    'This address does not belong to this computer. Enter one of its IP addresses or 0.0.0.0.': '这个地址不属于本机。请填写本机的 IP 地址或 0.0.0.0。',
-    'This port and the next ones are in use or reserved by the system. Set a different local server address.': '这个端口和后面的端口都已被占用或被系统保留，请换一个本机服务地址。',
-    'The ports for LAN access and the ports after them are in use or reserved by the system. Close the programs using these ports, then turn it on again.': '局域网访问要用的端口和后面的端口都已被占用或被系统保留，请关闭占用这些端口的程序后再开启。',
-    'This port is in use by another application. Set a different local server address.': '这个端口已被其他程序占用，请换一个本机服务地址。',
+# Pairs, not a dict of them: scripts/i18n_extract.py reads a text beside its Chinese, so the other languages get these too.
+LAN_ERRORS = dict((
+    ('Enter localhost or an IP address of this computer, for example http://127.0.0.1:8188.', '请输入 localhost 或本机的 IP 地址，例如 http://127.0.0.1:8188。'),
+    ('This address does not belong to this computer. Enter one of its IP addresses or 0.0.0.0.', '这个地址不属于本机。请填写本机的 IP 地址或 0.0.0.0。'),
+    ('This port and the next ones are in use or reserved by the system. Set a different local server address.', '这个端口和后面的端口都已被占用或被系统保留，请换一个本机服务地址。'),
+    ('The ports for LAN access and the ports after them are in use or reserved by the system. Close the programs using these ports, then turn it on again.', '局域网访问要用的端口和后面的端口都已被占用或被系统保留，请关闭占用这些端口的程序后再开启。'),
+    ('This port is in use by another application. Set a different local server address.', '这个端口已被其他程序占用，请换一个本机服务地址。'),
     # What older versions raised; a message kept from one of them is still shown in Chinese.
-    'This port and the next ones are in use or reserved by the system. Set a different local address.': '这个端口和后面的端口都已被占用或被系统保留，请换一个本机服务地址。',
-    'The ports for LAN access are in use or reserved by the system. Choose another port.': '局域网访问要用的端口和后面的端口都已被占用或被系统保留，请关闭占用这些端口的程序后再开启。',
-    'This port is in use by another application. Set a different local address.': '这个端口已被其他程序占用，请换一个本机服务地址。',
-    'A generation is running. Change the address after it finishes.': '正在生成，完成后可修改地址。',
-    'The FreeVideo already running does not use this address. After its jobs finish, close it and connect again.': '已在运行的 FreeVideo 没有使用这个地址。请在任务完成后将它关闭，再重新连接。',
-    'The FreeVideo already running is open to the network directly. After its jobs finish, restart it on 127.0.0.1, then turn on LAN access.': '已在运行的 FreeVideo 正在直接对局域网开放。请在任务完成后改用 127.0.0.1 重新启动它，再开启局域网访问。',
-    'LAN access startup cancelled': '已取消开启局域网访问。',
-}
+    ('This port and the next ones are in use or reserved by the system. Set a different local address.', '这个端口和后面的端口都已被占用或被系统保留，请换一个本机服务地址。'),
+    ('The ports for LAN access are in use or reserved by the system. Choose another port.', '局域网访问要用的端口和后面的端口都已被占用或被系统保留，请关闭占用这些端口的程序后再开启。'),
+    ('This port is in use by another application. Set a different local address.', '这个端口已被其他程序占用，请换一个本机服务地址。'),
+    ('A generation is running. Change the address after it finishes.', '正在生成，完成后可修改地址。'),
+    ('The FreeVideo already running does not use this address. After its jobs finish, close it and connect again.', '已在运行的 FreeVideo 没有使用这个地址。请在任务完成后将它关闭，再重新连接。'),
+    ('The FreeVideo already running is open to the network directly. After its jobs finish, restart it on 127.0.0.1, then turn on LAN access.', '已在运行的 FreeVideo 正在直接对局域网开放。请在任务完成后改用 127.0.0.1 重新启动它，再开启局域网访问。'),
+    ('LAN access startup cancelled', '已取消开启局域网访问。'),
+    # As the launcher shows it in English (lan_error).
+    ('Generation is running; the address can be changed when it finishes.', '正在生成，完成后可修改地址。'),
+))
 
 
 def lan_error(value, zh=False):
@@ -358,6 +362,12 @@ ZH_PATTERNS = (
 )
 
 
+def log_name(name, zh=False):
+    """The name of a log in the terminal's list: the running FreeVideo's own is kept as 'comfy' (its file and folder were
+    named so when it ran inside ComfyUI), the others are named as their stage."""
+    return 'FreeVideo' if name == 'comfy' else display(name, zh)
+
+
 def display(value, zh=False):
     """Engine progress text as the interface shows it. `zh` is True or False (Simplified Chinese or English) or an interface
     language tag; a language with a file takes its entries, and plain English where the file has none."""
@@ -402,6 +412,7 @@ def display(value, zh=False):
                 'Text encoder': 'Prompt model',
                 'Restarting this file; incompatible fragments retained on disk': 'Downloading the file again',
                 'Python ready': 'Environment ready',
+                'setup': 'Installation',
                 'Python downloading': 'Downloading the environment',
                 'Encoder configuring': 'Preparing the prompt model',
                 'Encoder importing': 'Loading the prompt model',

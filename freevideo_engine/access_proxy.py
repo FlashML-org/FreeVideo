@@ -237,6 +237,11 @@ This FreeVideo server opens from its access link</h1><p style="margin:0 0 18px;c
 INPUT_FOLDERS = ('freevideo', 'freevideo-image', 'freevideo-image-ref', 'freevideo-draft')
 
 
+def on_phone(request):
+    """A phone's browser says Mobile; a computer's or a tablet's does not."""
+    return 'mobi' in request.headers.get('User-Agent', '').lower() or request.headers.get('Sec-CH-UA-Mobile') == '?1'
+
+
 def input_allowed(request):
     """False for a /view request that would read from the input folder outside FreeVideo's own folders."""
     if request.path not in ('/view', '/api/view'):
@@ -385,10 +390,19 @@ def create(upstream, token, engine=None):
     async def forward(request):
         body = request.get('body', request.content if request.body_exists else None)
         # ComfyUI's page for a signed-in browser gets the proof script first (inject_proof): asked for uncompressed.
-        page = request.method == 'GET' and bool(request.get('lan_device')) and request.path in ('/', '/index.html')
-        headers = [(name, value) for name, value in forwarding_headers(request) if not (page and name.lower() == 'accept-encoding')]
+        # FreeVideo's own page too, every view of it (/app/...); its scripts and pictures are under /app/assets/.
+        page = request.method == 'GET' and bool(request.get('lan_device')) and (
+            request.path in ('/', '/index.html') or request.path.startswith('/app/') and '.' not in request.path.rsplit('/', 1)[1])
+        # Asked for whole: a browser that kept the page from before would otherwise be told to use that one, without the script.
+        headers = [(name, value) for name, value in forwarding_headers(request)
+                   if not (page and name.lower() in ('accept-encoding', 'if-none-match', 'if-modified-since'))]
         if page:
             headers.append(('Accept-Encoding', 'identity'))  # the client would otherwise ask for a compressed answer itself
+        if request.headers.get('Content-Encoding', '').strip().lower() in ('gzip', 'deflate', 'br', 'zstd'):
+            # aiohttp unpacks such a body as it is read here: it goes on plain, in chunks.
+            headers = [(name, value) for name, value in headers if name.lower() != 'content-encoding']
+        elif body is not None and body is request.content and request.content_length is not None:
+            headers.append(('Content-Length', str(request.content_length)))  # else it goes on in chunks, its size unsaid
         try:
             async with client[0].request(request.method, URL(upstream + request.raw_path, encoded=True),
                                                      headers=headers, data=body, allow_redirects=False) as reply:
@@ -403,7 +417,7 @@ def create(upstream, token, engine=None):
                 for name, value in reply.headers.items():
                     if name.lower() not in HOP_BY_HOP:
                         response.headers.add(name, value)
-                if reply.content_length is not None and request.method != 'HEAD':
+                if reply.content_length is not None:
                     response.content_length = reply.content_length
                 browser_headers(response, request)
                 await response.prepare(request)
@@ -498,6 +512,10 @@ def create(upstream, token, engine=None):
                 response = web.json_response(dict(csrf=proxy_identity.csrf(proof_secret, request['lan_device'])))
             elif request.path == PROOF_SCRIPT_PATH:
                 response = web.Response(text=PAGE_PROOF_SCRIPT if request.method == 'GET' else '', content_type='text/javascript', charset='utf-8')
+            elif request.path == '/m/' and not on_phone(request) and 'text/html' in request.headers.get('Accept', ''):
+                # The one link the launcher shows, opened on another computer: FreeVideo itself, not its phone page, which
+                # only talks to a connected assistant.
+                response = web.Response(status=303, headers={'Location': '/'})
             elif request.path == '/m/':
                 response = web.Response(text=PHONE_PAGE if request.method == 'GET' else '', content_type='text/html', charset='utf-8')
             else:

@@ -1384,7 +1384,10 @@ export async function openSetup(options) {
         paintImages();
         const downloading = IMAGE_MODELS.some(m => modelState(imageInfo, m.id).state === 'downloading'
             || imageInfo?.models?.find(row => row.id === m.id)?.remove?.state === 'running');
-        if (downloading && shown === 'models') imageTimer = setTimeout(pollImages, 2000);
+        // The launcher starts downloads of these models too: while one is missing, the page looks now and then.
+        const queued = imageInfo.models?.some(row => row.install?.state === 'queued');
+        const missing = IMAGE_MODELS.some(m => !['ready', 'unavailable'].includes(modelState(imageInfo, m.id).state));
+        if (shown === 'models' && (downloading || queued || missing)) imageTimer = setTimeout(pollImages, downloading || queued ? 2000 : 10000);
     }
     paintImages(); pollImages();
 

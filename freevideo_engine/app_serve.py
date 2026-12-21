@@ -446,6 +446,27 @@ class Page:
         return ('page', index) if index else ('damaged',)
 
 
+# A browser on another device while network access is off on this computer, (title, what to do), English first as the sign-in
+# proxy's own page.
+TURNED_AWAY = (
+    ('LAN access is off on the computer running FreeVideo',
+     'In the FreeVideo launcher on that computer, turn on "LAN access" under Settings → Preferences → Local network, then open the link shown there. '
+     'On a Linux server, run freevideo server --listen 0.0.0.0, then freevideo status to see the link.'),
+    ('运行 FreeVideo 的电脑没有开启局域网访问',
+     '请在那台电脑的 FreeVideo 启动器里，打开“设置 → 偏好 → 局域网”中的“局域网访问”，再用那里显示的链接打开。'
+     'Linux 服务器上请运行 freevideo server --listen 0.0.0.0，再运行 freevideo status 查看链接。'),
+)
+
+
+def turned_away_page():
+    """TURNED_AWAY as a whole page. Nothing of the request is in it."""
+    from html import escape
+    from .access_proxy import DENIED
+    words = ''.join('<h1 style="margin:0 0 10px;font-size:19px">%s</h1><p style="margin:0 0 18px;color:#a5b3c6">%s</p>'
+                    % tuple(map(escape, each)) for each in TURNED_AWAY)
+    return DENIED[:DENIED.index('<h1')] + words + DENIED[DENIED.rindex('</main>'):]
+
+
 def damaged_page():
     """DAMAGED as a whole page."""
     from html import escape
@@ -527,6 +548,9 @@ def register(server=None, *, app_dir=None, locales_dir=None, tutorial_dir=None, 
         try:
             access.check(request, local=True, lan=True)
         except JobError as error:
+            if error.code == 'local_only' and request.method == 'GET' and 'text/html' in request.headers.get('Accept', ''):
+                return web.Response(status=403, text=turned_away_page(), content_type='text/html', charset='utf-8',
+                                    headers={'Cache-Control': NEVER, 'X-Content-Type-Options': 'nosniff', **PAGE_HEADERS})
             return web.json_response(dict(error=error.code, message=error.message), status=403, headers={'Cache-Control': NEVER})
         found = await asyncio.to_thread(page.find, request.match_info['tail'])
         if found[0] == 'file':

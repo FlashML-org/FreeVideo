@@ -210,6 +210,7 @@ class Server:
         self.cancelled = set()
         self.tools = None
         self.calls = []
+        self.waits = {}         # call id -> the thread it waits on
         self.patient = False    # this client waits for a tool as long as it takes (PATIENT)
         self.saying = set()     # its words to the user on their way
         self.beside, self.ended = set(), None       # calls under way that an assistant wants the answer of; when the last one ended
@@ -249,6 +250,9 @@ class Server:
         params = message.get('params') or {}
         if method == 'notifications/cancelled':
             self.cancelled.add(params.get('requestId'))
+            thread, held = self.waits.get(params.get('requestId')), getattr(self.client, 'calls', None)
+            if thread is not None and held is not None:
+                held.hang_up(thread)        # what the user says from here on is for the next wait, not for this one
             return
         if identity is None:
             return  # other notifications (initialized, ...)
@@ -272,6 +276,8 @@ class Server:
     def respond(self, identity, method, params):
         try:
             result = self.dispatch(identity, method, params)
+            if identity in self.cancelled and identity in self.waits:
+                return          # hung up: nobody waits for this answer
             self.send(dict(jsonrpc='2.0', id=identity, result=result))
         except LookupError as error:
             self.send(dict(jsonrpc='2.0', id=identity, error=dict(code=-32601, message=str(error))))
@@ -282,6 +288,7 @@ class Server:
                 self.ended = time.monotonic()
                 self.beside.discard(identity)
             self.saying.discard(identity)
+            self.waits.pop(identity, None)
 
     def dispatch(self, identity, method, params):
         from .. import __version__
@@ -465,6 +472,7 @@ class Server:
         if name == 'freevideo_job':
             return c.job(args['id'], **({'wait': wait} if wait is not None else {})), []
         if name == 'freevideo_wait':
+            self.waits[identity] = threading.get_ident()
             if not args.get('id'):
                 return self.listen(identity, float(args.get('timeout', 50)), token), []
             return self.wait(identity, args['id'], float(args.get('timeout', LONG_WAIT if self.patient else JOB_WAIT)), token), []
@@ -506,6 +514,8 @@ class Server:
             if together:
                 deadline = min(deadline, began + timeout)
             left = max(0., deadline - now)
+            if identity in self.cancelled:
+                return dict(inbox=[], again=True)
             value = self.client.get('/inbox', wait=min(.5 if together else SETTLE if now - began < SETTLE else 25. if self.patient else 50., left))
             if (value.get('inbox') or value.get('before') or value.get('disconnected') or value.get('unanswered') or value.get('finished')
                     or identity in self.cancelled or left <= 0 or together and not self.beside):

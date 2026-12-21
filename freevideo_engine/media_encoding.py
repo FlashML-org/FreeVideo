@@ -682,7 +682,24 @@ class _encode_progress:
         self.done = max(self.done, min(self.total, self.before))
 
 
-def encode_latents(normalized, value, base, canvas, *, resident=None, device='cuda', cache_root=None):
+def _with_first_pass(normalized, size):
+    """The rows to encode: each keyframe once more at the size of the smaller first pass (keyframes.first_pass_size)."""
+    if not size or not any(row.get('anchor') for row in normalized):
+        return list(normalized)
+    import numpy as np
+    from .keyframes import first_pass_picture
+    rows = list(normalized)
+    for row in normalized:
+        path = Path(row['pixels'])
+        small = path.with_name(path.stem + '.first-pass.npy')
+        np.save(small, first_pass_picture(np.load(path, allow_pickle=False)[0], size)[None], allow_pickle=False)
+        rows.append(dict(row, pixels=str(small), width=size['width'], height=size['height'],
+                         # Two finished sizes can share a first pass, each with its own cut of the picture.
+                         crop_mode='first-pass-%dx%d-%d-%d' % (row['width'], row['height'], size['left'], size['top'])))
+    return rows
+
+
+def encode_latents(normalized, value, base, canvas, *, resident=None, device='cuda', cache_root=None, first_pass=None):
     import gc
     import numpy as np
     import torch
@@ -690,6 +707,8 @@ def encode_latents(normalized, value, base, canvas, *, resident=None, device='cu
     if torch.device(device).type not in ('cuda', 'mps'):
         raise ValueError('Media encoding requires a CUDA or MPS device')
     empty_cache = torch.mps.empty_cache if torch.device(device).type == 'mps' else torch.cuda.empty_cache
+    given = len(normalized)
+    normalized = _with_first_pass(normalized, first_pass)
     refs = [{key: row[key] for key in ('kind', 'early_steps', 'guide', 'guide_index') if key in row} for row in normalized]
     keys, cache, hits = {}, None, set()
     cache_root = cache_root or (data_root() / 'input-cache')
@@ -820,8 +839,11 @@ def encode_latents(normalized, value, base, canvas, *, resident=None, device='cu
         for index in audio_rows:
             _use_audio_latent(normalized[index], refs[index], audio_latents[index], canvas)
     if any(row.get('anchor') for row in normalized):
-        value.update(keyframe_anchors=[row['anchor'] for row in normalized],
-                     condition_latents=[row['latent'] for row in refs])
+        value.update(keyframe_anchors=[row['anchor'] for row in normalized[:given]],
+                     condition_latents=[row['latent'] for row in refs[:given]])
+        if len(refs) > given:
+            value['first_pass_latents'] = dict(width=first_pass['width'], height=first_pass['height'],
+                                               latents=[row['latent'] for row in refs[given:]])
     else:
         value['references'] = refs
         for stage in value.get('early_reference', {}).get('conditions', []):

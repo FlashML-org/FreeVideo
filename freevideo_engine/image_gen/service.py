@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 
-from . import LINE_LIMIT, image_model, image_pack, keep, progress_model
+from . import LINE_LIMIT, image_download, image_model, image_pack, keep, progress_model
 from .. import model_repair, server_mode
 from ..log_tail import tail as log_tail
 from .loras import ERRORS as LORA_ERRORS, resolve_selection
@@ -478,9 +478,8 @@ class Service:
         self.h3_installer = None
         self.moss_installer = None
         self.removers = {}  # model id -> image_pack.Installer running or done with 'remove' (settings › image models)
-        # Model ids waiting for the other model's download to end; started one by one in memory only.
-        self.pack_queue = []
-        self.pack_drain = None
+        self.idle_sign = image_download.IdleSign()
+        self.lease_root = None  # the engine folder of the worker's engine.lock, and of the failed downloads' reports
         self.segment_installer = None
         self.segment_worker = None
         self.segmenting = False
@@ -514,6 +513,11 @@ class Service:
                 return None
             return 'picture' if self._busy else 'idle'
 
+    def show_idle(self):
+        """Tell the downloader process, which only sees engine.lock held, whether the worker makes a picture (mutex held)."""
+        if self.lease_root is not None:
+            self.idle_sign.show(self.lease_root, self.lease_holder() == 'idle')
+
     @staticmethod
     def pack_checked(call, *args, **kwargs):
         """(value, problem): a model folder that cannot be read safely (a link leading nowhere) marks that model as
@@ -532,6 +536,12 @@ class Service:
         engine_root, machine = self.installation()
         spec = image_pack.catalog()
         root = machine['model_root']
+        with self.mutex:
+            self.lease_root = engine_root
+            self.show_idle()
+            # Every model's row of the table, also one whose download the launcher started.
+            for model in image_model.MODELS:
+                self._pack_installer(model, root, engine_root)
         ready, problem = self.pack_checked(image_pack.ready, root)
         ready = bool(ready)
         downloading = not ready and not problem and bool(self.pack_checked(image_pack.downloading, root, engine_root)[0])
@@ -593,9 +603,7 @@ class Service:
                         return                      # still the file that failed (or no way to tell: a link, no record)
         except (OSError, ValueError):
             return
-        with self.mutex:
-            if self.h3_installer is installer:
-                self.h3_installer = None
+        installer.forget()
 
     def model_rows(self, machine, qwen_ready, qwen_downloading, qwen_problem=None):
         """Both picture models for the page: installed, or being fetched with the bytes still to download."""
@@ -605,7 +613,7 @@ class Service:
             self.forget_stale_shared_failure(root)
         # Read before the installers' own states: a model whose turn comes meanwhile then says queued once more, not missing.
         with self.mutex:
-            waiting = list(self.pack_queue)
+            waiting = self._waiting_packs()
             active = self._active_pack()
         h3_ready, h3_problem = False, None
         if not mac:
@@ -624,7 +632,7 @@ class Service:
         rows = [dict(id=image_model.H3, label='MiniMax H3 Image', available=not mac, ready=h3_ready,
                      downloading=h3_active, sizes=['standard', 'high'], max_images=H3_MAX_IMAGES,
                      bytes_total=sum(r['bytes'] for r in h3_rows) if mac else h3_status.get('total_bytes', 0),
-                     bytes=h3_status.get('bytes', 0), bytes_done=(h3_state or h3_outside or {}).get('done', 0),
+                     bytes=h3_status.get('bytes', 0), bytes_done=(h3_outside or h3_state or {}).get('done', 0),
                      bytes_needed=h3_status.get('remaining_bytes', 0),
                      checking=bool(h3_status.get('checking')),
                      shared_bytes=sum(r['bytes'] for r in h3_rows if r.get('shared')),
@@ -633,7 +641,7 @@ class Service:
         if mac:
             rows[0]['unavailable_reason'] = 'platform'
         rows.append(dict(id=image_model.QWEN, label='Qwen-Image 2.1', available=True, ready=qwen_ready, max_images=MAX_IMAGES,
-                         downloading=qwen_downloading and not h3_active and image_model.QWEN not in waiting,
+                         downloading=qwen_downloading and active in (None, image_model.QWEN) and image_model.QWEN not in waiting,
                          bytes_total=sum(row['bytes'] for row in image_pack.catalog()['groups']['image']),
                          bytes_done=(qwen_state or {}).get('done', 0), bytes_needed=qwen_status.get('remaining_bytes', 0),
                          checking=bool(qwen_status.get('checking')),
@@ -670,11 +678,16 @@ class Service:
 
     def _active_pack(self):
         """The image model this engine is downloading now (running or waiting for a video), or None."""
-        for model, installer in ((image_model.H3, self.h3_installer), (image_model.QWEN, self.pack_installer),
-                                     (image_model.MOSS, self.moss_installer)):
-            if installer is not None and installer.state()['state'] in ('running', 'paused_for_generation'):
-                return model
-        return None
+        return next(iter(self._packs_in('running', 'paused_for_generation')), None)
+
+    def _waiting_packs(self):
+        """The image models whose download waits for another model's to end."""
+        return self._packs_in('queued')
+
+    def _packs_in(self, *states):
+        return [model for model, installer in ((image_model.H3, self.h3_installer), (image_model.QWEN, self.pack_installer),
+                                               (image_model.MOSS, self.moss_installer))
+                if installer is not None and installer.state()['state'] in states]
 
     @staticmethod
     def disk_free(root):
@@ -732,10 +745,11 @@ class Service:
         folder that cannot be read safely shows as that failure unless a download of it is under way."""
         if ready:
             return None
-        if installer is None or problem and installer.state()['state'] not in ('running', 'paused_for_generation', 'failed'):
+        value = installer.state() if installer is not None else dict(state='idle')
+        # Done, and the files are not there: they were removed since, so nothing of it is left to go on with.
+        if value['state'] in ('idle', 'done') or problem and value['state'] not in ('running', 'paused_for_generation', 'failed'):
             return problem
         from ..failure_details import image_pack_failure
-        value = installer.state()
         row = dict(state=value['state'], done=value.get('done', 0), total=value.get('total', 0),
                    bytes_per_second=round(value.get('bytes_per_second', 0)),
                    **({'phase': 'verify', 'verify_done': value.get('verify_done'), 'verify_total': value.get('verify_total')}
@@ -754,8 +768,8 @@ class Service:
         attribute = {image_model.H3: 'h3_installer', image_model.MOSS: 'moss_installer'}.get(model, 'pack_installer')
         installer = getattr(self, attribute)
         if installer is None or installer.root != root or installer.engine_root != engine_root:
-            options = dict(group=self.model_group(model)) if model != image_model.QWEN else {}
-            installer = image_pack.Installer(root, engine_root=engine_root, busy=self.video_busy, holder=self.lease_holder, **options)
+            installer = image_download.Download(root, engine_root=engine_root, group=self.model_group(model) or 'image',
+                                                busy=self.video_busy, holder=self.lease_holder)
             setattr(self, attribute, installer)
         return installer
 
@@ -769,30 +783,6 @@ class Service:
         """The installer group of a picture model; None for Qwen-Image, whose files are the default group."""
         return {image_model.H3: H3_GROUP, image_model.MOSS: MOSS_GROUP}.get(model)
 
-    def _drain_packs(self):
-        """Start each waiting model once the other download has ended; the queue lives in memory only."""
-        while True:
-            time.sleep(1.)
-            with self.mutex:
-                if self.closed or not self.pack_queue:
-                    self.pack_drain = None
-                    return
-                if self._active_pack() is not None:
-                    continue
-                model = self.pack_queue[0]
-                try:
-                    engine_root, machine = self.installation()
-                    root = machine['model_root']
-                    if image_pack.downloading(root, engine_root):
-                        continue
-                    self.pack_queue.pop(0)
-                    if not self._pack_ready(model, root):
-                        self._pack_installer(model, root, engine_root).start('install', background=True)
-                except Exception:
-                    logging.getLogger(__name__).exception('queued image model install failed to start')
-                    if self.pack_queue and self.pack_queue[0] == model:
-                        self.pack_queue.pop(0)
-
     def remove_blocked(self, root, engine_root, downloading=None):
         """Why a picture model cannot be removed now, or None: the first of 'generating' (a picture or a video made or
         waiting), 'downloading' (a model downloaded or checked), 'installing' (an installation or update) and 'other'
@@ -804,7 +794,7 @@ class Service:
             if self.busy() or self.pending or self.video_busy():
                 return 'generating'
             installer = self.segment_installer
-            if (self._active_pack() is not None or self.pack_queue
+            if (self._active_pack() is not None or self._waiting_packs()
                     or installer is not None and installer.state()['state'] in ('running', 'paused_for_generation')):
                 return 'downloading'
             removing = any(remover.state()['state'] == 'running' for remover in self.removers.values())
@@ -867,6 +857,7 @@ class Service:
             with self.mutex:
                 if self.remove_blocked(root, engine_root) is None:
                     group = self.model_group(model)
+                    self._pack_installer(model, root, engine_root).forget()
                     remover = image_pack.Installer(root, engine_root=engine_root, **({'group': group} if group else {}))
                     self.removers[model] = remover
                     remover.start('remove')
@@ -875,8 +866,8 @@ class Service:
     def pack_action(self, action, *, group='image', model=None):
         """Start or cancel an image model download from the page; it yields to a running video.
 
-        `model` names the H3 Image pack (Qwen-Image is the default). The two are fetched one at a time:
-        asking for the second while the first downloads queues it, and it starts when the first ends."""
+        `model` names the H3 Image pack (Qwen-Image is the default). The model table (image_download.Download) fetches one
+        at a time: asking for the second while the first downloads queues it, and it starts when the first ends."""
         engine_root, machine = self.installation()
         root = machine['model_root']
         if model is not None and model not in image_model.MODELS:
@@ -907,34 +898,14 @@ class Service:
             target = {H3_GROUP: image_model.H3, MOSS_GROUP: image_model.MOSS}.get(group, image_model.QWEN)
             if action == 'cancel':
                 if model is None:
-                    target = self._active_pack() or (self.pack_queue[0] if self.pack_queue else image_model.QWEN)
-                if target in self.pack_queue:
-                    self.pack_queue.remove(target)
-                installer = {image_model.H3: self.h3_installer, image_model.MOSS: self.moss_installer}.get(target, self.pack_installer)
-                if installer is not None:
-                    installer.cancel()
-            elif target in self.pack_queue:
-                pass
-            elif self._paused_installer(target) is not None:
+                    target = self._active_pack() or next(iter(self._waiting_packs()), image_model.QWEN)
+                self._pack_installer(target, root, engine_root).cancel()
+            elif self._pack_installer(target, root, engine_root).state()['state'] == 'paused_for_generation':
                 # Asked again while it waits for the card: the user wants the download now, beside whatever runs.
-                self._paused_installer(target).continue_anyway()
+                self._pack_installer(target, root, engine_root).continue_anyway()
             elif not self._pack_ready(target, root):
-                other = self._active_pack()
-                # The lease is every pack's: held by a download made elsewhere (the music model's, the launcher's) this
-                # one waits its turn, as behind a picture model. Were it this very model, it is here when the turn comes.
-                held = other is None and image_pack.downloading(root, engine_root)
-                if other is not None and other != target or held:
-                    self.pack_queue.append(target)
-                    if self.pack_drain is None:
-                        self.pack_drain = threading.Thread(target=self._drain_packs, daemon=True)
-                        self.pack_drain.start()
-                else:
-                    self._pack_installer(target, root, engine_root).start('install', background=True)
+                self._pack_installer(target, root, engine_root).start('install', background=True)
         return self.info()
-
-    def _paused_installer(self, target):
-        installer = {image_model.H3: self.h3_installer, image_model.MOSS: self.moss_installer}.get(target, self.pack_installer)
-        return installer if installer is not None and installer.state()['state'] == 'paused_for_generation' else None
 
     def media_path(self, name):
         """Shared input-name and symlink policy for generation and point selection."""
@@ -2398,6 +2369,7 @@ class Service:
             self.state['fitted'] = deepcopy(value['fitted'])
         self.context = context
         self._busy = True
+        self.show_idle()
         if self.thread is None or not self.thread.is_alive():
             self.session_stop = threading.Event()
             self.end_reason = None
@@ -2655,7 +2627,7 @@ class Service:
                 or any(char not in '0123456789abcdef' for char in report_id)):
             return None
         with self.mutex:
-            report = self.reports.get(report_id)
+            report = self.reports.get(report_id) or image_download.read_report(self.lease_root, report_id)
             context = self.context
             if report is None and context is not None and getattr(context, 'report_id', None) == report_id and self._busy:
                 report = self.progress_report(context)
@@ -3002,7 +2974,7 @@ class Service:
             lock_path = Path(root) / 'engine.lock'
             with (contextlib.nullcontext(None) if per_request else runtime_lock(lock_path, inherit=False)) as descriptor:
                 with self.mutex:
-                    self.per_request = per_request
+                    self.per_request, self.lease_root = per_request, root
                 try:
                     if self.session_stop.is_set():
                         return
@@ -3072,6 +3044,7 @@ class Service:
                         self.process = session.process
                         self.worker_restarts += int(self.worker_started)
                         self.worker_started = True
+                        self.show_idle()
                     while not self.session_stop.is_set():
                         try:
                             value = self.requests.get(timeout=.05)
@@ -3203,6 +3176,7 @@ class Service:
         finally:
             with self.mutex:
                 self.process = self.worker = None
+                self.show_idle()
                 self.loaded_model = None
                 self.per_request = False
                 self.loading_full = False
@@ -3618,6 +3592,7 @@ class Service:
                     self.state = result
                     self.preview = None
                     self._busy = False
+                    self.show_idle()
                     from .. import job_record
                     job_record.image(self.key, result, started_at=getattr(self, 'started_at', None))
                     self.batch_ended(self.key, result)

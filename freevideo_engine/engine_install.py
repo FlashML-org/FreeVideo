@@ -6,6 +6,7 @@ in <engine>/launcher/engine-install.json. Only this module and the process it st
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -26,6 +27,33 @@ def folder(engine):
 
 def log_path(engine):
     return folder(engine) / 'engine-install.log'
+
+
+# Written to the log as each run begins: the log keeps every run, and only the last one says why the last one failed.
+RUN_STARTED = '--- Engine install started ---'
+FAILURE_LINES = 2000
+
+
+def failure_text(engine):
+    """What the last run said about its failure, '' when its log cannot be read.
+
+    It begins at the run's "Setup failed" line: the failed step and its cause stand there, and the step's whole output
+    follows them (a check prints a report of some hundred lines), so the end of the log alone leaves the cause out. A
+    run that ended without that line is known by its last lines."""
+    try:
+        lines = log_path(engine).read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return ''
+    begun = max((at for at, line in enumerate(lines) if line == RUN_STARTED), default=-1)
+    lines = [line.rstrip() for line in lines[begun + 1:]]
+    said = max((at for at, line in enumerate(lines) if line.startswith('Setup failed: ')), default=None)
+    if said is None:
+        return '\n'.join(line for line in lines[-80:] if line)
+    lines = lines[said:]
+    lines[0] = re.sub(r'^Setup failed: (?:[\w.]+: (?=Failed step: ))?', '', lines[0])
+    if len(lines) > FAILURE_LINES:
+        lines = lines[:FAILURE_LINES // 2] + ['...'] + lines[-FAILURE_LINES // 2:]
+    return '\n'.join(lines)
 
 
 def status_path(engine):
@@ -127,7 +155,9 @@ def start(engine, python=None, *, source=None, extra=()):
     except OSError:
         pass
     save(status_path(engine), dict(state='installing', step='', done=0, total=0, reason=None, pid=os.getpid(), at=time.time()))
-    log = open(folder(engine) / 'engine-install.log', 'ab')
+    log = open(log_path(engine), 'ab')
+    log.write(('\n' + RUN_STARTED + '\n').encode())
+    log.flush()
     environment = dict(os.environ, FREEVIDEO_HOME=str(engine), PYTHONUNBUFFERED='1',
                        FREEVIDEO_PHASE_FILE=str(Path(engine) / 'launcher' / 'engine-install-phase.json'))
     flags = {}
