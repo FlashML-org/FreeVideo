@@ -707,7 +707,7 @@ jobs:
               (bare / 'launcher-source.json').unlink()
               check('without its record too', source_damaged(bare, ours))
 
-              done = python('import sys; sys.path.insert(0, sys.argv[1]); from freevideo_engine import comfy_progress; comfy_progress.register()', halfway)
+              done = python('import sys, types; sys.modules["aiohttp"] = types.SimpleNamespace(web=None); sys.path.insert(0, sys.argv[1]); from freevideo_engine import comfy_progress; comfy_progress.register()', halfway)
               check('its start ends as a start on two versions, and is told as one', done.returncode != 0 and own_code_broken(done.stderr), done.stderr)
               again = deploy(new, halfway.parents[2])
               check('this launcher writes a whole folder beside it', again != halfway and not source_damaged(again, ours), again)

@@ -154,20 +154,15 @@ def _letterbox(frame, width, height):
     inner_w, inner_h = min(_even(round(frame.width * scale)), width), min(_even(round(frame.height * scale)), height)
     if (inner_w, inner_h) == (width, height):
         return frame.reformat(width=width, height=height, format='yuv420p')
-    packed = frame.reformat(width=inner_w, height=inner_h, format='yuv420p').to_ndarray()
-    # yuv420p as one array: inner_h rows of Y, then the U plane and the V plane, each inner_h/4 rows of inner_w.
-    quarter = inner_h // 4
-    planes = (packed[:inner_h], packed[inner_h:inner_h + quarter].reshape(inner_h // 2, inner_w // 2),
-              packed[inner_h + quarter:].reshape(inner_h // 2, inner_w // 2))
+    small, whole = frame.reformat(width=inner_w, height=inner_h, format='yuv420p'), av.VideoFrame(width, height, 'yuv420p')
     left, top = (width - inner_w) // 2 // 2 * 2, (height - inner_h) // 2 // 2 * 2
-    luma = np.full((height, width), 16, np.uint8)
-    blue = np.full((height // 2, width // 2), 128, np.uint8)
-    red = np.full((height // 2, width // 2), 128, np.uint8)
-    luma[top:top + inner_h, left:left + inner_w] = planes[0]
-    blue[top // 2:top // 2 + inner_h // 2, left // 2:left // 2 + inner_w // 2] = planes[1]
-    red[top // 2:top // 2 + inner_h // 2, left // 2:left // 2 + inner_w // 2] = planes[2]
-    canvas = np.concatenate([luma, blue.reshape(height // 4, width), red.reshape(height // 4, width)])
-    return av.VideoFrame.from_ndarray(canvas, format='yuv420p')
+    # Each plane by its own rows and row length: U and V are half as wide and half as high as Y, and FFmpeg pads the rows.
+    for source, target, part, black in zip(small.planes, whole.planes, (1, 2, 2), (16, 128, 128)):
+        rows = np.frombuffer(target, np.uint8).reshape(-1, target.line_size)
+        rows[:] = black
+        w, h, x, y = inner_w // part, inner_h // part, left // part, top // part
+        rows[y:y + h, x:x + w] = np.frombuffer(source, np.uint8).reshape(-1, source.line_size)[:h, :w]
+    return whole
 
 
 def _pictures(path, width, height, rate, seconds, cancelled):
