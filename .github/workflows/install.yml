@@ -2065,6 +2065,233 @@ jobs:
             ${{ runner.temp }}/freevideo-smoke/smoke.json
           if-no-files-found: ignore
           retention-days: 1
+  macos-install:
+    # A stage run's check on a Mac: earlier official apps update to this run's app, the desktop shortcut, and a first installation
+    # of the environment. No graphics memory for a video here. Its log is read before the release; the packages do not wait for it.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, macos]
+    runs-on: macos-15
+    # Nothing that happens here, a download included, may end the run as failed: its packages could not be taken then.
+    continue-on-error: true
+    timeout-minutes: 70
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - run: python -m pip install -r constraints/macos-launcher.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: macos-launcher
+          path: new
+      - name: Earlier apps update to this one and open it
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          # Each earlier official app takes this run's app by its own updater, which swaps it and really opens the new one (the earlier
+          # one comes back unless the new one stays up); then the new app is opened once more. Everything stays below $WORK.
+          set +e; set -uo pipefail   # GitHub starts this shell with -e, and most of what is read here may be missing
+          NEW="$PWD/new/FreeVideo-Mac-arm64.dmg"; V=$(python3 -c 'import json; print(json.load(open("new/launcher-build.json"))["product_version"])'); WORK="$RUNNER_TEMP/fv-update"; bad=0
+          ver() { /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$1/Contents/Info.plist" 2>/dev/null; }
+          count() { pgrep -f "$1/Contents/MacOS/" | wc -l | tr -d ' '; }
+          stop() { for p in $(pgrep -f "$1/Contents/MacOS/"); do kill "$p" 2>/dev/null; done; }
+          for v in v0.6.17 v0.6.18 v0.7.3 v0.7.4; do
+            W="$WORK/$v"; APP="$W/FreeVideo.app"; U="$W/home/updates/x"; mkdir -p "$U" "$W/docs" "$W/mnt" "$W/old"
+            gh release download $v -R FlashML-org/FreeVideo -p FreeVideo-Mac-arm64.dmg -p SHA256SUMS.txt -D "$W/old"
+            want=$(awk '$2 ~ /FreeVideo-Mac-arm64.dmg$/ {print $1}' "$W/old/SHA256SUMS.txt"); have=$(shasum -a 256 "$W/old/FreeVideo-Mac-arm64.dmg" | cut -c1-64)
+            [ -n "$want" ] && [ "$want" = "$have" ] || { echo "FAIL $v is not the published file"; bad=1; continue; }
+            hdiutil attach -nobrowse -readonly -quiet -mountpoint "$W/mnt" "$W/old/FreeVideo-Mac-arm64.dmg" && ditto "$W/mnt/FreeVideo.app" "$APP"; hdiutil detach -quiet "$W/mnt"
+            old=$(ver "$APP"); [ "v$old" = $v ] || { echo "FAIL the app of $v says '$old'"; bad=1; continue; }
+            cp "$NEW" "$U/FreeVideo-Mac-arm64.dmg"
+            printf '#!/bin/sh\nnohup "$1/Contents/MacOS/FreeVideo" >> "%s/app.log" 2>&1 &\n' "$W/home" > "$W/home/open.sh"; chmod 755 "$W/home/open.sh"
+            export FREEVIDEO_OPEN="$W/home/open.sh" FREEVIDEO_LAUNCHER_HOME="$W/home" FREEVIDEO_DOCUMENTS_HOME="$W/docs"
+            /usr/bin/python3 -I -c 'import sys
+          from pathlib import Path
+          app, d = Path(sys.argv[1]), Path(sys.argv[2])
+          sys.path.insert(0, str(app / "Contents/Resources/engine-source"))
+          from freevideo_engine import mac_app_update as m
+          m.activate(m.prepare(d / "FreeVideo-Mac-arm64.dmg", app, d), app, d)' "$APP" "$U" > "$W/home/prepare.log" 2>&1; rc=$?
+            n=0; while [ $n -lt 90 ] && [ "$(ver "$APP")" = "$old" ]; do sleep 1; n=$((n+1)); done
+            sleep 25; mid=$(ver "$APP"); up=$(count "$APP"); failed=$(cat "$W/home/updates/mac-update-failed.json" 2>/dev/null); sign=$(codesign --verify --deep --strict "$APP" 2>&1 | tail -1)
+            stop "$APP"; sleep 4; "$W/home/open.sh" "$APP"; sleep 10; again=$(count "$APP"); end=$(ver "$APP"); stop "$APP"
+            good=FAIL; [ $rc = 0 ] && [ "$mid" = "$V" ] && [ "$end" = "$V" ] && [ "$up" -gt 0 ] && [ "$again" -gt 0 ] && [ -z "$failed" ] && [ -z "$sign" ] && good=PASS
+            echo "$good $v -> $V: updater exit $rc, after 25 s it is $mid with $up processes, failure ${failed:-none}, signature ${sign:-ok}, opened again $end with $again processes"
+            [ $good = PASS ] || { bad=1; tail -n 15 "$W/home/prepare.log" "$W/home/app.log"; }
+            rm -rf "$W"
+          done
+          [ $bad = 0 ] && echo "all passed" || exit 1
+      - name: This run's app and its code
+        run: |
+          mkdir -p "$RUNNER_TEMP/mnt" "$RUNNER_TEMP/app"
+          hdiutil attach -nobrowse -readonly -quiet -mountpoint "$RUNNER_TEMP/mnt" new/FreeVideo-Mac-arm64.dmg
+          ditto "$RUNNER_TEMP/mnt/FreeVideo.app" "$RUNNER_TEMP/app/FreeVideo.app"
+          hdiutil detach -quiet "$RUNNER_TEMP/mnt"
+          cp -R "$RUNNER_TEMP/app/FreeVideo.app/Contents/Resources/engine-source" "$RUNNER_TEMP/code"
+          df -h "$RUNNER_TEMP" | tail -1; sysctl -n machdep.cpu.brand_string hw.memsize
+      - name: The desktop shortcut
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          cat > "$RUNNER_TEMP/shortcut.py" <<'EOF'
+          """Release check: the desktop shortcut made by this run's own code with its real app: made, kept, repaired, made again.
+
+              python shortcut.py <work folder> <FreeVideo.app>        (PYTHONPATH: the app's engine-source)
+
+          Only the desktop and the engine folder are redirected into the work folder."""
+          import json, os, shutil, sys
+          from pathlib import Path
+          T, APP = Path(sys.argv[1]), Path(sys.argv[2])
+          plist = __import__('plistlib').loads((APP / 'Contents/Info.plist').read_bytes())
+          sys.frozen = True
+          sys.executable = str(APP / 'Contents/MacOS' / plist['CFBundleExecutable'])
+          from freevideo_engine import macos_shortcut as ms, launcher_update as lu
+          desk, eng = T / 'Desktop', T / 'engine'
+          for d in (desk, eng):
+              shutil.rmtree(d, ignore_errors=True); d.mkdir(parents=True)
+          ms.desktop_directory = lambda: desk
+          lu.current_build = lambda: lu.build_identity(json.loads((APP / 'Contents/Resources/launcher-build.json').read_text()))
+          steps, ok = [], True
+          def step(name, result, good, gate=True, **extra):
+              global ok
+              if gate:
+                  ok &= bool(good)
+              extra['gate'] = gate
+              steps.append(dict(step=name, ok=bool(good), status=result.get('status'), target=result.get('target'),
+                                unverified=bool(result.get('unverified')), **extra))
+          def link_ok(r):
+              p = Path(r['path'])
+              return p.is_symlink() and os.readlink(p) == r['target'] and p.parent == desk.resolve()
+          executable = Path(sys.executable).resolve()
+          def verify(target):
+              try:
+                  return ms.check_application(Path(target), executable, APP)
+              except TypeError:  # 0.7.1 and earlier: (path, executable)
+                  return ms.check_application(Path(target), executable)
+          r1 = ms.create(eng)
+          v1 = verify(r1['target'])
+          step('create', r1, r1['status'] == 'created' and link_ok(r1) and v1 is None and '/application.noindex/' in r1['target']
+               and not r1.get('unverified'), verify=v1)
+          r2 = ms.create(eng)
+          step('check again', r2, r2['status'] == 'present' and r2['target'] == r1['target'])
+          # Broken retained copy: a file inside it removed. The next start copies again and the shortcut follows.
+          victim = next(p for p in sorted(Path(r1['target'], 'Contents/Resources').rglob('*')) if p.is_file() and not p.is_symlink())
+          victim.unlink()
+          r3 = ms.create(eng)
+          v3 = verify(r3['target'])
+          step('repair broken copy', r3, r3['status'] == 'created' and r3['target'] != r1['target'] and link_ok(r3) and v3 is None,
+               removed=str(victim.relative_to(r1['target'])), verify=v3)
+          # The start after the repair: the repaired copy is used, not copied again (a copy is the whole app).
+          r3b = ms.create(eng)
+          # Told, not judged: up to 0.7.2 each start after a repair copies again.
+          step('start after repair', r3b, r3b['status'] == 'present' and r3b['target'] == r3['target'], gate=False)
+          # Shortcut deleted from the desktop: made again.
+          os.unlink(r3['path'])
+          r4 = ms.create(eng)
+          step('recreate deleted shortcut', r4, r4['status'] == 'created' and link_ok(r4) and Path(r4['path']).name == 'FreeVideo.app')
+          failure = eng / ms.FAILURE
+          copies = sorted(p.name for p in (eng / 'launcher/application.noindex').iterdir())
+          for row in steps:
+              print('PASS' if row['ok'] else 'FAIL' if row['gate'] else 'NOTE', row['step'], '' if row['ok'] else json.dumps(row, default=str))
+          print('all passed' if ok else json.dumps(dict(copies=copies, failure=json.loads(failure.read_text()) if failure.exists() else None), default=str))
+          sys.exit(not ok)
+          EOF
+          PYTHONPATH="$RUNNER_TEMP/code" PYTHONDONTWRITEBYTECODE=1 python -B "$RUNNER_TEMP/shortcut.py" "$RUNNER_TEMP/fv-shortcut" "$RUNNER_TEMP/app/FreeVideo.app"
+      - name: A first installation sets up the environment
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          rm -rf "$RUNNER_TEMP/fv-shortcut"
+          cat > "$RUNNER_TEMP/first.py" <<'EOF'
+          """Release check: a real first installation from an empty folder by this run's app: "Install" sets up the environment alone.
+
+              python first.py <work folder> <the app's engine-source>
+
+          The launcher's own session runs without its window. No model may be stored. No browser opens, no shortcut is made. Not checked
+          here: adding the video model and a video, which this machine has neither the disk nor the memory for."""
+          import json, os, signal, subprocess, sys, time
+          from pathlib import Path
+          root, source = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+          engine, home = root / 'FreeVideo/FreeVideo-engine', root / 'home'
+          home.mkdir(parents=True)
+          for name in [name for name in os.environ if name.startswith('FREEVIDEO_')]:
+              del os.environ[name]
+          os.environ['HOME'], os.environ['PYTHONPATH'] = str(home), str(source)
+          sys.path.insert(0, str(source))
+          import freevideo_engine
+          assert Path(freevideo_engine.__file__).resolve().parent == source / 'freevideo_engine', freevideo_engine.__file__
+          from freevideo_engine import launcher_session, macos_shortcut
+          from freevideo_engine.launcher_settings import Store
+
+
+          def no_shortcut(engine):
+              raise OSError('not made in this check')
+
+
+          def read(path):
+              try:
+                  return json.loads(path.read_text(encoding='utf-8'))
+              except (OSError, ValueError):
+                  return {}
+
+
+          def models():
+              return sum(p.stat().st_size for name in ('models', 'prepared') for p in (engine / name).rglob('*') if p.is_file() and not p.is_symlink())
+
+
+          def check(text, good, *facts):
+              global bad
+              bad |= not good
+              print('PASS' if good else 'FAIL', text, *([] if good else [str(fact)[-2500:] for fact in facts]), flush=True)
+
+
+          bad = False
+          macos_shortcut.create = no_shortcut
+          launcher_session.Session.open_browser = lambda self, *rest, **options: None
+          values = launcher_session.Session.first_use_values
+          # The packaged launcher has no Python of its own to lend: the page's Python is downloaded, as on a user's Mac.
+          launcher_session.Session.first_use_values = lambda self: {k: v for k, v in values(self).items() if k != 'base'}
+          session = launcher_session.Session(source, store=Store(root / 'launcher', documents=root))
+          state = lambda: session.controller.state
+          status, started = engine / 'launcher/engine-install.json', time.monotonic()
+          try:
+              session.edit('destination', str(engine.parent))
+              session.edit('url', 'http://127.0.0.1:18990')
+              check('the first page offers the one-press installation', bool(session.start_mode()))
+              session.action('primary')
+              while time.monotonic() - started < 1200:
+                  session.tick()
+                  if models() > 200 * 2**20 or not session.controller.busy and (state().get('status') == 'failed' or read(status).get('state') in ('ready', 'failed')):
+                      break
+                  time.sleep(.5)
+              record, machine = read(status), read(engine / 'machine.json')
+              check('the environment is installed in %d s' % (time.monotonic() - started), record.get('state') == 'ready', record, state().get('status'), state().get('error'))
+              check('it is recorded as ready without a video model', machine.get('ready') is True and machine.get('video_model') is False, {k: machine.get(k) for k in ('ready', 'video_model')})
+              check('no model was stored', models() <= 200 * 2**20, models())
+              while not bad and state().get('status') not in ('open', 'failed') and time.monotonic() - started < 1500:
+                  session.tick()
+                  time.sleep(.5)
+              check('the page is open', state().get('status') == 'open', state().get('status'), state().get('error'))
+          finally:
+              if bad:
+                  for log in sorted((engine / 'launcher').rglob('*.log'), key=lambda p: p.stat().st_mtime)[-3:]:
+                      print('---', log.relative_to(engine), log.read_text(encoding='utf-8', errors='replace')[-3000:], sep='\n', flush=True)
+              for row in subprocess.run(['ps', '-axo', 'pid=,command='], capture_output=True, text=True).stdout.splitlines():
+                  pid, _, command = row.strip().partition(' ')
+                  if str(root) + '/' in command and int(pid) != os.getpid():
+                      try:
+                          os.kill(int(pid), signal.SIGTERM)
+                      except OSError:
+                          pass
+          print('all passed' if not bad else 'the first installation did not end as it should', flush=True)
+          os._exit(bad)   # the launcher's helper threads never hold the result back
+          EOF
+          python -B "$RUNNER_TEMP/first.py" "$RUNNER_TEMP/fv-first" "$RUNNER_TEMP/code"
   linux:
     if: github.event_name == 'workflow_dispatch' && (inputs.release || inputs.stage)
     needs: [installation]
