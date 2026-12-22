@@ -5,7 +5,7 @@ annotated-doc==0.0.5
 antlr4-python3-runtime==4.9.3
 anyio==4.15.1
 av==18.1.1
-certifi==2026.7.22
+certifi==2026.11.20
 cffi==2.1.1
 charset-normalizer==3.5.1
 click==8.5.0
@@ -16,7 +16,7 @@ cuda-pathfinder==1.6.0
 cuda-toolkit==13.0.3.0
 cryptography==50.0.1
 einops==0.8.2
-filelock==3.32.3
+filelock==4.3.3
 flatbuffers==25.12.19
 fsspec==2026.7.0
 h11==0.16.0
@@ -54,7 +54,7 @@ omegaconf==2.3.1
 onnxruntime==1.31.1
 packaging==26.3
 peft==0.20.0
-pillow==12.3.0
+pillow==13.0.0
 pip==26.2.1
 protobuf==7.36.2
 psutil==7.2.2
@@ -68,7 +68,7 @@ rich==15.0.0
 safetensors==0.8.0
 scipy==1.18.1
 sentencepiece==0.2.2
-setuptools==78.1.0
+setuptools==84.2.1
 shellingham==1.5.4
 sympy==1.14.0
 socksio==1.0.0
@@ -83,6 +83,6 @@ transformers==5.15.0
 triton==3.7.1
 typer==0.27.2
 typing-extensions==4.16.0
-urllib3==2.7.0
+urllib3==2.8.0
 wheel==0.48.0
 zipp==4.1.0
