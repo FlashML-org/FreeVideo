@@ -1,0 +1,38 @@
+name: Small Mac decoding and encoding measurements
+# Runs when this branch is pushed. Made-up weights, no model is downloaded; nothing is built or published.
+on:
+  push:
+    branches: [checks/mac-small-ops]
+permissions:
+  contents: read
+jobs:
+  mac-small-ops:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - name: Machine
+        run: sw_vers; sysctl hw.model hw.memsize hw.ncpu; df -h .
+      - name: Packages
+        run: python -m pip install -r constraints/macos-runtime.txt
+      - name: Diffusers with the pinned patches
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from freevideo_engine import network
+          from freevideo_engine.install import prepare_diffusers
+          spec = json.loads(Path('freevideo_engine/dependencies.json').read_text())
+          root = Path(os.environ['RUNNER_TEMP']) / 'vdn'
+          network.clone(root, spec['vdn']['url'], spec['vdn']['commit'])
+          source = prepare_diffusers(root, spec) / 'src'
+          with open(os.environ['GITHUB_ENV'], 'a') as file:
+              file.write('PYTHONPATH=%s:%s\n' % (os.getcwd(), source))
+          PY
+      - name: Measure
+        run: python .github/checks/mac_small_ops.py
