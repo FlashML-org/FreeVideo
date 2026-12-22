@@ -1,0 +1,614 @@
+name: Going back on Windows after the earlier file was removed
+# Runs when this branch is pushed, on the packages that run 51097977693 made. Read-only; nothing is built or published.
+on:
+  push:
+    branches: [checks/windows-back-gone]
+permissions:
+  contents: read
+jobs:
+  windows-back-gone:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read   # the packages of the earlier run
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {newest: '0.7.7', turn: 1}
+          - {newest: '0.7.7', turn: 2}
+          - {newest: '0.7.7', turn: 3}
+          - {newest: '0.7.6', turn: 1}
+          - {newest: '0.7.6', turn: 2}
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      NEWEST: ${{ matrix.newest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r constraints/windows-launcher.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: windows-launcher
+          path: new
+          run-id: '51097977693'
+          github-token: ${{ github.token }}
+      - name: Going back opens the version used before, and it stays
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:RUNNER_TEMP/check, $env:RUNNER_TEMP/rel | Out-Null
+          @'
+          """Going back to the previous version, with the packages themselves (Windows and Linux).
+
+              python back_check.py <case> <work folder> <earliest> [<middle>] <newest>
+
+          Each version is a folder with what a release publishes for this system: the launcher and its update-<system>.json.
+          The installation is a stand-in without an engine; every launcher opened is the real package.
+
+            hand   earliest was installed by hand; the newest came as an update; going back opens earliest.
+            small  the middle version came to earliest as a small update, the newest as a whole package; going back opens middle.
+            gone   the middle version came as a whole package and its file was removed since; going back downloads it again.
+            both   the middle version and the newest both came as small updates; going back opens middle.
+            new    earliest was installed by hand and the newest came as a small update; going back opens earliest.
+
+              python back_check.py describe <launcher> <launcher-build.json> <folder>      a version that is not published yet
+
+          Going back calls what the launcher's own key calls. Afterwards every way a person opens FreeVideo (the first launcher file,
+          and on Windows the desktop icon and the Start menu) must open the version gone back to, twice, and no other one. Then the newest is taken again and must open.
+          The last line is VERDICT: PASS, FAIL or CANNOT TELL (something of the check itself did not work).
+          With CHECK_FACTS=1 it only says what happened at each step, and is red only when the check itself did not work.
+          """
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import sys
+          import time
+
+          WINDOWS = os.name == 'nt'
+          LAUNCHER, UPDATE = ('FreeVideo.exe', 'update-windows.json') if WINDOWS else ('FreeVideo-Linux-x86_64.AppImage', 'update-linux.json')
+          OPENS = 300      # a one-file launcher unpacks itself first, and a busy computer takes minutes
+
+          # What each version's own code does, run as inside that launcher: its bundled source, and its file as the program.
+          FROZEN = '''import json, os, sys; from pathlib import Path
+          bundle, launcher, home = sys.argv[1:4]
+          python = sys.executable
+          sys.path.insert(0, str(Path(bundle) / 'engine-source'))
+          sys._MEIPASS = bundle
+          if os.name != 'nt': os.environ['APPIMAGE'] = launcher
+          import freevideo_source_bootstrap as source
+          # As the launcher's own start does: with the small update that is in use, before its code is imported.
+          source.activate(Path(home), (source.read_manifest(source.io_path(bundle) / 'source-base.json'), source.io_path(bundle) / 'engine-source'))
+          runs = Path(source.ACTIVE['source']) if source.ACTIVE else Path(bundle) / 'engine-source'
+          print('runs as', source.ACTIVE['folder'].name if source.ACTIVE else 'its own files', file=sys.stderr)
+          def as_launcher():
+              sys.frozen, sys.executable = True, launcher
+          from freevideo_engine import launcher_update as u
+          def candidate(folder): return u.manifest(json.loads(Path(folder).read_text(encoding='utf-8')))
+          def build(folder): return u.build_identity({k: v for k, v in json.loads(Path(folder).read_text(encoding='utf-8')).items() if k != 'asset'})
+          class Started:
+              pid = 0
+              def poll(self): return None
+          '''
+          INSTALL = FROZEN + '''
+          manifest, place, port = sys.argv[4:7]
+          from freevideo_engine import desktop_shortcut, installed_files
+          from freevideo_engine.desktop_runtime import materialize_source
+          from freevideo_engine.launcher_settings import Store
+          engine, files = Path(place) / 'FreeVideo-engine', Path(place) / 'FreeVideo-files'
+          (engine / 'launcher').mkdir(parents=True)
+          deployed = materialize_source(Path(bundle) / 'engine-source', engine / 'launcher/source')
+          installed_files.record(files, deployed, engine)
+          machine = dict.fromkeys(('cache', 'base', 'checkpoint', 'comfy_root', 'vdn_root', 'model_paths', 'model_root', 'encoder', 'gpu_uuid'), 'stand-in')
+          machine.update(ready=True, root=str(engine), python=python, comfy_python=python)
+          (engine / 'machine.json').write_text(json.dumps(machine), encoding='utf-8')
+          store = Store(home)
+          store.write({k: v for k, v in store.read().items() if k not in ('language', 'installation', 'setup', 'saved_at_ns')}, 'en',
+                      dict(root=str(files), engine=str(engine), source=str(deployed), python=python, url='http://127.0.0.1:' + port))
+          store.save_auto_update(on=False, asked=True)      # only what this check does updates anything
+          icons = []
+          if os.name == 'nt':
+              now = build(manifest); u.current_build = lambda: now
+              as_launcher()
+              made = desktop_shortcut.create(engine, deployed)
+              icons = [made['path'], made['start_menu']['path']]
+          print(json.dumps(icons))'''
+          TAKE = FROZEN + '''
+          manifest, package, small = sys.argv[4:7]
+          as_launcher()
+          new = candidate(manifest)
+          if small == 'yes':
+              target = u.download(new, home, '', language='en')      # over the network, as a person gets it
+              if 'overlay' not in Path(target).parts: sys.exit('it took the whole launcher: %s' % target)
+          else:
+              import shutil
+              target = u.executable_path(home, new)
+              Path(target).parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(package, target)
+              if not u.verified(target, new['asset']): sys.exit('the package is not the published one')
+          u.launch_download(new, home, popen=lambda *a, **k: Started())
+          print(json.dumps(str(target)))'''
+          BACK = FROZEN + '''
+          manifest, removed = sys.argv[4:6]
+          from freevideo_engine import comfy_launcher_runtime as runtime, update_rollback as back
+          from freevideo_engine.launcher_settings import Store
+          installation = Store(home).read()['installation']
+          now, controller = build(manifest), runtime.Controller(runs)
+          as_launcher()
+          row = back.previous(home, now, fetch=True)
+          if back.noted(home, now) is None: sys.exit('this version is not noted, so the launcher offers no way back')
+          if row is None: sys.exit('no way back is offered')
+          print('offered', row.get('product_version'), 'to download' if back.fetchable(row) else 'on this computer', file=sys.stderr)
+          if removed == 'yes' and not back.fetchable(row): sys.exit('the removed version is not offered for download')
+          if back.fetchable(row) and not back.downloaded(home, row): u.download(back._package(row) if hasattr(back, '_package') else row['candidate'], home, '', language='en')
+          sys.executable = python if os.name != 'nt' else launcher
+          back.go(home, now, row, switch_engine=lambda source: controller.switch_source(installation, source), launch=lambda target: back.launch_row(target, home))
+          print(json.dumps(row['revision']))'''
+          ICON = FROZEN + '''
+          from freevideo_engine.desktop_shortcut import read_link_targets
+          print(json.dumps(read_link_targets(sys.argv[4:])))'''
+
+
+          FACTS = os.environ.get('CHECK_FACTS') == '1'      # a trial: say what happened at each step, without a verdict
+
+
+          class CannotTell(Exception):
+              pass
+
+
+          def sha(path):
+              value = hashlib.sha256()
+              with open(path, 'rb') as stream:
+                  while data := stream.read(1 << 20):
+                      value.update(data)
+              return value.hexdigest()
+
+
+          def free_port():
+              import socket
+              with socket.socket() as sock:
+                  sock.bind(('127.0.0.1', 0))
+                  return sock.getsockname()[1]
+
+
+          def unpack(launcher, folder):
+              """The source a launcher carries, as it finds it when it runs."""
+              folder.mkdir(parents=True)
+              if WINDOWS:
+                  from PyInstaller.archive.readers import CArchiveReader
+                  archive = CArchiveReader(str(launcher))
+                  for name in archive.toc:
+                      plain = name.replace('\\', '/')
+                      if plain == 'source-base.json' or plain.startswith('engine-source/'):
+                          (folder / plain).parent.mkdir(parents=True, exist_ok=True)
+                          (folder / plain).write_bytes(archive.extract(name))
+                  return folder
+              subprocess.run([str(launcher), '--appimage-extract', 'usr/lib/FreeVideo/_internal'], cwd=folder, check=True, stdout=subprocess.DEVNULL)
+              return folder / 'squashfs-root/usr/lib/FreeVideo/_internal'
+
+
+          class Version:
+              def __init__(self, folder, work):
+                  self.folder, self.launcher, self.update = folder, folder / LAUNCHER, folder / UPDATE
+                  value = json.loads(self.update.read_text(encoding='utf-8'))
+                  self.name, self.revision = value['product_version'], value['revision']
+                  if sha(self.launcher) != value['asset']['sha256']:
+                      raise CannotTell('%s is not the launcher its update file names' % self.launcher)
+                  self.bundle = unpack(self.launcher, work / 'bundles' / self.name)
+
+
+          class Computer:
+              """One person's computer: a launcher folder, a stand-in installation, and what was opened."""
+
+              def __init__(self, work):
+                  self.home, self.place, self.logs = work / 'launcher-home', work / 'my FreeVideo', work / 'logs'
+                  for folder in (self.home, self.place, self.logs, work / 'Temp', work / 'Documents'):
+                      folder.mkdir(parents=True, exist_ok=True)
+                  self.env = dict(os.environ, FREEVIDEO_LAUNCHER_HOME=str(self.home), FREEVIDEO_DOCUMENTS_HOME=str(work / 'Documents'),
+                                  TEMP=str(work / 'Temp'), TMP=str(work / 'Temp'), TMPDIR=str(work / 'Temp'), QT_QUICK_BACKEND='software',
+                                  CUDA_VISIBLE_DEVICES='')
+                  if WINDOWS:
+                      self.env['LOCALAPPDATA'] = str(work / 'LocalAppData')
+                      (work / 'LocalAppData').mkdir(exist_ok=True)
+                  else:
+                      self.env.update(APPIMAGE_EXTRACT_AND_RUN='1', QT_QPA_PLATFORM='offscreen', HOME=str(work), XDG_DATA_HOME=str(work / 'share'), XDG_CONFIG_HOME=str(work / 'config'))
+                  self.failed, self.told, self.icons, self.count, self.asks = [], 0, [], 0, None
+
+              def check(self, text, good, *facts):
+                  if FACTS:
+                      print('%s: %s' % (text, 'yes' if good else 'no'), *([] if good else ['|'.join(str(fact).strip().splitlines()[-1:])[-300:] for fact in facts]), flush=True)
+                  else:
+                      print('PASS' if good else 'FAIL', text, *([] if good else [str(fact)[-1500:] for fact in facts]), flush=True)
+                  self.told += 1
+                  if not good:
+                      self.failed.append(text)
+                  return good
+
+              def code(self, version, code, *arguments):
+                  self.count += 1
+                  out, err = self.logs / ('code %02d.txt' % self.count), self.logs / ('code %02d.err.txt' % self.count)
+                  # Files, not pipes: the launcher that a switch opens keeps the pipes of the one that opened it.
+                  with out.open('w', encoding='utf-8') as stdout, err.open('w', encoding='utf-8') as stderr:
+                      done = subprocess.run([sys.executable, '-X', 'utf8', '-B', '-c', code, str(version.bundle), str(self.launcher_of(version)), str(self.home),
+                                             *map(str, arguments)], env=self.env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, timeout=400)
+                  done.stdout, done.stderr = (path.read_text(encoding='utf-8', errors='replace') for path in (out, err))
+                  return done
+
+              def launcher_of(self, version):
+                  """The file that runs this version here: the one opened by hand, else the one the update kept."""
+                  return getattr(version, 'runs', version.launcher)
+
+              def ledger(self):
+                  try:
+                      return json.loads((self.home / 'updates/versions.json').read_text(encoding='utf-8'))
+                  except (OSError, ValueError):
+                      return {}
+
+              def noted_at(self):
+                  try:
+                      return (self.home / 'updates/versions.json').stat().st_mtime_ns
+                  except OSError:
+                      return 0
+
+              def launchers(self):
+                  """Every process of a launcher started here, however it was started."""
+                  import psutil
+                  rows, mine = [], {os.getpid(), *(p.pid for p in psutil.Process().parents())}
+                  for process in psutil.process_iter():
+                      try:
+                          if process.pid not in mine and process.environ().get('FREEVIDEO_LAUNCHER_HOME') == str(self.home):
+                              rows.append(process)
+                      except (psutil.Error, OSError):
+                          pass
+                  return rows
+
+              def close(self):
+                  import psutil
+                  for _ in range(3):      # one opens another: until none is left
+                      rows = self.launchers()
+                      for process in rows:
+                          try:
+                              process.kill()
+                          except psutil.Error:
+                              pass
+                      psutil.wait_procs(rows, timeout=20)
+                      time.sleep(1)
+                      if not self.launchers():
+                          return
+                  raise CannotTell('a launcher could not be closed')
+
+              def opened(self, start):
+                  """The revision that runs in the end after `start`; every version notes itself at each start."""
+                  before = self.noted_at()
+                  if not WINDOWS and self.asks:
+                      # Linux asks which one to open when the older file is opened by hand; a person who updated says: the new one.
+                      path = self.home / 'updates/older-ask.json'
+                      path.parent.mkdir(exist_ok=True)
+                      path.write_text(json.dumps(dict(revision=self.asks.revision, choice='new', at=0)), encoding='utf-8')
+                  start()
+                  end = time.monotonic() + OPENS
+                  while self.noted_at() == before and time.monotonic() < end:
+                      time.sleep(.5)
+                  if self.noted_at() == before:
+                      return None
+                  time.sleep(4)           # it may still hand over to another one
+                  return self.ledger().get('last')
+
+              def file(self, path):
+                  return lambda: subprocess.Popen([str(path)], env=self.env, cwd=str(Path(path).parent), stdin=subprocess.DEVNULL,
+                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+              def icon(self, path):
+                  def start():
+                      os.environ.update({key: self.env[key] for key in ('FREEVIDEO_LAUNCHER_HOME', 'FREEVIDEO_DOCUMENTS_HOME', 'LOCALAPPDATA', 'TEMP', 'TMP',
+                                                                        'QT_QUICK_BACKEND')})
+                      os.startfile(path)
+                  return start
+
+
+          def name_of(versions, revision):
+              return next((version.name for version in versions if version.revision == revision), revision)
+
+
+          def open_as(computer, versions, start, how, wanted):
+              revision = computer.opened(start)
+              computer.close()
+              if revision is None:
+                  raise CannotTell('%s: nothing noted itself in %d s' % (how, OPENS))
+              return computer.check('%s opens %s' % (how, wanted.name), revision == wanted.revision, 'it opened', name_of(versions, revision))
+
+
+          def take(computer, by, version, small=False):
+              done = computer.code(by, TAKE, version.update, version.launcher, 'yes' if small else 'no')
+              if done.returncode:
+                  raise CannotTell('%s could not take %s: %s' % (by.name, version.name, done.stderr[-1500:]))
+              if not small:
+                  version.runs = Path(json.loads(done.stdout.splitlines()[-1]))
+
+
+          def describe(launcher, build, folder):
+              """The folder of a version that is not published yet, from its launcher and its launcher-build.json."""
+              launcher, folder = Path(launcher), Path(folder)
+              folder.mkdir(parents=True)
+              shutil.copy2(launcher, folder / launcher.name)
+              value = {k: v for k, v in json.loads(Path(build).read_text(encoding='utf-8')).items() if k != 'asset'}
+              value['asset'] = dict(id=1, bytes=launcher.stat().st_size, sha256=sha(launcher))
+              name = {'FreeVideo.exe': 'update-windows.json', 'FreeVideo-Mac-arm64.dmg': 'update-macos.json'}.get(launcher.name, 'update-linux.json')
+              (folder / name).write_text(json.dumps(value), encoding='utf-8')
+
+
+          def main():
+              if sys.argv[1] == 'describe':
+                  return describe(*sys.argv[2:5])
+              case, work = sys.argv[1], Path(sys.argv[2]).resolve()
+              if work.exists() and any(work.iterdir()):
+                  raise SystemExit('the work folder must be new')
+              work.mkdir(parents=True, exist_ok=True)
+              folders = [Path(value).resolve() for value in sys.argv[3:]]
+              print('sha256 %s  %s' % (sha(folders[-1] / LAUNCHER), LAUNCHER), flush=True)
+              versions = [Version(folder, work) for folder in folders]
+              first, newest, middle = versions[0], versions[-1], versions[1] if len(versions) == 3 else None
+              wanted = middle or first
+              print(case + ':', ' -> '.join(version.name for version in versions), 'and back to', wanted.name, flush=True)
+              here = work / 'Downloads'       # the file the person downloaded
+              here.mkdir()
+              first.runs = Path(shutil.copy2(first.launcher, here / LAUNCHER))
+              computer = Computer(work)
+              computer.asks = first
+              try:
+                  made = computer.code(first, INSTALL, first.update, computer.place, free_port())
+                  if made.returncode:
+                      raise CannotTell('the stand-in installation was not made: ' + made.stderr[-1500:])
+                  computer.icons = json.loads(made.stdout.splitlines()[-1])
+                  mine = computer.file(first.runs)
+                  open_as(computer, versions, mine, 'the downloaded file', first)
+                  if middle:
+                      take(computer, first, middle, small=case in ('small', 'both'))
+                      open_as(computer, versions, mine, 'after the first update, the downloaded file', middle)
+                      if case in ('small', 'both'):
+                          middle.runs, middle.bundle, computer.asks = first.runs, first.bundle, middle
+                  def newer():
+                      take(computer, middle or first, newest, small=case in ('both', 'new'))
+                      if case in ('both', 'new'):
+                          newest.runs, newest.bundle, computer.asks = first.runs, first.bundle, newest      # one program file carries both versions
+                  newer()
+                  open_as(computer, versions, mine, 'after the update, the downloaded file', newest)
+                  for path in computer.icons:
+                      open_as(computer, versions, computer.icon(path), 'after the update, ' + Path(path).parent.name, newest)
+                  if computer.failed:
+                      raise CannotTell('the updates before going back did not end as they should')
+                  if case == 'gone':
+                      middle.runs.unlink()
+                  before, done = computer.noted_at(), None
+                  done = computer.code(newest, BACK, newest.update, 'yes' if case == 'gone' else 'no')
+                  if computer.check('going back from %s is offered and done' % newest.name, done.returncode == 0, done.stderr):
+                      end = time.monotonic() + OPENS
+                      while computer.noted_at() == before and time.monotonic() < end:
+                          time.sleep(.5)
+                      time.sleep(4)
+                      last = computer.ledger().get('last')
+                      computer.check('going back opens ' + wanted.name, computer.noted_at() != before and last == wanted.revision, 'it opened', name_of(versions, last))
+                      computer.close()
+                      for again in ('', ', once more'):
+                          open_as(computer, versions, mine, 'afterwards the downloaded file' + again, wanted)
+                          for path in computer.icons:
+                              open_as(computer, versions, computer.icon(path), 'afterwards ' + Path(path).parent.name + again, wanted)
+                      if case != 'gone':
+                          newer()
+                          open_as(computer, versions, mine, 'updated again, the downloaded file', newest)
+                  works = computer.place / 'FreeVideo-engine/machine.json'
+                  computer.check('the installation is still there', works.is_file())
+                  verdict = 'FAIL' if computer.failed else 'PASS'
+              except CannotTell as error:
+                  print('STOPPED', error, flush=True)
+                  verdict = 'CANNOT TELL'
+              finally:
+                  try:
+                      computer.close()
+                  except CannotTell as error:
+                      print(error)
+              if FACTS:
+                  print('DONE, %d answers: %d yes, %d no' % (computer.told, computer.told - len(computer.failed), len(computer.failed)) if verdict != 'CANNOT TELL' else 'NOT DONE', flush=True)
+                  return 0 if verdict != 'CANNOT TELL' else 2
+              for text in computer.failed:
+                  print('failed:', text)
+              print('VERDICT: ' + verdict, flush=True)
+              return dict(PASS=0, FAIL=1).get(verdict, 2)
+
+
+          if __name__ == '__main__':
+              sys.exit(main())
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'check/back_check.py') -Encoding utf8
+          @'
+          """back_check.py unchanged, with a record of what the computer did: python back_watch.py <the same arguments>
+
+          Every launcher process that comes and goes, what the icons name, what the launcher wrote, and, when a start notes nothing,
+          the windows, a picture of the screen, and the same file started directly. Judges nothing; the verdict is back_check's own."""
+          import ctypes, json, os, shutil, subprocess, sys, threading, time
+          from pathlib import Path
+          import psutil
+          import back_check as check
+
+          BEGAN, KEEP = time.monotonic(), Path(os.environ.get('KEEP', 'keep'))
+          NAMES = ('freevideo', 'werfault', 'consent', 'smartscreen', 'openwith')
+
+
+          def say(*words):
+              print('  [%6.1f]' % (time.monotonic() - BEGAN), *words, flush=True)
+
+
+          def safe(what, ask):
+              try:
+                  return ask()
+              except Exception as error:
+                  say(what, 'could not be read:', type(error).__name__, str(error)[:200])
+
+
+          def watch(home):
+              alive = {}
+              while True:
+                  now = {}
+                  for process in psutil.process_iter(['pid', 'ppid', 'name', 'create_time']):
+                      row = process.info
+                      if not (row['name'] or '').lower().startswith(NAMES):
+                          continue
+                      key = (row['pid'], row['create_time'])
+                      now[key] = True
+                      if key not in alive:
+                          try: told = 'of this check' if process.environ().get('FREEVIDEO_LAUNCHER_HOME') == home else 'NOT of this check'
+                          except Exception as error: told = 'environment not readable (%s)' % type(error).__name__
+                          try: runs = process.exe()
+                          except Exception as error: runs = type(error).__name__
+                          say('+', row['pid'], 'from', row['ppid'], row['name'], runs, told)
+                  for key in set(alive) - set(now):
+                      say('-', key[0], 'ended')
+                  alive = now
+                  time.sleep(.3)
+
+
+          def windows():
+              user, rows = ctypes.windll.user32, []
+              kind = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+              def text(handle):
+                  value = ctypes.create_unicode_buffer(600)
+                  user.GetWindowTextW(ctypes.c_void_p(handle), value, 600)
+                  return value.value
+              def one(handle, _):
+                  if user.IsWindowVisible(ctypes.c_void_p(handle)):
+                      pid, inner = ctypes.c_ulong(), []
+                      user.GetWindowThreadProcessId(ctypes.c_void_p(handle), ctypes.byref(pid))
+                      def child(part, _):
+                          inner.append(text(part)); return True
+                      user.EnumChildWindows(ctypes.c_void_p(handle), kind(child), None)
+                      rows.append((pid.value, text(handle), [t for t in inner if t][:6]))
+                  return True
+              user.EnumWindows(kind(one), None)
+              return [row for row in rows if row[1] or row[2]]
+
+
+          def picture(name):
+              KEEP.mkdir(parents=True, exist_ok=True)
+              subprocess.run(['powershell', '-NoProfile', '-Command', 'Add-Type -AssemblyName System.Windows.Forms,System.Drawing; '
+                              '$b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; '
+                              '[System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save("%s")' % (KEEP / name)], timeout=60)
+
+
+          def state(computer, when):
+              def short(path):
+                  value = json.loads(path.read_text(encoding='utf-8'))
+                  made = value.get('candidate') or {}
+                  return {**{k: v for k, v in value.items() if not isinstance(v, (dict, list))},
+                          **({'candidate': made.get('product_version'), 'asset': (made.get('asset') or {}).get('sha256')} if made else {})}
+              updates = computer.home / 'updates'
+              for name in ('active.json', 'rollback.json', 'versions.json', 'resumed.json', 'relaunch.json'):
+                  path = updates / name if name != 'relaunch.json' else computer.home / name
+                  if path.is_file():
+                      say(when, name, round(time.time() - path.stat().st_mtime), 's old', str(safe(name, lambda: short(path)))[:400])
+              say(when, 'files', [(p.relative_to(updates).as_posix()[:20] + '…/' + p.name, p.stat().st_size) for p in updates.glob('*/FreeVideo.exe')])
+              if check.WINDOWS:
+                  for icon in computer.icons:
+                      asked = subprocess.run(['powershell', '-NoProfile', '-Command', '$s=(New-Object -ComObject WScript.Shell).CreateShortcut("%s"); $s.TargetPath; $s.Arguments; $s.WorkingDirectory' % icon],
+                                             capture_output=True, text=True, timeout=60).stdout.split('\n')
+                      target = Path(asked[0].strip() or '-')
+                      say(when, 'icon', Path(icon).parent.name, '->', target, 'arguments', asked[1:2], 'there' if target.is_file() else 'NOT THERE', target.stat().st_size if target.is_file() else '',
+                          check.sha(target)[:12] if target.is_file() else '')
+
+
+          def keep(computer):
+              for path in computer.home.rglob('*'):
+                  if path.is_file() and path.stat().st_size < 1 << 20 and 'engine-source' not in path.parts and 'source' not in path.parts:
+                      to = KEEP / 'home' / path.relative_to(computer.home)
+                      to.parent.mkdir(parents=True, exist_ok=True)
+                      shutil.copy2(path, to)
+
+
+          class Watched(check.Computer):
+              tries = 0
+
+              def __init__(self, work):
+                  super().__init__(work)
+                  threading.Thread(target=watch, args=(str(self.home),), daemon=True).start()
+
+              def opened(self, start):
+                  self.tries += 1
+                  safe('the state', lambda: state(self, 'before start %d:' % self.tries))
+                  say('start', self.tries)
+                  found = super().opened(start)
+                  say('start', self.tries, 'noted', found and found[:12])
+                  if found is None:
+                      safe('the windows', lambda: [say('window', *row) for row in windows()])
+                      safe('the screen', lambda: picture('nothing-noted.png'))
+                      safe('the state', lambda: state(self, 'nothing noted:'))
+                      safe('the files', lambda: keep(self))
+                      safe('the rest', lambda: self.again())
+                  return found
+
+              def again(self):
+                  """The same icon once more, then the file it names, each on a computer with no launcher left."""
+                  links = subprocess.run(['powershell', '-NoProfile', '-Command', '(New-Object -ComObject WScript.Shell).CreateShortcut("%s").TargetPath' % self.icons[0]],
+                                         capture_output=True, text=True, timeout=60).stdout.strip()
+                  for how, begin in (('the icon again', self.icon(self.icons[0])), ('the file it names', self.file(links))):
+                      self.close()
+                      before = self.noted_at()
+                      begin()
+                      end = time.monotonic() + 60
+                      while self.noted_at() == before and time.monotonic() < end:
+                          time.sleep(.5)
+                      say(how, 'noted itself' if self.noted_at() != before else 'noted nothing in 60 s')
+                      safe('the screen', lambda: picture(how.replace(' ', '-') + '.png'))
+
+              def close(self):
+                  rows = self.launchers()
+                  say('closing', [process.pid for process in rows])
+                  super().close()
+
+
+          check.Computer = Watched
+          if __name__ == '__main__':
+              code = 2
+              try:
+                  code = check.main()
+              finally:
+                  sys.exit(code)
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'check/back_watch.py') -Encoding utf8
+          function fetch($version, $folder) {
+            New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/rel/$folder" | Out-Null
+            foreach ($name in 'FreeVideo.exe', 'update-windows.json') {
+              curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/rel/$folder/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$version/$name"
+              if ($LASTEXITCODE) { throw "$version $name was not downloaded" }
+            }
+          }
+          foreach ($v in 'v0.7.4', 'v0.7.5', 'v0.7.6') { fetch $v $v }
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
+          python -B $env:RUNNER_TEMP/check/back_check.py describe $exe $build $env:RUNNER_TEMP/rel/new
+          $rel = Join-Path $env:RUNNER_TEMP 'rel'
+          $versions = if ($env:NEWEST -eq '0.7.7') { @("$rel/v0.7.5", "$rel/v0.7.6", "$rel/new") } else { @("$rel/v0.7.4", "$rel/v0.7.5", "$rel/v0.7.6") }
+          $env:KEEP = Join-Path $env:RUNNER_TEMP 'keep'
+          python -B $env:RUNNER_TEMP/check/back_watch.py gone (Join-Path $env:RUNNER_TEMP 'back') @versions
+          exit $LASTEXITCODE
+      - name: What the launcher wrote
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem (Join-Path $env:RUNNER_TEMP 'keep') -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+            "== $($_.FullName) $($_.Length)"
+            if ($_.Extension -in '.log', '.txt', '.json' -and $_.Length -lt 60000) { Get-Content $_.FullName -Tail 60 }
+          }
+      - name: The pictures of the screen
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: seen-${{ matrix.newest }}-${{ matrix.turn }}
+          path: ${{ runner.temp }}/keep
+          if-no-files-found: ignore
+          retention-days: 7
