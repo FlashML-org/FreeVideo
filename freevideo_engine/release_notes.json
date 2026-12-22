@@ -11,8 +11,9 @@
       "Characters: “Generate with AI” can now make animals, robots, toys and cartoon characters too; for these, describe only how it looks, without clothes, actions or expressions, for example “an orange cat with green eyes and short fur”.",
       "Changing part of a video or image: preparing the selected area is much faster, most of all on long videos.",
       "Speed and versions: after a video is interrupted, FreeVideo may use a steadier but slower setting for a while, and goes back by itself once videos finish normally; if you chose a slower level in Settings yourself, “Normal speed” above the Generate button turns it off. Going back to the previous version is more reliable, and an earlier one you have used can be chosen too; the version you left is not installed again by itself (Windows and Linux, except offline installations).",
+      "Windows: when the second pass is retried automatically after running out of memory, the finished first pass is used again, and a log file still in use no longer stops it.",
       "Media: in Canvas and Edit, if a first frame, last frame or reference is still uploading when you generate, it starts once the upload is done; “Reuse settings” brings back the images, videos and sounds used before, and clears and names any that can no longer be read; in Edit, choosing a new first or last frame replaces the old one.",
-      "Starting FreeVideo: when another FreeVideo is open, the task list and the connection card in Autopilot say so, and when the other one is idle, the card can close it and continue; choosing Launch on the left of the launcher while FreeVideo is running no longer hides Stop and the LAN link; after starting from the command line, the launcher still shows your creations.",
+      "Starting FreeVideo: starting it while the same version is already running opens the one that runs; when another FreeVideo is open, the task list and the connection card in Autopilot say so, and when the other one is idle, the card can close it and continue; choosing Launch on the left of the launcher while FreeVideo is running no longer hides Stop and the LAN link; after starting from the command line, the launcher still shows your creations.",
       "Also: videos saved from a phone no longer carry the prompt, as with other downloads; on a phone, the canvas list shows text, enhance, join, sound, character and LoRA cards, and the prompt keys in Edit are easier to press; the page shows Ready only once the queue has been read; submenus of the canvas's right-click menu no longer close on the way to them; the size options no longer cover the key that opens them; on Linux, models keep downloading after the launcher is closed; creations can be deleted normally after their folder was opened in Finder or File Explorer."
     ]
   },
@@ -26,8 +27,9 @@
       "角色：用“AI 生成”新建角色时，也可以做动物、机器人、玩偶和卡通形象；做这几类时，提示词里只写外形，不写穿戴、动作和表情，例如“一只橘猫，绿眼睛，短毛”。",
       "局部重绘：修改视频或图片的一部分时，准备选区快了很多，长视频上最明显。",
       "速度和版本：视频生成意外中断后，可能会暂时改用更稳但较慢的设置，恢复正常生成后会自动换回；自己在设置里选了较慢的档位时，可以点生成按钮上方的“恢复正常速度”。退回上一个版本更可靠，还可以选更早用过的一版；退回后，不会自动装回刚离开的版本（Windows 和 Linux，离线安装除外）。",
+      "Windows：二采因内存不足自动重试时，会接着用已完成的一采，不再因为日志文件被占用而停下。",
       "素材：在画布和剪辑视图里，刚换的首帧、尾帧或参考图还在上传时点生成，会等上传完成再开始；“复用设置”会带回原来用的图片、视频和声音，读不出的会清空并写明；剪辑视图里从“首帧”“尾帧”选新图，会直接换掉旧图。",
-      "启动：同时开着另一个 FreeVideo 时，任务列表和“AI 全自动”的连接卡片会写明，对方空闲时，可以在卡片上关闭它后继续；运行中点启动器左侧的“启动”，停止键和局域网链接不再消失；用命令行启动过之后，从启动器打开也能看到原来的作品。",
+      "启动：同一版本的 FreeVideo 已在运行时再次启动，会直接打开正在运行的那个；同时开着另一个 FreeVideo 时，任务列表和“AI 全自动”的连接卡片会写明，对方空闲时，可以在卡片上关闭它后继续；运行中点启动器左侧的“启动”，停止键和局域网链接不再消失；用命令行启动过之后，从启动器打开也能看到原来的作品。",
       "其他：从手机保存的视频不再带提示词，和其他下载一致；手机上的画布列表会列出文字、增强、拼接、声音、角色和 LoRA 卡片，剪辑视图的提示词按钮更容易点中；读到任务队列后才显示“就绪”；画布右键菜单里的下一级菜单不再中途关闭；尺寸选项不再盖住打开它的按钮；在 Linux 上关闭启动器后，模型会继续下载；用访达或文件资源管理器打开过文件夹的作品，也能正常删除。"
     ]
   },

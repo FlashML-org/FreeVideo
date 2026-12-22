@@ -1067,6 +1067,11 @@ def forward_approved(current, root, ask=None):
             # A way back to a version that has no package here (it was installed by hand).
             return receipt.get('rollback') is True and update_rollback.reopen_chosen(receipt.get('opened'), current, root)
         candidate = manifest(receipt.get('candidate'))
+        left = update_rollback.state(root).get('left')
+        if (receipt.get('rollback') is not True and isinstance(left, dict) and left.get('revision') == current['revision']
+                and not newer(candidate, current) and candidate['revision'] != current['revision']):
+            # A still older launcher file, opened in between, wrote a plain approval over the mark of the way back.
+            receipt = dict(receipt, rollback=True)
         if not newer(candidate, current):
             # A way back (update_rollback) names an older build on purpose, for the version that was left; a newer one
             # installed by hand since then opens itself, at its first start and after it.

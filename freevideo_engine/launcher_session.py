@@ -1045,7 +1045,19 @@ class Session:
         if machine.get('video_model') is not False:
             return form
         from .image_gen import image_pack
-        return dict(form, install_model='image', install_image=image_pack.first_choice(machine.get('image_group')))
+        kept = dict(form, install_model='image', install_image=image_pack.first_choice(machine.get('image_group')))
+        if sys.platform == 'darwin':
+            # A Mac's setup offers no choice of model (model_choice), so what is installed is named here: without it the
+            # check takes the missing video model for work to do, and an update stops there until somebody presses Install.
+            kept['only'] = 'image' if machine.get('image_group') else 'engine'
+        return kept
+
+    def _model_step_asks_as_shown(self):
+        """Back at the model step after an update or a Mac's repair: "Check & continue" there asks for what the step shows,
+        not for what that work named as installed (installed_form)."""
+        request = self.repair_request
+        if request and (request.get('only') or not request.get('repair')):
+            self.repair_request = dict(self.form, repair=True) if request.get('repair') else None
 
     def model_choice(self, form=None):
         """Whether this setup can install an image model instead of the video model.
@@ -1114,9 +1126,10 @@ class Session:
         values = dict(form, token=self.token, **extra)
         if self.skipped_model_folders:
             values['skip_libraries'] = list(self.skipped_model_folders)
-        if self.image_only_choice(form):
+        if form.get('only') or self.image_only_choice(form):
             # An image model alone: an automatic download of the engine and the image model, nothing of the video model.
-            values.update(only='image', model_method='auto', offline_models=[], sampling_caches=False,
+            # Or the engine alone, on a Mac (installed_form): no model at all.
+            values.update(only=form.get('only') or 'image', model_method='auto', offline_models=[], sampling_caches=False,
                           image_model=False, prompt_model=False)
             return values
         if (form['model_method'] == 'manual' or
@@ -1368,6 +1381,7 @@ class Session:
             # the model step's packages: back, with none imported, is that first page again, not the long setup page.
             self.edit('model_method', 'auto')
         if name == 'back':
+            self._model_step_asks_as_shown()
             # The first start has no models page between the location and the install: one step back is the location.
             self.page = 'comfy' if self.page == 'models' or self.first_use_run else 'models'
             if self.first_use_run and self.controller.state.get('status') == 'failed':
@@ -1612,6 +1626,7 @@ class Session:
         if not isinstance(folder, str) or folder not in (self.form.get('model_dirs') or []):
             return
         self.focus_model_folder = folder
+        self._model_step_asks_as_shown()
         self.page = 'models'
 
     def _end_skip_when_check_ends(self):
@@ -2944,7 +2959,10 @@ class Session:
         self.port_notice_url = None
         self.browser_wait = None
         self.persist()
-        self.controller.run('inspect', self.setup_values(self.installed_form(self.form)))
+        form = self.installed_form(self.form)
+        # Kept for a retry, which goes on without asking: from the form alone it would plan the video model too.
+        self.repair_request = form if form is not self.form else None
+        self.controller.run('inspect', self.setup_values(form))
         self.page = 'progress'
         self.model_groups = []
         self.started = time.monotonic()
