@@ -1,0 +1,48 @@
+name: Windows runtime packages, disk space and switching measurements
+# Runs when this branch is pushed. Public packages only; nothing is built or published.
+on:
+  push:
+    branches: [checks/windows-components]
+permissions:
+  contents: read
+jobs:
+  windows-components:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - name: Folder on the NTFS drive with the most room
+        run: |
+          python -m pip install uv==0.9.0
+          Get-Volume | Where-Object DriveLetter | Format-Table DriveLetter, FileSystem, SizeRemaining, Size
+          $v = Get-Volume | Where-Object { $_.DriveLetter -and $_.FileSystem -eq 'NTFS' } | Sort-Object SizeRemaining -Descending | Select-Object -First 1
+          if ($v.SizeRemaining -lt 20GB) { throw 'Less than 20 GB free' }
+          "WORK=$($v.DriveLetter):\fv-components" >> $env:GITHUB_ENV
+          "UV_EXE=$((Get-Command uv).Source)" >> $env:GITHUB_ENV
+          "PY=$((Get-Command python).Source)" >> $env:GITHUB_ENV
+      - name: Two sets that differ in one package
+        run: python .github/checks/component_check.py links --work $env:WORK --uv $env:UV_EXE --python $env:PY
+      - name: The package kept outside its base
+        run: python .github/checks/component_check.py load --work $env:WORK
+      - name: A second set beside one that is in use
+        run: python .github/checks/component_check.py busy --work $env:WORK
+      - name: How long until the other set works
+        run: python .github/checks/component_check.py swap --work $env:WORK
+      - name: The switch stopped after every write
+        if: ${{ !cancelled() && env.PY != '' }}
+        run: |
+          $out = python .github/checks/component_check.py kill --work "$($env:WORK)-kill"
+          $code = $LASTEXITCODE
+          $out
+          if ($code -or -not ($out -match '^VERDICT PASS')) { exit 1 }
