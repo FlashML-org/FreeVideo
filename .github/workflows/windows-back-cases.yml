@@ -1,0 +1,50 @@
+name: Going back to an earlier version on Windows, check of the check
+# Runs when this branch is pushed. Published packages only; nothing is built or published. It says what happened, without a verdict.
+on:
+  push:
+    branches: [checks/windows-back-cases]
+permissions:
+  contents: read
+jobs:
+  windows-back-cases:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {case: closed, old: v0.7.6}
+          - {case: open, old: v0.7.6}
+          - {case: old, old: v0.6.18}
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CHECK_FACTS: '1'
+      CHECK_AUTO: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - name: Back, every way to open it twice, and forward again
+        shell: pwsh
+        run: |
+          foreach ($v in '${{ matrix.old }}', 'v0.7.7') {
+            New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/rel/$v" | Out-Null
+            foreach ($name in 'FreeVideo.exe', 'update-windows.json') {
+              curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/rel/$v/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$v/$name"
+              if ($LASTEXITCODE) { throw "$v $name was not downloaded" }
+            }
+          }
+          python -B .github/checks/back_check.py ${{ matrix.case }} $env:RUNNER_TEMP/back "$env:RUNNER_TEMP/rel/${{ matrix.old }}" $env:RUNNER_TEMP/rel/v0.7.7
+          exit $LASTEXITCODE
