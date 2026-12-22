@@ -1,0 +1,38 @@
+name: A first offline installation from the published environment package on Windows
+# Runs when this branch is pushed. Public packages only; nothing is built or published.
+on:
+  push:
+    branches: [checks/windows-offline-first]
+permissions:
+  contents: read
+jobs:
+  windows-offline-first:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      EXE: https://github.com/FlashML-org/FreeVideo/releases/download/v0.7.7/FreeVideo.exe
+      EXE_SHA256: 88568f4b7864b30e94c59ea56a039269328ee5b3bd8646635ae48f624ca0dfb6
+      # Size and SHA-256 as in the offline packages' list.
+      PACKAGE: https://modelscope.cn/models/BowenXue/FreeVideo-releases/resolve/master/offline/FreeVideo-%E8%BF%90%E8%A1%8C%E7%8E%AF%E5%A2%83.zip
+      PACKAGE_BYTES: '2339943913'
+      PACKAGE_SHA256: 10beaf70f6ed71b387a8b6fc81bb2f736457951d2092fc141159866bb4d13c21
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r constraints/windows-launcher.txt
+      - name: The environment package alone
+        timeout-minutes: 40
+        shell: pwsh
+        run: |
+          $work = 'D:\fv-offline'; New-Item -ItemType Directory -Force $work | Out-Null
+          $exe = Join-Path $work 'FreeVideo.exe'
+          curl.exe -sfL --retry 5 -o $exe $env:EXE
+          if ($LASTEXITCODE -or (Get-FileHash $exe -Algorithm SHA256).Hash -ne $env:EXE_SHA256) { throw 'FreeVideo.exe is not the published one' }
+          python -B .github/checks/offline_first.py (Join-Path $work 'fv') $exe $env:PACKAGE $env:PACKAGE_BYTES $env:PACKAGE_SHA256
+          exit $LASTEXITCODE
