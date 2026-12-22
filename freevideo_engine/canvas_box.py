@@ -1,6 +1,6 @@
 """A card's size on the canvas, as the page draws it: the server's automatic layouts place cards at these sizes.
 
-The page sizes a card by what it is (app/src/core/cardBox.ts cardSize, Lane's rule): what a card makes (a shot, a
+The page sizes a card by what it is (app/src/core/cardBox.ts cardSize): what a card makes (a shot, a
 picture) covers what 320 x 180 covers in its own frame, with neither side over 400: 16:9 320 x 180, 9:16 180 x 320,
 1:1 240 x 240, 4:3 277 x 208, 21:9 367 x 157. What goes into one stands in the inputs' column, 168 wide: a character
 168 x 210, a script 168 x 150. An imported file is as large as any card of its own frame (320 x 180 while its frame is not

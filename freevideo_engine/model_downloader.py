@@ -36,6 +36,19 @@ def stop_asked(folder):
     except OSError:
         return False
 REPORT_SECONDS = 0.5
+LOG_BYTES = 1 << 20
+
+
+def open_log(folder):
+    """The downloader's log, added to by each start, and begun anew once it is larger than LOG_BYTES. Its end is not kept
+    then: a cut could leave half of a path, which the reports no longer know as the home folder."""
+    path = Path(folder) / 'model-downloader.log'
+    try:
+        if path.stat().st_size > LOG_BYTES:
+            os.truncate(path, 0)
+    except OSError:
+        pass                                    # none yet, or held by another program: added to as it is
+    return path.open('ab')                      # adding, so that two starts at once do not write over each other
 
 
 def _speed(samples, done, now):
@@ -199,6 +212,7 @@ def ensure_running(folder, base, *, python=None, environ=None, idle=IDLE_SECONDS
     # Not `-m`: the Python of a portable Windows ComfyUI ignores PYTHONPATH and the working folder (module_command), so
     # the process ended at once with "No module named" and the row waited in the queue for ever. -u for the same reason.
     from . import processes
+    from .linux_bundle import lasting_curl
     from .windows_ux import external_python
     source = None
     if python is None and getattr(sys, 'frozen', False):
@@ -207,10 +221,11 @@ def ensure_running(folder, base, *, python=None, environ=None, idle=IDLE_SECONDS
     command = processes.module_command('freevideo_engine.model_downloader', '--folder', str(folder), '--base', str(base),
                                        '--idle', str(idle), python=python, source=source)
     command.insert(1, '-u')
-    log = folder / 'model-downloader.log'
     folder.mkdir(parents=True, exist_ok=True)
+    # The page service, which the launcher started, passes the package's curl on just as the launcher does.
+    environ = lasting_curl(environ, folder)
     # Its working folder is the installation's: the caller's may be inside a package that is unmounted when it closes.
-    with log.open('ab') as out, external_python():
+    with open_log(folder) as out, external_python():
         try:
             subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=environ, cwd=str(folder),
                              **detached_options())

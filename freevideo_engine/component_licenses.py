@@ -14,25 +14,31 @@ HERE = Path(plain(resolved(__file__))).parent
 # a runtime package built before them still opens them without a connection.
 TEXTS = HERE / 'licenses/runtime'
 NOTICES = 'THIRD_PARTY_NOTICES.txt'
+# Where and how a model may be used, below its row in the list the user opens.
+MODEL_TERMS = ('The MiniMax H3 Community License Agreement grants rights only outside the European Union, the United Kingdom, '
+               'the Republic of Korea and the United States, and restricts how the model and its outputs may be used '
+               '(for example, content posted publicly must be disclosed as AI-generated). See the agreement and its Exhibit A.',
+               'MiniMax H3 社区许可协议只授权在欧盟、英国、韩国和美国以外的地区使用，并对模型及其生成内容的用途有限制'
+               '（例如公开发布生成的内容时须标明由 AI 生成），详见协议原文及附件 A。')
+QWEN_IMAGE_TERMS = ('For research and evaluation only; commercial use needs a separate license', '仅限研究和评估使用，商用须另行取得许可')
 MODEL_URL = 'https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/blob/main/LICENSE'
 MODEL_TITLE = 'MiniMax H3 COMMUNITY LICENSE AGREEMENT'
 
 
-def row(key, name, licence, link, text=None):
-    """One licence: name and licence are (English, Chinese); text names its full text in TEXTS. A row says only
-    the model, its licence's name and the full text (CEO 12-18), no line of terms under it."""
-    return dict(key=key, name=name, license=licence, link=str(link), text=text)
+def row(key, name, licence, link, text=None, terms=None):
+    """One licence: name, licence and terms are (English, Chinese); text names its full text in TEXTS."""
+    return dict(key=key, name=name, license=licence, link=str(link), text=text, terms=terms)
 
 
 MH3 = ('MiniMax H3 Community License Agreement', 'MiniMax H3 社区许可协议')
-MODEL = row('model', ('MiniMax H3 model', 'MiniMax H3 模型'), MH3, MODEL_URL)
+MODEL = row('model', ('MiniMax H3 model', 'MiniMax H3 模型'), MH3, MODEL_URL, terms=MODEL_TERMS)
 ENCODER = row('encoder', ('H3 text encoder', 'H3 文本编码器'),
               ('MiniMax H3 Community License Agreement, with the Qwen3-VL Apache License 2.0 notice',
                'MiniMax H3 社区许可协议，附 Qwen3-VL 的 Apache 2.0 声明'),
               'https://huggingface.co/t8star/Vdn-Minimax-H3-Comfy/blob/main/LICENSE')
 QWEN_IMAGE_URL = 'https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE'
 QWEN_IMAGE = row('qwen-image', ('Qwen-Image 2.1 models', 'Qwen-Image 2.1 模型'),
-                 ('Qwen Research License Agreement', 'Qwen 研究许可协议'), QWEN_IMAGE_URL)
+                 ('Qwen Research License Agreement', 'Qwen 研究许可协议'), QWEN_IMAGE_URL, terms=QWEN_IMAGE_TERMS)
 DEPTH = row('depth-reference', ('Depth Anything V2 Small code and weights', 'Depth Anything V2 Small 代码和权重'),
             ('Apache License 2.0', 'Apache 许可证 2.0'),
             'https://github.com/DepthAnything/Depth-Anything-V2/blob/a561b849ebae10a6f5ef49e26c83cbbcd36c71bf/LICENSE')

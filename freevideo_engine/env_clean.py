@@ -24,7 +24,7 @@ OTHERS_LIMIT = 3
 OTHERS_FLOOR = 256 * 2**20
 # Executables looked at for a name: naming reads each one's version resource, so only the largest are named.
 NAMED_CANDIDATES = 12
-# Findings, as the brief and the engine interface (integ-070/one-click-clean-1219) set them.
+# Findings: from where on each is reported.
 DISK_SEVERE_BYTES = 10 * GiB
 VRAM_OTHERS_BYTES = GiB
 DISK_SLOW_MBPS = 200   # a measured read speed under this slows a request that reads weights from disk
@@ -222,7 +222,7 @@ def _part(name, read):
 
 
 def check(*, engine_root=None, output_directory=None, device=0):
-    """The reading the page's health check shows (integ-070/one-click-clean-1219/engine-api-avery.md section 1)."""
+    """The reading the page's health check shows."""
     from .paths import data_root
     engine_root = engine_root or _part('engine root', data_root)
     own = _part('own processes', lambda: own_processes(roots=[engine_root] if engine_root else ())) or {os.getpid()}
@@ -320,7 +320,7 @@ def register():
 
 # ---- What FreeVideo left behind that it can make again (own_leftovers) ----
 #
-# The rules are dataroot's (integ-070/one-click-clean-1219/delete-list-rules-dataroot.md): only fixed folders under the
+# The rules: only fixed folders under the
 # engine root are looked at, no link, junction or file with another hard link is followed or removed, nothing outside
 # the engine root is reached, a download in progress is never touched, and remove() checks every item again against
 # a fresh listing before it deletes it. What the launcher already clears at every start (earlier versions, unused
@@ -540,10 +540,10 @@ def remove(engine_root, items, *, now=None):
 # files, then other programs' idle memory.
 ORDER = ('engine_cache', 'own_leftovers', 'trim_others')
 # Trimming moves a program's pages to the modified list first; they count as available once written to the page file.
-# Measured on a Windows runner: +0.3 GB at once, +1.2 GB after 5 s, of 2 GB trimmed (winarm-plan.md).
+# Measured on a Windows runner: +0.3 GB at once, +1.2 GB after 5 s, of 2 GB trimmed.
 SETTLE_SECONDS = 5.
 TRIM_SHARE = .5   # of the trimmed working sets, what the plan says may come free ("about")
-FASTER_AFTER_BYTES = GiB   # trimmed memory that changes the next plan (speed-measure-jiasuguan.md)
+FASTER_AFTER_BYTES = GiB   # trimmed memory that changes the next plan
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PROCESS_SET_QUOTA = 0x0100
 
@@ -687,7 +687,7 @@ def plan(*, engine_root=None):
     if candidates:
         actions.append(dict(key='trim_others', kind='memory', bytes_est=int(sum(candidates.values()) * TRIM_SHARE),
                             programs=len(candidates)))
-    # Whether "the next generation will be faster after a clean" may be said (Parker 12-19, 加速官's measurements): only
+    # Whether "the next generation will be faster after a clean" may be said (from measurements): only
     # when other programs' memory can be trimmed (Windows) and enough of it to let the plan keep more in memory. The
     # engine's own cache is freed by the plan anyway (about 1 s) and deleting files does not change speed.
     trimmed = next((row['bytes_est'] for row in actions if row['key'] == 'trim_others'), 0)

@@ -752,12 +752,10 @@ def _boxes(saved):
             yield node, values[0]
 
 
-def _kept_words(output_directory, folder, sent, named):
-    """The words kept with a run: a canvas's or an assistant's own record, else the sentence a rewrite was made from or
-    the box of the generate node in its saved workflow. A larger copy asks the video it was made from, as the box may
-    have moved on since. None when there are none, they were written for the model themselves, the prompt has names
-    written out and they hold no "@", the run is a part of a long video, or a background chain made it from words that
-    are not the box's."""
+def _first_made(output_directory, folder):
+    """The folder of the video a larger copy was made from (a preview's second pass, an upscale), through every copy
+    between them; the folder itself for any other video, or once that video is gone. A copy takes its prompt, media,
+    size and seed from there. Its own saved workflow is whatever the page sent with it, which may have moved on since."""
     root = Path(output_directory).resolve() / 'FreeVideo'
     seen = set()
     while folder not in seen and len(seen) < 8:
@@ -768,6 +766,17 @@ def _kept_words(output_directory, folder, sent, named):
         if earlier is None or not (root / earlier / 'workflow.json').is_file():
             break
         folder = root / earlier
+    return folder
+
+
+def _kept_words(output_directory, folder, sent, named):
+    """The words kept with a run: a canvas's or an assistant's own record, else the sentence a rewrite was made from or
+    the box of the generate node in its saved workflow. A larger copy asks the video it was made from (_first_made).
+    None when there are none, they were written for the model themselves, the prompt has names
+    written out and they hold no "@", the run is a part of a long video, or a background chain made it from words that
+    are not the box's."""
+    root = Path(output_directory).resolve() / 'FreeVideo'
+    folder = _first_made(output_directory, folder)
     saved = _saved_json(folder / 'workflow.json', root)
     if not isinstance(saved, dict):
         return None
@@ -942,6 +951,36 @@ def _request_media(workflow):
     return [rows]
 
 
+# What of a reference the Media node's row holds under the same name as the request given to the engine.
+_REFERENCE = ('early_steps', 'sound', 'guide', 'voice_only', 'keep_source_audio', 'use', 'range', 'segment', 'start')
+
+
+def _engine_media(state, media, base, fps=24):
+    """[rows] of a work whose page service keeps no workflow with it, as the Media node would hold them: from the request
+    its engine was given (media.json). The cards that were turned off are not in it. None when a file of it is not one of
+    the input folder's (a picture another node handed over, a clip made from the card's) or it has a part no card has."""
+    command = state.get('command')
+    if not isinstance(command, list) or 'generate' not in command:
+        return None
+    if '--media' not in command:
+        return None if {'--refine-from', '--upscale-from'} & {part for part in command if isinstance(part, str)} else [[]]
+    if not isinstance(media, dict) or media.get('version') != 1 or media.get('conditioning_info') is not None:
+        return None
+
+    def row(path, role, **more):
+        return dict(file=Path(path).relative_to(base).as_posix(), role=role, enabled=True, **more)
+    try:
+        rows = [row(media[role], role) for role in ('first', 'last') if media.get(role)]
+        rows += [row(each['path'], 'middle', seconds=round(each['frame'] / fps, 3)) for each in media.get('middle') or ()]
+        for each in media.get('references') or ():
+            if set(each) - {'path', 'kind', *_REFERENCE}:
+                return None
+            rows.append(row(each['path'], 'reference', **{name: each[name] for name in _REFERENCE if name in each}))
+    except (KeyError, TypeError, ValueError):
+        return None
+    return [rows] if len(rows) <= 32 and all(_input_name(each['file']) for each in rows) else None
+
+
 def _input_name(name):
     """Whether a media row names a file inside ComfyUI's input folder the way the Media node writes it."""
     return (isinstance(name, str) and 0 < len(name) <= 1024 and '\x00' not in name and '\\' not in name and ':' not in name
@@ -952,19 +991,28 @@ def saved_media(output_directory, input_directory, identity):
     """The media list a saved video was made from, to fill back into the Media node: {rows, missing}, `rows` as the
     Media node feeding its generate node held them (cards turned off stay off), `missing` the indexes of rows whose
     file is no longer in ComfyUI's input folder. Read from the run's own saved workflow, never from the panel, or for a
-    task or Agent run from the panel rows its request kept (metadata.panel.media); a run that kept none (an export, an
-    import, an Agent job without them, an old receipt) or whose list cannot be told gives None. The
-    rows go back to this machine's page only: file names are not logged."""
+    task or Agent run from the panel rows its request kept (metadata.panel.media), or where the page service kept an
+    empty workflow from what its engine was given (_engine_media); a run that kept none (an export, an
+    import, an Agent job without them, an old receipt) or whose list cannot be told gives None. A larger copy
+    gives the list of the video it was made from (_first_made). The rows go back to this machine's page only: file names are not logged."""
     path = _video(output_directory, identity)
     root = Path(output_directory).resolve() / 'FreeVideo'
     state = _saved_json(path.with_name('comfy-request.json'), root)
     if not isinstance(state, dict) or state.get('status') != 'complete':
         return None
+    first = _first_made(output_directory, path.parent)
+    if first != path.parent:
+        path = first / 'video.mp4'
+        state = _saved_json(first / 'comfy-request.json', root)
+        if not isinstance(state, dict):
+            return None
     workflow = _saved_json(path.with_name('workflow.json'), root)
     lists = _media_lists(workflow) or _request_media(workflow)
+    base = Path(input_directory).resolve()
+    if workflow == {}:
+        lists = _engine_media(state, _saved_json(path.with_name('media.json'), root), base)
     if not lists:
         return None
-    base = Path(input_directory).resolve()
 
     def place(row):
         try:
@@ -1267,6 +1315,8 @@ _OWNED_FILE = re.compile(r'(?:video\.[A-Za-z0-9._-]+|video-10bit\.mp4'
                          r'|reference-\d{2}\.(?:png|mp4|wav)'
                          r'|\.(?:share|editor-export|download)-[0-9a-f]{32}\.mp4)(?:\.[a-z0-9_]{8}\.tmp)?')
 _OWNED_FOLDER = 'video.artifacts'
+# What a file manager writes into a folder it shows: how the folder looks in Finder and Explorer, and small previews.
+_SYSTEM_FILES = {'desktop.ini', 'thumbs.db', 'ehthumbs.db'}   # Windows, where a name's case says nothing
 _REPARSE_POINT = 0x400
 
 
@@ -1380,9 +1430,11 @@ def _foreign(folder):
     """Names in a run folder that FreeVideo did not write, or that are links.
 
     A named copy of video.mp4 that is the same file (an export can add one, named after the canvas and the time) is
-    FreeVideo's own."""
+    FreeVideo's own. What a file manager wrote there is nobody's work and goes with the folder: .DS_Store, desktop.ini,
+    the thumbnail databases, and "._name", where macOS keeps what a disk of another format cannot hold about "name",
+    when "name" is FreeVideo's own or .DS_Store. A "._name" of a user's file, or of none, is the user's."""
     folder = io_path(checked_real_path(folder))
-    kept = []
+    kept, own, beside = [], {'.DS_Store'}, []
     named = _named_export(folder)
     for entry in sorted(folder.iterdir()):
         if not _plain(entry):
@@ -1391,15 +1443,20 @@ def _foreign(folder):
             if entry.name != _OWNED_FOLDER:
                 kept.append(entry.name + '/')
                 continue
+            own.add(entry.name)
             for parent, folders, files in os.walk(entry):
                 for name in folders + files:
                     if not _plain(Path(parent) / name):
                         kept.append((Path(parent) / name).relative_to(folder).as_posix())
                 folders[:] = [name for name in folders if not is_junction(Path(parent) / name)]
-        elif (not _OWNED_FILE.fullmatch(entry.name) and entry.name != named
-              and not _same_file(entry, folder / 'video.mp4')):
+        elif (_OWNED_FILE.fullmatch(entry.name) or entry.name == named
+              or _same_file(entry, folder / 'video.mp4')):
+            own.add(entry.name)
+        elif entry.name.startswith('._'):
+            beside.append(entry.name)
+        elif entry.name != '.DS_Store' and entry.name.lower() not in _SYSTEM_FILES:
             kept.append(entry.name)
-    return kept
+    return sorted(kept + [name for name in beside if name[2:] not in own]) if beside else kept
 
 
 def _remove(folder):
@@ -1449,6 +1506,8 @@ def _remove(folder):
                     path.chmod(0o600)
                 path.unlink()
                 freed += size
+            except FileNotFoundError:
+                continue  # gone with another: macOS removes "._name" together with "name"
             except OSError:
                 left.append(plain(path))
         for name in folders:
@@ -3115,16 +3174,18 @@ def register():
 
     @server.routes.get('/freevideo/library/picture-thumbnail')
     async def picture_preview(request):
-        from .work_thumbnails import PICTURE, cached_picture, picture_thumbnail, release, trashed_thumbnail
+        from .work_thumbnails import EDGE, LARGE, PICTURE, cached_picture, picture_thumbnail, release, trashed_thumbnail
         folder, file = folder_paths.get_input_directory(), request.query.get('file')
         # `deleted` names the batch of a picture in Recently deleted.
         batch = request.query.get('deleted')
         try:
-            found = None if batch else await asyncio.to_thread(cached_picture, folder, file)
+            # `edge` asks for the larger copy (a canvas card shown large); without it, or for a deleted one, the small one.
+            edge = LARGE if request.query.get('edge') == str(LARGE) else EDGE
+            found = None if batch else await asyncio.to_thread(cached_picture, folder, file, edge)
             if found is None:
                 async with picture_thumbnails:
                     found = await (asyncio.to_thread(trashed_thumbnail, folder, batch, file) if batch
-                                   else asyncio.to_thread(picture_thumbnail, folder, file))
+                                   else asyncio.to_thread(picture_thumbnail, folder, file, edge))
         except Exception:
             # Asked for a picture that is gone: its small copy goes too. The grid shows the picture itself otherwise.
             leaf = file.rpartition('/')[2] if isinstance(file, str) else ''

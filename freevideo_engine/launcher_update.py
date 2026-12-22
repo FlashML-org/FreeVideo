@@ -1060,14 +1060,19 @@ def forward_approved(current, root, ask=None):
     ("don't ask again": `ask` returns (answer, True)) is kept for that older build. A way back is never asked."""
     if current.get('packaging') in ('onedir', 'app'):
         return False  # Keep the user's folder distribution; do not switch to onefile.
+    from . import update_rollback
     try:
         receipt = json.loads((io_path(root)/'updates/active.json').read_text(encoding='utf-8'))
         if receipt.get('approved') is not True:
-            return False
+            # A way back to a version that has no package here (it was installed by hand).
+            return receipt.get('rollback') is True and update_rollback.reopen_chosen(receipt.get('opened'), current, root)
         candidate = manifest(receipt.get('candidate'))
-        # A way back (update_rollback) names an older build on purpose.
-        if not newer(candidate, current) and not (receipt.get('rollback') is True and candidate['revision'] != current['revision']):
-            return False
+        if not newer(candidate, current):
+            # A way back (update_rollback) names an older build on purpose, for the version that was left; a newer one
+            # installed by hand since then opens itself, at its first start and after it.
+            if (receipt.get('rollback') is not True or candidate['revision'] == current['revision']
+                    or not update_rollback.was_left(current, candidate['revision'], root)):
+                return False
         if resolved(executable_path(root, candidate)) == resolved(sys.executable):
             return False  # A bad release identity must never recursively launch itself.
         if ask is not None and current.get('packaging') == 'appimage' and receipt.get('rollback') is not True:
@@ -1083,7 +1088,17 @@ def forward_approved(current, root, ask=None):
                     save(io_path(root)/OLDER_ASK, dict(revision=current['revision'], choice=answer, at=time.time()))
             if choice == 'old':
                 return False
+        if receipt.get('rollback') is True:
+            if update_rollback.reopen(candidate, root):
+                return True
         launch_download(candidate, root)
+        if receipt.get('rollback') is True:
+            # Starting it wrote a plain approval, which an older build does not have: without the mark the next opening of
+            # this shortcut would stay in the version that was left.
+            try:
+                save(io_path(root)/'updates/active.json', receipt)
+            except OSError:
+                pass  # it has started: this launcher must not open as well
         return True
     except (OSError, ValueError, TypeError, AttributeError, LauncherStartBlocked):
         return False  # A missing/corrupt or blocked cached update leaves the original app usable.

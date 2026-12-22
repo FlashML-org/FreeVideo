@@ -588,7 +588,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         tip(densityBtn, density === 'compact' ? t('Compact', '紧凑') : t('Comfortable', '舒适'), density === 'compact' ? t('Smaller tiles, more at once', '缩略图更小，一屏更多') : t('Larger tiles and rows', '缩略图和行更大'));
         const light = document.documentElement.dataset.theme === 'light';
         themeBtn.replaceChildren(icon(light ? 'moon' : 'sun'));
-        tip(themeBtn, light ? t('Dark appearance', '深色外观') : t('Light appearance', '浅色外观'), t('Switch every view\'s colours', '切换所有视图的颜色'));
+        tip(themeBtn, light ? t('Dark appearance', '深色外观') : t('Light appearance', '浅色外观'), t('Switch every view\'s colors', '切换所有视图的颜色'));
     }
     densityBtn.addEventListener('click', () => { density = density === 'compact' ? 'comfortable' : 'compact'; writeStore('freevideo.imageView.density', density); paintSettings(); });
     themeBtn.addEventListener('click', () => {

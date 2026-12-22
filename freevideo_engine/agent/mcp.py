@@ -37,6 +37,15 @@ ARGUMENTS = ('Every call takes an optional session, the work session (left out: 
              'request content.')
 ARGUMENTS_ZH = ('每个调用都可以带 session，即工作会话（不传就是你最近的会话；HTTP 用 X-FreeVideo-Session 请求头）。'
                 'ref 是幂等键（HTTP 也可以用 Idempotency-Key 请求头）：只有请求内容完全相同时才能重复使用同一个。')
+# Assistants kept their scripts in a new folder of the user's home, or under one fixed name in /tmp, where two assistants
+# at work at once ran each other's.
+SCRIPTS = ('Before you write your first file (a script, the JSON of a request, a downloaded page), make a folder of your own with '
+           'mktemp -d (or tempfile.mkdtemp() in Python), note its path, and keep every file of yours in that one folder. Never write to a name of your own '
+           'choosing directly in /tmp, such as /tmp/body.json: other assistants on this computer use the same names. Put '
+           'nothing in the user\'s home folder.')
+SCRIPTS_ZH = ('要写第一个文件之前（脚本、请求用的 JSON、下载的网页都算），先用 mktemp -d（或 Python 的 tempfile.mkdtemp()）建一个自己的目录，'
+              '记下它的路径，后面一直用这一个，你的文件全部放在里面。不要直接写 /tmp/body.json 这样自己起名的文件：这台电脑上的其他助手会用同样的名字。'
+              '用户的主目录里什么都不要放。')
 # The first lines count most: a client may cut the text at 2,000 characters, and an assistant that asked back had called no
 # tool yet (it had read this and no guide).
 INSTRUCTIONS = """FreeVideo generates videos (MiniMax H3) and pictures on this computer's GPU. A request for a picture alone is one freevideo_generate_image call: no video prompt guide, no plan, no video job.
@@ -55,6 +64,7 @@ freevideo_import_media reads your local file and uploads content (up to 2 GiB); 
 Poll freevideo_imports about every two seconds until state=ready (failed is terminal), then insert its source=import:<id>
 at an integer frame in a 24 fps project, add subtitles/audio, and export. GET /guide bring_your_own_footage explains
 authenticated source downloads, dimensions and audio. No second video track or blend mode is needed.
+""" + SCRIPTS + """
 The canvas is where the user lays out shots, pictures, cast and text as linked cards and watches you work: freevideo_canvases,
 then freevideo_canvas_read for the cards and the revision. Send that revision with every change (add_card, link, update_card, run).
 On canvas_changed nothing was written: read the cards in error.changed again, keep what the user changed, then decide again."""

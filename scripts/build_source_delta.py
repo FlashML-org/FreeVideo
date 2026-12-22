@@ -59,7 +59,7 @@ def generate(previous, tree, current, output):
     if len(data) > source.MAX_MANIFEST:
         raise ValueError('Source manifest is too large')
     target.write_bytes(data)
-    target.with_suffix('.json.sha256').write_text(source.sha(data) + '\n', encoding='ascii')
+    target.with_suffix('.json.sha256').write_bytes(source.sha(data).encode('ascii') + b'\n')   # the same bytes on Windows too: 65
     return target
 
 

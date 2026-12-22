@@ -4,7 +4,6 @@
    Everything every view, popover, tooltip and the floating task window reads. Names are FreeVideo's
    own (--fv-*); they never touch ComfyUI's theme. The names match what shell already committed in
    web/theme.css (f77c46ea8) so nothing has to be renamed; values that changed are marked  ▲ changed .
-   TOKENS.md explains each group, when to use what, and the measured contrast.
 
    Who sets what on <html>:
      data-theme="dark|light"   shell (follows the system unless the user picked one)

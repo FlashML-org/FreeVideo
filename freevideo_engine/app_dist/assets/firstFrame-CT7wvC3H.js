@@ -1,1 +1,0 @@
-export{c as videoFromPicture}from"./creation-Dt4HGkct.js";

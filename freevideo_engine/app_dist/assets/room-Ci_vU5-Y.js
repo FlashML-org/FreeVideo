@@ -1,0 +1,1 @@
+import{Au as e,Du as t}from"./opening-5dIFt718.js";var n=e=>new Intl.DateTimeFormat(t,{hour:`numeric`,minute:`2-digit`}).format(e),r=()=>e(`Not saved, retrying`,`未能保存，正在重试`);export{r as n,n as t};

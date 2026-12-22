@@ -80,16 +80,24 @@ export function photoFaceModel(info) {
 // "real photograph" for the picture's style.
 const STYLE = 'The art style, line work, colours and shading are the same as in <Picture 1>.';
 export const IMAGE_PROMPTS = Object.freeze({
-    face: 'Image 1 shows the character. A tight close-up portrait of this character: the face from the forehead to the chin '
-        + 'fills about half of the picture height, the eyes lie on the upper third line, the top of the hair reaches the top edge, and '
-        + 'the neck and the tops of the shoulders fill the lower part; the character faces the viewer at eye level with a neutral expression. The face shape, eyes, nose, mouth, age, hairline, hairstyle, glasses and accessories '
-        + 'match image 1, and the art style, line work, colours and shading are the same as in image 1. On a plain light grey '
-        + 'backdrop with soft even light. One picture of one character.',
-    face_h3: '把<Picture 1>改成同一个角色的近景正面特写：画面从头顶到下巴，再带一点肩膀，角色正对画面，眼睛平视。'
-        + '脸型、眼睛、眉毛、鼻子、嘴巴、肤色、年龄、发型、发际线和表情都与<Picture 1>中的角色一致，画风、线条、色彩和明暗也与<Picture 1>一致。'
-        + '背景是干净的浅灰色，五官清晰。',
+    // No list of a person's features: named on a robot with a screen for a face, they were drawn on it.
+    face: 'Image 1 shows the character. A tight close-up portrait of this character: the head fills most of the picture, with the neck and the tops of the '
+        + 'shoulders, where it has them, in the lower part; the character faces the viewer at eye level with a neutral expression. The head and the face are exactly '
+        + 'the ones in image 1, with the same shape, features, colours, materials and accessories, and the art style, line work and shading are the same as in image 1. '
+        + 'On a plain light grey backdrop with soft even light. One picture of one character.',
+    face_h3: '把<Picture 1>改成同一个角色的近景正面特写：画面从头顶到下巴，再带一点肩膀，角色正对画面，平视。'
+        + '头和脸照<Picture 1>原样画，形状、五官、颜色、材质、年龄、发型和表情都一致：是人就还是同一个人，是机器人、动物或物品就还是同一个机器人、动物或物品。'
+        + '画风、线条、色彩和明暗也与<Picture 1>一致。背景是干净的浅灰色，细节清晰。',
 });
-const inStyle = prompt => prompt.replace('a full-body front photograph', 'a full-body front view').replace(PHOTO_END, `${STYLE} One picture of one character, sharp focus.`);
+// The picture may be of anybody or anything (a robot, a cat in a coat), so its head is taken over whole, not feature by feature.
+const HEAD = 'with the same shape, features, colours and materials';
+const inStyle = prompt => prompt.replace('a full-body front photograph', 'a full-body front view').replace(PHOTO_END, `${STYLE} One picture of one character, sharp focus.`)
+    .replace(/The face shape, eyes, eyebrows, nose, mouth, skin tone, age, hairstyle and hairline are the same as the face in (<Picture \d>)\./, `The head and the face are exactly the ones in $1, ${HEAD}.`)
+    .replace(/The face, seen from the side, has the same shape, eyebrows, nose, lips, skin tone and age as the face in (<Picture \d>), and the hairstyle and hairline are the same as in <Picture \d>\./, `The head, seen from the side, is exactly the one in $1, ${HEAD}.`)
+    .replace('the back of the head, the hair, the shoulders', 'the back of the head, the shoulders')
+    .replace(/The hair colour, hairstyle and hairline are the same as in (<Picture \d>)\./, `The back of the head belongs to the head in $1, ${HEAD}.`)
+    .replace('The body shape, height and skin tone are', 'The body shape, height, colours and materials are')
+    .replace(/\bperson\b/g, 'character').replace('the original photo of', 'the original picture of');
 // From a description: the front first, from the words (wearing the clothes of a clothes picture, <Picture 1>, when one is
 // given); then the face close-up from the front; then the side and back from the close-up and the front, as from a photo
 // with new clothes. The style is the one the description gives, so these words name the framing and take the style from
@@ -162,7 +170,7 @@ export function aiPlan(plan, description, {outfitImage = false, faceModel = ''} 
     // The engine judges what the description is about (image_gen/cast_subject.py) and says so on every row: an animal, a bird
     // or a fish has prompts and references of its own, used as they come; a person's are the ones below.
     const first = plan.find(row => row.view === 'front');
-    if (first && typeof first.subject === 'string' && first.subject !== 'person') {
+    if (first && typeof first.subject === 'string' && first.subject !== 'person' && !(first.subject === 'figure' && outfitImage)) {
         const withH3 = faceModel === PHOTO_FACE_MODELS.h3;
         return ['front', 'face', 'side', 'back'].flatMap(name => {
             const row = plan.find(found => found.view === name);

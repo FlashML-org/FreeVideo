@@ -111,7 +111,7 @@ ApplicationWindow {
     // An imported environment can take its models from packages or download them.
     readonly property bool offlineSelected: s.form.model_method === "manual" && !s.image_only
     readonly property bool needsPackages: s.page === "models" && offlineSelected && s.offline.models === 0 && s.form.model_dirs.length === 0
-    // The first install sets up the environment alone (CEO 12-18): two steps, Runtime then Install. The other ways in
+    // The first install sets up the environment alone (12-18): two steps, Runtime then Install. The other ways in
     // (an existing folder, the offline environment, model folders) keep the model step between them.
     readonly property bool envOnly: !!s.env_only_steps
     readonly property var stepNames: envOnly ? [t("Runtime", "环境"), t("Install", "安装")] : [t("Runtime", "环境"), t("Models", "模型"), t("Install", "安装")]
@@ -219,9 +219,32 @@ ApplicationWindow {
             : t("The graphics card has changed (now {new}), and some installed model files do not suit it. Check again to get files that suit the new card.",
                 "显卡已更换（现在是 {new}），已安装的部分模型文件不适合这张显卡。请重新检查，换成适合的文件。", {new: s.device_change.after})
     }
-    property bool confirmingBack: false
+    // The version row whose key was pressed and waits for the second press ("back" or "earlier"), and the one confirmed last.
+    property string confirmingWay: ""
+    property string askedWay: "back"
     readonly property bool versionSwitching: !!(s.version_switch && (s.version_switch.phase === "downloading" || s.version_switch.phase === "working"))
-    Timer { id: confirmReset; interval: 30000; onTriggered: confirmingBack = false }
+    Timer { id: confirmReset; interval: 30000; onTriggered: confirmingWay = "" }
+    // Why a way back did not work, only where the reason is known. Each can be tried again; one of no known reason that
+    // failed again can be reported as well.
+    function backFailure(way) {
+        const move = s.version_switch
+        if (!move || move.phase !== "failed" || (move.direction || "back") !== way) return null
+        const names = {version: move.version || "", current: currentRelease.product_version || ""}
+        if (move.reason === "disk" && move.need > move.free)
+            return {text: t("Disk full: needs {need} GB, {free} GB free", "硬盘空间不足：需要 {need} GB，可用 {free} GB",
+                                         {need: (Math.ceil(move.need / 1e8) / 10).toFixed(1), free: (Math.floor(move.free / 1e8) / 10).toFixed(1)})}
+        // These pass by themselves (a check for updates or a download under way, room to be made): the same press works later.
+        if (move.reason === "busy" || move.reason === "downloads_running" || move.reason === "disk")
+            return {text: t("Could not go back. Try again.", "没有退回成功，请重试。")}
+        if (move.reason === "network")
+            return {text: t("{version} did not finish downloading. Check the network, then try again.", "{version} 没有下载完，请检查网络后重试。", names)}
+        if (move.reason === "security")
+            return {text: t("The system or security software blocked {version}. Allow FreeVideo there, then try again.", "{version} 被系统或安全软件拦住了。请先在安全软件中允许 FreeVideo，再重试。", names)}
+        // The report names the reason only as a short word: a longer one can hold a folder of this computer.
+        const word = /^[A-Za-z_-]{1,40}$/.test(move.reason || "") ? move.reason : "other"
+        return {report: move.tries > 1 ? (move.version || "") + ": " + word : "", text: names.current ? t("Could not go back. This is still {current}.", "没有退回成功，现在仍是 {current}。", names)
+                                                            : t("Could not go back.", "没有退回成功。")}
+    }
     function t(en, zh, values) {
         return holdShortWords(holdNames(translated(en, zh, values)))
     }
@@ -788,7 +811,7 @@ ApplicationWindow {
                 // The dot and the word are centred as one by their ink (measured as in the language key).
                 Rectangle {
                     id: pill; objectName: "connectedPill"
-                    // Only on the home page (交互官 12-18, walker-b A9 #4): on the install, progress and failure pages the local
+                    // Only on the home page (12-18, A9 #4): on the install, progress and failure pages the local
                     // service running says nothing to the user, and it reads as the network being fine.
                     visible: s.status === "open" && s.page === "launcher"; anchors.verticalCenter: parent.verticalCenter
                     readonly property real dpr: Screen.devicePixelRatio || 1
@@ -968,7 +991,7 @@ ApplicationWindow {
                             visible: errorDetailsOpen && !notAFault && (!diskFailure || driverCard); Layout.fillWidth: true; spacing: 8
                             FButton { objectName: "copyError"; visible: errorDetailsOpen && !diskFailure && !notAFault; text: t("Copy details", "复制详情"); onClicked: backend.copy(s.error) }
                             // An old driver is the person's own one-step fix: the card shows the card, the driver, the way and the
-                            // download page; no report invite or issue key, the report only among the technical details (Parker 12-19).
+                            // download page; no report invite or issue key, the report only among the technical details (12-19).
                             FButton { objectName: "driverExportReport"; visible: driverCard && errorDetailsOpen; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: startReportExport() }
                         }
                     }
@@ -1645,7 +1668,7 @@ ApplicationWindow {
                                 property real rowWidth: { var w = 0, n = 0; for (var i = 0; i < children.length; i++) if (children[i].visible) { w += children[i].implicitWidth; n++ } return w + Math.max(0, n - 1) * spacing }
                                 Layout.minimumWidth: parent.columns === 1 ? 0 : rowWidth
                                 Layout.preferredWidth: parent.columns === 1 ? -1 : rowWidth
-                                // As tall as the buttons beside it, its words centred on theirs: one row (交互官 12-18).
+                                // As tall as the buttons beside it, its words centred on theirs: one row (12-18).
                                 FText { objectName: "imagePackSize"; width: imagePackActions.parent.columns === 1 ? imagePackActions.width : implicitWidth; height: Math.max(implicitHeight, theme.height); verticalAlignment: Text.AlignVCenter; text: gb(s.image_pack.total_bytes); color: theme.muted }
                                 FButton { objectName: "imagePackInstall"; visible: !s.image_pack.ready && !(s.image_pack.repairable && s.image_pack.downloaded_bytes > 0) && !s.image_pack.busy; text: s.image_pack.downloaded_bytes > 0 ? t("Resume", "继续") : t("Download", "下载"); enabled: s.image_pack.can_act; onClicked: backend.imagePackAction("install") }
                                 FButton { objectName: "imagePackCancel"; visible: s.image_pack.busy; text: t("Cancel", "取消"); flat: true; onClicked: backend.imagePackAction("cancel") }
@@ -1666,7 +1689,7 @@ ApplicationWindow {
                                 }
                             }
                         }
-                        // Why Repair, Check files and Remove are unavailable while FreeVideo runs is their hover tip, not a line on the card (交互官 12-18, 11-point check 3).
+                        // Why Repair, Check files and Remove are unavailable while FreeVideo runs is their hover tip, not a line on the card (12-18, 11-point check 3).
                         FText { objectName: "imagePackFailureReason"; visible: s.image_pack.install.state === "failed"; text: s.image_pack.detail; color: theme.danger; Layout.fillWidth: true }
                         Flow {
                             visible: s.image_pack.install.state === "failed" && !!s.image_pack.report_id
@@ -1875,7 +1898,7 @@ ApplicationWindow {
         anchors.topMargin: header.height
         property var installedList: []
         property var otherList: []
-        // How models are installed here (CEO 12-18): automatic (each model's Install), offline packages, or existing folders.
+        // How models are installed here (12-18): automatic (each model's Install), offline packages, or existing folders.
         property string method: "auto"
         Connections { target: win; function onInstalledKeysChanged() { modelsPane.installedList = win.installedKeys ? win.installedKeys.split(",") : [] }
                                    function onOtherKeysChanged() { modelsPane.otherList = win.otherKeys ? win.otherKeys.split(",") : [] } }
@@ -1994,7 +2017,7 @@ ApplicationWindow {
                                     FText { text: t("1. Download your packages", "1. 下载离线包"); font.weight: Font.DemiBold; Layout.fillWidth: true }
                                     Repeater {
                                         model: cloudLinks
-                                        // Which packages to take: in the key's hover, not as a resident paragraph (主美 12-18).
+                                        // Which packages to take: in the key's hover, not as a resident paragraph (12-18).
                                         delegate: FButton { id: quarkKey; required property var modelData; required property int index; objectName: "modelsOfflineShare-" + index; text: t("Download model packs from Quark ↗", "从夸克下载模型包 ↗"); Layout.maximumWidth: parent.width; onClicked: backend.link(modelData.url)
                                                             FToolTip { objectName: "modelsOfflineGuide"; text: holdNames(s.offline.guide); delay: 300; visible: quarkKey.hovered && !!s.offline.guide && !win.dialogShown } }
                                     }
@@ -2249,7 +2272,7 @@ ApplicationWindow {
                 // The list never scrolls sideways; its hidden bar would take the clicks along the bottom edge.
                 ColumnLayout {
                     width: settingsScroll.availableWidth - settingsScroll.ScrollBar.vertical.width; spacing: 24
-                    FText { objectName: "settingsActionNotice"; visible: !!s.action_notice && s.action_notice !== s.busy_reason; text: s.action_notice || ""; color: theme.muted; Layout.fillWidth: true }
+                    FText { objectName: "settingsActionNotice"; visible: !!s.action_notice && !s.version_refused && s.action_notice !== s.busy_reason; text: s.action_notice || ""; color: theme.muted; Layout.fillWidth: true }
                     FText { objectName: "settingsBusyReason"; visible: (!s.can_manage || !s.can_cleanup) && (!s.action_notice || s.action_notice === s.busy_reason); text: s.busy_reason; color: theme.muted; Layout.fillWidth: true }
                     ColumnLayout {
                         Layout.fillWidth: true; visible: settingsTab === "downloads"; spacing: 24
@@ -2338,29 +2361,80 @@ ApplicationWindow {
                                 }
                                 FButton { id: checkUpdatesButton; objectName: "checkUpdatesButton"; text: s.update.check_requested ? s.update.check_text : t("Check for updates", "检查更新"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; onClicked: { manualUpdate = true; backend.checkUpdates("") } }
                             }
-                            FDivider { visible: !!s.previous_version }
-                            RowLayout {
-                                objectName: "previousVersionRow"
-                                visible: !!s.previous_version; Layout.fillWidth: true; spacing: 16
+                            Repeater {
+                                // The version before this one, and the one before that.
+                                model: ["back", "earlier"]
                                 ColumnLayout {
-                                    Layout.fillWidth: true; spacing: 2
-                                    FText { text: t("Previous version · {version}", "上一个版本 · {version}", {version: s.previous_version}); Layout.fillWidth: true }
-                                    FText {
-                                        objectName: "previousVersionNote"
-                                        text: versionSwitching ? t("Going back to {version}. When this is done, click Start FreeVideo in the launcher.", "正在退回到 {version}，完成后请在启动器中点击“启动 FreeVideo”。", {version: s.previous_version})
-                                            : s.version_switch && s.version_switch.phase === "failed" ? t("Could not go back. Try again.", "没有退回成功，请重试。")
-                                            : confirmingBack ? t("Running videos are not kept. Models and videos stay. Afterwards, start FreeVideo from the launcher.", "正在生成的视频不会保留，模型和视频都会保留。退回后请在启动器中启动 FreeVideo。")
-                                            : t("Go back to the version you used before. Models and videos are kept.", "回到之前使用的版本。模型和视频都会保留。")
-                                        font.pixelSize: theme.micro; color: s.version_switch && s.version_switch.phase === "failed" ? theme.danger : theme.muted; Layout.fillWidth: true
+                                    id: wayBack
+                                    required property string modelData
+                                    readonly property bool first: modelData === "back"
+                                    readonly property string version: (first ? s.previous_version : s.earlier_version) || ""
+                                    readonly property var move: versionSwitching && (s.version_switch.direction || "back") === modelData ? s.version_switch : null
+                                    readonly property var failure: versionSwitching || refused ? null : backFailure(modelData)
+                                    readonly property bool checking: s.version_checking && askedWay === modelData
+                                    // Held back by something running, said here until that has ended.
+                                    readonly property string refused: !s.version_refused || s.version_refused.direction !== modelData || versionSwitching ? ""
+                                        : s.version_refused.reason === "video" ? t("A video is generating. Try again when it finishes.", "视频正在生成，完成后再试。")
+                                        : t("The background task is busy. You can do this when it finishes.", "后台正在忙，完成后可以操作")
+                                    readonly property bool confirming: confirmingWay === modelData
+                                    readonly property real download: s.update.rollback && s.update.rollback[modelData + "_download"] ? s.update.rollback[modelData + "_download_bytes"] || 0 : 0
+                                    function go() {
+                                        confirmingWay = ""; askedWay = modelData
+                                        backend.action(first ? "previous-version" : "earlier-version", false)
+                                    }
+                                    visible: !!version; Layout.fillWidth: true; spacing: parent.spacing
+                                    FDivider {}
+                                    RowLayout {
+                                        objectName: wayBack.first ? "previousVersionRow" : "earlierVersionRow"
+                                        Layout.fillWidth: true; spacing: 16
+                                        ColumnLayout {
+                                            Layout.fillWidth: true; spacing: 2
+                                            FText { text: wayBack.first ? t("Previous version · {version}", "上一个版本 · {version}", {version: wayBack.version}) : t("Earlier version", "更早的版本") + " · " + wayBack.version; Layout.fillWidth: true }
+                                            FText {
+                                                objectName: wayBack.first ? "previousVersionNote" : "earlierVersionNote"
+                                                text: wayBack.move && wayBack.move.phase === "downloading" ? t("Downloading {version} again…", "正在重新下载 {version}…", {version: wayBack.move.version}) + (percent(wayBack.move) ? " " + percent(wayBack.move) : "")
+                                                    : wayBack.move ? t("Going back to {version}. When this is done, click Start FreeVideo in the launcher.", "正在退回到 {version}，完成后请在启动器中点击“启动 FreeVideo”。", {version: wayBack.move.version})
+                                                    : wayBack.refused && !wayBack.confirming ? wayBack.refused
+                                                    : wayBack.failure ? wayBack.failure.text
+                                                    : wayBack.confirming ? t("Models and videos are kept. Afterwards, start FreeVideo from the launcher.", "模型和视频都会保留。退回后请在启动器中启动 FreeVideo。")
+                                                    : wayBack.download > 0 ? t("Download about\u00a0{size}", "需下载约\u00a0{size}", {size: bytes(wayBack.download)})
+                                                    : t("Go back to the version you used before. Models and videos are kept.", "回到之前使用的版本。模型和视频都会保留。")
+                                                font.pixelSize: theme.micro; color: wayBack.failure ? theme.danger : theme.muted; Layout.fillWidth: true
+                                            }
+                                        }
+                                        FButton {
+                                            readonly property string title: t("Go back", "回到此版本")
+                                            readonly property bool opened: !!wayBack.failure && reportOpened(wayBack.failure.text + "\n" + wayBack.failure.report, title)
+                                            objectName: wayBack.first ? "previousVersionReport" : "earlierVersionReport"
+                                            visible: !!wayBack.failure && !!wayBack.failure.report
+                                            text: opened ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !opened; flat: true
+                                            onClicked: backend.reportProblem(plainText(wayBack.failure.text) + "\n" + wayBack.failure.report, plainText(title))
+                                        }
+                                        FButton {
+                                            objectName: wayBack.first ? "previousVersionButton" : "earlierVersionButton"
+                                            text: wayBack.move ? t("Going back…", "正在退回…") : wayBack.checking ? t("Checking…", "正在检查…")
+                                                : wayBack.failure ? t("Retry", "重试")
+                                                : wayBack.confirming ? t("Confirm", "确认退回") : t("Go back", "回到此版本")
+                                            enabled: !s.busy && !versionSwitching && !s.version_checking
+                                            onClicked: {
+                                                if (!wayBack.failure && !wayBack.confirming) { confirmingWay = wayBack.modelData; confirmReset.restart(); return }
+                                                wayBack.go()
+                                            }
+                                        }
                                     }
                                 }
-                                FButton {
-                                    objectName: "previousVersionButton"
-                                    text: versionSwitching ? t("Going back…", "正在退回…") : s.version_checking ? t("Checking…", "正在检查…") : confirmingBack ? t("Confirm", "确认退回") : t("Go back", "回到此版本")
-                                    enabled: !s.busy && !versionSwitching && !s.version_checking
-                                    onClicked: {
-                                        if (!confirmingBack) { confirmingBack = true; confirmReset.restart(); return }
-                                        confirmingBack = false; backend.action("previous-version", false)
+                            }
+                            ColumnLayout {
+                                // An installation from offline packages has no way back: the row says so and has no button.
+                                objectName: "offlineVersionRow"
+                                visible: !!(s.update.rollback && s.update.rollback.offline); Layout.fillWidth: true; spacing: parent.spacing
+                                FDivider {}
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 2
+                                    FText { text: t("Previous version", "上一个版本"); Layout.fillWidth: true }
+                                    FText {
+                                        objectName: "offlineVersionNote"; Layout.fillWidth: true; color: theme.muted; font.pixelSize: theme.micro
+                                        text: t("Offline installations cannot go back to an earlier version yet.", "离线安装暂不支持退回。")
                                     }
                                 }
                             }
@@ -2966,6 +3040,7 @@ ApplicationWindow {
                                     Layout.fillWidth: true; spacing: 2
                                     FText { id: licenseName; text: row.name || ""; font.pixelSize: theme.body - 1; font.weight: Font.DemiBold; Layout.fillWidth: true }
                                     FText { text: row.license || ""; color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                                    FText { objectName: "licenseTerms"; visible: !!row.terms; text: row.terms || ""; color: theme.muted; font.pixelSize: theme.micro - 1; Layout.fillWidth: true; Layout.topMargin: 2 }
                                 }
                                 FButton {
                                     objectName: "licenseLink"; link: true; flat: true

@@ -65,7 +65,7 @@ def ask_older_version(old, new):
         return 'old', False
 
 
-# The first-install window's light set (CEO-passed r13 B light); the launcher's other pages stay dark.
+# The first-install window's light set (r13 B light); the launcher's other pages stay dark.
 LITE_LOOK = dict(
     lite=True, bg='#ffffff', canvas='#f2f2f1', side='#fbfbfa', surface='#fdfdfc', raised='#ecebe8', hover='#e6e5e1',
     border='#dddcd7', sheen='#cfcec8', text='#1d1d1f', muted='#6e6e73', disabled='#a3a3a8',

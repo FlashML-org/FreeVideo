@@ -681,7 +681,7 @@ def start_context(output_directory, machine, *, timeout=.035, refresh=False):
 
 def refresh_context(output_directory, machine):
     """A video just finished: read this machine's history again now, in the background, so the next request starts
-    from it (CEO 12-18: the first estimate is this machine's own time). start_context reads at most every 15 s and
+    from it (the first estimate is this machine's own time). start_context reads at most every 15 s and
     waits only ~35 ms, so without this a request made right after another one started from the history before it."""
     key = _context_key(output_directory, machine)[0]
     with _START_LOCK:

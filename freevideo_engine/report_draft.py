@@ -46,7 +46,7 @@ def lines(text):
 def summary(text, t):
     """One block of short lines per generation, made from the record text; empty when it cannot be read."""
     kinds = dict(gpu_oom=t('out of graphics memory', '显存不足'), ram_pressure=t('out of system memory', '内存不足'),
-                 cuda_error=t('graphics card error', '显卡错误'), cancelled=t('cancelled', '已取消'),
+                 cuda_error=t('graphics card error', '显卡错误'), cancelled=t('canceled', '已取消'),
                  timeout=t('timed out', '超时'), invalid_pixels=t('invalid picture', '画面无效'))
     other = t('other error', '其他错误')
     try:

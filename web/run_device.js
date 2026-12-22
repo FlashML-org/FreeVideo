@@ -1,4 +1,4 @@
-// The run device on the Generate key (top-bar-design.md 6.2, 6.6): which machine the next task goes to, on the key's
+// The run device on the Generate key: which machine the next task goes to, on the key's
 // second line and in its menu. With no other machine connected none of this shows and the key is as it always was.
 // Device names come from other machines: they are only ever written as text.
 import { resolveDevice, deviceKeyLine } from './topbar_machines.js';

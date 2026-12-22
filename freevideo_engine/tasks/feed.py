@@ -231,7 +231,7 @@ class Feed:
                      movable=state == 'waiting' and not row.get('_dispatching'),
                      estimate_range=None, wait_range=None,
                      # Among the first runs of its kind since FreeVideo started (loading and warming up): its time is
-                     # not known well, nor the waits after it (lane_queue_zh.warmup_zh).
+                     # not known well, nor the waits after it.
                      warming=row['id'] in self.tasks.warming,
                      created_at=row.get('created_at'), started_at=row.get('started_at'))
         if owner == 'page':

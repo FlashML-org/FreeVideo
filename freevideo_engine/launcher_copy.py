@@ -254,7 +254,7 @@ LAN_ERRORS = dict((
     ('A generation is running. Change the address after it finishes.', '正在生成，完成后可修改地址。'),
     ('The FreeVideo already running does not use this address. After its jobs finish, close it and connect again.', '已在运行的 FreeVideo 没有使用这个地址。请在任务完成后将它关闭，再重新连接。'),
     ('The FreeVideo already running is open to the network directly. After its jobs finish, restart it on 127.0.0.1, then turn on LAN access.', '已在运行的 FreeVideo 正在直接对局域网开放。请在任务完成后改用 127.0.0.1 重新启动它，再开启局域网访问。'),
-    ('LAN access startup cancelled', '已取消开启局域网访问。'),
+    ('LAN access startup canceled', '已取消开启局域网访问。'),
     # As the launcher shows it in English (lan_error).
     ('Generation is running; the address can be changed when it finishes.', '正在生成，完成后可修改地址。'),
 ))

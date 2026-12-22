@@ -444,7 +444,7 @@ KANA = re.compile(r'[\u3041-\u3096\u30a1-\u30fa]')
 QUOTES = '“”「」『』‘’"\''
 # What is left of "陈叔：" or "Lin says:" once the words after it are taken out (a speaker's tag ending in a colon).
 SAID = re.compile(r'([\s，,、]*)([^\s，,。！？!?：:]{0,12}?)\s*(?:says|asks|shouts|replies)?\s*[：:]\s*$', re.I)
-# "对许晴说：" once the words are out: the sentence says someone speaks, as Lane's example does.
+# "对许晴说：" once the words are out: the sentence says someone speaks, as the design's example does.
 SPOKE = re.compile(r'(说|问|喊|答)\s*[：:]\s*$')
 # "许晴问陈叔：" once the words are out: who asks whom stays, without the colon.
 SPOKE_TO = re.compile(r'((?:说|问|喊|答|道)[^\s，,。！？!?：:]{1,6})\s*[：:]\s*$')
@@ -536,7 +536,7 @@ def _wording(text):
 
 
 def describe(action, covered, lines, heard=(), toward=None):
-    """The description column: what the shot shows, never the words someone says (Lane 4.1; it goes into the video
+    """The description column: what the shot shows, never the words someone says (4.1; it goes into the video
     prompt). Measured on the local model: for a shot that is mostly a line it writes the line itself, word for word.
     Any line of the shot is taken out of the model's sentence; when little is left, the script's own action text for
     the shot takes its place, else who speaks to whom, in the script's language. heard: every line of the part, for a

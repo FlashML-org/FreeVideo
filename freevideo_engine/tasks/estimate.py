@@ -31,9 +31,9 @@ WARMING_BY_KIND = {'image': 4}  # a picture model takes longer to settle (measur
 def warming(group):
     """How many first runs of a group (shape) after FreeVideo starts are still warming up."""
     return WARMING_BY_KIND.get(group[0], WARMING)
-SPREAD_RUNS = 5             # runs alike needed before a range is given (lane_queue_zh.range_width_zh)
+SPREAD_RUNS = 5             # runs alike needed before a range is given
 WARM_SHARE = .45            # a video's warm start against its cold one as measured (21 s against 45-55 s): used until
-                            # this machine has a warm start of its own (lane_queue_zh.warm_zh)
+                            # this machine has a warm start of its own
 
 
 def _number(value):
@@ -158,7 +158,7 @@ class Estimator:
         cold: whether it starts right after another kind of GPU work (None: not known).
 
         A video about to start warm on a machine that has never seen one start warm is estimated from cold starts
-        times WARM_SHARE (lane_queue_zh.warm_zh): its own warm starts replace that as soon as there is one.
+        times WARM_SHARE: its own warm starts replace that as soon as there is one.
 
         warming: it is one of the first runs of its group since FreeVideo started (tasks/service.py _first): its
         place among them (1 for the first), or True when not known."""
@@ -216,7 +216,7 @@ class Estimator:
 
 def _band(values):
     """(10th, 90th) percentile of what an estimate was drawn from, when there are at least SPREAD_RUNS of them
-    (lane_queue_zh.range_width_zh: fewer say too little for a range), else None."""
+    (fewer say too little for a range), else None."""
     values = sorted(values)
     if len(values) < SPREAD_RUNS:
         return None
@@ -232,9 +232,9 @@ def _never_warm(runs, cold):
 
 def spread(estimator, row, planner=None, cold=None):
     """(low, high) seconds a job may take when it has no runs of its own to go by (the very same request not run
-    twice) and at least SPREAD_RUNS runs alike: the 10th to 90th percentile of what its estimate was drawn from
-    (lane_queue_zh.range_width_zh). None where one number holds, and for a job about to start warm whose group was
-    never seen warm (its runs are all cold ones, the wrong scale: lane_queue_zh.warm_zh gives one number then)."""
+    twice) and at least SPREAD_RUNS runs alike: the 10th to 90th percentile of what its estimate was drawn from.
+    None where one number holds, and for a job about to start warm whose group was
+    never seen warm (its runs are all cold ones, the wrong scale: one number is given then)."""
     group, exact, units = shape(row)
     runs = estimator.groups.get(group, ())
     if _never_warm(runs, cold):

@@ -158,7 +158,9 @@ def start(engine, python=None, *, source=None, extra=()):
     log = open(log_path(engine), 'ab')
     log.write(('\n' + RUN_STARTED + '\n').encode())
     log.flush()
-    environment = dict(os.environ, FREEVIDEO_HOME=str(engine), PYTHONUNBUFFERED='1',
+    # The launcher itself starts this too: with the environment its children get, and a curl that stays when it closes.
+    from .linux_bundle import child_environment, lasting_curl
+    environment = dict(lasting_curl(child_environment(), engine), FREEVIDEO_HOME=str(engine), PYTHONUNBUFFERED='1',
                        FREEVIDEO_PHASE_FILE=str(Path(engine) / 'launcher' / 'engine-install-phase.json'))
     flags = {}
     if os.name == 'nt':

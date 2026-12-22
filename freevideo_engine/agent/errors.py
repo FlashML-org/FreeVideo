@@ -193,7 +193,7 @@ IMAGE_REASONS = {
                           'FreeVideo 未能保存这张图片，请重试。'),
     'busy': ('Another image task is running. Wait for it to finish, then try again.',
              '还有图片任务在进行，完成后再试。'),
-    'cancelled': ('The image was cancelled.', '已取消这张图片。'),
+    'cancelled': ('The image was canceled.', '已取消这张图片。'),
 }
 
 

@@ -122,7 +122,6 @@ HIGH_SIZE_MIN_TOTAL = 6 * 1024 ** 3
 INFERENCE_TIMEOUT = 600.
 H3_INFERENCE_TIMEOUT = 1800.
 MOSS_INFERENCE_TIMEOUT = 1800.
-QUEUE_TIMEOUT = 600.
 QUEUE_POLL = .1
 # A picture batch is named by the page (an id, the picture's place in it, the size of the batch).
 BATCH_ID = re.compile(r'[A-Za-z0-9_-]{8,64}')
@@ -2046,8 +2045,7 @@ class Service:
             if waiting:
                 self.pending.append(dict(key=key, action=action, value=raw, context=context,
                                          state=dict(phase='queued', queued_behind='video' if video else 'image',
-                                                    queue_position=len(self.pending) + 1),
-                                         video_since=time.monotonic() if video else None))
+                                                    queue_position=len(self.pending) + 1)))
                 self.line_peak = max(self.line_peak, len(self.pending))
                 if self.queue_thread is None or not self.queue_thread.is_alive():
                     self.queue_thread = threading.Thread(target=self.wait_queued,
@@ -2414,16 +2412,9 @@ class Service:
                 for place, other in enumerate(self.pending, 1):
                     other['state']['queued_behind'] = 'video' if video else 'image'
                     other['state']['queue_position'] = place
-                if video:
-                    if pending['video_since'] is None:
-                        pending['video_since'] = time.monotonic()
-                    if time.monotonic() - pending['video_since'] >= QUEUE_TIMEOUT:
-                        state = self.failed('timeout', pending['context'],
-                                            error=TimeoutError('video queue timeout'), video_busy=True)
-                        self.discard_queued(state)
-                        continue
-                else:
-                    pending['video_since'] = None
+                # Behind a video a picture waits for as long as the video takes, as it does in the task list; the
+                # person can cancel it.
+                if not video:
                     stopping = (self.thread is not None and self.thread.is_alive()
                                 and self.session_stop.is_set())
                     if not self.busy() and not stopping:
@@ -2802,8 +2793,6 @@ class Service:
             self.session_stop.set()
             for waiting in self.pending:
                 waiting['state']['queued_behind'] = 'video'
-                if waiting['video_since'] is None:
-                    waiting['video_since'] = time.monotonic()
             thread = self.thread
         try:
             self.close_segment_worker()

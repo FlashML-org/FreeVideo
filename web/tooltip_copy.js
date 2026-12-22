@@ -167,7 +167,7 @@ export const TIPS = {
     'editor.zoomPicture': {name: ['Zoom', '缩放'], use: ['Enlarge or shrink this clip’s picture', '放大或缩小这一段的画面'], off: ['Select a video clip first', '先选中一个视频片段']},
     'editor.volume': {name: ['Volume', '音量'], use: ['How loud this part plays; 100% is the original level', '调整这一段的音量，100% 为原音量']},
     'editor.textSize': {name: ['Size', '大小'], use: ['Make the text larger or smaller', '调整文字的大小']},
-    'editor.rotateLeft': {name: ['Rotate left 90°', '左转 90°'], use: ['Turn the picture anticlockwise', '画面逆时针转 90°'], off: ['Select a video clip first', '先选中一个视频片段']},
+    'editor.rotateLeft': {name: ['Rotate left 90°', '左转 90°'], use: ['Turn the picture counterclockwise', '画面逆时针转 90°'], off: ['Select a video clip first', '先选中一个视频片段']},
     'editor.rotateRight': {name: ['Rotate right 90°', '右转 90°'], use: ['Turn the picture clockwise', '画面顺时针转 90°'], off: ['Select a video clip first', '先选中一个视频片段']},
     'editor.flipH': {name: ['Flip horizontally', '水平翻转'], use: ['Mirror the picture left to right', '画面左右镜像'], off: ['Select a video clip first', '先选中一个视频片段']},
     'editor.flipV': {name: ['Flip vertically', '垂直翻转'], use: ['Turn the picture upside down', '画面上下颠倒'], off: ['Select a video clip first', '先选中一个视频片段']},

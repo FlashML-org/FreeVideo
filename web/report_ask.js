@@ -1,4 +1,4 @@
-// The line every failure message ends with, beside its "Report a problem" (CEO wording, one place for every view).
+// The line every failure message ends with, beside its "Report a problem" (one place for every view).
 // A module of its own with no imports, so the phone page (which loads only what the access proxy serves) can use it too.
 export const REPORT_ASK = ["Send us the report and we'll tune FreeVideo for your device.", '把报告发给我们，我们会针对你的设备专门优化。'];
 export const reportAskLine = t => t(...REPORT_ASK);

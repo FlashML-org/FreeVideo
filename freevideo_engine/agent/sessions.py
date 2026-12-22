@@ -80,6 +80,8 @@ def _opening(row):
 
 HELD_SECONDS = 600          # how long the one that took a message counts as the one at work on it
 STAGE_SECONDS = 120
+# Changes an agent asks for together reach FreeVideo within this many seconds; reading an answer and asking again takes longer.
+TOGETHER = 1.5
 
 
 class Sessions:
@@ -98,6 +100,7 @@ class Sessions:
         self._shares = {}       # conversation: {reader: the readers it shares the user's messages with, each given to one}
         self._holds = {}        # conversation: (the reader whose wait took the user's last message there, when)
         self._taken = {}        # (conversation, reader): messages up to here went to one it shares them with
+        self._stop_refused = {}                  # When an agent's changes were refused for it, and which.
         self._stops, self._stops_heard = {}, {}  # The user's last stop since FreeVideo started, and which agent was told of it.
         self._user_seq = {}  # Last event the user wrote; unread() skips the file when nothing is newer.
         self._turn = {}  # [last message the user wrote, the one they gave up on]: a turn is given up until they speak again.
@@ -502,6 +505,8 @@ class Sessions:
             self._fold(sid, result)
             if kind == 'control' and event['action'] == 'stopped':
                 self._stops[sid] = result['seq']
+            elif kind == 'control' and event['action'] == 'resumed':
+                self._stop_refused = {key: value for key, value in self._stop_refused.items() if key[0] != sid}
             if kind in ('message', 'plan', 'step'):
                 self._stage.pop(sid, None)
             for loop, signal in self._waiters.get(sid, ()):
@@ -743,11 +748,34 @@ class Sessions:
         """Whether the user stopped this conversation and this agent has not been told: asked once, it has been told. Speaking
         again ends the stop, maybe before the agent makes a call that would have said so."""
         with self.lock:
-            stop = self._stops.get(sid)
-            if stop is None or self._stops_heard.get((sid, client), 0) >= stop:
+            return self._stop_unheard(sid, client)
+
+    def _stop_unheard(self, sid, client):
+        stop = self._stops.get(sid)
+        if stop is None or self._stops_heard.get((sid, client), 0) >= stop:
+            return False
+        self._stops_heard[sid, client] = stop
+        self._stop_refused.pop((sid, client), None)      # a later stop, told anew
+        return True
+
+    def stop_refuses(self, sid, client, asked) -> bool:
+        """stop_unheard() for a change the agent asks for (`asked`: which one): also the others it asked for together with
+        it, before it could read the first refusal. One it sends again under its own ref, having read that, is taken; without a
+        ref (None) it may be another of the same, a second take."""
+        with self.lock:
+            unheard, now = self._stop_unheard(sid, client), time.monotonic()
+            if unheard:
+                self._stop_refused[sid, client] = (now, set())
+            since, refused = self._stop_refused.get((sid, client), (now - TOGETHER, set()))
+            if now - since >= TOGETHER or asked is not None and asked in refused:
                 return False
-            self._stops_heard[sid, client] = stop
+            refused.add(asked)
             return True
+
+    def listens(self, sid, client):
+        """The agent asks what the user said: what it asks for from here on is not what the stop caught."""
+        with self.lock:
+            self._stop_refused.pop((sid, client), None)
 
     def goes_on(self, sid):
         """The user lets the agent go on with what they stopped."""
@@ -813,7 +841,7 @@ class Sessions:
 
 
 class Confirmations:
-    """Agent operations that wait for the user's approval (sessions-contract.md section 7).
+    """Agent operations that wait for the user's approval.
 
     gate() runs inside the operation before anything is saved. A request is
     identified by errors.CONFIRM, its digest; an approval lets that exact

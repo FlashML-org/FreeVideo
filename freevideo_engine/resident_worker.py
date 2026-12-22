@@ -1,6 +1,6 @@
 """Isolated interactive worker; keeps compatible idle models until memory is needed."""
 import argparse
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import gc
 import json
 import os
@@ -11,6 +11,47 @@ import traceback
 import types
 
 from .resident_process import serve
+
+
+class SessionStream:
+    """Standard output or error of the session: what is written goes to the log of the request it serves now.
+
+    A library's log handler keeps the stream (diffusers also its flush) it found when it was imported. Were that one
+    request's own file, each of its messages in a later request would be lost and leave a "Logging error" stack in the log."""
+
+    def __init__(self):
+        self.point(None)
+
+    def point(self, target):
+        # The file's own write, not one that forwards to it: print writes a line and its end apart, and only with the
+        # file's own can no other thread's print come between the two.
+        self.target = target
+        self.write = target.write if target is not None else len
+
+    def flush(self):
+        if self.target is not None:
+            self.target.flush()
+
+    def __getattr__(self, name):   # everything else, such as fileno or encoding, is the file's own
+        return getattr(self.__dict__.get('target'), name)
+
+
+OUTPUT, ERRORS = SessionStream(), SessionStream()
+
+
+@contextmanager
+def request_log(path):
+    """The request's log, as standard output and error; between two requests both write to the process's own."""
+    with Path(path).open('w', encoding='utf-8', buffering=1) as log:
+        own = sys.stdout, sys.stderr
+        OUTPUT.point(log)
+        ERRORS.point(log)
+        try:
+            with redirect_stdout(OUTPUT), redirect_stderr(ERRORS):
+                yield log
+        finally:
+            OUTPUT.point(own[0])
+            ERRORS.point(own[1])
 
 
 def _rss_bytes():
@@ -93,7 +134,7 @@ def main():
         if module not in ('freevideo_engine.worker', 'freevideo_engine.encode_worker'):
             raise ValueError('Only the engine and native encoder use the resident worker')
         request = json.loads(Path(command[command.index('--request')+1]).read_text(encoding='utf-8'))
-        with Path(message['log']).open('w', encoding='utf-8', buffering=1) as log, redirect_stdout(log), redirect_stderr(log):
+        with request_log(message['log']) as log:
             if module == 'freevideo_engine.worker':
                 # As a worker started for one request logs before torch loads
                 # (see worker.py): the session has taken this request.

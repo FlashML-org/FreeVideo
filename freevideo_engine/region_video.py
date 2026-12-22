@@ -315,10 +315,11 @@ def compose(drawn, region, pictures, masks, total, output, kept=None):
     count = 0
     with av.open(region['clip']) as reader, \
             av.open(str(temporary), 'w', format='mp4', options={'movflags': 'use_metadata_tags+faststart'}) as writer:
-        stream = video_threads.pin(writer.add_stream('libx264', rate=FPS))
+        stream = writer.add_stream('libx264', rate=FPS)
         stream.width, stream.height, stream.pix_fmt = width, height, 'yuv420p'
         # The kept area is encoded a second time; a finer quality than a new video's keeps it close to the original.
         stream.options = {'crf': '16'}
+        video_threads.pin(stream)      # after the options: it adds to them
         sound = reader.streams.audio[0] if reader.streams.audio else None
         sound_out = _copy_stream(writer, sound) if sound is not None else None
         for index, made in enumerate(_pictures(drawn)):

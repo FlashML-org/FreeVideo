@@ -4,12 +4,14 @@ FreeVideo's own Apache-2.0 license does not cover the components below. The NVID
 components are under their vendors' terms: they may not be reverse engineered and may not be
 redistributed on their own, apart from FreeVideo. As a recipient of the Intel components, you are
 bound by the limitations of liability in Section 7 of the Intel license
-(Intel-EULA-Developer-Tools.txt, beside this file). The AMD and TinyCC components are open source under
-the licenses named in their sections.
+(Intel-EULA-Developer-Tools.txt, beside this file). The other components are open source under the
+licenses named in their sections. SOURCES.txt says where the source of the GPL and LGPL components
+is.
 
 The files listed are those of the FreeVideo Windows runtime, relative to the FreeVideo-Windows
 folder of FreeVideo-运行环境.zip and FreeVideo-Windows-运行环境与ComfyUI-无模型.zip. The full license texts
-named below are beside this file.
+named below are beside this file. Every other package in the runtime has its own license file in its
+folder.
 
 NVIDIA CUDA libraries
   License: NVIDIA CUDA Toolkit End User License Agreement; full text in NVIDIA-CUDA-EULA.txt
@@ -31,6 +33,12 @@ NVIDIA CUDA libraries
     python/Lib/site-packages/torch/lib/nvrtc-builtins64_130.dll
     python/Lib/site-packages/torch/lib/nvrtc64_130_0.alt.dll
     python/Lib/site-packages/torch/lib/nvrtc64_130_0.dll
+
+NVIDIA nvJPEG in torchvision
+  License: NVIDIA CUDA Toolkit End User License Agreement; full text in NVIDIA-CUDA-EULA.txt
+  https://docs.nvidia.com/cuda/eula/index.html
+  Files:
+    python/Lib/site-packages/torchvision/nvjpeg64_13.dll
 
 NVIDIA cuDNN
   License: NVIDIA cuDNN Software License Agreement; full text in NVIDIA-cuDNN-SLA.txt
@@ -175,3 +183,133 @@ TinyCC in triton-windows
     python/Lib/site-packages/triton/runtime/tcc/lib/user32.def
     python/Lib/site-packages/triton/runtime/tcc/libtcc.dll
     python/Lib/site-packages/triton/runtime/tcc/tcc.exe
+
+FFmpeg 8.1.3, in PyAV
+  License: GNU GPL v3 or later as built here, with x264 and x265; FFmpeg itself is GNU LGPL v3 or later; full text in GPL-3.0.txt and LGPL-3.0.txt
+  Source code: see SOURCES.txt
+  avcodec also holds the LAME MP3 encoder (bwlame 4.1.0, GNU LGPL v2.1; its license text is in
+  LGPL-2.1.txt).
+  Files:
+    python/Lib/site-packages/av.libs/avcodec-62-3968f151a059cd106db0fa5df83ee9c5.dll
+    python/Lib/site-packages/av.libs/avdevice-62-e32814562506b879435a05b58c7860ad.dll
+    python/Lib/site-packages/av.libs/avfilter-11-9c7ecb3d4be13acc4f7fa5196a467f34.dll
+    python/Lib/site-packages/av.libs/avformat-62-22391b245d9d73c9f6c9d0ed93f91a5d.dll
+    python/Lib/site-packages/av.libs/avutil-60-3faf8cf78d977c7108b333624c9d7005.dll
+    python/Lib/site-packages/av.libs/swresample-6-dafffe121c7f8dfadcb2c37ccd9b74e3.dll
+    python/Lib/site-packages/av.libs/swscale-9-d889bf47e631d9b74975bb81ffdb8e3c.dll
+
+x264, in PyAV
+  License: GNU GPL v2 or later; full text in GPL-2.0.txt
+  Source code: see SOURCES.txt
+  Files:
+    python/Lib/site-packages/av.libs/libx264-165-fa4704cd96c1cfad651b35f85fcc2ee4.dll
+
+x265 4.3, in PyAV
+  License: GNU GPL v2 or later; full text in GPL-2.0.txt
+  Source code: see SOURCES.txt
+  Files:
+    python/Lib/site-packages/av.libs/libx265-02d87303439643618a5478d59627aaf7.dll
+
+GNU libiconv 1.19, in PyAV
+  License: GNU LGPL v2.1 or later; full text in LGPL-2.1.txt
+  Source code: see SOURCES.txt
+  Files:
+    python/Lib/site-packages/av.libs/libiconv-2-c84749d046d425be7d11ad9e64cac941.dll
+
+GCC 16.2.0 runtime libraries, in PyAV
+  License: GNU GPL v3 or later with the GCC Runtime Library Exception 3.1; full text in GPL-3.0.txt and OTHER-LICENSES.txt
+  Source code: see SOURCES.txt
+  Files:
+    python/Lib/site-packages/av.libs/libgcc_s_seh-1-6083994dcadf2c4fa1fdb38fce22ada9.dll
+    python/Lib/site-packages/av.libs/libstdc++-6-3bf32521451813567bfc5bf1efa9b679.dll
+
+SVT-AV1 4.3.0, in PyAV
+  License: BSD 3-Clause Clear License; full text in OTHER-LICENSES.txt
+  Files:
+    python/Lib/site-packages/av.libs/libSvtAv1Enc-9bd435a6d6133f682d86ef79e543d018.dll
+
+dav1d 1.5.4, in PyAV
+  License: BSD 2-Clause License; full text in OTHER-LICENSES.txt
+  Files:
+    python/Lib/site-packages/av.libs/libdav1d-1c807b8cc7478c0ac300481f269f7672.dll
+
+Opus 1.6.1, in PyAV
+  License: BSD 3-Clause License; full text in OTHER-LICENSES.txt
+  Files:
+    python/Lib/site-packages/av.libs/libopus-0-fd93589beb88f4dfcd0e011d5bb9c995.dll
+
+libvpx 1.17.0, in PyAV
+  License: BSD 3-Clause License; full text in OTHER-LICENSES.txt
+  Files:
+    python/Lib/site-packages/av.libs/libvpx-1-38819e9ecbcee0c29c32bf28cdb995b5.dll
+
+libwebp 1.6.0, in PyAV
+  License: BSD 3-Clause License; full text in OTHER-LICENSES.txt
+  Files:
+    python/Lib/site-packages/av.libs/libsharpyuv-4ed534baaa997ebe21e644af88d5bc3b.dll
+    python/Lib/site-packages/av.libs/libwebp-e97665c2a4269b8b116e6b8db2d14799.dll
+    python/Lib/site-packages/av.libs/libwebpmux-0d76492fee1fdab7c249009fbbf87b6d.dll
+
+libvmaf 3.2.1, in PyAV
+  License: BSD-2-Clause Plus Patent License; full text in OTHER-LICENSES.txt
+  Files:
+    python/Lib/site-packages/av.libs/libvmaf-83c83b8809d102216687600a888972ea.dll
+
+Intel libvpl 2.17.0, in PyAV
+  License: MIT License; full text in OTHER-LICENSES.txt
+  Files:
+    python/Lib/site-packages/av.libs/libvpl-d7014419bc6ae95289a3266244cbb044.dll
+
+winpthreads, in PyAV
+  License: MIT License and BSD 3-Clause License; full text in OTHER-LICENSES.txt
+  Files:
+    python/Lib/site-packages/av.libs/libwinpthread-1-1c59a50ba41b2b2cc0b108fc0e7ce6e7.dll
+
+zlib 1.3.2, in PyAV
+  License: zlib License; full text in OTHER-LICENSES.txt
+  Files:
+    python/Lib/site-packages/av.libs/zlib1-b707f9beca0a740c87bad98fe93d6b8a.dll
+
+zlib, in PyTorch and torchvision
+  License: zlib License; full text in OTHER-LICENSES.txt
+  Files:
+    python/Lib/site-packages/torch/lib/zlibwapi.dll
+    python/Lib/site-packages/torchvision/zlib.dll
+
+libjpeg-turbo 3.1.3, in torchvision
+  License: IJG License and BSD 3-Clause License; full text in OTHER-LICENSES.txt
+  This software is based in part on the work of the Independent JPEG Group.
+  Files:
+    python/Lib/site-packages/torchvision/jpeg8.dll
+
+libpng 1.6.56, in torchvision
+  License: PNG Reference Library License; full text in OTHER-LICENSES.txt
+  Files:
+    python/Lib/site-packages/torchvision/libpng16.dll
+
+libwebp, in torchvision
+  License: BSD 3-Clause License; full text in OTHER-LICENSES.txt
+  Files:
+    python/Lib/site-packages/torchvision/libsharpyuv.dll
+    python/Lib/site-packages/torchvision/libwebp.dll
+
+OpenSSL 3.0.13, in CPython
+  License: Apache License 2.0; full text in OTHER-LICENSES.txt
+  Files:
+    python/DLLs/libcrypto-3-x64.dll
+    python/DLLs/libssl-3-x64.dll
+
+libffi, in CPython
+  License: MIT License; full text in OTHER-LICENSES.txt
+  Files:
+    python/DLLs/libffi-8.dll
+
+SentencePiece
+  License: Apache License 2.0; full text in OTHER-LICENSES.txt
+  Files:
+    python/Lib/site-packages/sentencepiece/_sentencepiece.cp312-win_amd64.pyd
+
+Tokenizers
+  License: Apache License 2.0; full text in OTHER-LICENSES.txt
+  Files:
+    python/Lib/site-packages/tokenizers/tokenizers.pyd

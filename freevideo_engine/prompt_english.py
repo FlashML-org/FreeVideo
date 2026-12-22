@@ -1,11 +1,11 @@
-"""English for the video model's prompt (CEO 12-19): the prompt's sections are written in English, the words someone
+"""English for the video model's prompt: the prompt's sections are written in English, the words someone
 says (and words shown in the picture) as written. The canvas keeps showing a person's own language: what a shot card
 shows is kept as it is, and its English is looked up here when the prompt is made.
 
 The English is written by the local model once a script's shots are on the canvas (canvas_script_routes, in the
 background, for the descriptions, camera moves, manners of speaking, names and looks), and kept in a small memory beside
 the installation (text -> English), so the prompt of a shot is made without asking anything. A shot generated while its
-texts are still being put into English waits for them (waiting(): Parker 12-19, a paragraph in the script's language is
+texts are still being put into English waits for them (waiting(): a paragraph in the script's language is
 never sent while its English is on the way); a text whose English failed, or one the memory does not hold (written or
 changed by hand later), goes into the prompt as it is, and the run's request says so (noted()).
 """
@@ -195,7 +195,7 @@ def sent(text):
 def translate(texts, ask, *, names=(), about=None):
     """Put the texts not yet known into English through the local model and keep them. names: the people's names, so
     a name is written the same way in every sentence and comes with who the person is where a text first names them
-    (Parker 12-19: a name in Latin letters says nothing of a man or a woman, and the video model guesses; 许晴 came out
+    (a name in Latin letters says nothing of a man or a woman, and the video model guesses; 许晴 came out
     a man). about: what the script or the cast library says of a person (name -> text), to tell who they are. What the
     model cannot answer is left out (the prompt then has the text as written)."""
     known = memory()

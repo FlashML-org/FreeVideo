@@ -75,7 +75,7 @@ def _who(card):
     return (card.get('description') or card['name']).strip().rstrip('.')
 
 
-def view_prompt(card, view):
+def view_prompt(card, view, *, one_picture=False):
     """The prompt for one view of a card (a dict with name, description, kind)."""
     who = _who(card)
     if card.get('kind') == 'setting':
@@ -85,10 +85,14 @@ def view_prompt(card, view):
         return ('%s. The single object alone, centred, in front of a plain light grey backdrop, even soft light, '
                 'sharp focus, no people, no text.' % who)
     subject = cast_subject.subject_of(card.get('description') or '')
-    if subject != cast_subject.PERSON and not card.get('photo'):
+    if subject == cast_subject.FIGURE:
         if view not in VIEWS:
             raise ValueError('unknown view')
-        return animal_prompt(subject, who, view)
+        return figure_prompt(card['description'], who, view, one_picture=one_picture)
+    if subject != cast_subject.PERSON:
+        if view not in VIEWS:
+            raise ValueError('unknown view')
+        return animal_prompt(subject, who, view, one_picture=one_picture)
     if view == 'front':
         # A person drawn from a description that names no clothes is told to keep the clothes the description gives, or else to
         # wear the outfit of their profession or role (everyday clothes when there is none), so no picture of a person is bare;
@@ -108,7 +112,7 @@ def view_prompt(card, view):
 
 
 # A real animal's views. A four-legged animal stands on its four legs; a bird perches on two with the wings folded; a fish
-# swims. None of them has arms, shoulders, hands or clothes, and the words never say "person". Each view keeps the colours
+# swims; any other animal keeps the pose of its kind. None of them has arms, shoulders, hands or clothes, and the words never say "person". Each view keeps the colours
 # and markings of the front (face and front are the pictures the edit sees, numbered as the dialog numbers them).
 _ANIMAL_BODY = {
     cast_subject.ANIMAL: ('stands alone on all four legs in a natural animal pose', 'from the ears to the paws and the tail',
@@ -117,18 +121,24 @@ _ANIMAL_BODY = {
                         'the beak, chest and feet', 'the back of the head, the folded wings, the back and the tail feathers'),
     cast_subject.FISH: ('swims alone, the fins spread, in a natural swimming pose', 'from the mouth to the tail fin',
                         'the mouth and the head', 'the back, the dorsal fin and the tail fin'),
+    # Any other animal (a snake, a butterfly, an octopus): nothing is said of parts it may not have.
+    cast_subject.CREATURE: ('is shown alone in a pose natural for its kind', 'in the frame',
+                            'the head', 'the back of the head and the back of the body'),
 }
 ANIMAL_REFS = {'front': [], 'face': ['front'], 'side': ['face', 'front'], 'back': ['face', 'front']}
 
 
-def animal_prompt(subject, who, view, *, h3=False):
+def animal_prompt(subject, who, view, *, h3=False, one_picture=False):
     """The prompt for one view of an animal card. The close-up comes in two languages, as the person's does: Chinese for
-    H3 Image, English for Qwen-Image; the numbered pictures are the close-up (1) and the front (2)."""
+    H3 Image, English for Qwen-Image; the numbered pictures are the close-up (1) and the front (2), or with `one_picture` the
+    front alone (1): the words name only pictures that are sent."""
     stands, extent, leading, rear = _ANIMAL_BODY[subject]
     end = 'A real photograph of one animal, sharp focus.'
     if view == 'front':
         return ('%s. One real animal %s, facing the camera, the whole body %s, %s. %s' % (who, stands, extent, BACKDROP, end))
-    same = ('<Picture 1> is a close-up of this animal\'s head and <Picture 2> is the full-body front view of the same animal. ')
+    same = ('<Picture 1> is the full-body front view of this animal. ' if one_picture else
+            '<Picture 1> is a close-up of this animal\'s head and <Picture 2> is the full-body front view of the same animal. ')
+    both, front = ('<Picture 1>',) * 2 if one_picture else ('<Picture 1> and <Picture 2>', '<Picture 2>')
     if view == 'face':
         if h3:
             return ('把<Picture 1>中的动物改成同一只动物的近景正面特写：画面从头顶到嘴部，再带一点胸口，动物正对镜头，眼睛平视镜头。'
@@ -138,15 +148,63 @@ def animal_prompt(subject, who, view, *, h3=False):
                 'image 1. On a plain light grey studio backdrop with soft even light, sharp focus. One picture of one animal.')
     if view == 'side':
         return (same + 'Turn this animal into a full-body side view: the whole body turned 90 degrees to the left, %s pointing to the '
-                'left edge of the picture, the animal %s, the whole body %s, %s. The colours, markings and tail are the same as in <Picture 1> '
-                'and <Picture 2>. %s' % (leading, stands.replace(' alone', ''), extent, BACKDROP, end))
+                'left edge of the picture, the animal %s, the whole body %s, %s. The colours, markings and tail are the same as in '
+                '%s. %s' % (leading, stands.replace(' alone', ''), extent, BACKDROP, both, end))
     return (same + 'Turn this animal into a full-body view from directly behind: %s face the camera, the head and the body point the '
-            'same way, the animal %s, the whole body %s, %s. The colours, markings and tail are the same as in <Picture 2>. %s'
-            % (rear, stands.replace(' alone', ''), extent, BACKDROP, end))
+            'same way, the animal %s, the whole body %s, %s. The colours, markings and tail are the same as in %s. %s'
+            % (rear, stands.replace(' alone', ''), extent, BACKDROP, front, end))
+
+
+# A figure that is neither a person nor a real animal (a robot, a toy, a cartoon, an object with arms and legs). Nothing is said of a
+# face, hair, skin or shoulders, which make a person of it, nor of a photograph: the description says the style. Parts it may not have
+# (a screen, markings, accessories) are not listed either: the model draws what is listed.
+_NOT_A_PERSON = ('It is not a human being: all of it is made of what the description says, with no human skin or hair, and it wears nothing the '
+                 'description does not name. ')
+_LIKE_THE_ANIMAL = ('It is built like the animal it is named after, in one piece: that animal\'s own body, standing on its own feet, with no human torso, '
+                    'arms or hands. ')
+_NO_LEGS = ('It moves on what the description says in place of legs: its body sits right on that, with no legs and no feet. ')
+_OWN_BODY = ('It is a character of an animated film made of the very thing or animal the description names: that one shape is its head and its body '
+             'at once, the face is on the front of it, and any arms and legs are small and come straight out of it, in its own material and '
+             'colours. There is no human body under it, no human skin, and it wears nothing the description does not name. ')
+_IF_A_PERSON = ('If it looks like a person, it wears the clothes the description gives, or a complete outfit that suits it; if it is a thing or an animal, '
+                'that is the whole of its body, with no human body, and it wears nothing the description does not name. ')
+
+
+def figure_prompt(description, who, view, *, h3=False, one_picture=False):
+    """The prompt for one view of a figure; the languages and the numbered pictures are those of animal_prompt."""
+    end = 'The style of the picture is the same as in %s. One picture of one character, sharp focus.'
+    if view == 'front':
+        build = dict(animal=_LIKE_THE_ANIMAL, wheels=_NO_LEGS).get(cast_subject.build_of(description), '')
+        return ('%s. %sThis one character is alone in a neutral pose and faces the viewer, the whole of it from the top to the very bottom in the '
+                'frame, %s. One picture of one character.'
+                % (who, _IF_A_PERSON if cast_subject.may_look_human(description) else
+                   _OWN_BODY if cast_subject.figure_of(description) == cast_subject.THING else _NOT_A_PERSON + build, BACKDROP))
+    if view == 'face':
+        if h3:
+            return ('把<Picture 1>中的角色改成同一个角色的头部近景正面特写：头部占满画面的大部分，正对画面，与视线平齐。'
+                    '头部的形状、材质、颜色和表情都与<Picture 1>一致，不增加也不减少任何东西，画面风格也与<Picture 1>一致。背景是干净的浅灰色，细节清晰。')
+        return ('Image 1 shows the character. A tight close-up of the head of this character: the head fills most of the picture, facing the '
+                'viewer at eye level; its shape, material, colours and expression match image 1, with nothing added or taken away, and the style of '
+                'the picture is the same as image 1. On a plain light grey studio backdrop with soft even light, sharp focus. One picture of '
+                'one character.')
+    same = ('<Picture 1> is the full-body front view of this character. ' if one_picture else
+            '<Picture 1> is a close-up of the head of this character and <Picture 2> is the full-body front view of the same character. ')
+    front = '<Picture 1>' if one_picture else '<Picture 2>'
+    keep = ('The whole of it from the top to the very bottom is in the frame, %s. Its build, proportions, materials, colours and everything it '
+            'wears or carries are the same as in %s, with nothing added or taken away. ' % (BACKDROP, front)) + end % front
+    if view == 'side':
+        return same + ('Turn this character into a full-body side view: the head and the whole body turned 90 degrees to the left, its front pointing '
+                       'to the left edge of the picture. ') + keep
+    return same + ('Turn this character into a full-body view from directly behind: the back of the head and the back of the body face the viewer, '
+                   'the head and the body point the same way; its face, its chest and what is on them cannot be seen. ') + keep
 
 
 def photo_prompt(subject=cast_subject.PERSON):
     """Edit a user's photo (image 1) into the clean front picture of a card."""
+    if subject == cast_subject.FIGURE:
+        return ('Image 1 shows the character. Make it a clean reference picture: this one character in a neutral pose, facing the viewer, the whole of '
+                'it from the top to the very bottom in the frame, %s. Keep exactly the same character, build, materials, colours, clothes, '
+                'accessories and style as in image 1.' % BACKDROP)
     if subject != cast_subject.PERSON:
         stands, extent = _ANIMAL_BODY[subject][:2]
         return ('Image 1 shows the animal. Make it a clean reference photo: one real animal that %s, facing the camera, the whole '
@@ -162,7 +220,7 @@ def page_views(description, kind='character'):
 
     The page runs the pictures one by one so each shows when it is done; the prompts stay here, so a
     card made from a description and these pictures are made from the same words. Every row of a character names
-    its `subject` (cast_subject), the page's one judgement: for an animal the rows carry the animal's own prompts and
+    its `subject` (cast_subject), the page's one judgement: for an animal or a figure the rows carry its own prompts and
     the pictures each view is made from (`refs`), and the page's person checks (a face to find, a back to turn) do not
     apply; for a person the front row says what to wear when the description does not (`wear`)."""
     if not isinstance(description, str) or not description.strip():
@@ -182,7 +240,8 @@ def page_views(description, kind='character'):
         if subject != cast_subject.PERSON:
             row['refs'] = list(ANIMAL_REFS[row['view']])
             if row['view'] == 'face':
-                row['prompt_h3'] = animal_prompt(subject, card['description'], 'face', h3=True)
+                row['prompt_h3'] = (figure_prompt(card['description'], card['description'], 'face', h3=True) if subject == cast_subject.FIGURE else
+                                    animal_prompt(subject, card['description'], 'face', h3=True))
         elif row['view'] == 'front' and dress:
             row['wear'] = cast_subject.WEAR_SENTENCE.strip()
     return dict(views=rows, subject=subject)

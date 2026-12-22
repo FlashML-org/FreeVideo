@@ -2,7 +2,9 @@
 import hashlib
 import importlib.metadata
 import json
+import os
 from pathlib import Path
+import re
 import sys
 
 from .hardware import installed_backends
@@ -58,11 +60,38 @@ def view_root(environ=None):
 LINEAR_PROBES = ('linear', 'linear-int8')
 
 
-def needs_path_recheck(receipt, environ=None):
-    """Retry failed checks once after changing the installation or temporary view."""
-    return (not readiness(receipt['kernel_probes'])['ready']
-            and (receipt.get('view_root') != view_root(environ)
-                 or receipt.get('temp_root') != temp_root(environ)))
+def app_start(environ=None):
+    """Which start of the app this process works for: the app process that started it in the background, else itself."""
+    from .precompile import OWNER_ENV
+    from .processes import started_at
+    owner = (os.environ if environ is None else environ).get(OWNER_ENV) or ''
+    pid = int(owner) if owner.isdecimal() else os.getpid()
+    return '%d:%s' % (pid, started_at(pid))
+
+
+# How a traceback ends when a module or one of its libraries could not be loaded: Python's own errors, the
+# OSError of a library loaded by its path (ctypes, PyTorch), and the model code's own folders missing (paths.add_vdn).
+_LAST_ERROR = re.compile(r'^(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?:Error|Exception|Interrupt)\b.*$', re.MULTILINE)
+_IMPORT_ERROR = re.compile(r'(?:ModuleNotFoundError|ImportError)\b|OSError: .*(?:Error loading "|WinError 126\b|'
+                           r'cannot open shared object file)|RuntimeError: (?:VDN|Patched Diffusers) dependency is missing')
+
+
+def import_failed(row):
+    """A check that ended before any kernel ran, because an import or a library load failed."""
+    errors = _LAST_ERROR.findall(row.get('stderr_tail') or '') if row.get('status') != 'complete' else ()
+    return bool(errors) and _IMPORT_ERROR.match(errors[-1]) is not None
+
+
+def needs_recheck(receipt, environ=None):
+    """Retry failed checks once after changing the installation or temporary view, and once per start of the app
+    when they failed only because something could not be imported (the files may be there now) or were undecided."""
+    rows = receipt['kernel_probes']
+    if readiness(rows)['ready']:
+        return False
+    if receipt.get('view_root') != view_root(environ) or receipt.get('temp_root') != temp_root(environ):
+        return True
+    return (readiness([dict(row, status='complete') if import_failed(row) or undecided(row) else row for row in rows])['ready']
+            and receipt.get('app_start') != app_start(environ))
 
 
 def readiness(rows):
@@ -72,6 +101,69 @@ def readiness(rows):
                 int8_ready='linear-int8' in passed,
                 failed_optional_backends=[row['backend'] for row in rows
                                           if row.get('status') != 'complete' and row['backend'] != 'linear'])
+
+
+# A check that ended this way may say nothing about the kernel, and is repeated. One of these used to leave the kernel
+# out until the next version or driver.
+FULL = ('out of memory', 'winerror 1455', 'paging file is too small')   # another program had the card or the memory
+LATE = ('kernel probe exceeded',)                                       # a busy card, or a kernel that hangs
+NO_ANSWER = ('produced no valid result', 'could not start kernel probe')   # most often the kernel ended the process
+CHECKS_AT_MOST = 4   # of one version on one card and driver, while a check stays undecided
+
+
+def _ended(row, words):
+    return row.get('status') != 'complete' and any(word in str(row.get('error')).lower() for word in words)
+
+
+def undecided(row):
+    return _ended(row, FULL + LATE + NO_ANSWER)
+
+
+def stands(row, receipt):
+    """Whether a kernel that passed on this architecture with these packages stays in use after this check: yes when
+    memory ran out, for a few checks when time did, never when the check gave no answer (it may end a video too)."""
+    if row.get('passed_before') is not True:
+        return False
+    count = receipt.get('checks', 1)
+    return _ended(row, FULL) or _ended(row, LATE) and type(count) is int and count < CHECKS_AT_MOST
+
+
+def repeat_when_idle(receipt, environ=None):
+    """Whether the background repeats the checks: needs_recheck, or, once per start of the app and a few times in all,
+    a kernel left out by an undecided check, or one that used to pass."""
+    count = receipt.get('checks', 1)
+    return needs_recheck(receipt, environ) or (
+        type(count) is int and count < CHECKS_AT_MOST and receipt.get('app_start') != app_start(environ)
+        and any((undecided(row) or row.get('status') != 'complete' and row.get('passed_before') is True)
+                and (row['backend'] != 'sage2' or tuple(receipt['identity']['hardware']['capability']) in SAGE2_CAPABILITIES)
+                for row in receipt['kernel_probes']))
+
+
+def with_previous(result, discovered):
+    """Note in a new receipt what the saved one knows: which kernels were in use, and how often they were checked."""
+    saved = _saved_receipt()
+    try:
+        expected = json.loads(json.dumps(result['identity']))
+        if saved is None or not _comparable(saved, expected, discovered):
+            return result
+        passed = {row['backend'] for row in saved['kernel_probes'] if row.get('status') == 'complete' or stands(row, saved)}
+        for row in result['kernel_probes']:
+            if row['status'] != 'complete' and row['backend'] in passed:
+                row['passed_before'] = True
+        if saved['identity'] == expected:
+            result['checks'] = int(saved.get('checks', 1)) + 1
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass
+    return result
+
+
+def _comparable(saved, expected, discovered):
+    """The same architecture and packages: only the card, the driver or FreeVideo's own files may differ."""
+    identity = saved['identity']
+    return (all(identity['hardware'][key] == expected['hardware'][key] for key in ('system', 'capability', 'torch_version', 'cuda_version'))
+            and identity['packages'] == expected['packages']
+            and identity.get('fa4_overlay_sha256') == expected['fa4_overlay_sha256']
+            and set(saved['installed_attention_packages']) == set(discovered))
 
 
 def _saved_receipt():
@@ -123,8 +215,9 @@ def withheld_without_receipt(hardware, discovered, receipt=None, expected=None):
     machine, keeps the backend its checks chose before. Two kinds of backend
     are left out: one whose package has no kernels for this compute capability,
     and one whose last check failed on the same architecture with the same
-    packages (only the card, driver or FreeVideo's own files differ). Returns
-    {backend: reason}.
+    packages (only the card, driver or FreeVideo's own files differ). A check
+    that only ran out of memory, or out of time where the kernel passed before
+    (``stands``), is no such failure. Returns {backend: reason}.
     """
     withheld = {}
     capability = tuple(hardware.capability) if isinstance(hardware.capability, (tuple, list)) else None
@@ -132,16 +225,10 @@ def withheld_without_receipt(hardware, discovered, receipt=None, expected=None):
         withheld['sage2'] = 'no SageAttention 2 kernels for compute capability %s' % (
             '.'.join(map(str, capability)) if capability else 'unknown')
     try:
-        saved = receipt['identity']
-        expected = _expected_identity(hardware) if expected is None else expected
-        comparable = (all(saved['hardware'][key] == expected['hardware'][key]
-                          for key in ('system', 'capability', 'torch_version', 'cuda_version'))
-                      and saved['packages'] == expected['packages']
-                      and saved.get('fa4_overlay_sha256') == expected['fa4_overlay_sha256']
-                      and set(receipt['installed_attention_packages']) == discovered)
-        if comparable:
+        if _comparable(receipt, _expected_identity(hardware) if expected is None else expected, discovered):
             for row in receipt['kernel_probes']:
-                if isinstance(row, dict) and row.get('status') == 'error' and row.get('backend') in discovered:
+                if (isinstance(row, dict) and row.get('status') == 'error' and row.get('backend') in discovered
+                        and not stands(row, receipt) and not _ended(row, FULL)):
                     withheld.setdefault(row['backend'], 'failed its last check on this architecture with these packages')
     except (KeyError, TypeError, AttributeError):
         pass
@@ -173,9 +260,10 @@ def _checked_backends(hardware, *, discovered=None, probe_missing=True, evidence
     saved = _saved_receipt()
     expected = _expected_identity(hardware) if saved is not None else None
     receipt = None if saved is None else _matching(saved, expected, discovered)
-    if receipt is not None and probe_missing and needs_path_recheck(receipt):
+    if receipt is not None and probe_missing and needs_recheck(receipt):
         # They failed while the installation ran from another folder, and compilers take some
-        # paths only as that folder spells them. What passed is kept wherever it ran from.
+        # paths only as that folder spells them, or on an import or a full card at an earlier start.
+        # What passed is kept wherever it ran from.
         receipt = None
     if receipt is None:
         if not probe_missing:
@@ -185,7 +273,7 @@ def _checked_backends(hardware, *, discovered=None, probe_missing=True, evidence
             return discovered - set(withheld)
         from .doctor import doctor
         receipt = doctor(probe=True, hardware=hardware, backends=discovered, lease=lease)
-    checked = readiness(receipt['kernel_probes'])
+    checked = readiness([dict(row, status='complete') if stands(row, receipt) else row for row in receipt['kernel_probes']])
     if not checked['ready']:
         raise RuntimeError('GPU kernel checks did not find a working linear and attention path. '
                            'Run freevideo doctor --probe; details: ' + str(receipt_path()))

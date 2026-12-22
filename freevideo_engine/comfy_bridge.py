@@ -988,7 +988,7 @@ class WholeVideoProgress:
             rise = self.max_rise
             if self.remaining_source in ('measured', 'local'):
                 # Acceptance M2: with the time left measured on this run or read from this machine's own runs in this
-                # mode (CEO 12-18, 1% of the bar is 1% of the time: also runs in another state, whose stages are taken
+                # mode (1% of the bar is 1% of the time: also runs in another state, whose stages are taken
                 # as this request will run them; M2 had held those to 2 points a second, 12 points behind on a second
                 # 30 s run), the bar moves evenly with it and reaches the end when the
                 # time left does, so it never waits there and jumps to 100%; it still never passes the time-left
@@ -996,7 +996,7 @@ class WholeVideoProgress:
                 # its average pace (a measured time left that turns short while the bar is behind does not make it
                 # leap).
                 pace = PACE_RISE / max(elapsed + self.remaining_shown, 1.)
-                # 1% of the bar is 1% of the time (CEO 12-18): a bar that fell behind (an estimate that came down)
+                # 1% of the bar is 1% of the time: a bar that fell behind (an estimate that came down)
                 # catches up at up to the same PACE_RISE times its average pace, not only evenly to the end, so it is
                 # back with the time within seconds instead of trailing it until the end. Not while decoding: a
                 # decode's time left is read from a few chunks and often turns short, and the bar would run ahead of it.
@@ -1396,7 +1396,9 @@ def progress_message(event):
                 'device': event}
     if name == 'resource_retry':
         retry = event.get('retry') if isinstance(event.get('retry'), dict) else {}
-        return {'phase': 'recovery', 'label': 'Adjusting memory placement and retrying', 'retry': retry}
+        slept = 'goes_on' in retry and retry.get('slept') is True
+        return {'phase': 'recovery', 'label': 'Adjusting memory placement and retrying', 'retry': retry,
+                **({'route_note': SLEPT[retry['goes_on'] is True]} if slept else {})}
     labels = {'encoding_start': 'Encoding prompt', 'encoder_load_start': 'Loading text encoder',
               'encoder_cache_lookup': 'Checking text encoder cache',
               'encoder_cache_hit': 'Reusing text encoder',
@@ -1751,6 +1753,9 @@ def request_choice(fast_mode, base_steps, two_pass, refine_steps, step_cache, up
     return choice(dict(shown if isinstance(shown, dict) else {}, level=level or 'custom'))
 
 
+# The computer slept while the video was made, and it is made on: from its saved steps, or from the beginning.
+SLEPT = {True: 'slept_goes_on', False: 'slept_again'}
+
 RUN_FOLDER = re.compile(r'FreeVideo/\d{4}-\d\d-\d\d/[0-9a-f]{32}/video\.mp4')
 
 
@@ -2006,18 +2011,28 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     # installation's explicit caps, otherwise its live automatic policy.
     from .resource_settings import read as read_resources
     resources = read_resources(root, backend=machine.get('device_backend', 'cuda'))
-    # Text-only two-pass videos alone: media, adapters, continuations and upscales always start anew.
+    # A run of this same request that stopped is gone on with (stopped_run); a continuation and an upscale start anew, and
+    # so does a Mac, whose engine keeps its own steps within one run.
     request_identity = None
-    if (two_pass and not (force_regenerate or preview or upscale or work or continue_from is not None or fast_mode is not None)
-            and (export_inputs is None or getattr(export_inputs, 'text_only', False) is True)):
+    text_only = export_inputs is None or getattr(export_inputs, 'text_only', False) is True
+    goes_on = not (force_regenerate or preview or upscale or work or continue_from is not None
+                   or machine.get('device_backend') == 'mps')
+    def identified(**media):
         from .output_settings import command_option
+        from .result_cache import _file
         try:
-            request_identity = stopped_text.identity(source, prompt=prompt, width=width, height=height, seconds=seconds,
+            if region_edit is not None:
+                # The part to redraw by its content: the edit view cuts it out again for every press.
+                media['region'] = dict(region_edit, clip=_file(region_edit['clip'], content=True))
+            return stopped_text.identity(source, prompt=prompt, width=width, height=height, seconds=seconds,
                 frames=frames, seed=seed, base_steps=base_steps, refine_steps=refine_steps, step_cache=step_cache,
+                two_pass=bool(two_pass), fast_mode=fast_mode,
                 upscale_factor=upscale_factor, hide_tail=bool(hide_tail), allow_empty_prompt=allow_empty_prompt is True,
-                resources=resources, output=command_option(root), python=machine['python'], root=str(root))
-        except OSError:
-            pass
+                resources=resources, output=command_option(root), python=machine['python'], root=str(root), **media)
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+    if goes_on and text_only:
+        request_identity = identified()
     run = stopped_run(output_directory, resume_run) if resume_run else None
     if run is not None and (_finished(run / 'video.mp4') or not _same_request(run, prompt, seed, canvas)):
         # A finished work is never written into, nor handed back without the full request check (the saved-result
@@ -2341,6 +2356,20 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             send_progress({'label': 'Reused previous result', 'phase': 'complete',
                            'result_cache_hit': True})
             return reused
+        if goes_on and not text_only and extra.get('media') and not extra.get('conditioning'):
+            # Its media are here now: a stopped run of this same request hands over what it had finished.
+            from functools import partial
+            from .result_cache import _file, media_identity
+            identify_media = lambda check: identified(media=media_identity(extra, partial(_file, inspection=check)))
+            request_identity, _ = inspect_bounded(identify_media, interrupted=interrupted)
+            if request_identity:
+                # A run named to go on in its own folder has its files there already.
+                stopped = None if resuming else stopped_text.find(output_directory, request_identity)
+                if stopped is not None and stopped_text.take(stopped, run):
+                    command.append('--resume-run')
+                    state['resumed_from'] = stopped.name
+                state['request_identity'] = request_identity
+                save(run / 'comfy-request.json', state)
         from .sampling_assets import engine_task, prepare as prepare_sampling_assets
         def asset_progress(message):
             if progress:
@@ -2386,7 +2415,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 # A kept engine built for other settings is loaded again; one kept from a preload before this process
                 # knew any settings may serve these: either way the loaded event says, and until then it is not known.
                 # The fastest mode's engine is kept like the others now (its LoRA is part of the engine's key): two in
-                # a row on fv2 12-18 loaded in 0.1-0.3 s.
+                # a row on a test machine 12-18 loaded in 0.1-0.3 s.
                 kept = None
             whole_progress.configure(kept=kept)
         # One more run only when the first stopped on a prepared model's file or folder that was not found and those

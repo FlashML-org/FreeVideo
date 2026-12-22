@@ -81,10 +81,12 @@ def acquire(folder, retry=None):
             _refused[key] = (folder, str(held), retry if retry is not None else (previous[2] if previous else None))
             raise held from None
         _refused.pop(key, None)
-        # Who owns it, for the message the other process gives (the lock itself is what counts).
+        # Who owns it, for the message the other process gives (the lock itself is what counts). created: this very
+        # process, not a later one given its number (processes.started_at).
+        from .processes import started_at
         stream.seek(0)
         stream.truncate()
-        stream.write(json.dumps(dict(pid=os.getpid(), started=time.time())))
+        stream.write(json.dumps(dict(pid=os.getpid(), started=time.time(), created=started_at(os.getpid(), shared=True))))
         stream.flush()
         _held[key] = stream
         return True
@@ -105,6 +107,19 @@ def held_reason():
     """Why this process runs no chains because another one does, or None."""
     with _lock:
         return next((reason for _, reason, _ in _refused.values()), None)
+
+
+def holder():
+    """What the first folder another process holds says of it (pid, started), or {}."""
+    with _lock:
+        folder = next((folder for folder, _, _ in _refused.values()), None)
+    if folder is None:
+        return {}
+    try:
+        owner = json.loads(lock_path(folder).read_text(encoding='utf-8') or '{}')
+    except (OSError, ValueError):
+        return {}
+    return owner if isinstance(owner, dict) else {}
 
 
 def retry():

@@ -1,4 +1,4 @@
-// The one top bar of every view (the spec: design-jia-glass/work-glob/TOPBAR.md). Every view dialog builds its own
+// The one top bar of every view. Every view dialog builds its own
 // `.fv-header` with the logo, the view switch (view_navigation.js viewSwitch) and its entries; this module takes that
 // header over the moment it is in the page and rebuilds it to the same parts, in the same order, from the same code:
 //   [logo]            [the five view tabs, centred on the window]            [status · search | works phone version tutorial feedback settings]
@@ -71,7 +71,7 @@ function tip(element, name, use, key = '') {
     element.removeAttribute('title');
 }
 
-// ── The status capsule (TOPBAR.md §4; its state in topbar_state.js) ──
+// ── The status capsule (its state in topbar_state.js) ──
 // The AI assistant's tasks count with the others: a task row each, and the capsule's number.
 const agentTasks = createAgentTasks(api);
 const allJobs = () => [...jobs.list(), ...agentTasks.rows()];
@@ -156,7 +156,7 @@ function renderCapsule(capsule) {
     if (seen && (active > seen.active || finished > seen.finished)) bump(capsule);
     capsule.fvCapsule.seen = {active, finished};
     const {t} = capsule.fvCapsule, state = capsuleState(list, online, promptJob ? {...(notices || {}), prompt: promptJob} : notices);
-    // Machines speak for the capsule with no graphics card, during setup, or with two or more machines (Lane §2); a
+    // Machines speak for the capsule with no graphics card, during setup, or with two or more machines; a
     // description being written from a picture keeps the capsule while it runs.
     const machines = state.kind === 'off' || state.kind === 'prompt' ? null : machineCapsule(machineInput(), t, Date.now() / 1000, list.filter(row => row.status === 'running').length);
     const speaks = machines && !(state.kind === 'fail' && machines.kind !== 'machines') ? machines : null;
@@ -255,7 +255,7 @@ function pollMachine() {
     readMachine().then(() => syncCapsules(), () => {}).finally(() => { machineTimer = setTimeout(pollMachine, document.hidden ? 10000 : 2000); });
 }
 const startMachine = () => { if (!machineTimer) machineTimer = setTimeout(pollMachine, 0); };
-// The local graphics card's setup, written by the launcher and read through the engine (launcher-flow.md §4). An
+// The local graphics card's setup, written by the launcher and read through the engine. An
 // engine without the route (before the 0.7 launcher) answers 404: the card counts as enabled, as it always has.
 // This computer's setup comes with the engine's device list. Until the page is told the engine has it (watchLocalSetup)
 // nothing is asked, so a page on an engine without it logs no failed request.
@@ -311,7 +311,7 @@ function statusCapsule(t) {
         const line = machineLine(await readMachine(), t);
         capsule.dataset.fvTipUse = line ? `${use} · ${line}` : use;
     });
-    // One panel for what runs, what just happened and this computer (TOPBAR.md §4, glob §7), under the capsule.
+    // One panel for what runs, what just happened and this computer, under the capsule.
     // A press on the capsule while the panel is open closes it (the panel's own outside-press already did).
     capsule.addEventListener('pointerdown', () => { capsule.fvWasOpen = Boolean(activity?.isOpen() && activity.anchor === capsule); }, true);
     capsule.onclick = () => { if (hint) dropHint(); if (capsule.fvWasOpen) { capsule.fvWasOpen = false; activity?.close(); return; } toggleActivity(capsule, t); };
@@ -371,7 +371,7 @@ function buildActivity(t) {
     const body = el('div', 'fv-tb-act-b');
     const tasks = el('section', 'fv-tb-act-sec'), computer = el('section', 'fv-tb-act-sec'), notes = el('section', 'fv-tb-act-sec');
     const notesList = el('div', 'fv-tb-act-notes');
-    // Machines first, then what runs on them (Lane top-bar-design §1).
+    // Machines first, then what runs on them (top-bar-design §1).
     body.append(computer, tasks, notes);
     // 5 · Foot: what runs, how many wait, stop (confirmed in place) or resume the queue.
     const foot = el('div', 'fv-tb-act-f');
@@ -458,7 +458,7 @@ function buildActivity(t) {
         if (setup.progress != null && setup.state !== 'failed') { const bar = el('span', 'fv-tb-job-bar'); bar.style.setProperty('--p', String(Math.max(0, Math.min(1, setup.progress)))); line.append(bar); }
         if (!setup.report) return line;
         const wrap = el('div', 'fv-tb-setup-wrap'), report = el('div', 'fv-tb-setup-report');
-        report.append(el('p', '', t('Send the report to us and we will optimise for your device.', '把报告发给我们，我们会针对你的设备专门优化。')),
+        report.append(el('p', '', t('Send the report to us and we will optimize for your device.', '把报告发给我们，我们会针对你的设备专门优化。')),
             issueButton(t, () => ({where: ['Video model download', '视频模型下载'], message: setup.sub, kind: 'setup'})));
         wrap.append(line, report);
         return wrap;
@@ -563,7 +563,7 @@ function buildActivity(t) {
                 if (row.id === 'local' && machineState?.cards_missed) computer.append(cardsMissed());
             }
         }
-        // Server mode's line sits after the machines and before "+ Add device" (Lane §4).
+        // Server mode's line sits after the machines and before "+ Add device".
         if (section.serverMode) {
             const mode = el('button', 'fvm-link fvm-mode', section.serverMode.text); mode.type = 'button';
             mode.onclick = () => { close(); globalThis.dispatchEvent?.(new CustomEvent('freevideo-open-settings', {detail: {section: 'server-mode'}})); };
@@ -914,7 +914,7 @@ function fitLogo(header) {
     if (need <= room + 0.5) delete header.dataset.fvLogo;
 }
 
-// ── Fitting: from level 0 up, the first level whose right side fits its column (TOPBAR.md §3) ──
+// ── Fitting: from level 0 up, the first level whose right side fits its column ──
 const PHONE = 720;
 export function fitLevel(header) {
     const right = header.querySelector(':scope > .fv-tb-right'), brand = header.querySelector(':scope > .fv-tb-logo');

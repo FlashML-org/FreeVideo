@@ -1,0 +1,1 @@
+export{c as videoFromPicture}from"./creation-BO6JaL-a.js";

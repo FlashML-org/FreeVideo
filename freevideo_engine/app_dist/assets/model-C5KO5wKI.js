@@ -1,1 +1,0 @@
-import{jo as e}from"./creation-Dt4HGkct.js";var t=null,n=()=>t??=e({text:()=>``,setText:()=>void 0,scene:()=>({target:`video`})});async function r(){try{return(await n().readModel())?.ready!==!1}catch{return!0}}async function i(){return await n().download(),n().getState().model.info?.ready===!0}export{n,r,i as t};

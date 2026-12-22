@@ -100,7 +100,11 @@ class PageHost:
         self.files = PageFiles(self.web_root)
         self.version = version or web_version(manifest=self.files.manifest())
         self.routes = web.RouteTableDef()
-        self.app = web.Application(client_max_size=1 << 34, middlewares=[same_machine])
+        from . import service_work
+        taking = service_work.middleware()
+        self.taking = taking.state
+        self.app = web.Application(client_max_size=1 << 34, middlewares=[same_machine, taking])
+        self.app['page_host'] = self
         self.sockets = {}
         self.client_id = None
         self.loop = None
@@ -130,6 +134,8 @@ class PageHost:
 
         from . import engine_install_routes
         engine_install_routes.register(routes)
+        from . import service_work
+        service_work.add(routes, self, self.taking)
 
         @routes.get('/freevideo/service')
         async def service(request):

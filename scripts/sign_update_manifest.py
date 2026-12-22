@@ -25,7 +25,7 @@ def sign_manifest(path, private_key):
     value['signature'] = ed25519.sign(seed, signing_bytes(value)).hex()
     data = source.canonical(value)
     path.write_bytes(data)
-    path.with_suffix('.json.sha256').write_text(source.sha(data) + '\n', encoding='ascii')
+    path.with_suffix('.json.sha256').write_bytes(source.sha(data).encode('ascii') + b'\n')   # the same bytes on Windows too: 65
 
 
 UPDATE_DOMAIN = b'FreeVideo update manifest v1\x00'
@@ -36,7 +36,7 @@ def sign_update_manifest(path, private_key):
     raw = private_key.read_bytes()
     seed = raw if len(raw) == 32 else bytes.fromhex(raw.decode('ascii').strip())
     signature = ed25519.sign(seed, UPDATE_DOMAIN + path.read_bytes()).hex()
-    path.with_name(path.name + '.sig').write_text(signature + '\n', encoding='ascii')
+    path.with_name(path.name + '.sig').write_bytes(signature.encode('ascii') + b'\n')
 
 
 def main():

@@ -19,6 +19,8 @@ FILE = 'image-model.json'
 # Side of the square whose area each size tier asks for. H3 Image starts at 4 MP (2048 x 2048) and goes to 16 MP;
 # the same table as the picture page.
 H3_AREAS = {'standard': 2048, 'high': 4096}
+# Sampling steps of one H3 Image picture (h3_dit.SIGMAS has one point more than this).
+H3_STEPS = 6
 # MOSS-Image: side of the square whose area each tier asks for (1 MP, 4 MP).
 MOSS_AREAS = {'standard': 1024, 'high': 2048}
 # Qwen-Image takes no tier by name: 1 MP.

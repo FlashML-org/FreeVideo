@@ -173,6 +173,26 @@ def _tree(path, *, code=False, inspection=None):
     return rows
 
 
+def media_identity(extra, file=_file):
+    """The request's own media and adapters by their content, wherever this run keeps its copies of them."""
+    media = dict(extra.get('media') or {})
+    for name in ('first', 'last'):
+        if media.get(name):
+            media[name] = file(media[name], content=True)
+    if media.get('middle'):
+        media['middle'] = [{'frame': row['frame'], 'sha256': file(row['path'], content=True)} for row in media['middle']]
+    for name in ('references', 'loras'):
+        media[name] = [{**{k: v for k, v in row.items() if k != 'path'},
+                        'sha256': file(row['path'], content=True)} for row in media.get(name, [])]
+    for row in media.get('references', []):
+        if row.get('use') == 'reference':
+            row.pop('use')
+        if row.get('original_audio'):
+            from .original_audio import identity
+            row['original_audio'] = identity(row['original_audio'])
+    return media
+
+
 def request_key(prompt, seed, canvas, sampling_plan, extra, machine, resources, source, environment, *, inspection=None):
     """Fail closed to ordinary generation if an installation cannot be identified.
 
@@ -234,21 +254,7 @@ def request_key(prompt, seed, canvas, sampling_plan, extra, machine, resources, 
             inspection.check()
             inspection.phase = 'inputs'
         input_started = time.monotonic()
-        media = dict(extra.get('media') or {})
-        for name in ('first', 'last'):
-            if media.get(name):
-                media[name] = file(media[name], content=True)
-        if media.get('middle'):
-            media['middle'] = [{'frame': row['frame'], 'sha256': file(row['path'], content=True)} for row in media['middle']]
-        for name in ('references', 'loras'):
-            media[name] = [{**{k: v for k, v in row.items() if k != 'path'},
-                            'sha256': file(row['path'], content=True)} for row in media.get(name, [])]
-        for row in media.get('references', []):
-            if row.get('use') == 'reference':
-                row.pop('use')
-            if row.get('original_audio'):
-                from .original_audio import identity
-                row['original_audio'] = identity(row['original_audio'])
+        media = media_identity(extra, file)
         conditioning = file(extra['conditioning'], content=True) if extra.get('conditioning') else None
         if inspection:
             inspection.phases['inputs'] = time.monotonic() - input_started

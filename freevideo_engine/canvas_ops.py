@@ -783,6 +783,15 @@ class CanvasOps:
         except ValueError as error:
             raise self._run_error(error, canvas, base_revision) from None
 
+    def run_again(self, canvas, key, *, by):
+        """The answer of the run this key already made; refused once its cards would be made from something else."""
+        try:
+            return self._need_runner().run(canvas, [], 'card', key, by=by)
+        except CanvasError:
+            raise
+        except ValueError as error:
+            raise self._run_error(error, canvas, None) from None
+
     def _run_edit(self, canvas, base_revision, key, cards, words, by):
         """Change the pictures `cards` show as `words` say: a picture card gets a new version; a photo the user brought
         (a media card) stays as it is, and a new picture card linked from it is made beside it, in its shape. The new
@@ -860,6 +869,8 @@ class CanvasOps:
             revision = fields.get('revision')
             return self._with_changes(CanvasError('stale_revision', 'The canvas changed since it was planned.',
                                                   revision=revision), canvas, base_revision)
+        if code == 'idempotency_conflict':
+            return CanvasError(code, str(error))
         if code == 'not_ready':
             return CanvasError('not_ready', 'Cards cannot be run in this installation yet.')
         if code == 'busy':

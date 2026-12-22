@@ -274,7 +274,8 @@ def run(machine, *, environment=None, timeout=TIMEOUT_SECONDS, background=False,
     if (identity is not None and previous.get('success') and previous.get('identity') == identity
             and previous.get('requested') == json.loads(json.dumps(shapes))
             and previous.get('inputs') == receipt['inputs']
-            and previous.get('caches') == receipt['caches'] and marked(receipt['caches'], previous.get('started'))):
+            and previous.get('caches') == receipt['caches'] and marked(receipt['caches'], previous.get('started'))
+            and not kernels_to_check_again(hardware, environment)):
         # Same code, packages, GPU, request shapes, plan inputs and compiler
         # caches, which still hold what that run wrote: nothing to compile.
         record(root, 'complete', shapes=previous.get('shapes'))
@@ -356,13 +357,23 @@ def plan_lengths(machine, shape, history, identity):
     return list(groups.values())
 
 
+def kernels_to_check_again(hardware, environment):
+    """Whether a kernel check of this card should be repeated although nothing changed (kernel_capabilities.repeat_when_idle)."""
+    from .kernel_capabilities import matching_receipt, repeat_when_idle
+    try:
+        receipt = matching_receipt(hardware)
+        return receipt is not None and repeat_when_idle(receipt, environment)
+    except Exception:
+        return False
+
+
 def check_kernels(hardware, machine, environment, room):
     """Run the GPU kernel checks when theirs no longer match this GPU, driver and packages.
 
     In the background they run in a child this process watches like a worker
     and stops when the room is needed; an interrupted check publishes no receipt.
     """
-    from .kernel_capabilities import available_backends, matching_receipt, needs_path_recheck
+    from .kernel_capabilities import available_backends, matching_receipt, repeat_when_idle
     from .triton_compat import own_temporary_environment, temporary_environment
     own_temporary_environment(machine['root'])
     environment = temporary_environment(machine['root'], environment)
@@ -370,7 +381,7 @@ def check_kernels(hardware, machine, environment, room):
         available_backends(hardware)
         return
     receipt = matching_receipt(hardware)
-    if receipt is not None and not needs_path_recheck(receipt, environment):
+    if receipt is not None and not repeat_when_idle(receipt, environment):
         return
     # A forced stop skips the cleanup below; an hour-old folder is no live check.
     for stale in Path(tempfile.gettempdir()).glob('freevideo-kernel-checks-*'):

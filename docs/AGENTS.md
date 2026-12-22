@@ -6,8 +6,10 @@
 
 FreeVideo can be driven by AI agents: generate shots, chain them, look at the
 results, ask a local vision-language model about them, edit images and join
-clips into a finished sequence. Everything runs on your own GPU through the same
-ComfyUI that serves the creative workspace, and agent requests share its queue.
+clips into a finished sequence. Videos are generated on your own GPU through the
+same ComfyUI that serves the creative workspace, and agent requests share its
+queue. Your messages and the images your assistant views are sent to the service
+that assistant uses.
 
 There are three ways in, all backed by the same API:
 

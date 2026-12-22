@@ -496,7 +496,7 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False):
     """Public bootstrap text contains locations and commands, never credential values."""
     import json
     from pathlib import Path
-    from .mcp import ARGUMENTS, ARGUMENTS_ZH, client_config
+    from .mcp import ARGUMENTS, ARGUMENTS_ZH, SCRIPTS, SCRIPTS_ZH, client_config
     from .schema import PREFIX, contracts
     lang = lang or page_language() or installation_language(root)
     zh = lang == 'zh'
@@ -537,6 +537,7 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False):
                        '也不要写入其他文件。' if zh else
                        'Read the token file and put its contents in the Authorization: Bearer header. '
                        'Do not print it, show it to the user, or write it to another file.',
+        scripts=SCRIPTS_ZH if zh else SCRIPTS,
         arguments=ARGUMENTS_ZH if zh else ARGUMENTS,
         session='新配置的工具通常要到下一个会话才能用；当前会话请直接使用本机 HTTP 接口。' if zh else
                 'Newly configured tools are usually unavailable in the current session. Use this local HTTP '
@@ -627,7 +628,7 @@ def connection_text(value):
     return '\n'.join([
         '连接这台电脑上的 FreeVideo' if zh else 'Connect to FreeVideo on this computer',
         value['api'], '', value['listen'], '', value['authentication'],
-        ('令牌文件：' if zh else 'Token file: ') + value['token_file'], '', 'Claude Code:', value['claude_code'], '',
+        ('令牌文件：' if zh else 'Token file: ') + value['token_file'], '', value['scripts'], '', 'Claude Code:', value['claude_code'], '',
         'Codex:', value['codex'], '', '其他 MCP 客户端：' if zh else 'Other MCP clients:',
         json.dumps(value['mcp_json'], indent=2), '',
         value['session'], '', value['arguments'], '', '本机 HTTP（Python）：' if zh else 'Local HTTP (Python):', value['http_example'], '',

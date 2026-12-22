@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-// The interface language key (review/i18n/language-switch.md, direction A): a globe, the shown language's own name and an
+// The interface language key: a globe, the shown language's own name and an
 // arrow; it opens a self-drawn list whose first item follows the system, then every language there is by its own name.
 // The current choice is ticked. Up and down move, Enter chooses, Esc and a press outside close; typing finds a language
 // (in the search box when there are more than ten, else by jumping to the first name that starts with what was typed).

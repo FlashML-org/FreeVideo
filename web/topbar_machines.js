@@ -1,6 +1,6 @@
-// The top bar's machines (Lane top-bar-design.md, 11-21): this computer, connected servers, and what the status capsule
+// The top bar's machines: this computer, connected servers, and what the status capsule
 // says about them, apart from the page (tests/topbar_machines.mjs drives it). The panel draws these rows; nothing here
-// reads the network. Local graphics-card setup comes from the launcher's progress file (launcher-flow.md §4).
+// reads the network. Local graphics-card setup comes from the launcher's progress file.
 import { t0 } from './topbar_state.js';
 
 // The launcher writes the setup progress at least every few seconds while it works; past this the launcher has gone.
@@ -28,7 +28,7 @@ export function setupPercent(setup) {
     return total > 0 ? clamp(100 * (Number(setup.bytes_done) || 0) / total) : 0;
 }
 
-// One sentence per error code, with its numbers; never a bare "failed" (Lane §3).
+// One sentence per error code, with its numbers; never a bare "failed".
 export function setupErrorText(error, t = t0) {
     const code = error?.code || 'other';
     if (code === 'disk_full') {
@@ -43,7 +43,7 @@ export function setupErrorText(error, t = t0) {
     return said ? t('Setup did not finish: {reason}', '准备未完成：{reason}', {reason: said}) : t('Setup did not finish', '准备未完成');
 }
 
-// What a machine can make, first on its second line (Lane §3): null when the engine has not said (rows stay as today).
+// What a machine can make, first on its second line: null when the engine has not said (rows stay as today).
 export function capsText(caps, t = t0) {
     if (!caps) return null;
     const {video, image} = capsOf(caps);
@@ -61,7 +61,7 @@ export function busyText(machine = {}, t = t0) {
     return t('Idle', '空闲');
 }
 
-// A queued task's place (Lane §5): "2nd · starts in about 3 min"; with no estimate, the place alone.
+// A queued task's place: "2nd · starts in about 3 min"; with no estimate, the place alone.
 export function queueText(position, etaS, t = t0) {
     const n = Math.max(1, Math.round(Number(position) || 1));
     const place = t('#{place} in line', '第 {place} 位', {place: n});
@@ -80,7 +80,7 @@ export function localRow(local = {}, t = t0, nowS) {
     // No usable card: no button on the row; "+ Add device" below becomes the primary button (machineSection).
     if (!gpu) return {id: 'local', title: name, sub: t('No usable graphics card', '没有可用显卡'), dot: 'off'};
     if (local.enabled) {
-        // Capabilities, then how busy; no video memory or temperature on the row (Lane §3).
+        // Capabilities, then how busy; no video memory or temperature on the row.
         const sub = [capsText(local.caps, t), busyText(local, t)].filter(Boolean).join(' · ');
         return {...base, sub, dot: 'on', expandable: true, menu: ['models', 'lora']};
     }
@@ -108,7 +108,7 @@ export function localRow(local = {}, t = t0, nowS) {
 // (kind 'own'). A missing or unknown kind is treated as someone else's.
 const isOwnDevice = server => server?.kind === 'own';
 
-// A ready server's second line (Lane 11-21 §3): what it can make, its video-memory tier, then how many run and wait on
+// A ready server's second line: what it can make, its video-memory tier, then how many run and wait on
 // the user's own device. With nothing known it says Ready.
 function readySub(server, t) {
     const tier = Number(server.vram) > 0 ? `${gib(server.vram)} GB` : null;
@@ -116,7 +116,7 @@ function readySub(server, t) {
     return [capsText(server.caps, t), tier, own].filter(Boolean).join(' · ') || t('Ready', '就绪');
 }
 
-// When a new task would start on a server: "Idle" or "Queued · starts in about 3 min" (Lane §6); null when unknown.
+// When a new task would start on a server: "Idle" or "Queued · starts in about 3 min"; null when unknown.
 export function startText(server, t = t0) {
     const eta = Number(server.start_eta_s);
     if (Number.isFinite(eta) && server.start_eta_s != null) return eta > 30 ? t('Queued · about {count} min', '排队中 · 约 {count} 分钟', {count: Math.max(1, Math.round(eta / 60))}) : t('Idle', '空闲');
@@ -124,7 +124,7 @@ export function startText(server, t = t0) {
     return null;
 }
 
-// A server's name before the user gives one (Lane §3, pending Parker): the login address for SSH, else "Machine n".
+// A server's name before the user gives one (pending): the login address for SSH, else "Machine n".
 export function serverDefaultName(server = {}, t = t0) {
     if (server.via === 'ssh' && server.address) return String(server.address);
     const n = Math.max(1, Number(server.n) || 1);
@@ -145,7 +145,7 @@ export function serverRow(server, t = t0) {
         lost: [t('Connection lost', '连接中断'), 'warn'],
     };
     const [sub, dot, bar] = states[server.state] || states.connecting;
-    // Rename edits the client's own name for the server, kept on this computer (Sloane 13.1, Lane §3); this computer's
+    // Rename edits the client's own name for the server, kept on this computer (13.1); this computer's
     // row has no rename.
     const row = {id: `server:${server.id}`, title: server.name || serverDefaultName(server, t), sub, dot, expandable: true, menu: ['models', 'lora', 'rename', 'disconnect', 'delete']};
     if (bar) row.progress = percent / 100;
@@ -153,7 +153,7 @@ export function serverRow(server, t = t0) {
     return row;
 }
 
-// Everything the machine list shows (CEO 11-21, plan-070 "CEO 已定的方向"): this computer first, then each server; then
+// Everything the machine list shows: this computer first, then each server; then
 // "+ Add device", always; before it, only while this computer is in server mode, one line that leads to Settings.
 // There is no "share" row. input: {local, servers, serverMode: {on, busy}}. A server's running/queued are this
 // client's own tasks only (two-way privacy): the server never tells one client about another.
@@ -162,7 +162,7 @@ export function machineSection(input = {}, t = t0, nowS) {
     const local = localRow(input.local, t, nowS);
     if (input.local?.caps) local.caps = capsOf(input.local.caps);
     const rows = [local, ...servers.map(server => ({...serverRow(server, t), ...(server.caps ? {caps: capsOf(server.caps)} : {})}))];
-    // Two-way privacy (CEO 11-21): the line says only whether the card is busy, never who is connected or what waits.
+    // Two-way privacy: the line says only whether the card is busy, never who is connected or what waits.
     const mode = input.serverMode;
     const serverMode = !mode?.on ? null : {action: 'settings', text: mode.busy
         ? t('Server mode · graphics card running', '服务器模式 · 显卡运行中')
@@ -185,7 +185,7 @@ export function localReadings(state = {}, t = t0) {
 }
 
 // The panel as it has always been (This computer and its readings): no other device, and no setup of the local card to
-// show. Parker 11-24: someone using only this computer sees nothing new but "+ Add device".
+// show. 11-24: someone using only this computer sees nothing new but "+ Add device".
 export function plainComputer(input = {}, nowS) {
     if (input.servers?.length) return false;
     if (!input.known) return true;
@@ -232,7 +232,7 @@ export function usableMachines(input = {}) {
     return list;
 }
 
-// What the capsule says when machines decide it (Lane §2); null leaves the capsule as it is today (one machine: Ready
+// What the capsule says when machines decide it; null leaves the capsule as it is today (one machine: Ready
 // or the running percentage). base: capsuleState's kind, so running work on a single machine keeps its percentage.
 export function machineCapsule(input = {}, t = t0, nowS, running = 0) {
     const local = input.local || {}, servers = input.servers || [];
@@ -259,7 +259,7 @@ export function deviceChoices(input = {}, fits = () => true, t = t0) {
     return fitting.length < 2 ? null : choiceRows(fitting, t);
 }
 
-// Where a new request goes (Lane §6.2, Parker 11-24). remembered: {id, name} of the user's last choice, or null.
+// Where a new request goes. remembered: {id, name} of the user's last choice, or null.
 // A choice that no longer fits falls back to this computer and never to another remote device: work goes to a machine
 // of someone's choosing only. With this computer unavailable too, nothing is chosen for the user and Generate waits.
 // Returns {id, blocked, moved, notice, choices}: `moved` when the choice became this computer (keep that as the choice,
@@ -281,7 +281,7 @@ export function resolveDevice(input = {}, fits = () => true, remembered = null, 
     return answer(null, fitting.length ? t('Choose a device under Run on.', '请在“运行设备”中选择设备。') : '');
 }
 
-// The Generate key's second line when there is a choice of device (Parker 11-24, Iris §6.6). When name and time do not
+// The Generate key's second line when there is a choice of device (§6.6). When name and time do not
 // fit together, this computer keeps the time; any other device keeps its name, cut if it must be, with the time in the
 // key's hover card. So a key without a name is always this computer: work never goes elsewhere unseen.
 export function deviceKeyLine({id, name, time = ''}, together = true) {

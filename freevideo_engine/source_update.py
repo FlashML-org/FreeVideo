@@ -140,6 +140,8 @@ def prepared(candidate, home):
         if not re.fullmatch(r'\d+\.\d+\.\d+-[0-9a-f]{16}', name):
             raise ValueError('Invalid overlay name')
         folder = source.io_path(home) / 'overlay' / name
+        if made_for(folder) != base['base']:
+            return None  # whole, for another executable: that one still opens it (update_rollback.launch_row)
         value = source.validate_overlay(folder, base)
         if (receipt['identity'] != value['identity'] or
                 not same_build(value['build'], candidate)):
@@ -149,6 +151,30 @@ def prepared(candidate, home):
     except (OSError, ValueError, KeyError, TypeError):
         path.unlink(missing_ok=True)
         raise update.DownloadedLauncherUnavailable('Prepared source changed; download again') from None
+
+
+def made_for(folder):
+    """The base an applied update was made for: only an executable with that base can open it."""
+    return source.manifest(source.read_json(source.io_path(folder) / 'receipt.json')['manifest'])['base']
+
+
+def intact(folder, count):
+    """An applied update made for another executable, checked as far as it can be here: its signed receipt, each file it
+    brought and that all `count` of them are there. Its executable checks it again when it starts, but would then go on
+    without the update, as an older version."""
+    folder = source.io_path(folder)
+    try:
+        receipt = source.read_json(folder / 'receipt.json')
+        value = source.manifest(receipt['manifest'])
+        if (receipt['sha256'] != source.sha(source.canonical(value)) or folder.name != source.overlay_name(value)
+                or not signed(value)):
+            return False
+        files = [path for path in (folder / 'files').rglob('*') if not path.is_dir()]
+        for path in files:
+            source.verify_file(path, value['files'][path.relative_to(folder / 'files').as_posix()])
+        return len(files) == count
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def cleanup(home, keep):
@@ -222,8 +248,9 @@ def launch(candidate, home, folder, *, token='', popen=None):
             source.atomic_json(executable_receipt, old_executable)
         raise
     try:
-        cleanup(home, set(entries))
-    except OSError:
+        from . import update_rollback
+        cleanup(home, set(entries) | update_rollback.overlays(home, candidate))
+    except (OSError, ValueError, KeyError, TypeError):
         pass
     return process
 

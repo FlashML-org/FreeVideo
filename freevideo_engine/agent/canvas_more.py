@@ -186,7 +186,7 @@ def replay_of(ops, canvas, document, key, by):
     asked = [c for c, row in document['cards'].items() if row['type'] == 'join' and ops.joins.asked(canvas, [c], key)]
     if not earlier and not asked:
         return None
-    base = runner.run(canvas, [], 'card', key, by=by) if earlier else dict(revision=ops.store.get(canvas)['revision'], runs=[], skipped=[])
+    base = ops.run_again(canvas, key, by=by) if earlier else dict(revision=ops.store.get(canvas)['revision'], runs=[], skipped=[])
     return dict(base, joins=[ops.joins.start(canvas, card, key, by=by) for card in asked]) if asked else base
 
 

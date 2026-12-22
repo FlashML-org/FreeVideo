@@ -636,7 +636,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             case 'projects': return t('The list of edits could not be loaded. Try again; if it still fails, choose "Report a problem".', '剪辑列表未能加载。请重试；仍然失败时，请点击“提交问题”。');
             case 'init': return t('The editor could not finish starting. Try again; if it still fails, choose "Report a problem".', '剪辑页未能完成启动。请重试；仍然失败时，请点击“提交问题”。');
             case 'components': return t('Some editor features could not be loaded. Try again; if it still fails, choose "Report a problem".', '剪辑页的部分功能未能加载。请重试；仍然失败时，请点击“提交问题”。');
-            case 'cancel-export': return t('The export could not be cancelled. Try again; if it still fails, choose "Report a problem".', '未能取消导出。请重试；仍然失败时，请点击“提交问题”。');
+            case 'cancel-export': return t('The export could not be canceled. Try again; if it still fails, choose "Report a problem".', '未能取消导出。请重试；仍然失败时，请点击“提交问题”。');
             case 'frame': return t('The current frame could not be saved. Try again; if it still fails, choose "Report a problem".', '未能保存当前画面。请重试；仍然失败时，请点击“提交问题”。');
             case 'stems': return t('The voice and music could not be separated. Try again; if it still fails, choose "Report a problem".', '未能分离人声和伴奏。请重试；仍然失败时，请点击“提交问题”。');
             case 'insert': return t('The clip could not be inserted. Try again; if it still fails, choose "Report a problem".', '未能插入片段。请重试；仍然失败时，请点击“提交问题”。');
@@ -2091,7 +2091,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
                     : value.reason === 'unreadable' ? t('Export failed: a source file cannot be read. Import it again from the library.', '导出时出错：有素材无法读取，请在素材库重新导入。')
                     : t('Export failed. Try again.', '导出时出错，请重试。'), EXPORT_ISSUE, failureKind('export', value));
             }
-            if (value.state === 'cancelled') notify(t('Export cancelled. No unfinished file is kept.', '已取消导出，没有留下不完整的文件。'));
+            if (value.state === 'cancelled') notify(t('Export canceled. No unfinished file is kept.', '已取消导出，没有留下不完整的文件。'));
             window.FreeVideoNotifyTaskDone?.({kind: 'export', id: value.id, ok: value.state === 'done'});
         }
         return running;

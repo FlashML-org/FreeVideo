@@ -248,9 +248,10 @@ def assemble(clips, out, *, transition='cut', transition_seconds=.5, width=None,
             progress(dict(done=written, total=total))
     try:
         with av.open(str(temporary), 'w', format='mp4', options={'movflags': 'faststart'}) as writer:
-            stream = video_threads.pin(writer.add_stream('libx264', rate=FPS))
+            stream = writer.add_stream('libx264', rate=FPS)
             stream.width, stream.height, stream.pix_fmt = width, height, 'yuv420p'
             stream.options = dict(VIDEO_OPTIONS)
+            video_threads.pin(stream)      # after the options: it adds to them
             sound = _Audio(writer, rate) if rate else None
             if progress:
                 progress(dict(done=0, total=total))

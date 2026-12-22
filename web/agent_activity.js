@@ -98,7 +98,7 @@ function status(job, t) {
     if (job.status === 'queued') return job.progress?.queue_position
         ? t('In queue · #{queue_position}', '排队 · 第 {queue_position} 位', { queue_position: job.progress.queue_position }) : t('Queued', '排队中');
     if (job.status === 'waiting') return job.waiting_for ? t('Waiting for earlier tasks', '等待前面的任务') : t('Waiting for the GPU', '等待显卡');
-    return {succeeded: t('Done', '已完成'), failed: t('Failed', '失败'), cancelled: t('Cancelled', '已取消')}[job.status] || job.status;
+    return {succeeded: t('Done', '已完成'), failed: t('Failed', '失败'), cancelled: t('Canceled', '已取消')}[job.status] || job.status;
 }
 export function title(job, t) {
     const name = NAMES[job.kind] || NAMES.generate;

@@ -819,7 +819,7 @@ async function openImageEditorNow({source = null, name = source || '', target = 
     }
     // Sketch sizes (a dot drawn at each size) and colours (black, grey, white and a few strong ones).
     const SKETCH_SIZES = {brush: [.004, .01, .02, .04], eraser: [.01, .025, .05, .1]};
-    const SKETCH_COLORS = [['#111111', t('Black', '黑')], ['#808080', t('Grey', '灰')], ['#ffffff', t('White', '白')], ['#e5484d', t('Red', '红')],
+    const SKETCH_COLORS = [['#111111', t('Black', '黑')], ['#808080', t('Gray', '灰')], ['#ffffff', t('White', '白')], ['#e5484d', t('Red', '红')],
         ['#f5a524', t('Yellow', '黄')], ['#30a46c', t('Green', '绿')], ['#3e63dd', t('Blue', '蓝')]];
     // The size nearest to a value, so a shape made at any width still lights one of the four.
     const nearest = (value, sizes) => sizes.reduce((a, b) => Math.abs(b - value) < Math.abs(a - value) ? b : a);
@@ -837,7 +837,7 @@ async function openImageEditorNow({source = null, name = source || '', target = 
         return group;
     }
     function sketchColors(value, onPick) {
-        const group = el('div', null, 'fv-ie-sketch-colors'); group.setAttribute('role', 'radiogroup'); group.setAttribute('aria-label', t('Colour', '颜色'));
+        const group = el('div', null, 'fv-ie-sketch-colors'); group.setAttribute('role', 'radiogroup'); group.setAttribute('aria-label', t('Color', '颜色'));
         for (const [color, word] of SKETCH_COLORS) {
             const b = el('button', null, 'fv-ie-sketch-color'); b.type = 'button'; b.style.setProperty('--swatch', color);
             const on = String(value || '').toLowerCase() === color; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(on)); b.setAttribute('aria-label', word);

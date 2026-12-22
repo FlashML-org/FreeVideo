@@ -531,7 +531,7 @@ def setup_command_failure(label, log, exit_code, report=None):
     lost = lost_downloads(log.parent / 'network.jsonl')
     if lost:
         # What the step needed could not be fetched: the network was gone. Said first, so the card names the network
-        # (the 'download' guidance: check the network, then retry) and not what failed because of it (A9, walker-b 12-18).
+        # (the 'download' guidance: check the network, then retry) and not what failed because of it (A9).
         lines.insert(1, 'Every download source failed for %s: Could not resolve host or connect; the network was unavailable'
                      % ', '.join(lost[:3]))
     lines.append('Retained step log: ' + str(log))

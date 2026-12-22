@@ -49,6 +49,10 @@ def completed_sampling(metrics):
     if phase == 'sample_finalize' and metrics.get('sampling_checkpoint_complete') is not True:
         return False
     config, steps = metrics.get('config'), metrics.get('step_seconds')
+    if isinstance(config, dict) and config.get('fast_tier'):
+        # The fastest mode draws its pixels from its last step's features, which are not kept: the saved latents alone
+        # would go through another decoder. Its last step is made again instead, from the saved one before it.
+        return False
     from .two_pass import steps as expected_steps
     try:
         total = expected_steps(metrics.get('sampling_plan')) * len(_sound_starts(metrics))
@@ -136,7 +140,14 @@ def same_identity(left, right):
     kept in the previous version) differs from today's plan of the same request
     only by that key; every field that decides the math is still compared.
     """
-    return _without_staged(left) == _without_staged(right)
+    return _portable(_without_staged(left)) == _portable(_without_staged(right))
+
+
+def _portable(value):
+    """The conditioning is named by its content: the same file in another run's folder is the same."""
+    if isinstance(value, dict) and value.get('conditioning_sha256'):
+        return {key: item for key, item in value.items() if key != 'conditioning'}
+    return value
 
 
 def same_canvas(saved, canvas):
@@ -280,6 +291,7 @@ def step_identity(request, first_options=None):
     compute options this pass was given on top of the engine's."""
     result = sampling_provenance(request)
     result.pop('decoder_math', None)
+    result.pop('conditioning', None)   # where it lies; its content is in conditioning_sha256
     return dict(result, scope='first-pass-steps', first_pass_compute=dict(first_options or {}))
 
 

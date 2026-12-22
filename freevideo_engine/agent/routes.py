@@ -35,6 +35,8 @@ PREFIX = '/freevideo/agent/v1'
 from .whitebox import MAX_VIDEO_BYTES as MAX_WHITEBOX_VIDEO
 from . import whitebox_pick
 from .whitebox_presets import PRESETS, preset as whitebox_preset
+# Answered while another FreeVideo holds the tasks: the page's session, and closing that other one.
+WITHOUT_TASKS = ('/freevideo/agent/session', '/freevideo/agent/connect/other')
 # What an empty wait tells the agent: the conversation is open for as long as the user keeps the page.
 # Words that arrived while the assistant worked come with the answer to what it was doing, and are read with it.
 SAID_MEANWHILE = ('The user said something new while you worked (inbox): read it now, it may change what you are doing. '
@@ -675,7 +677,7 @@ def register():
                 if definition is None:
                     raise JobError('method_not_allowed' if any(p == suffix for _, p in contracts) else 'not_found', 'No contract')
                 access.check(request, local=definition.get('local', False), lan=definition.get('lan', False))
-                if suffix:
+                if suffix and suffix not in WITHOUT_TASKS:
                     # Another FreeVideo process owns the job store: 503 with the reason and the next step.
                     await asyncio.to_thread(jobs.require_owner)
                 if definition.get('auth') is False and definition.get('local') and method not in ('GET', 'HEAD'):
@@ -825,6 +827,13 @@ def register():
         if store is None or client is None or suffix.startswith(SESSION_FREE):
             return None
         write = method not in ('GET', 'HEAD')
+        # A confirmation approves exactly this operation; a new idempotency ref is the same operation.
+        value = request.get(body_key)
+        ref = value.get('ref') if isinstance(value, dict) else None
+        ref = ref or request.headers.get('Idempotency-Key')
+        value = {k: v for k, v in value.items() if k != 'ref'} if isinstance(value, dict) else value
+        digest = hashlib.sha256(json.dumps([method, suffix, dict(request.match_info), value], sort_keys=True,
+                                           separators=(',', ':'), ensure_ascii=False).encode('utf-8')).hexdigest()
         def attach():
             sid = request.headers.get('X-FreeVideo-Session', '').strip()
             if suffix == '/inbox' and sid and not store.known(sid):
@@ -844,7 +853,7 @@ def register():
             if not write:
                 return None
             if not suffix.endswith('/cancel'):
-                unheard = store.stop_unheard(sid, client)
+                unheard = store.stop_refuses(sid, client, (digest, ref) if ref else None)
                 if store.stopped(sid):
                     raise JobError('stopped_by_user', 'The user stopped this session')
                 if unheard:
@@ -861,11 +870,6 @@ def register():
         sid = await asyncio.to_thread(attach)
         if sid is None:
             return None
-        # A confirmation approves exactly this operation; a new idempotency ref is the same operation.
-        value = request.get(body_key)
-        value = {k: v for k, v in value.items() if k != 'ref'} if isinstance(value, dict) else value
-        digest = hashlib.sha256(json.dumps([method, suffix, dict(request.match_info), value], sort_keys=True,
-                                           separators=(',', ':'), ensure_ascii=False).encode('utf-8')).hexdigest()
         return (errors.SESSION, errors.SESSION.set(sid)), (errors.CONFIRM, errors.CONFIRM.set(digest))
 
     def response_refs(value):
@@ -1768,9 +1772,19 @@ def register():
     @routes.get('/freevideo/agent/chat/video')
     @guarded
     async def chat_video(request):
-        # The finished video of a work, for the local page to play in the conversation.
-        path = await asyncio.to_thread(port.library_video, request[query_key]['id'])
-        return web.FileResponse(path, headers={'Content-Type': 'video/mp4', 'Cache-Control': 'private, no-store'})
+        # The finished video of a work, for the local page to play in the conversation. ``save=1``: to keep on the device
+        # that asks; like every download, that file has no prompt and no workflow in it.
+        identity, headers = request[query_key]['id'], {'Content-Type': 'video/mp4', 'Cache-Control': 'private, no-store'}
+        path = await asyncio.to_thread(port.library_video, identity)
+        if request[query_key].get('save') != '1':
+            return web.FileResponse(path, headers=headers)
+        from ..comfy_library import video_download
+        try:
+            path, _, copy = await asyncio.to_thread(video_download, port.output_root, identity)
+        except (OSError, ValueError, TypeError):
+            return problem('not_found', 'The saved video is unavailable.', 404)
+        headers['Content-Disposition'] = 'attachment'  # named by the page
+        return web.FileResponse(path, headers=headers) if copy is None else _copy_response(web, copy, headers)
 
     @routes.get('/freevideo/agent/activity')
     @guarded
@@ -1896,6 +1910,24 @@ def register():
         if store is not None and client:
             store.wake(client)
         return reply(dict(agent=agent_state()))
+
+    @routes.get('/freevideo/agent/connect/other')
+    @guarded
+    async def other_freevideo(request):
+        # Whether another FreeVideo holds the tasks, for the connection card: null, idle, busy or unknown.
+        from .. import other_service
+        return reply(dict(other=None if jobs.owned else await asyncio.to_thread(other_service.look)))
+
+    @routes.post('/freevideo/agent/connect/other')
+    @guarded
+    async def close_other(request):
+        # The user's press on the connection card: close the other FreeVideo that holds the tasks and go on here.
+        if request.content_type != 'application/json':
+            return problem('unsupported_media_type', 'Send JSON', 415)
+        await body(request)
+        from .. import other_service
+        reason = None if jobs.owned else await asyncio.to_thread(other_service.close)
+        return reply(dict(closed=reason is None, reason=reason))
 
     @routes.get(PREFIX + '/connect')
     @guarded
@@ -2539,6 +2571,8 @@ def register():
                 return let_go()
         def answer(value):
             told, chat['told'][client] = chat['told'].get(client) or named, value['session']
+            if follow and value['inbox']:
+                store.listens(value['session'], client)
             if follow and value['inbox'] and store.stop_unheard(value['session'], client):
                 value['next'] = STOPPED_BEFORE + value.get('next', '')
             scenes = jobs.whitebox.open_for(value['session']) if value['inbox'] else []

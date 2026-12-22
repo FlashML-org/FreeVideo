@@ -132,22 +132,20 @@ def generate_latents(transformer, prompt_embeds, text_token_tags, num_frames, nu
     current_start = 0
     # A resumed scheduler iterates only the steps still to run; the step number goes on from there.
     first = scheduler.start
-    if first and stages:
-        # Not reached: only a continuation keeping its own sound goes on after a saved step, and it takes pictures
-        # only (the engine refuses a video reference, the only kind with early steps, before any step). Should it
-        # ever be reached, the saved step is dropped and the pass starts over.
-        from .step_resume import ResumeRejected
-        raise ResumeRejected('A pass that switches its references cannot go on after a saved step')
+    # The references a saved step was made with: a stage says what is left from its step on, whatever came before it,
+    # so the last one that started before the first step still to run is the one to take now.
+    begun = max((start for start in stages if start < first), default=None)
     for step, (t, audio_t) in enumerate(zip(scheduler.timesteps, audio_scheduler.timesteps), start=first):
         step_started = time.perf_counter()
-        if step in stages:
-            stage = stages[step]
+        switched = step if step in stages else begun if step == first else None
+        if switched is not None:
+            stage = stages[switched]
             value = stage['value']
             # Drop only fixed rows. Never restart a scheduler or draw new noise.
             generated_video = video_rows[num_condition_rows:]
             generated_audio = audio_rows[num_audio_condition_rows:]
-            keep_video = [i for i, row in enumerate(visual_refs) if row.get('early_steps', step + 1) > step]
-            keep_audio = [i for i, row in enumerate(audio_refs) if row.get('early_steps', step + 1) > step]
+            keep_video = [i for i, row in enumerate(visual_refs) if row.get('early_steps', switched + 1) > switched]
+            keep_audio = [i for i, row in enumerate(audio_refs) if row.get('early_steps', switched + 1) > switched]
             references = [SimpleNamespace(kind=row['kind'], has_audio=row.get('audio_latent') is not None,
                                           guide=bool(row.get('guide')), guide_index=row.get('guide_index', 0))
                           for row in value.get('references', [])]
@@ -166,7 +164,7 @@ def generate_latents(transformer, prompt_embeds, text_token_tags, num_frames, nu
                 transformer._freevideo_refined_text = stage['refined_text'].to(device)
             if video_rows.shape[0] != video_indices.numel() or audio_rows.shape[0] != audio_indices.numel():
                 raise ValueError('Switched reference rows disagree with packed layout')
-            current_start = step
+            current_start = switched
         seq_len = position_ids.shape[0]
         if condition_trace is not None:
             condition_trace.append(dict(step=step, condition_start_step=current_start,

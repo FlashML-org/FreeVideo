@@ -7,7 +7,8 @@ from .hardware import detect, installed_backends
 from .log_tail import tail as log_tail
 from .paths import vdn_root, base_path, checkpoint_path
 from .locking import LOCK_ENV, runtime_lock
-from .kernel_capabilities import identity, package_versions, readiness, receipt_path, view_root, temp_root
+from .kernel_capabilities import (app_start, identity, package_versions, readiness, receipt_path, temp_root,
+                                  view_root, with_previous)
 from .monitoring import save
 from . import processes, subprocess_output
 
@@ -95,12 +96,12 @@ def doctor(*, probe=False, hardware=None, backends=None, progress=None, lease=No
                 if progress:
                     progress('GPU tests running', index + 1, len(probes))
             result.update(readiness(result['kernel_probes']), identity=identity(hardware, versions),
-                          view_root=view_root())
+                          view_root=view_root(), app_start=app_start())
             if temp_root():
                 result['temp_root'] = temp_root()  # absent unless the installation's own temporary folder is used
             result['receipt'] = str(receipt_path())
             result['validation'] = 'Small kernels executed on the listed GPU; this does not validate full-video speed, quality or capacity.'
-            save(receipt_path(), result)
+            save(receipt_path(), with_previous(result, backends))
             if progress:
                 progress('GPU tests finished', len(probes), len(probes))
     return result

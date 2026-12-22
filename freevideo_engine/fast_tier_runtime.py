@@ -114,6 +114,10 @@ class Features:
     def begin(self, grid):
         self.grid, self.count, self.hidden, self.value = grid, 0, None, None
 
+    def continued(self, steps):
+        """The pass goes on after this many saved steps: the last step is still its last."""
+        self.count = steps
+
     def keep_hidden(self, _module, _args, output):
         # With residual offload the block hands back its ResidualState; the model
         # takes the stream out of it and closes it before after_forward runs, so
