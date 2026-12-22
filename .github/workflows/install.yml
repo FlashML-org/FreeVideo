@@ -4510,6 +4510,7 @@ jobs:
           its page's own environment, and gets two works, one favourite, a canvas and two changed settings. It updates to the new app by its own
           updater. Then the earlier disk image is installed over it, as a person drags it; it is opened twice; and the new app is installed again.
           Each time the app stays open, its page answers, and the works, the favourite, the canvas and the settings are as they were.
+          All of it is done twice, each time from nothing: with an installation that has the video model, and with one that has only the engine.
           No graphics card: no video is made. The last line is VERDICT: PASS, FAIL or CANNOT TELL.
           With CHECK_FACTS=1 it only says what happened at each step, and is red only when the check itself did not work.
           """
@@ -4536,11 +4537,16 @@ jobs:
           from freevideo_engine import installed_files
           from freevideo_engine.desktop_runtime import materialize_source
           from freevideo_engine.launcher_settings import Store
+          from freevideo_engine.macos_memory import chip_name, memory_status
           (engine / 'launcher').mkdir(parents=True)
           deployed = materialize_source(code, engine / 'launcher/source')
           installed_files.record(files, deployed, engine)
           machine = dict.fromkeys(('cache', 'base', 'checkpoint', 'comfy_root', 'vdn_root', 'model_paths', 'model_root', 'encoder', 'gpu_uuid'), 'stand-in')
-          machine.update(ready=True, root=str(engine), python=sys.executable, comfy_python=sys.executable, device_backend='mps', video_model=False)
+          machine.update(ready=True, root=str(engine), python=sys.executable, comfy_python=sys.executable, device_backend='mps',
+                         device_identity=dict(backend='mps', name=chip_name(), unified_ram_bytes=memory_status()['total_bytes']))     # as macos_bootstrap writes it
+          if sys.argv[5] == 'engine only':     # as bootstrap writes it while there is no video model
+              del machine['cache']
+              machine.update(video_model=False, engine_only=True)
           (engine / 'machine.json').write_text(json.dumps(machine), encoding='utf-8')
           store = Store(home)
           values = {k: v for k, v in store.read().items() if k not in ('language', 'installation', 'setup', 'saved_at_ns')}
@@ -4579,6 +4585,26 @@ jobs:
           from freevideo_engine.desktop_runtime import source_release
           from freevideo_engine.launcher_settings import Store
           print(json.dumps(source_release(Store(home).read()['installation']['source']).get('product_version')))'''
+          WHERE = CODE + '''
+          # Why an update stands still: what the launcher that is installed now makes of the installation, and what it wrote last.
+          from freevideo_engine import comfy_bridge
+          from freevideo_engine import comfy_launcher_runtime as runtime
+          from freevideo_engine.launcher_settings import Store
+          installation = Store(home).read()['installation']
+          def told(what, ask):
+              try: print(what, str(ask())[:600])
+              except BaseException as error: print(what, 'said no:', type(error).__name__, str(error)[:600])
+          told('installation():', lambda: comfy_bridge.installation(installation['source'], {'FREEVIDEO_HOME': str(engine)}) and 'ready')
+          def inspect():
+              controller = runtime.Controller(Path(code))
+              controller._inspect(dict(comfy=str(files), engine=str(engine), url=installation['url'], model_method='auto', install_image=None,
+                                       sampling_caches=False, model_dirs=[]))
+              state = controller.state
+              # 'review' and not ready is the page that waits for a person to press Install.
+              return dict(status=state.get('status'), ready=(state.get('selection') or {}).get('ready'), errors=[str(e)[:200] for e in state.get('errors') or []][:3])
+          told('the page it stops on:', inspect)
+          for path in sorted([*Path(home).rglob('status.json'), *Path(home).glob('updates/*.json')]):
+              told(str(path.relative_to(home)) + ':', lambda: path.read_text(encoding='utf-8', errors='replace'))'''
           AUTO = CODE + '''
           from freevideo_engine.launcher_settings import Store
           Store(home).save_auto_update(on=True, asked=True)'''
@@ -4719,6 +4745,9 @@ jobs:
                   return sock.getsockname()[1]
 
 
+          KINDS = ('with the video model', 'engine only')
+
+
           def main():
               work, old, new = (Path(value).resolve() for value in sys.argv[1:4])
               if work.exists() and any(work.iterdir()):
@@ -4727,13 +4756,27 @@ jobs:
               published = {folder: json.loads((folder / UPDATE).read_text(encoding='utf-8')) for folder in (old, new)}
               earlier, newest = (published[folder]['product_version'] for folder in (old, new))
               print('%s -> %s, then %s again' % (earlier, newest, earlier), flush=True)
+              results = {}
+              for number, kind in enumerate(KINDS, 1):
+                  print('== an installation %s' % kind, flush=True)
+                  results[kind] = one(work / str(number), old, new, published, earlier, newest, kind)
+              if FACTS:
+                  return 0 if 'CANNOT TELL' not in results.values() else 2
+              for kind, verdict in results.items():
+                  print('%s: %s' % (kind, verdict), flush=True)
+              verdict = next((bad for bad in ('FAIL', 'CANNOT TELL') if bad in results.values()), 'PASS')
+              print('VERDICT: ' + verdict, flush=True)
+              return dict(PASS=0, FAIL=1).get(verdict, 2)
+
+
+          def one(work, old, new, published, earlier, newest, kind):
               mac = Mac(work)
               try:
                   for folder, value in published.items():
                       if sha(folder / DMG) != value['asset']['sha256']:
                           raise CannotTell('%s is not the disk image its update file names' % folder)
                   mac.install(old / DMG)
-                  for name, code, arguments in (('the installation', INSTALL, (free_port(),)), ('the works', MAKE, ())):
+                  for name, code, arguments in (('the installation', INSTALL, (free_port(), kind)), ('the works', MAKE, ())):
                       done = mac.code(code, *arguments)
                       if done.returncode:
                           raise CannotTell(name + ' was not made: ' + done.stderr[-1500:])
@@ -4753,6 +4796,8 @@ jobs:
                   engine = mac.value(SOURCE)
                   mac.close()
                   if (mac.version(), engine) != (newest, newest):
+                      said = mac.code(WHERE)
+                      print('WHERE', (said.stdout + said.stderr[-800:]).strip().replace('\n', '\nWHERE '), flush=True)
                       raise CannotTell('the update did not come: launcher %s, engine %s' % (mac.version(), engine))
                   mac.opens('after the update the app', newest)
                   mac.page('after the update')
@@ -4783,7 +4828,9 @@ jobs:
                   except (OSError, ValueError) as error:
                       online = 'not read (%s)' % error
                   print('NOTE the version offered online now is', online, flush=True)
-                  if online == earlier:
+                  if kind != KINDS[0]:
+                      pass        # told once
+                  elif online == earlier:
                       print('NOTE so what automatic updates do with %s cannot be seen before the release' % earlier, flush=True)
                   else:
                       mac.install(old / DMG)
@@ -4810,11 +4857,10 @@ jobs:
                   print(error)
               if FACTS:
                   print('DONE, %d answers: %d yes, %d no' % (mac.told, mac.told - len(mac.failed), len(mac.failed)) if verdict != 'CANNOT TELL' else 'NOT DONE', flush=True)
-                  return 0 if verdict != 'CANNOT TELL' else 2
+                  return verdict
               for text in mac.failed:
                   print('failed:', text)
-              print('VERDICT: ' + verdict, flush=True)
-              return dict(PASS=0, FAIL=1).get(verdict, 2)
+              return verdict
 
 
           if __name__ == '__main__':
