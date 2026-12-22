@@ -349,7 +349,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     const tooLong = error => ({ number: error.characters.toLocaleString('en-US') });
     // Unknown codes keep the server's own reason, without paths, so the user can quote it.
     // Other programs holding graphics memory, as the server measured them; no-break spaces keep name, size and unit on one line.
-    // The one or two programs holding the most, in the one-click clean up's own words (memory-cards-unify-073.md).
+    // The one or two programs holding the most, in the one-click clean up's own words.
     const mostUse = holders => {
         const top = (Array.isArray(holders) ? holders : []).filter(row => row?.name && row.bytes > 0)
             .sort((a, b) => b.bytes - a.bytes).slice(0, 2)
@@ -412,7 +412,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             : t('Not enough memory to rewrite. Use the original.', '改写时内存不足。请使用原文。'),
         timeout: t('Rewriting took too long. Retry or use the original.', '改写超时，请重试或使用原文。'),
         stale: t('The prompt or references changed. Rewrite again to use the current scene.', '原文或素材已更改，可按当前内容重新改写。'),
-        cancelled: t('Cancelled. Your original prompt is retained.', '已取消，原文已保留。'),
+        cancelled: t('Canceled. Your original prompt is retained.', '已取消，原文已保留。'),
         worker_cleanup_failed: t('The rewrite process could not close. Restart FreeVideo before generating.', '改写进程未能退出，请重启 FreeVideo 后再生成。'),
     }[error?.message] || (reasonOf(error)
         ? t('Could not enhance the prompt: {reason}. Retry or switch enhancement off to use the original.', '暂时无法改写。原因：{reason}。请重试，或关闭提示词增强使用原文。', { reason: reasonOf(error) })
@@ -476,7 +476,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         if (why) { redo.dataset.fvTipWhy = why; redo.setAttribute('aria-description', why); }
         else { delete redo.dataset.fvTipWhy; redo.removeAttribute('aria-description'); }
         cancel.hidden = !running || install.hidden === false; cancel.disabled = cancelling;
-        cancel.title = cancelling ? t('Cancelling…', '正在取消…') : '';
+        cancel.title = cancelling ? t('Canceling…', '正在取消…') : '';
         element.dataset.busy = String(Boolean(running));
         element.dataset.enabled = String(Boolean(versions.value.enabled));
         chip.setAttribute('aria-pressed', String(toggle.checked)); chip.disabled = toggle.disabled;

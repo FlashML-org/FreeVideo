@@ -13,18 +13,30 @@ DEFAULT_GROW = 24
 DEFAULT_FEATHER = 16
 
 
-def _odd(radius):
-    return max(1, int(radius) * 2 + 1)
+def _reached(picked, radius):
+    """Where a square window of ``radius`` pixels to each side meets a picked pixel (bool, H x W).
+
+    ImageFilter.MaxFilter answers the same, but sorts the whole window for every pixel: with 40 pixels to each side
+    that is 6561 values a pixel, 10 to 25 seconds for one video frame. Two running counts take a few milliseconds.
+    """
+    for axis in (0, 1):
+        size = picked.shape[axis]
+        counts = np.cumsum(picked, axis=axis, dtype=np.int32)
+        counts = np.concatenate([np.zeros_like(np.take(counts, [0], axis=axis)), counts], axis=axis)
+        places = np.arange(size)
+        picked = (np.take(counts, np.minimum(places + radius + 1, size), axis=axis)
+                  > np.take(counts, np.maximum(places - radius, 0), axis=axis))
+    return picked
 
 
 def grown_mask(mask, grow=DEFAULT_GROW):
     """Mask as an L image, selection grown by ``grow`` pixels."""
     if not isinstance(mask, Image.Image):
         raise ValueError("mask must be a PIL image")
-    mask = mask.convert("L").point(lambda v: 255 if v >= 128 else 0)
-    if grow > 0:
-        mask = mask.filter(ImageFilter.MaxFilter(_odd(grow)))
-    return mask
+    picked = np.asarray(mask.convert("L")) >= 128
+    if grow > 0 and picked.size:
+        picked = _reached(picked, int(grow))
+    return Image.fromarray(picked.astype(np.uint8) * 255)
 
 
 def lasso_mask(size, points):

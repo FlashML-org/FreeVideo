@@ -25,6 +25,9 @@ FOLDER = 'freevideo-image'
 CACHE = '.thumbnails'
 # The long edge of a small copy: about two grid columns' width on a dense display.
 EDGE = 480
+# The larger copy, for a picture shown large where many are (a canvas card zoomed in, or on a dense display).
+LARGE = 1280
+EDGES = (EDGE, LARGE)
 QUALITY = 80
 # A picture larger than this is not decoded for a small copy (the grid then shows the picture itself).
 MOST_PIXELS = 64 * 1024 * 1024
@@ -78,12 +81,17 @@ def picture_path(input_directory, file):
     return path, info
 
 
-def tag(info):
+def tag(info, edge=EDGE):
     """The validator of a small copy: the picture's size and time, so a replaced picture gets a new one."""
-    return '"p%d-%x-%x"' % (EDGE, info.st_size, info.st_mtime_ns)
+    return '"p%d-%x-%x"' % (edge, info.st_size, info.st_mtime_ns)
 
 
-def _cache(folder, leaf, create=False):
+def _name(leaf, edge=EDGE):
+    """The file a copy is kept in: the picture's name, and the larger copy's edge."""
+    return leaf + ('.webp' if edge == EDGE else '.%d.webp' % edge)
+
+
+def _cache(folder, leaf, create=False, edge=EDGE):
     cache = folder / CACHE
     if create and not os.path.lexists(cache):
         try:
@@ -91,7 +99,7 @@ def _cache(folder, leaf, create=False):
         except FileExistsError:
             pass
     _plain(cache, 'folder')
-    return cache / (leaf + '.webp')
+    return cache / _name(leaf, edge)
 
 
 def _read(path):
@@ -109,11 +117,11 @@ def _size(path):
         return None
 
 
-def cached_picture(input_directory, file):
+def cached_picture(input_directory, file, edge=EDGE):
     """(bytes, tag, picture size) of a small copy already made for this picture, or None; no decoding here."""
     path, info = picture_path(input_directory, file)
     try:
-        saved = _cache(path.parent, path.name)
+        saved = _cache(path.parent, path.name, edge=edge)
         if _plain(saved, 'file').st_mtime_ns < info.st_mtime_ns:
             return None
         data = _read(saved)
@@ -121,10 +129,10 @@ def cached_picture(input_directory, file):
         return None
     if data[:4] != b'RIFF' or data[8:12] != b'WEBP' or len(data) > _LIMIT:
         return None
-    return data, tag(info), _size(path)
+    return data, tag(info, edge), _size(path)
 
 
-def _small(path):
+def _small(path, edge=EDGE):
     """(WebP bytes of the small copy, the picture's own size)."""
     from PIL import Image
     with Image.open(path) as image:
@@ -132,11 +140,11 @@ def _small(path):
         if image.width * image.height > MOST_PIXELS:
             raise ValueError('The picture is too large for a small copy')
         # A JPEG decodes straight at a reduced scale: a fraction of the work of the whole picture.
-        image.draft('RGB', (EDGE * 2, EDGE * 2))
+        image.draft('RGB', (edge * 2, edge * 2))
         image.load()
         keep_alpha = image.mode in ('RGBA', 'LA', 'PA') or 'transparency' in image.info
         small = image.convert('RGBA' if keep_alpha else 'RGB')
-    small.thumbnail((EDGE, EDGE), Image.Resampling.LANCZOS)
+    small.thumbnail((edge, edge), Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
     small.save(buffer, format='WEBP', quality=QUALITY, method=4)
     return buffer.getvalue(), size
@@ -160,15 +168,18 @@ def trashed_thumbnail(input_directory, batch, file):
     return data, tag(info), size
 
 
-def picture_thumbnail(input_directory, file):
-    """(bytes, tag, picture size) of a picture's small copy (WebP, long edge 480 px), made on first use and kept."""
-    found = cached_picture(input_directory, file)
+def picture_thumbnail(input_directory, file, edge=EDGE):
+    """(bytes, tag, picture size) of a picture's small copy (WebP, long edge 480 px, or 1280 for LARGE), made on first
+    use and kept."""
+    if edge not in EDGES:
+        raise ValueError('Not a size copies are made in')
+    found = cached_picture(input_directory, file, edge)
     if found:
         return found
     path, info = picture_path(input_directory, file)
-    data, size = _small(path)
+    data, size = _small(path, edge)
     try:
-        saved = _cache(path.parent, path.name, create=True)
+        saved = _cache(path.parent, path.name, create=True, edge=edge)
         temporary = saved.with_name('.%s.%s.partial' % (saved.name, os.urandom(4).hex()))
         try:
             with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
@@ -183,7 +194,7 @@ def picture_thumbnail(input_directory, file):
             forget_pictures(input_directory, [file])
     except (OSError, ValueError):
         pass  # A read-only folder still shows its pictures; the copy is made again next time.
-    return data, tag(info), size
+    return data, tag(info, edge), size
 
 
 def release(owner_id, input_directory):
@@ -206,13 +217,14 @@ def forget_pictures(input_directory, files):
         leaf = file.rpartition('/')[2] if isinstance(file, str) else ''
         if not PICTURE.fullmatch(leaf):
             continue
-        try:
-            os.unlink(cache / (leaf + '.webp'))
-            removed += 1
-        except FileNotFoundError:
-            pass
-        except OSError:
-            logging.warning('[FreeVideo] Could not remove the small copy of a deleted picture.', exc_info=True)
+        for edge in EDGES:
+            try:
+                os.unlink(cache / _name(leaf, edge))
+                removed += 1
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logging.warning('[FreeVideo] Could not remove the small copy of a deleted picture.', exc_info=True)
     return removed
 
 
@@ -228,7 +240,7 @@ def prune_pictures(input_directory, present=None):
         return 0
     removed = 0
     for name in names:
-        leaf = name[:-len('.webp')] if name.endswith('.webp') else ''
+        leaf = next((name[:-len(end)] for end in (_name('', LARGE), _name('')) if name.endswith(end)), '')
         if present is not None:
             keep = PICTURE.fullmatch(leaf) and leaf in present
         else:

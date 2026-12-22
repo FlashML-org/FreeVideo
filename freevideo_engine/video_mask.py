@@ -86,6 +86,22 @@ def validate(data, channels, patch=(1, 2, 2)):
     return mask
 
 
+def data_identity(data):
+    """The held clip, its sound, the selection and the start by content: they are encoded again for every attempt, and a
+    saved step belongs to these."""
+    import hashlib
+    import torch
+    digest = hashlib.sha256()
+    for name in sorted(data):
+        value = data[name]
+        if isinstance(value, torch.Tensor):
+            value = value.detach().float().cpu().numpy()
+        digest.update((name + (str(value.shape) if isinstance(value, np.ndarray) else repr(value))).encode())
+        if isinstance(value, np.ndarray):
+            digest.update(np.ascontiguousarray(value).tobytes())
+    return digest.hexdigest()
+
+
 class Hold:
     def __init__(self, transformer, data, seed, device, *, video_offset=0, audio_offset=0):
         import torch
@@ -123,6 +139,24 @@ class Hold:
         t = torch.as_tensor(float(t), dtype=torch.float32, device=device)
         return t * clean + (1 - t) * noise
 
+    def _rows(self, audio):
+        import torch
+        ticks = self.audio.shape[2]
+        generated = audio.shape[0] - self.audio_offset
+        if generated // 2 < ticks:
+            raise ValueError('The sound mask does not fit the sampled clip')
+        return torch.cat([torch.arange(ticks, device=audio.device) + self.audio_offset + channel * (generated // 2)
+                          for channel in range(2)])
+
+    def take_noise(self, kwargs):
+        """Keep the sampler's own starting noise, the kept tokens' path; from its first input, before a saved step
+        is written there."""
+        if self.noise is None:
+            video, audio = kwargs['hidden_states'][0], kwargs['audio_hidden_states'][0]
+            self.noise = video[self.video_offset:self.video_offset + self.video_rows.shape[0]].detach().clone()
+            if self.audio is not None:
+                self.audio_noise = audio[self._rows(audio)].detach().clone()
+
     def before(self, model, args, kwargs):
         import torch
         video, audio = kwargs['hidden_states'][0], kwargs['audio_hidden_states'][0]
@@ -131,18 +165,9 @@ class Hold:
         window = slice(self.video_offset, self.video_offset + count)
         if video.shape[0] < window.stop:
             raise ValueError('The video mask does not fit the sampled clip')
-        ticks = self.audio.shape[2] if self.audio is not None else 0
         if self.audio is not None:
-            generated = audio.shape[0] - self.audio_offset
-            if generated // 2 < ticks:
-                raise ValueError('The sound mask does not fit the sampled clip')
-            rows = torch.cat([torch.arange(ticks, device=audio.device) + self.audio_offset + channel * (generated // 2)
-                              for channel in range(2)])
-        if self.noise is None:
-            # The first call sees the sampler's own starting noise.
-            self.noise = video[window].detach().clone()
-            if self.audio is not None:
-                self.audio_noise = audio[rows].detach().clone()
+            rows = self._rows(audio)
+        self.take_noise(kwargs)   # the first call sees the sampler's own starting noise
         t = row_times[kwargs['video_indices'][self.video_offset]]
         keep = self.keep
         video[window][keep] = self._noised(self.video_rows[keep], self.noise[keep], t, video.device)

@@ -36,7 +36,7 @@ export function modelState(info, id) {
     return {state: 'missing', row, total, done, fraction, resume: done > 0};
 }
 
-// Decimal GB (1 GB = 10^9 bytes), as Settings › Models and the image page write the same pack (交互官 12-18).
+// Decimal GB (1 GB = 10^9 bytes), as Settings › Models and the image page write the same pack.
 const gb = bytes => (bytes / 1e9).toFixed(1);
 // Why a download waits, as the engine reports it: only a video or a picture being made pauses it, and the user can
 // continue it at once.

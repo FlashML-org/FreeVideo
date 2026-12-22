@@ -10,7 +10,8 @@
 //
 // shapes   [{id, label, ratio, thumb?}]: ratio a number, or null for a shape that follows something else (an image;
 //          give it the ratio through set({ratio}) while selected). A shape with the id 'custom' gets no tile: the
-//          typed width × height stands for it. set({unavailable: {id: 'why'}}) greys a tile and says why on hover.
+//          typed width × height stands for it. set({unavailable: {id: 'why'}}) greys a tile and says why on hover;
+//          set({labels: {id: 'name'}}) renames one that follows, when what it follows is another thing now.
 // sizes    [{pixels, label?}]: megapixels; a size is named by them (1M, 2M) unless a label is given. Entries marked more are not listed:
 //          any other size is typed as width × height.
 // sizeFor  (ratio, pixels) => {width, height}: the caller's rounding (default: 32-pixel steps, 256–4096 a side).
@@ -108,7 +109,7 @@ export function createFramePicker({t = translatorFor(null, false), shapes = [], 
         };
         hover(b, () => { const ratio = ratioOf(shape); return {ratio, ...sizeFor(ratio, state.pixels)}; });
         frameRow.append(b);
-        return {b, shape, icon};
+        return {b, shape, icon, name};
     });
 
     // Size: the main sizes, then width × height and the lock.
@@ -168,7 +169,9 @@ export function createFramePicker({t = translatorFor(null, false), shapes = [], 
 
     function paint(typed = false) {
         element.toggleAttribute('data-disabled', state.disabled);
-        for (const {b, shape, icon} of shapeItems) {
+        for (const {b, shape, icon, name} of shapeItems) {
+            const label = shape.ratio ? '' : state.labels?.[shape.id];
+            if (label && label !== shape.label) { shape.label = name.textContent = label; b.setAttribute('aria-label', label); }
             const why = state.unavailable?.[shape.id] || '';
             b.setAttribute('aria-checked', String(shape.id === state.shape)); b.disabled = state.disabled || Boolean(why);
             if (why) b.dataset.fvTipWhy = why; else delete b.dataset.fvTipWhy;
@@ -215,7 +218,7 @@ export function createFramePicker({t = translatorFor(null, false), shapes = [], 
 }
 
 // Where a panel goes: right at the button that opened it, by the rule of every option window (core/layers place(),
-// CEO 12-18 "和其他的选项一样靠近选项弹出"): its upper edge 4 px under the button, or, only when it does not fit there and
+// 12-18): its upper edge 4 px under the button, or, only when it does not fit there and
 // there is more room over the button, its lower edge 4 px over it; its left edge on the button's (moved left where the window
 // ends), or, for the keys at the right end of the console's row, its right edge on the button's; kept 16 px inside the
 // window (12 on a phone). It may cover the description, never the button itself or a Generate key (a panel that would
@@ -252,6 +255,24 @@ export function placePop(element, pop) {
     pop.style.left = `${x}px`;
     pop.style.top = `${Math.round(up ? bottom - height : top)}px`;
 }
+// Whether the button has come under its open panel since the last look, nothing pressed in the panel yet: the panel is then
+// placed afresh. Once something is pressed in it, the panel holds still (a frame chosen makes the card under it grow).
+function keySlid(element, pop) {
+    let used = false, seen = 0;
+    const use = () => { used = true; };
+    pop.addEventListener('pointerdown', use, true); pop.addEventListener('keydown', use, true);
+    const slid = () => {
+        if (used) return false;
+        const a = element.getBoundingClientRect();
+        if (a.top === seen) return false;
+        seen = a.top;
+        const r = pop.getBoundingClientRect();
+        return a.width > 0 && a.left < r.right && a.right > r.left && a.top < r.bottom && a.bottom > r.top;
+    };
+    slid.start = () => { used = false; seen = element.getBoundingClientRect().top; };
+    return slid;
+}
+
 // A bar that asks before going on (a download, a licence: prompt_enhance.js's consent) sends this event from where it
 // shows; every open panel of the toolbars closes for it (these, and the trays shown as panels: tray_pop.js), so none
 // covers the question.
@@ -304,8 +325,10 @@ export function createFrameChip({placement = 'auto', host = null, extra = null, 
     // The panel is placed once, when it opens, and then stays where it is on the screen while it is open: choosing
     // another frame may move the button (a card on the canvas grows or shrinks under its box), but the panel holds
     // still and only the picture's frame changes. It moves again only to stay inside the window, or when the window
-    // itself changes size; closing and opening places it afresh.
+    // itself changes size; closing and opening places it afresh. Before anything is
+    // pressed in it, a button that comes under it (the canvas's view still going to the card just selected) takes it along.
     let pinned = null, follow = 0, probe = null;
+    const slid = keySlid(element, pop);
     // Where the panel's own frame starts on the screen (its parent may be moved or scaled with a card on the canvas):
     // a fixed, empty mark beside the panel, which the panel's opening animation does not move.
     function origin() {
@@ -316,6 +339,7 @@ export function createFrameChip({placement = 'auto', host = null, extra = null, 
     const place = () => { placePop(element, pop); const o = origin(); pinned = {left: o.x + (parseFloat(pop.style.left) || 0), top: o.y + (parseFloat(pop.style.top) || 0)}; };
     function hold() {
         if (!open || !pinned) return;
+        if (slid()) place();
         const o = origin(), edge = innerWidth <= 520 ? 12 : 16;
         const left = Math.max(edge, Math.min(pinned.left, innerWidth - edge - pop.offsetWidth)), top = Math.max(edge, Math.min(pinned.top, innerHeight - edge - pop.offsetHeight));
         const x = `${Math.round(left - o.x)}px`, y = `${Math.round(top - o.y)}px`;
@@ -340,7 +364,7 @@ export function createFrameChip({placement = 'auto', host = null, extra = null, 
     function show() {
         if (open) { close(true); return; }
         if (!host) (element.closest('dialog') || document.body).append(pop);
-        clearTimeout(timer); pop.hidden = false; delete pop.dataset.pointer; place(); glide();
+        clearTimeout(timer); pop.hidden = false; delete pop.dataset.pointer; slid.start(); place(); glide();
         void pop.offsetWidth; pop.dataset.open = 'true'; element.setAttribute('aria-expanded', 'true'); open = true;
         // The tiles' final widths are known only once the page's own rules have applied: the glide is set again then.
         requestAnimationFrame(() => { if (open) glide(); });

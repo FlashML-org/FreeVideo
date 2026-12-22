@@ -18,6 +18,8 @@ const progressFields = ['phase', 'stage', 'timing_phase', 'label', 'done', 'tota
 // Why an upscale used the quick route (route_note, a code from the engine; the sentences are the engine's own FRAME_ROUTE).
 // An unknown code says nothing.
 const ROUTE_NOTES = {
+    slept_goes_on: ['The computer went to sleep. Continuing', '电脑休眠过，正在接着生成'],
+    slept_again: ['The computer went to sleep. Generating again', '电脑休眠过，正在重新生成'],
     no_request: ['This video cannot use the detailed upscale, so it uses the quick one: it has no saved prompt and seed.', '这段视频不能用精细放大，已改用快速放大：它没有保存提示词和种子。'],
     size_step: ['This video cannot use the detailed upscale, so it uses the quick one: its width or height is not a multiple of 64.', '这段视频不能用精细放大，已改用快速放大：它的宽或高不是 64 的倍数。'],
     clip_short: ['This video cannot use the detailed upscale, so it uses the quick one: it is too short.', '这段视频不能用精细放大，已改用快速放大：它的时长太短。'],
@@ -1038,7 +1040,8 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         } else { decodeMinutes = null; decodeMinutesAt = -Infinity; }
         const decodeEta = decodeMinutes === null ? '' : t('About {decodeMinutes} min left', '还需约 {decodeMinutes} 分钟', { decodeMinutes });
         const progressText = [paused ? pauseText : '', decodeEta].filter(Boolean).join(t(' · ', '，'));
-        const level = ended ? (routeNote && overall.status === 'complete' ? 'route' : '') : recovery ? 'retry' : paused ? 'pause'
+        const slept = routeNote.startsWith('slept_');
+        const level = ended ? (routeNote && !slept && overall.status === 'complete' ? 'route' : '') : recovery && !slept ? 'retry' : paused ? 'pause'
             : lowMemory ? 'memory' : memoryTight ? 'unified-memory' : automatic ? 'automatic'
                 : compatibility && compatibility.level > 0 ? 'compatibility' : trims.size ? 'notice'
                     : (splitFailed || splitNote) && !progressText ? 'split' : routeNote ? 'route' : '';
@@ -1253,6 +1256,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         if (!heartbeat && message.phase === 'sampling' && valid(message.done))
             completedSteps = Math.max(completedSteps, message.done);
         if (message.low_memory && typeof message.low_memory === 'object') lowMemory = true;
+        if (!heartbeat && message.phase === 'recovery' && routeNote.startsWith('slept_')) routeNote = '';
         if (Object.hasOwn(ROUTE_NOTES, message.route_note)) routeNote = message.route_note;
         if (message.compatibility && typeof message.compatibility === 'object') compatibility = message.compatibility;
         if (message.chain && typeof message.chain === 'object') {

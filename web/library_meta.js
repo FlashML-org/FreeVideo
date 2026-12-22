@@ -1,7 +1,7 @@
 // What the library shows that the engine does not keep yet: tags, picture favorites and the order, filters and
 // day groups of the shelf. Everything here is plain data so the page and the Node tests share it; the stores keep to
 // this browser (localStorage) until the engine offers /freevideo/library/tags and friends, and then only this module
-// changes (see SHELL-TASKS.md, "library").
+// changes.
 
 export const TAGS_KEY = 'freevideo.library.tags';
 export const PICTURE_FAVORITES_KEY = 'freevideo.library.picture-favorites';

@@ -50,7 +50,7 @@ class Canvases:
         self.listeners = []
         # For route modules that extend the canvas API (script breakdown, the Agent's routes): the same route table,
         # guard and reply as these routes, set by register().
-        self.routes = self.guarded = self.reply = None
+        self.routes = self.guarded = self.reply = self.author = None
 
     def running(self, document):
         """The jobs still being made for the cards the canvas has now (removed cards left out): [job id]."""
@@ -240,6 +240,7 @@ def register(server=None, *, path=None, held_dir=None):
         device = proxy_identity.device(request)
         return f'{client}@{device}' if device else client
 
+    canvases.author = by
     committed = canvases.committed
 
     @routes.get(PREFIX + '/canvases')

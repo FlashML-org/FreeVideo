@@ -47,7 +47,8 @@ export function mediaPath(value, kind = 'video') {
 }
 export const isIOS = navigator => /iPad|iPhone|iPod/.test(navigator.userAgent || '') || navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
 export async function saveVideo(job, {navigator: nav = globalThis.navigator, fetch: get = globalThis.fetch, download, File: FileType = globalThis.File} = {}) {
-    const path = mediaPath(job.play); if (!path) throw new Error('Video unavailable');
+    const playing = mediaPath(job.play); if (!playing) throw new Error('Video unavailable');
+    const path = playing + (playing.includes('?') ? '&' : '?') + 'save=1';  // the copy without the prompt, as every download
     if (isIOS(nav) && nav.share && FileType) {
         const response = await get(path, {credentials: 'same-origin'});
         if (!response.ok) throw Object.assign(new Error('Video unavailable'), {status: response.status});

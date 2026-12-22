@@ -853,7 +853,7 @@ html body .fv-studio.fv-create .fvs-stepper .fvs-step-input.fvs-step-input:is(:f
    none of its wrappers outlines itself while it has the caret; the console's frame alone shows the focus. */
 html body .fv-studio.fv-create .fvs-console textarea{-webkit-appearance:none;appearance:none;-webkit-tap-highlight-color:transparent;border:0!important;border-radius:0}
 html body .fv-studio.fv-create .fvs-console :is(.fvs-console-prompt,.fv-section,.fv-enhance,.fv-prompt-editor):is(:focus,:focus-visible,:focus-within){outline:none!important;box-shadow:none!important}
-/* CEO-eyes pass. The bar under the picture: no page counter or arrows (the rail and ← → turn the pages). */
+/* Visual pass. The bar under the picture: no page counter or arrows (the rail and ← → turn the pages). */
 .fv-studio.fv-create .fvs-stagebar .fvs-history{display:none!important}
 /* An open tray: the bar under the picture steps back (the stage video's own controls are turned off by the script). */
 .fv-studio.fv-create .fvs-stagebar{transition:opacity var(--fv-dur-1) var(--fv-ease-out)}

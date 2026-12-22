@@ -1,7 +1,7 @@
 // The FreeVideo shell: what every view shares. It knows which view is in front, makes each view fill the
 // window edge to edge, keeps ComfyUI's own frame, title and icon out of sight while FreeVideo is in front,
 // and moves between views with one cross-fade (switchView). Other modules use window.FreeVideoShell or
-// these exports; see SHELL-TASKS.md for the agreed names.
+// these exports.
 const sheet = document.createElement('link');
 sheet.rel = 'stylesheet'; sheet.href = new URL('./shell.css', import.meta.url).href;
 document.head.append(sheet);

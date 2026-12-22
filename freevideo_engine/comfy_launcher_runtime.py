@@ -609,6 +609,21 @@ def matches_server(info, root, engine, source):
                     for k, p in (('comfy_root', root), ('engine_root', engine), ('source', source))))
 
 
+def bring_works_back(selected):
+    """Works an earlier freevideo command made in a folder of its own join the library (installed_files.bring_back),
+    unless its background service still runs on that folder."""
+    try:
+        if not io_path(Path(selected['engine']) / installed_files.FOLDER).is_dir():
+            return
+        from .comfy_service import running
+        service = running(selected['engine'])
+        if service is None or service.get('pid') == os.getpid():
+            if installed_files.bring_back(selected['engine'], selected['root']):
+                installed_files.record(selected['root'], selected['source'], selected['engine'])
+    except (OSError, ImportError) as error:
+        print('[FreeVideo] Some works are still in %s: %s' % (Path(selected['engine']) / installed_files.FOLDER, error), flush=True)
+
+
 def page_service_command(selected, hostname, port):
     """FreeVideo's own page service on the installation's folders.
 
@@ -945,7 +960,8 @@ class Controller:
         """Record a ComfyUI this launcher started that ended while it was open, and offer to start it again.
 
         Only a process the launcher did not stop itself counts (stop_owned_server clears self.server under
-        the same lock), and an exit the user made (a normal exit, Ctrl+C) changes nothing. Returns the record or None.
+        the same lock). An exit the user made (a normal exit, Ctrl+C, closed from another FreeVideo's page) gives no
+        notice: the launcher is ready to start it again. Returns the record or None.
         """
         with self._server_lock:
             server = self.server
@@ -956,7 +972,11 @@ class Controller:
             code, log = server.returncode, self.server_log
             engine = (self.selection or {}).get('engine')
             from . import engine_exit
-            if not engine or engine_exit.by_the_user(code):
+            if engine_exit.by_the_user(code):
+                # Its address answers nothing any more: Launch, not Open (as after _stop_engine).
+                self.state = {key: value for key, value in dict(self.state, status='ready').items() if key not in ('url', 'error')}
+                return None
+            if not engine:
                 return None
             value = engine_exit.record(engine, code, log, oom_before=getattr(self, 'server_oom_kills', None),
                                        session=self.launcher_session)
@@ -1348,11 +1368,17 @@ class Controller:
         self.state = dict(self.state, status='review', disks=disks, errors=list(dict.fromkeys(errors + disk_errors(disks))))
 
     def _install(self, accepted):
+        self._set_up(accepted, then=[('open', 1)])
+        self._connect()
+
+    def _set_up(self, accepted, *, then=()):
+        """Install or complete the selected FreeVideo, or change nothing where it is whole; it is not opened. then: the
+        sections of what its caller does afterwards, for the overall progress."""
         if not accepted or not self.selection:
             raise ValueError('Review and accept the current installation plan first')
         selected = dict(self.selection)
         check_installed_sources(self.source, selected['root'], selected['engine'])
-        self.sections = ([('engine', 8)] if not selected['ready'] else []) + [('files', 1), ('open', 1)]
+        self.sections = ([('engine', 8)] if not selected['ready'] else []) + [('files', 1), *then]
 
         def stopped():
             if self.cancelled.is_set():
@@ -1388,7 +1414,6 @@ class Controller:
         selected['ready'] = True
         self.selection = selected
         self.state = dict(self.state, selection=dict(selected))
-        self._connect()
 
     def first_use_supported(self):
         return True
@@ -1513,7 +1538,9 @@ class Controller:
         if changed:
             self.stop_access_proxy()
         if changed or connect:
-            self._connect_pages()
+            from . import one_service
+            with one_service.alone(self.selection['engine'], wait=self.cancelled.wait, stopped=self._stopped):
+                self._connect_pages()
         if self.state.get('status') not in ('open', 'running'):
             return
         if enabled:
@@ -1575,14 +1602,14 @@ class Controller:
             from .windows_ux import external_python
             with self._server_lock, external_python():
                 if self._closed or self.cancelled.is_set():
-                    raise RuntimeError('LAN access startup cancelled')
+                    raise RuntimeError('LAN access startup canceled')
                 self.access_proxy = start_proxy(selected, listen=host, port=port,
                     upstream=loopback_url(selected['url']), token_file=folder(selected['engine']) / TOKEN, tls=None,
                     hop_secret=self.hop_secret if self.owns_server() else None)
             try:
                 check_proxy(self.access_proxy, scheme='http', port=port, secret=secret, listen=host)
                 if self._closed or self.cancelled.is_set():
-                    raise RuntimeError('LAN access startup cancelled')
+                    raise RuntimeError('LAN access startup canceled')
             except Exception:
                 self._access_stopped()
                 raise
@@ -1631,6 +1658,32 @@ class Controller:
                     time.sleep(.5)
         raise RuntimeError(PAGE_PREPARE_FAILED % (kind, str(plain_error(failure)))) from failure
 
+    def _stopped(self):
+        if self._closed or self.cancelled.is_set():
+            raise RuntimeError('FreeVideo startup cancelled')
+
+    def _other_service(self, selected, url):
+        """The FreeVideo that already runs this installation's tasks, at any port (one_service): (its address, its answer)
+        when it is this version, which is opened; 'closed' when it was another version's, or never answered, and had
+        nothing to do; 'left' when it works or cannot say (the state says so). None when there is none."""
+        from . import one_service
+        found = one_service.find(selected['root'], selected['engine'])
+        if found is None:
+            return None
+        held, process, there = found
+        info = one_service.answer(process, there, wait=self.cancelled.wait, stopped=self._stopped)
+        if matches_server(info, selected['root'], selected['engine'], selected['source']):
+            if there != url and not self.move_when_taken:
+                self.state = dict(self.state, status='restart-required', url=there, error=RUNNING_ELSEWHERE)
+                return 'left'
+            self.selection = dict(selected, url=there)
+            self.state = dict(self.state, selection=dict(self.selection))
+            return there, info
+        if one_service.close(held, selected['root'], selected['engine']) is not None:
+            self.state = dict(self.state, status='restart-required', url=there, error=RUNNING_EARLIER)
+            return 'left'
+        return 'closed'
+
     def _connect_pages(self, moved=False):
         """Open FreeVideo's own page service on the selected installation, or join the one already open on it.
         `moved`: this start already took another port because something else answered at the first one."""
@@ -1669,6 +1722,16 @@ class Controller:
             self.stop_owned_server()
             info = dict(status='offline')
             matched = False
+        stopped_own = False
+        if not matched and not self.owns_server():
+            found = self._other_service(selected, url)
+            if found == 'left':
+                return
+            if found == 'closed':
+                info, stopped_own = server_info(url), True
+            elif found:
+                url, info = found
+                selected, matched = self.selection, True
         if matched:
             self.attach_console(info)
             self.stage('open', done=1, label='Ready')
@@ -1677,7 +1740,6 @@ class Controller:
                 self.state = dict(self.state, moved_from=self.port_move)
                 self.port_move = None
             return
-        stopped_own = False
         if info['status'] == 'offline' and self.unanswered_owned():
             # The service the last start left running never answered, so nothing can be running on it: stop that one
             # tree and start again, rather than find the port taken by it. Shown as any start.
@@ -1732,6 +1794,7 @@ class Controller:
                     parsed = urlsplit(selected['url'])
                     continue
                 raise ValueError(PORT_TAKEN) from error
+        bring_works_back(selected)
         # Before anything is started: a folder Windows needs a short name for and cannot give one stops here.
         view = launch_view.for_engine(selected['engine'])
         python = self._page_python(selected)

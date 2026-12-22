@@ -72,7 +72,7 @@ def _compiled(play, shot):
 
 
 def _english(play, shot):
-    """The prompt is written in English (CEO 12-19): the screenplay's texts as put into English when the film started
+    """The prompt is written in English: the screenplay's texts as put into English when the film started
     (prompt_english; Productions.start asks the local model), the words said as written. Only looked up here."""
     from ..prompt_english import in_english
     return in_english(play, shot)

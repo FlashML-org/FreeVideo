@@ -61,7 +61,7 @@ export function shortFileName(name, most = 24) {
     const tail = Math.max(9, extension.length + 4), head = Math.max(1, most - 3 - tail);
     return chars.slice(0, head).join('') + '…' + chars.slice(-tail).join('');
 }
-// The refused file's name as a message shows it (Lane): cut short, and held on one line with the quote marks around it
+// The refused file's name as a message shows it: cut short, and held on one line with the quote marks around it
 // (and the spaces inside French guillemets) in an inline-block span that does not wrap, so a line never breaks inside
 // the name. The text node of `element` holding the name is split around it. Returns the span, or null.
 const QUOTES = /["'\u2018\u2019\u201c\u201d\u201e\u00ab\u00bb\u300c\u300d\u00a0\u202f]/;

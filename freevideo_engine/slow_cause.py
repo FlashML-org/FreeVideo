@@ -2,8 +2,8 @@
 
 Judged only from what this request measured, step by step while sampling (sampling_memory rows with the monitor's
 device activity added, monitoring.step_activity): its own disk reads, the host's paging and the machine's power.
-Thresholds are the speed team's (integ-070/one-click-clean-1219/engine-api-avery.md, last section), to be tuned from
-NB0 measurements. Paging comes first (it reads the disk too), then other programs' video memory, then disk. Anything not measured, or fewer than
+Thresholds are first values, to be tuned from
+measurements on a small-memory computer. Paging comes first (it reads the disk too), then other programs' video memory, then disk. Anything not measured, or fewer than
 MIN_STEPS steps, gives None: the page then says nothing rather than guess.
 
 - paging: over the slow steps (more than SLOW_STEP times the median step; all steps when none is), on Windows the page

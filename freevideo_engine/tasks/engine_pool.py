@@ -1,10 +1,10 @@
-"""The engine executor of FreeVideo's own page service on a computer with several graphics cards (Q-10, Parker 12-07).
+"""The engine executor of FreeVideo's own page service on a computer with several graphics cards (Q-10).
 
 With one card the page service runs every generation in tasks/engine_executor.EngineExecutor, one at a time, and that
 does not change (shared() takes this module only when the launcher made the page service the multi-GPU control
 process: FREEVIDEO_POOL_CONTROL). Here each card has a worker
 process (engine_worker.py) and runs one generation at a time, as each card ran one in 0.6. What 0.6's multi-GPU queue
-decides is decided by 0.6's own code (q10-design-1207.md):
+decides is decided by 0.6's own code:
 
 - which waiting run goes to which free card: gpu_scheduler.Scheduler.dispatch, unchanged: in submission order; a run
   without an estimate waits until nothing runs and then runs alone; one the memory ledger (admission.AdmissionLedger)

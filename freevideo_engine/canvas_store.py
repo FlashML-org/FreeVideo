@@ -83,6 +83,7 @@ UNDO_DEPTH = 200
 TURN = contextvars.ContextVar('freevideo_canvas_turn', default=None)
 TURN_NAME = re.compile(r'^[A-Za-z0-9_-]{1,64}\.[0-9]{1,12}$')
 # A finished job's version becoming its saved work: nobody's change, whoever's request happened to write it down.
+ENHANCED_KEY = 'server.enhance.'    # + its job: a finished rewrite's words put on their prompt enhance card
 SAVED_KEY = 'server.job.'
 
 
@@ -972,7 +973,8 @@ def _start_uploads(change):
 SIZE_TIERS = (0.5, 0.75, 0.98, 1.5, 2)                    # the panel's sizes, in 1024 x 1024 pixels
 FRAME, SIZE = re.compile(r'[1-9]\d?:[1-9]\d?'), re.compile(r'([1-9]\d{1,4})x([1-9]\d{1,4})')
 DEFAULT_FRAME = '16:9'
-FOLLOWS = 'input'                                         # settings.aspect of a shot that takes its first frame's shape
+FOLLOWS = 'input'                                         # settings.aspect of a shot that takes the shape of its first or last frame
+SHOWN = ('first', 'last')                                 # the links whose picture is in the video as it is: the first one there gives the shape
 
 
 def _size(settings):
@@ -1012,9 +1014,15 @@ def _shape(change, card, measure):
     return ratio(card)
 
 
+def _shown(links, identity):
+    """The link whose picture gives a shot its shape: its first frame, else its last frame, or None."""
+    into = [link for link in links if link['to']['card'] == identity and link.get('enabled') is not False]
+    return next((link for use in SHOWN for link in into if link['use'] == use), None)
+
+
 def _followed(change, card, links, measure):
-    """The shot's settings as its first frame decides them, or None when they stay. Its frame is taken from the first
-    frame (a picture, or the video whose last frame starts it) until the person chooses one or a video is made in it;
+    """The shot's settings as its first frame (or, without one, its last: _shown) decides them, or None when they stay. Its
+    frame is taken from that picture, or that video's frame, until the person chooses one or a video is made in it;
     `aspect_free` marks a frame or size that came with the card and was not chosen, `aspect_before` the one to go back to
     (a frame's name, or 'width x height'), `aspect_drawn` the size each video made for an earlier first frame is still drawn at, by version."""
     settings, document = card.get('settings') or {}, change.document
@@ -1024,7 +1032,7 @@ def _followed(change, card, links, measure):
     if card['type'] != 'shot' or card.get('locked') or not (following or free):
         return None
     into = [link for link in links if link['to']['card'] == card['id'] and link.get('enabled') is not False]
-    link = next((link for link in into if link['use'] == 'first'), None)
+    link = _shown(links, card['id'])
     source = document['cards'].get(link['from']['card']) if link else None
     # The pixels asked for are in the width and height from here on: a request takes those over `megapixels`.
     kept = {key: value for key, value in settings.items() if key not in ('aspect', 'width', 'height', 'megapixels', 'aspect_before')}
@@ -1037,17 +1045,17 @@ def _followed(change, card, links, measure):
         was = change.before.get(('cards', card['id'])) or change.document['cards'][card['id']]
         if made and size and (was.get('settings') or {}).get('aspect') == FOLLOWS and sized != dict(width=size[0], height=size[1]) \
                 and _size(was.get('settings') or {}) == size:
-            # Another first frame is for the next video: the one already made stays on the card as it is.
+            # Another first or last frame is for the next video: the one already made stays on the card as it is.
             drawn, versions = settings.get('aspect_drawn'), [item['id'] for item in card['versions']]
             drawn = {key: value for key, value in drawn.items() if key in versions} if isinstance(drawn, dict) else {}
             kept['aspect_drawn'] = dict({key: dict(width=size[0], height=size[1]) for key in versions}, **drawn)
         return dict(kept, aspect=FOLLOWS, **sized, **(dict(aspect_before=before) if before else {}))
-    # No first frame. A shot that has its size keeps it unless the link was just taken away: one with a video made in it,
+    # No first or last frame. A shot that has its size keeps it unless the link was just taken away: one with a video made in it,
     # one that extends a video and a copy stay as they are.
-    unlinked = any(area == 'links' and was is not None and was['use'] == 'first' and was['to']['card'] == card['id']
+    unlinked = any(area == 'links' and was is not None and was['use'] in SHOWN and was['to']['card'] == card['id']
                    for (area, _), was in change.before.items())
     earlier = change.before.get(('cards', card['id']))
-    # A page that has not heard yet that its first frame is gone sends "follows" again with its other settings.
+    # A page that has not heard yet that the frame is gone sends "follows" again with its other settings.
     unlinked = unlinked or earlier is not None and (earlier.get('settings') or {}).get('aspect') != FOLLOWS
     if not following or size and (made or not unlinked or any(link['use'] == 'continue' for link in into)):
         return None
@@ -1101,9 +1109,9 @@ def _chosen(change, card, links, measure):
     if _size(settings) and _size(settings) != _size(was):
         if aspect != FOLLOWS:
             return plain
-        first = next((change.document['cards'].get(link['from']['card']) for link in links if link['to']['card'] == card['id']
-                      and link['use'] == 'first' and link.get('enabled') is not False), None)
-        shape = _shape(change, first, measure) if first else None
+        link = _shown(links, card['id'])
+        source = change.document['cards'].get(link['from']['card']) if link else None
+        shape = _shape(change, source, measure) if source else None
         # Another of the panel's sizes in the same shape still follows; a size of its own does not.
         if shape and abs(over(settings) / shape - 1) > 0.05:
             plain.pop('aspect')
@@ -1112,7 +1120,7 @@ def _chosen(change, card, links, measure):
 
 
 def _follow_first(change, measure=None):
-    """The shots a change concerns take their first frame's shape (_followed): those whose links or own settings
+    """The shots a change concerns take the shape of their first or last frame (_followed): those whose links or own settings
     changed, and those started from a card that changed, one after another down a row of shots. `measure(ref)` gives
     the size of an uploaded file the page could not read (a phone's HEVC video), as it is shown."""
     waiting, ran = {}, 0
@@ -1141,7 +1149,7 @@ def _follow_first(change, measure=None):
         if changed or identity in given:
             given.discard(identity)
             waiting.update(dict.fromkeys(link['to']['card'] for link in links
-                                         if link['from']['card'] == identity and link['use'] == 'first'))
+                                         if link['from']['card'] == identity and link['use'] in SHOWN))
 
 
 def _loaded(text):
@@ -1798,12 +1806,14 @@ class CanvasStore:
                 if kept['at'] < cutoff:
                     change.put(area, name, None)
         text = _stored(document)
-        after = change.after()
+        after, inverse = change.after(), change.inverse()
+        if key.startswith(ENHANCED_KEY):                 # undone, its card has the words it had, and waits for nothing
+            inverse = [dict(patch, value=_no_rewrite(patch['value'])) if patch['area'] == 'cards' else patch for patch in inverse]
         new = revision + 1
         self.db.execute('UPDATE canvases SET revision = ?, document = ?, updated_at = ? WHERE id = ?', (new, text, now, identity))
         self.db.execute('INSERT INTO operations (canvas, revision, key, digest, kind, by, at, operations, inverse, after, target) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        (identity, new, key, digest, kind, by, now, _dumps(operations), _dumps(change.inverse()), _dumps(after), target))
+                        (identity, new, key, digest, kind, by, now, _dumps(operations), _dumps(inverse), _dumps(after), target))
         if kind == 'change':
             # A new change ends what its author's redo could bring back.
             self.db.execute("UPDATE operations SET undone = 2 WHERE canvas = ? AND kind = 'change' AND undone = 1 AND by IS ?",

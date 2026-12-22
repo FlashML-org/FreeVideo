@@ -1,7 +1,7 @@
 """GPU memory models: what a combination of backends needs on the card, apart from the planner's choices.
 
 Each row of the backend table names one model here (`vram_model`), and the planner reads the model through the table
-(policy._vram). Step B of speed/backend-table-draft-1220.md: the measured tables below moved here unchanged from
+(policy._vram). The measured tables below moved here unchanged from
 policy.py, which still imports their names; every number is the one it had there. Later steps record on which cards each
 table was measured and let new backends bring their own model.
 """
@@ -272,6 +272,8 @@ class VdnVram:
     """The memory model of the VDN transformer with the backends the planner picks today (FP8 or int8 projections,
     cudnn / torch-flash / sage2 attention, Linux or Windows). Every method is the module function of the same table."""
     name = 'vdn'
+    # The stages whose peak the planner asks for: one workspace beside the resident blocks (the picture model has several).
+    stage_names = ('denoise',)
 
     def block_bytes(self):
         return BLOCK_BYTES
@@ -303,7 +305,28 @@ class VdnVram:
         return linear_statistics_bytes(head, video_tokens)
 
 
-MODELS = {VdnVram.name: VdnVram()}
+class H3ImageVram:
+    """The memory model of H3 Image. The picture planner (image_gen/image_policy.py) keeps its own tables and stages; this
+    class names the model and calls it, and holds no number of its own. The planner's default shape is another model's,
+    so a call without H3's shape is an error."""
+    name = 'h3-image'
+    stage_names = ('encode', 'denoise', 'decode', 'reference_encode')     # the last only with reference pictures
+
+    def stages(self, shape, dit_resident, te_resident, **request):
+        """Largest allocation of each stage for a residency, bytes (image_policy.stage_peaks)."""
+        from .image_gen import image_policy
+        if shape is None:
+            raise ValueError('H3 Image needs its own shape')
+        return image_policy.stage_peaks(shape, dit_resident, te_resident, **request)
+
+    def plan(self, *, shape, **request):
+        from .image_gen import image_policy
+        if shape is None:
+            raise ValueError('H3 Image needs its own shape')
+        return image_policy.plan_image(shape=shape, **request)
+
+
+MODELS = {VdnVram.name: VdnVram(), H3ImageVram.name: H3ImageVram()}
 
 
 def model(name):

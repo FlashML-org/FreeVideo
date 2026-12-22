@@ -114,7 +114,7 @@ function markSeed(tray, fields) {
 }
 
 // Sampling steps: a section like the others, always in sight. The caution is in each steps row's hover card, not a
-// standing line (CEO 12-18: no standing words, hover only; 主美 RULING-pass-aside-no-resident-1218 ②).
+// standing line (no standing words, hover only).
 function markSteps(tray, fields, warning) {
     const section = group(tray, 'steps', 'Sampling steps', '采样步数');
     fields.classList.add('fv-at-rows'); fields.style.marginTop = '';

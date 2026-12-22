@@ -2051,7 +2051,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
     # Reopening a layer releases its mapping after the transfer slot is filled.
     # Use this only when keeping all offloaded mappings would exceed live RAM.
     # Larger machines keep the faster persistent mappings and optional pins.
-    # Where the fast mode's host bytes were measured (Linux, outputs and residuals on the GPU: check_8g_24g_zh, floor_zh),
+    # Where the fast mode's host bytes were measured (Linux, outputs and residuals on the GPU),
     # they are not a reason to stream, and the RAM floor is the measured working set beside them. Elsewhere the plan
     # stays as it was: the host bytes count toward streaming and the floor is the video stage's beside them.
     fast_measured = hardware.system == 'Linux' and not (small or cpu_outputs or residual_offload)

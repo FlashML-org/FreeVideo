@@ -61,7 +61,9 @@ def launcher_view(status):
         view['held'] = held   # videos a paused queue holds back: the update or model switch waits for a resume
     # Going back to the previous version: present only with a launcher that keeps a way back.
     if isinstance(status.get('rollback'), dict):
-        view['rollback'] = {k: status['rollback'].get(k) for k in ('back', 'forward', 'skipped', 'bytes', 'switching', 'back_download', 'back_download_bytes', 'forward_download', 'forward_download_bytes')}
+        view['rollback'] = {k: status['rollback'].get(k) for k in (
+            'back', 'earlier', 'forward', 'skipped', 'bytes', 'switching', 'refused', 'back_download', 'back_download_bytes',
+            'earlier_download', 'earlier_download_bytes', 'forward_download', 'forward_download_bytes', 'offline')}
         view['skipped'] = status.get('skipped') if isinstance(status.get('skipped'), str) else ''
     auto = status.get('auto_update')
     if isinstance(auto, dict):
@@ -85,6 +87,18 @@ def running_tasks():
         return max(count, 0)
     except Exception:
         return 0
+
+
+def generating():
+    """Whether a video is being made or waits here, one made in parts included (between its parts nothing is in the
+    queue): the launcher does not switch versions before it finishes."""
+    if running_tasks():
+        return True
+    try:
+        from . import comfy_chain
+        return comfy_chain.RUNNER is not None and comfy_chain.RUNNER.working() is True
+    except Exception:
+        return False  # not known here: the launcher asks again before it stops anything
 
 
 class UpdateStatus:
@@ -263,10 +277,13 @@ def register():
         except ValueError:
             body = None
         value = body.get('direction') if isinstance(body, dict) else None
-        if value not in ('back', 'forward', 'unskip', 'cancel'):
+        if value not in ('back', 'earlier', 'forward', 'unskip', 'cancel'):
             return web.json_response(dict(status='invalid'), status=400)
         if (status.launcher() or {}).get('rollback') is None:
             return web.json_response(dict(status='unavailable'), status=409)
+        if value in ('back', 'earlier', 'forward') and generating():
+            # The launcher would refuse as well, but only its own window says so: the page that asked can say it here.
+            return web.json_response(dict(error='generating'), status=409, headers={'Cache-Control': 'no-store'})
         setting(bridge, 'version', direction=value)
         return web.json_response(dict(status='requested'), headers={'Cache-Control': 'no-store'})
 

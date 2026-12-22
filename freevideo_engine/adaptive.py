@@ -13,6 +13,7 @@ import platform
 import subprocess
 import time
 
+from . import slept
 from .log_tail import tail as log_tail
 from .paths import INSTALL_UNREADABLE, data_root
 
@@ -91,27 +92,65 @@ def commit_limited_allocation(error, failure):
     return False
 
 
-# A CUDA error that may leave the device itself unusable; never retried.
+# A CUDA error that may leave the device itself unusable: never retried in the same process or with another placement.
 DEVICE_STATE_ERRORS = ('cuda error: unknown error', 'device is lost', 'device lost', 'gpu is lost',
     'illegal memory access', 'device-side assert', 'unspecified launch failure', 'driver shutting down',
     'device has been removed', 'cuda error: launch timeout', 'the launch timed out',
     'cudaerrorillegaladdress', 'cudaerrorunknown')
+# Of those, what a process reports when the card went away under it: the computer slept, or the driver was reset. The
+# card itself is there again for a new process. A bad address or a failed assertion is the program's own and stays final.
+CARD_LOST_ERRORS = tuple(text for text in DEVICE_STATE_ERRORS
+                         if text not in ('illegal memory access', 'device-side assert', 'cudaerrorillegaladdress'))
+
+
+def card_lost(error, failure, metrics):
+    """The card went away under the worker and it said so, or the worker was ended without a word."""
+    if failure.get('kind') == 'unknown_worker_exit':
+        return True
+    if failure.get('kind') != 'cuda_error':
+        return False
+    text = (str(error) + '\n' + str((metrics or {}).get('error', '') if isinstance(metrics, dict) else '')).lower()
+    return (any(part in text for part in CARD_LOST_ERRORS)
+            and not any(part in text for part in DEVICE_STATE_ERRORS if part not in CARD_LOST_ERRORS))
+
+
+def first_pass_resumable(error, failure, metrics, attempts, artifacts=None):
+    """The card was lost before the first pass was whole: one fresh process goes on after its last saved step.
+
+    The placement stays, so the saved steps are this pass's own and the video is the one the uninterrupted run would
+    have made; without a saved step (the model was still loading, or the first step running) the pass starts over, but
+    not after a worker that ended without a word in a computer that did not sleep: it would only end so again. It is
+    not repeated, and a worker that may still own the device never gets it.
+    """
+    from .decode_resume import completed_sampling, refine_checkpoint_complete
+    if getattr(error, 'worker_stop_confirmed', None) is False or not card_lost(error, failure, metrics):
+        return False
+    if isinstance(metrics, dict) and (metrics.get('success') is True or refine_checkpoint_complete(metrics)
+                                      or completed_sampling(metrics)):
+        return False
+    if failure.get('kind') == 'unknown_worker_exit' and not failure.get('slept_seconds'):
+        from .step_resume import step_path
+        if not artifacts or not step_path(artifacts).is_file():
+            return False
+    return not any(row.get('decision', {}).get('first_pass_resume') for row in attempts)
 
 
 def second_pass_resumable(error, failure, metrics, attempts):
-    """A rejected, non-sticky CUDA call in the second pass, first pass retained.
+    """A rejected CUDA call in the second pass, or the card lost during it, first pass retained.
 
-    The retry is one fresh process that loads the retained first pass and
-    repeats only the second pass with the same placement. A sticky device
-    error, an unconfirmed worker stop, a failure after sampling finished and
-    any earlier resumed attempt stay final; out-of-memory keeps its own path.
+    The retry is one fresh process that loads the retained first pass and goes on
+    after the second pass's last saved step with the same placement. The program's
+    own device faults, an unconfirmed worker stop, a failure after sampling finished
+    and any earlier resumed attempt stay final; out-of-memory keeps its own path.
     """
     from .decode_resume import completed_sampling, refine_checkpoint_complete
-    if failure.get('kind') != 'code_error' or not isinstance(metrics, dict):
+    if not isinstance(metrics, dict) or getattr(error, 'worker_stop_confirmed', None) is False:
         return False
-    recorded = str(metrics.get('error', '')).lower()
-    if not (cuda_runtime_error(error) or 'cuda error' in recorded) or 'out of memory' in recorded:
-        return False
+    if not card_lost(error, failure, metrics):
+        recorded = str(metrics.get('error', '')).lower()
+        if (failure.get('kind') != 'code_error' or not (cuda_runtime_error(error) or 'cuda error' in recorded)
+                or 'out of memory' in recorded):
+            return False
     if not refine_checkpoint_complete(metrics) or completed_sampling(metrics):
         return False
     return not any(row.get('decision', {}).get('second_pass_resume') for row in attempts)
@@ -127,11 +166,13 @@ def decode_resumable(error, failure, metrics, attempts):
     still own the device never gets it. Out-of-memory keeps its own path.
     """
     from .decode_resume import completed_sampling
-    if failure.get('kind') not in ('cuda_error', 'code_error') or getattr(error, 'worker_stop_confirmed', None) is False:
+    if getattr(error, 'worker_stop_confirmed', None) is False:
         return False
-    recorded = str((metrics or {}).get('error', '')).lower()
-    if not (cuda_runtime_error(error) or 'cuda error' in recorded) or 'out of memory' in recorded:
-        return False
+    if not card_lost(error, failure, metrics):
+        recorded = str((metrics or {}).get('error', '')).lower()
+        if (failure.get('kind') not in ('cuda_error', 'code_error') or 'out of memory' in recorded
+                or not (cuda_runtime_error(error) or 'cuda error' in recorded)):
+            return False
     if not completed_sampling(metrics):
         return False
     return not any(row.get('decision', {}).get('decode_resume') for row in attempts)
@@ -860,7 +901,7 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
         report['resource_attempts'].append(row)
         report['profile'] = current
         persist()
-        started = time.perf_counter()
+        started, asleep = time.perf_counter(), slept.total()
         try:
             metrics, telemetry = launch(current, attempt)
             observation = validate(metrics, telemetry, current)
@@ -876,6 +917,8 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                 row['resources'] = telemetry
             row['phase'] = metrics.get('phase', 'unknown') if isinstance(metrics, dict) else 'unknown'
             row['seconds'] = time.perf_counter() - started
+            if (napped := slept.since(asleep)) is not None:
+                row['slept_seconds'] = details['slept_seconds'] = failure['slept_seconds'] = napped
             if isinstance(metrics, dict):
                 row['metrics'] = attempt_metrics(metrics)
                 details['completed_steps'] = row['metrics']['completed_steps']
@@ -884,8 +927,11 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
             persist()
             decode_resume = (automatic and index < max_retries and not failure['retryable']
                              and decode_resumable(error, failure, metrics, report['resource_attempts']))
-            resume = decode_resume or (automatic and index < max_retries and not failure['retryable']
+            second_resume = not decode_resume and (automatic and index < max_retries and not failure['retryable']
                                        and second_pass_resumable(error, failure, metrics, report['resource_attempts']))
+            resume = decode_resume or second_resume or (automatic and index < max_retries and not failure['retryable']
+                                       and first_pass_resumable(error, failure, metrics, report['resource_attempts'],
+                                                                report.get('artifacts')))
             if first_oom is None and failure['kind'] in ('gpu_oom', 'ram_pressure'):
                 first_oom = failure['kind']
             last = index >= max_retries + rescue + recompiled
@@ -951,6 +997,11 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                     reason='A CUDA error ended the request after sampling finished; decode only the '
                            'retained latents in a fresh worker with the same placement.',
                     numerical_class='unchanged', decode_resume=True)
+            elif resume and not second_resume:
+                updated, decision = copy.deepcopy(current), dict(
+                    reason='The graphics card was lost in the first pass; go on after its last saved step '
+                           'in a fresh worker with the same placement.',
+                    numerical_class='unchanged', first_pass_resume=True)
             elif resume:
                 updated, decision = copy.deepcopy(current), dict(
                     reason='A CUDA call was rejected in the second pass; repeat only the second pass '
@@ -965,6 +1016,9 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                 row['recovery_note'] = decision['reason']
                 persist()
                 raise
+            if resume and row.get('slept_seconds'):
+                # The failure just recorded was not counted against the card (compatibility): the next one may be.
+                decision['after_sleep'] = True
             row['retained'] = archive(index, row)
             if (decision.get('numerical_class') == 'compute-partition'
                     and (report.get('recovered_compute') or {}).get('reprobe')):
@@ -996,6 +1050,8 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                                                                  **({} if gap is None else dict(admission_gap=gap))))
         row.update(state='success', phase='complete', observation=observation, resources=telemetry,
                    seconds=time.perf_counter() - started, metrics=attempt_metrics(metrics))
+        if (napped := slept.since(asleep)) is not None:
+            row['slept_seconds'] = napped
         report['profile'] = current
         persist()
         return metrics, telemetry, current

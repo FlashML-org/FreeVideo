@@ -1,1 +1,0 @@
-export{Li as goTo,Ri as placeOf,zi as placeWord}from"./opening-DDJwCh5a.js";

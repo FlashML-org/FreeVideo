@@ -413,12 +413,16 @@ class ResourceHistory:
                 # sampling partitions a compatibility level changes did not fail, and the
                 # retry decodes the saved latents. A decode retry that fails again is
                 # recorded, since only a higher level changes the decoder.
-                repeated = bool(json.loads(row['details_json']).get('decision_evidence', {}).get('decode_resume'))
+                decided = json.loads(row['details_json']).get('decision_evidence') or {}
+                repeated = bool(decided.get('decode_resume'))
+                # A sampling pass gone on with after its first failure and failed again: one request counts once.
+                again = (bool(decided.get('first_pass_resume') or decided.get('second_pass_resume'))
+                         and not decided.get('after_sleep'))
                 after_sampling = ((details or {}).get('kind') == 'cuda_error'
                                   and (details or {}).get('failed_phase') == 'decode' and not repeated)
                 if (details or {}).get('kind') in ('cuda_error', 'unknown_worker_exit') and not after_sampling:
                     from .compatibility import Store
-                    Store(self.path.parent).incident(self._row(row), details['kind'], evidence=details)
+                    Store(self.path.parent).incident(self._row(row), details['kind'], evidence=details, again=again)
                 db.execute('DELETE FROM attempts WHERE id=?',(attempt_id,))
                 return {'id':attempt_id,'outcome':'discarded'}
             observed = self._observation(observation, row)

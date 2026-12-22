@@ -654,19 +654,24 @@ class Engine:
         # attempt saved (step_resume). The other passes keep state a saved step does not hold.
         from .step_cache import plan as step_cache_plan
         cache_plan = None if refining else step_cache_plan(self.config.get('step_cache'), self.steps)
-        # Text, or a first and/or last picture: those keyframe rows are pinned and never stepped. A continuation
-        # that keeps its original sound runs the reference sampler; that sound is never stepped.
+        # Text, or a first and/or last picture: those keyframe rows are pinned and never stepped. The reference
+        # sampler's reference rows come first and are never stepped either; nor is a continuation's kept original sound.
+        # The fastest mode keeps features of its last step only, so its earlier steps can be saved like any other's.
         kept_sound = continuation is not None and bool(continuation.get('video_only'))
         first_steps = (step_state is not None and not refining
-                       and (self.task.startswith('ref2va') if kept_sound else self.task in ('t2va', 'i2va', 'l2va', 'fl2va'))
-                       and video_mask is None and (cache_plan is None or cache_plan[0] == 'easycache-av')
-                       and vars(self).get('fast') is None)
+                       and (self.task.startswith('ref2va') or not kept_sound and self.task in ('t2va', 'i2va', 'l2va', 'fl2va'))
+                       and (cache_plan is None or cache_plan[0] == 'easycache-av'))
         if first_steps:
             step_state.with_cache = None if cache_plan is None else (cache_plan[0], cache_plan[1], self.steps)
             step_state.fixed_audio = kept_sound
         if first_steps and step_state.load() is not None:
             resumed = step_state.start
+            if vars(self).get('fast') is not None:
+                self.fast.features.continued(resumed)
         active_steps = (refine_steps if refining else self.steps) - resumed
+        if resumed and progress_total is None:
+            # The only pass of its video: it counts all of its steps, those made before too.
+            progress_total = progress_offset + resumed + active_steps
         progress_offset += resumed
         canvas = geometry(width, height, frames=frames)
         if self.canvas is not None and any(canvas[key] != self.canvas[key] for key in ('width', 'height', 'frames')):
@@ -1003,7 +1008,10 @@ class Engine:
                             step_state.restore_cache(self.device_backend.device)
                 try:
                     if first_steps:
-                        step_state.prefix, step_state.reference_rows = prefix, continuation_offset
+                        if video_mask is not None:
+                            step_state.hold = prefix
+                        else:
+                            step_state.prefix, step_state.reference_rows = prefix, continuation_offset
                         step_state.attach(self.transformer, self.device_backend.device)
                     latents, audio = generate_latents(self.transformer, prompt, tags, frames,
                                                     self.steps, seed, self.device_backend.device, step_seconds=step_seconds,

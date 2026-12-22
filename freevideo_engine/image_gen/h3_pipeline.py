@@ -711,11 +711,13 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     encoder_on_card = bool(resident_endpoint) and placed > 0 and not keep_encoder
     tick = time.perf_counter()
     from . import prompt_cache
+    from .colour_words import spelled
+    words = spelled(prompt)  # the model's copy only: records and the page keep what was typed
     cond = prompt_cache.encode(
-        prompt, [vision for _, vision in copies], stats=stats, encoder=encoder, use_saved=not encoder_on_card,
+        words, [vision for _, vision in copies], stats=stats, encoder=encoder, use_saved=not encoder_on_card,
         cache=prompt_cache.open_cache(encoder=encoder, comfy_root=comfy_root, comfy_python=comfy_python or sys.executable,
                                       model_paths=model_paths),
-        compute=lambda: _encode(prompt, encoder=encoder, comfy_root=comfy_root, model_paths=model_paths,
+        compute=lambda: _encode(words, encoder=encoder, comfy_root=comfy_root, model_paths=model_paths,
                                 comfy_python=comfy_python, vram_gib=vram_gib, ram_gib=ram_gib,
                                 vision_images=[vision for _, vision in copies], resident_endpoint=resident_endpoint,
                                 release_gpu=not keep_encoder,

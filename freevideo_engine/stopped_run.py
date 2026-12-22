@@ -1,21 +1,27 @@
-"""A text-only video that stopped after its first pass is made again in the same run folder, from that first pass.
+"""A video that stopped part-way is made again from what it had finished, when the same request is sent again.
 
-Only a request without media, adapters, continuation or upscaling looks for one, and only its most recent run of the
-identical request counts. Anything in doubt (still running, finished, no complete first pass) starts a new folder. The
-engine checks the retained files again and samples the first pass itself when they do not match.
+Kept by then: every finished step of the first pass, the whole first pass with the second one's finished steps, or all of
+the sampling. A text-only request goes on in the stopped run's own folder; one with pictures, videos, sounds or LoRAs is
+known only once its media are in its new folder (their content is compared), so it takes the stopped run's files over
+there (`take`). Only the most recent run of the identical request counts, a continuation and an upscale never
+look for one, and anything in doubt (still running, finished, nothing kept) starts from the beginning. The engine
+checks the retained files again and starts over itself when they do not match.
 """
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import time
 
-from .decode_resume import refine_checkpoint_complete
+from .decode_resume import completed_sampling, refine_checkpoint_complete
 from .interrupted_runs import _owner_alive
 
 RECORD = 'comfy-request.json'
 FOLDER = re.compile(r'[0-9a-f]{32}')
+# What a stopped run may have kept in its artifacts, and the request that names it.
+KEPT = ('first-pass-step.pt', 'refine-input.pt', 'refine-progress.pt', 'latents.pt', 'video.json')
 LOGS = ('generate.log', 'video.encoding.log', 'video.engine.log', 'video.lora.log')
 
 
@@ -37,18 +43,35 @@ def identity(source, **request):
     return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
+def _conditioned(request):
+    """Whether the conditioning a taken-over result was made with is still where its request names it: a run stopped
+    before it had written its own."""
+    try:
+        return Path(json.loads(request.read_text(encoding='utf-8'))['conditioning']).is_file()
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def _resumable(run):
     record = run / RECORD
     state = json.loads(record.read_text(encoding='utf-8'))
     output, artifacts = run / 'video.mp4', run / 'video.artifacts'
     if output.exists() or state.get('status') == 'reused' or _owner_alive(state, record.stat().st_mtime):
         return False
-    if (artifacts / 'latents.pt').exists() or artifacts.is_symlink():
+    if artifacts.is_symlink():
         return False
-    if any(not (artifacts / name).is_file() or not (artifacts / name).stat().st_size
-           for name in ('refine-input.pt', 'video.json', 'conditioning.pt')):
+    kept = lambda *names: all((artifacts / name).is_file() and (artifacts / name).stat().st_size for name in names)
+    if kept('first-pass-step.pt'):
+        return True
+    if not kept('video.json') or not (kept('conditioning.pt') or _conditioned(artifacts / 'video.json')):
         return False
-    return refine_checkpoint_complete(json.loads((run / 'video.engine.json').read_text(encoding='utf-8')))
+    try:
+        receipt = json.loads((run / 'video.engine.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    if (artifacts / 'latents.pt').exists():
+        return kept('latents.pt') and completed_sampling(receipt)
+    return kept('refine-input.pt') and refine_checkpoint_complete(receipt)
 
 
 def find(output_directory, key, now=None):
@@ -76,6 +99,35 @@ def find(output_directory, key, now=None):
         return run if _resumable(run) else None
     except (OSError, ValueError, TypeError, AttributeError):
         return None
+
+
+def take(stopped, run):
+    """Give `run` (a new folder) what the stopped run of the same request kept; False when nothing came over.
+
+    Links where the disk allows them: the stopped run keeps its own files and report. Nothing here is trusted by the
+    engine, which compares every one with the request before it goes on from it.
+    """
+    stopped, run = Path(stopped), Path(run)
+    artifacts = run / 'video.artifacts'
+    pairs = [(stopped / 'video.artifacts' / name, artifacts / name) for name in KEPT]
+    pairs.append((stopped / 'video.engine.json', run / 'video.engine.json'))
+    try:
+        artifacts.mkdir()
+    except OSError:
+        return False   # not this function's folder: what is in it stays
+    try:
+        for source, target in pairs:
+            if not source.is_file():
+                continue
+            try:
+                os.link(source, target)
+            except OSError:
+                shutil.copyfile(source, target)
+        return True
+    except OSError:
+        shutil.rmtree(artifacts, ignore_errors=True)
+        (run / 'video.engine.json').unlink(missing_ok=True)
+        return False
 
 
 def set_aside(run):

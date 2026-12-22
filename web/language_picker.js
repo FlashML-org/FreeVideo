@@ -6,7 +6,7 @@ import { listenDialogKey } from './dialog_keys.js';
 import { agentPost } from './agent_session.js';
 import { LANGUAGE } from './i18n.js';
 
-// The order of the list: the languages FreeVideo's users read most first (plan.md 9.3), then any other by name.
+// The order of the list: the languages FreeVideo's users read most first, then any other by name.
 const ORDER = ['zh-Hans', 'zh-Hant', 'en', 'es', 'pt-BR', 'ru', 'uk', 'ja', 'ko', 'fr', 'de', 'tr', 'id', 'vi', 'it', 'ar', 'fa'];
 // English names, so a search for "spanish" finds Español.
 const ENGLISH = {'zh-Hans': 'Chinese Simplified', 'zh-Hant': 'Chinese Traditional', en: 'English', es: 'Spanish', 'pt-BR': 'Portuguese Brazil',

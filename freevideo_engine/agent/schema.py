@@ -780,7 +780,8 @@ def contracts(*, local=False):
     for suffix, method, body in (('', 'GET', None), ('/session', 'GET', None), ('/activity', 'GET', None),
             ('/activity/cancel', 'POST', obj({'id': JOB}, ('id',))), ('/activity/resume', 'POST', obj({'id': JOB}, ('id',))),
             ('/connect', 'GET', None),
-            ('/connect/reset', 'POST', EMPTY), ('/connect/disconnect', 'POST', EMPTY), ('/chat', 'GET', None), ('/chat/now', 'GET', None),
+            ('/connect/reset', 'POST', EMPTY), ('/connect/disconnect', 'POST', EMPTY),
+            ('/connect/other', 'GET', None), ('/connect/other', 'POST', EMPTY), ('/chat', 'GET', None), ('/chat/now', 'GET', None),
             ('/chat/video', 'GET', None), ('/chat/list', 'GET', None), ('/chat/new', 'POST', EMPTY),
             ('/chat/delete', 'POST', obj({'session': SESSION, 'stop': {'type': 'boolean'}}, ('session',))),
             ('/chat/rename', 'POST', obj({'session': SESSION, 'title': {'type': 'string'}}, ('session', 'title'))),
@@ -810,7 +811,8 @@ def contracts(*, local=False):
         'open page names it; requires a page cookie and CSRF.', body=obj({'name': CHAT_ATTACHMENT_NAME}, ('name',)),
         auth=False, local=True)
     routes['GET', '/freevideo/agent/chat']['query'] = obj({'after': number(0, integer=True), 'session': SESSION})
-    routes['GET', '/freevideo/agent/chat/video']['query'] = obj({'id': string(43, pattern=r'^[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9a-f]{32}$')}, ('id',))
+    routes['GET', '/freevideo/agent/chat/video']['query'] = obj({'id': string(43, pattern=r'^[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9a-f]{32}$'),
+                                                                 'save': enum(('1',))}, ('id',))
     for method, suffix, summary, extra in (
             ('GET', '/next', 'The page asks for a white-model scene to render', {}),
             ('GET', '/presets', 'The ready-made white-model scenes the page can try', {}),

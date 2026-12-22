@@ -88,8 +88,6 @@ class Steward:
                 from .resident_process import OWNER
                 if self.video_busy(server) or OWNER.active:
                     raise BlockingIOError('busy')
-            elif step == 'host_models':
-                self._host_models(server, LABELS.get(kind, 'the work'))
             elif step == 'video_warm':
                 self._video_warm(server, None)
             else:

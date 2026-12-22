@@ -321,6 +321,8 @@ def run(args):
                 task = (task_for(media) if continuation_details.get('voice_reference', {}).get('used')
                         else args.task or task_for(media))
                 report['profile']['engine']['task'] = task
+            from .given_pictures import record as record_given
+            report['given_media'] = record_given(media)
             conditioning = Path(args.conditioning).resolve() if args.conditioning else artifacts / 'conditioning.pt'
             if preview and args.conditioning:
                 # Keep the preview self-contained for its later upscale.

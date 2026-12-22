@@ -394,12 +394,13 @@ def write(source, target, video, frame, emit, check, kind='4k'):
                      options={'movflags': 'use_metadata_tags+faststart', 'movie_timescale': '48000'}) as output:
             exact = video.get('exact24', True)
             if exact:
-                picture_stream = video_threads.pin(output.add_stream('libx264', rate=24))
+                picture_stream = output.add_stream('libx264', rate=24)
             else:
-                picture_stream = video_threads.pin(output.add_stream('libx264', rate=_average(video)))
+                picture_stream = output.add_stream('libx264', rate=_average(video))
                 picture_stream.codec_context.time_base = TIME_BASE
             picture_stream.width, picture_stream.height, picture_stream.pix_fmt = width, height, 'yuv420p'
             picture_stream.options = {'crf': '18', 'preset': 'fast'}
+            video_threads.pin(picture_stream)      # after the options: it adds to them
             audio = output.add_stream_from_template(sound) if sound is not None else None
             packets = sound_reader.demux(sound) if sound is not None else iter(())
             pending = None

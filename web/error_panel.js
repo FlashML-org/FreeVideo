@@ -108,9 +108,9 @@ const PLAIN_ERRORS = [
         // The sentence before the engine prepared the component by itself (0.7.1 and earlier).
         aliases: ['The attention speed-up component on this computer needs an update. Run freevideo setup --fa4-guard in a terminal, then restart FreeVideo.'],
         title: ['Runtime components need updating', '运行组件需要更新'],
-        // No terminal command on the card (CEO 12-19), as the 0.7 card (app/src/failure/advice.ts). This page has no Retry
+        // No terminal command on the card, as the 0.7 card (app/src/failure/advice.ts). This page has no Retry
         // key; like every card here without a next step of its own, it ends with the page's line to try again or send the
-        // report (交互官 12-19 16:4xZ: by the keys this page has).
+        // report (4xZ: by the keys this page has).
         summary: ['Runtime components need updating, and FreeVideo could not finish.', '运行组件需要更新，FreeVideo 未能完成。']},
     {key: 'duration-too-short', message: 'The video must be at least 1.625 s long.',
         title: ['The video is too short', '视频时长太短'],
@@ -613,7 +613,7 @@ export function createErrorReport(detail, context = {}) {
     return report;
 }
 
-/** The plan failure's advice when the planner named what fits now. The failure dialog keeps only its first sentence (Iris 12-17: the line
+/** The plan failure's advice when the planner named what fits now. The failure dialog keeps only its first sentence (12-17: the line
     says what to do, the rest repeats it); a card without the line keeps the other advice as before. */
 const PLAN_FITS = ['This computer can make {sizes} right now. Change the duration or resolution and generate again.',
     '现在可以生成：{sizes}。请调整时长或清晰度后重新生成。'];
@@ -795,8 +795,8 @@ export function failureAdvice(value, t, known = knownError(value)) {
             RETRY_REPORT);
     // The memory limit someone set was crossed (the engine enforces it only when it was set, system.inference_pressure),
     // also when memory was low too: raising the limit is the fix, so the card is not one of the memory cards that offer
-    // a clean up (memory-cards-unify-073.md, 交互官 15:1xZ). The limit is the one set for FreeVideo at setup or on its command
-    // line, not a setting in the app; the Performance slider's budget is an estimate the guard does not enforce (交互官 16:1xZ).
+    // a clean up. The limit is the one set for FreeVideo at setup or on its command
+    // line, not a setting in the app; the Performance slider's budget is an estimate the guard does not enforce.
     if (ramReasons.includes('working_memory_budget'))
         return row('memory-limit', ['Memory limit reached', '已达到内存上限'],
             ['This generation needs more memory than the limit set for FreeVideo.', '这次生成需要的内存超过了为 FreeVideo 设定的上限。'],

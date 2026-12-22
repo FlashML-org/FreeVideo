@@ -2689,7 +2689,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
             if (active && node.properties.freevideo_chain?.width) previewSize(node.properties.freevideo_chain.width, node.properties.freevideo_chain.height);
             if (!active) { cancelling = false; hideProgress(); }
             if (!active) { progress.element.querySelector('.fv-generation-label').hidden = false; progress.element.classList.remove('fv-generation-waiting'); }
-            if (chain?.state === 'cancelled') status.textContent = t('Cancelled', '已取消');
+            if (chain?.state === 'cancelled') status.textContent = t('Canceled', '已取消');
             // After a stop with videos queued the next one starts at once; its line says so until something else is done.
             if (stopNote) { status.dataset.error = 'false'; status.textContent = stopNote; }
             syncResume();
@@ -3710,7 +3710,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         progress.updateReport(e.detail);
         if (['failed', 'cancelled'].includes(e.detail.phase) || e.detail.result) {
             liveProgressAt = 0; busy = cancelling = false; updateRunButton();
-            if (e.detail.phase === 'cancelled') { hideProgress(); status.textContent = t('Cancelled', '已取消'); }
+            if (e.detail.phase === 'cancelled') { hideProgress(); status.textContent = t('Canceled', '已取消'); }
             else if (e.detail.phase === 'failed') { hideProgress(); status.textContent = t('Generation stopped', '生成已停止'); }
             else if (revealTimer === null) hideProgress();
             return;
@@ -3745,7 +3745,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (chainController.active && String(e.detail?.node_id) === String(node.id)) { chainController.refresh(); return; }
         if (activePrompt ? e.detail?.prompt_id !== activePrompt : String(e.detail?.node_id) !== String(node.id)) return;
         liveProgressAt = 0; busy = cancelling = false; activePrompt = null; updateRunButton(); hideProgress();
-        failure.clear(); node.freevideoFailure = ''; node.freevideoFailureReport = null; status.dataset.error = 'false'; status.textContent = t('Cancelled', '已取消');
+        failure.clear(); node.freevideoFailure = ''; node.freevideoFailureReport = null; status.dataset.error = 'false'; status.textContent = t('Canceled', '已取消');
     });
     // Left and right step through the history when no field, slider or video has the keys.
     const historyKeys = e => {

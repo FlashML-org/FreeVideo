@@ -62,7 +62,7 @@ html[data-fv-shell] .p-dialog-mask{background:rgb(6 8 12 / .72)!important}
 @media(prefers-reduced-motion:no-preference){.fv-shell-cover img{animation:fv-cover-breathe 1.6s var(--fv-ease-move) infinite alternate}}
 @keyframes fv-cover-breathe{from{opacity:.55}to{opacity:.95}}
 
-/* ── Moving between views (shell.js switchView; the rule in NOTES-switch-and-select.md) ─────────
+/* ── Moving between views (shell.js switchView) ─────────
    The old view stays fully opaque underneath; the new one comes in over it, 0→1 and up 4 px, 200 ms, eased out with
    no overshoot, so every frame is fully covered (no empty frame). Opacity and transform only. The top bar is its own
    layer (view-transition-name fv-topbar on the bar in front) and does not move.

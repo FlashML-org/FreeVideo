@@ -1,1 +1,0 @@
-import"./opening-DDJwCh5a.js";export{a as watchFigures}from"./machine-BRJPWBtE.js";

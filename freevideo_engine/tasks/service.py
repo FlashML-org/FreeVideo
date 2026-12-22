@@ -69,7 +69,7 @@ class Tasks:
         # its own to go by (tasks/estimate.py spread), and the waits those add up to; None where one number holds.
         self.ranges = {}
         # {job id} of the jobs that are, or will be when they start, among the first WARMING runs of their group since
-        # this FreeVideo started (still loading and warming up: lane_queue_zh.warmup_zh), from the last lineup.
+        # this FreeVideo started (still loading and warming up), from the last lineup.
         self.warming = set()
 
     # Access --------------------------------------------------------------------------------------------

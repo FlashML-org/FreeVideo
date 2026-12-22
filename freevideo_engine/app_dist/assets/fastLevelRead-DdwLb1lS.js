@@ -1,1 +1,0 @@
-import{Qi as e,Ts as t,ir as n,rr as r}from"./creation-Dt4HGkct.js";import{Yl as i}from"./opening-DDJwCh5a.js";function a(a,o){let s=!0,c=n(a,n=>{if(!s||!t(n.grid))return;let a=n.grid;a.fast_mode?.listed===!0?r().then(t=>{s&&o(e(a,t,i).find(e=>e.fast)??null)}):o(e(a,null,i).find(e=>e.fast)??null)});return()=>{s=!1,c()}}export{a as watchFastLevel};

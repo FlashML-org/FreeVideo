@@ -69,9 +69,10 @@ def generate(request, resident=None):
     def released(engine):
         # A parked engine (ModelBank.park) holds no GPU weights either.
         return engine.closed or type(getattr(engine, 'parked', None)) is list
-    torch.set_num_threads(8)
     started = time.perf_counter()
     prefetch_compiler_keys()
+    from .performance import video_threads
+    torch.set_num_threads(video_threads())   # one count for the whole video: compiled kernels are guarded on it
     engine = None
     live_budget = None
     decode_read_ahead = None
@@ -366,6 +367,10 @@ def generate(request, resident=None):
             latents, audio, sampled, base = load_saved_sampling(request, torch,
                 **({'continuation_tail_callback': restore_tail} if continuable else {}))
             metrics.update(sampled, phase='decode', decode_phase='latent_transfer')
+            if artifacts:
+                # Beside this attempt from now on: stopped again while it decodes, the next run finds them here.
+                from .decode_resume import retain_latents
+                retain_latents(request['resume_decode']['latents'], artifacts)
             if continuation is not None:
                 metrics['continuation'] = summary(continuation, hide_tail_frames=hide_tail_frames)
             save(request['metrics'], metrics)
@@ -490,11 +495,12 @@ def generate(request, resident=None):
                     (artifacts / 'refine-input.pt').unlink(missing_ok=True)
                     (artifacts / 'refine-progress.pt').unlink(missing_ok=True)
                 sample_finalize_phase('offload_release')
-                if artifacts:
-                    # After the receipt that names the final latents is written.
+                if artifacts and not pixel_head:
+                    # After the receipt that names the final latents is written. The fastest mode keeps its saved step
+                    # until its pixels are drawn: they need the last step's features (decode_resume).
                     from .step_resume import discard
                     discard(artifacts)
-            def steps_saved(first_options):
+            def steps_saved(first_options, held=None):
                 # The plain first pass saves each completed step beside the request's other checkpoints, and a
                 # later attempt of this request (in this process's run or one started after it stopped) continues
                 # after the last one. A failed setup only loses that shortcut.
@@ -503,7 +509,11 @@ def generate(request, resident=None):
                 try:
                     from .step_resume import StepState, step_path
                     from .decode_resume import step_identity
-                    return dict(step_state=StepState(step_path(artifacts), step_identity(request, first_options), engine.steps))
+                    identity = step_identity(request, first_options)
+                    if held is not None:
+                        from .video_mask import data_identity
+                        identity['held'] = data_identity(held)
+                    return dict(step_state=StepState(step_path(artifacts), identity, engine.steps))
                 except (OSError, KeyError, ValueError, TypeError) as error:
                     metrics['step_resume_error'] = str(error)
                     return {}
@@ -814,7 +824,8 @@ def generate(request, resident=None):
                     if continuation is not None:
                         from .continuation import load
                         single_context = load(continuation, 'final')
-                    single = dict(**steps_saved(None),
+                    # A redrawn sound is made in passes that share one file's name: those save nothing.
+                    single = dict(**(steps_saved(None, region_data) if redo_latents is None else {}),
                         **({'continuation': single_context} if single_context is not None else {}),
                         frames=canvas.get('frames', 243), width=canvas.get('width', 1344), height=canvas.get('height', 768),
                         final_step_callback=None if decoder_cached else read_decoder_ahead,
@@ -914,6 +925,9 @@ def generate(request, resident=None):
                                           artifacts_dir=artifacts, phase_callback=decode_phase, model_cache=resident,
                                           output_size=output_size))
             pixel_features = None
+            if artifacts:
+                from .step_resume import discard
+                discard(artifacts)
         elif redo_sound is not None:
             from . import redo_audio
             decode_phase('audio_decode')
@@ -980,9 +994,6 @@ def generate(request, resident=None):
                     metrics['continuation_store']['retried'] = True
         elif continuable:
             metrics.setdefault('continuation_store', dict(saved=False, reason='checkpoint_missing'))
-        if resume and artifacts:
-            from .decode_resume import retain_latents
-            retain_latents(request['resume_decode']['latents'], artifacts)
         metrics.update(success=True, phase='complete')
         if resident is not None:
             from .resident_models import key

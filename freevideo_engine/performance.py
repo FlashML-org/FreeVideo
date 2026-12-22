@@ -5,17 +5,22 @@ is decided here only, the same on every platform:
 
 - memory and video memory: the planner's budgets are the full-speed ones times p (generate.py planning), so less
   is kept resident and pinned; below 100 no other program's memory is counted as room (policy.memory_take);
-- CPU threads: below full speed, the physical cores times p, rounded, at least 2;
+- CPU threads: below full speed, the threads a video uses at full speed (THREADS, no more than the physical cores)
+  times p, rounded, at least 2;
 - the graphics card's time: from 95 down, a pause after each sampling step, as long as the step times
   (100 - p) / 50, so the step and the pause together take twice the step at 50;
 - process priority: Windows normal from 81 to 99, below normal at 80 and under. Other systems keep theirs: a process
   there cannot raise its priority again once it lowered it.
 
-At 100, and for anyone who never moved the slider, nothing is changed: threads and priority stay as the process has
-them (a value moved back to 100 restores them). A higher priority at full speed is not set until it is measured.
+At 100, and for anyone who never moved the slider, nothing is changed: a video has its THREADS and the priority stays
+as the process has it (a value moved back to 100 restores it). A higher priority at full speed is not set until it is
+measured.
 
-Threads, priority and the pause follow a change at the next sampling step (step_boundary); the budgets at the next
-plan. p never stops a request: a value that cannot be read is full speed.
+Priority and the pause follow a change at the next sampling step (step_boundary); the budgets at the next plan; the
+threads at the next video (video_threads; its prompt is encoded with THREADS). Never within one: torch's compiled
+kernels are guarded on the thread count, so a change between two steps makes the next step trace every kernel again.
+
+p never stops a request: a value that cannot be read is full speed.
 """
 import json
 import logging
@@ -26,8 +31,9 @@ import time
 KEY = 'freevideo.performance'
 LOWEST, FULL, STEP = 50, 100, 5
 TIERS = tuple(range(LOWEST, FULL + 1, STEP))
+THREADS = 8   # torch's CPU threads in a video at full speed
 _cached = dict(signature=None, value=FULL)
-_applied = dict(threads=None, priority=None, original_threads=None, original_priority=None)
+_applied = dict(priority=None, original_priority=None)
 
 
 def clamp(value):
@@ -83,7 +89,7 @@ def resources(p, *, cores=None, system=None):
         priority = None
     return dict(value=p, memory=p / FULL, video_memory=p / FULL,
                 # Rounded, not floored: on 4 cores 95 kept 3 threads (25% of the CPU) for a 5% step of the slider.
-                cpu_threads=None if p >= FULL else max(2, math.floor(cores * p / FULL + .5)),
+                cpu_threads=None if p >= FULL else max(2, math.floor(min(THREADS, cores) * p / FULL + .5)),
                 step_pause=0. if p >= 95 else (FULL - p) / 50,
                 priority=priority)
 
@@ -125,20 +131,18 @@ def _set_priority(name):
         raise OSError(ctypes.get_last_error(), 'SetPriorityClass')
 
 
-def apply(p, *, torch_module=None):
-    """Set threads and priority for p where they changed, or put back what the process had where p no longer asks for
-    anything (None); returns what p gives."""
-    given = resources(p)
+def video_threads(folder=None):
+    """torch's CPU threads for a whole video at the slider's value now: set before its first step, kept to its end."""
     try:
-        wanted = given['cpu_threads']
-        if wanted != _applied['threads']:
-            torch_module = torch_module or __import__('torch')
-            if _applied['original_threads'] is None:
-                _applied['original_threads'] = torch_module.get_num_threads()
-            torch_module.set_num_threads(wanted if wanted is not None else _applied['original_threads'])
-            _applied['threads'] = wanted
-    except Exception:   # noqa: BLE001
-        logging.getLogger(__name__).debug('Performance: threads not set', exc_info=True)
+        return resources(read(folder))['cpu_threads'] or THREADS
+    except Exception:   # noqa: BLE001 - the slider never stops a request
+        return THREADS
+
+
+def apply(p):
+    """Set the priority for p where it changed, or put back what the process had where p no longer asks for one (None);
+    returns what p gives."""
+    given = resources(p)
     try:
         wanted = given['priority']
         if wanted != _applied['priority']:
@@ -157,7 +161,7 @@ def step_boundary(step_seconds, *, sleep=time.sleep, folder=None, stop=None):
     A request that stops is not held up by the pause: stopping ends this process, and `stop` (the engine's own
     should_stop, set when another request needs the card) ends the pause at once."""
     p = read(folder)
-    if p >= FULL and _applied['threads'] is None and _applied['priority'] is None:
+    if p >= FULL and _applied['priority'] is None:
         return resources(p)   # full speed and nothing changed before: leave the process as it is
     given = apply(p)
     pause = given['step_pause'] * step_seconds if type(step_seconds) in (int, float) and step_seconds > 0 else 0.

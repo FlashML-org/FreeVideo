@@ -66,4 +66,5 @@ Before each generation: one card per person (`freevideo_cast_list` first), cloth
 - Two things always need the user's consent first: permanently deleting their works, and publishing anything in their name.
 - Do not start a second generation while one for the same request is running; the computer has one GPU.
 - Never claim a video is good without looking at it.
+- Before you write your first file (a script, the JSON of a request), make a folder of your own with `mktemp -d` (or `tempfile.mkdtemp()` in Python), note its path, and keep every file of yours in that one folder. Never write to a name of your own choosing directly in `/tmp`, such as `/tmp/body.json`: other assistants on this computer use the same names. Put nothing in the user's home folder.
 - Keep your own chat short; the user is watching progress in FreeVideo.

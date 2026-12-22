@@ -768,7 +768,7 @@ jobs:
           @'
           """Release check: which installed code folders this launcher takes as whole, and which as holding two versions.
 
-              python folders.py <work folder> <new FreeVideo.exe> <0.6.29 FreeVideo.exe> <0.7.3 FreeVideo.exe> <0.7.4 FreeVideo.exe> <0.7.5 FreeVideo.exe>
+              python folders.py <work folder> <new FreeVideo.exe> <0.6.29 FreeVideo.exe> <0.7.3 FreeVideo.exe> <0.7.4 FreeVideo.exe> <0.7.5 FreeVideo.exe> <0.7.6 FreeVideo.exe>
 
           Each launcher's own code writes its folder, as at an installation. A whole folder taken for a damaged one would be
           installed again at every start; a mixed one taken for whole does not start.
@@ -818,7 +818,7 @@ jobs:
           def main():
               work = Path(sys.argv[1]).resolve() / 'Free Video \u4e2d\u6587 (1)'
               os.environ.update(FREEVIDEO_LAUNCHER_HOME=str(work / 'launcher-home'))
-              new, *earlier = [unpack(Path(p).resolve(), work / name) for name, p in zip(('new', '0.6.29', '0.7.3', '0.7.4', '0.7.5'), sys.argv[2:7])]
+              new, *earlier = [unpack(Path(p).resolve(), work / name) for name, p in zip(('new', '0.6.29', '0.7.3', '0.7.4', '0.7.5', '0.7.6'), sys.argv[2:8])]
               sys.path.insert(0, str(new))
               from freevideo_engine import installed_files
               from freevideo_engine.desktop_runtime import compare_source, own_code_broken, source_damaged
@@ -830,7 +830,7 @@ jobs:
               deep = deploy(new, work / ('long ' * 24).strip() / 'engine')
               check('also below a long path (%d characters)' % len(str(deep)), not source_damaged(deep) and not source_damaged(deep, ours), deep)
               folders = {}
-              for name, bundle in zip(('0.6.29', '0.7.3', '0.7.4', '0.7.5'), earlier):
+              for name, bundle in zip(('0.6.29', '0.7.3', '0.7.4', '0.7.5', '0.7.6'), earlier):
                   folders[name] = folder = deploy(bundle, work / ('engine ' + name))
                   check('the folder %s wrote is whole, and other code than ours' % name,
                         not source_damaged(folder) and not source_damaged(folder, ours) and compare_source(ours, folder) is False, folder)
@@ -866,7 +866,7 @@ jobs:
               check('an offline installation of 0.6.29 gets this code before it starts', first(folders['0.6.29']) is True)
               check('a mixed one too', first(halfway) is True)
               check('one that has it starts as it is, not again and again', not first(again) and not first(ours))
-              for name in ('0.7.3', '0.7.4', '0.7.5'):
+              for name in ('0.7.3', '0.7.4', '0.7.5', '0.7.6'):
                   check('one of %s starts as it is' % name, not first(folders[name]) and installed_files.runs_alone(folders[name]))
               print('%d failed' % len(failed), flush=True)
               sys.exit(1 if failed else 0)
@@ -875,12 +875,12 @@ jobs:
           if __name__ == '__main__':
               main()
           '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'folders.py') -Encoding utf8
-          foreach ($tag in 'v0.6.29', 'v0.7.3', 'v0.7.4', 'v0.7.5') {
+          foreach ($tag in 'v0.6.29', 'v0.7.3', 'v0.7.4', 'v0.7.5', 'v0.7.6') {
             gh release download $tag -R FlashML-org/FreeVideo -p FreeVideo.exe -D (Join-Path $env:RUNNER_TEMP $tag)
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
-          python -B (Join-Path $env:RUNNER_TEMP 'folders.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe (Join-Path $env:RUNNER_TEMP 'v0.6.29/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.3/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.4/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.5/FreeVideo.exe')
+          python -B (Join-Path $env:RUNNER_TEMP 'folders.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe (Join-Path $env:RUNNER_TEMP 'v0.6.29/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.3/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.4/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.5/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.6/FreeVideo.exe')
           if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The code-folder check failed on Windows; read it before promoting.' }
           exit $LASTEXITCODE
 
@@ -1090,6 +1090,1703 @@ jobs:
           '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'own_cache_check.py') -Encoding utf8
           $env:FV_SOURCE = $env:GITHUB_WORKSPACE
           python -B (Join-Path $env:RUNNER_TEMP 'own_cache_check.py') -v
+          exit $LASTEXITCODE
+
+  windows-launcher-two:
+    # A stage run's check on Windows: pressing Launch again keeps a running FreeVideo open with its Stop key, and the files folder
+    # the launcher recorded stays the one in use. Its result is read before the release is promoted.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: installation
+    runs-on: windows-2025
+    timeout-minutes: 15
+    # Nothing here, a download included, ends the run as failed: its packages could not be taken then.
+    continue-on-error: true
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install (python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))")
+          exit $LASTEXITCODE
+      - name: Launch pressed again, and the installation's own files folder
+        shell: pwsh
+        run: |
+          @'
+          """Release check, with real processes: FreeVideo keeps its Stop key when Launch is pressed again, and the freevideo command
+          opens the works of an installation that the launcher made.
+
+              FV_SOURCE=<the tree> python launcher_two_check.py -v
+
+          No graphics card, no window: the launcher's own session and controller start the real page service.
+          """
+          import contextlib
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import signal
+          import socket
+          import subprocess
+          import sys
+          import tempfile
+          import time
+          import unittest
+          from unittest.mock import patch
+          from urllib.request import ProxyHandler, build_opener
+
+          SOURCE = Path(os.environ.get('FV_SOURCE') or Path.cwd()).resolve()
+          sys.path.insert(0, str(SOURCE))
+
+          from freevideo_engine import comfy_launcher_runtime as launcher  # noqa: E402
+          from freevideo_engine import comfy_service, installed_files  # noqa: E402
+          from freevideo_engine.launcher_session import Session  # noqa: E402
+          from freevideo_engine.launcher_settings import Store  # noqa: E402
+
+          LOCK = Path('output/FreeVideo/.agent/jobs.owner.lock')   # a page service holds it in the works folder that it uses
+
+
+          def free_port():
+              with socket.socket() as sock:
+                  sock.bind(('127.0.0.1', 0))
+                  return sock.getsockname()[1]
+
+
+          def answer(url):
+              try:
+                  with build_opener(ProxyHandler({})).open(url, timeout=3) as reply:
+                      return reply.status
+              except OSError as error:
+                  return getattr(error, 'code', None)
+
+
+          def wait(what, seconds=60):
+              end = time.monotonic() + seconds
+              while time.monotonic() < end:
+                  if what():
+                      return True
+                  time.sleep(.2)
+              return False
+
+
+          class LauncherTwoTests(unittest.TestCase):
+              def setUp(self):
+                  self.root = Path(tempfile.mkdtemp(prefix='fv launcher \u4e2d\u6587 ')).resolve()
+                  self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+                  self.engine, self.files = self.root / 'FreeVideo' / installed_files.ENGINE, self.root / 'FreeVideo' / installed_files.FOLDER
+                  for folder in (self.engine, self.files):
+                      folder.mkdir(parents=True)
+                  self.port = free_port()
+                  for patched in (patch.dict(os.environ, FREEVIDEO_LAUNCHER_HOME=str(self.root / 'launcher'), CUDA_VISIBLE_DEVICES='',
+                                             PYTHONDONTWRITEBYTECODE='1'),
+                                  patch.object(launcher.Controller, 'ensure_shortcut')):
+                      patched.start()
+                      self.addCleanup(patched.stop)
+
+              def machine(self):
+                  """What a finished installation leaves of itself; no model and no card are behind it."""
+                  value = dict.fromkeys(('base', 'checkpoint', 'comfy_python', 'comfy_root', 'vdn_root', 'model_paths', 'model_root', 'encoder', 'cache',
+                                         'gpu_uuid'), 'none')
+                  value.update(ready=True, root=str(self.engine), python=sys.executable)
+                  (self.engine / 'machine.json').write_text(json.dumps(value), encoding='utf-8')
+
+              def environment(self):
+                  return dict(os.environ, FREEVIDEO_HOME=str(self.engine))
+
+              def opened(self):
+                  """The launcher's session with FreeVideo open, as after its Launch."""
+                  installed_files.record(self.files, SOURCE, self.engine)
+                  self.machine()
+                  chosen = dict(root=str(self.files), engine=str(self.engine), source=str(SOURCE), python=sys.executable,
+                                url='http://127.0.0.1:%d' % self.port)
+                  store = Store(self.root / 'launcher', documents=self.root / 'documents')
+                  store.write(dict(comfy=chosen['root'], engine=chosen['engine'], new_comfy=False), 'en', chosen)
+                  controller = launcher.Controller(SOURCE, child_environment=self.environment)
+                  controller.own_page_environment = False
+                  self.addCleanup(controller.stop_owned_server, grace=3)
+                  session = Session(SOURCE, controller=controller, store=store, smoke=True)
+                  self.assertEqual(session.page, 'launcher', 'the saved installation is found')
+                  controller._connect()
+                  self.assertEqual(controller.state['status'], 'open', controller.state.get('error'))
+                  return session, controller
+
+              def test_launch_pressed_again_keeps_the_stop_key_and_the_key_stops_it(self):
+                  session, controller = self.opened()
+                  url, server = controller.state['url'], controller.server
+                  before = session.snapshot()
+                  self.assertTrue(before['can_stop_engine'])
+                  for _ in range(2):
+                      session.action('launcher')
+                      after = session.snapshot()
+                      self.assertEqual({key: after[key] for key in ('page', 'status', 'can_stop_engine', 'url')},
+                                       {key: before[key] for key in ('page', 'status', 'can_stop_engine', 'url')})
+                      self.assertIs(controller.server, server)
+                      self.assertEqual(answer(url), 200)
+                  controller._stop_engine()
+                  self.assertTrue(wait(lambda: server.poll() is not None, 20), 'the Stop key ends the service')
+                  self.assertIsNone(answer(url))
+                  session.action('launcher')
+                  after = session.snapshot()
+                  self.assertEqual((after['status'], after['can_stop_engine']), ('ready', False))
+
+              def serve(self):
+                  """`freevideo server`, in a program of its own, until its page answers; the works folder its service holds."""
+                  code = ('import sys; from unittest.mock import patch; from pathlib import Path; sys.path.insert(0, sys.argv[1])\n'
+                          'from freevideo_engine import comfy_service as service, comfy_launcher_runtime as launcher\n'
+                          'patch.object(service, "prepare_page").start(); patch.object(launcher.Controller, "ensure_shortcut").start()\n'
+                          'patch.object(launcher.Controller, "own_page_environment", False).start()\n'
+                          'root = Path(sys.argv[2])\n'
+                          'service.install(root, sys.argv[1], dict(python=sys.executable), int(sys.argv[3]))\n'
+                          'sys.exit(service.serve(root, port=int(sys.argv[3])))\n')
+                  log = self.root / 'server.log'
+                  with log.open('wb') as out:
+                      program = subprocess.Popen([sys.executable, '-B', '-c', code, str(SOURCE), str(self.engine), str(self.port)], cwd=str(SOURCE),
+                                                 env=self.environment(), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+                  try:
+                      up = wait(lambda: program.poll() is not None or answer('http://127.0.0.1:%d/freevideo/agent' % self.port) == 200)
+                      self.assertTrue(up and program.poll() is None, log.read_text(encoding='utf-8', errors='replace')[-3000:])
+                      return sorted(path for path in self.root.rglob('jobs.owner.lock'))
+                  finally:
+                      began = time.monotonic()
+                      program.terminate()   # what `freevideo stop` sends it
+                      try:
+                          program.wait(timeout=20)
+                      except subprocess.TimeoutExpired:
+                          pass
+                      print('     its end took %.1f s' % (time.monotonic() - began), flush=True)
+                      with contextlib.suppress(OSError):
+                          os.killpg(program.pid, signal.SIGKILL)   # nothing of it stays, however it ended
+                      program.wait(timeout=10)
+
+              def test_the_command_opens_the_works_of_the_launchers_installation(self):
+                  moved = self.root / 'other disk' / 'works'
+                  for kept, recorded in ((self.files, True), (self.files, False), (moved, True)):
+                      with self.subTest(kept=kept.name, recorded=recorded):
+                          shutil.rmtree(self.engine, ignore_errors=True)
+                          self.engine.mkdir()
+                          for lock in self.root.rglob('jobs.owner.lock'):
+                              lock.unlink()
+                          kept.mkdir(parents=True, exist_ok=True)
+                          (kept / 'work.txt').write_text('mine', encoding='utf-8')
+                          self.machine()
+                          if recorded:
+                              installed_files.record(kept, SOURCE, self.engine)
+                          if os.name == 'nt':   # `freevideo server` is a command of Linux: here only what it writes down is read
+                              with patch.object(comfy_service, 'prepare_page'):
+                                  record = comfy_service.install(self.engine, SOURCE, dict(python=sys.executable), self.port, out=lambda *_: None)
+                              self.assertEqual(Path(record['root']), kept)
+                          else:
+                              self.assertEqual(self.serve(), [kept / LOCK], 'the service runs on the works that are there')
+                          self.assertEqual(Path(installed_files.recorded(self.engine)['files']), kept, 'the launcher finds them afterwards')
+                          self.assertFalse((self.engine / installed_files.FOLDER).exists(), 'no second works folder')
+                          self.assertEqual((kept / 'work.txt').read_text(encoding='utf-8'), 'mine')
+
+
+          if __name__ == '__main__':
+              unittest.main()
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'launcher_two_check.py') -Encoding utf8
+          $env:FV_SOURCE = $env:GITHUB_WORKSPACE
+          python -B (Join-Path $env:RUNNER_TEMP 'launcher_two_check.py') -v
+          if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The launcher check failed on Windows; read it before promoting.' }
+          exit $LASTEXITCODE
+
+  windows-one-service:
+    # A stage run's check on Windows: one installation has one page service, and another one is closed only when it has
+    # nothing to do. Its result is read before the release is promoted.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: installation
+    runs-on: windows-2025
+    timeout-minutes: 25
+    # Its result is read before the release; nothing here, a download included, ends the run as failed: its packages could not be taken then.
+    continue-on-error: true
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install (python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))")
+          exit $LASTEXITCODE
+      - name: One page service for one installation
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          @'
+          """One installation, one page service, checked with real processes on every system (Windows above all).
+
+          Two page services on one installation share its job store: the second answers 503 (elsewhere) to every task. The launcher
+          started a second one when an earlier launcher's service was on another port, or held the port without answering in time.
+          What a start does with an earlier service of the same installation:
+          - the same version, answering, on any port: its page is opened, nothing is started;
+          - an earlier version, idle: it is stopped, and one service of this version runs;
+          - working on a job: it is never stopped and nothing is started beside it;
+          - not answering: stopped only when its job store has no job at work;
+          - another program, or another installation's FreeVideo, is never touched: this one takes the next free port;
+          - a job store held by a process that is not this installation's service (another installation on the same works folder, or
+            one that cannot be told): it is never touched and the page still opens, whose tasks say who holds them;
+          - two launchers opened at the same moment: one service is left.
+
+          Only the launcher's own entry (Controller._connect) is used, so the tests do not depend on how it is done.
+          """
+          import contextlib
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import socket
+          import subprocess
+          import sys
+          import tempfile
+          import threading
+          import time
+          import unittest
+          from unittest.mock import patch
+          from urllib.request import ProxyHandler, build_opener
+
+          from freevideo_engine import comfy_launcher_runtime as launcher
+          from freevideo_engine.agent.spec import JOB_ID
+
+          # FV_SOURCE: the source to check, when this file runs away from it (the release checks on Windows).
+          SOURCE = Path(os.environ.get('FV_SOURCE') or Path(__file__).resolve().parents[1])
+          # Put on the earlier service's path: its real command line and code, with answers that the file named here changes while it runs
+          # (older: it names another source; busy: a job is on its queue; late: a job comes in after it said that it has none; export,
+          # download, dubbing: it does that; tardy: each request is answered late; deaf: none is).
+          SITE = '''
+          import os
+          _mode = os.environ.get('FV_TEST_MODE_FILE')
+          if _mode:
+              import asyncio, json
+              from aiohttp import web
+              _run = web.run_app
+
+              def run_app(app, *args, **kwargs):
+                  @web.middleware
+                  async def changed(request, handler):
+                      with open(_mode, encoding='utf-8') as stream:
+                          mode = stream.read().split()
+                      if 'deaf' in mode:
+                          await asyncio.sleep(600)
+                      if 'tardy' in mode:
+                          await asyncio.sleep(4)
+                      if 'busy' in mode and request.path.endswith('/queue'):
+                          return web.json_response(dict(queue_running=[[0, 'job', {}, {}, []]], queue_pending=[]))
+                      if 'busy' in mode and request.path.endswith('/service/work'):
+                          return web.json_response(dict(pid=os.getpid(), working=True))
+                      if ('busy' in mode or 'late' in mode) and request.path.endswith('/service/close'):
+                          return web.json_response(dict(closing=False))
+                      doing = {'export', 'download', 'dubbing'} & set(mode)
+                      if doing and '/freevideo/service/' in request.path:
+                          from freevideo_engine import keep_awake
+                          with keep_awake.work(doing.pop()):
+                              return await handler(request)
+                      answer = await handler(request)
+                      if 'older' in mode and request.path == '/freevideo/launcher':
+                          return web.json_response(dict(json.loads(answer.body), source=os.path.dirname(_mode)))
+                      return answer
+                  app.middlewares.insert(0, changed)
+                  return _run(app, *args, **kwargs)
+              web.run_app = run_app
+          '''
+
+
+          def free_ports(count):
+              """`count` free ports in a row (the launcher moves to the next one)."""
+              for start in range(20000 + os.getpid() * count % 30000, 60000, count):   # tests run beside each other take rows apart
+                  held = []
+                  try:
+                      for port in range(start, start + count):
+                          sock = socket.socket()
+                          held.append(sock)
+                          sock.bind(('127.0.0.1', port))
+                      return list(range(start, start + count))
+                  except OSError:
+                      continue
+                  finally:
+                      for sock in held:
+                          sock.close()
+              raise RuntimeError('no free ports')
+
+
+          def answer(port, path='/freevideo/launcher', timeout=10):   # a busy computer answers late
+              try:
+                  with build_opener(ProxyHandler({})).open('http://127.0.0.1:%d%s' % (port, path), timeout=timeout) as reply:
+                      return reply.status
+              except OSError as error:
+                  return getattr(error, 'code', None)
+
+
+          class OneServicePerInstallTests(unittest.TestCase):
+              def setUp(self):
+                  self.root = Path(tempfile.mkdtemp(prefix='fv-one-service-'))
+                  self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+                  self.engine, self.files = self.root / 'engine', self.root / 'files'
+                  for folder in (self.engine, self.files, self.root / 'site'):
+                      folder.mkdir()
+                  (self.root / 'site' / 'sitecustomize.py').write_text(SITE, encoding='utf-8')
+                  self.mode = self.root / 'mode'
+                  self.mode.write_text('', encoding='utf-8')
+                  self.ports = free_ports(5)
+                  self.addCleanup(self.stop_all)
+                  self.started, self.controllers = [], []
+                  quiet = patch.object(launcher.Controller, 'ensure_shortcut')   # no shortcut on the tester's desktop
+                  quiet.start()
+                  self.addCleanup(quiet.stop)
+
+              @contextlib.contextmanager
+              def case(self, port):
+                  """One earlier service at `port`; whatever ran is ended before the next case."""
+                  with self.subTest(same_port=port == self.ports[0]):
+                      try:
+                          yield port
+                      finally:
+                          self.stop_all()
+
+              def stop_all(self):
+                  for controller in self.controllers:
+                      with contextlib.suppress(Exception):
+                          controller.stop_owned_server(grace=3)
+                  self.controllers.clear()
+                  for process in self.started:
+                      with contextlib.suppress(Exception):
+                          process.kill()
+                      with contextlib.suppress(Exception):
+                          process.wait(timeout=10)
+                  self.started.clear()
+
+              def selection(self, port, engine=None, files=None):
+                  return dict(root=str(files or self.files), engine=str(engine or self.engine), source=str(SOURCE), python=sys.executable,
+                              url='http://127.0.0.1:%d' % port, ready=True, separate=True)
+
+              def environment(self, engine=None, **more):
+                  return dict(os.environ, FREEVIDEO_HOME=str(engine or self.engine), PYTHONDONTWRITEBYTECODE='1', CUDA_VISIBLE_DEVICES='', **more)
+
+              def earlier(self, port, engine=None, files=None):
+                  """An earlier launcher's page service, as that launcher starts it; returns once it answers."""
+                  command = launcher.page_service_command(self.selection(port, engine, files), '127.0.0.1', port)
+                  env = self.environment(engine, FV_TEST_MODE_FILE=str(self.mode), PYTHONPATH=os.pathsep.join([str(self.root / 'site'), str(SOURCE)]))
+                  log = open(self.root / ('earlier-%d.log' % port), 'wb')
+                  self.addCleanup(log.close)
+                  process = subprocess.Popen(command, cwd=str(SOURCE), env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+                  self.started.append(process)
+                  deadline = time.monotonic() + 90
+                  while answer(port) != 200:
+                      self.assertIsNone(process.poll(), (self.root / ('earlier-%d.log' % port)).read_text(errors='replace')[-2000:])
+                      self.assertLess(time.monotonic(), deadline, 'the earlier service did not answer')
+                      time.sleep(.2)
+                  self.assertEqual(answer(port, '/freevideo/agent'), 200, 'the earlier service owns the job store')
+                  return process
+
+              def launch(self, port):
+                  """A new launcher opens the installation; (controller, the error it ended with or None)."""
+                  controller = launcher.Controller(SOURCE, child_environment=self.environment)
+                  controller.own_page_environment = False
+                  controller.selection = self.selection(port)
+                  self.controllers.append(controller)
+                  try:
+                      controller._connect()
+                  except (RuntimeError, ValueError) as error:
+                      return controller, error
+                  return controller, None
+
+              def services(self):
+                  """The ports of this test on which a FreeVideo answers."""
+                  return [port for port in self.ports if answer(port) == 200]
+
+              def port_of(self, controller):
+                  return int(controller.state['url'].split('//', 1)[1].split('/', 1)[0].rsplit(':', 1)[1])
+
+              def job_at_work(self):
+                  """A job at work in the job store, written as the service writes it (jobs.py), after the service has loaded its own."""
+                  found = list(self.files.rglob('jobs.owner.lock'))
+                  self.assertEqual(len(found), 1, found)
+                  folder = found[0].parent / 'jobs'
+                  folder.mkdir(exist_ok=True)
+                  name = 'j' + 'a' * 12
+                  self.assertTrue(JOB_ID.fullmatch(name), 'a name the job store reads')
+                  (folder / (name + '.json')).write_text(json.dumps(dict(
+                      id=name, kind='generate', status='running', spec={}, created_at=time.time(), started_at=time.time())), encoding='utf-8')
+
+              def assert_opened_by_this_launcher(self, controller, error, port=None):
+                  self.assertIsNone(error)
+                  self.assertEqual(controller.state['status'], 'open', controller.state.get('error'))
+                  self.assertTrue(controller.owns_server())
+                  if port is not None:
+                      self.assertEqual(self.port_of(controller), port)
+                  self.assertEqual(answer(self.port_of(controller), '/freevideo/agent'), 200, 'its tasks answer: it owns the job store')
+
+              def assert_left_alone(self, old, controller):
+                  self.assertIsNone(old.poll(), 'the earlier service still runs')
+                  self.assertIsNone(controller.server, 'nothing was started beside it')
+
+              def assert_told(self, controller, error, port):
+                  """The start is no failure: the earlier service's page is open, or the launcher says that it runs, and where."""
+                  self.assertIsNone(error)
+                  self.assertIn(controller.state['status'], ('open', 'restart-required'), controller.state)
+                  self.assertEqual(self.port_of(controller), port)
+                  if controller.state['status'] != 'open':
+                      self.assertTrue(controller.state.get('error'), 'it says why it is not open')
+
+              def test_the_same_version_on_another_port_is_opened_and_nothing_is_started(self):
+                  old = self.earlier(self.ports[1])
+                  controller, error = self.launch(self.ports[0])
+                  self.assertIsNone(error)
+                  self.assert_left_alone(old, controller)
+                  self.assertEqual((controller.state['status'], self.port_of(controller)), ('open', self.ports[1]))
+                  self.assertEqual(self.services(), [self.ports[1]])
+
+              def test_an_idle_earlier_version_is_stopped_and_one_service_runs(self):
+                  for port in (self.ports[0], self.ports[1]):
+                      with self.case(port):
+                          self.mode.write_text('older', encoding='utf-8')
+                          old = self.earlier(port)
+                          controller, error = self.launch(self.ports[0])
+                          self.assert_opened_by_this_launcher(controller, error, self.ports[0])
+                          self.assertIsNotNone(old.wait(timeout=15))
+                          self.assertEqual(self.services(), [self.ports[0]])
+
+              def test_an_earlier_version_with_a_job_is_not_stopped_and_nothing_is_started_beside_it(self):
+                  for port in (self.ports[0], self.ports[1]):
+                      with self.case(port):
+                          self.mode.write_text('older busy', encoding='utf-8')
+                          old = self.earlier(port)
+                          controller, error = self.launch(self.ports[0])
+                          self.assert_left_alone(old, controller)
+                          self.assert_told(controller, error, port)
+                          self.assertEqual(self.services(), [port])
+
+              def test_a_service_that_answers_late_on_a_busy_computer_is_not_stopped_at_its_work(self):
+                  # What it does is in no record: only its answer tells of it.
+                  self.mode.write_text('older busy', encoding='utf-8')
+                  old = self.earlier(self.ports[1])
+                  self.mode.write_text('older busy tardy', encoding='utf-8')
+                  controller, error = self.launch(self.ports[0])
+                  self.assert_left_alone(old, controller)
+                  self.assert_told(controller, error, self.ports[1])
+
+              def test_an_earlier_version_that_does_anything_else_is_not_stopped(self):
+                  for what in ('late', 'export', 'download', 'dubbing'):
+                      with self.subTest(what), self.case(self.ports[1]):
+                          self.mode.write_text('older ' + what, encoding='utf-8')
+                          old = self.earlier(self.ports[1])
+                          controller, error = self.launch(self.ports[0])
+                          self.assert_left_alone(old, controller)
+                          self.assert_told(controller, error, self.ports[1])
+
+              def test_a_service_that_does_not_answer_is_stopped_when_no_job_is_at_work(self):
+                  for port in (self.ports[0], self.ports[1]):
+                      with self.case(port):
+                          self.mode.write_text('', encoding='utf-8')
+                          old = self.earlier(port)
+                          self.mode.write_text('deaf', encoding='utf-8')
+                          controller, error = self.launch(self.ports[0])
+                          self.assert_opened_by_this_launcher(controller, error, self.ports[0])
+                          self.assertIsNotNone(old.wait(timeout=15))
+
+              def test_a_service_that_does_not_answer_with_a_job_at_work_is_not_stopped(self):
+                  for port in (self.ports[0], self.ports[1]):
+                      with self.case(port):
+                          self.mode.write_text('', encoding='utf-8')
+                          old = self.earlier(port)
+                          self.job_at_work()
+                          self.mode.write_text('deaf', encoding='utf-8')
+                          controller, error = self.launch(self.ports[0])
+                          self.assert_left_alone(old, controller)
+                          self.assert_told(controller, error, port)
+
+              def test_a_service_that_does_not_answer_with_a_video_or_picture_at_work_is_not_stopped(self):
+                  # Made from the page: in no stored task. A computer short of memory gives it hardly any processor time.
+                  for where, named in (('2026-12-21/' + 'c' * 32, False), ('.image-runs/r1', True)):
+                      with self.subTest(where), self.case(self.ports[1]):
+                          self.mode.write_text('', encoding='utf-8')
+                          old = self.earlier(self.ports[1])
+                          run = self.files / 'output/FreeVideo' / where
+                          run.mkdir(parents=True)
+                          state = dict(status='running', pid=old.pid) if named else dict(status='starting')
+                          (run / 'comfy-request.json').write_text(json.dumps(state), encoding='utf-8')
+                          self.mode.write_text('deaf', encoding='utf-8')
+                          controller, error = self.launch(self.ports[0])
+                          self.assert_left_alone(old, controller)
+                          self.assert_told(controller, error, self.ports[1])
+                      shutil.rmtree(run)
+
+              def test_another_program_at_the_address_is_left_and_the_next_port_is_taken(self):
+                  with socket.socket() as other:
+                      if os.name == 'nt':
+                          other.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                      other.bind(('127.0.0.1', self.ports[0]))
+                      other.listen(16)
+                      controller, error = self.launch(self.ports[0])
+                      self.assert_opened_by_this_launcher(controller, error, self.ports[1])
+
+              def test_another_installation_is_left_and_the_next_port_is_taken(self):
+                  engine, files = self.root / 'engine-2', self.root / 'files-2'
+                  engine.mkdir()
+                  files.mkdir()
+                  old = self.earlier(self.ports[0], engine, files)
+                  controller, error = self.launch(self.ports[0])
+                  self.assert_opened_by_this_launcher(controller, error, self.ports[1])
+                  self.assertIsNone(old.poll())
+                  self.assertEqual(answer(self.ports[0], '/freevideo/agent'), 200)
+
+              def test_a_lock_left_by_a_service_that_has_ended_stops_nothing(self):
+                  old = self.earlier(self.ports[1])
+                  old.kill()
+                  old.wait(timeout=10)
+                  # Its number now belongs to another program (this one).
+                  lock = next(self.files.rglob('jobs.owner.lock'))
+                  lock.write_text(json.dumps(dict(pid=os.getpid(), started=time.time())), encoding='utf-8')
+                  controller, error = self.launch(self.ports[0])
+                  self.assert_opened_by_this_launcher(controller, error, self.ports[0])
+
+              def test_another_installation_on_the_same_works_folder_is_left_and_the_page_opens(self):
+                  engine = self.root / 'engine-2'
+                  engine.mkdir()
+                  for port in (self.ports[0], self.ports[1]):
+                      with self.case(port):
+                          old = self.earlier(port, engine)
+                          controller, error = self.launch(self.ports[0])
+                          self.assertIsNone(error)
+                          self.assertEqual(controller.state['status'], 'open', controller.state.get('error'))
+                          self.assertTrue(controller.owns_server())
+                          self.assertIsNone(old.poll())
+                          self.assertEqual((answer(port, '/freevideo/agent'), answer(self.port_of(controller), '/freevideo/agent')), (200, 503))
+
+              def test_a_job_store_held_by_a_process_that_cannot_be_told_is_left_and_the_page_opens(self):
+                  # It holds the lock, and its number in the lock is right, but it is no page service of this installation.
+                  store = self.files / 'output' / 'FreeVideo' / '.agent' / 'jobs'
+                  holder = subprocess.Popen([sys.executable, '-B', '-c', 'import sys, time\nfrom freevideo_engine import chain_lock\n'
+                                             'chain_lock.acquire(sys.argv[1])\nprint("held", flush=True)\ntime.sleep(600)', str(store)],
+                                            cwd=str(SOURCE), env=dict(self.environment(), PYTHONPATH=str(SOURCE)), stdout=subprocess.PIPE, text=True)
+                  self.started.append(holder)
+                  self.addCleanup(holder.stdout.close)
+                  self.assertEqual(holder.stdout.readline().strip(), 'held')
+                  controller, error = self.launch(self.ports[0])
+                  self.assertIsNone(error)
+                  self.assertEqual((controller.state['status'], self.port_of(controller)), ('open', self.ports[0]))
+                  self.assertIsNone(holder.poll())
+                  self.assertEqual(answer(self.ports[0], '/freevideo/agent'), 503)
+
+              def test_a_lock_that_names_a_process_made_at_another_time_is_not_trusted(self):
+                  self.mode.write_text('older', encoding='utf-8')
+                  old = self.earlier(self.ports[1])
+                  lock = next(self.files.rglob('jobs.owner.lock'))
+                  said = json.loads(lock.read_text(encoding='utf-8'))
+                  self.assertIsNotNone(said['created'])
+                  with open(lock, 'r+', encoding='utf-8') as stream:   # the service goes on holding it
+                      stream.write(json.dumps(dict(said, created='another')))
+                      stream.truncate()
+                  controller, error = self.launch(self.ports[0])
+                  self.assertIsNone(error)
+                  self.assertEqual((controller.state['status'], self.port_of(controller)), ('open', self.ports[0]))
+                  self.assertIsNone(old.poll())
+
+              def test_two_launcher_programs_opened_at_the_same_moment_leave_one_service(self):
+                  code = '''import json, sys, time
+          from unittest.mock import patch
+          from freevideo_engine import comfy_launcher_runtime as launcher
+          selection, home = json.loads(sys.argv[1]), sys.argv[2]
+          import os
+          if __name__ == '__main__':
+              patch.object(launcher.Controller, 'ensure_shortcut').start()
+              c = launcher.Controller(selection['source'], child_environment=lambda: dict(os.environ, FREEVIDEO_HOME=home))
+              c.own_page_environment = False
+              c.selection = selection
+              try:
+                  c._connect()
+                  print(json.dumps(dict(status=c.state['status'], url=c.state['url'], owns=c.owns_server())), flush=True)
+              except Exception as error:
+                  print(json.dumps(dict(status='failed', url=str(error), owns=False)), flush=True)
+              sys.stdin.readline()
+              c.stop_owned_server(grace=3)
+          '''
+                  script = self.root / 'launch.py'
+                  script.write_text(code, encoding='utf-8')
+                  programs = [subprocess.Popen([sys.executable, '-B', str(script), json.dumps(self.selection(self.ports[0])), str(self.engine)],
+                                               cwd=str(SOURCE), env=dict(self.environment(), PYTHONPATH=str(SOURCE)), stdin=subprocess.PIPE,
+                                               stdout=subprocess.PIPE, text=True) for _ in range(2)]
+                  try:
+                      said = [json.loads(program.stdout.readline()) for program in programs]
+                      self.assertEqual([row['status'] for row in said], ['open', 'open'], said)
+                      self.assertEqual(len({row['url'] for row in said}), 1, 'both show the same page')
+                      self.assertEqual(sum(row['owns'] for row in said), 1)
+                      self.assertEqual(self.services(), [self.ports[0]])
+                      self.assertEqual(answer(self.ports[0], '/freevideo/agent'), 200)
+                  finally:
+                      for program in programs:
+                          program.communicate('\n', timeout=30)
+
+              def test_two_launchers_opened_at_the_same_moment_leave_one_service(self):
+                  found = []
+                  threads = [threading.Thread(target=lambda: found.append(self.launch(self.ports[0]))) for _ in range(2)]
+                  for thread in threads:
+                      thread.start()
+                  for thread in threads:
+                      thread.join(100)
+                  self.assertEqual([error for _, error in found], [None, None])
+                  self.assertEqual([controller.state['status'] for controller, _ in found], ['open', 'open'])
+                  self.assertEqual(len({self.port_of(controller) for controller, _ in found}), 1, 'both show the same page')
+                  self.assertEqual(self.services(), [self.port_of(found[0][0])])
+                  self.assertEqual(sum(controller.owns_server() for controller, _ in found), 1)
+                  self.assertEqual(answer(self.port_of(found[0][0]), '/freevideo/agent'), 200)
+
+
+          if __name__ == '__main__':
+              unittest.main()
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'one_service_check.py') -Encoding utf8
+          $env:FV_SOURCE = $env:GITHUB_WORKSPACE; $env:PYTHONPATH = $env:GITHUB_WORKSPACE
+          python -B (Join-Path $env:RUNNER_TEMP 'one_service_check.py') -v
+          exit $LASTEXITCODE
+      - name: Another FreeVideo is closed only when it has nothing to do
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          @'
+          """The connection card's key while another FreeVideo holds this computer's tasks: a second page service on the same
+          folders closes the first one when it is idle, leaves it when it generates or cannot say, and touches no other program."""
+          import asyncio
+          import importlib.util
+          import json
+          import os
+          from pathlib import Path
+          import socket
+          import subprocess
+          import sys
+          import tempfile
+          import threading
+          import time
+          import types
+          import unittest
+          import venv
+          from unittest import mock
+          from urllib.error import HTTPError
+          from urllib.request import ProxyHandler, Request, build_opener
+
+          from freevideo_engine import chain_lock, other_service, proxy_identity, service_work
+
+          CODE = Path(os.environ['FV_SOURCE'])
+
+
+          def free_port():
+              with socket.socket() as probe:
+                  probe.bind(('127.0.0.1', 0))
+                  return probe.getsockname()[1]
+
+
+          def call(port, path, method='GET', headers=None, value=None):
+              """(status, JSON, headers) of the service at `port`; status 0 while nothing answers."""
+              request = Request('http://127.0.0.1:%d%s' % (port, path), method=method, headers=headers or {},
+                                data=None if value is None else json.dumps(value).encode())
+              try:
+                  with build_opener(ProxyHandler({})).open(request, timeout=10) as reply:
+                      return reply.status, json.load(reply), reply.headers
+              except OSError as error:
+                  if getattr(error, 'code', None):
+                      text = error.read()
+                      return error.code, json.loads(text) if text[:1] == b'{' else {}, error.headers
+                  return 0, {}, {}
+
+
+          # Put on the first service's path: what it says it works on, changed by the file named here while it runs. `absent`: a
+          # version that cannot say. `slow`: a request that changes something is under way for a second, and then leaves work behind.
+          SITE = '''
+          import os, sys
+          _mode = os.environ.get('FV_TEST_MODE_FILE')
+          if _mode:
+              import asyncio, threading, types
+              from aiohttp import web
+              def words():
+                  with open(_mode, encoding='utf-8') as stream:
+                      return stream.read().split()
+              def probe(name):
+                  def read():
+                      if name + '-fails' in words():
+                          raise OSError('not read')
+                      return name in words()
+                  return read
+              if 'real' not in words():
+                  try:
+                      from freevideo_engine import keep_awake   # the service's own module, with what it is asked about replaced
+                  except ImportError:
+                      keep_awake = sys.modules['freevideo_engine.keep_awake'] = types.ModuleType('freevideo_engine.keep_awake')
+                  class Export(dict):
+                      def __bool__(self): return 'export' in words()
+                  keep_awake.register = lambda: None
+                  if 'absent' in words():
+                      vars(keep_awake).pop('KEEPER', None)
+                  else:
+                      keep_awake.KEEPER = types.SimpleNamespace(changed=threading.Condition(), _work=Export(),
+                                                                _probes={n: probe(n) for n in ('queue', 'gpu', 'parts', 'engine-install')})
+              _run = web.run_app
+              def run_app(app, *args, **kwargs):
+                  async def slow(request):
+                      await asyncio.sleep(1)
+                      with open(_mode, 'w', encoding='utf-8') as stream:
+                          stream.write('queue')
+                      return web.json_response(dict(taken=True))
+                  app.router.add_post('/test/slow', slow)
+                  return _run(app, *args, **kwargs)
+              web.run_app = run_app
+          '''
+
+
+          # What this Python finds its packages in, for one that has none of its own.
+          PACKAGES = [path for path in sys.path if Path(path).name in ('site-packages', 'dist-packages')]
+
+
+          def status_of(port, path, headers, value=None):
+              request = Request('http://127.0.0.1:%d%s' % (port, path), headers=headers, data=None if value is None else json.dumps(value).encode())
+              try:
+                  with build_opener(ProxyHandler({})).open(request, timeout=10) as reply:
+                      return reply.status
+              except HTTPError as error:
+                  return error.code
+
+
+          class TwoServicesTests(unittest.TestCase):
+              """Two real page services on one installation, as two launchers start them."""
+
+              def setUp(self):
+                  temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+                  self.addCleanup(temp.cleanup)
+                  self.base = Path(temp.name)
+                  (self.base / 'site').mkdir()
+                  (self.base / 'site/sitecustomize.py').write_text(SITE, encoding='utf-8')
+                  self.mode = self.base / 'mode'
+                  self.says('')
+
+              def says(self, words):
+                  self.mode.write_text(words, encoding='utf-8')
+
+              def start(self, python=sys.executable):
+                  port = free_port()
+                  environment = dict(os.environ, FREEVIDEO_HOME=str(self.base / 'home'), FREEVIDEO_TASK_API='1',
+                                     PYTHONPATH=os.pathsep.join([str(self.base / 'site'), str(CODE), *(() if python == sys.executable else PACKAGES)]), PYTHONUTF8='1',
+                                     FV_TEST_MODE_FILE=str(self.mode))
+                  environment.pop('FREEVIDEO_AGENT', None)
+                  log = open(self.base / ('%d.log' % port), 'wb')
+                  self.addCleanup(log.close)
+                  process = subprocess.Popen([str(python), '-m', other_service.MODULE, '--base', str(self.base / 'data'), '--port', str(port)],
+                                             env=environment, cwd=str(CODE), stdout=log, stderr=subprocess.STDOUT)
+                  self.addCleanup(process.wait)
+                  self.addCleanup(process.kill)
+                  deadline = time.monotonic() + 60
+                  while call(port, '/freevideo/agent')[0] == 0:
+                      self.assertIsNone(process.poll(), 'the service ended')
+                      self.assertLess(time.monotonic(), deadline)
+                      time.sleep(.2)
+                  return process, port
+
+              def press(self, port, **more):
+                  status, session, headers = call(port, '/freevideo/agent/session')
+                  self.assertEqual(status, 200)   # answered though the tasks are another's: the press needs it
+                  cookie = headers['Set-Cookie'].split(';')[0]
+                  return call(port, '/freevideo/agent/connect/other', 'POST',
+                              {'Content-Type': 'application/json', 'Cookie': cookie, 'X-FreeVideo-CSRF': session['csrf'], **more}, {})[:2]
+
+              def test_the_idle_one_is_closed_and_this_one_goes_on(self):
+                  first, first_port = self.start()
+                  second, port = self.start()
+                  self.assertEqual(call(first_port, '/freevideo/agent/connect')[0], 200)
+                  status, refused, _ = call(port, '/freevideo/agent/connect')
+                  self.assertEqual((status, refused['error']['code']), (503, 'elsewhere'))
+                  self.assertEqual(call(port, '/freevideo/agent/connect/other')[:2], (200, dict(other='idle')))
+                  # Not without the page's own session, nor by an assistant's token, a page elsewhere or a device of the network.
+                  plain = {'Content-Type': 'application/json'}
+                  for headers in (plain, dict(plain, Authorization='Bearer x'), dict(plain, Origin='https://example.com')):
+                      self.assertIn(call(port, '/freevideo/agent/connect/other', 'POST', headers, {})[0], (0, 401, 403), headers)
+                  self.assertIn(self.press(port, Origin='https://example.com')[0], (0, 403))
+                  self.assertIsNone(first.poll())
+                  self.assertEqual(self.press(port), (200, dict(closed=True, reason=None)))
+                  self.assertEqual(first.wait(timeout=10), 0)   # it ended by itself, in order
+                  self.assertEqual(call(port, '/freevideo/agent/connect')[0], 200)
+                  self.assertEqual(call(port, '/freevideo/agent/connect/other')[:2], (200, dict(other=None)))
+                  self.assertEqual(self.press(port), (200, dict(closed=True, reason=None)))   # pressed again: nothing more to close
+                  self.assertIsNone(second.poll())
+
+              def test_one_started_by_the_python_of_a_venv_is_closed(self):
+                  """As an installation starts it. On Windows that python.exe only starts another process, which holds the tasks, and
+                  waits for it: both are gone afterwards."""
+                  import psutil
+                  venv.create(self.base / 'env', symlinks=os.name != 'nt')
+                  first, first_port = self.start(self.base / 'env' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python'))
+                  holds = call(first_port, service_work.WORK)[1]['pid']
+                  self.assertEqual({p.pid for p in [psutil.Process(first.pid), *psutil.Process(first.pid).children()]} & {holds}, {holds})
+                  _, port = self.start()
+                  self.assertEqual(self.press(port), (200, dict(closed=True, reason=None)))
+                  self.assertEqual(first.wait(timeout=10), 0)
+                  self.assertFalse(psutil.pid_exists(holds))
+                  self.assertEqual(call(port, '/freevideo/agent/connect')[0], 200)
+
+              def test_one_at_work_or_that_cannot_say_is_left_running(self):
+                  first, _ = self.start()
+                  _, port = self.start()
+                  for words, state in (('queue', 'busy'), ('gpu', 'busy'), ('parts', 'busy'), ('engine-install', 'busy'), ('export', 'busy'),
+                                       ('gpu-fails', 'unknown'), ('gpu-fails parts', 'busy')):
+                      self.says(words)
+                      self.assertEqual(call(port, '/freevideo/agent/connect/other')[:2], (200, dict(other=state)), words)
+                      self.assertEqual(self.press(port), (200, dict(closed=False, reason=state)), words)
+                  self.assertIsNone(first.poll())
+                  self.says('')
+                  self.assertEqual(self.press(port), (200, dict(closed=True, reason=None)))
+
+              def test_one_of_a_version_that_cannot_say_is_left_running(self):
+                  self.says('absent')
+                  first, _ = self.start()
+                  _, port = self.start()
+                  self.assertEqual(call(port, '/freevideo/agent/connect/other')[:2], (200, dict(other='unknown')))
+                  self.assertEqual(self.press(port), (200, dict(closed=False, reason='unknown')))
+                  self.assertIsNone(first.poll())
+
+              def test_work_that_comes_as_it_is_asked_to_close_is_kept(self):
+                  first, first_port = self.start()
+                  answers = []
+                  late = threading.Thread(target=lambda: answers.append(call(first_port, '/test/slow', 'POST', {}, {})[:2]))
+                  late.start()
+                  time.sleep(.3)
+                  ask = lambda: call(first_port, service_work.CLOSE, 'POST', {'Content-Type': 'application/json'}, dict(pid=first.pid))[:2]  # noqa: E731
+                  self.assertEqual(ask(), (200, dict(closing=False)))
+                  late.join()
+                  self.assertEqual(answers, [(200, dict(taken=True))])
+                  self.assertIsNone(first.poll())
+                  self.says('')
+                  self.assertEqual(call(first_port, '/test/slow', 'POST', {}, {})[0], 200)   # it stayed, and takes work again
+                  self.says('')
+                  self.assertEqual(ask(), (200, dict(closing=True)))
+                  self.assertIn(call(first_port, '/test/slow', 'POST', {}, {})[0], (0, 503))   # nothing new once it closes
+                  self.assertEqual(first.wait(timeout=10), 0)
+
+              def test_only_a_program_on_this_computer_asks_it_to_close(self):
+                  first, port = self.start()
+                  plain = {'Content-Type': 'application/json'}
+                  for headers, value in ((dict(plain, Origin='http://127.0.0.1:%d' % port), dict(pid=first.pid)), (dict(plain, Origin='https://example.com'), dict(pid=first.pid)),
+                                         (dict(plain, **{'Sec-Fetch-Site': 'same-origin'}), dict(pid=first.pid)), (dict(plain, **{proxy_identity.HEADER: 'x'}), dict(pid=first.pid)),
+                                         *((dict(plain, **{name: 'for=192.0.2.1'}), dict(pid=first.pid)) for name in service_work.FORWARDED),
+                                         ({'Content-Type': 'text/plain'}, dict(pid=first.pid)), (plain, dict(pid=first.pid + 1)), (plain, [])):
+                      status = status_of(port, service_work.CLOSE, headers, value)
+                      self.assertIn(status, (403, 409, 415), (headers, value))
+                  self.assertEqual(status_of(port, service_work.WORK, {'Sec-Fetch-Site': 'cross-site'}), 403)
+                  time.sleep(.6)
+                  self.assertIsNone(first.poll())
+
+              @unittest.skipUnless(importlib.util.find_spec('freevideo_engine.keep_awake'), 'the list of work is not here yet')
+              def test_with_the_real_list_of_work(self):
+                  self.says('real')
+                  first, _ = self.start()
+                  _, port = self.start()
+                  self.assertEqual(call(port, '/freevideo/agent/connect/other')[:2], (200, dict(other='idle')))
+                  self.assertEqual(self.press(port), (200, dict(closed=True, reason=None)))
+                  self.assertEqual(first.wait(timeout=10), 0)
+
+
+          if __name__ == '__main__':
+              unittest.main()
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'other_service_check.py') -Encoding utf8
+          $env:FV_SOURCE = $env:GITHUB_WORKSPACE; $env:PYTHONPATH = $env:GITHUB_WORKSPACE
+          python -B (Join-Path $env:RUNNER_TEMP 'other_service_check.py') -v
+          exit $LASTEXITCODE
+
+  windows-performance-slider:
+    # A stage run's check on Windows: a video keeps one CPU thread count, and the process priority follows the Performance
+    # slider. No graphics card. Its result is read before the release is promoted; it does not stop the stage.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: installation
+    runs-on: windows-2025
+    timeout-minutes: 15
+    continue-on-error: true   # also when torch cannot be downloaded: the packages must still be made
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The page's packages and torch for the processor
+        shell: pwsh
+        run: |
+          python -m pip install (python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))")
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
+          exit $LASTEXITCODE
+      - name: The Performance slider in a real process
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          @'
+          """The Performance slider in this process, for real: the page's own store file, torch's own compile, and on Windows the
+          process's own priority class. No graphics card. Run from anywhere with FV_SOURCE = a FreeVideo source folder."""
+          import os
+          import sys
+          import tempfile
+          import unittest
+
+          sys.path.insert(0, os.environ['FV_SOURCE'])
+          import torch
+          from torch._dynamo.utils import counters
+          from freevideo_engine import performance, user_store
+
+          NORMAL, BELOW_NORMAL = 0x20, 0x4000
+
+
+          class SliderTests(unittest.TestCase):
+              def setUp(self):
+                  hold = tempfile.TemporaryDirectory(prefix='slider ', ignore_cleanup_errors=True)
+                  self.addCleanup(hold.cleanup)
+                  self.folder = hold.name
+                  self.rev = 0
+                  self.addCleanup(torch.set_num_threads, torch.get_num_threads())
+                  self.kernel = torch.compile(lambda x: x * 2 + 1, backend='eager')
+                  torch._dynamo.reset()
+
+              def put(self, value):
+                  self.rev = user_store.put(performance.KEY, str(value), self.rev, folder=self.folder)['rev']
+                  self.assertEqual(performance.read(self.folder), value)
+
+              def video(self, values):
+                  """Each step's thread count and newly traced graphs; the slider is moved to values[i] before step i."""
+                  rows = []
+                  for i, value in enumerate(values):
+                      if i == 0 or value != values[i - 1]:
+                          self.put(value)
+                      if i == 0:
+                          torch.set_num_threads(performance.video_threads(self.folder))
+                      before = counters['stats']['unique_graphs']
+                      self.kernel(torch.zeros(4))
+                      rows.append((torch.get_num_threads(), counters['stats']['unique_graphs'] - before))
+                      performance.step_boundary(0., folder=self.folder)
+                  return rows
+
+              def test_one_thread_count_for_a_whole_video(self):
+                  cores = performance.physical_cores()
+                  low = max(2, int(min(8, cores) * .7 + .5))
+                  print(f'\n{sys.platform}, torch {torch.__version__}, {cores} physical cores: {low} threads at 70, 8 at 100')
+                  first, second = self.video([70, 70, 70]), self.video([70, 100, 100])
+                  full = self.video([100, 100])
+                  print('steps (threads, newly traced):', first, second, full)
+                  self.assertEqual(first, [(low, 1), (low, 0), (low, 0)])
+                  self.assertEqual(second, [(low, 0)] * 3)                       # moved while it runs: the next video's
+                  self.assertEqual([threads for threads, _ in full], [8, 8])
+                  self.assertEqual(full[1][1], 0)
+
+              def test_a_count_changed_between_two_steps_would_be_seen(self):
+                  """What the fix keeps away, so the case above can fail."""
+                  torch.set_num_threads(8)
+                  self.kernel(torch.zeros(4))
+                  before = counters['stats']['unique_graphs']
+                  torch.set_num_threads(2)
+                  self.kernel(torch.zeros(4))
+                  self.assertEqual(counters['stats']['unique_graphs'] - before, 1)
+
+              @unittest.skipUnless(os.name == 'nt', 'a priority class is Windows only')
+              def test_the_priority_class_follows_at_the_next_step(self):
+                  performance._set_priority('normal')
+                  self.addCleanup(performance._set_priority, 'normal')
+                  performance._applied.update(priority=None, original_priority=None)
+                  seen = []
+                  for value in (70, 90, 100):
+                      self.put(value)
+                      performance.step_boundary(0., folder=self.folder)
+                      seen.append(performance._get_priority())
+                  print('\npriority class at 70, 90, 100:', [hex(value) for value in seen])
+                  self.assertEqual(seen, [BELOW_NORMAL, NORMAL, NORMAL])
+
+
+          if __name__ == '__main__':
+              unittest.main()
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'slider_check.py') -Encoding utf8
+          $env:FV_SOURCE = $env:GITHUB_WORKSPACE
+          python -B (Join-Path $env:RUNNER_TEMP 'slider_check.py') -v
+          exit $LASTEXITCODE
+
+  windows-retained-attempt:
+    # A stage run's check on Windows: a video tried again goes on while the stopped attempt's log is still open in another process.
+    # No graphics card. Its result is read before the release is promoted.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: installation
+    runs-on: windows-2025
+    timeout-minutes: 15
+    # Nothing here, a download included, ends the run as failed: its packages could not be taken then.
+    continue-on-error: true
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install (python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))")
+          exit $LASTEXITCODE
+      - name: A video tried again while its log is still open
+        shell: pwsh
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'retained'
+          New-Item -ItemType Directory -Force $folder | Out-Null
+          @'
+          """A stopped attempt's files are kept even while Windows still has one of them open."""
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+          import time
+          import unittest
+          from unittest import mock
+
+          from freevideo_engine import file_ops
+
+
+          def held(code=32):
+              error = PermissionError(13, 'The process cannot access the file')
+              error.winerror = code
+              return error
+
+
+          class RetainTests(unittest.TestCase):
+              def setUp(self):
+                  folder = tempfile.TemporaryDirectory()
+                  self.addCleanup(folder.cleanup)
+                  self.root = Path(folder.name)
+                  self.now = 0.
+                  self.waits = []
+
+                  def sleep(seconds):
+                      self.waits.append(seconds)
+                      self.now += seconds
+                  for name, value in (('monotonic', lambda: self.now), ('sleep', sleep)):
+                      patch = mock.patch.object(file_ops.time, name, value)
+                      patch.start()
+                      self.addCleanup(patch.stop)
+
+              def file(self, name):
+                  path = self.root / name
+                  path.write_bytes(b'steps')
+                  return path, self.root / ('kept-' + name)
+
+              def refuse(self, times, error=None, windows=True):
+                  rename, left = Path.rename, [times]
+
+                  def moved(path, target):
+                      if left[0]:
+                          left[0] -= 1
+                          raise error or held()
+                      return rename(path, target)
+                  for patch in (mock.patch.object(Path, 'rename', moved), mock.patch.object(file_ops, 'windows', lambda: windows)):
+                      patch.start()
+                      self.addCleanup(patch.stop)
+
+              def test_a_file_let_go_of_later_is_moved(self):
+                  for name in ('video.engine.log', 'refine-input.pt'):
+                      with self.subTest(name=name):
+                          source, target = self.file(name)
+                          self.refuse(6)
+                          file_ops.retain(source, target)
+                          self.assertEqual(target.read_bytes(), b'steps')
+                          self.assertFalse(source.exists())
+                          self.assertTrue(3 < self.now < file_ops.RETAIN_SECONDS)
+                          self.now = 0.
+
+              def test_a_log_that_stays_open_is_copied(self):
+                  source, target = self.file('video.engine.log')
+                  self.refuse(10 ** 6)
+                  file_ops.retain(source, target)
+                  self.assertEqual(target.read_bytes(), b'steps')
+                  self.assertTrue(source.exists())
+                  self.assertLess(self.now, file_ops.RETAIN_SECONDS + 1.1)
+
+              def test_another_file_that_stays_open_is_an_error(self):
+                  source, target = self.file('video.engine.json')
+                  self.refuse(10 ** 6)
+                  with self.assertRaises(PermissionError):
+                      file_ops.retain(source, target)
+                  self.assertFalse(target.exists())
+
+              def test_other_errors_do_not_wait(self):
+                  for windows, error in ((True, held(3)), (False, PermissionError(13, 'denied'))):
+                      with self.subTest(windows=windows):
+                          source, target = self.file('video.engine.log')
+                          self.refuse(1, error, windows)
+                          with self.assertRaises(PermissionError):
+                              file_ops.retain(source, target)
+                          self.assertEqual(self.waits, [])
+
+
+          @unittest.skipUnless(sys.platform == 'win32', 'Windows alone refuses to move an open file')
+          class OpenFileTests(unittest.TestCase):
+              def test_a_log_another_process_has_open(self):
+                  hold = "import sys,time; stream=open(sys.argv[1],'a'); print('open',flush=True); time.sleep(float(sys.argv[2]))"
+                  for seconds, wait, moved in ((2, 20, True), (30, 1, False)):
+                      with self.subTest(moved=moved), tempfile.TemporaryDirectory() as folder:
+                          source, target = Path(folder) / 'video.engine.log', Path(folder) / 'kept.log'
+                          source.write_bytes(b'steps')
+                          child = subprocess.Popen([sys.executable, '-c', hold, str(source), str(seconds)], stdout=subprocess.PIPE)
+                          try:
+                              child.stdout.readline()
+                              started = time.monotonic()
+                              file_ops.retain(source, target, wait)
+                              self.assertLess(time.monotonic() - started, 15)
+                              self.assertEqual(target.read_bytes(), b'steps')
+                              self.assertEqual(source.exists(), not moved)
+                              with source.open('w'):  # the next attempt's log
+                                  pass
+                          finally:
+                              child.kill()
+                              child.wait()
+                              child.stdout.close()
+
+
+          if __name__ == '__main__':
+              unittest.main()
+          '@ | Set-Content (Join-Path $folder 'test_retained_attempt.py') -Encoding utf8
+          @'
+          """Production generate-controller wiring using CPU-only fake worker outputs.
+
+          These tests exercise real journaling, request files and artifact retention. The
+          full-media validator is mocked at its boundary; test_adaptive validates that
+          contract separately. No model, subprocess worker, telemetry GPU query or CUDA
+          runtime is launched here.
+          """
+          import copy
+          from contextlib import ExitStack, redirect_stdout
+          import io
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+          import time
+          from types import SimpleNamespace
+          import unittest
+          from unittest.mock import Mock, patch
+
+          from freevideo_engine import generate
+          from freevideo_engine.adaptive import WorkerExit
+          from freevideo_engine.monitoring import save
+          from freevideo_engine.policy import choose as REAL_CHOOSE
+          from freevideo_engine.resource_history import ResourceHistory, ResourceHistoryError
+
+
+          class GenerationRecoveryTests(unittest.TestCase):
+              def setUp(self):
+                  temporary = tempfile.TemporaryDirectory(prefix='FreeVideo recovery 中文 ')
+                  self.addCleanup(temporary.cleanup)
+                  self.root = Path(temporary.name)
+                  self.installation = self.root / 'installation'
+                  self.installation.mkdir()
+                  self.history_path = self.installation / 'resource-history.sqlite3'
+                  self.cache = self.installation / 'cache'
+                  self.cache.mkdir()
+                  save(self.cache / 'manifest.json', {'precision': 'fp8'})
+                  self.conditioning = self.root / 'original-conditioning.pt'
+                  self.conditioning.write_bytes(b'same precomputed conditioning in every attempt')
+                  self.identity = {'gpu': {'uuid': 'GPU-CPU-FIXTURE', 'driver_version': 'version-one'},
+                                   'system': 'Windows', 'source_sha256': {'runtime.py': 'first-source'}}
+                  self.profile = {
+                      'engine': {'resident_blocks': 6, 'pin_host_gb': 0.0, 'prefetch': True,
+                                 'head_chunk': 2, 'window_batch': 1, 'ff_chunk': 512,
+                                 'projection_chunk': 512, 'attention': 'sage2/sage2',
+                                 'steps': 8, 'task': 't2va', 'attention_cpu_outputs': True,
+                                 'grouped_attention_outputs': True, 'fp8_ff_recompute': False,
+                                 'linear_compute': 'native-fp8'},
+                      'decoder': {'offload': True, 'prefetch': False, 'pin_weights': False},
+                      'gpu_budget_gb': 11.0, 'inference_ram_budget_gb': 20.0,
+                      'allocator_config': 'backend:native'}
+                  self.calls = []
+                  stack = ExitStack()
+                  self.addCleanup(stack.close)
+                  # These CPU fixtures use real reporting code, but must never enter a
+                  # developer's opted-in diagnostics queue in Documents.
+                  stack.enter_context(patch.dict(os.environ, {
+                      'FREEVIDEO_HOME': str(self.installation),
+                      'FREEVIDEO_LOCK_PATH': str(self.installation / 'engine.lock')}))
+                  os.environ.pop('FREEVIDEO_RUNTIME_LOCK_FD', None)
+                  os.environ.pop('FREEVIDEO_RUNTIME_LOCK_HANDLE', None)
+                  stack.enter_context(patch('freevideo_engine.hardware.detect', return_value=SimpleNamespace(
+                      system='Windows', vram_total=12 * 2**30,
+                      to_dict=lambda: {'system': 'Windows', 'vram_free': 12 * 2**30,
+                                       'vram_total': 12 * 2**30,
+                                       'ram_available': 28 * 2**30})))
+                  self.backends = stack.enter_context(patch('freevideo_engine.kernel_capabilities.available_backends', return_value={'sage2'}))
+                  stack.enter_context(patch('freevideo_engine.policy.choose',
+                      side_effect=lambda *args, **kwargs: SimpleNamespace(legacy_profile=lambda: copy.deepcopy(self.profile))))
+                  stack.enter_context(patch.object(generate, 'local_identity', side_effect=lambda *args: copy.deepcopy(self.identity)))
+                  stack.enter_context(patch.object(generate, 'complete_observation', side_effect=self.observation))
+                  # The real installation runtime lock is used, only inside this temp root.
+                  # A child fake receives the descriptor but never starts another process.
+                  self.child = stack.enter_context(patch.object(generate, 'child', side_effect=self.successful_child))
+                  self.encoder_preflight = stack.enter_context(patch.object(generate, 'preflight_encoder'))
+
+              def args(self, name='first'):
+                  return SimpleNamespace(profile=None, no_tuning=True, cache=self.cache, base=None, checkpoint=None,
+                      width=1344, height=768, frames=243, seconds=None, seed=2026090901, two_pass=False,
+                      prompt_file=None, conditioning=self.conditioning, comfy_root=self.root / 'encoder-code',
+                      comfy_python=sys.executable, model_paths=None, encoder='fixture-encoder.safetensors',
+                      vram_gib=None, ram_gib=None, gpu_reserve_gib=None, ram_reserve_gib=None, attention='auto',
+                      resource_retries=2, resource_retry_token=None, recover_placement=False,
+                      out=self.root / name / 'video.mp4')
+
+              def run_request(self, args):
+                  with redirect_stdout(io.StringIO()):
+                      generate.run(args)
+                  return json.loads(args.out.with_suffix('.request.json').read_text(encoding='utf-8'))
+
+              def observation(self, metrics, canvas, destination, artifacts, telemetry):
+                  self.assertTrue(metrics['success'])
+                  self.assertTrue(Path(destination).is_file())
+                  self.assertEqual(telemetry['fixture'], 'CPU-only; not a GPU measurement')
+                  return {'full_request': True, 'validated': True, 'completed_steps': 8,
+                          'completed_frames': canvas['frames'], 'media_verified': True, 'metrics_complete': True,
+                          'peak_reserved_bytes': 10 * 2**30, 'whole_gpu_peak_bytes': 11 * 2**30,
+                          'ram_peak_bytes': 4 * 2**30, 'ram_metric': 'fixture private working set',
+                          'step_seconds': [100.] * 8,
+                          'stage_seconds': {'sample': 800., 'decode_save': 132.}}
+
+              def begin_fake_child(self, command, env, descriptor, log, **kwargs):
+                  request = json.loads(Path(command[-1]).read_text(encoding='utf-8'))
+                  module = command[2]
+                  ledger = ResourceHistory(self.history_path)
+                  pending = [row for row in ledger.attempts() if row['outcome'] == 'pending']
+                  self.assertEqual(len(pending), 1, 'Every fake worker must already have a durable pending attempt')
+                  if module == 'freevideo_engine.worker':
+                      self.assertEqual(pending[0]['id'], request['resource_attempt'])
+                      controller_report = json.loads(Path(request['output']).with_suffix('.request.json').read_text(encoding='utf-8'))
+                      self.assertEqual(controller_report['resource_attempts'][-1]['id'], request['resource_attempt'])
+                  if kwargs.get('on_start'):
+                      kwargs['on_start'](os.getpid())
+                  self.calls.append({'module': module, 'request': request, 'env': dict(env),
+                                     'ram_budget_is_estimate': kwargs.get('ram_budget_is_estimate'),
+                                     'descriptor': descriptor, 'log': str(log), 'pending_id': pending[0]['id']})
+                  Path(log).write_text('CPU worker fixture\n', encoding='utf-8')
+                  return request
+
+              def successful_child(self, command, env, descriptor, log, **kwargs):
+                  request = self.begin_fake_child(command, env, descriptor, log, **kwargs)
+                  if command[2] == 'freevideo_engine.encode_worker':
+                      Path(request['output']).write_bytes(self.conditioning.read_bytes())
+                      save(request['metrics'], {'success': True, 'conditioning_shape': [8, 5120],
+                                                'load_seconds': 1., 'work_seconds': 2.})
+                  else:
+                      Path(request['output']).write_bytes(b'complete CPU fixture video')
+                      save(request['metrics'], {'success': True, 'phase': 'complete', 'step_seconds': [100.] * 8})
+                  return {'fixture': 'CPU-only; not a GPU measurement'}
+
+              def write_oom(self, command, env, descriptor, log, **kwargs):
+                  request = self.begin_fake_child(command, env, descriptor, log, **kwargs)
+                  Path(request['output']).write_bytes(b'partial first-attempt video')
+                  save(request['metrics'], {'success': False, 'error': 'CUDA out of memory', 'phase': 'sample',
+                                            'failure': {'kind': 'gpu_oom'}})
+                  Path(log).write_text('CUDA out of memory; retained fixture traceback', encoding='utf-8')
+                  save(Path(log).with_suffix('.memory.json'), {'fixture_peak': 123})
+                  save(Path(log).with_suffix('.gpu.json'), {'fixture_peak': 456})
+                  Path(log).with_suffix('.gpu.csv').write_text('fixture counter\n', encoding='utf-8')
+                  save(Path(request['output']).with_suffix('.sampling-memory.json'),
+                       {'steps': [{'step': 1, 'seconds': 12., 'allocated_bytes': 456}],
+                        'incomplete_step_windows': {'local': {'peak_usage_bytes': 789}}})
+                  for name in ('latents.pt', 'rgb.npy', 'audio.npy', 'audio.wav'):
+                      (Path(request['artifacts']) / name).write_bytes(('first-attempt-' + name).encode())
+                  error = WorkerExit(1, log)
+                  error.telemetry = {'ram': {'process_tree_peak_guard_bytes': 123},
+                                     'ram_last': {'guard_bytes': 123, 'system_physical_available_bytes': 456}}
+                  raise error
+
+              def test_automatic_oom_retries_fresh_request_and_retains_every_failed_output(self):
+                  def fail_once(command, env, descriptor, log, **kwargs):
+                      if not self.calls:
+                          return self.write_oom(command, env, descriptor, log, **kwargs)
+                      self.assertFalse(Path(log).exists(), 'Retry must not overwrite its predecessor log')
+                      self.assertFalse(Path(json.loads(Path(command[-1]).read_text())['output']).exists())
+                      return self.successful_child(command, env, descriptor, log, **kwargs)
+                  self.child.side_effect = fail_once
+                  args = self.args()
+                  report = self.run_request(args)
+                  self.assertTrue(report['success'])
+                  self.assertEqual(len(self.calls), 2)
+                  first, second = [call['request'] for call in self.calls]
+                  self.assertTrue(first['dynamic_gpu_budget'])
+                  self.assertFalse(second['dynamic_gpu_budget'], 'A retry must not grow back the residency it just shed')
+                  self.assertNotEqual(first['resource_attempt'], second['resource_attempt'])
+                  self.assertEqual(first['engine_options']['resident_blocks'], 6)
+                  self.assertEqual(second['engine_options']['resident_blocks'], 0)
+                  self.assertFalse(second['engine_options']['prefetch'])
+                  for key in ('conditioning', 'seed', 'cache', 'geometry', 'output', 'decoder_options'):
+                      self.assertEqual(first[key], second[key], key)
+                  for key, value in first['engine_options'].items():
+                      if key not in ('resident_blocks', 'prefetch'):
+                          self.assertEqual(second['engine_options'][key], value, key)
+                  self.assertEqual(Path(second['conditioning']).read_bytes(), self.conditioning.read_bytes())
+                  attempts = report['resource_attempts']
+                  self.assertEqual([row['state'] for row in attempts], ['resource_failure', 'success'])
+                  retained = Path(attempts[0]['retained'])
+                  self.assertEqual(retained.parent, (args.out.with_suffix('.artifacts') / 'attempts').resolve())
+                  expected = {'video.mp4', 'video.engine.json', 'video.engine.log', 'video.engine.memory.json',
+                              'video.engine.gpu.json', 'video.engine.gpu.csv', 'latents.pt', 'rgb.npy',
+                              'audio.npy', 'audio.wav', 'video.json', 'attempt.json'}
+                  self.assertTrue(expected.issubset({path.name for path in retained.iterdir()}))
+                  self.assertEqual((retained / 'video.mp4').read_bytes(), b'partial first-attempt video')
+                  archived_request = json.loads((retained / 'video.json').read_text(encoding='utf-8'))
+                  self.assertEqual(archived_request['resource_attempt'], first['resource_attempt'])
+                  self.assertEqual(args.out.read_bytes(), b'complete CPU fixture video')
+                  diagnostic = json.loads(args.out.with_suffix('.debug.json').read_text(encoding='utf-8'))
+                  self.assertEqual(report['diagnostic_file'], 'video.debug.json')
+                  self.assertEqual(diagnostic['summary']['status'], 'complete')
+                  self.assertEqual(len(diagnostic['summary']['failed_attempts']), 1)
+                  from freevideo_engine.diagnostic_summary import summary_report
+                  compact = summary_report(diagnostic)
+                  failed, completed = compact['attempts']
+                  self.assertEqual(failed['phase'], 'sample')
+                  self.assertEqual(failed['resources']['ram']['process_tree_peak_guard_bytes'], 123)
+                  self.assertEqual(failed['resources']['ram_last']['system_physical_available_bytes'], 456)
+                  self.assertEqual(failed['failure']['exception'][0]['frames'][-1]['function'], 'write_oom')
+                  self.assertEqual(failed['budgets']['ram'], self.profile['inference_ram_budget_gb'] * 1e9)
+                  self.assertEqual(failed['completed_nfe'], 1)
+                  self.assertEqual(failed['sampling']['steps'][0]['allocated_bytes'], 456)
+                  self.assertEqual(completed['completed_nfe'], 8)
+                  self.assertEqual(compact['errors'][0]['attempt'], 1)
+                  self.assertEqual(len(compact['errors']), 1)
+
+              def test_decode_retry_reports_before_next_worker_and_keeps_completed_sampling(self):
+                  reported = []
+                  self.profile['decoder'].update(offload=False, resident_blocks=0)
+                  def receive_report(output, report, **kwargs):
+                      # Runs while the failed attempt is the only attempt: reporting is
+                      # not postponed until the retried generation eventually finishes.
+                      self.assertEqual(len(report['resource_attempts']), 1)
+                      retained = Path(kwargs['retained'])
+                      self.assertTrue((retained / 'video.engine.json').is_file())
+                      self.assertTrue(kwargs['next_profile']['decoder']['offload'])
+                      self.assertEqual(kwargs['index'], 1)
+                      reported.append(copy.deepcopy(kwargs))
+                  def fail_decode(command, env, descriptor, log, **kwargs):
+                      if not self.calls:
+                          try:
+                              self.write_oom(command, env, descriptor, log, **kwargs)
+                          except WorkerExit:
+                              path = Path(self.calls[-1]['request']['metrics'])
+                              value = json.loads(path.read_text())
+                              value.update(phase='decode', finite_latents=True, step_seconds=[100.] * 8, config={'steps': 8},
+                                           sampling_provenance={'schema': 'CPU fixture; worker validates real provenance'})
+                              save(path, value)
+                              raise
+                      self.assertEqual(len(reported), 1)
+                      request = json.loads(Path(command[-1]).read_text())
+                      resume = request['resume_decode']
+                      self.assertEqual(Path(resume['latents']).read_bytes(), b'first-attempt-latents.pt')
+                      self.assertEqual(json.loads(Path(resume['request']).read_text())['seed'], request['seed'])
+                      self.assertEqual(json.loads(Path(resume['metrics']).read_text())['step_seconds'], [100.] * 8)
+                      return self.successful_child(command, env, descriptor, log, **kwargs)
+                  self.child.side_effect = fail_decode
+                  with patch('freevideo_engine.support_report.write_retry', side_effect=receive_report), \
+                          patch('builtins.print') as printed:
+                      report = self.run_request(self.args())
+                  self.assertTrue(report['success'])
+                  self.assertEqual(len(self.calls), 2)
+                  recovery = report['resource_attempts'][0]['recovery']
+                  self.assertEqual(recovery['failed_phase'], 'decode')
+                  self.assertTrue(recovery['reuse_sampling'])
+                  events = [json.loads(call.args[0]) for call in printed.call_args_list]
+                  starts = [event for event in events if event.get('event') in ('video_start', 'decode_resume')]
+                  self.assertEqual([event['event'] for event in starts], ['video_start', 'decode_resume'])
+                  self.assertEqual([event['resource_attempt'] for event in starts],
+                                   [call['request']['resource_attempt'] for call in self.calls])
+                  for event in starts:
+                      self.assertIn(type(event['epoch']), (int, float))
+                      self.assertGreater(event['epoch'], 0)
+
+              def test_sample_retry_report_is_immediate_and_never_reuses_partial_latents(self):
+                  reported = []
+                  def fail_once(command, env, descriptor, log, **kwargs):
+                      if not self.calls:
+                          return self.write_oom(command, env, descriptor, log, **kwargs)
+                      self.assertEqual(len(reported), 1)
+                      self.assertNotIn('resume_decode', json.loads(Path(command[-1]).read_text()))
+                      return self.successful_child(command, env, descriptor, log, **kwargs)
+                  self.child.side_effect = fail_once
+                  with patch('freevideo_engine.support_report.write_retry', side_effect=lambda *args, **kw: reported.append(kw)):
+                      self.assertTrue(self.run_request(self.args())['success'])
+                  self.assertFalse(reported[0]['decision']['reuse_sampling'])
+                  ledger = ResourceHistory(self.history_path)
+                  self.assertEqual([row['outcome'] for row in ledger.attempts()], ['resource_failure', 'success'])
+                  self.assertEqual(len(ledger.observations()), 1)
+                  self.assertEqual(ledger.observations()[0]['config']['engine']['resident_blocks'], 0)
+
+              def test_second_pass_oom_retry_reuses_the_retained_first_pass_and_records_it(self):
+                  reported = []
+                  def fail_second_pass(command, env, descriptor, log, **kwargs):
+                      if not self.calls:
+                          try:
+                              self.write_oom(command, env, descriptor, log, **kwargs)
+                          except WorkerExit:
+                              request = self.calls[-1]['request']
+                              (Path(request['artifacts']) / 'refine-input.pt').write_bytes(b'first-attempt-refine-input.pt')
+                              path = Path(request['metrics'])
+                              value = json.loads(path.read_text())
+                              value.update(sample_stage='refine', refine_checkpoint_complete=True,
+                                           refine_provenance={'schema': 'CPU fixture; worker validates real provenance'},
+                                           sampling_plan=dict(enabled=True, base_steps=8),
+                                           sampling_passes=[dict(step_seconds=[30.] * 8, sample_seconds=240.)],
+                                           latent_upscale=dict(stage_seconds=2.))
+                              save(path, value)
+                              raise
+                      request = json.loads(Path(command[-1]).read_text())
+                      self.assertNotIn('resume_decode', request)
+                      resume = request['resume_refine']
+                      self.assertEqual(Path(resume['input']).read_bytes(), b'first-attempt-refine-input.pt')
+                      self.assertEqual(json.loads(Path(resume['request']).read_text())['seed'], request['seed'])
+                      self.assertTrue(json.loads(Path(resume['metrics']).read_text())['refine_checkpoint_complete'])
+                      return self.successful_child(command, env, descriptor, log, **kwargs)
+                  self.child.side_effect = fail_second_pass
+                  with patch('freevideo_engine.support_report.write_retry', side_effect=lambda *args, **kw: reported.append(kw)):
+                      report = self.run_request(self.args())
+                  self.assertTrue(report['success'])
+                  self.assertEqual(len(self.calls), 2)
+                  recovery = report['resource_attempts'][0]['recovery']
+                  self.assertTrue(recovery['reuse_first_pass'])
+                  self.assertFalse(recovery['reuse_sampling'])
+                  self.assertTrue(reported[0]['decision']['reuse_first_pass'])
+
+              def test_second_pass_retry_goes_on_when_the_stopped_workers_log_is_still_open(self):
+                  from freevideo_engine import file_ops
+                  rename, clock = Path.rename, [0.]
+
+                  def refuse(path, target):
+                      if path.name.endswith('.engine.log'):
+                          error = PermissionError(13, 'The process cannot access the file')
+                          error.winerror = 32
+                          raise error
+                      return rename(path, target)
+
+                  def wait(seconds):
+                      clock[0] += seconds
+                  with patch.object(Path, 'rename', refuse), patch.object(file_ops, 'windows', return_value=True), \
+                          patch.object(file_ops, 'time', SimpleNamespace(monotonic=lambda: clock[0], sleep=wait)):
+                      self.test_second_pass_oom_retry_reuses_the_retained_first_pass_and_records_it()
+                  self.assertGreaterEqual(clock[0], file_ops.RETAIN_SECONDS)
+
+              def test_second_pass_retry_also_gets_the_refinement_steps_the_failed_attempt_finished(self):
+                  self.check_refinement_progress_retry(True)
+
+              def test_second_pass_retry_without_finished_refinement_steps_gets_no_progress_pointer(self):
+                  self.check_refinement_progress_retry(False)
+
+              def check_refinement_progress_retry(self, with_progress):
+                  def fail_second_pass(command, env, descriptor, log, **kwargs):
+                      if not self.calls:
+                          try:
+                              self.write_oom(command, env, descriptor, log, **kwargs)
+                          except WorkerExit:
+                              request = self.calls[-1]['request']
+                              (Path(request['artifacts']) / 'refine-input.pt').write_bytes(b'first-attempt-refine-input.pt')
+                              if with_progress:
+                                  (Path(request['artifacts']) / 'refine-progress.pt').write_bytes(b'two refinement steps')
+                              path = Path(request['metrics'])
+                              value = json.loads(path.read_text())
+                              value.update(sample_stage='refine', refine_checkpoint_complete=True,
+                                           refine_provenance={'schema': 'CPU fixture; worker validates real provenance'},
+                                           sampling_plan=dict(enabled=True, base_steps=8),
+                                           sampling_passes=[dict(step_seconds=[30.] * 8, sample_seconds=240.)],
+                                           latent_upscale=dict(stage_seconds=2.))
+                              save(path, value)
+                              raise
+                      resume = json.loads(Path(command[-1]).read_text())['resume_refine']
+                      self.assertEqual('progress' in resume, with_progress)
+                      if with_progress:
+                          self.assertEqual(Path(resume['progress']).read_bytes(), b'two refinement steps')
+                          self.assertEqual(Path(resume['progress']).parent.parent, Path(resume['input']).parent.parent)
+                      return self.successful_child(command, env, descriptor, log, **kwargs)
+                  self.child.side_effect = fail_second_pass
+                  with patch('freevideo_engine.support_report.write_retry'):
+                      self.assertTrue(self.run_request(self.args())['success'])
+
+              def test_finalization_ram_failure_reuses_sampling_even_with_minimal_placement(self):
+                  # All placement reductions are already applied. A fresh decode worker
+                  # still recovers by never loading the transformer whose cleanup failed.
+                  self.profile['engine'].update(resident_blocks=0, pin_host_gb=0., prefetch=False, stream_weights=True)
+                  self.profile['decoder'].update(prefetch=False, pin_weights=False, preload=False,
+                                                stream_output=True, stream_weights=True)
+                  def fail_finalize(command, env, descriptor, log, **kwargs):
+                      if not self.calls:
+                          try:
+                              self.write_oom(command, env, descriptor, log, **kwargs)
+                          except WorkerExit:
+                              path = Path(self.calls[-1]['request']['metrics'])
+                              value = json.loads(path.read_text())
+                              value.update(error='Host commit pressure', failure={'kind': 'ram_pressure'},
+                                  phase='sample_finalize', sample_finalize_phase='offload_release',
+                                  sampling_checkpoint_complete=True, finite_latents=True,
+                                  step_seconds=[100.] * 8, config={'steps': 8},
+                                  sampling_provenance={'schema': 'CPU fixture; worker validates real provenance'})
+                              save(path, value)
+                              raise
+                      request = json.loads(Path(command[-1]).read_text())
+                      self.assertIn('resume_decode', request)
+                      self.assertEqual(request['engine_options'], self.calls[0]['request']['engine_options'])
+                      self.assertEqual(request['decoder_options'], self.calls[0]['request']['decoder_options'])
+                      self.assertEqual(Path(request['resume_decode']['latents']).read_bytes(), b'first-attempt-latents.pt')
+                      return self.successful_child(command, env, descriptor, log, **kwargs)
+                  self.child.side_effect = fail_finalize
+                  report = self.run_request(self.args())
+                  self.assertTrue(report['success'])
+                  self.assertEqual(len(self.calls), 2)
+                  recovery = report['resource_attempts'][0]['recovery']
+                  self.assertEqual(recovery['failed_phase'], 'sample_finalize')
+                  self.assertTrue(recovery['reuse_sampling'])
+                  self.assertEqual(recovery['changes'], {})
+
+              def test_explicit_profile_retains_failed_output_and_never_automatically_retries(self):
+                  args = self.args()
+                  args.profile = self.root / 'explicit-profile.json'
+                  save(args.profile, self.profile)
+                  self.child.side_effect = self.write_oom
+                  with self.assertRaises(WorkerExit):
+                      self.run_request(args)
+                  self.assertEqual(len(self.calls), 1)
+                  self.assertIs(self.calls[0]['request']['ram_budget_is_estimate'], False)
+                  report = json.loads(args.out.with_suffix('.request.json').read_text(encoding='utf-8'))
+                  self.assertFalse(report['success'])
+                  self.assertEqual(report['profile']['engine'], self.profile['engine'])
+                  self.assertEqual(args.out.read_bytes(), b'partial first-attempt video')
+                  self.assertEqual(report['resource_attempts'][0]['state'], 'resource_failure')
+                  diagnostic = json.loads(args.out.with_suffix('.debug.json').read_text(encoding='utf-8'))
+                  self.assertEqual(diagnostic['summary']['status'], 'incomplete')
+                  self.assertEqual(len(diagnostic['summary']['failed_attempts']), 1)
+
+              def lost_encoder(self, command, env, descriptor, log, cleanup_complete=False, **kwargs):
+                  request = self.begin_fake_child(command, env, descriptor, log, **kwargs)
+                  save(request['metrics'], {'success': False, 'phase': 'encoder_oom', 'error': 'CUDA error: out of memory',
+                                            'failure': {'kind': 'gpu_oom'},
+                                            'failure_cleanup': {'complete': cleanup_complete}})
+                  Path(log).write_text('first encoder worker lost its context', encoding='utf-8')
+                  raise WorkerExit(75, log)
+
+              def encoder_request(self, name='prompt'):
+                  args = self.args(name)
+                  args.conditioning = None
+                  args.prompt_file = self.root / (name + '.txt')
+                  args.prompt_file.write_text('A CPU-only fixture prompt.', encoding='utf-8')
+                  return args
+
+              def trimmed_encoder_request(self, name, first_release, states_after, system='Linux', readings=('ready',), final='ready'):
+                  """A prompt then a video on a 6 GiB card whose idle worker keeps the text encoder on the card."""
+                  from freevideo_engine.hardware import Hardware, GiB
+                  from freevideo_engine.resident_process import ENV
+                  memory = dict(effective_available_bytes=44 * GiB, system_physical_available_bytes=40 * GiB,
+                                system_commit_available_bytes=90 * GiB, reclaimable_mapped_bytes=int(3.6 * GiB),
+                                guard_bytes=int(.7 * GiB), guard_metric='tree private working set')
+                  on_card = dict(idle=True, gpu_uuid='GPU-IDLE-FIXTURE', reclaimable_gpu_bytes=299443776 + 4 * GiB + int(.3 * GiB),
+                                 allocated_gpu_bytes=299443776 + 4 * GiB, reclaimable_ram_bytes=0, memory=memory,
+                                 models=[dict(role='engine', gpu_bytes=299443776), dict(role='encoder', gpu_bytes=4 * GiB)])
+                  emptied = dict(on_card, reclaimable_gpu_bytes=0, allocated_gpu_bytes=0, models=[],
+                                 process_rss_bytes=2 * GiB, process_gpu_context_bytes=int(.7 * GiB))
+                  self.calls.clear()
+                  args = self.args(name)
+                  args.conditioning = None
+                  args.prompt_file = self.root / 'prompt.txt'
+                  args.prompt_file.write_text('A continuation prompt.', encoding='utf-8')
+                  free = 6 * GiB - int(.6 * GiB)
+                  ready = Hardware('RTX Fixture', (8, 6), 6 * GiB, free, 64 * GiB, 44 * GiB, system=system,
+                                   gpu_uuid='GPU-IDLE-FIXTURE')
+                  after = Hardware.from_dict(dict(ready.to_dict(), vram_free=free - on_card['reclaimable_gpu_bytes'],
+                                                  ram_available=40 * GiB))
+                  tight = Hardware.from_dict(dict(ready.to_dict(), vram_free=int(.2 * GiB), ram_available=40 * GiB))
+                  freed = Hardware.from_dict(dict(ready.to_dict(), vram_free=6 * GiB))
+                  bare = {key: value for key, value in emptied.items() if not key.startswith('process_')}
+                  # Emptied, but the process still has 0.8 GiB allocated that no model owns: only an exit returns it.
+                  held = dict(emptied, reclaimable_gpu_bytes=int(.83 * GiB), allocated_gpu_bytes=int(.8 * GiB))
+                  states = {'on_card': on_card, 'emptied': emptied, 'bare': bare, 'held': held}
+                  with patch.dict(os.environ, {ENV: 'fixture'}), \
+                       patch('freevideo_engine.hardware.detect',
+                             side_effect=[ready, after] + [dict(ready=ready, after=after, tight=tight)[key] for key in readings] + [dict(ready=ready, freed=freed)[final]] * 3), \
+                       patch('freevideo_engine.resident_process.status',
+                             side_effect=[None, on_card] + [states[key] for key in states_after] + [None, None]), \
+                       patch('freevideo_engine.resident_process.release_idle_cache', side_effect=first_release) as release, \
+                       patch('freevideo_engine.policy.choose', side_effect=REAL_CHOOSE):
+                      report = self.run_request(args)
+                  return report, release
+
+
+          HOLD = "import sys,time; stream=open(sys.argv[1],'a'); print('open',flush=True); time.sleep(float(sys.argv[2]))"
+
+
+          class RealOpenLogTests(GenerationRecoveryTests):
+              """The second pass runs out of memory and is tried again while another process really has the stopped attempt's log open."""
+
+              def go(self, seconds):
+                  """The whole retry with the log held for `seconds`; how long it took."""
+                  fail, holders = self.write_oom, []
+
+                  def fail_and_hold(command, env, descriptor, log, **kwargs):
+                      try:
+                          return fail(command, env, descriptor, log, **kwargs)
+                      finally:
+                          holders.append(subprocess.Popen([sys.executable, '-c', HOLD, str(log), str(seconds)], stdout=subprocess.PIPE))
+                          holders[-1].stdout.readline()
+                  started = time.monotonic()
+                  try:
+                      with patch.object(self, 'write_oom', fail_and_hold):
+                          self.test_second_pass_oom_retry_reuses_the_retained_first_pass_and_records_it()
+                  finally:
+                      for child in holders:
+                          child.kill()
+                          child.wait()
+                          child.stdout.close()
+                  self.assertEqual(len(holders), 1)
+                  logs = sorted(path.read_text(encoding='utf-8') for path in self.root.rglob('*.engine.log'))
+                  self.assertEqual(logs, ['CPU worker fixture\n', 'CUDA out of memory; retained fixture traceback'])
+                  return time.monotonic() - started
+
+              def test_the_log_is_let_go_of_after_three_seconds(self):
+                  took = self.go(3)
+                  print('took %.1f s' % took, file=sys.stderr)
+                  self.assertLess(took, 25)
+
+              def test_the_log_stays_open(self):
+                  took = self.go(120)
+                  print('took %.1f s' % took, file=sys.stderr)
+                  self.assertLess(took, 60)
+
+              @unittest.skipUnless(sys.platform == 'win32', 'Windows alone refuses to move an open file')
+              def test_without_the_wait_the_same_retry_stops(self):
+                  from freevideo_engine import file_ops
+                  with patch.object(file_ops, 'retain', lambda source, target: Path(source).rename(target)), self.assertRaises(PermissionError) as stopped:
+                      self.go(120)
+                  self.assertEqual(stopped.exception.winerror, 32)
+
+
+          def load_tests(loader, tests, pattern):
+              """The cases above, and the retries of the class they are made from once."""
+              names = [name for name in loader.getTestCaseNames(RealOpenLogTests) if name in vars(RealOpenLogTests)]
+              return unittest.TestSuite([loader.loadTestsFromTestCase(GenerationRecoveryTests), *map(RealOpenLogTests, names)])
+
+
+          if __name__ == '__main__':
+              unittest.main()
+          '@ | Set-Content (Join-Path $folder 'test_retry_with_an_open_log.py') -Encoding utf8
+          $env:PYTHONPATH = $env:GITHUB_WORKSPACE
+          python -B -m unittest discover -v -s $folder
+          if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The retry check failed on Windows; read it before promoting.' }
           exit $LASTEXITCODE
 
   windows-folder-owner:
@@ -1653,7 +3350,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        from: [v0.6.17, v0.6.18, v0.7.3, v0.7.4, v0.7.5]
+        from: [v0.6.17, v0.6.18, v0.7.3, v0.7.4, v0.7.5, v0.7.6]
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -1936,7 +3633,7 @@ jobs:
           exit $LASTEXITCODE
       - name: The small update, made here, in place of the whole launcher
         # Decides only whether the small update is offered (read its log before that); the stage goes on without it.
-        if: matrix.from == 'v0.7.5' && !cancelled()
+        if: matrix.from == 'v0.7.6' && !cancelled()
         continue-on-error: true
         shell: pwsh
         timeout-minutes: 8
@@ -2220,6 +3917,1300 @@ jobs:
             ${{ runner.temp }}/up/opened *
           retention-days: 7
 
+  windows-back-to-previous:
+    # Going back to the previous version with the real launchers and icons. Its log is read before the release.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 40
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [hand, small, gone]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r constraints/windows-launcher.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: Going back opens the version used before, and it stays
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:RUNNER_TEMP/check, $env:RUNNER_TEMP/rel | Out-Null
+          @'
+          """Going back to the previous version, with the packages themselves (Windows and Linux).
+
+              python back_check.py <case> <work folder> <earliest> [<middle>] <newest>
+
+          Each version is a folder with what a release publishes for this system: the launcher and its update-<system>.json.
+          The installation is a stand-in without an engine; every launcher opened is the real package.
+
+            hand   earliest was installed by hand; the newest came as an update; going back opens earliest.
+            small  the middle version came to earliest as a small update, the newest as a whole package; going back opens middle.
+            gone   the middle version came as a whole package and its file was removed since; going back downloads it again.
+            both   the middle version and the newest both came as small updates; going back opens middle.
+            new    earliest was installed by hand and the newest came as a small update; going back opens earliest.
+
+              python back_check.py describe <launcher> <launcher-build.json> <folder>      a version that is not published yet
+
+          Going back calls what the launcher's own key calls. Afterwards every way a person opens FreeVideo (the first launcher file,
+          and on Windows the desktop icon and the Start menu) must open the version gone back to, twice, and no other one. Then the newest is taken again and must open.
+          The last line is VERDICT: PASS, FAIL or CANNOT TELL (something of the check itself did not work).
+          With CHECK_FACTS=1 it only says what happened at each step, and is red only when the check itself did not work.
+          """
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import sys
+          import time
+
+          WINDOWS = os.name == 'nt'
+          LAUNCHER, UPDATE = ('FreeVideo.exe', 'update-windows.json') if WINDOWS else ('FreeVideo-Linux-x86_64.AppImage', 'update-linux.json')
+          OPENS = 300      # a one-file launcher unpacks itself first, and a busy computer takes minutes
+
+          # What each version's own code does, run as inside that launcher: its bundled source, and its file as the program.
+          FROZEN = '''import json, os, sys; from pathlib import Path
+          bundle, launcher, home = sys.argv[1:4]
+          python = sys.executable
+          sys.path.insert(0, str(Path(bundle) / 'engine-source'))
+          sys._MEIPASS = bundle
+          if os.name != 'nt': os.environ['APPIMAGE'] = launcher
+          import freevideo_source_bootstrap as source
+          # As the launcher's own start does: with the small update that is in use, before its code is imported.
+          source.activate(Path(home), (source.read_manifest(source.io_path(bundle) / 'source-base.json'), source.io_path(bundle) / 'engine-source'))
+          runs = Path(source.ACTIVE['source']) if source.ACTIVE else Path(bundle) / 'engine-source'
+          print('runs as', source.ACTIVE['folder'].name if source.ACTIVE else 'its own files', file=sys.stderr)
+          def as_launcher():
+              sys.frozen, sys.executable = True, launcher
+          from freevideo_engine import launcher_update as u
+          def candidate(folder): return u.manifest(json.loads(Path(folder).read_text(encoding='utf-8')))
+          def build(folder): return u.build_identity({k: v for k, v in json.loads(Path(folder).read_text(encoding='utf-8')).items() if k != 'asset'})
+          class Started:
+              pid = 0
+              def poll(self): return None
+          '''
+          INSTALL = FROZEN + '''
+          manifest, place, port = sys.argv[4:7]
+          from freevideo_engine import desktop_shortcut, installed_files
+          from freevideo_engine.desktop_runtime import materialize_source
+          from freevideo_engine.launcher_settings import Store
+          engine, files = Path(place) / 'FreeVideo-engine', Path(place) / 'FreeVideo-files'
+          (engine / 'launcher').mkdir(parents=True)
+          deployed = materialize_source(Path(bundle) / 'engine-source', engine / 'launcher/source')
+          installed_files.record(files, deployed, engine)
+          machine = dict.fromkeys(('cache', 'base', 'checkpoint', 'comfy_root', 'vdn_root', 'model_paths', 'model_root', 'encoder', 'gpu_uuid'), 'stand-in')
+          machine.update(ready=True, root=str(engine), python=python, comfy_python=python)
+          (engine / 'machine.json').write_text(json.dumps(machine), encoding='utf-8')
+          store = Store(home)
+          store.write({k: v for k, v in store.read().items() if k not in ('language', 'installation', 'setup', 'saved_at_ns')}, 'en',
+                      dict(root=str(files), engine=str(engine), source=str(deployed), python=python, url='http://127.0.0.1:' + port))
+          store.save_auto_update(on=False, asked=True)      # only what this check does updates anything
+          icons = []
+          if os.name == 'nt':
+              now = build(manifest); u.current_build = lambda: now
+              as_launcher()
+              made = desktop_shortcut.create(engine, deployed)
+              icons = [made['path'], made['start_menu']['path']]
+          print(json.dumps(icons))'''
+          TAKE = FROZEN + '''
+          manifest, package, small = sys.argv[4:7]
+          as_launcher()
+          new = candidate(manifest)
+          if small == 'yes':
+              target = u.download(new, home, '', language='en')      # over the network, as a person gets it
+              if 'overlay' not in Path(target).parts: sys.exit('it took the whole launcher: %s' % target)
+          else:
+              import shutil
+              target = u.executable_path(home, new)
+              Path(target).parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(package, target)
+              if not u.verified(target, new['asset']): sys.exit('the package is not the published one')
+          u.launch_download(new, home, popen=lambda *a, **k: Started())
+          print(json.dumps(str(target)))'''
+          BACK = FROZEN + '''
+          manifest, removed = sys.argv[4:6]
+          from freevideo_engine import comfy_launcher_runtime as runtime, update_rollback as back
+          from freevideo_engine.launcher_settings import Store
+          installation = Store(home).read()['installation']
+          now, controller = build(manifest), runtime.Controller(runs)
+          as_launcher()
+          row = back.previous(home, now, fetch=True)
+          if back.noted(home, now) is None: sys.exit('this version is not noted, so the launcher offers no way back')
+          if row is None: sys.exit('no way back is offered')
+          print('offered', row.get('product_version'), 'to download' if back.fetchable(row) else 'on this computer', file=sys.stderr)
+          if removed == 'yes' and not back.fetchable(row): sys.exit('the removed version is not offered for download')
+          if back.fetchable(row) and not back.downloaded(home, row): u.download(back._package(row) if hasattr(back, '_package') else row['candidate'], home, '', language='en')
+          sys.executable = python if os.name != 'nt' else launcher
+          back.go(home, now, row, switch_engine=lambda source: controller.switch_source(installation, source), launch=lambda target: back.launch_row(target, home))
+          print(json.dumps(row['revision']))'''
+          ICON = FROZEN + '''
+          from freevideo_engine.desktop_shortcut import read_link_targets
+          print(json.dumps(read_link_targets(sys.argv[4:])))'''
+
+
+          FACTS = os.environ.get('CHECK_FACTS') == '1'      # a trial: say what happened at each step, without a verdict
+
+
+          class CannotTell(Exception):
+              pass
+
+
+          def sha(path):
+              value = hashlib.sha256()
+              with open(path, 'rb') as stream:
+                  while data := stream.read(1 << 20):
+                      value.update(data)
+              return value.hexdigest()
+
+
+          def free_port():
+              import socket
+              with socket.socket() as sock:
+                  sock.bind(('127.0.0.1', 0))
+                  return sock.getsockname()[1]
+
+
+          def unpack(launcher, folder):
+              """The source a launcher carries, as it finds it when it runs."""
+              folder.mkdir(parents=True)
+              if WINDOWS:
+                  from PyInstaller.archive.readers import CArchiveReader
+                  archive = CArchiveReader(str(launcher))
+                  for name in archive.toc:
+                      plain = name.replace('\\', '/')
+                      if plain == 'source-base.json' or plain.startswith('engine-source/'):
+                          (folder / plain).parent.mkdir(parents=True, exist_ok=True)
+                          (folder / plain).write_bytes(archive.extract(name))
+                  return folder
+              subprocess.run([str(launcher), '--appimage-extract', 'usr/lib/FreeVideo/_internal'], cwd=folder, check=True, stdout=subprocess.DEVNULL)
+              return folder / 'squashfs-root/usr/lib/FreeVideo/_internal'
+
+
+          class Version:
+              def __init__(self, folder, work):
+                  self.folder, self.launcher, self.update = folder, folder / LAUNCHER, folder / UPDATE
+                  value = json.loads(self.update.read_text(encoding='utf-8'))
+                  self.name, self.revision = value['product_version'], value['revision']
+                  if sha(self.launcher) != value['asset']['sha256']:
+                      raise CannotTell('%s is not the launcher its update file names' % self.launcher)
+                  self.bundle = unpack(self.launcher, work / 'bundles' / self.name)
+
+
+          class Computer:
+              """One person's computer: a launcher folder, a stand-in installation, and what was opened."""
+
+              def __init__(self, work):
+                  self.home, self.place, self.logs = work / 'launcher-home', work / 'my FreeVideo', work / 'logs'
+                  for folder in (self.home, self.place, self.logs, work / 'Temp', work / 'Documents'):
+                      folder.mkdir(parents=True, exist_ok=True)
+                  self.env = dict(os.environ, FREEVIDEO_LAUNCHER_HOME=str(self.home), FREEVIDEO_DOCUMENTS_HOME=str(work / 'Documents'),
+                                  TEMP=str(work / 'Temp'), TMP=str(work / 'Temp'), TMPDIR=str(work / 'Temp'), QT_QUICK_BACKEND='software',
+                                  CUDA_VISIBLE_DEVICES='')
+                  if WINDOWS:
+                      self.env['LOCALAPPDATA'] = str(work / 'LocalAppData')
+                      (work / 'LocalAppData').mkdir(exist_ok=True)
+                  else:
+                      self.env.update(APPIMAGE_EXTRACT_AND_RUN='1', QT_QPA_PLATFORM='offscreen', HOME=str(work), XDG_DATA_HOME=str(work / 'share'), XDG_CONFIG_HOME=str(work / 'config'))
+                  self.failed, self.told, self.icons, self.count, self.asks = [], 0, [], 0, None
+
+              def check(self, text, good, *facts):
+                  if FACTS:
+                      print('%s: %s' % (text, 'yes' if good else 'no'), *([] if good else ['|'.join(str(fact).strip().splitlines()[-1:])[-300:] for fact in facts]), flush=True)
+                  else:
+                      print('PASS' if good else 'FAIL', text, *([] if good else [str(fact)[-1500:] for fact in facts]), flush=True)
+                  self.told += 1
+                  if not good:
+                      self.failed.append(text)
+                  return good
+
+              def code(self, version, code, *arguments):
+                  self.count += 1
+                  out, err = self.logs / ('code %02d.txt' % self.count), self.logs / ('code %02d.err.txt' % self.count)
+                  # Files, not pipes: the launcher that a switch opens keeps the pipes of the one that opened it.
+                  with out.open('w', encoding='utf-8') as stdout, err.open('w', encoding='utf-8') as stderr:
+                      done = subprocess.run([sys.executable, '-X', 'utf8', '-B', '-c', code, str(version.bundle), str(self.launcher_of(version)), str(self.home),
+                                             *map(str, arguments)], env=self.env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, timeout=400)
+                  done.stdout, done.stderr = (path.read_text(encoding='utf-8', errors='replace') for path in (out, err))
+                  return done
+
+              def launcher_of(self, version):
+                  """The file that runs this version here: the one opened by hand, else the one the update kept."""
+                  return getattr(version, 'runs', version.launcher)
+
+              def ledger(self):
+                  try:
+                      return json.loads((self.home / 'updates/versions.json').read_text(encoding='utf-8'))
+                  except (OSError, ValueError):
+                      return {}
+
+              def noted_at(self):
+                  try:
+                      return (self.home / 'updates/versions.json').stat().st_mtime_ns
+                  except OSError:
+                      return 0
+
+              def launchers(self):
+                  """Every process of a launcher started here, however it was started."""
+                  import psutil
+                  rows, mine = [], {os.getpid(), *(p.pid for p in psutil.Process().parents())}
+                  for process in psutil.process_iter():
+                      try:
+                          if process.pid not in mine and process.environ().get('FREEVIDEO_LAUNCHER_HOME') == str(self.home):
+                              rows.append(process)
+                      except (psutil.Error, OSError):
+                          pass
+                  return rows
+
+              def close(self):
+                  import psutil
+                  for _ in range(3):      # one opens another: until none is left
+                      rows = self.launchers()
+                      for process in rows:
+                          try:
+                              process.kill()
+                          except psutil.Error:
+                              pass
+                      psutil.wait_procs(rows, timeout=20)
+                      time.sleep(1)
+                      if not self.launchers():
+                          return
+                  raise CannotTell('a launcher could not be closed')
+
+              def opened(self, start):
+                  """The revision that runs in the end after `start`; every version notes itself at each start."""
+                  before = self.noted_at()
+                  if not WINDOWS and self.asks:
+                      # Linux asks which one to open when the older file is opened by hand; a person who updated says: the new one.
+                      path = self.home / 'updates/older-ask.json'
+                      path.parent.mkdir(exist_ok=True)
+                      path.write_text(json.dumps(dict(revision=self.asks.revision, choice='new', at=0)), encoding='utf-8')
+                  start()
+                  end = time.monotonic() + OPENS
+                  while self.noted_at() == before and time.monotonic() < end:
+                      time.sleep(.5)
+                  if self.noted_at() == before:
+                      return None
+                  time.sleep(4)           # it may still hand over to another one
+                  return self.ledger().get('last')
+
+              def file(self, path):
+                  return lambda: subprocess.Popen([str(path)], env=self.env, cwd=str(Path(path).parent), stdin=subprocess.DEVNULL,
+                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+              def icon(self, path):
+                  def start():
+                      os.environ.update({key: self.env[key] for key in ('FREEVIDEO_LAUNCHER_HOME', 'FREEVIDEO_DOCUMENTS_HOME', 'LOCALAPPDATA', 'TEMP', 'TMP',
+                                                                        'QT_QUICK_BACKEND')})
+                      os.startfile(path)
+                  return start
+
+
+          def name_of(versions, revision):
+              return next((version.name for version in versions if version.revision == revision), revision)
+
+
+          def open_as(computer, versions, start, how, wanted):
+              revision = computer.opened(start)
+              computer.close()
+              if revision is None:
+                  raise CannotTell('%s: nothing noted itself in %d s' % (how, OPENS))
+              return computer.check('%s opens %s' % (how, wanted.name), revision == wanted.revision, 'it opened', name_of(versions, revision))
+
+
+          def take(computer, by, version, small=False):
+              done = computer.code(by, TAKE, version.update, version.launcher, 'yes' if small else 'no')
+              if done.returncode:
+                  raise CannotTell('%s could not take %s: %s' % (by.name, version.name, done.stderr[-1500:]))
+              if not small:
+                  version.runs = Path(json.loads(done.stdout.splitlines()[-1]))
+
+
+          def describe(launcher, build, folder):
+              """The folder of a version that is not published yet, from its launcher and its launcher-build.json."""
+              launcher, folder = Path(launcher), Path(folder)
+              folder.mkdir(parents=True)
+              shutil.copy2(launcher, folder / launcher.name)
+              value = {k: v for k, v in json.loads(Path(build).read_text(encoding='utf-8')).items() if k != 'asset'}
+              value['asset'] = dict(id=1, bytes=launcher.stat().st_size, sha256=sha(launcher))
+              name = {'FreeVideo.exe': 'update-windows.json', 'FreeVideo-Mac-arm64.dmg': 'update-macos.json'}.get(launcher.name, 'update-linux.json')
+              (folder / name).write_text(json.dumps(value), encoding='utf-8')
+
+
+          def main():
+              if sys.argv[1] == 'describe':
+                  return describe(*sys.argv[2:5])
+              case, work = sys.argv[1], Path(sys.argv[2]).resolve()
+              if work.exists() and any(work.iterdir()):
+                  raise SystemExit('the work folder must be new')
+              work.mkdir(parents=True, exist_ok=True)
+              folders = [Path(value).resolve() for value in sys.argv[3:]]
+              print('sha256 %s  %s' % (sha(folders[-1] / LAUNCHER), LAUNCHER), flush=True)
+              versions = [Version(folder, work) for folder in folders]
+              first, newest, middle = versions[0], versions[-1], versions[1] if len(versions) == 3 else None
+              wanted = middle or first
+              print(case + ':', ' -> '.join(version.name for version in versions), 'and back to', wanted.name, flush=True)
+              here = work / 'Downloads'       # the file the person downloaded
+              here.mkdir()
+              first.runs = Path(shutil.copy2(first.launcher, here / LAUNCHER))
+              computer = Computer(work)
+              computer.asks = first
+              try:
+                  made = computer.code(first, INSTALL, first.update, computer.place, free_port())
+                  if made.returncode:
+                      raise CannotTell('the stand-in installation was not made: ' + made.stderr[-1500:])
+                  computer.icons = json.loads(made.stdout.splitlines()[-1])
+                  mine = computer.file(first.runs)
+                  open_as(computer, versions, mine, 'the downloaded file', first)
+                  if middle:
+                      take(computer, first, middle, small=case in ('small', 'both'))
+                      open_as(computer, versions, mine, 'after the first update, the downloaded file', middle)
+                      if case in ('small', 'both'):
+                          middle.runs, middle.bundle, computer.asks = first.runs, first.bundle, middle
+                  def newer():
+                      take(computer, middle or first, newest, small=case in ('both', 'new'))
+                      if case in ('both', 'new'):
+                          newest.runs, newest.bundle, computer.asks = first.runs, first.bundle, newest      # one program file carries both versions
+                  newer()
+                  open_as(computer, versions, mine, 'after the update, the downloaded file', newest)
+                  for path in computer.icons:
+                      open_as(computer, versions, computer.icon(path), 'after the update, ' + Path(path).parent.name, newest)
+                  if computer.failed:
+                      raise CannotTell('the updates before going back did not end as they should')
+                  if case == 'gone':
+                      middle.runs.unlink()
+                  before, done = computer.noted_at(), None
+                  done = computer.code(newest, BACK, newest.update, 'yes' if case == 'gone' else 'no')
+                  if computer.check('going back from %s is offered and done' % newest.name, done.returncode == 0, done.stderr):
+                      end = time.monotonic() + OPENS
+                      while computer.noted_at() == before and time.monotonic() < end:
+                          time.sleep(.5)
+                      time.sleep(4)
+                      last = computer.ledger().get('last')
+                      computer.check('going back opens ' + wanted.name, computer.noted_at() != before and last == wanted.revision, 'it opened', name_of(versions, last))
+                      computer.close()
+                      for again in ('', ', once more'):
+                          open_as(computer, versions, mine, 'afterwards the downloaded file' + again, wanted)
+                          for path in computer.icons:
+                              open_as(computer, versions, computer.icon(path), 'afterwards ' + Path(path).parent.name + again, wanted)
+                      if case != 'gone':
+                          newer()
+                          open_as(computer, versions, mine, 'updated again, the downloaded file', newest)
+                  works = computer.place / 'FreeVideo-engine/machine.json'
+                  computer.check('the installation is still there', works.is_file())
+                  verdict = 'FAIL' if computer.failed else 'PASS'
+              except CannotTell as error:
+                  print('STOPPED', error, flush=True)
+                  verdict = 'CANNOT TELL'
+              finally:
+                  try:
+                      computer.close()
+                  except CannotTell as error:
+                      print(error)
+              if FACTS:
+                  print('DONE, %d answers: %d yes, %d no' % (computer.told, computer.told - len(computer.failed), len(computer.failed)) if verdict != 'CANNOT TELL' else 'NOT DONE', flush=True)
+                  return 0 if verdict != 'CANNOT TELL' else 2
+              for text in computer.failed:
+                  print('failed:', text)
+              print('VERDICT: ' + verdict, flush=True)
+              return dict(PASS=0, FAIL=1).get(verdict, 2)
+
+
+          if __name__ == '__main__':
+              sys.exit(main())
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'check/back_check.py') -Encoding utf8
+          function fetch($version, $folder) {
+            New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/rel/$folder" | Out-Null
+            foreach ($name in 'FreeVideo.exe', 'update-windows.json') {
+              curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/rel/$folder/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$version/$name"
+              if ($LASTEXITCODE) { throw "$version $name was not downloaded" }
+            }
+          }
+          foreach ($v in 'v0.7.5', 'v0.7.6') { fetch $v $v }
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
+          python -B $env:RUNNER_TEMP/check/back_check.py describe $exe $build $env:RUNNER_TEMP/rel/new
+          $rel = Join-Path $env:RUNNER_TEMP 'rel'
+          $versions = if ($env:CASE -in 'hand', 'new') { @("$rel/v0.7.6", "$rel/new") } else { @("$rel/v0.7.5", "$rel/v0.7.6", "$rel/new") }
+          python -B $env:RUNNER_TEMP/check/back_check.py $env:CASE (Join-Path $env:RUNNER_TEMP 'back') @versions
+          exit $LASTEXITCODE
+      - name: The kernel in use before stays in use
+        if: matrix.case == 'hand' && !cancelled()
+        shell: pwsh
+        run: |
+          @'
+          """After an update, the attention kernel a card used before stays in use, whatever got in the way of its check.
+
+              python route_check.py <the launcher of this release> <its update-<system>.json>
+
+          No graphics card here: the checks are the package's own, and the program each one starts is replaced by one that ends as a
+          real check does. The last line is VERDICT: PASS, FAIL or CANNOT TELL.
+          """
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+          from unittest import mock
+
+          sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+          from back_check import Version, sha  # noqa: E402
+
+          G = 2**30
+
+
+          def main():
+              package, update = (Path(value).resolve() for value in sys.argv[1:3])
+              print('sha256 %s  %s' % (sha(package), package.name), flush=True)
+              work = Path(tempfile.mkdtemp(prefix='route '))
+              os.environ.update(FREEVIDEO_HOME=str(work / 'home'), FREEVIDEO_LOCK_PATH=str(work / 'engine.lock'))
+              (work / 'home').mkdir()
+              folder = work / 'package'
+              folder.mkdir()
+              for path in (package, update):
+                  os.link(path, folder / path.name) if path.stat().st_dev == folder.stat().st_dev else __import__('shutil').copy2(path, folder / path.name)
+              version = Version(folder, work)
+              # FV_SOURCE: another source in its place, to try the check itself before there is a package.
+              sys.path.insert(0, os.environ.get('FV_SOURCE') or str(version.bundle / 'engine-source'))
+              from freevideo_engine import doctor, kernel_capabilities as kernels
+              from freevideo_engine.hardware import Hardware
+              from freevideo_engine.policy import choose
+              print('version', version.name, 'from', kernels.__file__, flush=True)
+              card = Hardware('RTX 4070', (8, 9), 12 * G, 11 * G, 32 * G, 20 * G, system='Windows' if os.name == 'nt' else 'Linux', torch_version='2.14.0',
+                              cuda_version='13.0', gpu_uuid='GPU-1', driver_version='1')
+              found, failed = {'sage2', 'cudnn'}, []
+
+              def child(kind):
+                  def run(command, env, descriptor, *rest):
+                      backend = command[-1]
+                      answer = lambda code, **row: subprocess.CompletedProcess(command, code, json.dumps(dict(backend=backend, **row)) + '\n', '')
+                      if backend != 'sage2' or kind == 'passes':
+                          return answer(0, status='complete')
+                      if kind == 'memory':
+                          return answer(1, status='error', error='OutOfMemoryError: CUDA out of memory.')
+                      if kind == 'time':
+                          error = subprocess.TimeoutExpired(command, 600)
+                          error.attempts, error.waited = 3, 1200
+                          raise error
+                      if kind == 'no answer':
+                          return subprocess.CompletedProcess(command, 3221225477, '', '')
+                      return answer(1, status='error', error='Kernel relative RMSE 0.400000 exceeded 0.06')
+                  return run
+
+              def checks(kind, start):
+                  with mock.patch.object(doctor, 'run_probe', child(kind)), mock.patch.object(kernels, 'app_start', lambda *a: start, create=True), \
+                          mock.patch.object(doctor, 'app_start', lambda *a: start, create=True):
+                      doctor.doctor(probe=True, hardware=card, backends=found, lease=3)
+
+              def used():
+                  offered = kernels.available_backends(card, discovered=found, probe_missing=False)
+                  return choose(card, available_backends=offered, precision='int8').engine['attention']
+
+              def again(start):
+                  with mock.patch.object(kernels, 'app_start', lambda *a: start, create=True):
+                      return hasattr(kernels, 'repeat_when_idle') and kernels.repeat_when_idle(json.loads(kernels.receipt_path().read_text(encoding='utf-8')))
+
+              def before_the_update(kind='passes'):
+                  kernels.receipt_path().unlink(missing_ok=True)
+                  checks(kind, 'an earlier start')
+                  value = json.loads(kernels.receipt_path().read_text(encoding='utf-8'))
+                  value['identity']['source_sha256'] = {'triton_compat.py': 'of the version before'}
+                  kernels.receipt_path().write_text(json.dumps(value), encoding='utf-8')
+
+              def check(text, good, *facts):
+                  print('PASS' if good else 'FAIL', text, *([] if good else facts), flush=True)
+                  if not good:
+                      failed.append(text)
+
+              fast = 'sage2/sage2'
+              before_the_update()
+              check('after the update, before the checks run again', used() == fast, used())
+              for kind, kept in (('memory', True), ('time', True), ('no answer', False)):
+                  before_the_update()
+                  checks(kind, 'start 1')
+                  check('the check ends by %s: %s' % (kind, 'the kernel stays in use' if kept else 'the kernel is not used unproven'), (used() == fast) is kept, used())
+                  check('... it is repeated at the next start, not in this one', again('start 2') and not again('start 1'))
+                  checks('passes', 'start 2')
+                  check('... and is in use once it passed', used() == fast and not again('start 3'), used())
+              before_the_update('memory')
+              check('a check that ended by memory in the version before is not held against the kernel', used() == fast, used())
+              before_the_update()
+              checks('wrong numbers', 'start 1')
+              check('a kernel that gives wrong numbers is not used', used() == 'cudnn/cudnn', used())
+              if os.environ.get('FV_SOURCE'):
+                  print('not the package: no verdict;', 'failed' if failed else 'all passed')
+                  return 2
+              print('VERDICT: ' + ('FAIL' if failed else 'PASS'), flush=True)
+              return bool(failed)
+
+
+          if __name__ == '__main__':
+              try:
+                  sys.exit(main())
+              except Exception:
+                  import traceback
+                  traceback.print_exc()
+                  print('VERDICT: CANNOT TELL', flush=True)
+                  sys.exit(2)
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'check/route_check.py') -Encoding utf8
+          python -B $env:RUNNER_TEMP/check/route_check.py $env:RUNNER_TEMP/rel/new/FreeVideo.exe $env:RUNNER_TEMP/rel/new/update-windows.json
+          exit $LASTEXITCODE
+  macos-older-app:
+    # Opening an earlier version again on a Mac loses nothing. Its log is read before the release.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, macos]
+    runs-on: macos-15
+    timeout-minutes: 40
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: The packages of the launcher and of the page's own Python
+        run: |
+          python -m pip install -r constraints/macos-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" > "$RUNNER_TEMP/packages.txt"
+          python -m pip install -r "$RUNNER_TEMP/packages.txt"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: macos-launcher
+          path: new
+      - name: The earlier app opens, keeps everything, and the new one after it
+        run: |
+          mkdir -p "$RUNNER_TEMP/check" "$RUNNER_TEMP/rel"
+          cat > "$RUNNER_TEMP/check/older_app.py" <<'EOF'
+          """On a Mac: opening an earlier version again loses nothing (there is no key for going back there).
+
+              python older_app.py <work folder> <earlier folder> <new folder>
+
+          Each folder holds what a release publishes for a Mac: FreeVideo-Mac-arm64.dmg and update-macos.json. The earlier app is installed, makes
+          its page's own environment, and gets two works, one favourite, a canvas and two changed settings. It updates to the new app by its own
+          updater. Then the earlier disk image is installed over it, as a person drags it; it is opened twice; and the new app is installed again.
+          Each time the app stays open, its page answers, and the works, the favourite, the canvas and the settings are as they were.
+          No graphics card: no video is made. The last line is VERDICT: PASS, FAIL or CANNOT TELL.
+          With CHECK_FACTS=1 it only says what happened at each step, and is red only when the check itself did not work.
+          """
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import plistlib
+          import shutil
+          import subprocess
+          import sys
+          import time
+          import urllib.request
+
+          DMG, UPDATE = 'FreeVideo-Mac-arm64.dmg', 'update-macos.json'
+          LATEST = 'https://github.com/FlashML-org/FreeVideo/releases/latest/download/update-macos.json'
+
+          CODE = '''import json, os, sys, time; from pathlib import Path
+          code, home, place = sys.argv[1:4]
+          sys.path.insert(0, code)
+          engine, files = Path(place) / 'FreeVideo-engine', Path(place) / 'FreeVideo-files'
+          '''
+          INSTALL = CODE + '''
+          from freevideo_engine import installed_files
+          from freevideo_engine.desktop_runtime import materialize_source
+          from freevideo_engine.launcher_settings import Store
+          (engine / 'launcher').mkdir(parents=True)
+          deployed = materialize_source(code, engine / 'launcher/source')
+          installed_files.record(files, deployed, engine)
+          machine = dict.fromkeys(('cache', 'base', 'checkpoint', 'comfy_root', 'vdn_root', 'model_paths', 'model_root', 'encoder', 'gpu_uuid'), 'stand-in')
+          machine.update(ready=True, root=str(engine), python=sys.executable, comfy_python=sys.executable, device_backend='mps', video_model=False)
+          (engine / 'machine.json').write_text(json.dumps(machine), encoding='utf-8')
+          store = Store(home)
+          values = {k: v for k, v in store.read().items() if k not in ('language', 'installation', 'setup', 'saved_at_ns')}
+          store.write(dict(values, model_dirs=[place + '/my models']), 'zh',
+                      dict(root=str(files), engine=str(engine), source=str(deployed), python=sys.executable, url='http://127.0.0.1:' + sys.argv[4]))
+          store.save_auto_update(on=False, asked=True)'''
+          MAKE = CODE + '''
+          from freevideo_engine.comfy_library import set_favorite
+          from freevideo_engine.canvas_store import CanvasStore as Canvases
+          for number, name in enumerate(('2026-12-01/00000000000000000000000000000001', '2026-12-02/00000000000000000000000000000002')):
+              work = files / 'output/FreeVideo' / name
+              work.mkdir(parents=True, exist_ok=True)
+              (work / 'video.mp4').write_bytes(os.urandom(200000))
+              (work / 'video.request.json').write_text(json.dumps(dict(success=True, prompt='work %d' % number, seed=number, elapsed_seconds=1.,
+                  geometry=dict(width=960, height=544, frames=121, fps=24))), encoding='utf-8')
+          set_favorite(files / 'output', '2026-12-01/00000000000000000000000000000001', True)
+          (engine / 'canvas').mkdir(exist_ok=True)
+          print(Canvases(engine / 'canvas/canvas.db')
+              .create(title='My canvas', document=dict(cards=[dict(id='a', type='text', rect=dict(x=0, y=0, w=300, h=200), title='A note', text='Words of a card')])))'''
+          READ = CODE + '''
+          import hashlib, sqlite3
+          from freevideo_engine.launcher_settings import Store, auto_update_setting
+          from freevideo_engine.comfy_library import list_videos
+          saved = Store(home).read()
+          db = sqlite3.connect('file:%s?mode=ro' % (engine / 'canvas/canvas.db'), uri=True)
+          from freevideo_engine.canvas_store import CanvasStore as Canvases
+          canvases = Canvases(engine / 'canvas/canvas.db')
+          print(json.dumps(dict(
+              works=sorted((row['id'], row['favorite'], hashlib.sha256((files / 'output/FreeVideo' / row['id'] / 'video.mp4').read_bytes()).hexdigest())
+                           for row in list_videos(files / 'output')['items']),
+              canvases=sorted((row['title'], [(name, card.get('title'), card.get('text')) for name, card in canvases.get(row['id'])['document']['cards'].items()])
+                              for row in canvases.list()),
+              whole=db.execute('pragma integrity_check').fetchone()[0],
+              settings=dict(language=saved['language'], model_dirs=saved['model_dirs']))))'''
+          SOURCE = CODE + '''
+          from freevideo_engine.desktop_runtime import source_release
+          from freevideo_engine.launcher_settings import Store
+          print(json.dumps(source_release(Store(home).read()['installation']['source']).get('product_version')))'''
+          AUTO = CODE + '''
+          from freevideo_engine.launcher_settings import Store
+          Store(home).save_auto_update(on=True, asked=True)'''
+          PAGE = CODE + '''
+          from urllib.request import ProxyHandler, build_opener
+          from freevideo_engine import comfy_launcher_runtime as runtime
+          from freevideo_engine.launcher_session import Session
+          from freevideo_engine.launcher_settings import Store
+          runtime.Controller.ensure_shortcut = lambda self: None
+          installation = Store(home).read()['installation']
+          controller = runtime.Controller(Path(code))
+          controller.selection = dict(installation, ready=True)
+          session = Session(Path(code), controller=controller, store=Store(home), smoke=True)
+          try:
+              controller._connect()
+              state = controller.state
+              if state.get('status') != 'open': sys.exit('the page did not open: %s %s' % (state.get('status'), state.get('error')))
+              with build_opener(ProxyHandler({})).open(state['url'], timeout=20) as reply:
+                  if reply.status != 200 or b'<' not in reply.read(4096): sys.exit('the page answered %s' % reply.status)
+          finally:
+              controller.stop_owned_server(grace=5)'''
+          UPDATE_APP = CODE + '''
+          import shutil
+          from freevideo_engine import launcher_update as u, mac_app_update as m
+          app, package = Path(sys.argv[4]), sys.argv[5]
+          sys.executable = str(app / 'Contents/MacOS/FreeVideo')
+          new = u.manifest(json.loads(Path(sys.argv[6]).read_text(encoding='utf-8')))
+          dmg = u.executable_path(home, new)
+          dmg.parent.mkdir(parents=True, exist_ok=True)
+          shutil.copy2(package, dmg)
+          if not u.verified(dmg, new['asset']): sys.exit('the package is not the published one')
+          (dmg.parent / 'staged.txt').write_text(str(m.prepare(dmg, m.current_app(), dmg.parent)), encoding='utf-8')
+          u.launch_download(new, home)'''        # as the launcher does it: the record it leaves makes the new app take the engine along
+
+
+          FACTS = os.environ.get('CHECK_FACTS') == '1'      # a trial: say what happened at each step, without a verdict
+
+
+          class CannotTell(Exception):
+              pass
+
+
+          def sha(path):
+              with open(path, 'rb') as stream:
+                  return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+          class Mac:
+              def __init__(self, work):
+                  self.work, self.home, self.place = work, work / 'home', work / 'my FreeVideo'
+                  self.app, self.failed, self.told, self.count = work / 'Applications/FreeVideo.app', [], 0, 0
+                  for folder in (self.home, self.place, work / 'docs', work / 'mnt', self.app.parent, work / 'logs'):
+                      folder.mkdir(parents=True, exist_ok=True)
+                  opener = self.home / 'open.sh'
+                  opener.write_text('#!/bin/sh\nnohup "$1/Contents/MacOS/FreeVideo" >> "%s/app.log" 2>&1 &\n' % self.home)
+                  opener.chmod(0o755)
+                  self.env = dict(os.environ, FREEVIDEO_OPEN=str(opener), FREEVIDEO_LAUNCHER_HOME=str(self.home), FREEVIDEO_DOCUMENTS_HOME=str(work / 'docs'))
+
+              def check(self, text, good, *facts):
+                  if FACTS:
+                      print('%s: %s' % (text, 'yes' if good else 'no'), *([] if good else ['|'.join(str(fact).strip().splitlines()[-1:])[-300:] for fact in facts]), flush=True)
+                  else:
+                      print('PASS' if good else 'FAIL', text, *([] if good else [str(fact)[-1500:] for fact in facts]), flush=True)
+                  self.told += 1
+                  if not good:
+                      self.failed.append(text)
+                  return good
+
+              def code(self, code, *arguments, timeout=900):
+                  """By the code of the app that is installed now."""
+                  self.count += 1
+                  out, err = (self.work / 'logs' / ('%02d.%s' % (self.count, name)) for name in ('out', 'err'))
+                  with out.open('w') as stdout, err.open('w') as stderr:
+                      done = subprocess.run([sys.executable, '-X', 'utf8', '-B', '-c', code, str(self.app / 'Contents/Resources/engine-source'), str(self.home),
+                                             str(self.place), *map(str, arguments)], env=self.env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, timeout=timeout)
+                  done.stdout, done.stderr = out.read_text(errors='replace'), err.read_text(errors='replace')
+                  return done
+
+              def value(self, code):
+                  done = self.code(code)
+                  return json.loads(done.stdout.splitlines()[-1]) if done.returncode == 0 else 'not read: ' + done.stderr[-800:]
+
+              def install(self, dmg):
+                  shutil.rmtree(self.app, ignore_errors=True)
+                  subprocess.run(['hdiutil', 'attach', '-nobrowse', '-readonly', '-quiet', '-mountpoint', str(self.work / 'mnt'), str(dmg)], check=True)
+                  try:
+                      subprocess.run(['ditto', str(self.work / 'mnt/FreeVideo.app'), str(self.app)], check=True)
+                  finally:
+                      subprocess.run(['hdiutil', 'detach', '-quiet', str(self.work / 'mnt')])
+
+              def version(self):
+                  try:
+                      return plistlib.loads((self.app / 'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
+                  except (OSError, ValueError, KeyError):
+                      return None
+
+              def running(self):
+                  return subprocess.run(['pgrep', '-f', str(self.app) + '/Contents/MacOS/'], capture_output=True, text=True).stdout.split()
+
+              def close(self):
+                  for _ in range(20):
+                      rows = self.running() + subprocess.run(['pgrep', '-f', str(self.place) + '/'], capture_output=True, text=True).stdout.split()
+                      rows = [pid for pid in rows if int(pid) != os.getpid()]
+                      if not rows:
+                          return
+                      subprocess.run(['kill', *rows], capture_output=True)
+                      time.sleep(1)
+                  raise CannotTell('the app could not be closed')
+
+              def opens(self, how, wanted):
+                  log = self.home / 'app.log'
+                  start = log.stat().st_size if log.is_file() else 0
+                  subprocess.Popen([self.env['FREEVIDEO_OPEN'], str(self.app)], env=self.env)
+                  end = time.monotonic() + 60
+                  while not self.running() and time.monotonic() < end:
+                      time.sleep(1)
+                  time.sleep(25)
+                  good = self.check('%s opens %s and stays open' % (how, wanted), bool(self.running()) and self.version() == wanted, self.version(), self.running())
+                  said = log.read_bytes()[start:].decode(errors='replace') if log.is_file() else ''
+                  good = self.check('%s says no error' % how, 'Traceback' not in said, said[said.find('Traceback'):][:1500]) and good
+                  self.close()
+                  return good
+
+              def whole(self, when, wanted):
+                  now = self.value(READ)
+                  self.check('%s the works, the favourite, the canvas and the settings are as they were' % when, now == wanted, now, wanted)
+
+              def page(self, how):
+                  done = self.code(PAGE)
+                  self.close()
+                  return self.check('%s its page opens' % how, done.returncode == 0, done.stderr)
+
+
+          def free_port():
+              import socket
+              with socket.socket() as sock:
+                  sock.bind(('127.0.0.1', 0))
+                  return sock.getsockname()[1]
+
+
+          def main():
+              work, old, new = (Path(value).resolve() for value in sys.argv[1:4])
+              if work.exists() and any(work.iterdir()):
+                  raise SystemExit('the work folder must be new')
+              print('sha256 %s  %s' % (sha(new / DMG), DMG), flush=True)
+              published = {folder: json.loads((folder / UPDATE).read_text(encoding='utf-8')) for folder in (old, new)}
+              earlier, newest = (published[folder]['product_version'] for folder in (old, new))
+              print('%s -> %s, then %s again' % (earlier, newest, earlier), flush=True)
+              mac = Mac(work)
+              try:
+                  for folder, value in published.items():
+                      if sha(folder / DMG) != value['asset']['sha256']:
+                          raise CannotTell('%s is not the disk image its update file names' % folder)
+                  mac.install(old / DMG)
+                  for name, code, arguments in (('the installation', INSTALL, (free_port(),)), ('the works', MAKE, ())):
+                      done = mac.code(code, *arguments)
+                      if done.returncode:
+                          raise CannotTell(name + ' was not made: ' + done.stderr[-1500:])
+                  before = mac.value(READ)
+                  if not isinstance(before, dict) or len(before['works']) != 2 or [row[1] for row in before['works']] != [True, False] or before['canvases'] != [['My canvas', [['a', 'A note', 'Words of a card']]]]:
+                      raise CannotTell('what was made is not read back: %s' % before)
+                  if not (mac.opens('at first the app', earlier) and mac.page('at first')):
+                      raise CannotTell('the earlier version does not work here by itself')
+
+                  done = mac.code(UPDATE_APP, mac.app, new / DMG, new / UPDATE)
+                  if done.returncode:
+                      raise CannotTell('the update was not started: ' + done.stderr[-1500:])
+                  end = time.monotonic() + 300
+                  while (mac.version() != newest or mac.value(SOURCE) != newest) and time.monotonic() < end:
+                      time.sleep(5)
+                  time.sleep(10)
+                  engine = mac.value(SOURCE)
+                  mac.close()
+                  if (mac.version(), engine) != (newest, newest):
+                      raise CannotTell('the update did not come: launcher %s, engine %s' % (mac.version(), engine))
+                  mac.opens('after the update the app', newest)
+                  mac.page('after the update')
+                  print('the engine after the update is', mac.value(SOURCE), flush=True)
+                  if mac.failed:
+                      raise CannotTell('the update did not end as it should')
+                  mac.whole('after the update', before)       # what is lost here is lost: this one fails
+
+                  mac.install(old / DMG)
+                  for how in ('installed again, the earlier app', 'the next start', 'the start after it'):
+                      mac.opens(how, earlier)
+                  mac.page('installed again,')
+                  mac.whole('after that', before)
+                  engine = mac.value(SOURCE)
+                  print('NOTE with the earlier app: launcher %s and the engine %s' % (mac.version(), engine), flush=True)
+                  if engine not in (earlier, newest):
+                      raise CannotTell('which engine is in use could not be read')
+
+                  mac.install(new / DMG)
+                  mac.opens('the new app installed again', newest)
+                  mac.page('then')
+                  mac.whole('in the end', before)
+
+                  # Told, not judged: with automatic updates on, as they are at first.
+                  try:
+                      with urllib.request.urlopen(LATEST, timeout=30) as reply:
+                          online = json.load(reply).get('product_version')
+                  except (OSError, ValueError) as error:
+                      online = 'not read (%s)' % error
+                  print('NOTE the version offered online now is', online, flush=True)
+                  if online == earlier:
+                      print('NOTE so what automatic updates do with %s cannot be seen before the release' % earlier, flush=True)
+                  else:
+                      mac.install(old / DMG)
+                      mac.code(AUTO)
+                      for _ in range(2):
+                          subprocess.Popen([mac.env['FREEVIDEO_OPEN'], str(mac.app)], env=mac.env)
+                          end = time.monotonic() + 300
+                          while mac.version() == earlier and time.monotonic() < end:
+                              time.sleep(5)
+                          time.sleep(20)
+                          mac.close()
+                      print('NOTE with automatic updates on, after two starts of %s: launcher %s, engine %s' % (earlier, mac.version(), mac.value(SOURCE)), flush=True)
+                  verdict = 'FAIL' if mac.failed else 'PASS'
+              except CannotTell as error:
+                  print('STOPPED', error, flush=True)
+                  verdict = 'CANNOT TELL'
+              except Exception:
+                  import traceback
+                  traceback.print_exc()
+                  verdict = 'CANNOT TELL'
+              try:
+                  mac.close()
+              except CannotTell as error:
+                  print(error)
+              if FACTS:
+                  print('DONE, %d answers: %d yes, %d no' % (mac.told, mac.told - len(mac.failed), len(mac.failed)) if verdict != 'CANNOT TELL' else 'NOT DONE', flush=True)
+                  return 0 if verdict != 'CANNOT TELL' else 2
+              for text in mac.failed:
+                  print('failed:', text)
+              print('VERDICT: ' + verdict, flush=True)
+              return dict(PASS=0, FAIL=1).get(verdict, 2)
+
+
+          if __name__ == '__main__':
+              sys.exit(main())
+          EOF
+          fetch() {
+            mkdir -p "$RUNNER_TEMP/rel/$2"
+            for name in FreeVideo-Mac-arm64.dmg update-macos.json; do curl -fsSL --retry 3 -o "$RUNNER_TEMP/rel/$2/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$1/$name"; done
+          }
+          fetch v0.7.6 v0.7.6
+          cat > "$RUNNER_TEMP/check/back_check.py" <<'EOF'
+          """Going back to the previous version, with the packages themselves (Windows and Linux).
+
+              python back_check.py <case> <work folder> <earliest> [<middle>] <newest>
+
+          Each version is a folder with what a release publishes for this system: the launcher and its update-<system>.json.
+          The installation is a stand-in without an engine; every launcher opened is the real package.
+
+            hand   earliest was installed by hand; the newest came as an update; going back opens earliest.
+            small  the middle version came to earliest as a small update, the newest as a whole package; going back opens middle.
+            gone   the middle version came as a whole package and its file was removed since; going back downloads it again.
+            both   the middle version and the newest both came as small updates; going back opens middle.
+            new    earliest was installed by hand and the newest came as a small update; going back opens earliest.
+
+              python back_check.py describe <launcher> <launcher-build.json> <folder>      a version that is not published yet
+
+          Going back calls what the launcher's own key calls. Afterwards every way a person opens FreeVideo (the first launcher file,
+          and on Windows the desktop icon and the Start menu) must open the version gone back to, twice, and no other one. Then the newest is taken again and must open.
+          The last line is VERDICT: PASS, FAIL or CANNOT TELL (something of the check itself did not work).
+          With CHECK_FACTS=1 it only says what happened at each step, and is red only when the check itself did not work.
+          """
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import sys
+          import time
+
+          WINDOWS = os.name == 'nt'
+          LAUNCHER, UPDATE = ('FreeVideo.exe', 'update-windows.json') if WINDOWS else ('FreeVideo-Linux-x86_64.AppImage', 'update-linux.json')
+          OPENS = 300      # a one-file launcher unpacks itself first, and a busy computer takes minutes
+
+          # What each version's own code does, run as inside that launcher: its bundled source, and its file as the program.
+          FROZEN = '''import json, os, sys; from pathlib import Path
+          bundle, launcher, home = sys.argv[1:4]
+          python = sys.executable
+          sys.path.insert(0, str(Path(bundle) / 'engine-source'))
+          sys._MEIPASS = bundle
+          if os.name != 'nt': os.environ['APPIMAGE'] = launcher
+          import freevideo_source_bootstrap as source
+          # As the launcher's own start does: with the small update that is in use, before its code is imported.
+          source.activate(Path(home), (source.read_manifest(source.io_path(bundle) / 'source-base.json'), source.io_path(bundle) / 'engine-source'))
+          runs = Path(source.ACTIVE['source']) if source.ACTIVE else Path(bundle) / 'engine-source'
+          print('runs as', source.ACTIVE['folder'].name if source.ACTIVE else 'its own files', file=sys.stderr)
+          def as_launcher():
+              sys.frozen, sys.executable = True, launcher
+          from freevideo_engine import launcher_update as u
+          def candidate(folder): return u.manifest(json.loads(Path(folder).read_text(encoding='utf-8')))
+          def build(folder): return u.build_identity({k: v for k, v in json.loads(Path(folder).read_text(encoding='utf-8')).items() if k != 'asset'})
+          class Started:
+              pid = 0
+              def poll(self): return None
+          '''
+          INSTALL = FROZEN + '''
+          manifest, place, port = sys.argv[4:7]
+          from freevideo_engine import desktop_shortcut, installed_files
+          from freevideo_engine.desktop_runtime import materialize_source
+          from freevideo_engine.launcher_settings import Store
+          engine, files = Path(place) / 'FreeVideo-engine', Path(place) / 'FreeVideo-files'
+          (engine / 'launcher').mkdir(parents=True)
+          deployed = materialize_source(Path(bundle) / 'engine-source', engine / 'launcher/source')
+          installed_files.record(files, deployed, engine)
+          machine = dict.fromkeys(('cache', 'base', 'checkpoint', 'comfy_root', 'vdn_root', 'model_paths', 'model_root', 'encoder', 'gpu_uuid'), 'stand-in')
+          machine.update(ready=True, root=str(engine), python=python, comfy_python=python)
+          (engine / 'machine.json').write_text(json.dumps(machine), encoding='utf-8')
+          store = Store(home)
+          store.write({k: v for k, v in store.read().items() if k not in ('language', 'installation', 'setup', 'saved_at_ns')}, 'en',
+                      dict(root=str(files), engine=str(engine), source=str(deployed), python=python, url='http://127.0.0.1:' + port))
+          store.save_auto_update(on=False, asked=True)      # only what this check does updates anything
+          icons = []
+          if os.name == 'nt':
+              now = build(manifest); u.current_build = lambda: now
+              as_launcher()
+              made = desktop_shortcut.create(engine, deployed)
+              icons = [made['path'], made['start_menu']['path']]
+          print(json.dumps(icons))'''
+          TAKE = FROZEN + '''
+          manifest, package, small = sys.argv[4:7]
+          as_launcher()
+          new = candidate(manifest)
+          if small == 'yes':
+              target = u.download(new, home, '', language='en')      # over the network, as a person gets it
+              if 'overlay' not in Path(target).parts: sys.exit('it took the whole launcher: %s' % target)
+          else:
+              import shutil
+              target = u.executable_path(home, new)
+              Path(target).parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(package, target)
+              if not u.verified(target, new['asset']): sys.exit('the package is not the published one')
+          u.launch_download(new, home, popen=lambda *a, **k: Started())
+          print(json.dumps(str(target)))'''
+          BACK = FROZEN + '''
+          manifest, removed = sys.argv[4:6]
+          from freevideo_engine import comfy_launcher_runtime as runtime, update_rollback as back
+          from freevideo_engine.launcher_settings import Store
+          installation = Store(home).read()['installation']
+          now, controller = build(manifest), runtime.Controller(runs)
+          as_launcher()
+          row = back.previous(home, now, fetch=True)
+          if back.noted(home, now) is None: sys.exit('this version is not noted, so the launcher offers no way back')
+          if row is None: sys.exit('no way back is offered')
+          print('offered', row.get('product_version'), 'to download' if back.fetchable(row) else 'on this computer', file=sys.stderr)
+          if removed == 'yes' and not back.fetchable(row): sys.exit('the removed version is not offered for download')
+          if back.fetchable(row) and not back.downloaded(home, row): u.download(back._package(row) if hasattr(back, '_package') else row['candidate'], home, '', language='en')
+          sys.executable = python if os.name != 'nt' else launcher
+          back.go(home, now, row, switch_engine=lambda source: controller.switch_source(installation, source), launch=lambda target: back.launch_row(target, home))
+          print(json.dumps(row['revision']))'''
+          ICON = FROZEN + '''
+          from freevideo_engine.desktop_shortcut import read_link_targets
+          print(json.dumps(read_link_targets(sys.argv[4:])))'''
+
+
+          FACTS = os.environ.get('CHECK_FACTS') == '1'      # a trial: say what happened at each step, without a verdict
+
+
+          class CannotTell(Exception):
+              pass
+
+
+          def sha(path):
+              value = hashlib.sha256()
+              with open(path, 'rb') as stream:
+                  while data := stream.read(1 << 20):
+                      value.update(data)
+              return value.hexdigest()
+
+
+          def free_port():
+              import socket
+              with socket.socket() as sock:
+                  sock.bind(('127.0.0.1', 0))
+                  return sock.getsockname()[1]
+
+
+          def unpack(launcher, folder):
+              """The source a launcher carries, as it finds it when it runs."""
+              folder.mkdir(parents=True)
+              if WINDOWS:
+                  from PyInstaller.archive.readers import CArchiveReader
+                  archive = CArchiveReader(str(launcher))
+                  for name in archive.toc:
+                      plain = name.replace('\\', '/')
+                      if plain == 'source-base.json' or plain.startswith('engine-source/'):
+                          (folder / plain).parent.mkdir(parents=True, exist_ok=True)
+                          (folder / plain).write_bytes(archive.extract(name))
+                  return folder
+              subprocess.run([str(launcher), '--appimage-extract', 'usr/lib/FreeVideo/_internal'], cwd=folder, check=True, stdout=subprocess.DEVNULL)
+              return folder / 'squashfs-root/usr/lib/FreeVideo/_internal'
+
+
+          class Version:
+              def __init__(self, folder, work):
+                  self.folder, self.launcher, self.update = folder, folder / LAUNCHER, folder / UPDATE
+                  value = json.loads(self.update.read_text(encoding='utf-8'))
+                  self.name, self.revision = value['product_version'], value['revision']
+                  if sha(self.launcher) != value['asset']['sha256']:
+                      raise CannotTell('%s is not the launcher its update file names' % self.launcher)
+                  self.bundle = unpack(self.launcher, work / 'bundles' / self.name)
+
+
+          class Computer:
+              """One person's computer: a launcher folder, a stand-in installation, and what was opened."""
+
+              def __init__(self, work):
+                  self.home, self.place, self.logs = work / 'launcher-home', work / 'my FreeVideo', work / 'logs'
+                  for folder in (self.home, self.place, self.logs, work / 'Temp', work / 'Documents'):
+                      folder.mkdir(parents=True, exist_ok=True)
+                  self.env = dict(os.environ, FREEVIDEO_LAUNCHER_HOME=str(self.home), FREEVIDEO_DOCUMENTS_HOME=str(work / 'Documents'),
+                                  TEMP=str(work / 'Temp'), TMP=str(work / 'Temp'), TMPDIR=str(work / 'Temp'), QT_QUICK_BACKEND='software',
+                                  CUDA_VISIBLE_DEVICES='')
+                  if WINDOWS:
+                      self.env['LOCALAPPDATA'] = str(work / 'LocalAppData')
+                      (work / 'LocalAppData').mkdir(exist_ok=True)
+                  else:
+                      self.env.update(APPIMAGE_EXTRACT_AND_RUN='1', QT_QPA_PLATFORM='offscreen', HOME=str(work), XDG_DATA_HOME=str(work / 'share'), XDG_CONFIG_HOME=str(work / 'config'))
+                  self.failed, self.told, self.icons, self.count, self.asks = [], 0, [], 0, None
+
+              def check(self, text, good, *facts):
+                  if FACTS:
+                      print('%s: %s' % (text, 'yes' if good else 'no'), *([] if good else ['|'.join(str(fact).strip().splitlines()[-1:])[-300:] for fact in facts]), flush=True)
+                  else:
+                      print('PASS' if good else 'FAIL', text, *([] if good else [str(fact)[-1500:] for fact in facts]), flush=True)
+                  self.told += 1
+                  if not good:
+                      self.failed.append(text)
+                  return good
+
+              def code(self, version, code, *arguments):
+                  self.count += 1
+                  out, err = self.logs / ('code %02d.txt' % self.count), self.logs / ('code %02d.err.txt' % self.count)
+                  # Files, not pipes: the launcher that a switch opens keeps the pipes of the one that opened it.
+                  with out.open('w', encoding='utf-8') as stdout, err.open('w', encoding='utf-8') as stderr:
+                      done = subprocess.run([sys.executable, '-X', 'utf8', '-B', '-c', code, str(version.bundle), str(self.launcher_of(version)), str(self.home),
+                                             *map(str, arguments)], env=self.env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, timeout=400)
+                  done.stdout, done.stderr = (path.read_text(encoding='utf-8', errors='replace') for path in (out, err))
+                  return done
+
+              def launcher_of(self, version):
+                  """The file that runs this version here: the one opened by hand, else the one the update kept."""
+                  return getattr(version, 'runs', version.launcher)
+
+              def ledger(self):
+                  try:
+                      return json.loads((self.home / 'updates/versions.json').read_text(encoding='utf-8'))
+                  except (OSError, ValueError):
+                      return {}
+
+              def noted_at(self):
+                  try:
+                      return (self.home / 'updates/versions.json').stat().st_mtime_ns
+                  except OSError:
+                      return 0
+
+              def launchers(self):
+                  """Every process of a launcher started here, however it was started."""
+                  import psutil
+                  rows, mine = [], {os.getpid(), *(p.pid for p in psutil.Process().parents())}
+                  for process in psutil.process_iter():
+                      try:
+                          if process.pid not in mine and process.environ().get('FREEVIDEO_LAUNCHER_HOME') == str(self.home):
+                              rows.append(process)
+                      except (psutil.Error, OSError):
+                          pass
+                  return rows
+
+              def close(self):
+                  import psutil
+                  for _ in range(3):      # one opens another: until none is left
+                      rows = self.launchers()
+                      for process in rows:
+                          try:
+                              process.kill()
+                          except psutil.Error:
+                              pass
+                      psutil.wait_procs(rows, timeout=20)
+                      time.sleep(1)
+                      if not self.launchers():
+                          return
+                  raise CannotTell('a launcher could not be closed')
+
+              def opened(self, start):
+                  """The revision that runs in the end after `start`; every version notes itself at each start."""
+                  before = self.noted_at()
+                  if not WINDOWS and self.asks:
+                      # Linux asks which one to open when the older file is opened by hand; a person who updated says: the new one.
+                      path = self.home / 'updates/older-ask.json'
+                      path.parent.mkdir(exist_ok=True)
+                      path.write_text(json.dumps(dict(revision=self.asks.revision, choice='new', at=0)), encoding='utf-8')
+                  start()
+                  end = time.monotonic() + OPENS
+                  while self.noted_at() == before and time.monotonic() < end:
+                      time.sleep(.5)
+                  if self.noted_at() == before:
+                      return None
+                  time.sleep(4)           # it may still hand over to another one
+                  return self.ledger().get('last')
+
+              def file(self, path):
+                  return lambda: subprocess.Popen([str(path)], env=self.env, cwd=str(Path(path).parent), stdin=subprocess.DEVNULL,
+                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+              def icon(self, path):
+                  def start():
+                      os.environ.update({key: self.env[key] for key in ('FREEVIDEO_LAUNCHER_HOME', 'FREEVIDEO_DOCUMENTS_HOME', 'LOCALAPPDATA', 'TEMP', 'TMP',
+                                                                        'QT_QUICK_BACKEND')})
+                      os.startfile(path)
+                  return start
+
+
+          def name_of(versions, revision):
+              return next((version.name for version in versions if version.revision == revision), revision)
+
+
+          def open_as(computer, versions, start, how, wanted):
+              revision = computer.opened(start)
+              computer.close()
+              if revision is None:
+                  raise CannotTell('%s: nothing noted itself in %d s' % (how, OPENS))
+              return computer.check('%s opens %s' % (how, wanted.name), revision == wanted.revision, 'it opened', name_of(versions, revision))
+
+
+          def take(computer, by, version, small=False):
+              done = computer.code(by, TAKE, version.update, version.launcher, 'yes' if small else 'no')
+              if done.returncode:
+                  raise CannotTell('%s could not take %s: %s' % (by.name, version.name, done.stderr[-1500:]))
+              if not small:
+                  version.runs = Path(json.loads(done.stdout.splitlines()[-1]))
+
+
+          def describe(launcher, build, folder):
+              """The folder of a version that is not published yet, from its launcher and its launcher-build.json."""
+              launcher, folder = Path(launcher), Path(folder)
+              folder.mkdir(parents=True)
+              shutil.copy2(launcher, folder / launcher.name)
+              value = {k: v for k, v in json.loads(Path(build).read_text(encoding='utf-8')).items() if k != 'asset'}
+              value['asset'] = dict(id=1, bytes=launcher.stat().st_size, sha256=sha(launcher))
+              name = {'FreeVideo.exe': 'update-windows.json', 'FreeVideo-Mac-arm64.dmg': 'update-macos.json'}.get(launcher.name, 'update-linux.json')
+              (folder / name).write_text(json.dumps(value), encoding='utf-8')
+
+
+          def main():
+              if sys.argv[1] == 'describe':
+                  return describe(*sys.argv[2:5])
+              case, work = sys.argv[1], Path(sys.argv[2]).resolve()
+              if work.exists() and any(work.iterdir()):
+                  raise SystemExit('the work folder must be new')
+              work.mkdir(parents=True, exist_ok=True)
+              folders = [Path(value).resolve() for value in sys.argv[3:]]
+              print('sha256 %s  %s' % (sha(folders[-1] / LAUNCHER), LAUNCHER), flush=True)
+              versions = [Version(folder, work) for folder in folders]
+              first, newest, middle = versions[0], versions[-1], versions[1] if len(versions) == 3 else None
+              wanted = middle or first
+              print(case + ':', ' -> '.join(version.name for version in versions), 'and back to', wanted.name, flush=True)
+              here = work / 'Downloads'       # the file the person downloaded
+              here.mkdir()
+              first.runs = Path(shutil.copy2(first.launcher, here / LAUNCHER))
+              computer = Computer(work)
+              computer.asks = first
+              try:
+                  made = computer.code(first, INSTALL, first.update, computer.place, free_port())
+                  if made.returncode:
+                      raise CannotTell('the stand-in installation was not made: ' + made.stderr[-1500:])
+                  computer.icons = json.loads(made.stdout.splitlines()[-1])
+                  mine = computer.file(first.runs)
+                  open_as(computer, versions, mine, 'the downloaded file', first)
+                  if middle:
+                      take(computer, first, middle, small=case in ('small', 'both'))
+                      open_as(computer, versions, mine, 'after the first update, the downloaded file', middle)
+                      if case in ('small', 'both'):
+                          middle.runs, middle.bundle, computer.asks = first.runs, first.bundle, middle
+                  def newer():
+                      take(computer, middle or first, newest, small=case in ('both', 'new'))
+                      if case in ('both', 'new'):
+                          newest.runs, newest.bundle, computer.asks = first.runs, first.bundle, newest      # one program file carries both versions
+                  newer()
+                  open_as(computer, versions, mine, 'after the update, the downloaded file', newest)
+                  for path in computer.icons:
+                      open_as(computer, versions, computer.icon(path), 'after the update, ' + Path(path).parent.name, newest)
+                  if computer.failed:
+                      raise CannotTell('the updates before going back did not end as they should')
+                  if case == 'gone':
+                      middle.runs.unlink()
+                  before, done = computer.noted_at(), None
+                  done = computer.code(newest, BACK, newest.update, 'yes' if case == 'gone' else 'no')
+                  if computer.check('going back from %s is offered and done' % newest.name, done.returncode == 0, done.stderr):
+                      end = time.monotonic() + OPENS
+                      while computer.noted_at() == before and time.monotonic() < end:
+                          time.sleep(.5)
+                      time.sleep(4)
+                      last = computer.ledger().get('last')
+                      computer.check('going back opens ' + wanted.name, computer.noted_at() != before and last == wanted.revision, 'it opened', name_of(versions, last))
+                      computer.close()
+                      for again in ('', ', once more'):
+                          open_as(computer, versions, mine, 'afterwards the downloaded file' + again, wanted)
+                          for path in computer.icons:
+                              open_as(computer, versions, computer.icon(path), 'afterwards ' + Path(path).parent.name + again, wanted)
+                      if case != 'gone':
+                          newer()
+                          open_as(computer, versions, mine, 'updated again, the downloaded file', newest)
+                  works = computer.place / 'FreeVideo-engine/machine.json'
+                  computer.check('the installation is still there', works.is_file())
+                  verdict = 'FAIL' if computer.failed else 'PASS'
+              except CannotTell as error:
+                  print('STOPPED', error, flush=True)
+                  verdict = 'CANNOT TELL'
+              finally:
+                  try:
+                      computer.close()
+                  except CannotTell as error:
+                      print(error)
+              if FACTS:
+                  print('DONE, %d answers: %d yes, %d no' % (computer.told, computer.told - len(computer.failed), len(computer.failed)) if verdict != 'CANNOT TELL' else 'NOT DONE', flush=True)
+                  return 0 if verdict != 'CANNOT TELL' else 2
+              for text in computer.failed:
+                  print('failed:', text)
+              print('VERDICT: ' + verdict, flush=True)
+              return dict(PASS=0, FAIL=1).get(verdict, 2)
+
+
+          if __name__ == '__main__':
+              sys.exit(main())
+          EOF
+          python -B "$RUNNER_TEMP/check/back_check.py" describe new/FreeVideo-Mac-arm64.dmg new/launcher-build.json "$RUNNER_TEMP/rel/new"
+          python -B "$RUNNER_TEMP/check/older_app.py" "$RUNNER_TEMP/older" "$RUNNER_TEMP/rel/v0.7.6" "$RUNNER_TEMP/rel/new"
   macos:
     if: github.event_name == 'workflow_dispatch' && (inputs.release || inputs.stage)
     needs: [installation]
@@ -2242,7 +5233,15 @@ jobs:
           python -c "import platform; assert platform.machine() == 'arm64'"
           python scripts/check_installation.py
           python -m pip install -r constraints/macos-launcher.txt
+          # Qt's Timeline and Virtual Keyboard are under the GPL alone and nothing in the app uses them; the other systems' packages
+          # leave them out too.
+          qt=$(python -c "import PySide6; print(PySide6.__path__[0])")/Qt
+          rm -r "$qt/lib/QtQuickTimeline.framework" "$qt/lib/QtQuickTimelineBlendTrees.framework" "$qt/qml/QtQuick/Timeline" \
+            "$qt/qml/QtQuick/VirtualKeyboard"
           python scripts/build_macos.py --out build/macos
+          app=build/macos/applications.noindex/FreeVideo.app
+          test -d "$app/Contents/Frameworks/PySide6/Qt/lib/QtQuick.framework"
+          if find "$app" | grep -E "QuickTimeline|QtQuick/Timeline|VirtualKeyboard"; then echo "A Qt module under the GPL alone is in the app"; exit 1; fi
       - name: Verify the disk image and native startup
         env:
           FREEVIDEO_LAUNCHER_HOME: ${{ runner.temp }}/freevideo-launcher-state
@@ -2309,7 +5308,7 @@ jobs:
           ver() { /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$1/Contents/Info.plist" 2>/dev/null; }
           count() { pgrep -f "$1/Contents/MacOS/" | wc -l | tr -d ' '; }
           stop() { for p in $(pgrep -f "$1/Contents/MacOS/"); do kill "$p" 2>/dev/null; done; }
-          for v in v0.6.17 v0.6.18 v0.7.3 v0.7.4 v0.7.5; do
+          for v in v0.6.17 v0.6.18 v0.7.3 v0.7.4 v0.7.5 v0.7.6; do
             W="$WORK/$v"; APP="$W/FreeVideo.app"; U="$W/home/updates/x"; mkdir -p "$U" "$W/docs" "$W/mnt" "$W/old"
             gh release download $v -R FlashML-org/FreeVideo -p FreeVideo-Mac-arm64.dmg -p SHA256SUMS.txt -D "$W/old"
             want=$(awk '$2 ~ /FreeVideo-Mac-arm64.dmg$/ {print $1}' "$W/old/SHA256SUMS.txt"); have=$(shasum -a 256 "$W/old/FreeVideo-Mac-arm64.dmg" | cut -c1-64)

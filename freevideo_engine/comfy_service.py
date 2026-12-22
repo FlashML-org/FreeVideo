@@ -81,7 +81,7 @@ def installed(root):
     keys = ('root', 'engine', 'source', 'python', 'url')
     if not record or not all(isinstance(record.get(k), str) and record[k] for k in keys):
         return None
-    return record
+    return dict(record, root=str(files_folder(root, record)))
 
 
 def port_of(url):
@@ -99,11 +99,18 @@ def loopback(address):
 
 
 def files_folder(root, record):
-    """Where this installation's works, uploads and settings are: the folder it has, else FreeVideo-files in it."""
+    """Where this installation's works, uploads and settings are: the folder it has, else FreeVideo-files in it.
+    The installation's own record comes first: the desktop launcher may have made it, with the folder beside the engine."""
+    found = installed_files.recorded(root)
+    if found:
+        return Path(found['files'])
     if record is not None:
         return Path(record['root'])
-    comfy = Path(root) / 'ComfyUI'
-    return comfy if installed_files.is_comfyui(comfy) else Path(root) / installed_files.FOLDER
+    root = Path(root)
+    comfy, own, beside = root / 'ComfyUI', root / installed_files.FOLDER, root.parent / installed_files.FOLDER
+    if installed_files.is_comfyui(comfy):
+        return comfy
+    return beside if root.name == installed_files.ENGINE and beside.is_dir() and not own.is_dir() else own
 
 
 def prepare_page(root, out=say):
@@ -383,6 +390,10 @@ def serve(root, *, port=DEFAULT_PORT, listen='127.0.0.1', tls=None):
                 raise RuntimeError('Port %d is in use by another program. Start FreeVideo on another port, for '
                                    'example: freevideo open --port %d' % (internal, internal + 2)) from None
             if controller.state.get('status') == 'restart-required':
+                other = controller.state.get('url') or ''
+                if other and other != 'http://127.0.0.1:%d' % internal:
+                    # This installation's own, at another port: a second one on another port would have no tasks (one_service).
+                    raise RuntimeError('FreeVideo is already open at %s. Close it first, then start this one.' % other)
                 raise RuntimeError('FreeVideo is already open in another program on port %d. Close it first, or start this one on another port, '
                                    'for example: freevideo open --port %d' % (internal, internal + 2))
             if controller.state.get('status') != 'open':

@@ -44,7 +44,7 @@ from .hardware import GiB
 from .policy import ResourceBudgetError
 
 WARN_RATIO = 1.15
-STOP_RATIO = 2.  # to be set from NB0 measurements; FREEVIDEO_PAGING_STOP_RATIO overrides it
+STOP_RATIO = 2.  # to be set from measurements on a small-memory computer; FREEVIDEO_PAGING_STOP_RATIO overrides it
 STOP_RATIO_ENV = 'FREEVIDEO_PAGING_STOP_RATIO'
 REFERENCE_STEPS = 3
 SUSTAIN = 3

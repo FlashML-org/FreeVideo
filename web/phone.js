@@ -297,7 +297,10 @@ function renderJobs() {
 }
 function openResult(job) {
     scrollPositions[tab] = main.scrollTop; result = job; toastJob = null; clearTimeout(toastTimer); const back = button('phone-back', '', () => show('jobs')); back.setAttribute('aria-label', t('Back', '返回')); back.append(icon('M15 5l-7 7 7 7')); top.replaceChildren(back);
-    viewer.replaceChildren(); const stage = el('div', 'phone-viewer'), video = el('video'); video.controls = true; video.playsInline = true; video.preload = 'metadata'; video.src = mediaPath(job.play); const poster = mediaPath(job.thumbnail, 'image'); if (poster) video.poster = poster; stage.append(video);
+    viewer.replaceChildren(); const stage = el('div', 'phone-viewer'), video = el('video'); video.controls = true; video.playsInline = true;
+    // Saved with the Download key only: the player's own Download and the long press would keep the file with its prompt.
+    video.setAttribute('controlslist', 'nodownload'); video.addEventListener('contextmenu', event => event.preventDefault());
+    video.preload = 'metadata'; video.src = mediaPath(job.play); const poster = mediaPath(job.thumbnail, 'image'); if (poster) video.poster = poster; stage.append(video);
     const actions = el('div', 'phone-result-actions'), error = el('p', 'phone-error'); error.hidden = true;
     const download = button('phone-primary', t('Download', '下载'), async () => {
         download.disabled = true; error.hidden = true;

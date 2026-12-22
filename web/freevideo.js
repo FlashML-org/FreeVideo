@@ -557,7 +557,7 @@ function mediaPanel(node, mount = null) {
                     return label;
                 };
                 card.append(only("depth", "lines", text("Depth only", "仅参考深度"), text("Uses a depth version of this video as the reference.", "转成深度视频后再作参考。")),
-                    only("lines", "depth", text("Composition only", "仅参考构图"), text("Uses a line drawing of this video, so the new video follows its layout, not its motion or colours.", "转成线稿后作参考：新视频沿用它的构图，不沿用动作和颜色。")));
+                    only("lines", "depth", text("Composition only", "仅参考构图"), text("Uses a line drawing of this video, so the new video follows its layout, not its motion or colors.", "转成线稿后作参考：新视频沿用它的构图，不沿用动作和颜色。")));
             }
             if (kind === "video") {
                 const sound = el("label", undefined, "fv-sound"); const box = el("input"); box.type = "checkbox"; box.checked = row.sound !== false;

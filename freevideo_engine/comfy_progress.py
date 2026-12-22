@@ -132,8 +132,10 @@ class ProgressState:
                     value.setdefault('low_memory', old['message']['low_memory'])
                 if old and not fresh and old['message'].get('compatibility'):
                     value.setdefault('compatibility', old['message']['compatibility'])
-                if old and not fresh and old['message'].get('route_note'):
-                    value.setdefault('route_note', old['message']['route_note'])
+                # What sleep did is said until another retry says why it is one.
+                note = old['message'].get('route_note') if old else None
+                if note and not fresh and not (value.get('phase') == 'recovery' and note.startswith('slept_')):
+                    value.setdefault('route_note', note)
                 if old and not fresh and 'references' in old['message']:
                     value.setdefault('references', old['message']['references'])
                 # What a reopened page needs to tell the preview and the second

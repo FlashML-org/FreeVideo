@@ -25,6 +25,10 @@ LEVELS = (
     dict(level=3, en='Strong · the GPU handles the least at a time; slowest', zh='加强 · 显卡每次处理的数据最少，生成最慢', head=1),
 )
 RECOVERY_SUCCESSES = 3
+# The level came back once and the interruptions returned: it is tried again, but only after this many completed
+# generations, twice as many after each further return. An update starts over.
+RETURNED_SUCCESSES = 10
+RETURNED_MOST = 160
 # An interruption whose cause is unknown leaves no sign that the wider work grouping was at fault,
 # so one completed generation restores the previous level; a reported GPU error keeps the full streak.
 UNEXPLAINED_INTERRUPTIONS = ('unfinished_request_after_owner_and_worker_exit', 'unknown_worker_exit')
@@ -56,8 +60,11 @@ def policy_revision():
 
 
 def recovery_required(state):
-    if state.get('recovery_required') in (1, RECOVERY_SUCCESSES):
-        return state['recovery_required']
+    stored = state.get('recovery_required')
+    if state.get('recovery_disabled'):
+        return max(RETURNED_SUCCESSES, min(stored, RETURNED_MOST)) if type(stored) is int else RETURNED_SUCCESSES
+    if stored in (1, RECOVERY_SUCCESSES):
+        return stored
     reason = (state.get('trigger') or state.get('notice') or {}).get('reason')
     return 1 if reason in UNEXPLAINED_INTERRUPTIONS else RECOVERY_SUCCESSES
 
@@ -113,7 +120,7 @@ def _failure_evidence(details):
     if not isinstance(details, dict):
         return None
     evidence = {}
-    for key in ('failed_phase', 'completed_steps'):
+    for key in ('failed_phase', 'completed_steps', 'slept_seconds'):
         value = details.get(key)
         if isinstance(value, str) and len(value) <= 64 or type(value) is int:
             evidence[key] = value
@@ -220,9 +227,15 @@ class Store:
         if key is None:
             return unavailable()
         with self.transaction() as db:
-            value = dict(level=level, automatic=automatic, notice=None, origin='manual',
-                         manual_level=level, policy_revision=policy_revision(),
-                         unknown_interruptions=0, consecutive_successes=0, recovery_disabled=False)
+            value = current_settings(self.read_row(db, key))
+            if value['origin'] == 'automatic' and value['level'] > 0 and level == value['level']:
+                # The page sends the level along with the switch. A level raised by itself and sent back unchanged is not
+                # a choice: only the switch changes, and the level still goes back after good generations or an update.
+                value.update(automatic=automatic, notice=None, unknown_interruptions=0)
+            else:
+                value = dict(level=level, automatic=automatic, notice=None, origin='manual',
+                             manual_level=level, policy_revision=policy_revision(),
+                             unknown_interruptions=0, consecutive_successes=0, recovery_disabled=False)
             self.write_row(db, key, value)
         return dict(value, levels=LEVELS, available=True)
 
@@ -237,7 +250,8 @@ class Store:
             self.write_row(db, key, value)
         return dict(value, levels=LEVELS, available=True)
 
-    def incident(self, row, reason, batch=None, evidence=None):
+    def incident(self, row, reason, batch=None, evidence=None, again=False):
+        """`again`: the same request already had its failure counted; kept as evidence, not counted twice."""
         # Only a launched video worker can be a load-related interrupted attempt.
         if row.get('purpose') != 'generation' or not row.get('worker'):
             return
@@ -261,7 +275,9 @@ class Store:
             if evidence:
                 incident['evidence'] = evidence
             escalate = False
-            if value['automatic'] and incident['applicable']:
+            # The card was lost because the computer slept: no evidence about this card and its settings.
+            slept = reason in ('cuda_error', 'unknown_worker_exit') and bool((evidence or {}).get('slept_seconds'))
+            if value['automatic'] and incident['applicable'] and not slept and not again:
                 if reason == 'cuda_error':
                     escalate = True
                     incident['counted'] = True
@@ -285,15 +301,19 @@ class Store:
             if escalate:
                 previous = value['level']
                 # A level raised by a GPU error keeps its full streak when unexplained events raise it further.
-                carried = previous > 0 and value['origin'] == 'automatic' and recovery_required(value) == RECOVERY_SUCCESSES
-                value['recovery_required'] = (1 if reason in UNEXPLAINED_INTERRUPTIONS and not carried
+                carried = previous > 0 and value['origin'] == 'automatic' and recovery_required(value) >= RECOVERY_SUCCESSES
+                value['recovery_required'] = (min(2 * recovery_required(value), RETURNED_MOST) if value['recovery_disabled']
+                                              else RETURNED_SUCCESSES if value.get('recovery')
+                                              else 1 if reason in UNEXPLAINED_INTERRUPTIONS and not carried
                                               else RECOVERY_SUCCESSES)
-                value['level'] = min(3, max(2, value['level'] + 1))
+                # Interruptions without a cause are often a restart or a power cut: one level at a time. A reported GPU error
+                # goes to the compatible level at once.
+                value['level'] = min(3, max(1 if reason in UNEXPLAINED_INTERRUPTIONS else 2, value['level'] + 1))
                 incident['level_changed'] = value['level'] != previous
                 value['origin'] = 'automatic'
                 value['last_escalation'] = incident['time']
                 if value.get('recovery'):
-                    value['recovery_disabled'] = True
+                    value['recovery_disabled'] = True       # it takes RETURNED_SUCCESSES or more from now on
                 value.pop('reset', None)
                 value['notice'] = dict(id=row['id'], level=value['level'], reason=reason,
                                       phase=row.get('phase'), diagnosis='unknown', policy_revision=revision)
@@ -309,8 +329,7 @@ class Store:
         """Account for one settled generation; the caller validates its outcome."""
         if row.get('purpose') != 'generation' or not row.get('worker'):
             return
-        if fast_tier_request(row):
-            return  # Two steps on another adapter are no evidence for restoring the other levels.
+        fast = fast_tier_request(row)
         key = device_key(row.get('identity'))
         if key is None or not self.path.exists():
             # No state was ever stored here: no streak to clear, no level to restore.
@@ -324,15 +343,17 @@ class Store:
                     return json.loads(receipt[0])
             value = current_settings(self.read_row(db, key))
             revision = (row.get('details') or {}).get('compatibility_revision')
-            if (not value['automatic'] or revision != policy_revision()
-                    or row['started'] < value.get('last_escalation', 0)):
+            # The switch only decides whether interruptions raise the level: one already raised goes back with it off too.
+            if revision != policy_revision() or row['started'] < value.get('last_escalation', 0):
                 return
-            restoring = (value['origin'] == 'automatic' and value['level'] > 0
-                         and not value['recovery_disabled'])
-            if not value['unknown_interruptions'] and not restoring:
+            restoring = value['origin'] == 'automatic' and value['level'] > 0
+            if not restoring and (fast or not value['unknown_interruptions']):
                 # The usual case: a success changes nothing, so nothing is written.
                 return
-            value['unknown_interruptions'] = 0
+            # The level slows the fastest mode too, so its generations bring it back: someone who uses only that mode would
+            # keep it for good. They say nothing about an interruption of the other modes (see incident).
+            if not fast:
+                value['unknown_interruptions'] = 0
             recovery = None
             if restoring:
                 value['consecutive_successes'] += 1

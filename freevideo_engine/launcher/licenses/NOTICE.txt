@@ -7,6 +7,10 @@ included in this directory. The Qt libraries are dynamically linked.
 Qt and third-party component notices:
 https://doc.qt.io/qt-6/licenses-used-in-qt.html
 
+The Linux package also contains the ICU 73.2 libraries that come with Qt
+(libicudata, libicui18n, libicuuc); their license is ICU-73.2.txt. Source:
+https://github.com/unicode-org/icu/tree/release-73-2
+
 Corresponding component source:
 https://code.qt.io/cgit/qt/qtbase.git/tree/?h=v6.11.2
 https://code.qt.io/cgit/qt/qtdeclarative.git/tree/?h=v6.11.2

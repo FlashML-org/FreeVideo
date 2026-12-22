@@ -625,6 +625,18 @@ def note_reference_rows(canvas, info):
             canvas[name] = count
 
 
+def same_sampling(request, kept):
+    """Whether finished sampling an earlier run left is this request's: the check the worker repeats and stops at."""
+    from .decode_resume import same_identity, sampling_provenance
+    try:
+        receipt = json.loads(Path(kept['metrics']).read_text(encoding='utf-8'))
+        prior = json.loads(Path(kept['request']).read_text(encoding='utf-8'))
+        identity = sampling_provenance(request)
+        return same_identity(identity, receipt.get('sampling_provenance')) and same_identity(identity, sampling_provenance(prior))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def finished_receipt(destination):
     """Whether the engine recorded this video as finished: a resumed run must not remove it."""
     try:
@@ -1362,6 +1374,8 @@ def _run(args):
                                           staged=bool(preview or refine_source or upscale_work), scale=upscale_factor(args),
                                           schedule=UPSCALE if upscale_work else None)
             report['sampling_plan'] = sampling_plan
+            from .given_pictures import record as record_given
+            report['given_media'] = record_given(media)
             if upscale_work:
                 from .work_upscale import check as check_upscale
                 check_upscale(upscale_work, canvas, sampling_plan)
@@ -1526,7 +1540,7 @@ def _run(args):
             def persist():
                 save(destination.with_suffix('.request.json'), report)
             def launch(selected, attempt):
-                nonlocal preview_pass
+                nonlocal preview_pass, resume_decode
                 selected_env = inference_environment(engine_env, selected['inference_ram_budget_gb'] * 1e9)
                 if selected.get('portable'):
                     # Builds nothing on this computer (local_build), whether or not its record could be written.
@@ -1583,8 +1597,12 @@ def _run(args):
                             first_policy['retry_clamped'] = clamped
                         request['first_pass_policy'] = first_policy
                         report['first_pass_policy'] = first_policy
+                if resume_decode is not None and resume_decode.get('optional') and not same_sampling(request, resume_decode):
+                    # Left by an earlier run, made with other models, settings or math: this request samples its own.
+                    resume_decode = None
+                    report['resumed_run'].update(reuse_sampling=False, mismatch=True)
                 if resume_decode is not None:
-                    request['resume_decode'] = dict(resume_decode)
+                    request['resume_decode'] = {key: value for key, value in resume_decode.items() if key != 'optional'}
                 else:
                     request.pop('resume_decode', None)
                 if resume_decode is None and resume_refine is not None:
@@ -1665,9 +1683,10 @@ def _run(args):
                          for ext in ('json','log','memory.json','gpu.json','gpu.csv')]
                 paths.append(destination.with_suffix('.sampling-memory.json'))
                 paths += [artifacts/name for name in ('latents.pt','refine-input.pt','refine-progress.pt','rgb.npy','audio.npy','audio.wav','video.json')]
+                from .file_ops import retain
                 for path in paths:
                     if path.exists():
-                        path.rename(retained / path.name)
+                        retain(path, retained / path.name)
                 save(retained / 'attempt.json', row)
                 # Reuse only completed sampling from this request, never a
                 # partial sample. The worker validates provenance and tensor
@@ -1730,6 +1749,12 @@ def _run(args):
                                    reuse_sampling=resume_decode is not None,
                                    reuse_first_pass=resume_decode is None and (resume_refine is not None
                                                                                or preview_pass is not None))
+                if any(decision.get(key) for key in ('first_pass_resume', 'second_pass_resume', 'decode_resume')):
+                    # Nothing about its placement changed: the same run goes on, from what it had finished if it had.
+                    from .step_resume import step_path
+                    retry_state['goes_on'] = bool(resume_decode or resume_refine or step_path(artifacts).is_file())
+                if row.get('slept_seconds'):
+                    retry_state['slept'] = True
                 row['recovery'] = dict(decision, next_profile=selected, **retry_state)
                 persist()
                 print(json.dumps(dict(event='resource_retry', retained=row['retained'], retry=retry_state)), flush=True)
@@ -1740,9 +1765,10 @@ def _run(args):
                 # The stopped run as attempt zero: its finished latents, its whole first pass with any refinement
                 # steps, are found as after any failed attempt. Saved first-pass steps stay where the worker looks.
                 retained = archive(-1, dict(id='stopped-' + os.urandom(4).hex(), phase='stopped'))
-                if resume_refine is not None:
-                    # Left by an earlier click: a mismatch samples the first pass again instead of failing.
-                    resume_refine['optional'] = True
+                # Left by an earlier run: a mismatch samples again instead of failing.
+                for kept in (resume_decode, resume_refine):
+                    if kept is not None:
+                        kept['optional'] = True
                 report['resumed_run'] = dict(retained=retained,
                                              reuse_sampling=resume_decode is not None,
                                              reuse_first_pass=resume_decode is None and resume_refine is not None)

@@ -12,7 +12,7 @@ checks as every other route of the service: this machine only, or a network devi
 (and its rule for the input folder); another site's page may not post. A request names one plain file name and a
 subfolder of plain names, nothing hidden (FreeVideo's own records under output/FreeVideo/.agent are not files to view):
 it cannot step out of its folder. A link or junction the user put inside output/ or input/ (a folder kept on another
-drive) is followed, as ComfyUI follows it (c1-boot 12-08: a check may not stop what worked in 0.6).
+drive) is followed, as ComfyUI follows it (a check may not stop what worked in 0.6).
 """
 import asyncio
 import mimetypes

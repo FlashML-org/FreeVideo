@@ -3,8 +3,11 @@
 The engine folder (FreeVideo-engine) holds programs and engine models. Beside it is the files folder: FreeVideo-files,
 or the ComfyUI folder of an installation made when FreeVideo ran inside ComfyUI, where everything stays in place.
 """
+import errno
 import json
+import os
 from pathlib import Path
+import shutil
 
 from . import windows_names
 from .long_paths import io_path, plain, plain_errors, resolved
@@ -14,6 +17,7 @@ PROTOCOL = 1
 FOLDER = 'FreeVideo-files'
 ENGINE = 'FreeVideo-engine'
 RECORD = 'installation.json'
+PICTURE_RECORDS = ('image-records.json', 'image-models.json')   # image_gen.service: one row for each picture
 
 
 def is_comfyui(path):
@@ -109,10 +113,95 @@ def recorded(engine, files=None):
         try:
             value = json.loads(path.read_text(encoding='utf-8'))
             if value.get('protocol') == PROTOCOL and resolved(value['engine_root']) == engine:
-                return dict(files=plain(resolved(value.get('files') or files)), source=plain(resolved(value['source'])))
+                return dict(files=plain(_launchers_own(engine, resolved(value.get('files') or files))), source=plain(resolved(value['source'])))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
     return None
+
+
+def _launchers_own(engine, files):
+    """`files`, or the folder the desktop launcher made for this installation when `files` is the one the freevideo command
+    of 0.7.6 and earlier made in its engine: the launcher's is beside the engine, never in it. A ComfyUI counts only when
+    it holds this installation's own receipt."""
+    if files != engine / FOLDER:
+        return files
+    if engine.name == ENGINE and io_path(engine.parent / FOLDER).is_dir():
+        return resolved(engine.parent / FOLDER)
+    for comfy in (engine.parent / 'ComfyUI', engine.parent):
+        try:
+            if is_comfyui(comfy) and resolved(json.loads(_node_receipt(comfy).read_text(encoding='utf-8'))['engine_root']) == engine:
+                return resolved(comfy)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return files
+
+
+def bring_back(engine, files):
+    """Works made in the folder the freevideo command of 0.7.6 and earlier put in the engine join the others in `files`.
+
+    Called before the page starts, while nothing of the installation runs. Nothing is overwritten or deleted: what `files`
+    has under the same name stays there and the other one is kept in the engine as FreeVideo-files-kept. A link takes the
+    old folder's place, for records with full paths and for an earlier version. An error leaves the rest for the next start.
+    True when there was something to bring back."""
+    engine, files = resolved(engine), resolved(files)
+    stray = engine / FOLDER
+    if stray.is_symlink() or not io_path(stray).is_dir() or files == stray or stray in files.parents or not io_path(files).is_dir():
+        return False
+    _join(stray, files)
+    for folder, _, _ in os.walk(stray, topdown=False):
+        if not os.listdir(folder):
+            os.rmdir(folder)
+    if stray.exists():   # a file under a name that is taken, or a link to another place: kept whole
+        kept, number = engine / (FOLDER + '-kept'), 1
+        while kept.exists():
+            number += 1
+            kept = engine / ('%s-kept-%d' % (FOLDER, number))
+        stray.rename(kept)
+    try:
+        stray.symlink_to(files, target_is_directory=True)
+    except OSError:
+        pass
+    return True
+
+
+def _join(folder, into):
+    """Move what `into` does not have. Picture records are one file for all pictures: theirs are added to it."""
+    stays = set()
+    for path in sorted(folder.iterdir()):
+        target = into / path.name
+        main = path.name
+        for end in ('-wal', '-shm', '-journal'):
+            main = main.removesuffix(end)
+        if main in stays:
+            continue   # a database's own notes, which must never be beside another database
+        if not os.path.lexists(target):
+            _move(path, target)
+        elif path.is_dir() and not path.is_symlink() and target.is_dir():
+            _join(path, target)
+        elif folder.name == 'freevideo-image' and path.name in PICTURE_RECORDS:
+            try:
+                rows, there = (json.loads(p.read_text(encoding='utf-8')) for p in (path, target))
+            except (OSError, ValueError):
+                continue
+            if isinstance(rows, dict) and isinstance(there, dict):
+                save(target, {**rows, **there})
+                path.unlink()
+        else:
+            stays.add(path.name)
+
+
+def _move(path, target):
+    """Move to a name that is free; on another disk the name appears only when the copy is complete."""
+    try:
+        path.rename(target)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        partial = target.with_name('.%s.moving' % target.name)
+        shutil.rmtree(partial) if partial.is_dir() else partial.unlink(missing_ok=True)
+        shutil.copytree(path, partial, symlinks=True) if path.is_dir() else shutil.copy2(path, partial)
+        partial.rename(target)
+        shutil.rmtree(path) if path.is_dir() else path.unlink()
 
 
 def _node_receipt(files):

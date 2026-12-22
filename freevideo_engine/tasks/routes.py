@@ -224,9 +224,11 @@ def add(routes, tasks, *, allowed, write_allowed, feed=None):
         await socket.prepare(request)
 
         async def drain():
-            # Nothing is asked over the socket; reading it is what notices the page going away.
-            async for _ in socket:
-                pass
+            # Reading the socket is what notices the page going away. The page asks only whether the line is alive
+            # (app/src/core/lifeline.ts); its answer is the only thing sent from here.
+            async for message in socket:
+                if message.type == web.WSMsgType.TEXT and message.data == 'ping':
+                    await socket.send_str('{"type":"pong"}')
         reader = asyncio.ensure_future(drain())
         try:
             with feed.subscribe() as waiter:

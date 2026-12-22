@@ -118,6 +118,15 @@ def reference_prompt(card, *, face=False):
                 'light grey backdrop, even soft light, a static camera, sharp focus, no people, no text.' % who)
     from ..image_gen import cast_subject
     subject = cast_subject.subject_of(card.get('description') or '')
+    if subject == cast_subject.FIGURE:
+        # A robot, a toy, a cartoon: no face, skin or shoulders are named, which would make a person of it.
+        if face:
+            return ('%s. A tight close-up of the head of this character: the head fills most of the frame, facing the camera, in front of a '
+                    'plain light grey studio backdrop. The character stays still. Even soft studio light, a static camera, sharp focus, no '
+                    'text.' % who)
+        return ('%s. This one character stands alone in the centre of the frame in a neutral pose, the whole of it from the top to the very bottom, '
+                'in front of a plain light grey studio backdrop. The character turns slowly in place from facing the camera to facing away from '
+                'it. Even soft studio light, a static camera, sharp focus, no people, no text.' % who)
     if subject != cast_subject.PERSON:
         # An animal has no arms and wears nothing: it stands, perches or swims, turning slowly, and the close-up is its head.
         if face:
@@ -125,7 +134,7 @@ def reference_prompt(card, *, face=False):
                     'front of a plain light grey studio backdrop. The animal stays still. Even soft studio light, a static camera, '
                     'sharp focus, no text.' % who)
         pose = {'animal': 'on all four legs in a natural pose', 'bird': 'perched on two legs with the wings folded',
-                'fish': 'swimming with the fins spread'}[subject]
+                'fish': 'swimming with the fins spread', 'creature': 'in a pose natural for its kind'}[subject]
         return ('%s. The animal stands alone in the centre of the frame, %s, the whole body from head to tail, in front of a plain '
                 'light grey studio backdrop. The animal turns slowly in place from facing the camera to facing away from it. Even '
                 'soft studio light, a static camera, sharp focus, no people, no other animals, no text.' % (who, pose))
@@ -951,9 +960,10 @@ class Cast:
         for part in views:
             width, height = size(part)
             images = [front] if uses_front(part) else [photo] if part == 'front' and photo else []
-            # When the front was made from a photo, the photo and not the text says what the person looks like.
+            # When the front was made from a photo, the photo and not the text says what the person looks like. The later views
+            # are edits of the front alone here (the page sends the close-up too).
             prompt = (photo_prompt(cast_subject.subject_of(card.get('description') or '')) if part == 'front' and photo else
-                      view_prompt(dict(card, photo=True) if from_photo else card, part))
+                      view_prompt(dict(card, photo=True) if from_photo else card, part, one_picture=True))
             items.append(dict(kind='image', prompt=prompt, width=width, height=height, seed=seed,
                               images=images, label=('Cast · %s · %s' % (card['name'], part))[:120],
                               metadata=dict(cast_card=card['id'], cast_part=part),

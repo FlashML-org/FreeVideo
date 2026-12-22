@@ -26,7 +26,7 @@ import uuid
 TERMINAL = ('succeeded', 'failed', 'cancelled', 'interrupted')
 WAITING = ('waiting', 'queued')
 RUNNING = ('running', 'cancelling')
-# The fixed terminal error codes of the gateway (mapping.md, G3); anything else is unknown.
+# The fixed terminal error codes of the gateway; anything else is unknown.
 CODES = {'generation_failed': True, 'out_of_memory': True, 'insufficient_memory': False, 'interrupted': True,
          'cancelled': False, 'server_restarted': False, 'expired': False, 'invalid_media': False, 'not_ready': True}
 # Refusals that mean the server has already cleared the run: nothing more will come of it.

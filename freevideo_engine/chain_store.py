@@ -239,8 +239,30 @@ def summary(record):
                                      if row['report_id'] is not None), None))
 
 
+def sent_references(record):
+    """The media rows in use when the chain was sent, so a page can tell whether they were changed since; None when the
+    record cannot say."""
+    prompt = record['snapshot']['prompt']
+    link = prompt[record['node']]['inputs'].get('media')
+    if link is None:
+        return []
+    try:
+        media = prompt[str(link[0])]
+        rows = json.loads(media['inputs'].get('assets') or '[]') if media['class_type'] == 'FreeVideoMedia' else None
+        return [row for row in rows if row.get('enabled', True)]
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return None
+
+
+def reworks(record):
+    """Whether the chain works on a video already made: its second pass, or a region of it drawn again."""
+    inputs = record['snapshot']['prompt'][record['node']]['inputs']
+    return bool(inputs.get('refine_from') or inputs.get('region_edit'))
+
+
 def detail(record):
     value = dict(summary(record), blocks=deepcopy(record['blocks']), plan=deepcopy(record['plan']),
+                 references=sent_references(record), reworks=reworks(record),
                  generation_size={key: record['snapshot']['prompt'][record['node']]['inputs'].get(key)
                                   for key in ('width', 'height')})
     if (record.get('split') or {}).get('state') in ('done', 'failed'):

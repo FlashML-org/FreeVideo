@@ -618,6 +618,14 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
                                      agent_poll.get('agent_generation_jobs'))
         if stalled:
             payload['agent_generation_stalls'] = stalled
+        try:
+            from .given_pictures import compare
+            pictures = compare(request, output.parent)
+        except Exception:
+            pictures = []
+            notes.append('given pictures: not compared')
+        if pictures:
+            payload['given_pictures'] = pictures
         releases = resident_releases(bridge.get('resident_since_last'))
         if releases:
             payload['bridge']['resident_since_last'] = releases

@@ -5,7 +5,7 @@ export const cn = isChinese();
 export const t = translator(cn);
 export const INSTALLED_HINT = ['Already installed. To reinstall, click Check installation first.', '已装好。要重装，请先点“检查安装”。'];
 export const gib = n => Number.isFinite(n) ? (n / 2 ** 30).toFixed(1) + " GB" : "—";
-// Download and disk sizes in decimal units (1 GB = 1e9 bytes), as every download size on the site (交互官 12-19: downloads
+// Download and disk sizes in decimal units (1 GB = 1e9 bytes), as every download size on the site (downloads
 // and disks decimal, only memory in the binary units the system shows); the app's settings/sizes.ts decimalSize: GB with
 // one decimal from 999.5 MB, whole MB below.
 export const decimalText = n => { const b = Number.isFinite(n) && n > 0 ? n : 0;

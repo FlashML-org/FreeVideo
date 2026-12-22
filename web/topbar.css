@@ -1,4 +1,4 @@
-/* The one top bar (topbar.js; spec design-jia-glass/work-glob/TOPBAR.md). The same parts, sizes and order in every
+/* The one top bar (topbar.js). The same parts, sizes and order in every
    view and in the node view's bar. Three columns, the outer two always equal, so the tabs sit on the window's centre
    whatever the sides hold; both sides have the same padding. No ground and no rule under the bar: only the tabs and the
    status capsule are glass. data-fv-fit: 0 full · 1 links as icons · 2 capsule keeps icon and number · 3 phone.
@@ -333,7 +333,7 @@ html body .fv-topbar.fv-topbar.fv-topbar.fv-tb-hinting>.fv-tb-right>:not(.fv-tb-
   html body .fv-topbar.fv-topbar.fv-topbar *,html body .fv-topbar.fv-topbar.fv-topbar>.fv-view-switch::before{transition:none!important}
   html body .fv-topbar.fv-topbar.fv-topbar :is(button,.fv-lan-trigger):active{scale:none}}
 
-/* Machines (Lane top-bar-design.md §1, §3): a row each, a state dot, a thin setup bar, a text link. The panel is opaque. */
+/* Machines: a row each, a state dot, a thin setup bar, a text link. The panel is opaque. */
 .fv-tb-act .fvm-row{position:relative;display:grid;grid-template-columns:8px minmax(0,1fr) auto;align-items:center;column-gap:var(--fv-sp-12);min-height:48px;padding:6px var(--fv-sp-8);box-sizing:border-box;border-radius:var(--fv-rad-ctl)}
 .fv-tb-act .fvm-row.has-readings{min-height:40px;padding-bottom:2px}
 .fv-tb-act .fvm-readings{display:flex;flex-wrap:wrap;padding:0 var(--fv-sp-8) var(--fv-sp-8) 28px;border-bottom:1px solid var(--fv-line);font-size:12px;line-height:16px;color:var(--fv-fg3);font-variant-numeric:tabular-nums}

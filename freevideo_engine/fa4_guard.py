@@ -107,5 +107,5 @@ def check_selected():
     digest = hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
     if digest == ORIGINAL:
         # FreeVideo prepares it by itself when the engine starts (activate); this is when that could not be done. No
-        # command to run: the card says try again, then report (CEO 12-19).
+        # command to run: the card says try again, then report.
         raise RuntimeError('The attention speed-up component on this computer could not be prepared.')

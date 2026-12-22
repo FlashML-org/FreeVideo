@@ -11,12 +11,14 @@ the installation points at, makes the next start open the previous executable, a
 import json
 import os
 from pathlib import Path
+import sys
 
 from .long_paths import io_path
 
 LEDGER = 'versions.json'
 STATE = 'rollback.json'
 KEEP = 4
+EARLIER_ROOM = 10 * 2**30     # the version before the previous one is kept only while its disks have this much free
 
 
 def _read(path):
@@ -84,6 +86,7 @@ def note_run(root, build, exe, source, *, candidate=None, ran=True, overlay=None
         # A source update runs the same executable with a newer source on top (freevideo_source_bootstrap): this
         # build is that executable together with its overlay folder.
         row['overlay'] = str(overlay)
+        row['overlay_files'] = _files_in(overlay)
     before = _last(root)
     known = next((r for r in entries(root) if r['revision'] == row['revision']), None)
     if known is not None and isinstance(known.get('from'), str):
@@ -104,6 +107,10 @@ def note_run(root, build, exe, source, *, candidate=None, ran=True, overlay=None
                 del row['from']
     rows = [r for r in entries(root) if r['revision'] != row['revision']
             and not (_same_file(r['exe'], exe) and r.get('overlay') == row.get('overlay'))]
+    for r in rows:
+        # Noted by a version that did not count them: counted now, at the first start after it.
+        if r.get('overlay') and type(r.get('overlay_files')) is not int:
+            r['overlay_files'] = _files_in(r['overlay'])
     rows = sorted(rows + [row], key=lambda r: r['built_at'])
     # Several builds of one version (test builds, a re-published release) must not push the way back out: the newest
     # earlier product version stays whatever else is trimmed, preferring a row whose files are still whole.
@@ -122,6 +129,15 @@ def _package(row):
     """The update a row's version came from, so its package can be fetched again; None when there is none."""
     value = (row.get('candidate') or row.get('package')) if isinstance(row, dict) else None
     return value if isinstance(value, dict) else None
+
+
+def _files_in(overlay):
+    """How many files a source update brought. Which ones they are is known only to the executable it was made for, so
+    the number is what shows later, to any other, that one has gone (source_update.intact)."""
+    try:
+        return sum(not path.is_dir() for path in (io_path(overlay) / 'files').rglob('*'))
+    except (OSError, TypeError, ValueError):
+        return 0
 
 
 def _settled(row):
@@ -419,6 +435,12 @@ def fetchable(row):
             and _source_whole(row))
 
 
+def damaged(row):
+    """A version whose executable is here but whose source update lost or changed a file: it can not be opened, only its
+    package fetched again. Reads the whole update, so it is asked when the person has chosen the version, not before."""
+    return bool(row.get('overlay') and _package(row) and _complete(row)) and not _own_update(row)
+
+
 def _source_whole(row):
     source = row.get('source') if isinstance(row, dict) else None
     try:
@@ -457,6 +479,13 @@ def previous(root, build, fetch=False):
     return None
 
 
+def earlier(root, build, fetch=False):
+    """The version before the one going back opens, chosen from that one as previous() chooses from this: for whoever
+    wants to pass over it. None when there is none."""
+    back = previous(root, build, fetch=fetch)
+    return previous(root, back, fetch=fetch) if back is not None else None
+
+
 def forward(root, build, fetch=False):
     """After going back: the newer version it left, when it is still complete (with `fetch`, also when its package can be
     downloaded again, as going back does)."""
@@ -468,12 +497,15 @@ def forward(root, build, fetch=False):
 
 
 def aimed(root, build, direction):
-    """The product version going 'back' or 'forward' would open, whether or not it is still complete; '' when none."""
+    """The product version going 'back', 'earlier' or 'forward' would open, whether or not it is still complete; '' when none."""
     from .release_notes import older
     if direction == 'forward':
         left = state(root).get('left')
         value = left.get('product_version') if isinstance(left, dict) else None
         return value if isinstance(value, str) else ''
+    if direction == 'earlier':
+        back = previous(root, build, fetch=True)
+        return aimed(root, back, 'back') if back is not None else ''
     now = _release(build)
     rows = entries(root)
     came = _came_from(rows, build, root)
@@ -491,11 +523,35 @@ def kept(root, build):
     # The version used before this one, whole or downloadable again, is the one the version page offers
     # (previous with fetch): keep its source even when an older whole version is there too (an AppImage replaced in
     # place leaves no earlier file). Otherwise a whole version first, then one that can be fetched.
-    came = _came_from(entries(root), build, root)
-    back = (came if came is not None and (_complete(came) or fetchable(came))
-            else previous(root, build) or previous(root, build, fetch=True))
-    rows = [row for row in (back, forward(root, build) or forward(root, build, fetch=True)) if row]
+    def before(one):
+        came = _came_from(entries(root), one, root)
+        return (came if came is not None and (_complete(came) or fetchable(came))
+                else previous(root, one) or previous(root, one, fetch=True))
+    back = before(build)
+    # And the one before that, which the version page offers too (earlier): the first to go when a disk fills up.
+    second = back and before(back)
+    rows = [row for row in (back, second if second and _room(second) else None, forward(root, build) or forward(root, build, fetch=True)) if row]
     return dict(exes=[Path(row['exe']) for row in rows], sources=[Path(row['source']) for row in rows if row.get('source')])
+
+
+def overlays(root, build):
+    """The folder names of the source updates that `build`, about to start, must still find for the ways back it offers:
+    those of the version running now and of `build`, and of the one before each while there is room (kept)."""
+    rows = {r['revision']: r for r in entries(root)}
+    found = set()
+    for row in filter(None, (rows.get(_last(root)), rows.get(build['revision']))):
+        before = previous(root, row)
+        found |= {Path(one['overlay']).name for one in (row, before if before and _room(before) else None)
+                  if one and one.get('overlay')}
+    return found
+
+
+def _room(row):
+    from .disk_space import free_bytes
+    try:
+        return all(free_bytes(row[name]) >= EARLIER_ROOM for name in ('exe', 'source') if row.get(name))
+    except OSError:
+        return True             # unknown is no reason to remove it
 
 
 def noted(root, build):
@@ -505,16 +561,26 @@ def noted(root, build):
     return row if row is not None and _complete(row) else None
 
 
+# The view of an installation that no other version can be opened for.
+NO_WAY = dict(back=None, earlier=None, forward=None, back_download=False, back_download_bytes=0, earlier_download=False,
+              earlier_download_bytes=0, forward_download=False, forward_download_bytes=0, bytes=0)
+
+
 def view(root, build):
-    """What the version page shows: {'back': version or None, 'forward': version or None, 'skipped': version}.
-    Nothing is offered until this build is noted."""
+    """What the version page shows: {'back': version or None, 'earlier': the one before that or None, 'forward': version or
+    None, 'skipped': version}. Nothing is offered until this build is noted."""
     here = noted(root, build) is not None
     back, ahead = (previous(root, build, fetch=True), forward(root, build, fetch=True)) if here else (None, None)
-    loaded = [r for r in (back, ahead) if r and not fetchable(r)]
-    return dict(back=back.get('product_version') if back else None, forward=ahead.get('product_version') if ahead else None,
+    before = earlier(root, build, fetch=True) if here else None
+    loaded = [r for r in (back, before, ahead) if r and not fetchable(r)]
+    return dict(back=back.get('product_version') if back else None, earlier=before.get('product_version') if before else None,
+                forward=ahead.get('product_version') if ahead else None,
                 skipped=skipped(root), back_download=bool(back and fetchable(back)),
                 back_download_bytes=(_package(back)['asset'].get('bytes') if back and fetchable(back)
                                      and type(_package(back)['asset'].get('bytes')) is int else 0),
+                earlier_download=bool(before and fetchable(before)),
+                earlier_download_bytes=(_package(before)['asset'].get('bytes') if before and fetchable(before)
+                                        and type(_package(before)['asset'].get('bytes')) is int else 0),
                 forward_download=bool(ahead and fetchable(ahead)),
                 forward_download_bytes=(_package(ahead)['asset'].get('bytes') if ahead and fetchable(ahead)
                                         and type(_package(ahead)['asset'].get('bytes')) is int else 0),
@@ -613,14 +679,25 @@ def launch_row(row, root, *, popen=None):
     """Start a ledger row's executable. A row that came from the update cache starts as an approved update
     marked as a way back, so the original shortcut keeps opening it (an older approved build is otherwise
     never forwarded to); the original executable simply starts itself."""
-    from . import execution_paths, launcher_update as update
+    from . import launcher_update as update
     from .monitoring import save
     active = _updates(root) / 'active.json'
+    counted = {k: row[k] for k in ('overlay_files',) if type(row.get(k)) is int}
     candidate = _package(row)
     if candidate:
-        process = update.launch_download(candidate, root, popen=popen)
-        save(active, dict(approved=True, candidate=update.manifest(candidate), rollback=True))
+        # A source update holds only the files its own executable does not have, and an executable passes over one older
+        # than itself: after a full package, only the earlier executable can open it.
+        process = (_start(row, root, popen) if _another_executable(row) and _own_update(row)
+                   else update.launch_download(candidate, root, popen=popen))
+        save(active, dict(approved=True, candidate=update.manifest(candidate), rollback=True, **counted))
         return process
+    process = _start(row, root, popen)
+    save(active, dict(approved=False, rollback=True, opened=row.get('revision'), **counted))
+    return process
+
+
+def _start(row, root, popen=None):
+    from . import execution_paths
     from .linux_bundle import child_environment
     import subprocess
     path = Path(row['exe'])
@@ -629,6 +706,63 @@ def launch_row(row, root, *, popen=None):
         kwargs['creationflags'] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kwargs['start_new_session'] = True
-    process = (popen or execution_paths.popen)([str(path)], **kwargs)
-    save(active, dict(approved=False, rollback=True))
-    return process
+    return (popen or execution_paths.popen)([str(path)], **kwargs)
+
+
+def _another_executable(row):
+    from .linux_bundle import appimage
+    return not _same_file(row['exe'], appimage() or sys.executable)
+
+
+def _own_update(row):
+    """The version was a source update, and its executable and the update are both still whole here."""
+    from . import source_update
+    return bool(row.get('overlay')) and _complete(row) and source_update.intact(row['overlay'], row.get('overlay_files'))
+
+
+def _chosen(revision, root):
+    """The ledger row of the version gone back to. A version from before the files of a source update were counted writes
+    its own row anew at its start, without the number: the one noted when going back (launch_row) stands in for it."""
+    row = next((r for r in entries(root) if r['revision'] == revision), None)
+    if row is not None and row.get('overlay') and type(row.get('overlay_files')) is not int:
+        row = dict(row, overlay_files=(_read(_updates(root) / 'active.json') or {}).get('overlay_files'))
+    return row
+
+
+def reopen(candidate, root):
+    """A launcher the person had left was opened (its old shortcut): start the version they went back to from its own
+    files, when it has no package of its own here. False: not possible."""
+    row = _chosen(candidate['revision'], root)
+    if row is None or not _another_executable(row) or not _own_update(row):
+        return False  # its own executable, running without the update it could not open: starting it again changes nothing
+    return _reopened(row, root)
+
+
+def was_left(build, revision, root):
+    """Whether `build`, opened now, is a version the person left for the older one `revision`: it has run here, and the
+    older one was the last to run. A newer version installed by hand after going back has not run here yet, or ran last
+    itself, and so did the version that was left when the older one never came up: those open as usual."""
+    return any(r['revision'] == build['revision'] for r in entries(root)) and _last(root) in (None, revision)
+
+
+def reopen_chosen(revision, build, root):
+    """The desktop icon keeps opening the version that was left: an older version never takes the icon from a newer one.
+    So a start of `build` opens the version the person went back to (`revision`), when that one is older, still whole
+    and `build` is one they left for it (was_left). False: not possible."""
+    from .release_notes import older
+    row = _chosen(revision, root)
+    if (row is None or not was_left(build, revision, root) or not older(_release(row), _release(build))
+            or not _another_executable(row)):
+        return False
+    # With a source update that is no longer whole its executable would go on without it, as a still older version.
+    return (_own_update(row) if row.get('overlay') else _complete(row)) and _reopened(row, root)
+
+
+def _reopened(row, root):
+    restore = _point_overlays(root, row)
+    try:
+        _start(row, root)
+        return True
+    except BaseException:
+        restore()
+        raise

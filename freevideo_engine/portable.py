@@ -203,6 +203,28 @@ def configuration(root, value, hardware):
         platform_validation='Local kernel checks only; full-video diagnostics remain separate.'))
 
 
+def kernel_receipt():
+    from .kernel_capabilities import receipt_path
+    try:
+        receipt = json.loads(io_path(receipt_path()).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}   # none yet, or cut off while it was written: the checks are made again
+    return receipt if isinstance(receipt, dict) else {}
+
+
+def int8_passed(receipt):
+    """Whether the saved checks let the int8 kernels run here: True, False, or None when they did not find out.
+
+    As for the other kernels, one that passed before stays in use when this check only ran out of memory or time."""
+    from .kernel_capabilities import import_failed, stands, undecided
+    row = next((row for row in receipt.get('kernel_probes', []) if row.get('backend') == 'linear-int8'), None)
+    if row is None:
+        return None
+    if row.get('status') == 'complete' or stands(row, receipt):
+        return True
+    return None if undecided(row) or import_failed(row) else False
+
+
 def initialize(root, progress=lambda **kw: None):
     root = resolved(root)
     value = manifest(root)
@@ -230,8 +252,9 @@ def initialize(root, progress=lambda **kw: None):
             'base_path': machine['encoder_model_root'], 'text_encoders': 'text_encoders/'}})
         # Reuse only this device/driver/runtime's local kernel receipt. No
         # foreign ready machine.json or precompiled GPU cache ships in a ZIP.
-        from .kernel_capabilities import available_backends, readiness, receipt_path
+        from .kernel_capabilities import available_backends, receipt_path
         progress(stage='gpu', detail='Testing acceleration', done=0, total=1)
+        before = kernel_receipt()
         try:
             available_backends(hardware)
         except RuntimeError as error:
@@ -240,8 +263,14 @@ def initialize(root, progress=lambda **kw: None):
             raise with_kernel_check_lines(error, hardware) from None
         # Without a video model there is none that needs these kernels yet; the start after one was added asks.
         if machine['prepared_format'] == 'int8_convrot' and 'cache' in machine:
-            rows = json.loads(io_path(receipt_path()).read_text(encoding='utf-8')).get('kernel_probes', [])
-            if not readiness(rows).get('int8_ready'):
+            passed = int8_passed(kernel_receipt())
+            if passed is None and kernel_receipt() == before:
+                # The saved check says nothing about these kernels (another program had the card, a library was
+                # missing): check again, or every later start stops on it. One made just now is not repeated at once.
+                from .doctor import doctor
+                doctor(probe=True, hardware=hardware)
+                passed = int8_passed(kernel_receipt())
+            if not passed:
                 raise ValueError('The int8 model needs int8 GPU kernels, and they did not pass on this GPU. '
                                  'No models were changed. Details: ' + plain(receipt_path()))
         machine['ready'] = True

@@ -861,7 +861,7 @@ export async function openSetup(options) {
                 const fwd = direction === 'forward';
                 const why = el('span', 'st-bad', cause ? (fwd ? t('Did not update to {version}: {cause}. Try again.', '没有更新到 {version}：{cause}，请重试。', { version: target, cause }) : t('Did not go back to {version}: {cause}. Try again.', '没有回到 {version}：{cause}，请重试。', { version: target, cause }))
                                                        : (fwd ? t('Did not update to {version}. Try again.', '没有更新到 {version}，请重试。', { version: target }) : t('Did not go back to {version}. Try again.', '没有回到 {version}，请重试。', { version: target })));
-                const ask = el('span', '', t('Send us the report and we will optimise for your device.', '把报告发给我们，我们会针对你的设备专门优化。'));
+                const ask = el('span', '', t('Send us the report and we will optimize for your device.', '把报告发给我们，我们会针对你的设备专门优化。'));
                 r.sub.append(why, document.createElement('br'), ask);
                 r.element.classList.add('is-stack');
                 const report = keyed(button(t('Report a problem', '提交问题'), {kind: 'fill'}), 'report-' + direction);

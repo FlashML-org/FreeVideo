@@ -105,7 +105,7 @@ def summary(path, home, *, lora_folders=()):
 
 
 def lora_folders_of(home):
-    """The managed ComfyUI's LoRA folder, while LoRAs still live there (study.md item 20)."""
+    """The managed ComfyUI's LoRA folder, while LoRAs still live there."""
     try:
         from .comfy_service import installed
         record = installed(home)

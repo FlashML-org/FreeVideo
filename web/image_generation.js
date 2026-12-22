@@ -283,7 +283,7 @@ export function imageGenError(code, info, t) {
             '上一个 FreeVideo 后台进程还没有结束，这张图片未能开始生成。请稍后重试；如再次出现，请重启 FreeVideo。'],
         timeout: ['This image took too long and was stopped. Try again.', '这张图片用时过长，已停止。请重试。'],
         disk_full: ['Saving the image failed: the disk is full. Free some space, then generate again.', '保存图片时出错：磁盘空间不够，空出空间后再生成。'],
-        cancelled: ['Image generation was cancelled.', '已取消图像生成。'],
+        cancelled: ['Image generation was canceled.', '已取消图像生成。'],
         invalid_request: ['The image settings are invalid. Adjust them and try again.', '图片设置有误，请调整后重试。'],
         invalid_prompt: ['Enter a prompt first.', '请先填写提示词。'],
         invalid_dimensions: ['The image size is outside what the chosen model supports. Change the size and try again.', '图片尺寸超出所选模型支持的范围。请调整尺寸后重试。'],

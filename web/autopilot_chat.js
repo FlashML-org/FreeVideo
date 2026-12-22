@@ -533,7 +533,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
     // The line says the message is too long until the words fit.
     let tooLong = false;
     const TOO_LONG = () => t('This message is too long; shorten it or send it in two parts', '这条消息太长，请缩短或分成两条发送');
-    // Sent to a connected agent that is not waiting right now (Lane): until it takes the sentence or waits again.
+    // Sent to a connected agent that is not waiting right now: until it takes the sentence or waits again.
     const SENT_UNREAD = () => t('Sent. The assistant reads it the next time it connects.', '已发送，助手下次连接时会读到。');
     let unread = false;
     function say(text, failure = false) { if (text !== TOO_LONG()) tooLong = false; quoted(notice, text); cutTip(notice, text || ''); notice.hidden = !text; noticeIssue.hidden = !text || !failure; noticeAction.hidden = true; noticeAction.run = null; }

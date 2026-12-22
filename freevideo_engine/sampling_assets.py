@@ -23,7 +23,7 @@ RETRIES = 1
 # FreeVideo's own ModelScope copy of a sampling table the model's ModelScope mirror does not hold (the HF path under
 # models/sampling-presets/, the same bytes and SHA-256): without it such a table had Hugging Face and hf-mirror only.
 MIRROR = dict(repo='BowenXue/FreeVideo-releases', revision='50c5e93342feb490ed735e0ba64550fbfd3434f0',
-              folder='models/sampling-presets')  # Finley 12-20: 50 upscale files checked back by size and SHA-256
+              folder='models/sampling-presets')  # 50 upscale files checked back by size and SHA-256
 
 
 class SamplingTableUnavailable(RuntimeError):

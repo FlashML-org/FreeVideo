@@ -8,14 +8,17 @@ git, a browser that will not start). The dynamic linker reads LD_LIBRARY_PATH
 once, when a process starts, so the launcher restores the original value for
 itself as soon as it runs, and every child inherits a clean environment.
 """
+import filecmp
 import os
 from pathlib import Path
+import shutil
 import sys
 
 APPIMAGE_VARIABLES = ('APPIMAGE', 'APPDIR', 'ARGV0', 'OWD', 'APPIMAGE_UUID')
 # Set by PyInstaller's bootloader and its Qt runtime hook for the bundle only.
 BUNDLE_PREFIXES = ('_PYI_', '_MEI')
 QT_VARIABLES = ('QT_PLUGIN_PATH', 'QML2_IMPORT_PATH', 'QML_IMPORT_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH')
+PACKAGED_CURL = 'FREEVIDEO_PACKAGED_CURL'    # the folder of the package's curl, where a child was given it on PATH
 _captured = {}
 
 
@@ -65,10 +68,13 @@ def child_environment(environ=None):
     # selected fallback on PATH so those workers use system.curl_executable()
     # just like the GUI. Append it: existing system tools keep priority.
     from .system import curl_executable, curl_ca_arguments
+    before = env.pop(PACKAGED_CURL, None)
+    if before and env.get('PATH'):              # from the launcher that started this one, whose package goes with it
+        env['PATH'] = os.pathsep.join(entry for entry in env['PATH'].split(os.pathsep) if entry != before)
     bundled = bundle_directory() / 'curl/curl'
     curl = curl_executable(env) if bundled.is_file() else None
     if curl is not None and Path(curl) == bundled:
-        folder = str(Path(curl).parent)
+        folder = env[PACKAGED_CURL] = str(Path(curl).parent)
         path = env.get('PATH', os.defpath)
         if folder not in path.split(os.pathsep):
             env['PATH'] = path + os.pathsep + folder if path else folder
@@ -76,6 +82,34 @@ def child_environment(environ=None):
         if certificates:
             # curl reads no variable for proxy roots; curl_command and setup pass this one on.
             env['CURL_CA_BUNDLE'] = env['FREEVIDEO_CURL_PROXY_CA'] = certificates[1]
+    return env
+
+
+def lasting_curl(env, engine):
+    """`env` (None: this process's) for a program that goes on after the launcher has closed. The package's files are gone then (an AppImage is
+    unmounted), so where its curl is the one in use, a copy in the installation at `engine` takes its place."""
+    current = os.environ if env is None else env
+    packaged = current.get(PACKAGED_CURL)
+    if not packaged:
+        return env
+    source, kept = Path(packaged) / 'curl', Path(engine) / 'tools' / 'curl' / 'curl'
+    partial = kept.with_name(f'curl.{os.getpid()}.partial')
+    try:
+        if not kept.is_file() or not filecmp.cmp(source, kept, shallow=False):
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, partial)
+            partial.chmod(0o755)
+            os.replace(partial, kept)           # a download that runs the copy of before keeps it
+    except OSError:
+        try:
+            partial.unlink()
+        except OSError:
+            pass
+    if not os.access(kept, os.X_OK):
+        return env                              # no room or no right to write there: the package's, as long as it is there
+    env = dict(current, PATH=os.pathsep.join(str(kept.parent) if entry == packaged else entry
+                                             for entry in current.get('PATH', os.defpath).split(os.pathsep)))
+    env.pop(PACKAGED_CURL)
     return env
 
 

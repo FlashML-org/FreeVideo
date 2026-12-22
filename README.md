@@ -19,7 +19,7 @@ https://github.com/user-attachments/assets/ecda7d0d-7fbe-4e0c-8c29-8f3315bafc15
 
 ## News
 
-- **2026-12-21** · **[v0.7.5](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.5): one sentence, one short film.** Tell AI on the canvas what you want: it writes the story, makes the shots and joins them. An AI assistant such as Claude Code or Codex has to be connected first.
+- **2026-12-21** · **[v0.7.5](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.5): one sentence, one short film.** Type “a puppy sees the sea for the first time” and watch AI work on the canvas: it writes the story, draws the reference image, makes every shot and joins them into a finished film. Keep talking to change an image or add a shot, and undo everything done for one sentence at once.
 - **2026-12-18** · **[v0.7.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.0): Infinite canvas and a newly optimized standalone FreeVideo model scheduler.**
 - **2026-11-16** · **[v0.6.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.6.0): a new interface.** The interface was redesigned, every running and queued video and picture can be managed from any page, and privacy protection is stronger.
 - **2026-11-10** · **[v0.5.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.5.0): H3 Image.** Pictures up to 16 MP locally, from 8 GB of VRAM.
@@ -144,7 +144,7 @@ the [MiniMax H3 latent upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_la
 the text encoder weights prepared by [t8star](https://huggingface.co/t8star) and
 [Qt for Python](https://doc.qt.io/qtforpython-6/).
 
-Licences of third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Licenses of third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
 

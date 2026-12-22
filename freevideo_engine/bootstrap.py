@@ -1567,14 +1567,15 @@ def reusable_kernel_receipt(path, hardware_data):
     or engine source invalidates it and forces a fresh isolated probe.
     """
     from .hardware import Hardware, installed_backends
-    from .kernel_capabilities import identity, readiness
+    from .kernel_capabilities import identity, readiness, undecided
     try:
         receipt = json.loads(Path(path).read_text(encoding='utf-8'))
         expected = identity(Hardware.from_dict(hardware_data))
         probes = receipt.get('kernel_probes')
         if (receipt.get('identity') != expected
                 or sorted(receipt.get('installed_attention_packages', ())) != sorted(installed_backends())
-                or not isinstance(probes, list) or not readiness(probes).get('ready')):
+                or not isinstance(probes, list) or not readiness(probes).get('ready')
+                or any(undecided(row) for row in probes)):   # a repair checks once more
             return None
         return receipt
     except (OSError, ValueError, KeyError, TypeError, ImportError):

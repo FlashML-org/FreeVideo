@@ -131,6 +131,11 @@ class PortableController(Controller):
                 pass  # The start's own failure is the one to report.
             raise
 
+    def switch_source(self, selected, source):
+        """The engine code of an offline installation is named by portable.json, not by the packages of its environment, and an
+        older launcher could not put it back: refused before anything changes, so no switch is left half done."""
+        raise ValueError('An offline installation cannot go back to another version yet. Nothing was changed.')
+
     def terminal_sources(self):
         sources = super().terminal_sources()
         if self.initialization_log:
@@ -308,6 +313,8 @@ class PortableController(Controller):
         value = child.check_server_exit()
         if value is not None:
             self._sync_access()
+        elif child.state.get('status') == 'ready' and self.state.get('status') == 'open' and child.server is not None and not child.owns_server():
+            self.state = {key: value for key, value in dict(self.state, status='ready').items() if key not in ('url', 'error')}
         return value
 
     def check_access_proxy(self):

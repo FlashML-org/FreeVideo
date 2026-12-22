@@ -6,7 +6,7 @@ export const CN = isChinese();
 export const t0 = translator(CN);
 export const MAC = /Mac|iPhone|iPad/i.test(globalThis.navigator?.platform || globalThis.navigator?.userAgent || '');
 
-// The words of the bar, one table (TOPBAR.md §6). Names are what the item is; uses say what it does.
+// The words of the bar, one table. Names are what the item is; uses say what it does.
 export function words(t = t0, mac = MAC) {
     const mod = mac ? '⌘' : 'Ctrl', alt = mac ? '⌥' : 'Alt';
     return {
@@ -31,7 +31,7 @@ export function words(t = t0, mac = MAC) {
     };
 }
 
-// ── The status capsule (TOPBAR.md §4): what is happening now, never engineering numbers ──
+// ── The status capsule: what is happening now, never engineering numbers ──
 // Offline > running (percent; count of running, or of unseen failures in red) > unseen failures > ready (count of
 // unseen finished). The machine line (video memory, temperature) goes in the capsule's tip, never on the bar.
 export const isFailure = row => row.status === 'failed' || row.status === 'interrupted';
