@@ -56,13 +56,15 @@ def refresh_device(root, snapshot=None, devices=None):
     model files were prepared for another kind of card, so only a new check can follow the change).
     Nothing is downloaded or probed here; the first run on the new card tests its kernels as any first run does.
     """
+    from . import kept_records
     from .monitoring import save
     found = changed_device(root, devices)
     if found is None:
         return 'unchanged'
     path = io_path(root) / 'machine.json'
     try:
-        machine = json.loads(path.read_text(encoding='utf-8'))
+        text = path.read_text(encoding='utf-8')
+        machine = json.loads(text)
         if snapshot is None:
             from .bootstrap import inventory
             snapshot = inventory()
@@ -77,7 +79,12 @@ def refresh_device(root, snapshot=None, devices=None):
                 return 'check'
         hardware = {key: hardware[key] for key in KEPT_KEYS if key in hardware}
         hardware['gpu_uuid'] = uuid
+        # Asking the driver takes a while, and a check or an update may have written the file meanwhile (one that was
+        # interrupted says it is not ready): theirs stays, and the card is looked at again when the file is read next.
+        if path.read_text(encoding='utf-8') != text:
+            return 'unchanged'
         save(path, dict(machine, gpu_uuid=uuid, hardware=hardware), durable=True)
+        kept_records.mend(root)
         return 'refreshed'
     except (OSError, ValueError, KeyError, TypeError, RuntimeError):
         return 'check'

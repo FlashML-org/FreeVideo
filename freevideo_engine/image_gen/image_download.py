@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from . import image_pack
-from .. import model_store
+from .. import model_store, shared_file
 from ..locking import runtime_lock
 from ..log_tail import tail as log_tail
 
@@ -24,7 +24,7 @@ TRIES = 3                   # a downloader started this often that never ran: th
 BUSY_LOOK_SECONDS = .5      # the launcher's window asks many times in one refresh, and refreshes four times a second
 STATES = {'queued': 'queued', 'downloading': 'running', 'checking': 'running', 'paused': 'cancelled', 'failed': 'failed',
           'ready': 'done'}
-MORE = ('phase', 'verify_done', 'verify_total', 'waiting_for', 'report_id', 'write', 'needed_bytes', 'free_bytes')
+MORE = ('phase', 'verify_done', 'verify_total', 'waiting_for', 'report_id', 'write', 'needed_bytes', 'free_bytes', 'stage', 'error')
 
 
 def row_id(group):
@@ -76,7 +76,7 @@ def keep_report(engine_root, report_id, report):
         folder.mkdir(parents=True, exist_ok=True)
         partial = folder / (report_id + '.part')
         partial.write_text(json.dumps(report), encoding='utf-8')
-        os.replace(partial, folder / (report_id + '.json'))
+        shared_file.replace(partial, folder / (report_id + '.json'))
         kept = sorted(folder.glob('*.json'), key=lambda path: path.stat().st_mtime, reverse=True)
         for path in kept[KEEP_REPORTS:]:
             path.unlink(missing_ok=True)
@@ -88,10 +88,19 @@ def read_report(engine_root, report_id):
     if engine_root is None or not isinstance(report_id, str) or len(report_id) != 32 or set(report_id) - set('0123456789abcdef'):
         return None
     try:
-        value = json.loads((Path(engine_root) / REPORTS / (report_id + '.json')).read_text(encoding='utf-8'))
+        value = json.loads(shared_file.read_text(Path(engine_root) / REPORTS / (report_id + '.json'), tries=1))
     except (OSError, ValueError):
         return None
     return value if isinstance(value, dict) else None
+
+
+def said_failed(installer, error):
+    """(reason, more) of a download that ended outside `installer`: its report is made and kept as if it had failed there."""
+    installer._failed('install', error)
+    state = installer.state()
+    if state.get('report_id'):
+        keep_report(installer.engine_root, state['report_id'], installer.failure_report())
+    return state['reason'], {key: state[key] for key in MORE if state.get(key) is not None}
 
 
 def model_downloader_error(error, tail):
@@ -110,6 +119,7 @@ class Download:
         self.local = image_pack.Installer(root, engine_root=engine_root, group=group)
         self.looked_at, self.tries = None, 0
         self.saved, self.running_at, self.running = (None, None), None, False
+        self.unwritten = self.unwritten_at = None       # why it failed, where the queue file could not even take that
 
     # --- the row ------------------------------------------------------------------------------------------------
     def store(self):
@@ -118,15 +128,22 @@ class Download:
 
     def read(self):
         """The queue file, read again only when it was written (each write puts a new file in its place)."""
-        store = model_store.Store(self.engine_root)
-        try:
-            found = store.path.stat()
-            key = found.st_mtime_ns, found.st_ino, found.st_size
-        except OSError:
-            key = None
+        key = self._written()
         if key is None or key != self.saved[0]:
-            self.saved = key, store.read()
+            store = model_store.Store(self.engine_root)
+            try:
+                self.saved = key, store.read(strict=True, tries=1)      # the window's own thread asks: it never waits here
+            except OSError:
+                return self.saved[1] or store.read()        # what was read before; looked at again the next time
         return self.saved[1]
+
+    def _written(self):
+        """Which writing of the queue file is there now."""
+        try:
+            found = model_store.Store(self.engine_root).path.stat()
+            return found.st_mtime_ns, found.st_ino, found.st_size
+        except OSError:
+            return None
 
     def row(self):
         return self.read()['rows'].get(self.row_id) or {}
@@ -134,6 +151,10 @@ class Download:
     def state(self):
         """What image_pack.Installer.state() says, from the row; from this process's own repair, check or removal while
         that runs and until a download is asked for after it."""
+        if self.unwritten is not None:
+            if self._written() == self.unwritten_at:
+                return self.unwritten.state()
+            self.unwritten = None           # the file takes writing again: what it says is the news
         kept = self.row()
         live = kept.get('state') in model_store.LIVE
         if self.local.busy or not live and self.local.state()['state'] != 'idle':
@@ -199,10 +220,18 @@ class Download:
             tail = log_tail((Path(self.engine_root) / 'model-downloader.log').read_text(encoding='utf-8', errors='replace'), 4000)
         except OSError:
             tail = ''
-        said._failed('install', model_downloader_error(error, tail))
-        report_id = said.state()['report_id']
-        keep_report(self.engine_root, report_id, said.failure_report())
-        model_store.Store(self.engine_root).give_up(self.row_id, 'failed', dict(report_id=report_id))
+        store, unwritten = model_store.Store(self.engine_root), None
+        try:
+            store.update(lambda value: None)    # a queue file that takes nothing is the reason itself: no room, no access
+        except OSError as refused:
+            unwritten = refused
+        described = model_downloader_error(error, tail)
+        described.__cause__ = unwritten
+        reason, more = said_failed(said, described)
+        try:
+            store.give_up(self.row_id, reason, more)
+        except OSError:
+            self.unwritten, self.unwritten_at = said, self._written()   # said here, by the program that asked
 
     @property
     def live(self):
@@ -226,6 +255,7 @@ class Download:
     def start(self, action='install', *, background=False):
         if self.local.busy:
             return self.state()
+        self.unwritten = None
         if action != 'install':
             self.forget()
             return self.local.start(action, background=False)
@@ -282,4 +312,5 @@ class Download:
         return self.local.file_checks
 
     def failure_report(self, report_id=None):
-        return self.local.failure_report(report_id) or read_report(self.engine_root, report_id or self.state().get('report_id'))
+        own = self.unwritten or self.local
+        return own.failure_report(report_id) or read_report(self.engine_root, report_id or self.state().get('report_id'))

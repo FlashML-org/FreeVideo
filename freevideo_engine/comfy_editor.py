@@ -1596,8 +1596,9 @@ def transcode(root, identity):
                     width, height = (max(2, int(side * scale) // 2 * 2) for side in (original_info['width'], original_info['height']))
                     vout = writer.add_stream('libx264', rate=FPS)
                     vout.width, vout.height, vout.pix_fmt = width, height, 'yuv420p'
-                    vout.codec_context.thread_count = 2
                     vout.options = {'crf': '20', 'preset': 'fast'}
+                    from . import video_threads
+                    video_threads.pin(vout, 2)
                 if ain is not None:
                     ain.thread_count = 1
                     aout = writer.add_stream('aac', rate=32000)

@@ -15,11 +15,13 @@ workshop, oily overalls" names an animal in its first words and is a person. A s
 """
 import re
 
-from . import cast_figure_words
+from . import cast_figure_words, cast_style_words
 
 # CREATURE: any other real animal, without four legs (a snake, a butterfly, an octopus). FIGURE: neither a person nor a real animal.
 PERSON, ANIMAL, BIRD, FISH, CREATURE, FIGURE = 'person', 'animal', 'bird', 'fish', 'creature', 'figure'
 SUBJECTS = (PERSON, ANIMAL, BIRD, FISH, CREATURE, FIGURE)
+# What somebody may choose instead of the judgement (which animal it is still comes from the words).
+CHOICES = (PERSON, ANIMAL)
 # Said in the picture's words when a person is drawn from a description that names no clothes: it keeps the clothes the description
 # gives, and otherwise asks for the outfit of the profession or role (an astronaut, a bride), everyday clothes when there is none.
 WEAR_SENTENCE = 'The person wears the clothes given in this description; if none are given, the complete outfit of their profession or role, or everyday clothes. '
@@ -521,6 +523,57 @@ def _person_or_animal(description):
     return CREATURE if _NO_LEGS.search(clause) else kind
 
 
+# Names that hold another animal's word: a snail is no cow (蜗牛), a wolf spider no wolf, an octopus no fish (章鱼). They are looked for
+# before the kinds' own words, and only once somebody chose an animal; the judgement does not read them.
+_OTHER_NAMES = re.compile(
+    r'(?<!\w)(?:ant ?lions?|(?:\w+ )?(?:beetles?|spiders?(?! monkey)|moths?|fly|flies|crabs?|bugs?)|sea (?:lions?|cows?|elephants?|leopards?|urchins?|slugs?)|'
+    r'(?:elephant |leopard |harp )?seals?|walrus(?:es)?|(?:fruit |vampire )?bats?|'
+    r'hormigas? le[oó]n|arañas? lobo|ciervos? volantes?|(?:le[oó]n(?:es)?|lobos?|elefantes?|leopardos?|vacas?|erizos?) marin[oa]s?|erizos? de mar|'
+    r'araignées?[- ]loups?|cerfs?[- ]volants?|(?:lions?|éléphants?|léopards?|vaches?) de mer|phoques?|chauves?[- ]souris|'
+    r'(?:singa|anjing|gajah|macan tutul|sapi|landak) laut|'
+    r'formigas?[- ]leão|aranhas?[- ]lobo|(?:leão|leões|lobos?|elefantes?|leopardos?)[- ]marinhos?|peixes?[- ]boi|ouriços?[- ]do[- ]mar|'
+    r'муравьин\w+ ль?[ев]\w*|паук\w*|жук\w*|морск\w+ (?:лев|льв|кот|слон|леопард|коров|[её]ж)\w*|летуч\w+ мыш\w*|'
+    r'eşek arı\w*|aslan karınca\w*|\w+ (?:böceğ|örümceğ)\w*|deniz (?:aslan|fil|leopar|ineğ)\w*|'
+    r'мурашин\w+ лев\w*|павук\w*|морськ\w+ (?:лев|кот|слон|леопард|коров|їжак)\w*|летюч\w+ миш\w*)(?!\w)|'
+    r'[蜗蝸]牛|天牛|[马馬熊黄黃胡蜜]蜂|虎[头頭]蜂|[龙龍]?[虾蝦](?!虎)|(?:章|八爪|[鱿魷墨鲍鮑]|娃娃|甲)[鱼魚]|海[狮獅豹象牛狗兔]|象鼻[虫蟲]|水熊[虫蟲]|[蚂螞][蚁蟻]|'
+    r'[蚁蟻][狮獅]|狼蛛|蜘蛛|[马馬][陆陸]|鼠[妇婦]|虎甲|牛虻|[马馬][蝇蠅]', re.IGNORECASE)
+# The same for a fish called by another animal's word (狮子鱼, 虎鲨, "sea horse").
+_FISH_NAMES = re.compile(
+    r'(?<!\w)(?:(?:tiger|bull|zebra|leopard|lion|dragon|parrot|elephant)[- ]?(?:fish|sharks?)|sea horses?|chevaux de mer|cheval de mer|kuda laut|deniz at[ıi]\w*)(?!\w)|'
+    r'(?:[狮獅]子|[虎狗猫貓熊象兔狼鼠蛇燕]|斑?[马馬]|[龙龍]|[鸡雞]|[鹦鸚][鹉鵡]|蝴蝶)[鱼魚鲨鯊鳗鰻]', re.IGNORECASE)
+_ZH_HEAD = re.compile(r'^[^，。；、,.;\n]*的([^，。；、,.;\n]+)')
+
+
+def _named_kind(text):
+    """The kind of the animal these words name first, or None."""
+    kinds = ((CREATURE, _OTHER_NAMES), (CREATURE, _NO_LEGS), (FISH, _FISH_NAMES), *_ANIMAL_KINDS)
+    found = [(match.start(), kind) for kind, pattern in kinds for match in [pattern.search(text)] if match]
+    return min(found, key=lambda row: row[0])[1] if found else None   # the first of `kinds` where two start together
+
+
+def chosen_subject(description, choice=None):
+    """One of SUBJECTS: `choice` (one of CHOICES) when somebody made one, else the judgement. For a chosen animal the words only
+    say which kind it is, or that it is a figure; when they name none it is a CREATURE, whose prompt says nothing of parts it may not have."""
+    if choice is None:
+        return subject_of(description)
+    if choice not in CHOICES:
+        raise ValueError('invalid_request')
+    if choice == PERSON:
+        return PERSON
+    # A cartoon bear, a robot dog, "a cat, anime style" and a wooden fox are still drawn, not photographed.
+    if subject_of(description) == FIGURE or cast_style_words.drawn(description, (_ANIMAL_RE, _BIRD_RE, _FISH_RE)):
+        return FIGURE
+    return animal_kind(description)
+
+
+def animal_kind(description):
+    """ANIMAL, BIRD, FISH or CREATURE for a description somebody said is an animal."""
+    text = _plain_words((description or '').strip())
+    # In Chinese what it is comes after what is said of it: "爱吃鱼的猫" is a cat.
+    head = _ZH_HEAD.match(text)
+    return (head and _named_kind(head.group(1))) or _named_kind(text) or CREATURE
+
+
 # Parts only an animal has: after a bare animal's word they say it is no name ("小狐狸，尾巴很大").
 _ANIMAL_LOOKS = re.compile(
     r'(?<!\w)(?:tail|paws?|muzzle|beak|whiskers|hoo(?:f|ves)|antlers|fins?|feathers|schwanz|pfoten?|schnauze|schnabel|federn|cola|patas|hocico|pico|plumas|'
@@ -772,12 +825,12 @@ def _head_is_not_human(text):
                                    for word in words)
 
 
-def needs_everyday_clothes(description):
+def needs_everyday_clothes(description, choice=None):
     """Whether a person drawn from this description gets the sentence that dresses them: every description drawn as a
     person (animals included while their words are off) except one whose head is a robot, a snowman and the like. The
     sentence agrees with any clothes the description names, so they are not looked for."""
     text = (description or '').strip()
-    return bool(text) and subject_of(text) in (PERSON, FIGURE) and not _head_is_not_human(text)
+    return bool(text) and chosen_subject(text, choice) in (PERSON, FIGURE) and not _head_is_not_human(text)
 
 
 # A figure: neither a person nor a real animal. MACHINE is something known not to be human (a robot, a snowman, a toy); THING is an

@@ -145,6 +145,26 @@ def free_place(document, size, anchor=None):
     return place
 
 
+def place_before(document, size, target):
+    """A rectangle of `size` for a card that goes into `target`: left of it, so that the link runs from left to right as all
+    of them do; under those that go into it there already, else level with it, moving down until no card lies there."""
+    cards = document['cards']
+    rects, into = [card_box(card) for card in cards.values()], card_box(cards[target])
+    place = dict(x=into['x'] - BESIDE - size['w'], y=into['y'], **size)
+    from_there = {link['from']['card'] for link in document.get('links', {}).values() if link['to']['card'] == target and link.get('use') != 'continue'}
+    column = [box for box in (card_box(cards[card]) for card in from_there if card in cards)
+              if into['x'] - 2 * LAID_ACROSS <= box['x'] + box['w'] <= into['x'] - GAP]
+    if column:
+        lowest = max(column, key=lambda box: box['y'] + box['h'])
+        place.update(x=min(place['x'], lowest['x']), y=lowest['y'] + lowest['h'] + LAID_DOWN)
+    for _ in range(len(rects) + 1):
+        hit = [r for r in rects if overlaps(place, r, GAP - 1)]
+        if not hit:
+            break
+        place['y'] = max(r['y'] + r['h'] for r in hit) + GAP
+    return place
+
+
 def numbers_of(links):
     """The place of each of these links into one new card among those of its use, from 1: by the order given, and as they
     are written where none is given or two are the same (0, 1, 2 and 1, 1, 1 are both seen)."""
@@ -218,6 +238,32 @@ def rewrite_of(card):
     state = (card.get('settings') or {}).get('enhance')
     job = state.get('job') if isinstance(state, dict) else None
     return 'job:' + job if isinstance(job, str) else None
+
+
+def merged(now, settings):
+    """A card's settings with those named changed; null takes one away."""
+    value = {name: item for name, item in dict(now or {}, **settings).items() if item is not None}
+    if settings.get('aspect', 'input') != 'input' or settings.get('width') or settings.get('height'):
+        value.pop('aspect_free', None)      # a frame named here is chosen (canvas_store._chosen)
+    return value
+
+
+def merged_settings(document, operations):
+    """The operations with every update's settings put into those the card has by then, the operations before it included: one
+    that names a length alone does not take the words away. What is no such update stays as it is, for the store to judge."""
+    found, now = [], {}
+    for operation in operations if isinstance(operations, list) else ():
+        kind, identity = (operation.get('op'), operation.get('id')) if isinstance(operation, dict) else (None, None)
+        card = operation.get('card') if kind == 'add' else None
+        if isinstance(card, dict) and isinstance(card.get('id'), str):
+            now[card['id']] = card.get('settings')
+        fields = operation.get('set') if kind == 'update' and isinstance(identity, str) else None
+        if isinstance(fields, dict) and isinstance(fields.get('settings'), dict):
+            before = now[identity] if identity in now else (document['cards'].get(identity) or {}).get('settings')
+            now[identity] = merged(before if isinstance(before, dict) else None, fields['settings'])
+            operation = dict(operation, set=dict(fields, settings=now[identity]))
+        found.append(operation)
+    return found
 
 
 def by_hand(document, operations):
@@ -467,9 +513,10 @@ class CanvasOps:
 
     def change_worked(self, canvas, base_revision, key, operations, *, by):
         """change() for a request that may be sent again at another revision: the same `key` and operations find their
-        first answer whatever revision either was sent at (follow)."""
+        first answer whatever revision either was sent at (follow). As in update_card, the settings an update names are
+        changed and the card's others stay."""
         stored = self._request_key(key, base_revision, dict(op='change', operations=operations))
-        return self._worked_out(canvas, base_revision, stored, by, lambda document: operations)
+        return self._worked_out(canvas, base_revision, stored, by, lambda document: merged_settings(document, operations))
 
     def follow(self, canvas, base_revision, conflicts, send):
         """send(revision) for a write asked for at `base_revision`, so that several can be under way at once.
@@ -530,7 +577,7 @@ class CanvasOps:
 
         `card` needs a type; an id and a rectangle are made up when it gives none: the place is beside `near`, else
         beside the first card it links from, else beside the last card of `segment`, else beside the newest card,
-        where no card lies. Each link names the other card as `from` or `to`; the new card is the other end. With
+        where no card lies; one that only goes into others stands left of the first of them (place_before). Each link names the other card as `from` or `to`; the new card is the other end. With
         `segment` (a group on the canvas) the card joins that group in the same change."""
         if not isinstance(card, dict):
             raise _invalid('/card', 'a card object')
@@ -563,7 +610,12 @@ class CanvasOps:
                 sources = [link['from'] for link in links if isinstance(link, dict) and isinstance(link.get('from'), str)]
                 members = [c for c in group['cards'] if c in document['cards']] if group else []
                 anchor = near if near is not None else sources[0] if sources else members[-1] if members else None
-                value['rect'] = free_place(document, card_size(value), anchor)
+                into = [link.get('to') for link in links if isinstance(link, dict) and link.get('to') is not None]
+                into = [end.get('card') if isinstance(end, dict) else end for end in into]
+                if not sources and into and isinstance(into[0], str) and into[0] in document['cards'] and near in (None, *into):
+                    value['rect'] = place_before(document, card_size(value), into[0])
+                else:
+                    value['rect'] = free_place(document, card_size(value), anchor)
             operations = [dict(op='add', card=value)]
             for index, link in enumerate(links):
                 operations.append(dict(op='link', link=numbered(self._link(document, link, link_ids[index], f'/links/{index}', new=identity), index)))
@@ -658,17 +710,14 @@ class CanvasOps:
 
     def update_card(self, canvas, base_revision, key, card, fields, *, by):
         """Change fields of one card (title, text, settings, rect, locked, current). The settings named are changed and
-        the card's others stay (null takes one away); the raw update operation replaces them whole."""
+        the card's others stay (null takes one away); an update operation of the page (change) replaces them whole."""
         if not isinstance(fields, dict) or not fields:
             raise _invalid('/set', 'the fields to change: ' + ', '.join(canvas_store.UPDATABLE))
         settings = fields.get('settings')
 
         def build(document):
             now = (document['cards'].get(card) or {}).get('settings') if isinstance(card, str) else None
-            merged = {name: value for name, value in dict(now or {}, **settings).items() if value is not None}
-            if settings.get('aspect', 'input') != 'input' or settings.get('width') or settings.get('height'):
-                merged.pop('aspect_free', None)      # a frame named here is chosen (canvas_store._chosen)
-            return [dict(op='update', id=card, set=dict(fields, settings=merged))]
+            return [dict(op='update', id=card, set=dict(fields, settings=merged(now, settings)))]
         try:
             if not isinstance(settings, dict):
                 return self.change_worked(canvas, base_revision, key, [dict(op='update', id=card, set=fields)], by=by)

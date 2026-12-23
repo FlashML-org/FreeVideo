@@ -337,13 +337,13 @@ export function createUpdateNotice(cn, {asked = false} = {}) {
             text = model === 'switching' || (model && offline)
                 ? t('Switching to the faster model. This page reconnects by itself.', '正在切换到更快的模型，页面会自动恢复。')
                 : model === 'waiting' && launcher?.held ? t('The faster model is ready. The queue is paused; FreeVideo switches to it after you resume the queue and it finishes.', '更快的模型已下载好。队列已暂停，继续队列并全部完成后自动切换。')
-                : model === 'waiting' ? t('The faster model is ready. FreeVideo switches after the current video.', '更快的模型已下载好，当前视频完成后自动切换。')
+                : model === 'waiting' ? t('The faster model is ready. FreeVideo switches when the queue finishes.', '更快的模型已下载好，队列全部完成后自动切换。')
                 : offline || phase === 'restarting' || phase === 'engine'
                 ? t('Restarting FreeVideo to finish the update. The page refreshes by itself.', '正在重启 FreeVideo 完成更新，页面会自动刷新。')
                 : phase === 'downloading' ? t('Downloading the update', '正在下载更新') + percent
                 : phase === 'waiting' && launcher?.waits_for === 'download' ? t('Stopping the model download, then updating. The download goes on afterwards.', '正在停止模型下载，然后更新；更新后接着下载。')
                 : phase === 'waiting' && launcher?.held ? t('The queue is paused. The update installs after you resume it and it finishes.', '队列已暂停，继续并完成后更新。')
-                : phase === 'waiting' ? t('The update installs as soon as the current video finishes.', '当前视频生成完成后会自动更新。')
+                : phase === 'waiting' ? t('The update installs when the queue finishes.', '队列全部完成后会自动更新。')
                 : t('Checking for updates…', '正在检查更新…');
         } else if (phase === 'review') {
             text = t('Confirm the update in the FreeVideo launcher.', '请在 FreeVideo 启动器中确认本次更新。');

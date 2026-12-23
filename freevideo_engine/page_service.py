@@ -170,7 +170,9 @@ class PageHost:
             try:
                 await ws.send_json(dict(type='status', data=dict(status=dict(exec_info=dict(queue_remaining=0)), sid=sid)))
                 async for message in ws:
-                    if message.type == WSMsgType.ERROR:
+                    if message.type == WSMsgType.TEXT and message.data == 'ping':
+                        await ws.send_str('{"type":"pong"}')
+                    elif message.type == WSMsgType.ERROR:
                         break
             finally:
                 if self.sockets.get(sid) is ws:

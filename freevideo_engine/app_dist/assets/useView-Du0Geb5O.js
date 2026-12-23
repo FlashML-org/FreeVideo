@@ -1,0 +1,1 @@
+import{Id as e}from"./opening-CFfdiXbn.js";import{i as t,o as n,r,s as i}from"./hand-DrwJwo3o.js";var a=e();function o(e,o){let s=(0,a.useCallback)(t=>{let r=[e.onLinks(t),e.onCardsChanged(t),n(t)];return()=>r.forEach(e=>e())},[e]);return i(r(o)),JSON.parse((0,a.useSyncExternalStore)(s,()=>JSON.stringify(t(e,e.card(o.id)??o))))}export{o as t};

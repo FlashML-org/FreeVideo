@@ -236,13 +236,18 @@ def main():
 
 
 def suggest_alternatives(error, hardware, options):
-    """Name smaller requests this GPU can run now, or the free VRAM this one needs, when only VRAM refused it.
+    """Name smaller requests this machine can run now, or the free VRAM this one needs, when a smaller one can help.
+
+    That is when only VRAM refused it, or only the RAM its attention outputs and residual are held in, which grows
+    with the size and the length. Any other RAM minimum is the same for every request.
 
     A request with a new prompt is first planned for its text encoder, which
     already applies the video stage's VRAM floor, so that is where most
     refusals happen. Suggestions are planned for the video stage either way.
     """
-    if error.details.get('insufficient') != ['gpu'] or not options.get('canvas'):
+    short = error.details.get('insufficient')
+    staging = short == ['ram'] and error.details.get('ram_requirement') == 'host_staging'
+    if not (short == ['gpu'] or staging) or not options.get('canvas'):
         return
     from .policy import describe_alternatives, describe_free_vram, feasible_alternatives, free_vram_needed
     try:
@@ -254,7 +259,7 @@ def suggest_alternatives(error, hardware, options):
         error.details['alternatives'] = rows
         error.args = (str(error) + '\n' + describe_alternatives(rows),)
     # A reserve the user set, which alone keeps the request out, has its own line in the refusal.
-    if 'gpu_budget_with_automatic_reserve_bytes' in error.details:
+    if staging or 'gpu_budget_with_automatic_reserve_bytes' in error.details:
         return
     try:
         needed = free_vram_needed(hardware, **options)
@@ -673,6 +678,17 @@ def run(args):
         raise
 
 
+def _unaccelerated(cache):
+    """Whether the prepared weights in `cache` are unquantized and say that no LoRA for fewer steps was merged into them.
+    A folder that does not list what was merged (weights.prepare writes only how many) may hold one: False."""
+    try:
+        manifest = json.loads((Path(cache) / 'manifest.json').read_text(encoding='utf-8'))
+        merged = manifest.get('merged_adapters')
+        return manifest.get('precision', 'bf16') == 'bf16' and isinstance(merged, list) and 'turbo' not in merged
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def upscale_factor(args):
     """The two-pass upscale factor a command asked for: 2 (the original half-size first pass) unless given."""
     factor = getattr(args, 'upscale_factor', None)
@@ -809,7 +825,7 @@ def _run(args):
         if original_audio is None or Path(original_audio['path']) != Path(upscale_work['output']):
             raise ValueError("An upscale keeps the video's own sound")
     if requested_steps is not None:
-        validate_steps(requested_steps, refine_steps, two_pass)
+        validate_steps(requested_steps, refine_steps, two_pass, unaccelerated=_unaccelerated(getattr(args, 'cache', None)))
         if requested_steps != 8:
             canvas['steps'] = requested_steps
     if continue_anchor is not None:
@@ -958,7 +974,7 @@ def _run(args):
                        engine=profile['engine'], decoder=profile['decoder'],
                        allocator_config=profile['allocator_config'], policy=profile)
     base_steps = requested_steps if requested_steps is not None else profile['engine'].get('steps', 8)
-    validate_steps(base_steps, refine_steps, two_pass)
+    validate_steps(base_steps, refine_steps, two_pass, unaccelerated=_unaccelerated(args.cache))
     profile['engine']['steps'] = base_steps
     if args.profile and getattr(args, 'step_cache', None):
         profile['engine']['step_cache'] = args.step_cache
@@ -989,7 +1005,7 @@ def _run(args):
         continuation = usable_continuation(continuation, canvas, None if active_loras else manifest, planned)
     if fast_spec is not None and manifest.get('precision') != 'int8':
         raise ValueError('The fastest mode needs the int8 model')
-    if manifest.get('precision') not in ('fp8', 'int8', 'bf16'):  # BF16: the unquantized reference
+    if manifest.get('precision', 'bf16') not in ('fp8', 'int8', 'bf16'):  # weights.prepare names none: unquantized
         raise ValueError('Select the prepared official FP8 or int8 cache')
     destination = args.out.resolve()
     artifacts = destination.with_suffix('.artifacts')
@@ -1076,7 +1092,11 @@ def _run(args):
         from .sleep_guard import awake
         with runtime_lock() as descriptor, awake():
             report['keep_awake'] = keep_awake.record()
-            if active_loras:
+            from . import online_lora_folders
+            if not active_loras:
+                for row in online_lora_folders.tidy(args.cache):
+                    print(json.dumps(row), flush=True)
+            else:
                 lora_request = artifacts / 'lora-request.json'
                 lora_result = artifacts / 'lora-result.json'
                 save(lora_request, {'cache': str(args.cache.resolve()), 'adapters': active_loras, 'result': str(lora_result),
@@ -1087,6 +1107,7 @@ def _run(args):
                 # not that the video model is loading.
                 print(json.dumps(dict(event='lora_prepare_start', **({'tier': 'fast2'} if fast_spec is not None else {}))),
                       flush=True)
+                online_lora_folders.renew(args.cache.resolve().parent)
                 # The fastest level's adapter folder already built: read here, without the child's Torch import.
                 prepared = fast_tier.built(json.loads(lora_request.read_text(encoding='utf-8'))) if fast_spec is not None else None
                 if prepared is not None:
@@ -1836,6 +1857,8 @@ def _run(args):
         receipts = cache_receipts(report)
         if receipts:
             report.setdefault('input_cache', {})['receipts'] = receipts
+        from .speed_record import record
+        record(destination, report)
         diagnostic = write_debug(destination, report)
         if diagnostic:
             report['diagnostic_file'] = diagnostic.name

@@ -149,6 +149,7 @@ const ICON = {
     close: '<path d="m4.5 4.5 7 7m0-7-7 7"/>',
     external: '<path d="M6.5 3.5h-3v9h9v-3M9 2.5h4.5V7M13.5 2.5 7.5 8.5"/>',
     lock: '<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>',
+    globe: '<circle cx="8" cy="8" r="5.7"/><path d="M2.3 8h11.4M8 2.3c1.6 1.6 2.3 3.5 2.3 5.7S9.6 12.1 8 13.7C6.4 12.1 5.7 10.2 5.7 8S6.4 3.9 8 2.3Z"/>',
 };
 const glyph = (name, cls = 'fv-report-tip-glyph') => {
     const span = el('span', cls); span.setAttribute('aria-hidden', 'true');
@@ -223,7 +224,7 @@ export function showReportTip(bar, anchor, t, {mode = 'invite', submit, onHide =
     const text = el('div', 'fv-report-tip-text');
     const title = el('strong', 'fv-report-tip-title');
     const lead = el('p', 'fv-report-tip-lead');
-    const note = el('small', 'fv-report-tip-note');
+    const note = el('small', 'fv-report-tip-note'), seen = el('small', 'fv-report-tip-note');
     // `fv-actions` lends the row the result bar's button styles.
     const row = el('div', 'fv-report-tip-actions fv-actions');
     const close = el('button', 'fv-report-tip-close'); close.type = 'button'; close.setAttribute('aria-label', t('Close', '关闭'));
@@ -254,7 +255,7 @@ export function showReportTip(bar, anchor, t, {mode = 'invite', submit, onHide =
                 '请将下载的诊断报告拖入「诊断报告」，再点击 Submit new issue。')));
         const link = el('a', null, t("Page didn't open? Open the feedback page", '页面没有打开？点此前往反馈页面'));
         link.href = address; link.target = '_blank'; link.rel = 'noopener';
-        note.replaceChildren(link);
+        note.replaceChildren(link); seen.remove();
         const done = el('button', 'fv-action fv-action-secondary', t('Done', '完成')); done.type = 'button';
         done.onclick = leave;
         row.replaceChildren(done);
@@ -297,8 +298,9 @@ export function showReportTip(bar, anchor, t, {mode = 'invite', submit, onHide =
         '我们会针对你的设备专门优化，也能帮助其他用户。')));
     // A downloaded report: the dialog under it already ends with the ask to send it (s9-01e frame), so the card has no lead of its own.
     lead.hidden = mode === 'downloaded' && !leadText;
-    note.append(glyph('lock', 'fv-report-tip-lock'), t('Hardware, settings and timings only. No prompts, images or videos.',
-        '仅包含硬件信息、生成参数和耗时，不含提示词、参考图或视频。'));
+    note.append(glyph('lock', 'fv-report-tip-lock'), t('Hardware, settings, timings, errors and the last part of the run log. Prompts, file paths and keys are removed automatically; no images or videos.',
+        '包含硬件、设置、耗时、错误信息和末段运行日志。提示词、文件路径和密钥会自动去掉，不含图片和视频。'));
+    seen.append(glyph('globe', 'fv-report-tip-lock'), t('Once submitted on GitHub, anyone can see it.', '提交到 GitHub 后，任何人都能看到。'));
     const send = el('button', 'fv-action fv-action-primary'); send.type = 'button';
     const sendText = el('span', null, t('Submit feedback', '前往反馈页面提交'));
     send.append(sendText, glyph('external'));
@@ -313,7 +315,7 @@ export function showReportTip(bar, anchor, t, {mode = 'invite', submit, onHide =
         }
     };
     row.append(send);
-    text.append(title, lead, note);
+    text.append(title, lead, note, seen);
     card.append(mark, text, row, close);
     tip.append(card);
     tip.addEventListener('keydown', event => {

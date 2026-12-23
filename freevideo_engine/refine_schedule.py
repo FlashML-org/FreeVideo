@@ -62,7 +62,7 @@ def modulation(engine, schedule):
     times = timesteps(device, task, schedule)
     cursor = ScheduleCursor(times)
     fetch = getattr(engine, 'fetch_tables', True)
-    cache = TableCache(engine.cache, manifest['source_id'], 3, task=task,
+    cache = TableCache(engine.model_folder, manifest['source_id'], 3, task=task,
         manifest=manifest, timesteps=times, channels=model.config.hidden_size, device='cpu', fetch=fetch)
     originals = []
     started, hits = time.perf_counter(), 0
@@ -79,9 +79,9 @@ def modulation(engine, schedule):
                     if embeddings is None:
                         embeddings = [model.time_embedder(model.time_proj(t).to(
                             model.time_embedder.linear_1.weight.dtype)) for t in times]
-                    path = Path(engine.cache) / f'adaln/{index:02d}.safetensors'
+                    path = Path(engine.model_folder) / f'adaln/{index:02d}.safetensors'
                     if not path.is_file():
-                        restore_projections(engine.cache, manifest)
+                        restore_projections(engine.model_folder, manifest)
                     prefix = f'transformer_blocks.{index}.adaln_proj.'
                     from .runtime import _load_safetensors
                     state = {k.removeprefix(prefix): v.to(device) for k, v in _load_safetensors(path).items()}

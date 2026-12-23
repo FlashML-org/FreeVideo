@@ -20,6 +20,7 @@ import io
 import json
 from pathlib import Path
 import threading
+from ..picture_open import open_picture
 
 WEIGHTS = Path(__file__).with_name('face_box_weights.json')
 WEIGHTS_BYTES = 405729
@@ -222,7 +223,7 @@ def detect(path):
     global _model
     from PIL import Image, ImageOps
     try:
-        with Image.open(path) as opened:
+        with open_picture(path) as opened:
             if opened.width * opened.height > MAX_PIXELS:
                 raise ValueError('invalid_media')
             image = ImageOps.exif_transpose(opened).convert('RGB')

@@ -64,6 +64,15 @@ def save(path, value, *, staging=None, plain_paths=True, durable=False):
             time.sleep(.1 * (attempt + 1))
 
 
+def replace_bytes(path, data, *, temporary):
+    """Put `data` in place of `path` by way of `temporary` beside it; a power loss leaves the former file or this one."""
+    with open(temporary, 'wb') as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, path)
+
+
 class Memory(ctypes.Structure):
     _fields_ = [('total', ctypes.c_ulonglong), ('free', ctypes.c_ulonglong),
                ('used', ctypes.c_ulonglong)]

@@ -298,10 +298,11 @@ def _location(value):
         return value
 
 
-def _open(url, opener=None, resolver=None, check=None, track=None):
+def _open(url, opener=None, resolver=None, check=None, track=None, *, headers=None, ok=(200,)):
     """The answer of the server for a link, following redirects one at a time and checking each hop. Returns
     (response, connection, final url). `check` raises InterruptedError when stop was pressed (before and after each hop);
-    `track` is told each connection so the stop key can end it."""
+    `track` is told each connection so the stop key can end it. `headers(host)`: what else to send to that hop's host, asked
+    again at every hop, so that what is meant for one host never reaches another. `ok`: the answers that are taken."""
     opener, resolver = opener or connection, resolver or resolve
     check = check or (lambda: None)
     for _ in range(REDIRECTS + 1):
@@ -313,7 +314,8 @@ def _open(url, opener=None, resolver=None, check=None, track=None):
         if track is not None:
             track(link)
         try:
-            link.request('GET', _target(parts), headers={'User-Agent': 'FreeVideo', 'Accept': '*/*', 'Accept-Encoding': 'identity'})
+            more = headers(parts.hostname.lower()) if headers else {}
+            link.request('GET', _target(parts), headers={'User-Agent': 'FreeVideo', 'Accept': '*/*', 'Accept-Encoding': 'identity', **more})
             response = link.getresponse()
         except (OSError, http.client.HTTPException) as error:
             link.close()
@@ -333,7 +335,7 @@ def _open(url, opener=None, resolver=None, check=None, track=None):
                 raise AddError('connection')
             url = urljoin(url, _location(where))
             continue
-        if response.status != 200:
+        if response.status not in ok:
             status = response.status
             response.close()
             link.close()

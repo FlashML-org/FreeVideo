@@ -116,15 +116,15 @@ const INPUT_WORDS = [
     ['seconds', ['Duration (s)', '时长（秒）']],
     ['seed', ['Seed', '种子']],
     ['force_regenerate', ['Force regeneration', '重新生成'], ['Generate again even when an identical completed video is saved locally.', '跳过已保存结果的缓存。']],
-    ['preview', ['Preview first', '先出预览'], ['Part of the faster second pass: pause after the half-resolution first pass and save it as a preview. Run the second pass from the result when it looks right; it continues from the same latents.', '先出低分辨率预览，满意后在结果里点“继续第二遍”，成片与直接生成一致。']],
-    ['refine_from', ['Second pass of preview', '继续第二遍'], ["Set by the Run second pass button: the preview video to continue. The second pass uses the preview's own prompt, seed, size and inputs.", '从这个预览继续生成全分辨率视频。']],
+    ['preview', ['Preview first', '先出预览'], ['Part of the faster second pass: pause after the half-resolution first pass and save it as a preview. Run the second pass from the result when it looks right; it continues from the same latents.', '先出低分辨率预览，满意后在结果里点“继续二采”，成片与直接生成一致。']],
+    ['refine_from', ['Second pass of preview', '继续二采'], ["Set by the Run second pass button: the preview video to continue. The second pass uses the preview's own prompt, seed, size and inputs.", '从这个预览继续生成全分辨率视频。']],
     ['continue_from', ['Extend from video', '接着生成']],
     ['frames', ['Total frames', '帧数']],
     ['first_frame_reference', ['First-frame reference', '首帧参考'], ['Reduces drift.', '减小漂移']],
     ['voice_reference', ['Voice reference', '声音参考'], ['Keeps the opening voice consistent in extended dialogue.', '接着生成对白时，沿用原视频开头的声音，让前后声音一致。']],
     ['hide_tail', ['Hide dialogue tail', '隐藏对白尾段'], ['Generates and discards 17 extra frames to keep dialogue moving between parts.', '多生成 17 帧后丢弃，让对白在前后两段之间连贯。']],
     ['step_cache', ['Step cache', '步间缓存'], ['Reuses work between similar sampling steps to finish sooner, with a small change to the result.', '复用相近采样步之间的计算，更快完成，结果会有细微变化。']],
-    ['upscale_factor', ['Upscale factor', '放大倍数'], ['Second pass only: a smaller factor starts from a larger first pass, for more detail and a longer run.', '第二遍时成片相对第一遍的放大倍数。']],
+    ['upscale_factor', ['Upscale factor', '放大倍数'], ['Second pass only: a smaller factor starts from a larger first pass, for more detail and a longer run.', '二采时成片相对一采的放大倍数。']],
     ['allow_empty_prompt', ['Allow empty prompt', '允许空提示词'], ['Generates from an empty prompt instead of asking for one.', '提示词为空时直接生成，不再提示。']],
 ];
 const ENGLISH = LANGUAGE === 'en' && !cn;
@@ -384,6 +384,13 @@ function mediaPanel(node, mount = null) {
     const paintUseNote = box => { box.textContent = useNote.value; box.classList.toggle('fv-error', useNote.error); box.hidden = false; };
     const clearUseNote = () => { useNote = null; for (const box of cards.querySelectorAll('.fv-audio-use-note')) box.hidden = true; };
     window.addEventListener('freevideo-audio-blocked', clearUseNote);
+    // The sound the node's own "Audio use" is about with nothing connected: the only one in the panel. The engine uses the same rule.
+    const nodeAudioUse = () => node.widgets?.find(w => w.name === 'audio_use');
+    const byNode = rows => {
+        const sounds = rows.filter(row => row.enabled !== false && mediaKind(row.file) === 'audio');
+        return nodeAudioUse()?.value === AUDIO_USE.original && node.inputs?.find(i => i.name === 'reference_audio')?.link == null
+            && sounds.length === 1 && !usesOriginal(sounds[0]) ? sounds[0] : null;
+    };
     // Reference | Use as is: the choice is checked against the file before it is kept.
     function useSwitch(row) {
         const say = (value, error = false) => {
@@ -391,11 +398,11 @@ function mediaPanel(node, mount = null) {
             const box = [...cards.querySelectorAll('.fv-audio-use-note')].find(b => b.dataset.file === row.file); // the card may have been drawn again since the click
             if (box) { paintUseNote(box); box.scrollIntoView({block: 'nearest'}); }
         };
-        const group = createUseSwitch({t: text, use: usesOriginal(row) ? AUDIO_USE.original : AUDIO_USE.reference, onPick: async value => {
+        const group = createUseSwitch({t: text, use: usesOriginal(row) || byNode(read())?.file === row.file && row.enabled !== false ? AUDIO_USE.original : AUDIO_USE.reference, onPick: async value => {
             const current = read(), at = current.findIndex(r => r.file === row.file);
             if (at < 0) return;
             clearUseNote();
-            if (value === AUDIO_USE.reference) { const {use: _use, range: _range, ...rest} = current[at]; current[at] = rest; update(current); return; }
+            if (value === AUDIO_USE.reference) { if (byNode(current)?.file === row.file) nodeAudioUse().value = AUDIO_USE.reference; const {use: _use, range: _range, ...rest} = current[at]; current[at] = rest; update(current); return; }
             if (current.some((other, i) => i !== at && other.enabled !== false && usesOriginal(other))) { message(multipleText(text), true); return; }
             // A continued video cannot be lifted from here: say why. A preview is turned off once the clip passes its check.
             if (stuckText(text)) { say(stuckText(text), true); return; }
@@ -466,8 +473,8 @@ function mediaPanel(node, mount = null) {
             setTip(chip, {name: source?.title || source?.type || label}); connections.append(chip);
         }
         const middleProblem = middleNotice(active, {first, last, references: refs, seconds: videoSeconds()}, text);
-        const audioUnlinked = node.widgets?.find(w => w.name === 'audio_use')?.value === 'original' && !linked('reference_audio') && !active.some(usesOriginal);
-        // With an audio card in the panel, "use as is" is chosen on that card.
+        const audioUnlinked = node.widgets?.find(w => w.name === 'audio_use')?.value === 'original' && !linked('reference_audio') && !active.some(usesOriginal) && !byNode(active);
+        // With several, "use as is" is chosen on one of the cards.
         const audioHint = !audioUnlinked ? '' : active.some(row => mediaKind(row.file) === 'audio')
             ? text('Choose "Use as is" on the audio card, or set "Audio use" to "reference", before generating.', '请在音频卡片上选“原样使用”，或把“音频用途”改为“参考”后再生成。')
             : text('Connect audio to "Reference audio", or set "Audio use" to "reference", before generating.', '请连接“参考音频”，或把“音频用途”改为“参考”后再生成。');
@@ -1105,16 +1112,16 @@ app.registerExtension({
                 }
                 const quality = this.widgets?.find(w => w.name === 'two_pass');
                 if (quality) {
-                    quality.label = text('Faster second pass', '第二遍加速');
+                    quality.label = text('Faster second pass', '二采加速');
                     quality.tooltip = text('Usually faster: generates at a lower resolution, then upscales and refines.', '通常更快：先用低分辨率生成，再放大细化。');
                 }
                 // The same names as the creation panel's Advanced tray.
-                for (const [name, ...words] of [['base_steps', 'First-pass steps', '第一遍步数'], ['refine_steps', 'Second-pass steps', '第二遍步数']]) {
+                for (const [name, ...words] of [['base_steps', 'First-pass steps', '一采步数'], ['refine_steps', 'Second-pass steps', '二采步数']]) {
                     const steps = this.widgets?.find(w => w.name === name);
                     if (steps) {
                         steps.label = text(...words);
                         steps.tooltip = text('Changing steps may lower quality. Default: 8 first-pass and 3 second-pass steps. With other first-pass steps the video is made in one pass. Second-pass steps other than 3 must be fewer than first-pass steps.',
-                            '改步数可能降低质量。默认第一遍 8 步、第二遍 3 步；第一遍不是 8 步时只生成一遍；第二遍步数不是 3 时需少于第一遍步数。');
+                            '改步数可能降低质量。默认一采 8 步、二采 3 步；一采不是 8 步时只生成一遍；二采步数不是 3 时需少于一采步数。');
                     }
                 }
                 if (!ENGLISH) for (const [name, label, tooltip] of INPUT_WORDS) {

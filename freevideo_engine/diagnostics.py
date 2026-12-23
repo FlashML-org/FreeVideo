@@ -295,8 +295,10 @@ class Redactor:
         value = LORA_IN_FOLDER.sub(r'\1<LoRA>\2', value)
         for name in sorted(self.files, key=len, reverse=True):
             value = value.replace(name, long_paths.media_name(name) if name in self.files and name[-1:] != '\\' else name)
-        for prompt in sorted(self.prompts, key=len, reverse=True):
+        forms = sorted({form for prompt in self.prompts for form in self._written(prompt)}, key=len, reverse=True)
+        for prompt in forms:
             value = self._hide_prompt(value, prompt)
+        value = self._hide_pieces(value, forms)
         for name in sorted(self.names, key=len, reverse=True):
             value = self._hide_name(value, name, engine)
         for secret in sorted(self.secrets, key=len, reverse=True):
@@ -324,6 +326,51 @@ class Redactor:
         value = ABSOLUTE_PATH.sub(self._path_match, value)
         # A picture, clip or sound a person named: its kind and the reason stay, the name does not.
         return long_paths.media_names_removed(value)
+
+    @staticmethod
+    def _written(prompt):
+        """The prompt as it is, and as a quoted value in an error or a JSON line shows it: a line break as \\n, a quote
+        with a backslash, letters outside ASCII as they are or as \\u codes."""
+        return {prompt, repr(prompt)[1:-1], json.dumps(prompt)[1:-1], json.dumps(prompt, ensure_ascii=False)[1:-1]}
+
+    @staticmethod
+    def _hide_pieces(value, prompts, label='<PROMPT REMOVED>'):
+        """Remove what is left of a prompt that is not there whole: its lines written one by one, only its beginning, or
+        what the cut of a long log left of it. A piece counts from about 25 characters on, from about 10 in a script
+        without word boundaries; fewer may be anybody's words."""
+        gone = bytearray(len(value))     # over all ways a prompt is written: where one stops, another may go on
+        for prompt in prompts:
+            size, step = (48, 12) if '\\u' in prompt else (8, 2) if NO_WORD_BOUNDARY.search(prompt) else (20, 5)
+            if len(value) < size:
+                continue
+            # Most of a report's values are short: see from their side whether anything can be found at all.
+            if len(value) < len(prompt) and not any(value[at:at + size] in prompt for at in range(len(value) - size + 1)):
+                continue
+            seen, mine = set(), None
+            for start in range(0, len(prompt) - size + 1, step):
+                piece = prompt[start:start + size]
+                if piece in seen or not any(ch.isalnum() for ch in piece):
+                    continue
+                seen.add(piece)
+                at = value.find(piece)
+                while at >= 0:
+                    mine = mine or bytearray(len(value))
+                    if mine[at] and mine[at + size - 1]:      # found from an earlier piece: go on behind it
+                        after = mine.find(0, at)
+                    else:
+                        first, after, left, right = at, at + size, start, start + size
+                        while first and left and value[first - 1] == prompt[left - 1]:
+                            first, left = first - 1, left - 1
+                        while after < len(value) and right < len(prompt) and value[after] == prompt[right]:
+                            after, right = after + 1, right + 1
+                        mine[first:after] = gone[first:after] = b'\1' * (after - first)
+                    at = value.find(piece, after) if after > 0 else -1
+        kept, at = [], 0
+        while (first := gone.find(1, at)) >= 0:
+            after = gone.find(0, first)
+            kept += value[at:first], label
+            at = after if after >= 0 else len(value)
+        return ''.join(kept) + value[at:] if kept else value
 
     @staticmethod
     def _hide_prompt(value, prompt, label='<PROMPT REMOVED>'):

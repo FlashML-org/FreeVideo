@@ -21,8 +21,51 @@ COMPONENT_NAMES = ('Video ', 'Text ', 'Sampling ', 'Image ', 'Model', 'Runtime c
 RUNTIME_NAME = 'Runtime components'
 
 
+class DownloadTotal:
+    """The whole model download from the per-file counters (model_status.ModelProgress): bytes here of all that has to be
+    fetched, where the last file comes from, and the time left once the speed is known. `progress` counts one file only."""
+    WINDOW_SECONDS, KNOWN_SECONDS, QUIET_SECONDS = 60., 8., 15.
+
+    def __init__(self):
+        self.done = self.total = 0
+        self.source = ''
+        self.moves = []        # (when, seconds since the last count, bytes since then)
+        self.counted_at = self.moved_at = None
+
+    def update(self, groups, source, now):
+        done = sum(group.get('downloaded_bytes') or 0 for group in groups)
+        total = sum(group.get('download_bytes') or 0 for group in groups)
+        self.source = source or self.source
+        if total != self.total or done < self.done:
+            self.moves = []    # another plan, or a file that begins again
+        elif done > self.done and self.counted_at is not None and now > self.counted_at:
+            self.moves.append((now, now - self.counted_at, done - self.done))
+        if done != self.done:
+            self.moved_at = now
+        self.done, self.total, self.counted_at = min(done, total), total, now if done != self.done or not self.moves else self.counted_at
+
+    def remaining(self, now):
+        """Seconds left, or None while the speed is not known: at the start, and while nothing arrives."""
+        moves = [move for move in self.moves if now - move[0] <= self.WINDOW_SECONDS]
+        if not moves or now - self.moved_at > self.QUIET_SECONDS or self.done >= self.total:
+            return None
+        # A file that goes on from the part already on the disk counts that part at once: no speed of the network's.
+        speeds = sorted(size / seconds for _, seconds, size in moves)
+        usual = [move for move in moves if move[2] / move[1] <= 10 * speeds[len(speeds) // 2]]
+        seconds = sum(move[1] for move in usual)
+        if seconds < self.KNOWN_SECONDS:
+            return None
+        return (self.total - self.done) * seconds / sum(move[2] for move in usual)
+
+    def view(self, now):
+        if not self.total:
+            return None
+        return dict(done=self.done, total=self.total, remaining_seconds=self.remaining(now), source=self.source)
+
+
 class ProgressState:
     def __init__(self):
+        self.download = DownloadTotal()
         self.phase = {}
         self.tasks = {}
         self.last = {}
@@ -36,6 +79,7 @@ class ProgressState:
         event = dict(event)
         if event.get('kind') == 'models':
             self.model_groups = event.get('groups', [])
+            self.download.update(self.model_groups, event.get('source'), now)
             return
         if event.get('kind') == 'phase':
             # A parallel compiler re-sends the running phase with a larger count
@@ -93,7 +137,8 @@ class ProgressState:
             # retained so clearing it restores the current operation immediately.
             current = dict(current, label=current.get('label') or notice['label'],
                            detail=notice['detail'], activity='', name='', notice=True)
-        return dict(phase_progress=dict(self.phase), active_tasks=active, progress=current, model_groups=self.model_groups)
+        return dict(phase_progress=dict(self.phase), active_tasks=active, progress=current, model_groups=self.model_groups,
+                    download=self.download.view(now))
 
     @staticmethod
     def _view(row, now):

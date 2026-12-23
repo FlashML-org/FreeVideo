@@ -296,15 +296,17 @@ def run_sweep(*, input_root, output_root=None, user_root=None, queue=None, extra
               canvas=None):
     """One scan of earlier files; nothing is removed when any record cannot be read."""
     from . import private_store
+    _release_waiting(dict(input_root=input_root, output_root=output_root, user_root=user_root, queue=queue, extra=extra,
+                          roots=roots, canvas=canvas), root=root)
     since = private_store.mark()
     try:
         referenced = scan(output_root=output_root, user_root=user_root, queue=queue, extra=extra, roots=roots, canvas=canvas)
+        summary = private_store.sweep(input_root, referenced, root=root, now=now, released=released(output_root),
+                                      since=since)
     except OSError as error:
         logging.warning('[FreeVideo] Private file cleanup skipped: a record could not be read (%s).',
                         type(error).__name__)
         return None
-    summary = private_store.sweep(input_root, referenced, root=root, now=now, released=released(output_root),
-                                  since=since)
     # A prompt a deleted creation had and that could not yet be taken out of the histories kept for the page.
     if root is None:
         private_store.retry_forget(now=now)
@@ -788,33 +790,54 @@ def hold(owner_id, values=(), *, receipts=(), input_root=None):
 
 def release_owner(owner_id, context=None, *, input_root=None):
     """The user deleted what ``owner_id`` made: remove the input files and cached encodings only it used. A file any
-    record, queued job or open page still names stays. When a record cannot be read nothing is released."""
+    record, queued job or open page still names stays. When a record cannot be read nothing is released now, and the next
+    cleanup tries again."""
     from . import private_store
-    from .paths import data_root
     try:
-        held = private_store.owner(owner_id)
-        if not held['refs'] and not held['derived']:
-            return None
-        context = dict(context if context is not None else default_context())
-        if input_root is not None:
-            context['input_root'] = input_root
-        since = private_store.mark()
         try:
-            # Records and pages only: release itself leaves what another owner holds, and this owner is the one going.
-            keep = scan(output_root=context.get('output_root'), user_root=context.get('user_root'),
-                        queue=context.get('queue'), extra=context.get('extra', ()), roots=context.get('roots', ()),
-                        canvas=context.get('canvas'))
-            keep |= private_store.pinned()
-        except OSError:
-            logging.warning('[FreeVideo] Kept the files of a deleted work: a record could not be read.')
-            return None
-        released = private_store.release(owner_id, input_root=context['input_root'], cache_root=data_root() / 'input-cache',
-                                         keep=keep, since=since)
-        scrub_draft(context.get('user_root'), context['input_root'])
-        return released
+            context = dict(context if context is not None else default_context())
+            if input_root is not None:
+                context['input_root'] = input_root
+            return _release(owner_id, context)
+        except OSError as error:
+            logging.warning('[FreeVideo] Kept the files of a deleted work until the next cleanup: a record could not be read (%s).',
+                            type(error).__name__)
+            private_store.release_later(owner_id)
     except Exception:
         logging.warning('[FreeVideo] Could not release what a deleted work held.', exc_info=True)
+    return None
+
+
+def _release(owner_id, context, *, root=None):
+    from . import private_store
+    from .paths import data_root
+    held = private_store.owner(owner_id, root=root, strict=True)
+    if not held['refs'] and not held['derived']:
         return None
+    since = private_store.mark()
+    # Records and pages only: release itself leaves what another owner holds, and this owner is the one going.
+    keep = scan(output_root=context.get('output_root'), user_root=context.get('user_root'),
+                queue=context.get('queue'), extra=context.get('extra', ()), roots=context.get('roots', ()),
+                canvas=context.get('canvas'))
+    keep |= private_store.pinned(root=root)
+    released = private_store.release(owner_id, input_root=context['input_root'], cache_root=data_root() / 'input-cache',
+                                     keep=keep, since=since, root=root)
+    scrub_draft(context.get('user_root'), context['input_root'])
+    return released
+
+
+def _release_waiting(context, *, root=None):
+    """The works deleted while a record could not be read: what only they used goes now."""
+    from . import private_store
+    try:
+        for owner_id in private_store.release_pending(root=root):
+            try:
+                _release(owner_id, context, root=root)
+            except Exception as error:      # this one waits on; the others, and the cleanup itself, go on
+                logging.warning('[FreeVideo] Files of a deleted work still wait for a cleanup (%s).', type(error).__name__)
+        private_store.release_pending(root=root)            # those released are off the list
+    except OSError as error:
+        logging.warning('[FreeVideo] The deleted works that wait could not be read (%s).', type(error).__name__)
 
 
 def default_context():

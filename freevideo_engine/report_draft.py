@@ -80,8 +80,8 @@ def _block(row, t, kinds, other):
     passes = [(item.get('timing') or {}).get('sample_seconds') for item in row.get('sampling_passes') or []]
     timed = [(t('encoding {seconds} s', '编码 {seconds} 秒', dict(seconds='{}')), stages.get('text_encoding'))]
     if len(passes) > 1 and passes[0] is not None:
-        timed.append((t('first pass {seconds} s', '第一遍 {seconds} 秒', dict(seconds='{}')), passes[0]))
-        timed.append((t('second pass {seconds} s', '第二遍 {seconds} 秒', dict(seconds='{}')), passes[1]))
+        timed.append((t('first pass {seconds} s', '一采 {seconds} 秒', dict(seconds='{}')), passes[0]))
+        timed.append((t('second pass {seconds} s', '二采 {seconds} 秒', dict(seconds='{}')), passes[1]))
     else:
         alone = passes[0] if len(passes) == 1 and passes[0] is not None else stages.get('sampling')
         timed.append((t('sampling {seconds} s', '采样 {seconds} 秒', dict(seconds='{}')), alone))

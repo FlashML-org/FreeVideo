@@ -341,6 +341,7 @@ class LogProgress:
         self.model_backend = ''
         self.parallel_tasks = {}
         self.model_groups = None
+        self.download_source = ''   # the source id of the last model file asked for
         # Ninja runs several times during one build, each with its own count.
         self.compile_last, self.compile_runs = (0, 0), 0
 
@@ -545,6 +546,7 @@ class LogProgress:
                                       'assemble_model': 'Assemble downloaded parts · '}[kind] + model_download_name(event['file']))
             elif kind == 'network' and event.get('category') in ('models', 'vdn-models', 'edge-models', 'encoder-models') and event.get('action') == 'attempt':
                 self.model_backend = ''
+                self.download_source = event['source']
                 self.model_source = {'modelscope': 'ModelScope', 'official': 'Hugging Face',
                                      'hf-mirror': 'HF Mirror', 'user': 'Custom source'}.get(event['source'], 'Model source')
                 update(done=0, total=0, scope='connecting-' + self.model_source, unit='bytes',
@@ -557,7 +559,7 @@ class LogProgress:
                 update(done=0,total=0,rate=None,scope='switching',unit='bytes',
                        detail='Switching current download to '+event.get('source','')+' · '+event.get('file',''))
             elif kind == 'network' and event.get('action') == 'manual-switch':
-                self.model_source=event.get('source','')
+                self.model_source=self.download_source=event.get('source','')
                 self.model_backend=''
                 detail='Switched current download to '+self.model_source
                 if event.get('retained_unmapped_bytes'):

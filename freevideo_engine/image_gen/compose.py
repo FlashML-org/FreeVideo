@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PIL import Image
 from .staging import position_prompt, scene_prompt
+from ..picture_open import open_picture
 
 MAX_PEOPLE = 3  # the model takes 4 pictures: the people (or none) plus the layout or the scene
 TOLERANCE = 9
@@ -113,7 +114,7 @@ def build(value, input_directory):
                 or path.resolve().parent != (directory / folder if folder else directory):
             raise ValueError('invalid_media')
         try:
-            with Image.open(path) as image:
+            with open_picture(path) as image:
                 return image.convert('RGBA')
         except OSError:
             raise ValueError('invalid_media') from None

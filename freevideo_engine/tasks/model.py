@@ -141,6 +141,20 @@ def to_job(document):
     return body, client_id
 
 
+def no_local_files(value, field='/params'):
+    """Refuse a request that names a file by its place on this computer ({"path": ...}). The job store takes those from an assistant
+    running here; a page may be open on another device, and names uploads, saved works and earlier jobs only."""
+    if isinstance(value, dict):
+        if 'path' in value:
+            raise TaskError('invalid_request', 'A file is named by its upload, its saved video or its job, not by a path', field + '/path')
+        for name, one in value.items():
+            if name not in ('metadata', 'edit'):      # a note kept as it is, and an editor's drawing: neither names a file by its place
+                no_local_files(one, '%s/%s' % (field, name))
+    elif isinstance(value, list):
+        for index, one in enumerate(value):
+            no_local_files(one, '%s/%d' % (field, index))
+
+
 def task_kind(row):
     if row.get('kind') == 'generate':
         spec = row.get('spec') or {}

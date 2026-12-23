@@ -11,6 +11,7 @@ from . import restore
 from .canvas_box import card_size
 from .canvas_store import COORDINATE, MAX_SAMPLE, NATURAL_MAX   # the largest range end and card.natural side the store keeps
 from .agent import spec_comfy
+from .picture_open import open_picture
 
 PREFIX = '/freevideo/canvas/v1/legacy'
 # The gap of the canvas's own automatic layout. Each card is placed and stored at the size the page draws it
@@ -41,8 +42,7 @@ def pixel_size(path):
     kind = _kind(str(path))
     try:
         if kind == 'image':
-            from PIL import Image
-            with Image.open(path) as picture:   # reads the header; the pixels are never decoded
+            with open_picture(path) as picture:   # reads the header; the pixels are never decoded
                 width, height = picture.size
                 # A camera's turn (EXIF orientation 5 to 8) is applied by the page as by the browser: sides swap.
                 if picture.getexif().get(0x0112) in (5, 6, 7, 8):

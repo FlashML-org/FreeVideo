@@ -18,6 +18,7 @@ import time
 MARK = '.FreeVideo-update-'
 BACKUP = '.FreeVideo-backup-'  # the name older versions used, still cleaned up
 BACKUPS = '.FreeVideo-backup.noindex'  # Spotlight and Launchpad skip folders ending in .noindex
+KEPT = '.FreeVideo-earlier.noindex'  # the app the last swap replaced, for going back (update_rollback)
 MARGIN_BYTES = 256 * 2**20
 HDIUTIL, DITTO, CODESIGN, XATTR = '/usr/bin/hdiutil', '/usr/bin/ditto', '/usr/bin/codesign', '/usr/bin/xattr'
 
@@ -72,7 +73,7 @@ if [ "$stable" -lt "$stable_need" ] && alive; then stable=0; seen=1; watch; fi
 if [ "$stable" -lt "$stable_need" ]; then
     note "the new app did not stay open"; /bin/mv "$app" "$staged" && restore; exit 1
 fi
-# The old app stays until the new launcher has run well; it removes it (settle).
+# The old app stays until the new launcher has run well; it keeps that one apart for going back (settle).
 '''
 
 _LOG = logging.getLogger(__name__)
@@ -128,10 +129,46 @@ def clear_stale(app):
 
 
 def settle(app):
-    """Remove the old versions kept beside a running app; called once it has run well."""
+    """Called once a running app has run well: of the versions its swaps set aside the last one is kept for going back,
+    while the disk has room; the others go."""
+    from .disk_space import free_bytes
+    from .update_rollback import EARLIER_ROOM
     for entry in app.parent.glob(BACKUP + '*.app'):
         shutil.rmtree(entry, ignore_errors=True)
-    shutil.rmtree(app.parent / BACKUPS, ignore_errors=True)
+    aside, kept = app.parent / BACKUPS, app.parent / KEPT
+    try:
+        if free_bytes(app.parent) < EARLIER_ROOM:
+            shutil.rmtree(kept, ignore_errors=True)
+        else:
+            swaps = sorted((copy for copy in aside.glob('*/' + app.name) if (copy / 'Contents/Info.plist').is_file()),
+                           key=lambda copy: (len(copy.parent.name), copy.parent.name))      # named by the second
+            if swaps:
+                place = kept / swaps[-1].parent.name
+                place.mkdir(parents=True, exist_ok=True)
+                os.replace(swaps[-1], place / app.name)
+                for other in kept.iterdir():
+                    if other != place:
+                        shutil.rmtree(other, ignore_errors=True)
+    except OSError:
+        _LOG.info('The earlier app could not be kept for going back', exc_info=True)
+    shutil.rmtree(aside, ignore_errors=True)
+
+
+def kept_copy(executable, size, mtime_ns, *, waiting=False):
+    """The app set aside that ran as `executable`, told by the size and time of that file; None when it is not here.
+    `waiting`: one a swap has just set aside, before settle() keeps it for going back."""
+    executable = Path(executable)
+    app = next((parent for parent in executable.parents if parent.suffix == '.app'), None)
+    if app is None:
+        return None
+    for copy in (app.parent / (BACKUPS if waiting else KEPT)).glob('*/' + app.name):
+        try:
+            found = (copy / executable.relative_to(app)).stat()
+        except OSError:
+            continue
+        if (found.st_size, found.st_mtime_ns) == (size, mtime_ns):
+            return copy
+    return None
 
 
 def prepare(dmg, app, directory, *, run=subprocess.run):

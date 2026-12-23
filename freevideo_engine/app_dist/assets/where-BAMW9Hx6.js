@@ -1,1 +1,0 @@
-export{ji as goTo,Mi as placeOf,Ni as placeWord}from"./opening-5dIFt718.js";

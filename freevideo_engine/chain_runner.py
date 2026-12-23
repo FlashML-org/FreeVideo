@@ -822,7 +822,10 @@ class ChainRunner:
             record['last_heartbeat_at'] = self.wall()
             if block['state'] != 'running':
                 self._start(block)
-                self._save(record)
+                try:
+                    self._save(record)
+                except OSError:         # the part runs all the same; its next change writes it
+                    logging.warning('[FreeVideo] The start of a part could not be recorded', exc_info=True)
             value = dict(id=record['id'], block=block['id'], part=block['part'], index=block['index'],
                          count=len(record['blocks']), after=deepcopy(block['after']), before=deepcopy(block['before']),
                          context=block['context'], sources=self._sources(record, block))
@@ -1102,20 +1105,31 @@ class ChainRunner:
             elif (prompt_id is None and split is not None and split['state'] == 'pending'
                   and record['state'] != 'cancelling' and block['index'] == 0):
                 # Before the first part: one description per part, so later parts carry on instead of replaying.
+                was = record['state']
                 split['state'] = 'running'
                 record['state'] = 'running'
-                self._save(record)
+                try:
+                    self._save(record)
+                except OSError:
+                    split['state'], record['state'] = 'pending', was       # not begun: the next look begins it
+                    raise
                 value = _split_value(record, block['inputs']['text'])
                 action = 'split'
             elif prompt_id is None:
                 self.progress_messages.pop(identity, None)
                 self.previews.pop(identity, None)
                 self.progress_values.get(identity, {}).pop('remaining_seconds', None)
-                prompt_id = str(uuid.uuid4())
+                prompt_id, was, before = str(uuid.uuid4()), record['state'], {key: block[key] for key in ('prompt_id', 'state', 'attempts')}
                 block.update(prompt_id=prompt_id, state='queued', attempts=block['attempts'] + 1)
                 record['state'] = 'running'
                 # Receipt first: a crash after submission cannot replay this prompt.
-                self._save(record)
+                try:
+                    self._save(record)
+                except OSError:
+                    # Not submitted: kept, the number would name a prompt that never ran, which reads as cancelled.
+                    block.update(before)
+                    record['state'] = was
+                    raise
                 prompt = deepcopy(record['snapshot']['prompt'])
                 block_inputs = dict(block['inputs'])
                 block_inputs.update(index=block['index'], count=len(record['blocks']),

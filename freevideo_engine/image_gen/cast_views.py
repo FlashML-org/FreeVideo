@@ -76,7 +76,7 @@ def _who(card):
 
 
 def view_prompt(card, view, *, one_picture=False):
-    """The prompt for one view of a card (a dict with name, description, kind)."""
+    """The prompt for one view of a card (a dict with name, description, kind, and `subject` when somebody chose what it is)."""
     who = _who(card)
     if card.get('kind') == 'setting':
         # The time, weather, light and colour the description gives are the point of a scene: only the people and text are barred.
@@ -84,11 +84,14 @@ def view_prompt(card, view, *, one_picture=False):
     if card.get('kind') == 'prop':
         return ('%s. The single object alone, centred, in front of a plain light grey backdrop, even soft light, '
                 'sharp focus, no people, no text.' % who)
-    subject = cast_subject.subject_of(card.get('description') or '')
+    subject = cast_subject.chosen_subject(card.get('description') or '', card.get('subject'))
     if subject == cast_subject.FIGURE:
         if view not in VIEWS:
             raise ValueError('unknown view')
-        return figure_prompt(card['description'], who, view, one_picture=one_picture)
+        # Chosen as an animal, and its words alone are not a figure's ("a cat, anime style"): the prompt keeps the animal's own body.
+        kind = (cast_subject.animal_kind(card['description']) if card.get('subject') == cast_subject.ANIMAL
+                and not cast_subject.figure_of(card['description']) else None)
+        return figure_prompt(card['description'], who, view, one_picture=one_picture, animal=kind)
     if subject != cast_subject.PERSON:
         if view not in VIEWS:
             raise ValueError('unknown view')
@@ -97,7 +100,7 @@ def view_prompt(card, view, *, one_picture=False):
         # A person drawn from a description that names no clothes is told to keep the clothes the description gives, or else to
         # wear the outfit of their profession or role (everyday clothes when there is none), so no picture of a person is bare;
         # the other views keep the front's clothes. The sentence agrees with any clothes the words name, so none are looked for.
-        wear = cast_subject.WEAR_SENTENCE if cast_subject.needs_everyday_clothes(card.get('description') or card.get('name') or '') else ''
+        wear = cast_subject.WEAR_SENTENCE if cast_subject.needs_everyday_clothes(card.get('description') or card.get('name') or '', card.get('subject')) else ''
         return ('%s. %sThe person stands alone, the whole body from head to feet, facing the camera, neutral pose '
                 'with the arms relaxed, %s.' % (who, wear, BACKDROP))
     if view not in _VIEW_TEXT:
@@ -170,14 +173,16 @@ _IF_A_PERSON = ('If it looks like a person, it wears the clothes the description
                 'that is the whole of its body, with no human body, and it wears nothing the description does not name. ')
 
 
-def figure_prompt(description, who, view, *, h3=False, one_picture=False):
-    """The prompt for one view of a figure; the languages and the numbered pictures are those of animal_prompt."""
+def figure_prompt(description, who, view, *, h3=False, one_picture=False, animal=None):
+    """The prompt for one view of a figure; the languages and the numbered pictures are those of animal_prompt. `animal` is the kind of
+    animal somebody said a drawn or a carved one is."""
     end = 'The style of the picture is the same as in %s. One picture of one character, sharp focus.'
     if view == 'front':
-        build = dict(animal=_LIKE_THE_ANIMAL, wheels=_NO_LEGS).get(cast_subject.build_of(description), '')
+        build = (dict(animal=_LIKE_THE_ANIMAL, wheels=_NO_LEGS).get(cast_subject.build_of(description), '') if not animal else
+                 _LIKE_THE_ANIMAL if animal in (cast_subject.ANIMAL, cast_subject.BIRD) else '')
         return ('%s. %sThis one character is alone in a neutral pose and faces the viewer, the whole of it from the top to the very bottom in the '
                 'frame, %s. One picture of one character.'
-                % (who, _IF_A_PERSON if cast_subject.may_look_human(description) else
+                % (who, _IF_A_PERSON if not animal and cast_subject.may_look_human(description) else
                    _OWN_BODY if cast_subject.figure_of(description) == cast_subject.THING else _NOT_A_PERSON + build, BACKDROP))
     if view == 'face':
         if h3:
@@ -215,26 +220,28 @@ def photo_prompt(subject=cast_subject.PERSON):
             'add no new accessories.' % BACKDROP)
 
 
-def page_views(description, kind='character'):
+def page_views(description, kind='character', subject=None):
     """What the page needs to make the pictures of a new character itself: each view's prompt and size.
 
     The page runs the pictures one by one so each shows when it is done; the prompts stay here, so a
     card made from a description and these pictures are made from the same words. Every row of a character names
     its `subject` (cast_subject), the page's one judgement: for an animal or a figure the rows carry its own prompts and
     the pictures each view is made from (`refs`), and the page's person checks (a face to find, a back to turn) do not
-    apply; for a person the front row says what to wear when the description does not (`wear`)."""
+    apply; for a person the front row says what to wear when the description does not (`wear`). `subject` is the person's
+    own choice (cast_subject.CHOICES): it stands instead of the judgement."""
     if not isinstance(description, str) or not description.strip():
         raise ValueError('invalid_prompt')
-    if kind not in ('character', 'setting', 'prop'):
+    if kind not in ('character', 'setting', 'prop') or subject not in (None, *cast_subject.CHOICES):
         raise ValueError('invalid_request')
-    card = dict(name=description.strip(), description=description.strip(), kind=kind)
+    choice = subject
+    card = dict(name=description.strip(), description=description.strip(), kind=kind, subject=choice)
     views = SETTING_VIEWS if kind == 'setting' else PROP_VIEWS if kind == 'prop' else VIEWS
     rows = [dict(view=view, prompt=view_prompt(card, view), width=SIZES[view][0],
                  height=SIZES[view][1], from_front=uses_front(view)) for view in views]
     if kind != 'character':
         return dict(views=rows)
-    subject = cast_subject.subject_of(card['description'])
-    dress = cast_subject.needs_everyday_clothes(card['description'])
+    subject = cast_subject.chosen_subject(card['description'], choice)
+    dress = cast_subject.needs_everyday_clothes(card['description'], choice)
     for row in rows:
         row['subject'] = subject
         if subject != cast_subject.PERSON:

@@ -244,6 +244,8 @@ def register():
     # Adding a LoRA from a link or a file, beside the list and the check above.
     from . import lora_add
     lora_add.register()
+    from . import lora_repo
+    lora_repo.register()
     # The failure card's Continue for a model-code folder Windows refuses to FreeVideo.
     from . import install_permissions
     install_permissions.register()

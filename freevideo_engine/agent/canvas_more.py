@@ -11,14 +11,14 @@ import asyncio
 
 # name: (method, path, summary). Added to canvas.CANVAS_OPERATIONS.
 OPERATIONS = {
-    'copy': ('POST', '/canvases/{id}/copy', 'Copy cards. Each copy keeps the card\'s picture or current version, text and settings, the links between the copied cards, the links into them from other cards and a group copied whole; the originals stay as they are.'),
+    'copy': ('POST', '/canvases/{id}/copy', 'Copy cards. Each copy keeps the card\'s picture or current version, text and settings, the links between the copied cards, the links into them from other cards with the text and prompt enhance cards that hold their prompts copied along (listed in cards too), and a group copied whole; the originals stay as they are.'),
     'run_set': ('POST', '/canvases/{id}/run-set', 'Run a group or all not made. A group (segment) or every card that has made nothing yet, at the revision read; cards that cannot run are listed as skipped.'),
     'stop': ('POST', '/canvases/{id}/stop', 'Stop cards. Cancels the jobs and joins under way for these cards; cards not being made are left, what was made stays.'),
     'tidy': ('POST', '/canvases/{id}/tidy', 'Tidy cards. The open page lays out all cards, or only the ones named, in a clear grid by groups and links; only places change, and the sentence takes it back whole. Fails when no page is open.'),
     'look': ('POST', '/canvases/{id}/look', 'See cards. The current picture of one to four cards, or a sheet of up to eight frames for a video; nothing is changed.'),
 }
 CAPABILITIES_ZH = {
-    ('POST', '/canvases/{id}/copy'): '复制卡片：副本带着原卡的画面或当前版本、文字和设置，复制卡片之间的连线、其他卡片连进来的线，以及整组复制时的组；原卡不动',
+    ('POST', '/canvases/{id}/copy'): '复制卡片：副本带着原卡的画面或当前版本、文字和设置，复制卡片之间的连线、其他卡片连进来的线（写着提示词的文字卡和提示词增强卡会一起复制），以及整组复制时的组；原卡不动',
     ('POST', '/canvases/{id}/run-set'): '按读到的修订号运行一组，或运行所有还没做出来的卡片；不能运行的卡片列在 skipped 里',
     ('POST', '/canvases/{id}/tidy'): '整理卡片：由打开着的页面排版，全部卡片或只整理指定的；只改位置，整句撤销能一起退回；没有页面打开时做不到',
     ('POST', '/canvases/{id}/look'): '看 1 到 4 张卡片当前版本的画面：图片给一张图，视频给最多 8 帧的带时间图；只看当前版本，不接受文件路径',
@@ -70,11 +70,29 @@ def _wanted(document, cards):
 
 
 # Copy ---------------------------------------------------------------------------------------------------------
+def _words(document, wanted):
+    """The text and prompt enhance cards not asked for that hold the prompts of the cards copied, through an enhance card on
+    the way: what is written for a node goes into them, so a copy gets its own (as the page's, clipboard/copy.ts)."""
+    cards, found = document['cards'], []
+    # Asked again under its key, a card copied then may be gone by now.
+    reached = [card for card in wanted if card in cards and cards[card]['type'] not in ('text', 'enhance')]
+    links = sorted(document['links'].values(), key=lambda row: row['id'])
+    for end in reached:
+        for link in links:
+            source = link['from']['card']
+            if link['to']['card'] != end or link.get('use') != 'prompt' or source in reached or cards.get(source, {}).get('type') not in ('text', 'enhance'):
+                continue
+            reached.append(source)
+            if source not in wanted:
+                found.append(source)
+    return found
+
+
 def _copy_plan(document, wanted, stored, keep_inputs):
     """What a copy makes, from the document as it stands: {names: old -> new card id, links: [link rows], groups: [(id, title,
     cards)]}. The ids follow from the request's key, so asking again names the same ones."""
     from ..canvas_ops import made_id
-    names = {old: made_id('a', stored, 'copy', old) for old in wanted}
+    names = {old: made_id('a', stored, 'copy', old) for old in [*wanted, *(_words(document, wanted) if keep_inputs else ())]}
     links = []
     for link in sorted(document['links'].values(), key=lambda row: row['id']):
         end, source = link['to']['card'], link['from']['card']
@@ -87,7 +105,7 @@ def _copy_plan(document, wanted, stored, keep_inputs):
     groups = []
     for segment in document['segments']:
         members = [c for c in segment['cards'] if c in document['cards']]
-        if members and set(members) <= set(names):
+        if members and set(members) <= set(wanted):
             groups.append((made_id('s', stored, 'copy', segment['id']), segment.get('title'), [names[c] for c in members]))
     return dict(names=names, links=links, groups=groups)
 
@@ -96,7 +114,8 @@ def copy_cards(ops, canvas, revision, key, cards, *, by, keep_inputs=True):
     """Copy `cards` as one change, as the page's own Duplicate does (app/src/clipboard/copy.ts): type, what the card
     shows (its current version becomes the copy's only one), title, text, settings and size, and their places from one
     another, moved together to where no card lies. The links between the copied cards with their uses, the links into
-    them from other cards (keep_inputs), and a group whose every card is copied. A script card or a segment is left out
+    them from other cards (keep_inputs) with the cards that hold their prompts copied along, and a group whose every card is
+    copied. A script card or a segment is left out
     on its own (it belongs to its group). A join card's film is not copied (its copy has made nothing yet). Answers
     {cards: [{from, card}], links, segments}, and the revision."""
     from ..canvas_box import card_box
@@ -111,6 +130,7 @@ def copy_cards(ops, canvas, revision, key, cards, *, by, keep_inputs=True):
             raise _invalid('/cards', 'cards that can be copied on their own (not script or segment cards); copy the whole group instead: ' + ', '.join(out[:8]))
         plan = _copy_plan(document, wanted, stored, keep_inputs)
         names = plan['names']
+        wanted = list(names)
         boxes = {old: card_box(document['cards'][old]) for old in wanted}
         left, top = min(box['x'] for box in boxes.values()), min(box['y'] for box in boxes.values())
         size = dict(w=max(box['x'] + box['w'] for box in boxes.values()) - left, h=max(box['y'] + box['h'] for box in boxes.values()) - top)
@@ -128,6 +148,10 @@ def copy_cards(ops, canvas, revision, key, cards, *, by, keep_inputs=True):
                 made['settings'].pop('joined')
             if isinstance((made.get('settings') or {}).get('enhance'), dict):
                 made['settings']['enhance'].pop('job', None)     # the rewrite under way is the original's
+                # What it was written from is noted by card: the copies of those cards.
+                for state in (made['settings']['enhance'], made['settings']['enhance'].get('before')):
+                    if isinstance(state, dict) and isinstance(state.get('marks'), dict):
+                        state['marks'] = {names.get(source, source): mark for source, mark in state['marks'].items()}
             current = next((v for v in card.get('versions') or () if v.get('id') == card.get('current')), None)
             if current is not None:
                 made['versions'], made['current'] = [dict(current)], current['id']

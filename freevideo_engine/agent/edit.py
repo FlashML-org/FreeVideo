@@ -16,6 +16,7 @@ import unicodedata
 
 import numpy as np
 from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
+from ..picture_open import open_picture
 
 BLENDS = ('source-over', 'multiply', 'screen', 'overlay', 'soft-light', 'darken', 'lighten',
           'color-dodge', 'color-burn', 'difference')
@@ -1142,7 +1143,7 @@ class _Renderer:
     def image(self, src, path):
         if src not in self.images:
             try:
-                with Image.open(self.resolve(src)) as source:
+                with open_picture(self.resolve(src)) as source:
                     if source.width * source.height > MAX_PIXELS:
                         raise EditError(path, 'the image is larger than %d pixels' % MAX_PIXELS)
                     self.images[src] = _from_image(ImageOps.exif_transpose(source))
@@ -1677,7 +1678,7 @@ def _operation(doc, op, path, target, resolve):
         if resolve is None:
             raise EditError(path + '/image', 'overlay images cannot be read here')
         try:
-            with Image.open(resolve(op['image'])) as image:
+            with open_picture(resolve(op['image'])) as image:
                 nw, nh = ImageOps.exif_transpose(image).size
         except (OSError, ValueError, KeyError):
             raise EditError(path + '/image', 'cannot read image %r' % (op['image'],)) from None

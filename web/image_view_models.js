@@ -4,7 +4,7 @@
 // not installed and pressing Generate installs it first, then generates.
 import { listenDialogKey } from './dialog_keys.js';
 import { el, icon, t, tip, button } from './image_view_ui.js';
-import { localized } from './i18n_tables.js';
+import { engineSaid, localized } from './i18n_tables.js';
 import { holdNames, holdNamesIn } from './i18n.js';
 
 export const IMAGE_MODELS = Object.freeze([
@@ -32,7 +32,7 @@ export function modelState(info, id) {
             // A setup, update or cleanup holds the installation: the download goes on by itself and cannot be asked to go on.
             locked: install.state === 'paused_for_generation' && install.reason === 'busy_setup'};
     if (install.state === 'failed')
-        return {state: 'failed', row, total, done, fraction, reason: localized({en: install.message_en || '', zh: install.message_zh || ''}, t) || install.reason || ''};
+        return {state: 'failed', row, total, done, fraction, reason: engineSaid(install, t) || install.reason || ''};
     return {state: 'missing', row, total, done, fraction, resume: done > 0};
 }
 

@@ -297,12 +297,43 @@ def _mentions(text, word):
     return bool(word) and re.search(r'(?<!\w)' + re.escape(word) + r'(?!\w)', text, re.I) is not None
 
 
+def _parts(shot):
+    """What holds the shot's action and lines: its cuts when it has them, else the shot itself."""
+    cuts = shot.get('cuts')
+    if isinstance(cuts, list) and cuts:
+        return [cut for cut in cuts if isinstance(cut, dict)]
+    return [shot]
+
+
+def words(shot):
+    """What happens in the shot, in one line: a card's title, a note in the edit."""
+    texts = [part.get('action') or part.get('framing') if part is not shot else part.get('action') or part.get('idea')
+             for part in _parts(shot)]
+    return ' '.join(' '.join(text.split()) for text in texts if isinstance(text, str) and text.strip())
+
+
+def cut_words(shot):
+    """What a shot written as cuts shows, each cut numbered and timed as in `prompt`; None for any other shot."""
+    parts = _parts(shot)
+    if shot in parts:
+        return None
+    rows = []
+    for number, cut in enumerate(parts, 1):
+        at = cut.get('at')
+        row = '[Shot %d]' % number + (' At %s,' % _stamp(at) if number > 1 and isinstance(at, (int, float)) else '')
+        framing = (cut.get('framing') or '').strip().rstrip('.')
+        rows.append(' '.join(x for x in (row, framing and framing + '.', (cut.get('action') or '').strip()) if x))
+    return '\n'.join(rows) or None
+
+
 def cast(play, shot):
     """Characters in this shot, speakers first, in order of appearance."""
-    order = [line['who'] for line in shot.get('lines', [])]
-    action = shot.get('action', '')
+    parts = _parts(shot)
+    order = [line['who'] for part in parts for line in part.get('lines', [])]
+    # A cut may say who is in it in its framing alone.
+    texts = [part.get('action', '') for part in parts] + [part.get('framing') or '' for part in parts if part is not shot]
     order += [key for key, person in play.get('characters', {}).items() if key in (shot.get('cast') or [])
-              or _mentions(action, person.get('name', key)) or _mentions(action, key)]
+              or any(_mentions(text, person.get('name', key)) or _mentions(text, key) for text in texts)]
     return list(dict.fromkeys(order))
 
 
@@ -345,7 +376,7 @@ def prompt(play, shot):
     lead = ', '.join(x for x in (play.get('style'), shot.get('framing')) if x)
     # A speaker's number is its place in the order of vocal events of this video (the official rule): the first
     # voice heard is (S1), the next new one (S2); the number is reused at every later line of the same shot.
-    heard = [line['who'] for cut in (shot.get('cuts') or [shot]) for line in cut.get('lines', [])]
+    heard = [line['who'] for part in _parts(shot) for line in part.get('lines', [])]
     numbers = {key: number for number, key in enumerate(dict.fromkeys(heard), 1)}
     spoken = set()
 
@@ -394,10 +425,8 @@ def prompt(play, shot):
                 if shot.get('continue'):
                     row.append('Continuing from the opening frame, the scene keeps its exact layout, lighting and characters.')
                 row += looks() + continuity() + blocking()
-            elif cut.get('framing'):
-                row.append(cut['framing'].strip().rstrip('.') + '.')
-            if number == 1 and cut.get('framing'):
-                row.append(cut['framing'].strip().rstrip('.') + '.')
+            if cut.get('framing'):
+                row.append(named(play, people, cut['framing']).strip().rstrip('.') + '.')
             if cut.get('action'):
                 row.append(named(play, people, cut['action']))
             if cut.get('camera'):
@@ -525,7 +554,7 @@ def cast_references(play, shot, cards, *, continues=False):
         return result
     offset = len(own or [])  # the shot's own pictures come first; the cards follow them
     spoken = {}
-    for line in shot.get('lines', []):
+    for line in (line for part in _parts(shot) for line in part.get('lines', [])):
         spoken[line['who']] = spoken.get(line['who'], 0) + 1
     # People with more lines come first when not everyone fits; ties keep the order of appearance.
     chosen, pictures, voices = [], 0, 0
@@ -642,13 +671,21 @@ def with_cast(text, resolved):
 
 def named(play, people, text):
     """Screenplays use short names; prompts and the reviewer see the full description's name."""
-    for key in people:
-        name = play.get('characters', {})[key].get('name')
-        if name and key.lower() != name.lower():
-            text = re.sub(r'(?<!\w)(?:%s|%s)(?!\w)' % (re.escape(key.capitalize()), re.escape(key)),
-                          lambda hit: name[:1].upper() + name[1:] if hit.start() == 0 and hit.group() == key.capitalize()
-                          else name, text)
-    return text
+    full = {key: play.get('characters', {})[key].get('name') for key in people}
+    full = {key: name for key, name in full.items() if name and key.lower() != name.lower()}
+    if not full:
+        return text
+    # A name that is already written out stays as it is, so it comes first at every place in the text.
+    kept = {form for name in full.values() for form in (name, _cap(name))}
+    short = {form: name for key, name in reversed(full.items()) for form in (key, key.capitalize())}
+    forms = sorted(kept, key=len, reverse=True) + sorted(short.keys() - kept, key=len, reverse=True)
+
+    def write(hit):
+        form = hit.group()
+        if form in kept:
+            return form
+        return _cap(short[form]) if hit.start() == 0 and form[:1].isupper() else short[form]
+    return re.sub(r'(?<!\w)(?:%s)(?!\w)' % '|'.join(map(re.escape, forms)), write, text)
 
 
 def guess(text):
@@ -663,13 +700,17 @@ def guess(text):
 
 def intent(play, shot):
     """What the shot should show, in plain words, for the reviewer."""
+    parts, people = _parts(shot), cast(play, shot)
     lines = ' '.join('%s says "%s".' % (play['characters'][l['who']].get('name', l['who']), l['line'])
-                     for l in shot.get('lines', []))
+                     for part in parts for l in part.get('lines', []))
     looks = ' '.join('%s: %s.' % (play['characters'][k].get('name', k), play['characters'][k].get('look', ''))
-                     for k in cast(play, shot))
-    action = named(play, cast(play, shot), shot.get('action') or shot.get('idea') or '')
-    return ' '.join(x.strip().rstrip('.') + '.' for x in (shot.get('framing'), action,
-                                                          shot.get('camera'), lines, looks) if x and x.strip())
+                     for k in people)
+    if isinstance(shot.get('cuts'), list) and shot['cuts']:
+        shown = [x for cut in parts for x in (named(play, people, cut.get('framing') or ''),
+                                              named(play, people, cut.get('action') or ''), cut.get('camera'))]
+    else:
+        shown = [named(play, people, shot.get('action') or shot.get('idea') or ''), shot.get('camera')]
+    return ' '.join(x.strip().rstrip('.') + '.' for x in (shot.get('framing'), *shown, lines, looks) if x and x.strip())
 
 
 def shot_seconds(play, shot):

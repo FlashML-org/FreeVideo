@@ -23,11 +23,12 @@ import urllib.request
 import zipfile
 from urllib.parse import unquote, urlsplit
 
-from . import build_temp, execution_paths, prebuilt_wheels
+from . import build_temp, execution_paths, model_places, prebuilt_wheels
 from .log_tail import tail as log_tail
 from .hardware import Hardware, GiB, cgroup_capacity
 from . import __version__, subprocess_output
 from .policy import resource_budget
+from . import kept_records
 from .monitoring import save, load_ledger
 from .install_tuning import build_parallelism, required_models, cache_compatible, wheel_key
 from .terminal_ui import TerminalUI, LogProgress
@@ -492,6 +493,16 @@ def git_floor(system=None):
     return WINDOWS_MIN_GIT if (system or platform.system()) == 'Windows' else network.MIN_GIT
 
 
+# Copies of the Git for Windows releases, under the release's own tag and file name. Kept here: a word more in
+# bootstrap_versions.json is another runtime to every offline installation (offline_packages.runtime_id).
+GIT_MIRRORS = {'npmmirror': 'https://registry.npmmirror.com/-/binary/git-for-windows/'}
+
+
+def git_mirrors(url):
+    release = url.partition('/git-for-windows/git/releases/download/')[2]
+    return [(name, base + release) for name, base in GIT_MIRRORS.items()] if release else []
+
+
 def usable_git(path=None, env=None):
     """The Git on PATH when it is new enough for clone(); None otherwise."""
     executable = shutil.which('git', path=path)
@@ -560,7 +571,7 @@ def model_target(row, model_dir, encoder_dir, prepared_dir=None):
             raise ValueError('Prepared model download has no destination directory')
         from .adaln_assets import asset_path
         return asset_path(prepared_dir, row['file'])
-    return (model_dir if row['repo'].startswith('OpenVDN/') else encoder_dir) / row['file']
+    return (model_dir if model_places.is_video(row) else encoder_dir) / row['file']
 
 
 def installation_model_files(prepared, reuse_cache, sampling_caches, model_dir=None):
@@ -606,11 +617,17 @@ def require_int8_kernels(plan, kernel_report):
     machine.json is written only after every step, so the installation keeps
     the model it had.
     """
-    if plan.get('prepared_format') != 'int8_convrot' or plan.get('inventory', {}).get('hardware', {}).get('system') == 'Darwin':
+    wanted = plan.get('prepared_format')
+    if wanted not in ('int8_convrot', 'fp8') or plan.get('inventory', {}).get('hardware', {}).get('system') == 'Darwin':
         return
     from .kernel_capabilities import readiness
     rows = json.loads(Path(kernel_report).read_text(encoding='utf-8')).get('kernel_probes', [])
-    if not readiness(rows).get('int8_ready'):
+    checked = readiness(rows)
+    if wanted == 'fp8':
+        if checked.get('compatible_only'):   # Windows refused the modules the FP8 model needs; only the int8 model runs without
+            raise RuntimeError(next(row['refused'] for row in rows if row.get('refused')))
+        return
+    if not checked.get('int8_ready'):
         raise RuntimeError('The int8 model needs int8 GPU kernels, and they did not pass on this GPU. The '
                            'installation keeps its current model. Details: ' + str(kernel_report))
 
@@ -1020,7 +1037,7 @@ def plan(args, *, local_progress=None, stage=None):
             # Only the explicit third-party list needs this check during planning.
             # Normal setup keeps its cheap estimate and deferred verification.
             from .provision import verified
-            hf_directory = Path(prepared_dir) if row.get('prepared') else model_dir if row['repo'].startswith('OpenVDN/') else encoder_dir
+            hf_directory = Path(prepared_dir) if row.get('prepared') else model_dir if model_places.is_video(row) else encoder_dir
             size_matches = verified(path, row, stamps, mode=getattr(args, 'verify', 'auto'), hf_directory=hf_directory)
             checked_paths.add(str(path))
         present += row['bytes'] if size_matches else 0
@@ -1693,6 +1710,7 @@ class Installer:
             wheel_cache=value.get('wheel_cache', saved.get('wheel_cache')),
             vram_gib=value.get('vram_gib', saved.get('vram_gib')),
             ram_gib=value.get('ram_gib', saved.get('ram_gib'))), durable=True)
+        kept_records.mend(self.root)
 
     def device_environment(self, env):
         from .triton_compat import environment
@@ -1809,7 +1827,7 @@ class Installer:
         transfer = {}
         def source_detail():
             names = {'pypi': {'official': 'PyPI', 'tuna': 'Tsinghua mirror'},
-                     'github': {'official': 'GitHub', 'ghfast': 'GitHub mirror'}}
+                     'github': {'official': 'GitHub', 'ghfast': 'GitHub mirror', 'npmmirror': 'npm mirror'}}
             source = names.get(category, {}).get(transfer.get('source'), transfer.get('source', ''))
             return ' · Source: ' + source if source else ''
         def progress(done, total, speed):
@@ -1901,7 +1919,7 @@ class Installer:
         def update_progress(*, final=False):
             self.ui.update(key, **progress.read(final=final))
             if progress.model_groups is not None:
-                self.ui.event('models', groups=progress.model_groups)
+                self.ui.event('models', groups=progress.model_groups, source=progress.download_source)
                 if models_step and getattr(self, 'model_bytes_callback', None):
                     self.model_bytes_callback(progress.model_groups)
                 progress.model_groups = None
@@ -2160,7 +2178,7 @@ class Installer:
         """The text-encoder folder map the shared encoder reads; a video model install writes it with its files."""
         from .monitoring import save
         save(self.root / 'encoder-paths.yaml',
-             {'freevideo': {'base_path': str(self.plan['encoder_dir']), 'text_encoders': 'text_encoders/'}})
+             {'freevideo': {'base_path': str(self.plan['encoder_dir']), 'text_encoders': 'text_encoders/'}}, durable=True)
 
     def missing_files(self, python, role, *, gpu=None, wheels=None):
         """Pinned packages of an environment whose files are gone (runtime_libraries.package_files).
@@ -2691,7 +2709,13 @@ class Installer:
             return
         spec = self.versions['windows']['git']
         archive = self.root / 'downloads' / ('MinGit-' + spec['version'] + '.zip')
-        self.fetch(spec['url'], archive, spec['sha256'])
+        # GitHub first, as before; the mirrors last, and not when the official sources were chosen. Setup cannot go on
+        # without this file, so sources that could not be reached are asked again after a wait, as for uv.
+        sources = network.urls(self.network, 'github', spec['url'], self.env)
+        if self.network.get('mode') != 'official':
+            sources += git_mirrors(spec['url'])
+        self.fetch(spec['url'], archive, spec['sha256'], size=spec['bytes'], candidates=sources, category='github',
+                   cycles=4, patient=True, skip_unresolved=True)
         directory = self.root / 'tools' / ('git-' + spec['version'])
         unpack(archive, directory)
         executable = directory / spec['executable']
@@ -2873,6 +2897,7 @@ class Installer:
         if self.monitor_thread.is_alive() or self.cancel.is_set():
             raise RuntimeError(self.state.get('resource_guard', 'Installation monitoring did not stop cleanly.'))
         save(self.root / 'machine.json', configuration, durable=True)
+        kept_records.mend(self.root)
         self.ui.phase('Setup complete', total, total)
         return configuration
 

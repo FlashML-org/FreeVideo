@@ -191,7 +191,7 @@ def register():
             reason = (await request.json()).get('reason')
         except ValueError:
             reason = None
-        server.send_sync('freevideo_launcher_stopping', {'reason': reason} if reason in ('back', 'forward') else {})
+        server.send_sync('freevideo_launcher_stopping', {'reason': reason} if reason in ('back', 'forward', 'update') else {})
         return web.json_response(dict(ok=True))
 
     @server.routes.post('/freevideo/launcher/ui')

@@ -50,6 +50,8 @@ freevideo server --listen 0.0.0.0
 
 这会打印一个带访问令牌的链接和对应的二维码（可用手机相机扫描），持有链接的人都可以使用这台服务器上的 FreeVideo；用 `freevideo server --listen 0.0.0.0 --new-token` 可以换一个新链接，`freevideo status` 可以再次查看。服务本身仍然只监听服务器本机，前面的访问代理会拒绝所有不带令牌的请求。连接没有加密，请只在可信的网络中使用，或加上 `--tls-cert cert.pem --tls-key key.pem` 使用 HTTPS。通过链接只能打开安装目录输入文件夹中 FreeVideo 自己子文件夹里的图片。
 
+如果路由器、容器或 VPN 给服务器换了一个地址或端口，请先用那个地址打开一次链接，再允许它：在服务器上的 FreeVideo 里点顶栏的“手机连接”，再点“允许”；没有屏幕时运行 `freevideo allow-address 10.20.30.40:8190`。只能允许数字写的内网地址。`freevideo allow-address` 会列出已允许的地址，加 `--remove` 可以移除。经同一个地址进来的设备算作一台：其中一台多次输错密码，其他设备也要一起等。
+
 如需随服务器启动，加上 `--enable`，FreeVideo 会注册为 systemd 用户服务；若要在注销后保持运行、开机自动启动，还需运行一次 `sudo loginctl enable-linger $USER`。`freevideo server --disable` 会移除这个服务。
 
 ## 命令行生成

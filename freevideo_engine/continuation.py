@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from .picture_open import open_picture
 
 OVERLAP_FRAMES = 22
 LATENT_FRAMES = 7
@@ -207,7 +208,7 @@ def pack_first_frame(raw):
     if not isinstance(raw, bytes) or not raw.startswith(b'\x89PNG\r\n\x1a\n') or len(raw) > FIRST_FRAME_MAX_BYTES:
         raise ValueError('Invalid first frame')
     try:
-        with Image.open(io.BytesIO(raw)) as image:
+        with open_picture(io.BytesIO(raw)) as image:
             width, height = image.size
             if not (32 <= width <= FIRST_FRAME_MAX_SIDE and 32 <= height <= FIRST_FRAME_MAX_SIDE):
                 raise ValueError('Invalid first frame size')
@@ -234,7 +235,7 @@ def first_frame_reference(raw):
     """(PNG bytes, width, height) of the reference picture made from a kept first frame."""
     import io
     from PIL import Image
-    with Image.open(io.BytesIO(raw)) as image:
+    with open_picture(io.BytesIO(raw)) as image:
         width, height = image.size
         scale = max(.5, FIRST_FRAME_REFERENCE_SHORT / min(width, height))
         if scale >= 1:

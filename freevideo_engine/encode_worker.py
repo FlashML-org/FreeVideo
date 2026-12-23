@@ -14,6 +14,7 @@ from .monitoring import save
 from .processes import worker_signals
 from .encoder_checkpoint import resolve_encoder
 from . import gpu_memory
+from .picture_open import open_picture
 
 
 def encoder_on_gpu(clip):
@@ -237,10 +238,9 @@ def h3_image_pictures(paths):
     """Pixels of an H3 Image edit's references, each [1, H, W, 3] in 0..1 (already sized for the vision tower)."""
     import numpy as np
     import torch
-    from PIL import Image
     pictures = []
     for path in paths:
-        with Image.open(path) as image:
+        with open_picture(path) as image:
             pictures.append(torch.from_numpy(np.array(image.convert('RGB'))).float().div_(255)[None])
     return pictures
 
@@ -382,11 +382,10 @@ def _encode(args, request, resident, trace):
             raise ValueError('FL2VA encoding requires keyframes.first and keyframes.last')
         if not request.get('base'):
             raise ValueError('FL2VA encoding requires the H3 base for VAE conditioning')
-        from PIL import Image
         from .paths import vdn_root
         sys.path.insert(0, str(vdn_root()))
         from src.inference.encode_keyframes import put_on_canvas
-        with Image.open(keyframes['first']) as first, Image.open(keyframes['last']) as last:
+        with open_picture(keyframes['first']) as first, open_picture(keyframes['last']) as last:
             images, height, width = put_on_canvas([first, last])
     from freevideo_engine.conditioning import to_cache
     from .encoder_session import room_cap_for

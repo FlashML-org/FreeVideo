@@ -16,6 +16,7 @@ import time
 from . import errors, schema
 from .jobs import JobError
 from .spec import SpecError
+from .. import shared_file
 
 MAX_EVENT_BYTES = 16 * 1024
 STORY_BYTES, STORY_LINE = 12_000, 2000  # A film's outline in the chat: bytes of one message, characters of one line.
@@ -79,6 +80,7 @@ def _opening(row):
 
 
 HELD_SECONDS = 600          # how long the one that took a message counts as the one at work on it
+ASIDE_SECONDS = 300
 STAGE_SECONDS = 120
 # Changes an agent asks for together reach FreeVideo within this many seconds; reading an answer and asking again takes longer.
 TOGETHER = 1.5
@@ -97,6 +99,7 @@ class Sessions:
         self._clients = {}
         self._initial_seq = {}
         self._readers = {}
+        self._aside = {}  # (session, reader): when, and the user's messages given with an answer to something else, not yet with a wait.
         self._shares = {}       # conversation: {reader: the readers it shares the user's messages with, each given to one}
         self._holds = {}        # conversation: (the reader whose wait took the user's last message there, when)
         self._taken = {}        # (conversation, reader): messages up to here went to one it shares them with
@@ -293,6 +296,8 @@ class Sessions:
             turn[0] = event['seq']
         elif event['type'] == 'control' and event['action'] == 'abandoned':
             turn[1] = turn[0]
+        if event['type'] == 'control' and event['action'] in ('stopped', 'abandoned'):
+            self._drop_aside(sid)       # what was stopped is not asked for once more
         if event['by'] == 'user':
             self._user_seq[sid] = event['seq']
             # No counter here: the order must come out the same when the files are read again after a
@@ -389,6 +394,7 @@ class Sessions:
             self._partial.discard(sid)
             for key in [key for key in self._readers if key[0] == sid]:
                 del self._readers[key]
+            self._drop_aside(sid)
             self._shares.pop(sid, None)
             self._holds.pop(sid, None)
             for key in [key for key in self._taken if key[0] == sid]:
@@ -732,6 +738,26 @@ class Sessions:
             for other in self._shares.get(sid, {}).get(reader, ()):
                 self._taken[(sid, other)] = min(after, self._taken.get((sid, other), after))
 
+    def aside(self, sid, reader, rows) -> None:
+        """The user's messages went along with an answer to something else, where they are easily missed: a program that
+        reads only what it asked for, or only the beginning, never shows them to the assistant. Its next wait brings them
+        once more (again)."""
+        with self.lock:
+            kept = {row['seq']: row for row in (*self._aside.get((sid, reader), (0, ()))[1], *rows) if row['type'] == 'message'}
+            if kept:
+                self._aside[sid, reader] = self.clock(), [kept[seq] for seq in sorted(kept)][-20:]
+
+    def _drop_aside(self, sid):
+        for key in [key for key in self._aside if key[0] == sid]:
+            del self._aside[key]
+
+    def again(self, sid, reader) -> list[dict]:
+        """What aside() kept for this reader, given now for the last time, marked `given_before`. Not later than ASIDE_SECONDS:
+        a program opened anew has the same name, and knows nothing of what the one before it did about them."""
+        with self.lock:
+            since, rows = self._aside.pop((sid, reader), (0, ()))
+            return [dict(row, given_before=True) for row in rows] if 0 <= self.clock() - since < ASIDE_SECONDS else []
+
     def holds(self, sid, reader) -> None:
         """This reader's wait took the user's message: it is the one at work on it."""
         with self.lock:
@@ -851,27 +877,40 @@ class Confirmations:
         self.path, self.sessions = Path(path), sessions
         self.lock = threading.Lock()
         self._used = set()
+        self._last = None
 
-    def _kept(self) -> dict:
-        """What the user set; nothing for a setting never changed."""
+    def _kept(self, tries=1) -> dict:
+        """What the user set; nothing for a setting never changed. Raises when the file is there and cannot be read."""
         try:
-            value = json.loads(self.path.read_text('utf-8'))
+            value = json.loads(shared_file.read_text(self.path, tries=tries))
             _check(schema.confirm_settings(), value)
-        except (OSError, ValueError, SessionError):
+        except (FileNotFoundError, ValueError, SessionError):
             value = {}
+        self._last = value
         return value
 
     def settings(self) -> dict:
-        return dict(schema.CONFIRM_DEFAULTS, **self._kept())
+        """What is in force. A file that cannot be read now counts as last read; never read yet, everything asks first."""
+        try:
+            kept = self._kept()
+        except OSError:
+            kept = self._last
+            if kept is None:
+                return dict(start=True, reshoot_seconds=0)
+        return dict(schema.CONFIRM_DEFAULTS, **kept)
 
     def update(self, values: dict) -> dict:
         _check(schema.confirm_settings(), values)
         with self.lock:
-            value = dict(self._kept(), **values)   # only what was set: a default is never written down as a choice
+            value = dict(self._kept(shared_file.TRIES), **values)   # only what was set: a default is never written down as a choice
             temporary = self.path.with_name('.' + self.path.name + '.tmp')
             temporary.parent.mkdir(parents=True, exist_ok=True)
-            temporary.write_text(json.dumps(value), 'utf-8')
-            os.replace(temporary, self.path)
+            with temporary.open('w', encoding='utf-8') as stream:
+                stream.write(json.dumps(value))
+                stream.flush()
+                os.fsync(stream.fileno())
+            shared_file.replace(temporary, self.path)
+            self._last = value
         return dict(schema.CONFIRM_DEFAULTS, **value)
 
     def story(self, sid, text):

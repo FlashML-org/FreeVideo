@@ -1718,7 +1718,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             const found = actions.secondPassTarget(selection); if (!found) return;
             const choice = clipChoice([found.clip]);
             await actions.generate({text: found.clip.text || '', selection: choice, shown: selection === state.selection,
-                label: t('Run second pass', '继续第二遍'), secondPass: found.path, allowEmpty: true});
+                label: t('Run second pass', '继续二采'), secondPass: found.path, allowEmpty: true});
         },
         // Pictures that guide a new part: the creative panel's media rows; a part that continues shows only its references.
         references: panel.references ? {source: panel.references, notify, seconds: () => { const range = selectionRange(); return range ? range.frames / model.FPS : null; }, size: () => capability.generationSize || generationSize(state.record),
@@ -2337,7 +2337,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
         return [...list.slice(0, at)].reverse().find(item => item.usable) || [...list.slice(at + 1)].reverse().find(item => item.usable) || null;
     }
     // A whole preview part continues to its full-resolution video in place; any other part shows nothing here.
-    const secondPassButton = toolButton(t('Run second pass', '继续第二遍'), 'M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9',
+    const secondPassButton = toolButton(t('Run second pass', '继续二采'), 'M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9',
         () => { void runSecondPass(); }, 'fv-ed-second-pass');
     const secondPassLabel = el('span', 'fv-ed-second-pass-label');
     secondPassButton.classList.remove('fv-ed-icon'); secondPassButton.append(secondPassLabel); secondPassButton.hidden = true;
@@ -2347,7 +2347,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
         secondPassButton.hidden = !found;
         if (!found) { secondPassFailed = null; return; }
         if (secondPassFailed !== found.clip.id) secondPassFailed = null;
-        const words = secondPassFailed ? t('Second pass did not start. Try again', '第二遍没有开始，请重试') : t('Run second pass', '继续第二遍');
+        const words = secondPassFailed ? t('Second pass did not start. Try again', '二采没有开始，请重试') : t('Run second pass', '继续二采');
         secondPassLabel.textContent = words; secondPassButton.setAttribute('aria-label', words);
         // Its own hover words (the shared table still names it with an internal word).
         tip(secondPassButton, {name: words, use: t('Turn this preview part into the full-resolution video, in place', '把这段预览原地做成全分辨率成片'),

@@ -140,7 +140,7 @@ export function openFeedback(t, { open = openPage, version = productVersion,
         row.append(el('span', null, label), box); return { row, box };
     };
     const shotCheck = check(t('Attach a screenshot of this page', '附上这一页的截图'));
-    const diagCheck = check(t('Include diagnostic info (no prompts or images)', '附上诊断信息（不含提示词和画面）'));
+    const diagCheck = check(t('Include diagnostic info (prompts removed, no images)', '附上诊断信息（去掉提示词，不含画面）'));
 
     const preview = el('div', 'fv-feedback-shot'); preview.hidden = true;
     const thumb = el('img'); thumb.alt = '';

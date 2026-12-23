@@ -1,1 +1,0 @@
-export{Jr as productVersion}from"./opening-5dIFt718.js";

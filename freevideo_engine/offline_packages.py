@@ -14,7 +14,8 @@ import zlib
 import traceback
 import logging
 
-from .monitoring import save
+from . import kept_records
+from .monitoring import replace_bytes, save
 from .log_tail import tail as log_tail
 from .portable import bundle_name, inside, listing
 from .comfy_launcher_runtime import OlderLauncher, check_source_release
@@ -378,7 +379,7 @@ def reserve_root(root, value):
                 if identity_temporary(temporary) and not redirected(temporary):
                     temporary.unlink()
             # save closes a complete temporary identity before publishing its atomic rename.
-            save(root / VERIFIED, dict(package_id=value['id']))
+            save(root / VERIFIED, dict(package_id=value['id']), durable=True)
             guard.check()
             return identities
     except BaseException:
@@ -801,7 +802,7 @@ def _extract_archive(path, destination, value, origin, approved, progress, cance
             # References cost no second payload, including without hard links.
             # Assembly checks the installed ledger again.
             receipt = dict(receipt, installed_files={name: plain(runtime) for name, (runtime, _) in reused.items()})
-        save(root / VERIFIED, receipt)
+        save(root / VERIFIED, receipt, durable=True)
     marker = root / value['marker']
     if len(verified) == len(value['files']) and marker.is_file() and marker.read_bytes() == value['raw']:
         # Imported before and complete: nothing to read again.
@@ -1063,9 +1064,8 @@ def restore_metadata(runtime, snapshot):
             if data is None:
                 path.unlink(missing_ok=True)
                 continue
-            temporary = path.with_name(path.name + '.restoring')
-            temporary.write_bytes(data)
-            temporary.replace(path)
+            replace_bytes(path, data, temporary=path.with_name(path.name + '.restoring'))
+        kept_records.mend(runtime / 'engine')
         return True
     except OSError:
         return False
@@ -1168,7 +1168,8 @@ def finish(runtime, config, model, source, here=None, *, optional=(), placed=Non
         source_commit=code.name, cache='models/edge/' + catalog()['variants'][variant]['cache_prefix'],
         files=config['files'] + model['files'])
     inventory(value['files'])
-    save(runtime / 'portable.json', value)
+    save(runtime / 'portable.json', value, durable=True)
+    kept_records.mend(runtime / 'engine')
     # Every model file was verified above and the environment's files at import;
     # the first start takes that instead of reading tens of GiB once more.
     imported, final = stamps(runtime), listing(runtime)
@@ -1181,7 +1182,7 @@ def finish(runtime, config, model, source, here=None, *, optional=(), placed=Non
                 and imported.get(row['path']) == [*final[row['path']], row['sha256']]}
     save(runtime / 'engine' / 'portable-verified.json',
          {row['path']: dict(bytes=final[row['path']][0], mtime_ns=final[row['path']][1], sha256=row['sha256'])
-          for row in value['files'] + list(optional) if row['path'] in trusted and row['path'] in final})
+          for row in value['files'] + list(optional) if row['path'] in trusted and row['path'] in final}, durable=True)
     return Path(plain(runtime))
 
 
@@ -1193,9 +1194,24 @@ def rebind(runtime, source):
     value = json.loads((runtime / 'portable.json').read_text(encoding='utf-8'))
     check_bound_source(runtime, source, value)
     code = materialize_source(source, runtime / 'engine/launcher/source')
-    value.update(source=io_path(code).relative_to(runtime).as_posix(), source_commit=code.name)
-    save(runtime / 'portable.json', value)
+    _name_source(runtime, value, code)
     return code
+
+
+def _name_source(runtime, value, code):
+    value.update(source=io_path(code).relative_to(runtime).as_posix(), source_commit=Path(code).name)
+    save(runtime / 'portable.json', value, durable=True)
+    kept_records.mend(runtime / 'engine')
+
+
+def point(runtime, code):
+    """Run engine code this installation already holds, an older version's too: going back and forward again. The folder must
+    be whole; environment and models stay."""
+    from .desktop_runtime import source_damaged
+    runtime = io_path(checked_real_path(runtime))
+    if source_damaged(code):
+        raise FileNotFoundError('The engine code of that version is no longer complete')
+    _name_source(runtime, json.loads((runtime / 'portable.json').read_text(encoding='utf-8')), io_path(code))
 
 
 DOWNLOADING = '下载模型'
@@ -1227,7 +1243,7 @@ def download(runtime, source, sampling_caches, progress=lambda **kw: None, cance
                '--root', plain(runtime), '--out', plain(out)] + (['--sampling-caches'] if sampling_caches else [])
     if model_dirs:
         libraries = runtime / 'engine' / 'model-libraries.json'
-        save(libraries, dict(version=1, roots=list(model_dirs)))
+        save(libraries, dict(version=1, roots=list(model_dirs)), durable=True)
         command += ['--reuse-models-manifest', plain(libraries)]
     if local_only:
         command += ['--local-only']

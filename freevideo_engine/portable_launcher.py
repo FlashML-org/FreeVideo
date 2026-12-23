@@ -6,8 +6,9 @@ import subprocess
 import time
 
 from . import component_licenses, launch_view, portable, processes
-from .comfy_launcher_runtime import (Controller, StartStopped, close_network_wide, local_url, loopback_url, matches_listener, matches_server, network_access,
+from .comfy_launcher_runtime import (ENGINE_UPDATE_WAITS, Controller, StartStopped, close_network_wide, local_url, loopback_url, matches_listener, matches_server, network_access, queue_busy,
                                       server_info)
+from . import kept_records
 from .monitoring import save
 from .log_tail import tail as log_tail
 from .long_paths import io_path, resolved, plain, plain_text
@@ -19,6 +20,7 @@ UNREADABLE = 'FreeVideo cannot read its program files'
 class PortableController(Controller):
     def __init__(self, root, bundled=None):
         self.root = Path(plain(resolved(root)))
+        kept_records.mend(self.root/'engine')
         self.bundle = portable.manifest(self.root)
         super().__init__(Path(plain(portable.inside(self.root, self.bundle['source']))))
         # The launcher's own engine code, which an installation it assembled can move to.
@@ -80,6 +82,11 @@ class PortableController(Controller):
         controller = self.comfy_controller
         return controller is not None and controller.owns_server()
 
+    def tell_exit(self):
+        # Asked of the connection's controller, whose server it is; its own close comes after this one has ended it.
+        if self.comfy_controller is not None:
+            self.comfy_controller.tell_exit()
+
     def _stop_engine(self):
         # The server belongs to the connection's controller; that controller is kept for the next start.
         if self.comfy_controller is not None:
@@ -122,7 +129,8 @@ class PortableController(Controller):
             try:
                 # Only this update's binding goes back: another launcher may have changed it since.
                 if portable.manifest(self.root).get('source') == self.bundle['source']:
-                    save(self.root/'portable.json', previous)
+                    save(self.root/'portable.json', previous, durable=True)
+                    kept_records.mend(self.root/'engine')
                 self.bundle = portable.manifest(self.root)
                 self.source = portable.inside(self.root, self.bundle['source'])
                 # The selection and the offered update follow the code now bound, so Update now stays.
@@ -131,10 +139,37 @@ class PortableController(Controller):
                 pass  # The start's own failure is the one to report.
             raise
 
+    def can_switch(self):
+        """Whether the engine code of this installation can be another version's: a full bundle starts the code inside it."""
+        return not (io_path(self.root)/'start_portable.py').is_file()
+
+    def ran_here(self, source):
+        """Whether `source` is engine code this installation has run with the environment it has: every version leaves its copy in
+        the installation as it is bound (offline_packages.rebind), and only one the environment serves is ever bound."""
+        try:
+            folder = Path(plain(resolved(source)))
+            return (folder.parent == Path(plain(resolved(self.root/'engine/launcher/source')))
+                    and (io_path(folder)/'launcher-source.json').is_file())
+        except (OSError, TypeError, ValueError):
+            return False
+
     def switch_source(self, selected, source):
-        """The engine code of an offline installation is named by portable.json, not by the packages of its environment, and an
-        older launcher could not put it back: refused before anything changes, so no switch is left half done."""
-        raise ValueError('An offline installation cannot go back to another version yet. Nothing was changed.')
+        """Name another version's engine code, one that ran here before, in portable.json: the packages of the environment are the
+        package's own and serve both. Everything is checked first, so a refusal changes nothing."""
+        if not self.can_switch() or not self.ran_here(source):
+            raise ValueError('This offline installation has not run that version. Nothing was changed.')
+        from .desktop_runtime import source_damaged
+        if source_damaged(source):
+            raise FileNotFoundError('The engine code of that version is no longer complete. Nothing was changed.')
+        url = (self.selection or selected)['url']
+        if queue_busy(loopback_url(getattr(self.comfy_controller, 'server_address', None) or url)):
+            raise RuntimeError(ENGINE_UPDATE_WAITS + '. Try again after it finishes; the job is left running.')
+        if self.comfy_controller is not None:
+            self.comfy_controller._stop_server_for_setup(url)
+        from .offline_packages import point
+        point(self.root, source)
+        self.bundle = portable.manifest(self.root)
+        self.source = portable.inside(self.root, self.bundle['source'])
 
     def terminal_sources(self):
         sources = super().terminal_sources()
@@ -372,6 +407,7 @@ def portable_session(root):
     root = Path(plain(resolved(root)))
     from .triton_compat import own_temporary_environment
     own_temporary_environment(root / 'engine')
+    kept_records.mend(root / 'engine')
     os.environ.update(portable.environment(root, portable.manifest(root)))
     os.environ['FREEVIDEO_LAUNCHER_HOME'] = str(root/'engine/launcher')
     class PortableSession(Session):
@@ -394,7 +430,8 @@ def portable_session(root):
                 if not self.consent_path.exists():
                     if not accepted:
                         raise ValueError(self.t('Accept the included licenses to continue.', '请先同意随包附带的许可证。'))
-                    save(self.consent_path, dict(source_commit=self.controller.bundle['source_commit'], accepted_at=time.time()))
+                    save(self.consent_path, dict(source_commit=self.controller.bundle['source_commit'], accepted_at=time.time()),
+                         durable=True)
             if name != 'setup':
                 super().action(name, accepted)
 

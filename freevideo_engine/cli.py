@@ -144,8 +144,9 @@ def main():
                           help='Approximate reuse between sampling steps (disabled by default)')
     generate.add_argument('--fast-mode', choices=('fast2',),
                           help='Fastest mode: two steps with an additional adapter, pixels without the video VAE')
-    generate.add_argument('--base-steps', type=int, choices=range(1, 33), metavar='1..32',
-                          help='First-pass steps (default: 8, or explicit profile). Changes may reduce quality.')
+    generate.add_argument('--base-steps', type=int, choices=(*range(1, 33), 50), metavar='1..32',
+                          help='First-pass steps (default: 8, or explicit profile). Changes may reduce quality. '
+                               '50 only with unquantized weights without a merged LoRA for fewer steps, and --no-two-pass.')
     generate.add_argument('--refine-steps', type=int, choices=range(1, 32), default=3, metavar='1..31',
                           help='Second-pass steps (default: 3, independent schedule). Other counts use the original tail.')
     generate.add_argument('--upscale-factor', type=float, choices=(2., 1.5, 1.2), default=2., metavar='{2,1.5,1.2}',

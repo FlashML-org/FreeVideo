@@ -28,6 +28,8 @@ import stat
 import threading
 import time
 
+from . import shared_file
+
 REPARSE_POINT = 0x400
 HEX32 = '[0-9a-f]{32}'
 UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
@@ -334,13 +336,18 @@ def _owner_path(owner, root=None):
     return store_root(root) / 'owners' / (name('owner', owner, root=root) + '.json')
 
 
-def _read(path):
+def _read(path, *, strict=False, tries=None):
+    """strict: for a caller that writes the file back or removes what it does not name; one that is there and cannot be read
+    is raised, not taken for empty."""
     try:
         if os.path.getsize(path) > 4 * 1024 * 1024:
             return None
-        with open(path, encoding='utf-8') as stream:
-            value = json.load(stream)
-    except (OSError, ValueError):
+        value = json.loads(shared_file.read_text(path, tries=tries or (shared_file.TRIES if strict else 1)))
+    except (FileNotFoundError, ValueError):
+        return None
+    except OSError:
+        if strict:
+            raise
         return None
     return value if isinstance(value, dict) else None
 
@@ -350,10 +357,10 @@ def _write(path, value):
     save(path, value, plain_paths=False)
 
 
-def owner(owner_id, *, root=None):
+def owner(owner_id, *, root=None, strict=False):
     """The record of what ``owner_id`` holds: {'refs': [...], 'derived': [...], 'names': {...}}."""
     # No owner has been written yet: nothing to read, and no salt is made just to look.
-    value = _read(_owner_path(owner_id, root)) or {} if (store_root(root) / 'owners').is_dir() else {}
+    value = _read(_owner_path(owner_id, root), strict=strict) or {} if (store_root(root) / 'owners').is_dir() else {}
     return dict(refs=[r for r in value.get('refs', []) if classify(r)],
                 derived=[d for d in value.get('derived', []) if _derived_ok(d)],
                 names={k: v for k, v in (value.get('names') or {}).items()
@@ -370,7 +377,7 @@ def hold(owner_id, *, refs=(), derived=(), names=None, root=None):
     if not isinstance(owner_id, str) or not owner_id or len(owner_id) > 512:
         raise ValueError('Invalid owner')
     with LOCK:
-        value = owner(owner_id, root=root)
+        value = owner(owner_id, root=root, strict=True)
         refs = [r for r in refs if classify(r)]
         derived = [d for d in derived if _derived_ok(d)]
         value['refs'] = list(dict.fromkeys(value['refs'] + refs))
@@ -385,7 +392,7 @@ def hold(owner_id, *, refs=(), derived=(), names=None, root=None):
 def move(source, target, *, root=None):
     """Hand everything ``source`` holds to ``target`` (a job's files to the work it made)."""
     with LOCK:
-        value = owner(source, root=root)
+        value = owner(source, root=root, strict=True)
         hold(target, refs=value['refs'], derived=value['derived'], names=value['names'], root=root)
         try:
             os.unlink(_owner_path(source, root))
@@ -394,19 +401,19 @@ def move(source, target, *, root=None):
 
 
 def owners(root=None):
-    """Every owner record, as {owner id: record}."""
+    """Every owner record, as {owner id: record}. What none of them names is removed, so one that cannot be read is raised."""
     folder = store_root(root) / 'owners'
     result = {}
     try:
         entries = list(os.scandir(folder))
-    except OSError:
+    except FileNotFoundError:
         return result
     for entry in entries:
         if not re.fullmatch('[0-9a-f]{64}\\.json', entry.name) or not entry.is_file(follow_symlinks=False):
             continue
-        value = _read(entry.path)
+        value = _read(entry.path, strict=True)
         if value and isinstance(value.get('owner'), str):
-            result[value['owner']] = owner(value['owner'], root=root)
+            result[value['owner']] = owner(value['owner'], root=root, strict=True)
     return result
 
 
@@ -418,7 +425,7 @@ def evict(cache_root, receipt, *, dry_run=False):
         return 0
     kind_identity, leaf = receipt.rsplit('/', 1)
     folder = _base(cache_root) / kind_identity
-    value = _read(folder / leaf) or {}
+    value = _read(folder / leaf, tries=shared_file.TRIES) or {}
     payload = value.get('file') if isinstance(value.get('file'), str) else None
     freed = 0
     with LOCK:
@@ -434,8 +441,11 @@ def evict(cache_root, receipt, *, dry_run=False):
                                      patterns=CACHE_PATTERNS, folders=0)[1]
         if payload and Path(payload).name == payload:
             # Receipts share a payload when their inputs encode to the same bytes; it goes with the last one.
-            users = [other for other in names if other.endswith('.json') and not other.endswith('.previous.json')
-                     and other != leaf and (_read(folder / other) or {}).get('file') == payload]
+            try:
+                users = [other for other in names if other.endswith('.json') and not other.endswith('.previous.json')
+                         and other != leaf and (_read(folder / other, strict=True) or {}).get('file') == payload]
+            except OSError:
+                return freed        # one of them may name it
             if not users:
                 freed += safe_remove(cache_root, kind_identity + '/' + payload, dry_run=dry_run,
                                      patterns=CACHE_PATTERNS, folders=1)[1]
@@ -446,18 +456,20 @@ def release(owner_id, *, input_root=None, cache_root=None, keep=frozenset(), dry
     """Forget ``owner_id``, then remove what it held that no other owner holds and ``keep`` does not name.
 
     ``keep`` is the set of (kind, key) tokens other records still use (``private_refs.scan``); a file
-    that is only inferred, not recorded here, is never removed by this. Returns a summary."""
+    that is only inferred, not recorded here, is never removed by this. Returns a summary. Raises, with nothing removed and
+    the record still there, when another owner's record cannot be read."""
     removed, kept, freed = [], [], 0
     since = mark() if since is None else since  # from before the caller read ``keep``
     with LOCK:
-        value = owner(owner_id, root=root)
+        value = owner(owner_id, root=root, strict=True)
         if not value['refs'] and not value['derived']:
             return dict(removed=removed, kept=kept, freed_bytes=freed)
+        others = owners(root)
+        others.pop(owner_id, None)
         try:
             os.unlink(_owner_path(owner_id, root))
         except FileNotFoundError:
             pass
-        others = owners(root)
         held_refs = {classify(r) for rec in others.values() for r in rec['refs']}
         held_derived = {d for rec in others.values() for d in rec['derived']}
         for relative in value['refs']:
@@ -478,6 +490,39 @@ def release(owner_id, *, input_root=None, cache_root=None, keep=frozenset(), dry
     return dict(removed=removed, kept=kept, freed_bytes=freed)
 
 
+# Owners the user deleted while a record could not be read, so that nothing they held was removed: every cleanup tries
+# again, and an owner is off the list once its record is gone, or was written again since (it holds something new).
+RELEASE_PENDING = 'owners-release.json'
+
+
+def release_later(owner_id, *, root=None, now=None):
+    path = store_root(root) / RELEASE_PENDING
+    with LOCK:
+        value = _read(path, strict=True) or {}
+        value.setdefault(owner_id, time.time() if now is None else now)
+        _write(path, value)
+
+
+def release_pending(*, root=None):
+    """The owners still to release; the others are taken off the list."""
+    path = store_root(root) / RELEASE_PENDING
+    with LOCK:
+        value = _read(path, strict=True) or {}
+        waiting = {}
+        for owner_id, when in value.items():
+            try:
+                if isinstance(when, (int, float)) and os.stat(_owner_path(owner_id, root)).st_mtime <= when:
+                    waiting[owner_id] = when
+            except FileNotFoundError:
+                pass
+        if len(waiting) != len(value):
+            if waiting:
+                _write(path, waiting)
+            else:
+                os.unlink(path)
+    return list(waiting)
+
+
 # Pins: the files each open page shows right now, which only the page knows. A page's newest list
 # replaces its last one; a page that closed keeps its last list for a week.
 
@@ -490,11 +535,11 @@ def pin(page, files, *, root=None, now=None):
     tokens = sorted({'%s:%s' % found for found in map(classify, files) if found})
     path = store_root(root) / 'pins.json'
     with LOCK:
-        value = _read(path) or {}
+        claim(tuple(token.split(':', 1)) for token in tokens)       # first: they are in use even if this cannot be written
+        value = _read(path, strict=True) or {}
         value = {key: row for key, row in value.items() if isinstance(row, dict)
                  and isinstance(row.get('t'), (int, float)) and now - row['t'] < PIN_LIFETIME}
         value[page] = dict(t=now, files=tokens)
-        claim(tuple(token.split(':', 1)) for token in tokens)
         while len(value) > PIN_LIMIT:
             del value[min(value, key=lambda key: value[key]['t'])]
         _write(path, value)
@@ -502,8 +547,9 @@ def pin(page, files, *, root=None, now=None):
 
 
 def pinned(*, root=None, now=None):
+    """The files open pages show. Raises when that cannot be read: a cleanup must not take them for unused."""
     now = time.time() if now is None else now
-    value = _read(store_root(root) / 'pins.json') or {}
+    value = _read(store_root(root) / 'pins.json', strict=True) or {}
     result = set()
     for row in value.values():
         if isinstance(row, dict) and isinstance(row.get('t'), (int, float)) and now - row['t'] < PIN_LIFETIME:
@@ -518,14 +564,18 @@ def pinned(*, root=None, now=None):
 def set_setting(key, value, *, root=None):
     path = store_root(root) / 'settings.json'
     with LOCK:
-        settings = _read(path) or {}
+        settings = _read(path, strict=True) or {}
         settings[key] = value
         _write(path, settings)
 
 
 def deletion_enabled(root=None):
-    """Whether a scan removes what it finds. It does unless Settings turned it off (sweep_delete false)."""
-    value = _read(store_root(root) / 'settings.json') or {}
+    """Whether a scan removes what it finds. It does unless Settings turned it off (sweep_delete false), or what Settings
+    says cannot be read now."""
+    try:
+        value = _read(store_root(root) / 'settings.json', strict=True, tries=1) or {}
+    except OSError:
+        return False
     return value.get('sweep_delete') is not False
 
 
@@ -691,7 +741,7 @@ def forget_prompts(hashes, *, root=None, now=None, user_data=None):
     now = time.time() if now is None else now
     path = store_root(root) / 'forgotten.json'
     with LOCK:
-        value = _read(path) or {}
+        value = _read(path, strict=True) or {}
         value = {key: when for key, when in value.items()
                  if isinstance(when, (int, float)) and now - when < FORGOTTEN_DAYS * 86400}
         value.update(dict.fromkeys(hashes, now))
@@ -709,15 +759,15 @@ def forget_prompts(hashes, *, root=None, now=None, user_data=None):
 FORGET_PENDING = 'user-data-forget.json'
 
 
-def forget_pending(*, root=None):
-    value = _read(store_root(root) / FORGET_PENDING)
+def forget_pending(*, root=None, strict=False):
+    value = _read(store_root(root) / FORGET_PENDING, strict=strict)
     return {key for key in value or () if isinstance(key, str) and re.fullmatch('[0-9a-f]{64}', key)} if isinstance(value, dict) else set()
 
 
 def _pending_forget(hashes, *, root=None, done=False):
     path = store_root(root) / FORGET_PENDING
     with LOCK:
-        value = _read(path) or {}
+        value = _read(path, strict=True) or {}
         if done:
             value = {key: when for key, when in value.items() if key not in hashes}
         else:
@@ -733,17 +783,17 @@ def _pending_forget(hashes, *, root=None, done=False):
 
 def retry_forget(*, root=None, user_data=None, now=None):
     """Take the pending prompts out of the kept histories; returns whether none is left pending."""
-    waiting = forget_pending(root=root)
-    if not waiting:
-        return True
     from . import user_store
     try:
+        waiting = forget_pending(root=root, strict=True)
+        if not waiting:
+            return True
         user_store.forget(waiting, folder=user_data, salt_root=root, now=now)
+        _pending_forget(waiting, root=root, done=True)
     except OSError as error:
         logging.warning('[FreeVideo] Kept prompt histories were not updated yet (%s); the next cleanup tries again.',
                         type(error).__name__)
         return False
-    _pending_forget(waiting, root=root, done=True)
     return True
 
 

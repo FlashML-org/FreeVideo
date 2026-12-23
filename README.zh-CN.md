@@ -105,6 +105,8 @@ git clone https://github.com/FlashML-org/FreeVideo.git && cd FreeVideo
 
 问题请提交到 [GitHub Issues](https://github.com/FlashML-org/FreeVideo/issues)，也可以在 [Discord](https://discord.gg/MsA277cJzZ)、[QQ 群](https://freevideo-community.pages.dev/qq)或[微信群](https://freevideo-community.pages.dev/wechat)提问。
 
+如需举报有人滥用 FreeVideo 或用它生成的视频，请按 [SECURITY.md](SECURITY.md) 的方式私信维护者。
+
 ## 引用
 
 FreeVideo 基于 VDN-H3。如果在研究中使用 FreeVideo，请引用 [Video DeltaNet 论文](https://arxiv.org/abs/2609.20744)：

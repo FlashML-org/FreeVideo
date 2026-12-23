@@ -25,7 +25,7 @@ import time
 
 from . import execution_paths
 from .monitoring import save
-from . import engine_binding, installed_files, page_environment, uv_restore
+from . import engine_binding, installed_files, kept_records, page_environment, uv_restore
 
 DIAGNOSE = 'If it keeps failing, run ./freevideo diagnose and send the report.'
 
@@ -37,7 +37,7 @@ UNIT = 'freevideo.service'
 WRAPPER_MARK = '# FreeVideo command, written by FreeVideo setup.'
 DESKTOP_ID = 'freevideo.desktop'
 LOOPBACK = ('127.0.0.1', 'localhost', '::1')
-COMMANDS = ('open', 'stop', 'status', 'restart', 'server')
+COMMANDS = ('open', 'stop', 'status', 'restart', 'server', 'allow-address')
 
 
 def say(*args):
@@ -147,7 +147,7 @@ def install(root, source, machine, port, out=say):
     record = dict(root=str(files), engine=str(Path(root)), source=str(source),
                   python=kept_python(str(files), Path(root), (previous or {}).get('python'), machine) or machine['python'],
                   url='http://127.0.0.1:%d' % port)
-    save(folder(root) / RECORD, record)
+    save(folder(root) / RECORD, record, durable=True)
     return record
 
 
@@ -711,6 +711,7 @@ def shortcuts(root, source, out=say):
 def ensure_installed(root, port, out=say):
     root = Path(root).expanduser().resolve()
     source = source_root()
+    kept_records.mend(root)
     machine = ready_machine(root)
     if machine is None:
         # ./setup.sh also installs the system tools it needs, then continues here.
@@ -730,7 +731,7 @@ def ensure_installed(root, port, out=say):
         installed_files.record(record['root'], source, root)
         if port and port_of(record['url']) != port:
             record = dict(record, url='http://127.0.0.1:%d' % port)
-            save(folder(root) / RECORD, record)
+            save(folder(root) / RECORD, record, durable=True)
     return root, source, record
 
 
@@ -917,8 +918,36 @@ def server_command(root, *, listen='127.0.0.1', port=None, tls=None, renew=False
     return 0
 
 
+def allow_address(root, text, *, remove=False, out=say):
+    """What the phone panel's Allow does, for a server without a screen: open devices go on by themselves."""
+    from . import lan_addresses
+    from .launcher_settings import Store
+    if text is None:
+        view = lan_addresses.view(root)
+        for title, rows in (('Allowed addresses:', view['addresses']), ('Waiting to be allowed:', view['asking'])):
+            if rows:
+                out(title)
+                for row in rows:
+                    out('  ' + row)
+        if not view['addresses'] and not view['asking']:
+            out('No addresses are allowed besides this computer\'s own.')
+        return 0
+    address = lan_addresses.parse(text)
+    if address is None:
+        out('Give the address with its port, as the browser shows it: 10.20.30.19:8190. It has to be an address of a private network.')
+        return 1
+    with Store(root).exclusive():
+        try:
+            lan_addresses.decide(root, 'remove' if remove else 'allow', address)
+        except lan_addresses.Full:
+            out('Up to %d addresses can be allowed. Remove one first: freevideo allow-address --remove ADDRESS' % lan_addresses.ALLOWED_MOST)
+            return 1
+    out(('%s is no longer allowed.' if remove else '%s is allowed. The access link works there now.') % address)
+    return 0
+
+
 def cli(command, root, arguments, out=say):
-    """`./freevideo open|stop|status|restart|server` on Linux."""
+    """`./freevideo open|stop|status|restart|server|allow-address` on Linux."""
     if not sys.platform.startswith('linux'):
         out('This command is for Linux. On Windows and macOS, open the FreeVideo app.')
         return 1
@@ -941,6 +970,10 @@ def cli(command, root, arguments, out=say):
         parser.add_argument('--enable', action='store_true', help='Start with your user session (systemd)')
         parser.add_argument('--disable', action='store_true', help='Remove the systemd user service')
         parser.add_argument('--force', action='store_true', help='Restart even while FreeVideo is running a job')
+    if command == 'allow-address':
+        parser.add_argument('address', nargs='?', help='An address of your router or container that leads to this FreeVideo, '
+                            'with its port: 10.20.30.19:8190. Without one, the allowed addresses are listed.')
+        parser.add_argument('--remove', action='store_true', help='No longer allow it')
     args = parser.parse_args(arguments)
     if getattr(args, 'port', None) is not None and not 1024 <= args.port <= 65535:
         parser.error('--port must be between 1024 and 65535')
@@ -962,6 +995,8 @@ def cli(command, root, arguments, out=say):
             return stop(root, force=args.force, out=out)
         if command == 'status':
             return status_command(root, out=out)
+        if command == 'allow-address':
+            return allow_address(root, args.address, remove=args.remove, out=out)
         if args.enable and args.disable:
             parser.error('--enable and --disable cannot be combined')
         if (args.tls_cert or args.tls_key) and loopback(args.listen):

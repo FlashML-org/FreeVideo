@@ -10,6 +10,7 @@ import base64
 import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from ..picture_open import open_picture
 
 LOOK_MOST = 4
 FRAMES_MOST = 8
@@ -86,7 +87,7 @@ def sheet_of(path, kind, frames):
             shown = [round(row['seconds'], 3) for row in made['frames']]
         else:
             from PIL import Image, ImageOps
-            with Image.open(path) as picture:
+            with open_picture(path) as picture:
                 picture = ImageOps.exif_transpose(picture).convert('RGB')
                 picture.thumbnail((PICTURE_SIDE, PICTURE_SIDE), Image.Resampling.LANCZOS)
                 picture.save(target, format='JPEG', quality=88)
@@ -101,7 +102,7 @@ def as_picture(answer, side=1024):
     from PIL import Image
     pictures = []
     for row in answer['cards']:
-        with Image.open(io.BytesIO(base64.b64decode(row['image']['data']))) as picture:
+        with open_picture(io.BytesIO(base64.b64decode(row['image']['data']))) as picture:
             picture = picture.convert('RGB')
             picture.thumbnail((side, side), Image.Resampling.LANCZOS)
             pictures.append(picture)

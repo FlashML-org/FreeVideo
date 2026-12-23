@@ -12,6 +12,7 @@ from urllib.request import url2pathname
 
 from . import subprocess_output
 from .environments import uv_build_environment, uv_folder
+from . import kept_records, monitoring
 from .monitoring import save
 from .long_paths import io_path, resolved, plain, plain_text, plain_errors
 from .runtime_alias import checked_real_path
@@ -251,7 +252,7 @@ def _save_av_state(engine_root, state):
     try:
         path = io_path(engine_root) / AV_STATE
         if state.get('started') or state.get('failed'):
-            save(path, state)
+            save(path, state, durable=True)
         elif path.is_file():
             path.unlink()
     except OSError:
@@ -576,9 +577,7 @@ def rebind(engine_root, machine, source, *, uv=None, run=subprocess.run, restore
         try:
             journal = io_path(engine_root) / BACKUP / 'journal.json'
             journal.parent.mkdir(parents=True, exist_ok=True)
-            temporary = journal.with_suffix('.tmp')
-            temporary.write_text(json.dumps(dict(environments=rows)), encoding='utf-8')
-            os.replace(temporary, journal)
+            monitoring.save(journal, dict(environments=rows), durable=True)
         except OSError:
             pass
     bind_run = _retrying(run, engine_root)
@@ -587,7 +586,8 @@ def rebind(engine_root, machine, source, *, uv=None, run=subprocess.run, restore
             attempted.append((python, old))
             _bind(uv, python, source, bind_run)
         if updated != machine:
-            save(engine_root / 'machine.json', updated)
+            save(engine_root / 'machine.json', updated, durable=True)
+            kept_records.mend(engine_root)
     except Exception as error:
         rollback = []
         for python, old in reversed(attempted):

@@ -9,11 +9,13 @@ prompt as text is removed when it is next read. All kinds together stay under
 one size (Settings), least recently used first; the receipts a run used are
 listed in its report, so deleting the work removes what only it used.
 """
+import contextlib
 import copy
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import time
 import uuid
@@ -36,6 +38,10 @@ USED = []
 # All kinds together, unless Settings says otherwise.
 DEFAULT_LIMIT = 2 * 10 ** 9
 MAX_ENTRIES = 16384
+LARGEST = 128 * 2 ** 20
+# An input being written here, before it has its name; one this old belongs to no run any more.
+STAGED = re.compile(r'(?:refined-)?[0-9a-f]{32}\.partial')
+STRAY_SECONDS = 3600.
 # A pickled dict key "prompt" (protocol 2 and 4 spellings): the encoder used to keep the prompt as text in its result.
 PLAIN_PROMPT = (b'X\x06\x00\x00\x00prompt', b'\x8c\x06prompt')
 
@@ -160,12 +166,14 @@ class InputCache:
             raise ValueError('Only successful inputs may be cached')
         source = Path(source)
         size = source.stat().st_size
-        if not 0 < size <= 128 * 2**20:
+        if not 0 < size <= LARGEST:
             self.note = 'Input exceeds the small-input cache limit; original artifact retained'
+            self._not_kept(source, move)
             return False
         self.root.mkdir(parents=True, exist_ok=True)
         if disk_space.free_bytes(self.root) < size + 2**30:
             self.note = 'Low disk space; existing caches retained, new input not cached'
+            self._not_kept(source, move)
             return False
         checksum = digest(source)
         target = self.root / (checksum + '.pt')
@@ -204,6 +212,21 @@ class InputCache:
         self.prune()
         return True
 
+    def _not_kept(self, source, move):
+        """A file written here only to be moved in (``move``) goes when it is refused: nothing else names it."""
+        if move:
+            with contextlib.suppress(OSError):
+                source.unlink()
+        self._clear_strays()
+
+    def _clear_strays(self):
+        """Remove what a stopped run, or an earlier version whose refused inputs stayed, was still writing here."""
+        with contextlib.suppress(OSError):
+            for path in self.base.glob('*/*/*.partial'):
+                with contextlib.suppress(OSError):
+                    if STAGED.fullmatch(path.name) and path.is_file() and time.time() - path.stat().st_mtime > STRAY_SECONDS:
+                        path.unlink()
+
     def evict(self, receipt):
         """Remove one receipt, its earlier copies and its file when no other receipt names it."""
         from .private_store import evict
@@ -216,6 +239,7 @@ class InputCache:
         """Drop the least recently used receipts of every kind, across identities, until under both limits.
 
         Only files this cache wrote are removed; unreadable receipts are left in place."""
+        self._clear_strays()
         if max_bytes is None:
             max_bytes = limit_bytes(self.base)
         rows, owners = [], {}

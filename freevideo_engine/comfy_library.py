@@ -1121,7 +1121,7 @@ def run_settings(folder, root):
     return result
 
 
-def _first_frame(path):
+def _first_frame(path, size=(384, 256)):
     """The video's first frame as a small JPEG."""
     # CPU decoding only. Grid thumbnails must not take CUDA memory from a
     # generation, and we only decode the first frame of each requested video.
@@ -1131,10 +1131,23 @@ def _first_frame(path):
         stream = container.streams.video[0]
         stream.thread_count = 1
         image = next(container.decode(stream)).to_image()
-    image.thumbnail((384, 256), Image.Resampling.LANCZOS)
+    image.thumbnail(size, Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
     image.save(buffer, format='JPEG', quality=80)
     return buffer.getvalue()
+
+
+LARGE_COVER = 1280  # the long side of the larger cover a canvas card seen large asks for (&edge=1280), as work_thumbnails.LARGE
+
+
+def large_cover(output_directory, identity, *, known=None):
+    """(tag, JPEG) of a saved video's larger cover, made in memory: only the few cards seen large ask for it, and a deleted
+    video leaves nothing behind. The tag is the file's size and time; when it is `known` nothing is decoded (JPEG None)."""
+    path = _video(output_directory, identity)
+    _report(path)
+    info = path.stat()
+    tag = '"c%d-%x-%x"' % (LARGE_COVER, info.st_size, info.st_mtime_ns)
+    return tag, None if known == tag else _first_frame(path, (LARGE_COVER, LARGE_COVER))
 
 
 def thumbnail(output_directory, identity, *, cached=False):
@@ -1525,7 +1538,7 @@ def _remove(folder):
 # Decoded frames and audio the engine writes to build and check the MP4.
 # Nothing reads them once a creation is saved: Creations, sharing and the
 # workflow read the MP4, and an upscale reads the preview's first pass. The
-# sampling result, conditioning and first pass stay.
+# sampling result and conditioning go too (_WORKING), a preview's stay.
 _DECODED = ('rgb.npy', 'audio.npy', 'audio.wav')
 # The normalized frames of reference videos and pictures: only the encoder reads
 # them, once, to build the conditioning. About 1.3 GB per reference video.
@@ -1541,9 +1554,9 @@ def release_decoded(folder, names=_DECODED, measure=False):
     """Delete a saved creation's decoded frames and audio, retried attempts' included.
 
     Only where the engine writes them: video.artifacts itself and its
-    attempts/NN-id folders. A folder holding anything FreeVideo did not write,
-    or any link, is left alone, as delete_video leaves it. Paths Windows still
-    has open are listed. ``names`` and ``measure`` serve clear_working_files, which
+    attempts/NN-id folders, and what a continuation keeps beside the video. A folder
+    holding anything FreeVideo did not write, or any link, is left alone, as
+    delete_video leaves it. Paths Windows still has open are listed. ``names`` and ``measure`` serve clear_working_files, which
     counts what it would free before it deletes.
     """
     try:
@@ -1563,16 +1576,20 @@ def release_decoded(folder, names=_DECODED, measure=False):
         for place in places:
             paths = [place / name for name in names]
             try:
-                if tuple(names) == _DECODED and (place / _REFERENCE_FRAMES).is_dir() and _plain(place / _REFERENCE_FRAMES):
+                if _DECODED[0] in names and (place / _REFERENCE_FRAMES).is_dir() and _plain(place / _REFERENCE_FRAMES):
                     paths += sorted((place / _REFERENCE_FRAMES).glob('*.npy'))
             except OSError:
                 left.append((place / _REFERENCE_FRAMES).relative_to(folder).as_posix())
+            if place == artifacts:
+                paths += [folder / name for name in _BESIDE if name in names]
             for path in paths:
                 try:
                     if not _plain(path):
                         continue
                     size = path.stat().st_size
                     if not measure:
+                        if path.suffix == '.safetensors':       # written read-only, which on Windows also forbids removing it
+                            path.chmod(0o600)
                         path.unlink()
                     freed += size
                 except FileNotFoundError:
@@ -1588,8 +1605,27 @@ def release_decoded(folder, names=_DECODED, measure=False):
 # What a finished video's folder keeps for resuming a decode and for a preview's
 # upscale: the sampling input, the sampled latents and a refinement's input. The
 # MP4 is all that playback, export, a continuation (which re-reads the footage
-# from it) and the editor use.
-_WORKING = ('conditioning.pt', 'latents.pt', 'refine-input.pt')
+# from it) and the editor use, so a video that is not a preview is rid of them as
+# soon as it is saved and checked: they are about 13 times its size. A preview keeps them.
+_MAC_WORKING = ('conditioning.pt', 'latents.pt', 'refine-input.pt')
+_SAMPLED = (*_MAC_WORKING, 'first-pass.pt', 'upscaled.pt', 'pixel-features.pt')
+# What a continuation went on from: a copy of the ending (in the folder itself when the page asked for the video), or the last
+# pictures and sound of a file and what they were encoded to; and the opening picture and sound of the first part, taken anew
+# from its record whenever they are asked for. A preview's upscale and a request gone on from read them.
+_BESIDE = ('continuation-source.safetensors', 'video.first-frame.png', 'video.first-sound.wav')
+_CONTINUED = (*_BESIDE, 'continuation-encoded.safetensors', 'continuation-tail-hi.npy', 'continuation-tail-lo.npy', 'continuation-tail-audio.npy')
+_WORKING = (*_SAMPLED, *_CONTINUED)
+if sys.platform == 'darwin':        # the rest stays there: that nothing needs it afterwards was never tried on a Mac
+    _SAMPLED = _WORKING = _MAC_WORKING
+_WORKING_RELEASED = '.working-released.json'
+
+
+def release_finished(folder, preview=False):
+    """release_decoded for a video just saved and checked: its working files too, unless it is a preview. `working` in the
+    result says that they were to go, so a later start (release_earlier) frees what Windows still had open."""
+    if preview:
+        return release_decoded(folder)
+    return dict(release_decoded(folder, _DECODED + _WORKING), working=True)
 
 
 # Whether a saved video's working files may go (a finished video, not a preview), kept while its request summary is
@@ -1654,6 +1690,92 @@ def clear_working_files(output_directory, *, apply=False):
     return totals
 
 
+def clear_earlier_working_files(output_directory, busy=lambda: False, wait=time.sleep):
+    """Once after updating: what clear_working_files frees, for the videos saved before their completion did it. Not at
+    the start itself, nor while something is being made. A later start goes on while a file Windows kept open is left."""
+    from .monitoring import save
+    try:
+        root = Path(checked_real_path(output_directory)).resolve() / 'FreeVideo'
+    except AliasUnavailable:
+        return None
+    marker = root / _WORKING_RELEASED
+    try:
+        if json.loads(marker.read_text(encoding='utf-8')).get('pending') is False:
+            return None
+    except (OSError, ValueError, AttributeError):
+        pass
+    if not root.is_dir():
+        return None
+    wait(120)
+    while busy():
+        wait(60)
+    totals = clear_working_files(output_directory, apply=True)
+    save(marker, dict(schema=1, pending=totals['left'] > 0, released_at=time.time(), freed_bytes=totals['freed_bytes']))
+    return totals
+
+
+# How many requests that failed or were stopped keep their working files, for the same request to go on from: the last ones,
+# however old they are.
+STOPPED_KEPT = 5
+_STEPS = ('first-pass-step.pt', 'refine-progress.pt')   # a stopped run's last steps (step_resume, decode_resume)
+
+
+def _stopped_at(root, folder):
+    """When a request that failed or was stopped last wrote something, and whether it got as far as a sampling input; None for
+    any other folder and for one with nothing to free. A film that is there is never one of them: a preview is saved before its
+    last records are, so its request can end as failed while its upscale still needs the first pass."""
+    from .interrupted_runs import UNFINISHED, _owner_alive
+    record, video = folder / 'comfy-request.json', folder / 'video.mp4'
+    try:
+        if (not _ID.fullmatch(folder.relative_to(root).as_posix()) or not _plain(folder.parent) or not _plain(folder)
+                or record.stat().st_size > 1024 * 1024
+                or video.exists() and _counts_working_files(video) is not True
+                or not release_decoded(folder, _WORKING + _STEPS, measure=True)['freed_bytes']):
+            return None
+        state, written = json.loads(record.read_text(encoding='utf-8')), record.stat().st_mtime
+        used = max(path.stat().st_mtime for path in (record, *(folder / _OWNED_FOLDER).glob('*.pt')))
+        # Cut off by force: nobody wrote its end. Its process is gone, and nothing was written for an hour.
+        cut_off = (state.get('status') in UNFINISHED and state.get('output_saved') is not True
+                   and time.time() - used > 3600 and not _owner_alive(state, written))
+        if state.get('status') not in ('failed', 'cancelled') and not cut_off:
+            return None
+        return used, bool(release_decoded(folder, _SAMPLED + _STEPS, measure=True)['freed_bytes'])
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+def trim_working(output_directory):
+    """Free the working files of all but the last requests that failed or were stopped. Only those files: the records, the
+    inputs and the failure reports stay, and so does everything of a finished video, a preview or a request that runs."""
+    totals = dict(freed_bytes=0, left=0)
+    try:
+        root = Path(checked_real_path(output_directory)).resolve() / 'FreeVideo'
+    except AliasUnavailable:
+        return totals
+    stopped = [(stood, record.parent) for record in root.glob('*/*/comfy-request.json')
+               if (stood := _stopped_at(root, record.parent)) is not None]
+    # Those that ended before anything was sampled are counted apart: a few in a row never push out one worth going on from.
+    apart = [sorted((row for row in stopped if row[0][1] is sampled), reverse=True)[STOPPED_KEPT:] for sampled in (True, False)]
+    for stood, folder in (row for rows in apart for row in rows):
+        with _RELEASING:
+            if _stopped_at(root, folder) != stood:       # gone on from since it was looked at
+                continue
+            result = release_decoded(folder, _DECODED + _WORKING + _STEPS)
+        totals['freed_bytes'] += result['freed_bytes']
+        totals['left'] += len(result['left'])
+    return totals
+
+
+def trim_soon(output_directory):
+    """trim_working beside whatever comes next: a request just ended, and a large library takes a while to look through."""
+    def trim():
+        try:
+            trim_working(output_directory)
+        except Exception:
+            logging.warning('FreeVideo could not free what stopped requests no longer need.', exc_info=True)
+    threading.Thread(target=trim, name='freevideo-trim-working', daemon=True).start()
+
+
 # What an interrupted share or editor export leaves beside a creation: its working copy,
 # written under a random name and renamed only when finished.
 _INTERRUPTED = re.compile(r'\.(?:share|editor-export|download)-[0-9a-f]{32}\.mp4')
@@ -1716,11 +1838,8 @@ def failed_runs(output_directory, *, now=None, older=FAILED_KEEP):
             state = json.loads((folder / 'comfy-request.json').read_text(encoding='utf-8'))
             if not isinstance(state, dict) or state.get('status') not in ('failed', 'cancelled'):
                 continue
-            try:
-                _report(folder / 'video.mp4')
-                continue  # a saved video, whatever its request record says
-            except (_Unfinished, OSError, ValueError):
-                pass
+            if os.path.lexists(folder / 'video.mp4'):
+                continue  # a saved video, whatever its records say, or when one cannot be read just now
             newest = max(entry.stat().st_mtime for entry in [folder, *folder.iterdir()])
             if now - newest < older or _foreign(folder):
                 continue
@@ -1792,7 +1911,9 @@ def release_earlier(output_directory):
                     continue
             except (OSError, ValueError, TypeError):
                 continue
-            result = release_decoded(folder)
+            # Working files only where this video's own completion was to free them: those of earlier versions' videos stay.
+            asked = state.get('decoded_release')
+            result = release_finished(folder, preview=not (isinstance(asked, dict) and asked.get('working') is True))
             totals['videos'] += result['freed_bytes'] > 0
             totals['freed_bytes'] += result['freed_bytes']
             totals['left'] += len(result['left'])
@@ -1869,6 +1990,17 @@ def _request_states(root, cache):
             continue
         rows.append(known[1])
     return rows
+
+
+# Windows does not move a folder while any program has a file in it open, and what opens a new file there is mostly done
+# with it at once: a virus scanner, the thumbnails, an index. One moment must not decide, so a refused move is tried again
+# after these seconds before the creation is said to be in use.
+_HELD_WAITS = (.2, .5, 1, 2)
+
+
+def _held_open(error):
+    """Whether a DeleteRefused is Windows refusing the move for an open file (access denied, sharing or lock violation)."""
+    return error.reason == 'in-use' and getattr(error.__cause__, 'winerror', None) in (5, 32, 33)
 
 
 class RecordUnsaved(Exception):
@@ -2096,7 +2228,10 @@ def _forget_works(root, facts):
             private_store.evict(cache_root, receipt)
         except OSError:
             pass
-    private_store.forget_prompts({fact['prompt'] for fact in facts if fact['prompt']} - kept_prompts)
+    try:
+        private_store.forget_prompts({fact['prompt'] for fact in facts if fact['prompt']} - kept_prompts)
+    except OSError:
+        logging.warning('[FreeVideo] Could not note the prompt of a deleted creation.', exc_info=True)
     ids = {fact['prompt_id'] for fact in facts if fact['prompt_id']}
     runs = {fact['run'] for fact in facts if re.fullmatch('[0-9a-f]{32}', fact['run'] or '')}
     from .comfy_chain import discard_chains
@@ -2147,7 +2282,15 @@ def delete_video(output_directory, identity, *, queue=None):
     except AliasUnavailable as error:
         raise DeleteRefused('not-freevideo') from error
     root = Path(output_directory).resolve() / 'FreeVideo'
-    target, identifier = _trash_creation(output_directory, identity, queue, {})
+    for pause in (*_HELD_WAITS, None):
+        try:
+            target, identifier = _trash_creation(output_directory, identity, queue, {})
+            break
+        except DeleteRefused as error:
+            if pause is None or not _held_open(error):
+                raise
+        # No lock is held here: jobs start and videos are made meanwhile, and the next try checks everything again.
+        time.sleep(pause)
     try:
         _forget([identifier], root)
         freed, left, facts = _discard(target)
@@ -2427,23 +2570,36 @@ def delete_videos(output_directory, identities, *, queue=None, batch=None, exten
             _INFLIGHT.difference_update(row['name'] for row in moved)
 
     try:
-        for identity in dict.fromkeys(identities):
-            try:
-                target, identifier = _trash_creation(output_directory, identity, queue, cache,
-                                                     announce=announce(dict(id=identity)), folder_name=folder_name)
-            except DeleteRefused as error:
-                skipped.append(dict(id=identity, reason=error.reason, kept=error.kept[:20], **({'edits': error.edits[:20]} if error.edits else {})))
-            except RecordUnsaved:
-                skipped.append(dict(id=identity, reason='unsaved', kept=[]))
-            except (FileNotFoundError, NotADirectoryError, ValueError):
-                # The creation is already gone from disk (or was never complete): it only has to leave the page.
-                skipped.append(dict(id=identity, reason='unavailable', kept=[]))
-            except OSError:
-                # Still there but not readable or writable (permissions, read-only disk): it stays, and says so.
-                skipped.append(dict(id=identity, reason='failed', kept=[]))
-            else:
-                moved.append(dict(id=identity, name=target.name, continuation=identifier,
-                                  **({'part_of': owners[identity]} if identity in owners else {})))
+        order, pauses = {identity: place for place, identity in enumerate(dict.fromkeys(identities))}, iter(_HELD_WAITS)
+        waiting = list(order)
+        while waiting:
+            held = []
+            for identity in waiting:
+                try:
+                    target, identifier = _trash_creation(output_directory, identity, queue, cache,
+                                                         announce=announce(dict(id=identity)), folder_name=folder_name)
+                except DeleteRefused as error:
+                    row = dict(id=identity, reason=error.reason, kept=error.kept[:20], **({'edits': error.edits[:20]} if error.edits else {}))
+                    (held if _held_open(error) else skipped).append(row)
+                except RecordUnsaved:
+                    skipped.append(dict(id=identity, reason='unsaved', kept=[]))
+                except (FileNotFoundError, NotADirectoryError, ValueError):
+                    # The creation is already gone from disk (or was never complete): it only has to leave the page.
+                    skipped.append(dict(id=identity, reason='unavailable', kept=[]))
+                except OSError:
+                    # Still there but not readable or writable (permissions, read-only disk): it stays, and says so.
+                    skipped.append(dict(id=identity, reason='failed', kept=[]))
+                else:
+                    moved.append(dict(id=identity, name=target.name, continuation=identifier,
+                                      **({'part_of': owners[identity]} if identity in owners else {})))
+            # The whole selection shares the waits, with no lock held; each try checks everything again.
+            pause = next(pauses, None) if held else None
+            if pause is None:
+                skipped.extend(held)
+                break
+            time.sleep(pause)
+            waiting = [row['id'] for row in held]
+        moved.sort(key=lambda row: order[row['id']])
         if moved:
             # The undo time starts when the last creation has left the library.
             publish(time.time() + (KEEP_DAYS * 86400 if keep else UNDO_SECONDS + _UNDO_GRACE))
@@ -2957,6 +3113,10 @@ def register():
     server._freevideo_library = True
     thumbnails = asyncio.Semaphore(1)
 
+    def making():
+        queue = getattr(server, 'prompt_queue', None)
+        return queue is not None and any(queue.get_current_queue())
+
     def release():
         try:
             result = release_earlier(folder_paths.get_output_directory())
@@ -2983,6 +3143,13 @@ def register():
             REPORTS.forget(Path(output).resolve() / 'FreeVideo', held=kept_runs(output))
         except Exception:
             logging.warning('FreeVideo could not tidy the report index.', exc_info=True)
+        try:
+            result = clear_earlier_working_files(folder_paths.get_output_directory(), busy=making)
+            if result and result['freed_bytes']:
+                logging.info('FreeVideo freed %.1f GB that finished videos no longer need.', result['freed_bytes'] / 1e9)
+            trim_working(folder_paths.get_output_directory())
+        except Exception:
+            logging.warning('FreeVideo could not free what finished videos no longer need.', exc_info=True)
     threading.Thread(target=release, name='freevideo-release-decoded', daemon=True).start()
     # On the loop the host serves on (host.background): ComfyUI's, made with its server, or the one FreeVideo's own page
     # service makes when it starts. The task waits there, then reads in a thread of its own.
@@ -3149,6 +3316,12 @@ def register():
     async def preview(request):
         output, identity = folder_paths.get_output_directory(), request.query.get('id')
         try:
+            if request.query.get('edge') == str(LARGE_COVER) and not request.query.get('deleted'):
+                # A canvas card shown large.
+                async with thumbnails:
+                    tag, data = await asyncio.to_thread(large_cover, output, identity, known=request.headers.get('If-None-Match'))
+                headers = {'Cache-Control': 'private, no-cache', 'ETag': tag}
+                return web.Response(status=304, headers=headers) if data is None else web.Response(body=data, content_type='image/jpeg', headers=headers)
             if request.query.get('deleted'):
                 # One in Recently deleted, from its folder in the trash.
                 async with thumbnails:
@@ -3405,7 +3578,8 @@ def register():
                                                        request.query.get('id'), workflow=request.query.get('workflow') == '1')
         except (OSError, ValueError, TypeError):
             raise web.HTTPNotFound(text='Saved video unavailable') from None
-        headers['Content-Disposition'] = 'attachment; filename="%s"' % name
+        # ``named=0``: the page names the file itself (a canvas card's title), so no name is sent that would replace it.
+        headers['Content-Disposition'] = 'attachment' if request.query.get('named') == '0' else 'attachment; filename="%s"' % name
         if copy is None:
             return web.FileResponse(path, headers=headers)
         # The copy without the prompt and workflow is sent once and deleted, whether or not the download finished.

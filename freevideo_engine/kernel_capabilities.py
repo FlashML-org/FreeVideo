@@ -97,8 +97,12 @@ def needs_recheck(receipt, environ=None):
 def readiness(rows):
     passed = {row['backend'] for row in rows if row.get('status') == 'complete'}
     attention = sorted(passed - set(LINEAR_PROBES))
-    return dict(ready='linear' in passed and bool(attention), usable_attention_backends=attention,
-                int8_ready='linear-int8' in passed,
+    # Only without the modules built on this computer, which Windows refused (doctor.on_the_compatible_route): the int8 model
+    # runs so, the FP8 model does not.
+    compatible = 'linear' not in passed and any(row.get('route') == 'compatible' and row['backend'] == 'linear-int8' and
+                                                row.get('status') == 'complete' for row in rows)
+    return dict(ready=('linear' in passed or compatible) and bool(attention), usable_attention_backends=attention,
+                int8_ready='linear-int8' in passed, **({'compatible_only': True} if compatible else {}),
                 failed_optional_backends=[row['backend'] for row in rows
                                           if row.get('status') != 'complete' and row['backend'] != 'linear'])
 
@@ -108,7 +112,7 @@ def readiness(rows):
 FULL = ('out of memory', 'winerror 1455', 'paging file is too small')   # another program had the card or the memory
 LATE = ('kernel probe exceeded',)                                       # a busy card, or a kernel that hangs
 NO_ANSWER = ('produced no valid result', 'could not start kernel probe')   # most often the kernel ended the process
-CHECKS_AT_MOST = 4   # of one version on one card and driver, while a check stays undecided
+CHECKS_AT_MOST = 4   # in a row, of one version on one card and driver, while a check stays undecided
 
 
 def _ended(row, words):
@@ -133,14 +137,19 @@ def repeat_when_idle(receipt, environ=None):
     a kernel left out by an undecided check, or one that used to pass."""
     count = receipt.get('checks', 1)
     return needs_recheck(receipt, environ) or (
-        type(count) is int and count < CHECKS_AT_MOST and receipt.get('app_start') != app_start(environ)
-        and any((undecided(row) or row.get('status') != 'complete' and row.get('passed_before') is True)
-                and (row['backend'] != 'sage2' or tuple(receipt['identity']['hardware']['capability']) in SAGE2_CAPABILITIES)
-                for row in receipt['kernel_probes']))
+        type(count) is int and count < CHECKS_AT_MOST and receipt.get('app_start') != app_start(environ) and _open(receipt))
+
+
+def _open(receipt):
+    """Whether these checks left a kernel of this card open: undecided, or failing now although it used to pass."""
+    return any((undecided(row) or row.get('status') != 'complete' and row.get('passed_before') is True)
+               and (row['backend'] != 'sage2' or tuple(receipt['identity']['hardware']['capability']) in SAGE2_CAPABILITIES)
+               for row in receipt['kernel_probes'])
 
 
 def with_previous(result, discovered):
-    """Note in a new receipt what the saved one knows: which kernels were in use, and how often they were checked."""
+    """Note in a new receipt what the saved one knows: which kernels were in use, and how many checks in a row left one open
+    (checks that ended clearly do not count: a repair or a check by hand would use up the few a later one may need)."""
     saved = _saved_receipt()
     try:
         expected = json.loads(json.dumps(result['identity']))
@@ -150,7 +159,7 @@ def with_previous(result, discovered):
         for row in result['kernel_probes']:
             if row['status'] != 'complete' and row['backend'] in passed:
                 row['passed_before'] = True
-        if saved['identity'] == expected:
+        if saved['identity'] == expected and _open(saved):
             result['checks'] = int(saved.get('checks', 1)) + 1
     except (KeyError, TypeError, ValueError, AttributeError):
         pass

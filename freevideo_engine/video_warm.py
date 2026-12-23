@@ -397,6 +397,16 @@ class VideoWarmer:
             source = comfy_bridge.source_root()
             environment = comfy_bridge.engine_environment(root, source)
             environment.update(FREEVIDEO_HOME=str(root), PYTHONPATH=str(source))
+            if machine.get('cache'):
+                # Before the video model is preloaded: its key covers the folder's manifest, which the next video would
+                # otherwise note anew and then load the model again.
+                try:
+                    from .online_lora_folders import renew, tidy
+                    for row in tidy(machine['cache']):
+                        logging.info('[FreeVideo] A LoRA folder went: %s', row)
+                    renew(Path(machine['cache']).parent)
+                except Exception:
+                    logging.warning('[FreeVideo] The LoRA folders could not be read ahead', exc_info=True)
             try:
                 request, fast_skipped = fast_setup(machine, settings, page)
             except Exception:

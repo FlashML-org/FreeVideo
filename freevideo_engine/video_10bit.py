@@ -68,9 +68,8 @@ def write(frames, output_path, *, fps, codec='h264', audio=None, audio_sample_ra
         stream.width, stream.height, stream.pix_fmt = width, height, 'yuv420p10le'
         stream.options = {'crf': CRF}
         if codec == 'h264':
-            from .video_threads import x264_cpu_cap
-            if x264_cpu_cap():
-                stream.options = {'crf': CRF, 'x264-params': 'asm=' + x264_cpu_cap()}
+            from . import video_threads
+            video_threads.pin(stream)
         if codec == 'hevc':
             # Without this tag Safari and some MP4 players do not recognise the stream.
             stream.codec_context.codec_tag = 'hvc1'

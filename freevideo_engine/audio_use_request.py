@@ -2,7 +2,7 @@
 from copy import deepcopy
 import json
 
-from .original_audio import AudioUseError, audio_use_option, fields, inspect, canvas_for, original
+from .original_audio import AudioUseError, audio_use_option, fields, inspect, canvas_for, only_sound, original
 from .chain_plan import MAX_SECONDS
 
 
@@ -21,6 +21,17 @@ def selection(value, input_directory):
                 range=dict(start_sample=info['start_sample'], end_sample=info['end_sample']),
                 samples=samples, seconds=samples / rate, frames=canvas['frames'],
                 output_frames=(samples * 24 + rate - 1) // rate, source_sha256=info['sha256'])
+
+
+def _by_the_node(inputs, assets):
+    """The place in the panel of the sound that the node's own "use as is" is about, with nothing connected; else None."""
+    from .comfy_assets import media_kind
+    use = audio_use_option(inputs.get('audio_use'))
+    if not isinstance(use, str) or not fields(dict(kind='audio', use=use)) or inputs.get('reference_audio') is not None:
+        return None
+    on = [index for index, row in enumerate(assets) if isinstance(row, dict) and row.get('enabled', True) and isinstance(row.get('file'), str)]
+    at = only_sound([dict({key: assets[index][key] for key in ('use', 'range') if key in assets[index]}, kind=media_kind(assets[index]['file'])) for index in on])
+    return None if at is None else on[at]
 
 
 def graph_audio(prompt, node):
@@ -54,7 +65,8 @@ def graph_audio(prompt, node):
             if isinstance(use, str) and fields(dict(kind='audio', use=use)):
                 # With nothing connected, the node's setting repeats a card's choice: one sound, not two.
                 if inputs.get('reference_audio') is not None or len(rows) == before:
-                    rows.append(dict(kind='audio', use='original'))
+                    at = _by_the_node(inputs, assets)
+                    rows.append(dict(kind='audio', **({} if at is None else dict(file=assets[at]['file'])), use='original'))
         elif kind == 'FreeVideoReference':
             use = audio_use_option(inputs.get('use'))
             if isinstance(use, str) and fields(dict(kind='audio', use=use)):
@@ -68,6 +80,16 @@ def prepare_chain(payload, input_directory):
     if not rows:
         return payload
     value = deepcopy(payload)
+    # What the node's setting chose is written on the card itself, where every part of the video reads it.
+    from .chain_runner import node_prompt
+    for key in node_prompt(value['prompt'], value['node']):
+        item = value['prompt'][key]
+        if isinstance(item, dict) and item.get('class_type') == 'FreeVideoMedia' and isinstance((item.get('inputs') or {}).get('assets', '[]'), str):
+            assets = json.loads(item.get('inputs', {}).get('assets', '[]'))
+            at = _by_the_node(item.get('inputs') or {}, assets)
+            if at is not None:
+                assets[at]['use'] = 'original'
+                item['inputs']['assets'] = json.dumps(assets, ensure_ascii=False)
     blocks = value.get('blocks')
     if blocks is not None and (not isinstance(blocks, list) or any(not isinstance(row, dict) for row in blocks)):
         raise AudioUseError('audio_original_route')

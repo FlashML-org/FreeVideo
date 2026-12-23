@@ -100,7 +100,7 @@ _LIMIT = 16 * 1024
 UNIFIED_MESSAGES = {'no_memory': ('Not enough memory to generate this image. Try again.',
                                   '内存不足，无法生成这张图。请重试。')}
 HOST_MESSAGE = ('The Windows paging file is too small to load the image model. '
-                'To make the paging file larger: search the Start menu for “Advanced system settings”, open Performance › Settings › Advanced › Virtual memory › Change, choose “System managed size”, then restart the computer.', 'Windows 的分页文件太小，无法载入图像模型。如需调大分页文件：在开始菜单搜索“高级系统设置”，依次打开“性能”的“设置”、“高级”、“虚拟内存”的“更改”，选“系统管理的大小”，然后重启电脑。')
+                'To make the paging file larger: search the Start menu for “Advanced system settings”, open Performance › Settings › Advanced › Virtual memory › Change, choose “System managed size”, then restart the computer.', 'Windows 的分页文件太小，无法加载图像模型。如需调大分页文件：在开始菜单搜索“高级系统设置”，依次打开“性能”的“设置”、“高级”、“虚拟内存”的“更改”，选“系统管理的大小”，然后重启电脑。')
 UNIFIED_MESSAGE_ZH = {code: pair[1] for code, pair in UNIFIED_MESSAGES.items()}
 HOST_MESSAGE_ZH = HOST_MESSAGE[1]
 

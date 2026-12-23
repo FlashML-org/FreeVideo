@@ -19,6 +19,7 @@ import time
 
 from . import edit, errors, schema, spec
 from .jobs import JobError
+from ..picture_open import open_picture
 
 MAX_OPERATIONS = 64
 MAX_RECEIPTS = 256
@@ -219,7 +220,7 @@ class Images:
             for chunk in iter(lambda: stream.read(1 << 20), b''):
                 digest.update(chunk)
         try:
-            with Image.open(path) as image:
+            with open_picture(path) as image:
                 width, height = ImageOps.exif_transpose(image).size
         except (OSError, ValueError, Image.DecompressionBombError) as error:
             raise JobError('invalid_media', 'The source is not a picture FreeVideo can read.') from error
@@ -336,7 +337,7 @@ class Images:
         if file is None or not file.is_file():
             raise _invalid(path, 'an input file returned by media upload', src)
         try:
-            with Image.open(file) as image:
+            with open_picture(file) as image:
                 return ImageOps.exif_transpose(image).size
         except (OSError, ValueError, Image.DecompressionBombError):
             raise _invalid(path, 'a picture FreeVideo can read', src) from None

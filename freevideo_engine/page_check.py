@@ -9,9 +9,9 @@ import time
 # A page that loaded FreeVideo always reports; none this long after opening
 # the browser means FreeVideo never ran there.
 SILENT_AFTER = 90
-# A page that has not reported this long after the default browser was asked to open it gets one more try with a
-# browser started directly (windows_ux.open_browser_directly). Long enough for a slow machine's cold browser start, so a
-# working default browser rarely gets a second window.
+# A page that has not reported this long after it was opened one way is opened the next way (windows_ux.ROUTES: a
+# browser started directly, then an app window with its own profile). Long enough for a slow machine's cold browser
+# start, so a working default browser rarely gets a second window.
 DIRECT_AFTER = 40
 POLL_EVERY = 3
 

@@ -153,10 +153,12 @@ def model_url(row, name, env=None, *, spec=None):
         return (source_url(mirror['family'], name, env) + '/api/v1/models/' + quote(mirror['repo'], safe='/') +
                 '/repo?' + urlencode({'Revision': mirror['revision'], 'FilePath': mirror.get('file', row['file'])}))
     return (source_url('models', name, env) + '/' + quote(row['repo'], safe='/') +
-            '/resolve/' + quote(row['revision'], safe='') + '/' + quote(row['file'], safe='/'))
+            '/resolve/' + quote(row['revision'], safe='') + '/' + quote(row.get('remote_file', row['file']), safe='/'))
 
 
 def model_urls(network, row, env=None, *, spec=None):
+    from .model_places import current
+    row = current(network, row, env, spec=spec)
     family = model_family(row, spec)
     # Plans made before ModelScope support keep their existing HF ordering.
     if family != 'image-models' and family not in network.get('sources', {}):
@@ -1227,7 +1229,11 @@ class ResumePaused(RuntimeError):
     """A download paused because no source can continue its retained prefix: starting the file over can still finish it."""
 
 
-def pause_download(network, name, path, retained, reason, *, details=None, restartable=False):
+class LocalFailure(RuntimeError):
+    """A download stopped by this computer (its disk or the file's permissions), not by a source: no other one helps."""
+
+
+def pause_download(network, name, path, retained, reason, *, details=None, restartable=False, local=False):
     """Stops a model download with its temporary files kept. `restartable`: what stopped it is a prefix no source can
     continue (the server ignores Range, the provider has no resume data), which a fresh download of the file can get past."""
     event(network, category='models', source=name, file=Path(path).name, action='paused',
@@ -1236,7 +1242,7 @@ def pause_download(network, name, path, retained, reason, *, details=None, resta
     if details:
         explanation = '%s: observed %d bytes; allowed %d bytes; complete model %d bytes. ' % (
             details['file'], details['observed_bytes'], details['allowed_bytes'], details['expected_model_bytes'])
-    raise (ResumePaused if restartable else RuntimeError)('Model download paused: %s (%s). Temporary files retained. '
+    raise (LocalFailure if local else ResumePaused if restartable else RuntimeError)('Model download paused: %s (%s). Temporary files retained. '
         '%s'
         'Retry setup to continue the same source. If resume is unavailable, run setup '
         'with --allow-model-restart to download the file again from the start.' %
@@ -1546,7 +1552,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
             forget_failed(path, network, category=category)
             return
         raise ValueError('Existing file failed integrity check; retained without overwrite: ' + str(path))
-    path.parent.mkdir(parents=True, exist_ok=True)
+    io_path(path.parent).mkdir(parents=True, exist_ok=True)
     partial = path.with_suffix(path.suffix + '.partial')
     if partial.is_file() and (size is None or partial.stat().st_size == size):
         if matches(partial):
@@ -1834,7 +1840,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 if offset and process.returncode == 43 and restart == 0 and partial.exists():
                     # curl refused an argument of the resumed request within a second (seen with hf-mirror): the
                     # prefix is set aside, not deleted, and this source is asked once for the whole file. A second
-                    # 43 without a prefix is no resume matter and falls through to the usual failure.
+                    # 43 without a prefix is no resume matter and counts as a connection that failed.
                     event(network, category=category, source=name, route=route, file=path.name,
                           action='resume-bad-argument', resume_bytes=offset)
                     retain_partial(partial, 'resume-bad-argument', network=network, category=category, source=name)
@@ -1854,7 +1860,9 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 # A connection that was moving bytes and then ended with an
                 # unclassified exit is an interruption, not a refusal.
                 interrupted = process.returncode not in (0, 22, 33, 63) and current_size > offset
-                transient = (stalled or interrupted or process.returncode in (5, 6, 7, 18, 28, 35, 52, 55, 56, 92, 95)
+                # 43 without a prefix is what curl reports when its own wait for the network failed (easy_transfer in its
+                # lib/easy.c), whatever the cause: it says nothing against the request.
+                transient = (stalled or interrupted or process.returncode in (5, 6, 7, 18, 28, 35, 43, 52, 55, 56, 92, 95)
                              or status in ('429', '500', '502', '503', '504'))
                 if skip_unresolved and process.returncode == 6 and not interrupted:
                     unresolved.add((name, route))

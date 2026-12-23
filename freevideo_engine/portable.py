@@ -9,6 +9,7 @@ import sys
 import time
 import traceback
 
+from . import kept_records
 from .monitoring import save
 from .long_paths import io_path, resolved, plain, plain_data, plain_text
 from .runtime_alias import checked_real_path
@@ -136,7 +137,7 @@ def verify(root, value, progress=lambda **kw: None):
         stamps[row['path']] = stamp
         done += row['bytes']
         report(row['path'])
-    save(ledger, stamps)
+    save(ledger, stamps, durable=True)
     progress(stage='verify', done=total, total=total, detail='All bundled files verified')
 
 
@@ -247,9 +248,9 @@ def initialize(root, progress=lambda **kw: None):
         from .hardware import detect
         hardware = detect()
         machine = configuration(root, value, hardware)
-        save(root/'engine/machine.json', machine)
+        save(root/'engine/machine.json', machine, durable=True)
         save(root/'engine/encoder-paths.yaml', {'freevideo': {
-            'base_path': machine['encoder_model_root'], 'text_encoders': 'text_encoders/'}})
+            'base_path': machine['encoder_model_root'], 'text_encoders': 'text_encoders/'}}, durable=True)
         # Reuse only this device/driver/runtime's local kernel receipt. No
         # foreign ready machine.json or precompiled GPU cache ships in a ZIP.
         from .kernel_capabilities import available_backends, receipt_path
@@ -274,10 +275,11 @@ def initialize(root, progress=lambda **kw: None):
                 raise ValueError('The int8 model needs int8 GPU kernels, and they did not pass on this GPU. '
                                  'No models were changed. Details: ' + plain(receipt_path()))
         machine['ready'] = True
-        save(root/'engine/machine.json', machine)
+        save(root/'engine/machine.json', machine, durable=True)
         if 'cache' in machine:
             save(root/'engine/prepared-cache.json', dict(cache=machine['cache'],
-                 model_revision=machine['model_revision'], verified_at_epoch=time.time()))
+                 model_revision=machine['model_revision'], verified_at_epoch=time.time()), durable=True)
+        kept_records.mend(root/'engine')
         progress(stage='gpu', detail=hardware.gpu_name, done=1, total=1)
     return machine
 

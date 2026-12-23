@@ -817,7 +817,8 @@ def _render_once(project, resolve, target, *, progress, cancelled, options, repa
                 video.width, video.height, video.pix_fmt = width, height, 'yuv420p'
                 # High preserves the original CRF 23 / medium / yuv420p encode.
                 video.options = settings.video_options
-                video.codec_context.thread_count = 2
+                from . import video_threads
+                video_threads.pin(video, 2)
             audio = output.add_stream(settings.audio_codec, rate=SAMPLE_RATE)
             audio.layout = 'stereo'
             audio.codec_context.time_base = Fraction(1, SAMPLE_RATE)

@@ -8,6 +8,7 @@ import uuid
 from .. import video_threads
 from ..comfy_assets import media_kind_of
 from ..editor_frames import display_frame, shown_pixels, shown_size
+from ..picture_open import open_picture
 
 FPS = 24
 MAX_SAMPLES = 64
@@ -25,9 +26,8 @@ def inspect(path):
     kind = media_kind_of(path)
     info = dict(path=str(path), name=path.name, kind=kind, bytes=path.stat().st_size)
     if kind == 'image':
-        from PIL import Image
         try:
-            with Image.open(path) as image:
+            with open_picture(path) as image:
                 width, height = image.size
                 orientation = image.getexif().get(0x0112, 1)
                 info.update(format=image.format, mode=image.mode)
@@ -73,8 +73,7 @@ def validate_upload(path):
     """Decode before publication, with bounded dimensions, duration and work."""
     info = inspect(path)
     if info['kind'] == 'image':
-        from PIL import Image
-        with Image.open(path) as image:
+        with open_picture(path) as image:
             if image.width * image.height > MAX_UPLOAD_PIXELS or image.width > 65535 or image.height > 65535:
                 raise ValueError('Image exceeds upload pixel limit')
             suffix = IMAGE_SUFFIX.get(image.format)

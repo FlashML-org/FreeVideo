@@ -43,8 +43,8 @@ export function icon(name) {
 export function previewBadge(record, t) {
     const badge = document.createElement('span'); badge.className = 'fv-preview-badge';
     const g = record.preview_geometry;
-    badge.textContent = g?.width ? t('First-pass preview · {width} × {height}', '第一遍预览 · {width} × {height}', { width: g.width, height: g.height })
-        : t('First-pass preview', '第一遍预览');
+    badge.textContent = g?.width ? t('First-pass preview · {width} × {height}', '一采预览 · {width} × {height}', { width: g.width, height: g.height })
+        : t('First-pass preview', '一采预览');
     return badge;
 }
 
@@ -114,8 +114,8 @@ function popover(menu, summary, onClose = () => {}) {
 
 // The next step of a first-pass preview. `run` reports its own errors and throws.
 export function secondPassAction(t, run) {
-    const button = action('button', t('Run second pass', '继续第二遍'), 'expand', 'fv-action-primary fv-action-second-pass');
-    button.dataset.fvTipName = t('Run second pass', '继续第二遍'); button.dataset.fvTipUse = t('Make the full-size video from this preview', '从这个预览生成全尺寸视频');
+    const button = action('button', t('Run second pass', '继续二采'), 'expand', 'fv-action-primary fv-action-second-pass');
+    button.dataset.fvTipName = t('Run second pass', '继续二采'); button.dataset.fvTipUse = t('Make the full-size video from this preview', '从这个预览生成全尺寸视频');
     const label = button.lastElementChild;
     let problem;
     button.title = t('Continue from this preview to the full-resolution video.',
@@ -128,11 +128,11 @@ export function secondPassAction(t, run) {
         try { await run(); label.textContent = button.title = t('Queued', '已加入队列'); }
         catch (error) {
             button.disabled = false;
-            label.textContent = t('Second pass did not start · retry', '第二遍没有开始 · 重试');
+            label.textContent = t('Second pass did not start · retry', '二采没有开始 · 重试');
             // The caller has shown the cause; the tooltip and the report carry the error itself.
             const said = error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? '');
             button.title = said ? `${label.textContent}\n${said}` : label.textContent;
-            problem = issueButton(t, () => ({where: ['Second pass', '第二遍'], message: said || label.textContent}));
+            problem = issueButton(t, () => ({where: ['Second pass', '二采'], message: said || label.textContent}));
             button.after(problem);
         } finally { button.removeAttribute('aria-busy'); }
     };
@@ -433,7 +433,7 @@ export function resultActions(record, t, {diagnostic = null, secondPass = null, 
     if (diagnostic) {
         const reportLabel = t('Download report', '下载报告');
         const report = action('button', reportLabel, 'report', 'fv-action-secondary fv-action-report');
-        report.dataset.fvTipName = reportLabel; report.dataset.fvTipUse = t('Hardware, settings and timings, to send us', '硬件、设置和耗时，可发给我们');
+        report.dataset.fvTipName = reportLabel; report.dataset.fvTipUse = t('Hardware, settings, timings, errors and logs, to send us', '硬件、设置、耗时、错误和日志，可发给我们');
         // Written out in every layout: replies to reports send people to it by this name, so it is never an icon alone.
         const text = report.lastElementChild;
         let problem;

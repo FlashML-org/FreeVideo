@@ -78,7 +78,7 @@ def write(root, value, *, backend='cuda'):
     field, _, _ = setting(backend)
     result = {field: validate(value, backend=backend)}
     try:
-        save(Path(root) / NAME, result)
+        save(Path(root) / NAME, result, durable=True)
     except OSError as error:
         raise ValueError('Could not save resource settings: %s' % error) from error
     return result

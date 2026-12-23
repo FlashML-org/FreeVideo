@@ -32,7 +32,7 @@ from . import stopped_run as stopped_text
 DEVICE_LEASE_WAIT_SECONDS = 30.
 # For tests and the bit-for-bit gates only, never set in the product: with FREEVIDEO_KEEP_DECODED=1 a saved video keeps
 # the frames and audio it was encoded from (video.artifacts/rgb.npy, audio.npy), so two runs of one request can be
-# compared before the lossy encoding. They are removed at the next start like any other saved video's.
+# compared before the lossy encoding, and what it was sampled from (latents.pt, conditioning.pt).
 KEEP_DECODED = 'FREEVIDEO_KEEP_DECODED'
 
 
@@ -1397,7 +1397,8 @@ def progress_message(event):
     if name == 'resource_retry':
         retry = event.get('retry') if isinstance(event.get('retry'), dict) else {}
         slept = 'goes_on' in retry and retry.get('slept') is True
-        return {'phase': 'recovery', 'label': 'Adjusting memory placement and retrying', 'retry': retry,
+        return {'phase': 'recovery', 'retry': retry, 'label': 'The last try was interrupted. Retrying.'
+                if 'goes_on' in retry and not slept else 'Adjusting memory placement and retrying',
                 **({'route_note': SLEPT[retry['goes_on'] is True]} if slept else {})}
     labels = {'encoding_start': 'Encoding prompt', 'encoder_load_start': 'Loading text encoder',
               'encoder_cache_lookup': 'Checking text encoder cache',
@@ -2566,12 +2567,12 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 from math import lcm
                 timing['exact_timescale'] = lcm(original_audio['sample_rate'], 24)
             state['workflow_in_video'] = embed_comfy_metadata(output, **comfy_metadata, **timing)
-        # The MP4 is saved and checked; its uncompressed frames and audio are no longer read.
-        from .comfy_library import release_decoded, release_later
+        # The MP4 is saved and checked; its uncompressed frames and audio, and what it was sampled from, are no longer read.
+        from .comfy_library import release_finished, release_later
         if os.environ.get(KEEP_DECODED) == '1':
             state['decoded_release'] = dict(freed_bytes=0, left=[], skipped='kept_for_comparison')
         else:
-            state['decoded_release'] = release_decoded(run)
+            state['decoded_release'] = release_finished(run, preview=bool(preview))
         if state['decoded_release']['left']:
             try:
                 release_later(output_directory)
@@ -2648,3 +2649,5 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         save(run / 'comfy-request.json', state)
         from .support_report import write as write_debug
         write_debug(output, bridge=state)
+        from .comfy_library import trim_soon
+        trim_soon(output_directory)

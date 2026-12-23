@@ -318,8 +318,8 @@ export const TUTORIAL_CHAPTERS = [
             alt: {zh: '创作面板：“LoRA”中的“添加”按钮、模型下拉列表、强度和左侧把手已用红框标出。', en: 'The creation panel, with the "Add" button under "LoRA", the model list, the strength and the handle on the left outlined in red.'},
         },
         steps: {
-            zh: ['点创作面板“LoRA”中的“添加 LoRA”。', '在列表中选择文件；还没有的，点“新建”，从链接下载或从电脑导入 .safetensors 文件。', '需要时修改右边的强度，默认是 1；取消行首的勾选可暂时停用；有多个 LoRA 时，拖动左侧的把手调整顺序。', '模型要求触发词时，填在“触发词”一栏，它会自动加进提示词；移除这个 LoRA 时一并去掉。', '点“生成视频”。'],
-            en: ['Choose "Add LoRA" under "LoRA" in the creation panel.', 'Pick the file from the list; for a new one, choose "New" to download it from a link or import a .safetensors file from this computer.', 'Change the strength on the right if needed; the default is 1. Clear the checkbox at the start of the row to switch the LoRA off for now. With more than one LoRA, drag the handle on the left to change the order.', 'If the LoRA asks for trigger words, enter them in "Trigger words". They are added to the prompt, and removed again with the LoRA.', 'Choose "Generate video".'],
+            zh: ['点创作面板“LoRA”中的“添加 LoRA”。', '在列表中选择文件。还没有 LoRA 时，点“从电脑选择”或“从链接下载”；以后再添加，点列表下方的“新建”。', '需要时修改右边的强度，默认是 1；取消行首的勾选可暂时停用；有多个 LoRA 时，拖动左侧的把手调整顺序。', '模型要求触发词时，填在“触发词”一栏，它会自动加进提示词；移除这个 LoRA 时一并去掉。', '点“生成视频”。'],
+            en: ['Choose "Add LoRA" under "LoRA" in the creation panel.', 'Pick the file from the list. With no LoRA yet, choose "Choose from this computer" or "Download from a link"; to add more later, choose "New" under the list.', 'Change the strength on the right if needed; the default is 1. Clear the checkbox at the start of the row to switch the LoRA off for now. With more than one LoRA, drag the handle on the left to change the order.', 'If the LoRA asks for trigger words, enter them in "Trigger words". They are added to the prompt, and removed again with the LoRA.', 'Choose "Generate video".'],
         },
         limits: {
             zh: ['一次最多使用 32 个 LoRA。', '只列出 .safetensors 格式的文件。', 'FreeVideo 无需添加加速 LoRA。'],
@@ -351,7 +351,7 @@ export const TUTORIAL_CHAPTERS = [
     },
     {
         id: 'refine',
-        title: {zh: '先出预览，再继续第二遍', en: 'Preview first, then run the second pass'},
+        title: {zh: '先出预览，再继续二采', en: 'Preview first, then run the second pass'},
         summary: {zh: '先出低分辨率预览，满意后再生成完整视频。', en: 'Make a lower-resolution preview first, then the full video when it looks right.'},
         media: {
             type: 'image',
@@ -359,7 +359,7 @@ export const TUTORIAL_CHAPTERS = [
             alt: {zh: '创作面板：“生成视频”右侧的箭头已用红框标出，展开的菜单中有“生成视频”和“生成预览”。', en: 'The creation panel, with the arrow beside "Generate video" outlined in red and its menu open on "Generate video" and "Generate preview".'},
         },
         steps: {
-            zh: ['点“生成视频”右侧的箭头，选“生成预览”。', '点“生成预览”，等待预览完成。', '画面满意时，点结果中的“继续第二遍”；也可以在作品库中右键这条预览，选“继续第二遍”。', '不满意时，修改提示词或种子，再生成新的预览。'],
+            zh: ['点“生成视频”右侧的箭头，选“生成预览”。', '点“生成预览”，等待预览完成。', '画面满意时，点结果中的“继续二采”；也可以在作品库中右键这条预览，选“继续二采”。', '不满意时，修改提示词或种子，再生成新的预览。'],
             en: ['Choose the arrow beside "Generate video" and pick "Generate preview".', 'Choose "Generate preview" and wait for it to finish.', 'When the picture is right, choose "Run second pass" in the result, or right-click the preview in Creations and choose "Run second pass".', 'Otherwise change the prompt or the seed and generate a new preview.'],
         },
         example: {
@@ -776,7 +776,7 @@ export const TUTORIAL_CHAPTERS = [
             en: ['In Creations, right-click a finished video. The "⋯" menu in the large view and below a result in the creation panel has the same choices.', 'Choose an "Upscale to W × H" row. The time on the right is the estimate for this computer.', 'The first row is 1.5 times larger, quick, and closest to the original. The row marked "(detailed)" is also 1.5 times larger and redraws more detail from the original prompt and seed; it takes longer, and small details may differ from the original. The last row is about 4K, made the same way as the first.', 'The upscale is queued and appears in Creations as a new creation when it is done.'],
         },
         limits: {
-            zh: ['任何帧率的成片都可以放大，其中“精细”一项的结果为 24 帧/秒。预览视频请先继续第二遍，再放大。', '“（精细）”一项只在本机能生成该尺寸和时长、并且作品保存了提示词和种子时出现；合并或导入的视频只有第一项和 4K 两项。', '放大后保留视频原有的声音。'],
+            zh: ['任何帧率的成片都可以放大，其中“精细”一项的结果为 24 帧/秒。预览视频请先继续二采，再放大。', '“（精细）”一项只在本机能生成该尺寸和时长、并且作品保存了提示词和种子时出现；合并或导入的视频只有第一项和 4K 两项。', '放大后保留视频原有的声音。'],
             en: ['Finished videos at any frame rate can be upscaled; the detailed size comes out at 24 fps. For a preview, run the second pass first.', 'The "(detailed)" row appears only when this computer can generate that size and length and the video has its prompt and seed saved. A merged or imported video has only the first row and 4K.', 'The upscaled video keeps the original sound.'],
         },
     },

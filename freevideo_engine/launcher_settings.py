@@ -20,7 +20,7 @@ ARCHIVE_IDENTITY = ('path', 'bytes', 'mtime_ns')
 def save(path, value):
     # sanitize() already normalizes the other settings. Keep directory choices
     # verbatim, including a user's explicit Windows namespace spelling.
-    _save(path, value, plain_paths=False)
+    _save(path, value, plain_paths=False, durable=True)
 
 
 def default_language():

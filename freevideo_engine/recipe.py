@@ -352,6 +352,8 @@ def _write_beside(folder, files):
                 with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600),
                           'w', encoding='utf-8') as stream:
                     stream.write(text)
+                    stream.flush()
+                    os.fsync(stream.fileno())
                 os.replace(temporary, folder / name)
             except BaseException:
                 temporary.unlink(missing_ok=True)

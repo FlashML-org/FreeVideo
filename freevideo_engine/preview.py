@@ -88,6 +88,11 @@ def upscale_reads(cache, video, upscaler_checkpoint):
     resident = ((video or {}).get('config') or {}).get('resident_blocks')
     files = []
     if type(resident) is int and resident >= 0:
+        from . import model_folder
+        try:
+            cache = model_folder.find(cache, json.loads((Path(cache) / 'manifest.json').read_text(encoding='utf-8')))
+        except (OSError, ValueError, KeyError, TypeError):
+            pass    # only a read ahead: nothing is found then
         blocks = sorted(Path(cache, 'blocks').glob('[0-9][0-9].safetensors'), key=lambda path: int(path.stem))
         files += [path for path in blocks if int(path.stem) >= resident]
     if upscaler_checkpoint:

@@ -4,7 +4,7 @@ from pathlib import Path
 import socket
 import time
 
-from . import lan_auth, lan_password
+from . import lan_addresses, lan_auth, lan_password
 from .launcher_settings import Store, default_language
 
 # Why the launcher could not open phone access, for the page's phone panel.
@@ -40,6 +40,10 @@ def failure(engine):
     except (OSError, ValueError, AttributeError):
         return ''
     return reason if reason in REASONS else ''
+
+
+# One of these with an address, from the phone panel: allow and ignore answer a device that waits (lan_addresses).
+ADDRESS_FIELDS = ('allow', 'ignore', 'unignore', 'remove')
 
 
 class LanUnavailable(RuntimeError):
@@ -80,7 +84,7 @@ def read_run(engine, run):
     auth.reload()
     links = lan_access_links(engine, outward.port, password_set=password_set, host=outward.hostname, scheme=outward.scheme) if enabled else []
     return dict(available=True, enabled=enabled, starting=False, link=links[0] if links else '', password_set=password_set,
-                devices=len(auth.devices(time.time())), min_length=lan_password.MIN_LENGTH, reason='no_address' if enabled and not links else '')
+                devices=len(auth.devices(time.time())), min_length=lan_password.MIN_LENGTH, reason='no_address' if enabled and not links else '', **lan_addresses.view(engine))
 
 
 def read(engine, run=None):
@@ -109,14 +113,14 @@ def read(engine, run=None):
               else failure(engine))
     return dict(available=installation is not None, enabled=enabled, starting=flag and not enabled and not reason,
                 link=link, password_set=password_set, devices=len(auth.devices(time.time())),
-                min_length=lan_password.MIN_LENGTH, reason=reason)
+                min_length=lan_password.MIN_LENGTH, reason=reason, **lan_addresses.view(engine))
 
 
 def apply(engine, body, run=None):
     if not isinstance(body, dict) or not body:
-        raise InvalidRequest('', 'a nonempty object containing enabled or password', body)
+        raise InvalidRequest('', 'a nonempty object containing enabled, password or what to do with an address', body)
     for field in body:
-        if field not in ('enabled', 'password'):
+        if field not in ('enabled', 'password') + ADDRESS_FIELDS:
             raise InvalidRequest(field, 'absent (unknown field)', None)
     if 'enabled' in body and type(body['enabled']) is not bool:
         raise InvalidRequest('enabled', 'a boolean', body['enabled'])
@@ -127,8 +131,24 @@ def apply(engine, body, run=None):
         if isinstance(password, str) and len(password) < lan_password.MIN_LENGTH:
             raise InvalidRequest('password', 'at least %d characters (min_length=%d)' % (
                 lan_password.MIN_LENGTH, lan_password.MIN_LENGTH), password)
+    asked = [field for field in ADDRESS_FIELDS if field in body]
+    if len(asked) > 1:
+        raise InvalidRequest(asked[1], 'one address at a time', body[asked[1]])
+    for field in asked:
+        if lan_addresses.parse(body[field]) != body[field]:
+            raise InvalidRequest(field, 'an address of a private network with its port', body[field])
     store = Store(engine)
     with store.exclusive():
+        for field in asked:
+            # The page allows what a signed-in device came by, nothing it made up; `freevideo allow-address` allows any.
+            if field in ('allow', 'ignore') and body[field] not in lan_addresses.view(engine)['asking']:
+                raise InvalidRequest(field, 'an address that is waiting for an answer', body[field])
+            try:
+                lan_addresses.decide(engine, field, body[field])
+            except lan_addresses.Full:
+                raise InvalidRequest(field, 'at most %d addresses allowed' % lan_addresses.ALLOWED_MOST, body[field]) from None
+        if len(asked) == len(body):
+            return read(engine, run)
         saved = store.read()
         installation = saved.get('installation')
         if installation is None and not run:

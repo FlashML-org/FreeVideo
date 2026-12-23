@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import shutil
 
-from . import windows_names
+from . import kept_records, windows_names
 from .long_paths import io_path, plain, plain_errors, resolved
 from .monitoring import save
 
@@ -100,9 +100,10 @@ def record(files, source, engine):
     """Write what this installation runs, where the next start reads it; its files folder is there afterwards."""
     files, source, engine = map(resolved, (files, source, engine))
     io_path(files).mkdir(parents=True, exist_ok=True)
-    save(io_path(source) / 'comfyui.json', dict(installation=plain(engine)))
+    save(io_path(source) / 'comfyui.json', dict(installation=plain(engine)), durable=True)
     save(io_path(engine) / 'launcher' / RECORD, dict(protocol=PROTOCOL, files=plain(files), source=plain(source),
-                                                     engine_root=plain(engine)))
+                                                     engine_root=plain(engine)), durable=True)
+    kept_records.mend(engine)
 
 
 def recorded(engine, files=None):

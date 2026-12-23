@@ -7,6 +7,7 @@ import re
 import sys
 import time
 import traceback
+from ..picture_open import open_picture
 
 PRESTART_ENV = 'FREEVIDEO_PROMPT_PRESTART_WORKER'
 PRESTART_TIMEOUT_ENV = 'FREEVIDEO_PROMPT_PRESTART_TIMEOUT_SECONDS'
@@ -227,8 +228,8 @@ def begin(stats):
 def open_image(path, ratio=False):
     """The picture as the model sees it; with ratio, also its shape as W:H in lowest terms after EXIF
     orientation and before the reduction."""
-    from PIL import Image, ImageOps
-    with Image.open(path) as source:
+    from PIL import ImageOps
+    with open_picture(path) as source:
         if source.width * source.height > 50_000_000:
             raise ValueError('image_size')
         image = ImageOps.exif_transpose(source).convert('RGB')
@@ -467,6 +468,7 @@ def load_model(folder, torch, stats, checkpoint):
             raise ValueError('out_of_memory')
     stats['ram_required_bytes'] = (RESIDENT_RAM + host_bytes + vision_bytes) if resident else MAPPED_RAM
     available = stats['available_memory_at_start_bytes' if resident else 'available_memory_before_load_bytes']
+    stats['ram_available_bytes'] = available
     if available < stats['ram_required_bytes']:
         raise ValueError('ram_space')
     from ..device_index import active_index
@@ -681,11 +683,10 @@ VIDEO_SIDES = (640, 480, 384)
 def video_inputs(processor, frames, side, question):
     """Frames shown with their times: Qwen3-VL turns each pair of frames into one group and prefixes its time."""
     import numpy as np
-    from PIL import Image
     from transformers.video_utils import VideoMetadata
     pictures = []
     for row in frames:
-        with Image.open(row['path']) as source:
+        with open_picture(row['path']) as source:
             picture = source.convert('RGB')
         picture.thumbnail((side, side))
         pictures.append(np.asarray(picture))
@@ -773,7 +774,9 @@ def validate_rewrite(text, value, stats, retried=False):
 
 def own_words(text, value, stats):
     """The rewrite, or the user's own text when even the corrected one names something else than they did."""
-    from .rules import InvalidOutput, lost_facts
+    from .names import one_longmao
+    from .rules import InvalidOutput, described, lost_facts
+    text = one_longmao(described(value['text']), text)
     if not any(row['kind'] == 'subject' for row in lost_facts(text, value['text'])):
         return text
     stats.setdefault('output_rejections', []).append(dict(InvalidOutput('subject_lost', text, value).details, retried=bool(stats.get('facts_retry'))))
@@ -801,7 +804,7 @@ def rewrite(folder, value, stats):
                  persistent_model=False)
     torch, checkpoint = begin(stats)
     from transformers import AutoProcessor
-    from .rules import DIALOGUE_RETRY, TIMESTAMP_RETRY, TIMING_RETRY, ContextLength, InvalidOutput, LEFT_WORDS_RETRY, add_references, facts_retry, fit_time_points, instruction, label, language, left_words, lost_facts, lost_marks, lost_writing, missing_lines, notes_left, user_text, words_corrected
+    from .rules import DIALOGUE_RETRY, TIMESTAMP_RETRY, TIMING_RETRY, ContextLength, InvalidOutput, LEFT_WORDS_RETRY, add_references, facts_retry, fit_time_points, instruction, label, language, left_words, lost_facts, lost_marks, lost_writing, missing_lines, notes_left, user_text, without_backdrop, words_corrected
     checkpoint('preprocess')
     preparing = time.monotonic()
     processor = AutoProcessor.from_pretrained(folder, local_files_only=True, trust_remote_code=False)
@@ -961,6 +964,8 @@ def rewrite(folder, value, stats):
             stats.setdefault('output_rejections', []).append(dict(InvalidOutput('timing_lost', rewritten, value).details, retried=True))
             stats['timing_kept_original'] = True
             rewritten = value['text']
+        else:
+            rewritten = without_backdrop(rewritten, value)
         return own_words(rewritten, value, stats)
     rewritten = varied(write, value, stats)
     stats['stage'] = 'complete'

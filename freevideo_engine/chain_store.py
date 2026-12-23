@@ -10,7 +10,7 @@ import tempfile
 import time
 import uuid
 
-from . import chain_plan
+from . import chain_plan, shared_file
 from .chain_errors import BLOCK_FIELDS as BLOCK_ERROR_FIELDS, OUTPUT_FIELDS as OUTPUT_ERROR_FIELDS
 
 ACTIVE = ('queued', 'running', 'cancelling')
@@ -291,7 +291,7 @@ def save(directory, record):
             json.dump(record, stream, ensure_ascii=False, allow_nan=False)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, target)
+        shared_file.replace(temporary, target)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)

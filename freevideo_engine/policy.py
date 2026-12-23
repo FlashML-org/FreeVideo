@@ -1064,9 +1064,10 @@ def adaln_extra_bytes(canvas=None):
     an activation estimate or a reason to change the requested step count.
     """
     from .media_request import TASKS
+    from .two_pass import UNACCELERATED_STEPS
     canvas = canvas or {}
     steps, task = canvas.get('steps', 8), canvas.get('task', 't2va')
-    if type(steps) is not int or not 1 <= steps <= 32 or task not in TASKS:
+    if type(steps) is not int or not (1 <= steps <= 32 or steps == UNACCELERATED_STEPS) or task not in TASKS:
         raise ValueError('Resource policy requires a supported sampling schedule')
     times_per_step = (2 + int(task in ('i2va', 'l2va', 'fl2va', 'ref2va', 'ref2va_av'))
                       + int(task in ('ref2va_audio', 'ref2va_av')))

@@ -15,7 +15,7 @@ import tempfile
 import time
 import uuid
 
-from . import processes
+from . import processes, video_threads
 from .editor_frames import orientation, shown_pixels, shown_size
 from .hdr_frames import is_hdr
 from .paths import data_root
@@ -401,6 +401,7 @@ def _lines(source, stage, video, emit, check):
             stream.width, stream.height = width, height
             stream.pix_fmt = 'yuv420p' if width % 2 == height % 2 == 0 else 'yuv444p'
             stream.options = {'crf': '16', 'threads': '2'}
+            video_threads.pin(stream, 2)
             for index, strength in enumerate(strengths):
                 check()
                 edges = _join(strength, low, high) if high is not None else np.zeros(strength.shape, bool)
@@ -478,6 +479,7 @@ def _infer(source, stage, video, weights, device, emit, check):
             stream.width, stream.height = video['width'], video['height']
             stream.pix_fmt = 'yuv420p' if stream.width % 2 == stream.height % 2 == 0 else 'yuv444p'
             stream.options = {'crf': '16', 'threads': '2'}
+            video_threads.pin(stream, 2)
             for index, depth in enumerate(depths):
                 check()
                 gray = (np.clip((depth - lo) / span, 0, 1) * 255).round().astype(np.uint8)

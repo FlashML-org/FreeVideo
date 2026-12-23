@@ -270,7 +270,7 @@ def generate(request, resident=None):
                                                            start_from=region['start'])
             metrics['region_edit'].update(frames=region_clip['frames'], source=region_clip['source'],
                                           redrawn_cells=round(share, 4), encode_seconds=time.perf_counter() - tick)
-        if manifest.get('precision') not in ('fp8', 'int8', 'bf16'):
+        if manifest.get('precision', 'bf16') not in ('fp8', 'int8', 'bf16'):
             raise ValueError('The Engine requires an official FP8 or int8 cache')
         options, decoder = request['engine_options'], request['decoder_options']
 

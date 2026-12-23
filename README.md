@@ -105,6 +105,8 @@ Setup checks the GPU, memory and disk, shows the plan, installs the runtime and 
 
 Report bugs in [GitHub Issues](https://github.com/FlashML-org/FreeVideo/issues), or ask questions on [Discord](https://discord.gg/MsA277cJzZ), [QQ](https://freevideo-community.pages.dev/qq) or [WeChat](https://freevideo-community.pages.dev/wechat).
 
+To report misuse of FreeVideo or of a video made with it, contact a maintainer privately as described in [SECURITY.md](SECURITY.md).
+
 ## Citation
 
 FreeVideo is based on VDN-H3. If you use FreeVideo in your research, please cite the [Video DeltaNet paper](https://arxiv.org/abs/2609.20744):

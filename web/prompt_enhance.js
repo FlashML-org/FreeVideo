@@ -345,6 +345,11 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     // Errors whose cause is known and that the user can fix in the prompt offer no "Report a problem".
     const ownFix = error => ['invalid_prompt', 'too_many_images', 'busy', 'stale'].includes(error?.message) || (error?.message === 'context_length' && Boolean(error?.context));
     const gib = value => String(Math.round(value / 2 ** 30));
+    // What loading needs beside what is free, null when that is not known. Needed is rounded up and free down, so it never says 4 GB of 4.0 GB.
+    const memoryOf = row => ({ ramBytes: row?.diagnostics?.ram_required_bytes, ramFree: [row?.ram_wait?.enough === false ? row.ram_wait.free_bytes : null, row?.diagnostics?.ram_available_bytes]
+        .find(free => free > 0 && free < row?.diagnostics?.ram_required_bytes) });
+    const ramOf = error => error?.ramFree > 0 && error.ramFree < error.ramBytes
+        ? { need: String(Math.ceil(error.ramBytes / 2 ** 30 * 10) / 10), free: (Math.floor(error.ramFree / 2 ** 30 * 10) / 10).toFixed(1) } : null;
     // Mentions are counted as the character descriptions they expand to, so the count can exceed what the box shows.
     const tooLong = error => ({ number: error.characters.toLocaleString('en-US') });
     // Unknown codes keep the server's own reason, without paths, so the user can quote it.
@@ -380,7 +385,10 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         model_missing: t('Download the optional model to enable enhancement.', '下载可选模型后可启用。'),
         download_failed: t('Download paused. Retry to resume.', '下载已暂停，重试可继续。'),
         disk_space: t('Not enough disk space for the optional model.', '可选模型的磁盘空间不足，请清理后重试。'),
-        ram_space: t('This model needs about {size} GB of available RAM to load. You can keep using the original.', '此模型加载需约 {size} GB 可用内存，可先使用原文生成。', { size: gib(error?.ramBytes || ramBytes) }),
+        ram_space: ramOf(error)
+            ? [t('Loading the rewriting model needs about {need} GB of free RAM, and only about {free} GB is free.', '改写模型加载需约 {need} GB 可用内存，现在只有约 {free} GB。', ramOf(error)), clean()
+                ? t('Click "Clean up" first, then rewrite again.', '请先点“一键清理”，再重新改写。') : t('Rewrite again, or use the original.', '可重新改写，或使用原文。')].join(t(' ', ''))
+            : t('This model needs about {size} GB of available RAM to load. You can keep using the original.', '此模型加载需约 {size} GB 可用内存，可先使用原文生成。', { size: gib(error?.ramBytes || ramBytes) }),
         unsupported_media: t('Enhancement can read only images and videos added in Media. You can keep using the original.', '提示词增强只能读取素材中添加的图片和视频，可先使用原文生成。'),
         connected_media: t('Enhancement cannot read connected nodes. Add images or videos in Media, or use the original.', '提示词增强读不到连接节点的素材，请在素材中添加图片或视频，或使用原文。'),
         audio_media: t('Enhancement cannot read audio. Add images or videos in Media, or use the original.', '提示词增强读不到音频，请在素材中添加图片或视频，或使用原文。'),
@@ -424,7 +432,10 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         model_missing: t('Rewriting needs the optional model. Download it to enable rewriting.', '改写需要可选模型，下载后可用。'),
         download_failed: t('The optional model download paused. Retry to resume.', '可选模型下载已暂停，重试可继续下载。'),
         disk_space: t('Not enough disk space for the optional model.', '磁盘空间不足，无法安装可选模型。'),
-        ram_space: t('The rewrite model needs about {size} GB of available RAM to load.', '改写模型加载需约 {size} GB 可用内存。', { size: gib(error?.ramBytes || ramBytes) }),
+        ram_space: ramOf(error)
+            ? [t('Loading the rewriting model needs about {need} GB of free RAM, and only about {free} GB is free.', '改写模型加载需约 {need} GB 可用内存，现在只有约 {free} GB。', ramOf(error)), clean()
+                ? t('Click "Clean up" first, then rewrite again.', '请先点“一键清理”，再重新改写。') : ''].filter(Boolean).join(t(' ', ''))
+            : t('The rewrite model needs about {size} GB of available RAM to load.', '改写模型加载需约 {size} GB 可用内存。', { size: gib(error?.ramBytes || ramBytes) }),
         invalid_prompt: error?.characters ? (error.expanded
             ? t('The prompt and character prompts have {number} characters; rewriting supports up to 12,000. Shorten it before rewriting again.', '提示词连同角色提示词共 {number} 字符，改写最多支持 12,000 字符，精简后可再改写。', tooLong(error))
             : t('The prompt has {number} characters; rewriting supports up to 12,000. Shorten it before rewriting again.', '提示词共 {number} 字符，改写最多支持 12,000 字符，精简后可再改写。', tooLong(error)))
@@ -565,7 +576,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
                     const check = row.error === 'invalid_output' ? checkOf(row) : null;
                     const context = row.error === 'context_length' ? contextOf(row) : null;
                     memoryFacts = row.error === 'out_of_memory' ? {...factsOf(row.diagnostics), ...failureOf(row)} : check ? checkFacts(check) : context ? {...context} : null;
-                    throw Object.assign(new Error(row.error || 'rewrite_failed'), {ramBytes: row.diagnostics?.ram_required_bytes, holders: row.gpu_holders, short: row.gpu_short_bytes, check, context});
+                    throw Object.assign(new Error(row.error || 'rewrite_failed'), {...memoryOf(row), holders: row.gpu_holders, short: row.gpu_short_bytes, check, context});
                 }
                 if (row.phase === 'cancelled') throw new Error(action === 'install' ? 'download_failed' : 'cancelled');
                 if (disposed) throw new Error('cancelled');
@@ -691,7 +702,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             if (error?.message === 'busy') heldBack();
             const outdated = error?.message === 'stale';
             if (!disposed) show(error?.message === 'cancelled' ? '' : errorText(error), outdated || error?.message === 'busy' ? 'note' : 'error', null,
-                errorText({name: error?.name, message: error?.message, ramBytes: error?.ramBytes, characters: error?.characters, expanded: error?.expanded}), !ownFix(error));
+                errorText({name: error?.name, message: error?.message, ramBytes: error?.ramBytes, ramFree: error?.ramFree, characters: error?.characters, expanded: error?.expanded}), !ownFix(error));
             if (error?.message === 'busy') busyNoteShown = true;
             if (!disposed && outdated) staleShown = true;
             throw error;
@@ -716,7 +727,10 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
                 ? t('Click "Clean up" first, then write the prompt again.', '请先点“一键清理”，再重新生成提示词。') : t('Try again.', '请重试。')].join(t(' ', ''))
             : clean() ? t('Not enough graphics memory. Click "Clean up" first, then write the prompt again.', '显存不足。请先点“一键清理”，再重新生成提示词。')
             : t('Not enough graphics memory. Try again.', '显存不足。请重试。'),
-        ram_space: clean()
+        ram_space: ramOf(error)
+            ? [t('Loading needs about {need} GB of free RAM, and only about {free} GB is free.', '加载需约 {need} GB 可用内存，现在只有约 {free} GB。', ramOf(error)), clean()
+                ? t('Click "Clean up" first, then write the prompt again.', '请先点“一键清理”，再重新生成提示词。') : t('Try again.', '请重试。')].join(t(' ', ''))
+            : clean()
             ? t('Loading needs about {size} GB of free RAM. Click "Clean up" first, then write the prompt again.', '加载需约 {size} GB 可用内存。请先点“一键清理”，再重新生成提示词。', { size: gib(error?.ramBytes || ramBytes) })
             : t('Loading needs about {size} GB of free RAM. Try again.', '加载需约 {size} GB 可用内存。请重试。', { size: gib(error?.ramBytes || ramBytes) }),
         timeout: t('Took too long. Try again.', '生成提示词超时，请重试。'),
@@ -836,7 +850,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             const busy = message === 'busy', quiet = busy || message === 'cancelled' || message === 'not_enabled';
             if (busy) heldBack();
             show(reverseErrorText(error), quiet ? 'note' : 'error', null,
-                reverseErrorText({message, ramBytes: error?.ramBytes}), !busy);
+                reverseErrorText({message, ramBytes: error?.ramBytes, ramFree: error?.ramFree}), !busy);
             if (busy) busyNoteShown = true;
             publishReverse({state: quiet ? 'idle' : 'error', fraction: 0, noted: quiet});
             throw error;

@@ -45,6 +45,10 @@ UPDATE_SLOW_BYTES_PER_SECOND = 256 * 1024
 MANIFEST_CHECK_SECONDS = 20
 # How long past MANIFEST_CHECK_SECONDS a check waits for a request that does not end by itself (a hung name lookup).
 CHECK_GRACE_SECONDS = 5
+# How long an install waits for the answer whether its version is still offered.
+STILL_OFFERED_SECONDS = 6
+# A downloaded update that waited longer than this for its restart is asked about again.
+STILL_OFFERED_AGAIN_SECONDS = 600
 _metadata_budget = threading.local()
 log = logging.getLogger(__name__)
 
@@ -178,6 +182,8 @@ def error_text(row, zh=False):
         'connection': ('Could not connect to the download server.', '无法连接下载服务器。'),
         'invalid': ('The downloaded update files are incomplete or damaged.', '下载的更新文件不完整或已损坏。'),
         'disk': ('There is not enough disk space to download the update.', '磁盘空间不足，无法下载更新。'),
+        'withdrawn': ('This version is no longer offered, so it was not installed. You can keep using the current version.',
+                      '这个版本已不再提供，因此没有安装。当前版本可以照常使用。'),
         'unexpected': ('The update stopped because of an error in FreeVideo. If it happens again, use "Report a problem".',
                        '更新因 FreeVideo 自身的错误而中断。如果再次出现，请点击“提交问题”。'),
     }
@@ -620,6 +626,10 @@ def _mirror_release(channel, track):
     return candidate
 
 
+def _same_build(one, other):
+    return one['revision'] == other['revision'] and one['built_at'] == other['built_at']
+
+
 def _choose_release(found, order):
     github, mirror = found.get('github'), found.get('mirror')
     conflict = (github is not None and mirror is not None
@@ -638,7 +648,8 @@ def _choose_release(found, order):
     if mirror is None:
         return result
     result['_update_sources'] = dict(github='github' in found, mirror='mirror' in found,
-                                   mirror_allowed=not conflict)
+                                   mirror_allowed=not conflict,
+                                   offered=[name for name in ('github', 'mirror') if name in found and _same_build(found[name], selected)])
     return result
 
 
@@ -704,6 +715,56 @@ def latest_release(token='', *, channel=CHANNEL, track='stable', language=None, 
     if not found:
         raise failures.get('github') or next(iter(failures.values()))
     return _choose_release(found, order)
+
+
+def _offered_by(candidate):
+    """The sources that offered this version when it was seen. Without a mirror's answer it was GitHub; a record from
+    before `offered` was kept names the sources that answered."""
+    row = candidate.get('_update_sources')
+    if not isinstance(row, dict):
+        return ('github',)
+    offered = row.get('offered')
+    return tuple(name for name in ('github', 'mirror') if (name in offered if isinstance(offered, list) else row.get(name)))
+
+
+def ask_again(row):
+    """Whether a downloaded update (`UpdateClient.state`) waited so long for its restart that it may have been taken back."""
+    return time.time() - (row.get('offered_at') or time.time()) > STILL_OFFERED_AGAIN_SECONDS
+
+
+def withdrawn(candidate, token='', *, seconds=STILL_OFFERED_SECONDS):
+    """Whether the version seen earlier has been taken back: a source that offered it now offers an older one, and no
+    source that answers offers it or a newer one. No answer in `seconds` (no network, a busy service, a file that is
+    missing or damaged) is not a withdrawal: a downloaded and verified update is installed as before."""
+    channel, track = candidate.get('channel', CHANNEL), build_track(candidate)
+    if track != 'stable':
+        return False
+    calls = dict(github=lambda: _github_release(token, channel=channel, track=track))
+    if channel in MIRROR_CHANNELS:
+        calls['mirror'] = lambda: _mirror_release(channel, track)
+    def ask(name):
+        _metadata_budget.deadline = time.monotonic() + seconds
+        try:
+            return calls[name]()
+        finally:
+            del _metadata_budget.deadline
+    answers = {}
+    pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='launcher-offered')
+    try:
+        pending = {pool.submit(ask, name): name for name in calls}
+        try:
+            for future in as_completed(pending, timeout=seconds + .5):
+                try:
+                    answers[pending[future]] = future.result()
+                except (OSError, ValueError, TypeError, AttributeError):
+                    pass
+        except FuturesTimeout:
+            pass
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    if any(_same_build(answer, candidate) or not newer(candidate, answer) for answer in answers.values()):
+        return False
+    return any(name in answers for name in _offered_by(candidate))
 
 
 def check(current, token='', *, language=None, on_candidate=None, on_failure=None):
@@ -1000,6 +1061,17 @@ class LauncherStartBlocked(RuntimeError):
                          % (START_BLOCKED_MARKER, self.reason, code, path))
 
 
+def staged_app(root, candidate):
+    """The app prepared from a downloaded Mac image, beside the running one, or None when it is not there (it is used up by
+    the swap that puts it in place)."""
+    try:
+        note = Path(executable_path(root, manifest(candidate))).parent / 'staged.txt'
+        app = Path(note.read_text(encoding='utf-8').strip())
+        return app if (app / 'Contents/Info.plist').is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
 @plain_errors
 def launch_download(candidate, root, *, token='', popen=None):
     candidate = manifest(candidate)
@@ -1012,13 +1084,14 @@ def launch_download(candidate, root, *, token='', popen=None):
         raise DownloadedLauncherUnavailable('Downloaded launcher is missing or changed; download again')
     if build_target(candidate) == 'macos-arm64':
         from . import mac_app_update
-        staged = Path(path.parent) / 'staged.txt'
         try:
-            location = Path(staged.read_text(encoding='utf-8').strip())
+            location = staged_app(root, candidate)
+            if location is None:
+                raise FileNotFoundError('The prepared app is missing')
             process = mac_app_update.activate(location, mac_app_update.current_app(), path.parent, popen=popen or subprocess.Popen)
         except (OSError, ValueError, AttributeError):
             raise DownloadedLauncherUnavailable('The prepared app is missing; download again')
-        save(Path(root) / 'updates' / 'active.json', dict(approved=True, candidate=candidate))
+        save(Path(root) / 'updates' / 'active.json', dict(approved=True, candidate=candidate), durable=True)
         return process
     from .linux_bundle import child_environment
     env = dict(child_environment(), FREEVIDEO_LAUNCHER_HOME=plain(resolved(root)))
@@ -1036,11 +1109,134 @@ def launch_download(candidate, root, *, token='', popen=None):
             raise LauncherStartBlocked(error.winerror, path) from error
         raise
     # Start first: a spawn error must not replace the approved startup receipt.
-    save(Path(root) / 'updates' / 'active.json', dict(approved=True, candidate=candidate))
+    save(Path(root) / 'updates' / 'active.json', dict(approved=True, candidate=candidate), durable=True)
     return process
 
 
 OLDER_ASK = 'updates/older-ask.json'
+NEWER_ASK = 'updates/newer-ask.json'
+
+
+def _arrived(path):
+    """When this file came to this computer: a copy or a download has a new creation time on Windows, a new modification
+    time elsewhere. None when it is not known."""
+    try:
+        found = os.stat(io_path(path))
+    except (OSError, TypeError, ValueError):
+        return None
+    return getattr(found, 'st_birthtime', found.st_ctime) if windows() else found.st_mtime
+
+
+def _opened_file():
+    from .linux_bundle import appimage
+    return str(appimage() or sys.executable)
+
+
+def _brought_later(exe, newer_file):
+    """Whether the opened launcher came here after the newer version did: it was fetched on purpose. The file somebody has
+    been opening all along, to be handed on to the newer version, is older than that and asks nothing."""
+    mine, other = _arrived(exe), _arrived(newer_file)
+    return mine is not None and other is not None and mine > other
+
+
+def _newer_file(root, candidate):
+    """A file that came with the newer version: its small update's receipt, or its package."""
+    from . import source_update
+    folder = source_update.prepared(candidate, root)
+    return folder / 'receipt.json' if folder is not None else executable_path(root, candidate)
+
+
+def _ask_older(root, old, new, ask):
+    """'new', 'old' (go back), 'cancel' (open nothing) or None: the question could not be shown."""
+    if _older_choice(root, old) == 'new':
+        return 'new'
+    try:
+        answer = ask(old.get('product_version') or '', new.get('product_version') or '')
+    except Exception:  # noqa: BLE001 - a question that cannot be asked changes nothing
+        return None
+    answer, keep = answer if isinstance(answer, tuple) else (answer, False)
+    if keep and answer == 'new':
+        save(io_path(root)/OLDER_ASK, dict(revision=old['revision'], choice='new', at=time.time()), durable=True)
+    return answer if answer in ('new', 'old', 'cancel') else None
+
+
+def running_overlay():
+    """The folder of the small update this launcher runs on top of its executable, or None."""
+    try:
+        import freevideo_source_bootstrap as source
+        return str(source.ACTIVE['folder']) if source.ACTIVE else None
+    except (ImportError, KeyError, TypeError):
+        return None
+
+
+def opened_under_update(root, ask):
+    """A launcher fetched by hand whose small update is here already runs as the newer version from its first line, so the
+    newer one asks. True: the window was closed, and nothing is to be opened."""
+    try:
+        import freevideo_source_bootstrap as source
+        active, context = source.ACTIVE, source.bundle_context()
+        if not active or context is None:
+            return False
+        exe, (base, bundle) = _opened_file(), context
+        old, new = base['build'], active['manifest']['build']
+        if not old.get('product_version') or not _brought_later(exe, Path(active['folder']) / 'receipt.json'):
+            return False
+        answer = _ask_older(root, old, new, ask)
+        if answer == 'old':
+            from .desktop_runtime import materialize_source
+            from .update_rollback import ask_back
+            ask_back(root, old, exe, materialize_source(bundle))
+        return answer == 'cancel'
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError):
+        return False
+
+
+def _by_hand(exe, root):
+    """Whether this is a launcher file of the person's own (a download), not one of the copies FreeVideo keeps for itself:
+    the icons start the copy in <engine>/launcher/application/<fingerprint>, an update the one below the launcher's folder."""
+    path, home = resolved(exe), resolved(root)
+    parts = [part.lower() for part in path.parts]
+    return home not in path.parents and ('launcher', 'application') not in zip(parts, parts[1:])
+
+
+class _OpenNothing(Exception):
+    """The question was closed: neither version opens."""
+
+
+def _switch_here(root, current, old, ask):
+    """The person went back from this version and now opened its file by hand: whether it takes over again. Asked with
+    `ask(current's version, old's version)`: 'new' switches, 'old' keeps the version in use, 'cancel' opens nothing."""
+    from .release_notes import older
+    if ask is None or older(current, old) or not _by_hand(_opened_file(), root):
+        return False        # a file from before the version in use is no version to switch to: its engine would stay
+    try:
+        kept = json.loads((io_path(root)/NEWER_ASK).read_text(encoding='utf-8'))
+        if kept.get('revision') == current['revision'] and kept.get('choice') == 'old':
+            return False
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    try:
+        answer = ask(old.get('product_version') or '', current.get('product_version') or '')
+    except Exception:  # noqa: BLE001 - a question that cannot be asked changes nothing
+        return False
+    answer, keep = answer if isinstance(answer, tuple) else (answer, False)
+    if answer == 'cancel':
+        raise _OpenNothing
+    if answer == 'new':
+        from .update_rollback import ask_switch
+        ask_switch(root, current, old)
+        return True
+    if answer == 'old' and keep:
+        save(io_path(root)/NEWER_ASK, dict(revision=current['revision'], choice='old', at=time.time()), durable=True)
+    return False
+
+
+def forget_newer_choice(root):
+    """The version was changed since: opening the newer file by hand asks again."""
+    try:
+        (io_path(root)/NEWER_ASK).unlink()
+    except OSError:
+        pass
 
 
 def _older_choice(root, current):
@@ -1052,24 +1248,27 @@ def _older_choice(root, current):
         return None
 
 
-def forward_approved(current, root, ask=None):
+def forward_approved(current, root, ask=None, ask_newer=None):
     """Opening the original shortcut starts the last approved newer EXE.
 
-    An AppImage opened by hand, with the newer build approved in the receipt, asks first when `ask(old, new)` is given: it
-    answers 'new' (go on to the newer build), 'old' (stay) or 'cancel' (stay, nothing remembered), and a remembered answer
-    ("don't ask again": `ask` returns (answer, True)) is kept for that older build. A way back is never asked."""
+    An AppImage, or an executable that came here after the newer build did, asks first when `ask(old, new)` is given: it
+    answers 'new' (go on to the newer build), 'old' (the newer one goes back to this build: update_rollback.ask_back) or
+    'cancel' (open nothing). "Don't ask again" (`ask` returns (answer, True)) is kept for 'new' only. After a way back the
+    icon opens the version gone back to without a word; the newer version's own file, opened by hand, asks with
+    `ask_newer(old, new)` first (_switch_here)."""
     if current.get('packaging') in ('onedir', 'app'):
         return False  # Keep the user's folder distribution; do not switch to onefile.
     from . import update_rollback
+    update_rollback.mend_ledger(root)
     try:
         receipt = json.loads((io_path(root)/'updates/active.json').read_text(encoding='utf-8'))
         if receipt.get('approved') is not True:
             # A way back to a version that has no package here (it was installed by hand).
-            return receipt.get('rollback') is True and update_rollback.reopen_chosen(receipt.get('opened'), current, root)
+            return receipt.get('rollback') is True and update_rollback.reopen_chosen(
+                receipt.get('opened'), current, root, lambda row: _switch_here(root, current, row, ask_newer))
         candidate = manifest(receipt.get('candidate'))
-        left = update_rollback.state(root).get('left')
-        if (receipt.get('rollback') is not True and isinstance(left, dict) and left.get('revision') == current['revision']
-                and not newer(candidate, current) and candidate['revision'] != current['revision']):
+        if (receipt.get('rollback') is not True and not newer(candidate, current)
+                and update_rollback.went_back(candidate['revision'], current, root)):
             # A still older launcher file, opened in between, wrote a plain approval over the mark of the way back.
             receipt = dict(receipt, rollback=True)
         if not newer(candidate, current):
@@ -1080,20 +1279,21 @@ def forward_approved(current, root, ask=None):
                 return False
         if resolved(executable_path(root, candidate)) == resolved(sys.executable):
             return False  # A bad release identity must never recursively launch itself.
-        if ask is not None and current.get('packaging') == 'appimage' and receipt.get('rollback') is not True:
-            choice = _older_choice(root, current)
-            if choice is None:
-                try:
-                    answer = ask(current.get('product_version') or '', candidate.get('product_version') or '')
-                except Exception:  # noqa: BLE001 - a question that cannot be asked leaves the opened build running
-                    answer = 'old'
-                answer, keep = answer if isinstance(answer, tuple) else (answer, False)
-                choice = answer if answer in ('new', 'old') else 'old'
-                if keep and answer in ('new', 'old'):
-                    save(io_path(root)/OLDER_ASK, dict(revision=current['revision'], choice=answer, at=time.time()))
-            if choice == 'old':
-                return False
+        appimage = current.get('packaging') == 'appimage'
+        if ask is not None and receipt.get('rollback') is not True and (
+                appimage or _brought_later(_opened_file(), _newer_file(root, candidate))):
+            answer = _ask_older(root, current, candidate, ask)
+            if answer == 'cancel':
+                return True
+            if answer is None and appimage:
+                return False  # not asked: the opened build stays
+            if answer == 'old':
+                from .desktop_runtime import materialize_source
+                from .update_rollback import ask_back
+                ask_back(root, current, _opened_file(), materialize_source(), overlay=running_overlay())
         if receipt.get('rollback') is True:
+            if _switch_here(root, current, candidate, ask_newer):
+                return False
             if update_rollback.reopen(candidate, root):
                 return True
         launch_download(candidate, root)
@@ -1101,9 +1301,11 @@ def forward_approved(current, root, ask=None):
             # Starting it wrote a plain approval, which an older build does not have: without the mark the next opening of
             # this shortcut would stay in the version that was left.
             try:
-                save(io_path(root)/'updates/active.json', receipt)
+                save(io_path(root)/'updates/active.json', receipt, durable=True)
             except OSError:
                 pass  # it has started: this launcher must not open as well
+        return True
+    except _OpenNothing:
         return True
     except (OSError, ValueError, TypeError, AttributeError, LauncherStartBlocked):
         return False  # A missing/corrupt or blocked cached update leaves the original app usable.
@@ -1113,7 +1315,7 @@ def handoff(candidate, root, source, *, pages=False):
     """Record which explicit action restarted into a newer launcher, and
     whether FreeVideo pages may be waiting to reconnect."""
     save(Path(root) / 'updates' / 'handoff.json',
-         dict(revision=manifest(candidate)['revision'], source=source, pages=bool(pages), at=time.time()))
+         dict(revision=manifest(candidate)['revision'], source=source, pages=bool(pages), at=time.time()), durable=True)
 
 
 NEXT_START = 'install-next.json'
@@ -1125,7 +1327,7 @@ def remember_next_start(root, candidate, *, automatic=False):
     found = manifest(candidate)
     save(Path(root) / 'updates' / NEXT_START, dict(revision=found['revision'], built_at=found['built_at'],
                                                    product_version=found.get('product_version'), at=time.time(),
-                                                   **({'automatic': True} if automatic else {})))
+                                                   **({'automatic': True} if automatic else {})), durable=True)
 
 
 def next_start_candidate(root, available, *, automatic_on=True):
@@ -1141,6 +1343,14 @@ def next_start_candidate(root, available, *, automatic_on=True):
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         pass
     return None
+
+
+def next_start_unasked(root):
+    """Whether the held update was downloaded by itself, not put off by the person."""
+    try:
+        return json.loads((io_path(root) / 'updates' / NEXT_START).read_text(encoding='utf-8')).get('automatic') is True
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def forget_next_start(root):
@@ -1190,7 +1400,7 @@ def resumed_update(current, root, *, seconds=600):
             result = dict(source=source, pages=source != 'start' and (record.get('pages') is True or source == 'browser'))
     except (OSError, ValueError, TypeError, AttributeError):
         pass
-    save(updates / 'resumed.json', dict(revision=current['revision'], at=time.time()))
+    save(updates / 'resumed.json', dict(revision=current['revision'], at=time.time()), durable=True)
     return result
 
 
@@ -1214,10 +1424,22 @@ RELAUNCH = 'relaunch.json'
 RELAUNCH_SECONDS = 120
 
 
+def leave_start_note(root, reason):
+    """Ask the launcher that opens next to start FreeVideo by itself, once (take_relaunch)."""
+    save(Path(root) / RELAUNCH, dict(reason=reason, at=time.time(), pid=os.getpid()))
+
+
+def drop_start_note(root):
+    try:
+        (io_path(root) / RELAUNCH).unlink()
+    except OSError:
+        pass
+
+
 def relaunch_self(root, reason, *, popen=None):
     """Start this packaged launcher again as a new, independent process (as if opened from the desktop) and leave a note
     that the new one starts FreeVideo once. Returns the process; raises OSError when it cannot be started."""
-    save(Path(root) / RELAUNCH, dict(reason=reason, at=time.time(), pid=os.getpid()))
+    leave_start_note(root, reason)
     env = {name: value for name, value in os.environ.items()
            if not name.upper().startswith(('_PYI_', '_MEI', 'PYINSTALLER_'))}
     from .linux_bundle import child_environment
@@ -1233,10 +1455,7 @@ def relaunch_self(root, reason, *, popen=None):
     try:
         return (popen or execution_paths.popen)([str(executable)], **kwargs)
     except BaseException:
-        try:
-            (io_path(root) / RELAUNCH).unlink()
-        except OSError:
-            pass
+        drop_start_note(root)
         raise
 
 
@@ -1282,6 +1501,7 @@ class UpdateClient:
         self.cancelled = threading.Event()
         self.retry = None
         self.failures = 0
+        self.asking = False, False      # of the download under way: whether to ask if it is still offered, whether nobody asked for it
         # The swap of an earlier run put the old app back: say so once, and
         # leave the release page as the way to update this time.
         self.install_failed, self.install_failed_reason = False, ''
@@ -1297,6 +1517,19 @@ class UpdateClient:
                         pass
                 marker.unlink(missing_ok=True)
             except OSError:
+                pass
+
+    def _forget(self, candidate):
+        """A version that was taken back: no longer shown, not installed at the next start."""
+        if self.available is not None and _same_build(self.available, candidate):
+            self.available = None
+        for name in ('available.json', 'required.json', NEXT_START):
+            path = io_path(self.root) / 'updates' / name
+            try:
+                row = json.loads(path.read_text(encoding='utf-8'))
+                if _same_build(row, candidate):
+                    path.unlink()
+            except (OSError, ValueError, TypeError, KeyError):
                 pass
 
     @property
@@ -1320,8 +1553,10 @@ class UpdateClient:
         if time.time() >= at and (operation != 'download' or allow_download):
             self.run(operation, candidate, background=operation == 'check', _retry=True)
 
-    def run(self, operation, candidate=None, *, background=False, _retry=False):
-        """Only an explicit download, or its bounded retry, fetches a package."""
+    def run(self, operation, candidate=None, *, background=False, chosen=False, _retry=False):
+        """Only an explicit download, or its bounded retry, fetches a package. `background`: nobody asked for it, so a
+        version that was taken back is dropped without a word. `chosen`: a version the person picked (Versions), which is
+        fetched whether or not it is still the one offered."""
         if self.busy:
             return
         if operation not in ('check', 'download'):
@@ -1333,6 +1568,8 @@ class UpdateClient:
         self.retry = None
         if not _retry:
             self.failures = 0
+            self.asking = operation == 'download' and not chosen, operation == 'download' and background
+        ask, unasked = self.asking
         quiet = background and operation == 'check'
         if not quiet:
             self.state = dict(status='checking' if operation == 'check' else 'downloading', candidate=candidate)
@@ -1359,7 +1596,13 @@ class UpdateClient:
                                   or (found.get('product_version') == self.available.get('product_version')
                                       and found.get('_update_sources', {}).get('mirror_allowed') is False)):
                         self.available = found
-                        save(self.root / 'updates/available.json', found)
+                        save(self.root / 'updates/available.json', found, durable=True)
+                    elif (self.available is not None and (found is None or newer(self.available, found))
+                          and withdrawn(self.available, self.token)):
+                        self._forget(self.available)
+                        self.available = found
+                        if found:
+                            save(self.root / 'updates/available.json', found, durable=True)
                     self.state = dict(status='available' if self.available else 'current', candidate=self.available)
                 else:
                     if _retry and (not candidate['asset'].get('url') or build_track(candidate) == 'nightly'
@@ -1387,17 +1630,28 @@ class UpdateClient:
                                  'switching' if self.state.get('stage') in ('verifying', 'switching') else None)
                         self.state = dict(status='downloading', candidate=selected, progress=value,
                                           **({'stage': stage} if stage else {}))
+                    # A version seen or downloaded earlier may have been taken back since.
+                    if ask and withdrawn(selected, self.token):
+                        self._forget(selected)
+                        if unasked:
+                            self.state = dict(status='available' if self.available else 'current', candidate=self.available)
+                            return
+                        raise UpdateUnavailable('withdrawn')
+                    offered_at = time.time()
+                    if self.cancelled.is_set():
+                        raise InterruptedError('Update stopped before activation')
                     target = download(selected, self.root, self.token, progress=progress, cancel=self.cancelled, language=self.language)
                     # An incremental overlay comes back instead of the DMG; only the DMG is mounted.
                     if self.current.get('packaging') == 'app' and Path(target) == executable_path(self.root, selected):
                         self.state = dict(self.state, status='downloading', candidate=selected, stage='preparing')
                         prepare_app(target)
-                    self.state = dict(status='ready', candidate=selected)
+                    self.state = dict(status='ready', candidate=selected, **({'offered_at': offered_at} if ask else {}))
                 self.failures = 0
             except Exception as error:
                 self.failures += 1
                 stopped = self.cancelled.is_set()
-                row = dict(status='cancelled' if stopped else 'error', candidate=selected or self.available)
+                gone = not stopped and isinstance(error, UpdateUnavailable) and error.kind == 'withdrawn'
+                row = dict(status='cancelled' if stopped else 'error', candidate=None if gone else selected or self.available)
                 if not stopped:
                     row['error_code'] = failure_kind(error)
                     # The diagnostic report carries this log (diagnostics: launcher/update-sources.log): the update's
@@ -1410,7 +1664,7 @@ class UpdateClient:
                         row['need_bytes'] = error.need
                     if row['error_code'] == 'unexpected':
                         log.exception('Launcher update %s stopped unexpectedly', operation)
-                if (not stopped and row['error_code'] not in ('invalid', 'disk')
+                if (not stopped and row['error_code'] not in ('invalid', 'disk', 'withdrawn')
                         and (operation == 'check' or self.failures <= MAX_DOWNLOAD_RETRIES)):
                     delay = max(min(MAX_RETRY_SECONDS, RETRY_SECONDS * 2**min(self.failures - 1, 4)),
                                 retry_after(error))

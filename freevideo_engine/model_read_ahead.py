@@ -100,6 +100,8 @@ def model_files(cache, *, resident_blocks=None, cancelled=None):
         if stopped():
             return []
         manifest = json.loads((cache / 'manifest.json').read_text(encoding='utf-8'))
+        from . import model_folder
+        cache = model_folder.find(cache, manifest)
         root, blocks = [], []
         for group in manifest['groups']:
             if stopped():

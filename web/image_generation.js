@@ -1,6 +1,7 @@
 // Image generation's wire adapter, cancellable session and options UI. The editor
 // owns its document/history; this module inserts a result through its commands.
 import { pageLanguage } from './i18n.js';
+import { engineSaid } from './i18n_tables.js';
 import {IMAGE_MODELS} from './image_view_models.js';
 import * as commands from './image_commands.js';
 import {blankDocument, orientMatrix, rasterKinds, scaleSelection} from './image_editor_engine.js';
@@ -218,7 +219,7 @@ export function packView(info, t) {
                 : t('Downloading · {done}\u00a0GB / {size}{time}', '正在下载 · {done}\u00a0GB / {size}{time}', { done: gb(install.done || 0), size, time })};
     }
     const resume = install.state === 'failed' || install.state === 'cancelled' || install.done > 0;
-    const reason = install.state === 'failed' ? t(install.message_en, install.message_zh) : '';
+    const reason = install.state === 'failed' ? engineSaid(install, t) : '';
     // A file the video install shares differs: downloading again would stop at the same place, and the launcher's Repair
     // (named in the note) is the way on, so no button is offered here.
     if (install.state === 'failed' && install.reason === 'shared_mismatch' && reason) return {loading: false, fraction: null, reason: true, button: '', note: reason};
@@ -307,7 +308,7 @@ export function imageGenError(code, info, t) {
     if (code === 'pack_missing') return imagePackUnavailableMessage(info, t);
     if (code === 'no_memory' && info?.memory === 'host')
         return t('The Windows paging file is too small to load the image model. To make the paging file larger: search the Start menu for “Advanced system settings”, open Performance › Settings › Advanced › Virtual memory › Change, choose “System managed size”, then restart the computer.',
-            'Windows 的分页文件太小，无法载入图像模型。如需调大分页文件：在开始菜单搜索“高级系统设置”，依次打开“性能”的“设置”、“高级”、“虚拟内存”的“更改”，选“系统管理的大小”，然后重启电脑。');
+            'Windows 的分页文件太小，无法加载图像模型。如需调大分页文件：在开始菜单搜索“高级系统设置”，依次打开“性能”的“设置”、“高级”、“虚拟内存”的“更改”，选“系统管理的大小”，然后重启电脑。');
     if (code === 'no_memory') {
         // Where it ran out decides what helps: the reference pictures are read at a fixed size,
         // so a smaller canvas does not change that stage.
@@ -318,9 +319,9 @@ export function imageGenError(code, info, t) {
         // With the Clean up key next to the card (info.clean), the action names it first.
         if (stage === 'load' || stage === 'text')
             return info?.clean ? say('Not enough GPU memory to load the model. Click "Clean up" first, then click "Retry".',
-                '显存不足，无法载入模型。请先点“一键清理”，再点“重试”。')
+                '显存不足，无法加载模型。请先点“一键清理”，再点“重试”。')
                 : say('Not enough GPU memory to load the model. Try again.',
-                    '显存不足，无法载入模型。请重试。');
+                    '显存不足，无法加载模型。请重试。');
         if (size?.width && size?.height)
             return info?.clean ? say('Not enough GPU memory, even at {width}\u00a0×\u00a0{height}. Click "Clean up" first, then click "Retry".',
                 '显存不足，{width}\u00a0×\u00a0{height} 也无法生成。请先点“一键清理”，再点“重试”。', { width: size.width, height: size.height })
@@ -428,7 +429,7 @@ export const fittedNote = (size, t, unified = false) => size.reason === 'model'
         '显存不足，已改为 {width}\u00a0×\u00a0{height} 生成。', { width: size.width, height: size.height }], unified));
 export const REPORT_LABELS = Object.freeze({
     download: ['Download report', '下载报告'],
-    description: ['Diagnostic report: hardware, settings and timings', '诊断报告：硬件、设置和耗时'],
+    description: ['Diagnostic report: hardware, settings, timings, errors and logs', '诊断报告：硬件、设置、耗时、错误和日志'],
     preparing: ['Preparing…', '正在整理…'],
     unavailable: ['Report unavailable · fetch again', '报告暂不可用 · 重新获取'],
     gone: REPORT_GONE,

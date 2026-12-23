@@ -27,11 +27,11 @@ import traceback
 import uuid
 from urllib.parse import urlsplit
 
-from .. import disk_space, model_repair, network, provision
+from .. import disk_space, model_repair, network, provision, shared_file
 from ..keep_awake import awake_for
 from ..locking import runtime_lock
 from ..monitoring import save
-from ..failure_details import (Redactor, image_pack_busy_lock, image_pack_error_code, image_pack_write_details,
+from ..failure_details import (Redactor, error_name, image_pack_busy_lock, image_pack_error_code, image_pack_write_details,
                                redacted_launcher_error)
 
 H3_TIERS = ('int8',)
@@ -389,9 +389,9 @@ def _side(folder, row, root, suffix):
     return _path(folder, row['file'] + suffix, kind='beside')
 
 
-def _read(folder, name):
+def _read(folder, name, tries=shared_file.TRIES):
     try:
-        value = json.loads(_path(folder, name).read_text(encoding='utf-8'))
+        value = json.loads(shared_file.read_text(_path(folder, name), tries=tries))
         return value if isinstance(value, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -663,7 +663,7 @@ def _size(path):
 def status(root=None, *, group='image'):
     """Missing files and unique retained bytes; no network and no weight reads on this thread."""
     folder = base(root)
-    ledger = _read(folder, LEDGER)
+    ledger = _read(folder, LEDGER, tries=1)         # a window asks this again and again: it never waits here
     files, missing, downloaded, verified_bytes, own = [], [], 0, 0, 0
     stale = []
     for row in rows(group=group):
@@ -1621,7 +1621,17 @@ class Installer:
         except InterruptedError:
             self._set(state='cancelled', reason=None)
         except Exception as error:
-            self._failed(action, error)
+            try:
+                self._failed(action, error)
+            except Exception:
+                # Whoever waits for this thread must see an end, with or without a report.
+                logging.getLogger(__name__).warning('The report of a failed image model operation could not be made', exc_info=True)
+                self._set(state='failed', reason='failed', **self._where(action, error))
+
+    def _where(self, action, error):
+        """Which step ended and by what error, for the card (failure_details.IMAGE_PACK_UNEXPECTED)."""
+        stage = {'install': self.value.get('phase') or 'download', 'verify': 'check'}.get(action, action)
+        return dict(stage=stage, error=error_name(error))
 
     def _failed(self, action, error):
         """Collect metadata only, even when the pack or catalogue is unreadable."""
@@ -1686,7 +1696,7 @@ class Installer:
                       summary=dict(request_seconds=max(0, time.monotonic() - self.started) if self.started else 0),
                       request={}, plan=None, stages=[], stage_at_failure=self.value.get('phase', action),
                       error=dict(code=code, **{'class': type(error).__name__}, message=str(error),
-                                 traceback=''.join(stack), details=details, **busy_lock), pack=pack,
+                                 cause=error_name(error), traceback=''.join(stack), details=details, **busy_lock), pack=pack,
                       service=dict(video_busy=code == 'busy_video', worker_restarts=0))
         report = json.loads(redactor.data(json.dumps(report).encode('utf-8'), '.json'))
         report_id = uuid.uuid4().hex
@@ -1694,7 +1704,7 @@ class Installer:
             self.reports[report_id] = report
             while len(self.reports) > 16:
                 del self.reports[next(iter(self.reports))]
-            self.value.update(state='failed', reason=code, report_id=report_id, **details)
+            self.value.update(state='failed', reason=code, report_id=report_id, **self._where(action, error), **details)
 
 
 def main(argv=None):

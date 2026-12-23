@@ -37,6 +37,55 @@ def run_probe(command, env, descriptor, timeouts=PROBE_TIMEOUTS):
                 raise
 
 
+def check(backend, env, descriptor):
+    """One kernel check in a process of its own, as a row of the receipt."""
+    # The check finds this source itself (through the launch view, as compilers need): ComfyUI
+    # loads the engine by file location and starts without PYTHONPATH.
+    command = processes.module_command('freevideo_engine.probe', backend)
+    try:
+        child = run_probe(command, env, descriptor)
+        try:
+            row = json.loads(child.stdout.strip().splitlines()[-1])
+            if not isinstance(row, dict) or row.get('backend') != backend:
+                raise ValueError('Malformed kernel probe result')
+        except (ValueError, IndexError):
+            row = {'backend': backend, 'status': 'error', 'error': 'Kernel probe produced no valid result'}
+        if child.returncode or row.get('status') != 'complete':
+            row.update(status='error', returncode=child.returncode,
+                       stdout_tail=log_tail(child.stdout, 4000), stderr_tail=log_tail(child.stderr, 8000))
+        elif child.stderr:
+            row['warnings'] = log_tail(child.stderr, 8000)
+    except subprocess.TimeoutExpired as error:
+        def tail(value):
+            return log_tail(subprocess_output.decode_output(value, 'utf-8') or '', 8000)
+        row = {'backend': backend, 'status': 'error', 'attempts': error.attempts,
+               'error': f'Kernel probe exceeded {error.waited} seconds in {error.attempts} attempts',
+               'stdout_tail': tail(error.stdout), 'stderr_tail': tail(error.stderr)}
+    except OSError as error:
+        row = {'backend': backend, 'status': 'error', 'error': 'Could not start kernel probe: ' + str(error)}
+    return row
+
+
+def on_the_compatible_route(rows, env, descriptor):
+    """Windows refused a module built on this computer (Smart App Control): videos run there without such modules
+    (local_build), so the checks that failed run once more on that route, and it is kept for the videos."""
+    from . import local_build
+    refused = next((row['error'] for row in rows if row.get('status') != 'complete' and local_build.refusal(row.get('error'))), None)
+    if refused is None:
+        return
+    env = dict(env, **{local_build.ENV: '1'})
+    for index, row in enumerate(rows):
+        if row.get('status') != 'complete' and (row['backend'] == 'linear-int8' or row['backend'] in local_build.PORTABLE_ATTENTION):
+            again = check(row['backend'], env, descriptor)
+            if again.get('status') == 'complete':
+                rows[index] = row = again
+        # The check says itself which route it took (probe.py): where the refusal is known, that route from the start.
+        if row.get('route') == 'compatible':
+            row['refused'] = refused
+    if readiness(rows)['ready']:
+        local_build.record(refused)
+
+
 def doctor(*, probe=False, hardware=None, backends=None, progress=None, lease=None):
     """``lease``: the descriptor of the GPU-work lease a caller already holds; the probes run under it
     instead of taking the lease again, which the caller's own hold would refuse."""
@@ -68,33 +117,10 @@ def doctor(*, probe=False, hardware=None, backends=None, progress=None, lease=No
             for index, backend in enumerate(probes):
                 if progress:
                     progress('GPU tests running', index, len(probes))
-                # The check finds this source itself (through the launch view, as compilers need): ComfyUI
-                # loads the engine by file location and starts without PYTHONPATH.
-                command = processes.module_command('freevideo_engine.probe', backend)
-                try:
-                    child = run_probe(command, env, descriptor)
-                    try:
-                        row = json.loads(child.stdout.strip().splitlines()[-1])
-                        if not isinstance(row, dict) or row.get('backend') != backend:
-                            raise ValueError('Malformed kernel probe result')
-                    except (ValueError, IndexError):
-                        row = {'backend': backend, 'status': 'error', 'error': 'Kernel probe produced no valid result'}
-                    if child.returncode or row.get('status') != 'complete':
-                        row.update(status='error', returncode=child.returncode,
-                                   stdout_tail=log_tail(child.stdout, 4000), stderr_tail=log_tail(child.stderr, 8000))
-                    elif child.stderr:
-                        row['warnings'] = log_tail(child.stderr, 8000)
-                except subprocess.TimeoutExpired as error:
-                    def tail(value):
-                        return log_tail(subprocess_output.decode_output(value, 'utf-8') or '', 8000)
-                    row = {'backend': backend, 'status': 'error', 'attempts': error.attempts,
-                           'error': f'Kernel probe exceeded {error.waited} seconds in {error.attempts} attempts',
-                           'stdout_tail': tail(error.stdout), 'stderr_tail': tail(error.stderr)}
-                except OSError as error:
-                    row = {'backend': backend, 'status': 'error', 'error': 'Could not start kernel probe: ' + str(error)}
-                result['kernel_probes'].append(row)
+                result['kernel_probes'].append(check(backend, env, descriptor))
                 if progress:
                     progress('GPU tests running', index + 1, len(probes))
+            on_the_compatible_route(result['kernel_probes'], env, descriptor)
             result.update(readiness(result['kernel_probes']), identity=identity(hardware, versions),
                           view_root=view_root(), app_start=app_start())
             if temp_root():
