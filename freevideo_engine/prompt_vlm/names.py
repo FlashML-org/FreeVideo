@@ -8,6 +8,7 @@ import re
 import unicodedata
 
 TABLE = """
+龙猫 chinchilla (a small round grey pet with a bushy tail)/Totoro|黄山羊 tan goat/tawny goat/yellow goat/yellowish goat/golden goat/brown goat
 柴犬 Shiba Inu|秋田犬 Akita|柯基 Corgi|金毛犬 Golden Retriever|金毛寻回犬 Golden Retriever|金毛 Golden Retriever/retriever|拉布拉多 Labrador Retriever|边牧 Border Collie|边境牧羊犬 Border Collie|德牧 German Shepherd|德国牧羊犬 German Shepherd|哈士奇 Siberian Husky|阿拉斯加犬 Alaskan Malamute|萨摩耶 Samoyed|雪纳瑞 Schnauzer|比熊 Bichon Frise|泰迪犬 toy Poodle|贵宾犬 Poodle|法斗 French Bulldog|法国斗牛犬 French Bulldog|英国斗牛犬 English Bulldog|巴哥犬 Pug|八哥犬 Pug|吉娃娃 Chihuahua|博美犬 Pomeranian|博美 Pomeranian|腊肠犬 Dachshund|比格犬 Beagle|杜宾犬 Doberman|杜宾 Doberman|罗威纳 Rottweiler|斑点狗 Dalmatian|大麦町 Dalmatian|松狮 Chow Chow|西施犬 Shih Tzu|约克夏 Yorkshire Terrier|马尔济斯 Maltese dog|京巴 Pekingese|北京犬 Pekingese|沙皮狗 Shar Pei|沙皮犬 Shar Pei|藏獒 Tibetan Mastiff|灵缇 Greyhound|惠比特犬 Whippet|喜乐蒂 Shetland Sheepdog|苏格兰牧羊犬 Rough Collie|古牧 Old English Sheepdog|大白熊犬 Great Pyrenees|伯恩山犬 Bernese Mountain Dog|圣伯纳 Saint Bernard|大丹犬 Great Dane|可卡犬 Cocker Spaniel|柴柴 Shiba Inu|中华田园犬 Chinese village dog (a short-haired yellow or brown mixed-breed dog)/rural dog/native dog/Chinese field dog/village dog/mixed-breed dog/mutt|田园犬 Chinese village dog (a short-haired yellow or brown mixed-breed dog)/village dog/mixed-breed dog/mutt|土狗 Chinese village dog (a short-haired yellow or brown mixed-breed dog)/village dog/mixed-breed dog/mutt|大黄狗 big yellow dog|小黄狗 little yellow dog
 布偶猫 Ragdoll cat|英短蓝猫 blue British Shorthair cat|英短 British Shorthair cat|英国短毛猫 British Shorthair cat|蓝猫 blue-gray British Shorthair cat/grey cat/gray cat|美短 American Shorthair cat|美国短毛猫 American Shorthair cat|缅因猫 Maine Coon cat|暹罗猫 Siamese cat|波斯猫 Persian cat|异国短毛猫 Exotic Shorthair cat|无毛猫 Sphynx cat|斯芬克斯猫 Sphynx cat|折耳猫 Scottish Fold cat|金渐层 golden British Shorthair cat|银渐层 silver British Shorthair cat|孟加拉豹猫 Bengal cat|豹猫 leopard cat|狸花猫 brown tabby cat|三花猫 calico cat|橘猫 orange tabby cat/ginger cat|大橘 orange tabby cat|奶牛猫 black and white cat|玳瑁猫 tortoiseshell cat|临清狮子猫 Chinese white long-haired cat|狮子猫 Chinese white long-haired cat|挪威森林猫 Norwegian Forest cat|德文卷毛猫 Devon Rex cat|曼基康 Munchkin cat|矮脚猫 Munchkin cat|兔狲 Pallas's cat|猞猁 lynx
 小熊猫 red panda|大熊猫 giant panda/panda|熊猫 giant panda/panda|水獭 otter|海獭 sea otter|海狸 beaver|河狸 beaver|水豚 capybara|卡皮巴拉 capybara|土拨鼠 marmot/groundhog/prairie dog|旱獭 marmot/groundhog|穿山甲 pangolin|刺猬 hedgehog|豪猪 porcupine|仓鼠 hamster|金丝熊 golden hamster|荷兰猪 guinea pig|豚鼠 guinea pig|花栗鼠 chipmunk|松鼠 squirrel|鼯鼠 flying squirrel|蜜袋鼯 sugar glider|黄鼠狼 weasel|黄鼬 weasel|雪貂 ferret|獾 badger|蜜獾 honey badger|浣熊 raccoon|貉 raccoon dog|貉子 raccoon dog|赤狐 red fox|北极狐 Arctic fox|藏狐 Tibetan fox|耳廓狐 fennec fox|梅花鹿 sika deer|麋鹿 Père David's deer|驯鹿 reindeer|驼鹿 moose|獐子 water deer|藏羚羊 Tibetan antelope|羚羊 antelope|牦牛 yak|水牛 water buffalo|羊驼 alpaca|骆驼 camel|毛驴 donkey|骡子 mule|野猪 wild boar|金丝猴 golden snub-nosed monkey|猕猴 macaque|长臂猿 gibbon|狒狒 baboon|树懒 sloth|考拉 koala|袋鼠 kangaroo|鸭嘴兽 platypus|食蚁兽 anteater|犰狳 armadillo|雪豹 snow leopard|云豹 clouded leopard|猎豹 cheetah|美洲豹 jaguar|东北虎 Siberian tiger|鬣狗 hyena|白鳍豚 baiji (a white river dolphin)|江豚 finless porpoise|虎鲸 orca|座头鲸 humpback whale|白鲸 beluga whale|海豹 seal|海狮 sea lion|海象 walrus|儒艮 dugong|海牛 manatee
@@ -25,21 +26,21 @@ TABLE = """
 """
 # Words that hold the characters of a name and mean something else, or run into one from the word before.
 OTHERS = """
-罗马车 宝马车 悍马车 斑马车 赛马车 人马车 黄山羊 黄山坡 黄山丘 黄山谷 金黄山 土黄山 焦黄山 中华山 九华山 光华山 年华山 阿尔泰山 稳如泰山 重于泰山 泰山压顶 成长城 生长城 增长城 市长城 长城市 东西湖 山西湖 陕西湖 江西湖 广西湖 西湖泊
+罗马车 宝马车 悍马车 斑马车 赛马车 人马车 黄山羊肠 黄山羊肉 黄山羊毛毯 黄山羊毛衣 黄山羊毛衫 黄山羊毛线 黄山羊毛毡 黄山羊绒 黄山羊奶 黄山羊皮 黄山坡 黄山丘 黄山谷 金黄山 土黄山 焦黄山 中华山 九华山 光华山 年华山 阿尔泰山 稳如泰山 重于泰山 泰山压顶 成长城 生长城 增长城 市长城 长城市 东西湖 山西湖 陕西湖 江西湖 广西湖 西湖泊
 武汉服 好汉服 校服务 学校服 高校服 高铁塔 高铁架 高铁门 高铁丝 高铁栏 高铁轨 满地铁 土地铁 地铁皮 地铁链 合法斗 无法斗 方法斗 魔法斗 法斗篷 法斗争 法斗气 反对联 面对联 相对联 对联手 飞机长 手机长 相机长 机长长 改变脸 变脸色 转变脸 无法医 没法医 方法医
 金毛毯 金毛衣 金毛线 金毛茸 金毛绒 金毛巾 黄金毛 图书生 秘书生 读书生 看书生 龙眼睛 恐龙眼 巨龙眼 飞龙眼 金龙眼 白龙眼 黑龙眼 龙眼中 龙眼里 龙眼神 海象征 上海象 古城管 城管道 花生长 花生机 花生出 花生动 花生活 花生命 北京巴 知道士 街道士 赛道士 跑道士 道士兵
 修道士 传道士 卫道士 皇太极 太极其 太极端 黄金鱼 一步摇 脚步摇 步摇晃 步摇摆 步摇头 步摇动 太空姐 天空姐 第二胡 大鼓励 大鼓舞 大鼓掌 海马路 上海马 海马体 厨房车 住房车 周围棋 范围棋 厘米线 毫米线 千米线 平米线 玉米线 纳米线 米线条 米线索 守宫殿 守宫门 守宫女 看守宫 镇守宫
 确保安 保安全 环保安 和服务 和服装 和服饰 和尚未 沙和尚 长号码 长号角 长号令 核桃花 樱桃花 桃花源 桃花心木 面如桃花 桃花运 荷兰花 水泥人 泥人行 水仙女 水仙子 山水乡 水乡村 黄金雕 金雕像 金雕塑 金雕刻 金雕花 美短片 美短裙 美短发 美短剧 美短袖 美短视频 英短片 英短剧 高山茶 深山茶 黄山茶 山茶园 山茶叶 山茶馆 山茶田
 奶奶茶 女郎中 新郎中 牛郎中 河灯光 河灯火 河灯影 河粉色 河粉红 河粉碎 放松狮 轻松狮 上海牛 上海狮 水牛奶 水牛城 青春联 北京剧 京剧烈 飞舞龙 飞舞狮 跳舞龙 跳舞狮 共青团 三青团 青团队 调皮蛋 顽皮蛋 皮影响 英寸头 尺寸头 一寸头 面包子 土包子 灯笼罩 灯笼裤 灯笼椒 红包裹 红包装 红包围 通红包 交叉车
 比熊猫 比熊大 相比熊 凉皮肤 凉皮鞋 空竹林 空竹篮 空竹筐 山竹林 山竹海 皮卡通 皮卡片 计算盘 小算盘 边牧场 边牧民 边牧羊 一边牧 旁边牧 河边牧 海边牧 湖边牧 路边牧 山边牧 蒙古牧 远古牧 古牧场 古牧羊 很多肉 许多肉 好多肉 多肉块 多肉片 狼多肉少 傻瓜子 脑瓜子 脑袋瓜子
-花卷起 花卷入 花卷曲 花卷发 浪花卷 雪花卷 戴胜利 蝉翼 蝉联 噤若寒蝉 一丘之貉 游牧民 天鹅绒 老油条 梨花带雨 莲蓬头 梅花桩 铜锣湾 陀螺仪 猕猴桃 炒鱿鱼 哈萨克斯坦 孔雀石 将军肚 老鹰乐队 恐龙猫 花生米色 山海棠 蓝猫头 白鹭洲 香炉峰 天坛医院 石海豹 空房车 石油条 喝茶花 眉毛笔 睫毛笔 路灯笼
+花卷起 花卷入 花卷曲 花卷发 浪花卷 雪花卷 戴胜利 蝉翼 蝉联 噤若寒蝉 一丘之貉 游牧民 天鹅绒 老油条 梨花带雨 莲蓬头 梅花桩 铜锣湾 陀螺仪 猕猴桃 炒鱿鱼 哈萨克斯坦 孔雀石 将军肚 老鹰乐队 恐龙猫 沙龙猫 龙猫着腰 龙猫巴士 龙猫公交 龙猫电影 龙猫玩偶 龙猫公仔 花生米色 山海棠 蓝猫头 白鹭洲 香炉峰 天坛医院 石海豹 空房车 石油条 喝茶花 眉毛笔 睫毛笔 路灯笼
 战斗机器 战斗机械 战斗机甲 战斗机关 无人机器 无人机械 无人机甲 混凝土楼 泥土楼 广场舞台 广场舞美 中国结婚 中国结束 女皇后 外交警 运河灯 棉花卷 花生日 月饼干 燃烧饼 大海象征 大海马上 精美短 优美短 完美短 教皇帝 拉面前 隐藏狐
 孔雀蓝 孔雀绿 骆驼色 樱花粉 梨花木 桃花木 山地铁 基地铁 工地铁 草地铁 雪地铁 湿地铁 绿地铁 空地铁 高地铁 营地铁 墓地铁 场地铁 阵地铁
 """
 
 # Traditional characters used in names, each before its simplified one.
 TRADITIONAL = dict(zip(*[iter(
-    '東东絲丝臨临麗丽烏乌樂乐鄉乡書书雲云亞亚親亲倉仓傘伞體体俠侠儒儒兒儿蘭兰關关興兴獸兽軍军沖冲涼凉鳳凤凱凯擊击劃划劉刘剛刚劍剑劇剧動动醫医華华單单賣卖盧卢衛卫壓压廚厨雙双發发髮发變变葉叶號号後后吳吴員员嗩唢團团園园圍围國国圓圆聖圣場场壇坛墜坠塤埙牆墙壺壶複复復复頭头夾夹奪夺媽妈嬌娇孫孙學学寶宝賓宾寫写將将爾尔嘗尝層层嶽岳峽峡島岛崗岗帥帅師师帶带幹干廣广廟庙廳厅張张彎弯彈弹當当錄录徹彻懶懒戲戏戰战撲扑拋抛擔担揀拣掃扫掛挂捲卷搖摇攝摄攤摊擺摆斷断無无舊旧時时曆历曬晒機机雜杂楊杨楓枫櫻樱樹树橋桥檯台臺台權权歐欧殲歼毀毁氣气漢汉湯汤溝沟淺浅漿浆濟济濤涛灑洒灘滩灣湾燈灯靈灵爐炉煙烟燒烧燙烫熱热煉炼爺爷牽牵獨独獅狮獵猎貓猫獺獭環环瑪玛瓊琼電电畫画療疗監监蓋盖盤盘矚瞩礦矿碼码禿秃種种穩稳窯窑竄窜筆笔籠笼簫箫簷檐糧粮紅红約约納纳紙纸線线絨绒結结綁绑繡绣維维綠绿緬缅綢绸編编縫缝纜缆羅罗聯联腸肠膚肤膠胶腦脑腳脚臉脸臘腊艙舱藝艺蘆芦蒼苍蘇苏蘋苹莖茎蓮莲瑩莹螢萤薩萨蔥葱蕭萧藍蓝薔蔷蠟蜡蠍蝎蟲虫蝦虾蟻蚁螞蚂蠻蛮螄蛳蟬蝉蠑蝾銜衔襖袄襪袜裝装襠裆襴褴見见覺觉警警說说調调譜谱豬猪貍狸貴贵貼贴貨货賽赛趕赶躍跃車车軌轨輪轮轎轿轆辘辮辫邊边達达過过邁迈還还遊游運运鄰邻醬酱釀酿釋释裡里裏里鐘钟鍾钟鐵铁鈴铃銅铜鏟铲銀银鍋锅鋒锋鑼锣錦锦鏡镜長长門门閘闸陽阳陰阴陸陆隊队階阶際际雞鸡雛雏電电靈灵靜静韓韩頂顶項项頤颐頸颈顏颜風风飛飞飯饭飲饮飩饨餃饺餅饼餄饸餡馅館馆餛馄饃馍饅馒馬马馴驯駝驼駱骆騎骑騾骡驢驴驍骁鬢鬓鬧闹鬥斗魚鱼魷鱿鮮鲜鯉鲤鯛鲷鯨鲸鰩鳐鱝鲼鱷鳄鰭鳍鳥鸟鳴鸣鷗鸥鴉鸦鴨鸭鴞鸮鴦鸯鴛鸳鵑鹃鵝鹅鵜鹈鵡鹉鵪鹌鵲鹊鶘鹕鷀鹚鸕鸬鶴鹤鸚鹦鷲鹫鷺鹭鹮鹮鷹鹰鶯莺鹽盐麥麦麵面齊齐龍龙龜龟蘿萝蔔卜檸柠馱驮絨绒鬍胡鬚须齡龄糰团粵粤漿浆鴿鸽')] * 2))
+    '東东絲丝臨临麗丽烏乌樂乐鄉乡書书雲云亞亚親亲倉仓傘伞體体俠侠儒儒兒儿蘭兰關关興兴獸兽軍军沖冲涼凉鳳凤凱凯擊击劃划劉刘剛刚劍剑劇剧動动醫医華华單单賣卖盧卢衛卫壓压廚厨雙双發发髮发變变葉叶號号後后吳吴員员嗩唢團团園园圍围國国圓圆聖圣場场壇坛墜坠塤埙牆墙壺壶複复復复頭头夾夹奪夺媽妈嬌娇孫孙學学寶宝賓宾寫写將将爾尔嘗尝層层嶽岳峽峡島岛崗岗帥帅師师帶带幹干廣广廟庙廳厅張张彎弯彈弹當当錄录徹彻懶懒戲戏戰战撲扑拋抛擔担揀拣掃扫掛挂捲卷搖摇攝摄攤摊擺摆斷断無无舊旧時时曆历曬晒機机雜杂楊杨楓枫櫻樱樹树橋桥檯台臺台權权歐欧殲歼毀毁氣气漢汉湯汤溝沟淺浅漿浆濟济濤涛灑洒灘滩灣湾燈灯靈灵爐炉煙烟燒烧燙烫熱热煉炼爺爷牽牵獨独獅狮獵猎貓猫獺獭環环瑪玛瓊琼電电畫画療疗監监蓋盖盤盘矚瞩礦矿碼码禿秃種种穩稳窯窑竄窜筆笔籠笼簫箫簷檐糧粮紅红約约納纳紙纸線线絨绒結结綁绑繡绣維维綠绿緬缅綢绸編编縫缝纜缆羅罗聯联腸肠膚肤膠胶腦脑腳脚臉脸臘腊艙舱藝艺蘆芦蒼苍蘇苏蘋苹莖茎蓮莲瑩莹螢萤薩萨蔥葱蕭萧藍蓝薔蔷蠟蜡蠍蝎蟲虫蝦虾蟻蚁螞蚂蠻蛮螄蛳蟬蝉蠑蝾銜衔襖袄襪袜裝装襠裆襴褴見见覺觉警警說说調调譜谱豬猪貍狸貴贵貼贴貨货賽赛趕赶躍跃車车軌轨輪轮轎轿轆辘辮辫邊边達达過过邁迈還还遊游運运鄰邻醬酱釀酿釋释裡里裏里鐘钟鍾钟鐵铁鈴铃銅铜鏟铲銀银鍋锅鋒锋鑼锣錦锦鏡镜長长門门閘闸陽阳陰阴陸陆隊队階阶際际雞鸡雛雏電电靈灵靜静韓韩頂顶項项頤颐頸颈顏颜風风飛飞飯饭飲饮飩饨餃饺餅饼餄饸餡馅館馆餛馄饃馍饅馒馬马馴驯駝驼駱骆騎骑騾骡驢驴驍骁鬢鬓鬧闹鬥斗魚鱼魷鱿鮮鲜鯉鲤鯛鲷鯨鲸鰩鳐鱝鲼鱷鳄鰭鳍鳥鸟鳴鸣鷗鸥鴉鸦鴨鸭鴞鸮鴦鸯鴛鸳鵑鹃鵝鹅鵜鹈鵡鹉鵪鹌鵲鹊鶘鹕鷀鹚宮宫對对尋寻壽寿護护報报條条極极樓楼漸渐漁渔滾滚滿满潛潜點点獼猕蝟猬筍笋箏筝節节藥药遞递鬱郁黃黄撥拨猻狲駿骏寬宽異异懸悬揚扬硯砚餈糍糉粽緹缇葦苇灕漓鵰雕鞦秋韆千絃弦摺折砲炮籐藤犛牦氂牦峯峰優优傳传務务勵励響响圖图塊块確确祕秘籃篮視视計计許许讀读穀谷轉转輕轻遠远鏈链鎮镇陣阵陝陕隱隐飾饰頻频頑顽儀仪範范營营褲裤氈毡樁桩徵征濕湿欄栏寵宠飼饲養养餵喂麪面鬆松䴉鹮勝胜乾干衝冲吶呐壎埙衚胡衕同鸕鸬鶴鹤鸚鹦鷲鹫鷺鹭鹮鹮鷹鹰鶯莺鹽盐麥麦麵面齊齐龍龙龜龟蘿萝蔔卜檸柠馱驮絨绒鬍胡鬚须齡龄糰团粵粤漿浆鴿鸽')] * 2))
 
 
 def _read():
@@ -53,6 +54,10 @@ _ANY = re.compile(r'(?<!叫)(?<!叫做)(?<!名为)(?<!取名)(?:%s)' % '|'.join(
 SHARED = set('panda village bamboo wooden metal clay instrument string stringed stick short haired narrow sticky shaped style mixed breed beijing china opera face skin made held two three seven dog cat bird fish flower blossom tree plant chinese traditional red white black golden gold blue green yellow brown grey silver giant great large small long old big'.split())
 # A part of the scene that says what is not to be seen, or not any more.
 WITHOUT = re.compile('[^，。；！？,.;!?\\n]*(?:不要|不能|不出现|不再|没有|避免|去掉|去除|删掉|换成|变成|改成|禁止)[^，。；！？,.;!?\\n]*')
+# 龙猫 is a pet and the Chinese name of Totoro. What the whole scene says of it tells which; when it says neither, the model
+# is told both.
+FILM = re.compile('宫崎骏|吉卜力|《龙猫》|猫巴士|龙猫巴士|[Tt]otoro|(?:动画|动画片|动漫|电影|影片|片子)(?:里面|里边|里|中)?的?龙猫')
+PET = re.compile('宠物|笼|木屑|毛丝鼠|仓鼠|跑轮|滚轮|浴沙|饲养|喂食|提摩西草')
 KANA = re.compile('[\u3041-\u3096\u30a1-\u30fa]')
 ONE = dict(cacti='cactus', geese='goose', mice='mouse', children='child', men='man', women='woman', feet='foot', teeth='tooth', leaves='leaf', wolves='wolf', loaves='loaf', scarves='scarf', knives='knife')
 PLAIN = set('a an the of in on and with china its his her chinese dog cat boat giant train trees tree flowers flower blossoms traditional small large old big little'.split())
@@ -72,12 +77,18 @@ def named(scene):
     """The names of the table in `scene`, each with its English; a name inside a longer one is not one of its own."""
     if KANA.search(scene):
         return {}           # Japanese writes other things with the same characters
-    return {found: NAMES[found] for found in _ANY.findall(simple(scene)) if found in NAMES}
+    scene = simple(scene)
+    rows = {found: NAMES[found] for found in _ANY.findall(scene) if found in NAMES}
+    if '龙猫' in rows and (FILM.search(scene) or PET.search(scene)):
+        rows['龙猫'] = 'Totoro' if FILM.search(scene) else NAMES['龙猫'].split('/')[0]
+    return rows
 
 
 def shown(scene):
     """What a rewrite is told of them, or ''."""
     rows = named(scene)
+    if '/Totoro' in rows.get('龙猫', ''):
+        rows['龙猫'] = 'Totoro when the scene means the film character, chinchilla when it means the small grey pet'
     return '\n\nNames in the scene and the English to use for each:\n' + '\n'.join('- %s = %s' % (zh, en.split('/')[0]) for zh, en in rows.items()) if rows else ''
 
 
@@ -127,6 +138,45 @@ def _another(zh, text, asked=()):
             if any(_forms(w) & own for w in words) and not all(_forms(w) & own for w in words) and ' '.join(words) in flat:
                 return True
     return False
+
+
+# "a small grey chinchilla": only words that say what it is like stand between, so nothing else of the sentence is taken with it.
+_LIKE = (r'(?:(?:very|small|little|tiny|large|big|giant|round|plump|chubby|fat|fluffy|furry|soft|cute|adorable|gentle|sleepy|sleeping|gr[ae]y|greyish|grayish|white|'
+         r'black|brown|blue|silver|light|dark|pale|young|old|baby|wild|pet|single|lone|real|cartoon|animated)(?:,\s*|\s+|-)(?:and\s+)?)*')
+_CALLED = re.compile(r'(?i)\b((?:an?|the)\s+%schinchilla),?\s+(?:named|called|known as)\s+["\u201c]?totoro\b["\u201d]?' % _LIKE)
+# The same animal told twice in one place, "Totoro, a giant grey chinchilla," and "the chinchilla, Totoro,": the half that goes, for each.
+_ALSO = (re.compile(r'(?i)(?<=\btotoro)(?:,\s+(?:an?|the)\s+%schinchilla\b(?:,|(?=[.;:!?\n]|$))|\s+the\s+%schinchilla\b(?!-)|\s*\((?:an?|the)?\s*%schinchilla\))' % ((_LIKE,) * 3)),
+         re.compile(r'(?i)(?<=\bchinchilla)(?:,\s+(?:resembling\s+|like\s+)?(?:the\s+)?totoro\b(?:,|(?=[.;:!?\n]|$))|\s+totoro\b(?!-)|\s*\(totoro\))'))
+# Another animal in a sentence of its own that has nothing else in it; the first sentence of a shot is no such one, so no shot is left empty.
+_BESIDE = re.compile(r'(?i)(?<=[.!?])[ \t]+(?:an?|another|one|two|three|some|several)\s+(?:other\s+)?%schinchillas?\b'
+                     r'(?:(?!\b(?:totoro|an?|the|his|her|its|their|while|as|and|with|who|whom|to|at|by|says?|asks?)\b)[^.!?\n<"\u201c])*[.!?](?=\s|$)' % _LIKE)
+_PET_WORDS = re.compile(r'(?i)\b(?:an?|the)\s+%schinchilla\b(?!-)|\bchinchilla\b(?!-)' % _LIKE)
+
+
+def one_longmao(scene, text):
+    """An English rewrite with Totoro and a chinchilla for the one 龙猫 of the scene, told as one of them: the one the scene
+    means, else the one the rewrite says more often. Asked to write it again, the model wrote both again. A scene that means
+    both, or has one of the words itself, is left as it is written."""
+    flat = simple(scene)
+    if ('龙猫' not in named(scene) or re.search('(?i)毛丝鼠|totoro|chinchilla', flat) or FILM.search(flat) and PET.search(flat)
+            or not (re.search(r'(?i)\btotoro', text) and re.search(r'(?i)\bchinchilla', text))):
+        return text
+    count = lambda word: len(re.findall(r'(?i)\b' + word, text))
+    film = bool(FILM.search(flat)) or not PET.search(flat) and count('totoro') >= count('chinchilla')
+
+    def one(part):
+        if not film:
+            part = _ALSO[1].sub('', _CALLED.sub(r'\1', part))
+            return re.sub(r'(?i)(^|[.!?\]:]\s+)?(?:\b(?:an?|the)\s+)?\btotoro\b(?!-)',
+                          lambda m: m.group(1) + 'The chinchilla' if m.group(1) is not None else 'the chinchilla', part)
+        part = _ALSO[0].sub('', _CALLED.sub('Totoro', part))
+        if re.search(r'(?i)\btotoro', _BESIDE.sub('', part)):
+            part = _BESIDE.sub('', part)
+        return _PET_WORDS.sub('Totoro', part)
+    pieces = re.split(r'(<d>.*?</d>|"[^"\n]*"|\u201c[^\u201d\n]*\u201d)', text, flags=re.S)       # spoken or written words are the user's
+    if all(re.search(r'(?i)\b' + word, ' '.join(pieces[::2])) for word in ('totoro', 'chinchilla')):
+        pieces[::2] = [one(part) for part in pieces[::2]]
+    return ''.join(pieces)
 
 
 def lost(scene, text):

@@ -9,6 +9,7 @@ import re
 import numpy as np
 
 from . import media
+from ..picture_open import open_picture
 
 DURATION_TOLERANCE = 1.5      # s, against the shot's planned length
 BLACK_LUMA = 26               # 0-255 mean luma of a black frame
@@ -74,8 +75,7 @@ def recognise(path):
 def _still(path, shape):
     """A given frame image as a small gray array of the analysis size, or None when it cannot be read."""
     try:
-        from PIL import Image
-        with Image.open(media._file(path)) as image:
+        with open_picture(media._file(path)) as image:
             # A different shape is cropped or padded by the generator, so the two do not compare pixel for pixel.
             if abs(image.width / image.height - shape[1] / shape[0]) > ASPECT_TOLERANCE:
                 return None

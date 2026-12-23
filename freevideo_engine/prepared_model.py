@@ -63,6 +63,12 @@ def preferred_format(hardware):
     return None
 
 
+def folder_name(value, variant):
+    """The folder of a prepared model below ``prepared``. By the listed revision, wherever the files are downloaded from
+    (model_places); a variant may name its own."""
+    return variant.get('folder') or 'edge-' + variant.get('revision', value['revision'])[:16]
+
+
 @plain_errors
 def select(capability, root, *, scale_granularity=None):
     value = catalog()
@@ -75,7 +81,7 @@ def select(capability, root, *, scale_granularity=None):
     # Adding another format must not move an existing installation to a new
     # directory or redownload its unchanged model. Variants may pin separately.
     revision = variant.get('revision', value['revision'])
-    folder = resolved(Path(root).expanduser()) / 'prepared' / ('edge-' + revision[:16])
+    folder = resolved(Path(root).expanduser()) / 'prepared' / folder_name(value, variant)
     return dict(repo=value['repo'], revision=revision, scale_granularity=scale,
                 directory=plain(folder), cache=plain(folder / variant['cache_prefix']),
                 private=value.get('private', False), format=value['format'])

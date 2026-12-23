@@ -28,7 +28,8 @@ def record(media):
 
 def compare(request, folder):
     """[{role, state, listed}] for the pictures of a saved work. `state`: whether the file still holds the picture that was
-    given (same, changed, gone). `listed`: whether the work's own media list names that file (yes, no; None: it keeps no
+    given (same, changed, gone; released: the first part's opening picture, taken for this work and removed once it was
+    finished). `listed`: whether the work's own media list names that file (yes, no; None: it keeps no
     list, or FreeVideo made the picture itself, which no list names: the frame a part goes on from, one handed over by
     another node, an edited copy)."""
     from .comfy_library import _media_lists, _request_media, _saved_json
@@ -49,7 +50,8 @@ def compare(request, folder):
             size = place.stat().st_size
             state = 'same' if size == row.get('bytes') and size <= PICTURE_BYTES and digest(place) == row.get('sha256') else 'changed'
         except OSError:
-            state = 'gone'
+            taken = place.name in ('video.first-frame.png', 'first-frame.png') and place.is_relative_to(folder)
+            state = 'released' if taken else 'gone'
         if names is not None:
             own = place.is_relative_to(folder.parents[1]) or '/freevideo/agent/' in place.as_posix()
             listed = 'yes' if any(place.as_posix().endswith('/' + name) for name in names) else None if own else 'no'

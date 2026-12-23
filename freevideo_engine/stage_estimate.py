@@ -220,7 +220,12 @@ def stream_features(h, r, i):
     link = float(_num(h, 'pcie_bandwidth_gbs', 16.))  # decimal GB/s, not Gb/s
     f *= os_factor * 16./max(1., link)
     tiers = [0., 0., 0.]
-    tiers[ram_tier(h)] = f
+    # The middle size's cost was fitted on computers with a graphics card of its own memory. It is not added where the card
+    # shares the computer's (RTX Spark: what the system reports is only its part), nor when the memory was not read
+    # (ram_tier then says the middle size).
+    read = _num(h, 'effective_ram_gib', h.get('ram_total_gib')) is not None
+    if ram_tier(h) != 1 or read and not re.search(r'\bSpark\b', _gpu(h)):
+        tiers[ram_tier(h)] = f
     laptop = float('Laptop' in _gpu(h) or bool(h.get('laptop')))
     return [1.] + tiers + [f*laptop]
 

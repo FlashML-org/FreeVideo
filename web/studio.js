@@ -1200,10 +1200,10 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const passControl = createPassMode({t, onChoose: mode => choosePassMode(mode), listen: listenDialogKey});
     const passMode = passControl.element;
     cleanup.push(passControl.dispose);
-    const fastRowWords = () => fastParts() ? t('Each part runs a second pass', '每段使用第二遍') : t('Fast uses one pass', '极速档一次生成');
+    const fastRowWords = () => fastParts() ? t('Each part runs a second pass', '每段使用二采') : t('Fast uses one pass', '极速档一次生成');
     const previewPassHint = t('Stops at a lower-resolution preview. Choose "Run second pass" in the result when it looks right; the video matches a direct run.',
-        '先出低分辨率预览，满意后在结果里点“继续第二遍”，成片与直接生成一致。');
-    twoPassLabel.append(el('span', t('Second pass', '第二遍')), twoPassStatus, passMode);
+        '先出低分辨率预览，满意后在结果里点“继续二采”，成片与直接生成一致。');
+    twoPassLabel.append(el('span', t('Second pass', '二采')), twoPassStatus, passMode);
     let effortEstimate = {}, effortEstimateKey = '', effortEstimateTimer = null, effortEstimateRequest = null, lengthControl = null, chainController = null;
     // What the time beside Generate said for the current plan ({estimate_seconds | estimate_range, estimate_parts?}),
     // kept with the request so its report can set it beside the time the video took. null while none is shown.
@@ -1296,7 +1296,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const samplingSettings = el('div', null, 'fv-sampling-settings');
     // A preview is the first of two passes, which run only with 8 first-pass steps (two_pass.TWO_PASS_BASE_STEPS): a workflow
     // saved with two-pass and other steps makes the video without one.
-    const previewNeedsSteps = () => t('Preview first needs 8 first-pass steps', '先出预览需第一遍 8 步');
+    const previewNeedsSteps = () => t('Preview first needs 8 first-pass steps', '先出预览需一采 8 步');
     const previewStepsWrong = () => twoPass.checked && !extension.source && !linked(node, 'base_steps') && Number(baseSteps.value) !== 8;
     // A saved Preview first that these steps cannot use waits in the workflow. It returns only when the steps are brought
     // back to 8 in this panel; a one-pass level, a filled-in preset or example, or a choice of what to generate ends the wait.
@@ -1531,8 +1531,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
     samplingWarning.style.color = 'var(--fv-warning)';
     // Steps past their range become its end, and the line under the field says so (no browser bubble).
     for (const [input, name, label, fallback, maximum] of [
-        [baseSteps, 'base_steps', t('First-pass steps', '第一遍步数'), 8, 32],
-        [refineSteps, 'refine_steps', t('Second-pass steps', '第二遍步数'), 3, 31],
+        [baseSteps, 'base_steps', t('First-pass steps', '一采步数'), 8, 32],
+        [refineSteps, 'refine_steps', t('Second-pass steps', '二采步数'), 3, 31],
     ]) {
         input.type = 'number'; input.min = '1'; input.max = String(maximum); input.step = '1'; input.required = true;
         input.value = value(node, name) ?? fallback;
@@ -1578,7 +1578,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         const onePassLevel = !twoPass.checked && !baseLinked && Boolean(effortFor(Number(baseSteps.value), false, Number(refineSteps.value), stepCacheNow(), effort.levels()));
         const unavailable = Number(baseSteps.value) !== 8 && !twoPass.checked && !onePassLevel;
         twoPass.disabled = Boolean(extension.source) || unavailable || fastOn() || linked(node, 'two_pass') || !widget(node, 'two_pass');
-        twoPassStatus.textContent = fastOn() ? fastRowWords() : Number(baseSteps.value) !== 8 && !onePassLevel ? t('Needs 8 first-pass steps', '第一遍需 8 步') : '';
+        twoPassStatus.textContent = fastOn() ? fastRowWords() : Number(baseSteps.value) !== 8 && !onePassLevel ? t('Needs 8 first-pass steps', '一采需 8 步') : '';
         twoPassLabel.classList.toggle('fv-two-pass-unavailable', unavailable);
         // A preview stops after the first pass, so it needs two-pass sampling.
         // Steps half typed decide nothing; the two-pass rule above is applied to them once they are committed.
@@ -1598,9 +1598,9 @@ export function openStudio(node, {extendFrom = null} = {}) {
         baseSteps.min = twoPass.checked ? '2' : '1';
         refineSteps.max = baseLinked ? '31' : String(Math.max(3, Math.min(31, Number(baseSteps.value || 8) - 1)));
         refineSteps.setCustomValidity(twoPass.checked && !baseLinked && !refineSteps.disabled && Number(refineSteps.value) !== 3 && Number(refineSteps.value) >= Number(baseSteps.value)
-            ? t('Use 3 second-pass steps, or fewer than the first-pass steps.', '第二遍步数须为 3，或少于第一遍步数。') : '');
+            ? t('Use 3 second-pass steps, or fewer than the first-pass steps.', '二采步数须为 3，或少于一采步数。') : '');
         if (twoPass.checked) refineSteps.removeAttribute('title');
-        else refineSteps.title = t('Turn on the faster second pass to use this setting.', '开启第二遍加速后生效。');
+        else refineSteps.title = t('Turn on the faster second pass to use this setting.', '开启二采加速后生效。');
         for (const [input, name] of [[baseSteps, 'base_steps'], [refineSteps, 'refine_steps']]) {
             if (!input.disabled && input.checkValidity() && Number(input.value) !== value(node, name)) {
                 set(node, name, Number(input.value));
@@ -2018,7 +2018,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (g.width && g.height) parts.push({key: 'size', text: `${g.width} × ${g.height}`});
         if (length) parts.push({key: 'length', text: t('{seconds} s', '{seconds} 秒', { seconds: Number(length).toFixed(1) })});
         // The work's own size and length; the level is the console's (a first-pass preview is still named).
-        if (r?.preview) parts.push({key: 'level', text: t('First-pass preview', '第一遍预览')});
+        if (r?.preview) parts.push({key: 'level', text: t('First-pass preview', '一采预览')});
         return asParts ? parts : parts.map(part => part.text).join(' · ');
     }
     cleanup.push(hideProgress);
@@ -3353,8 +3353,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
                 const message = new Map([[seconds, t('Fill in the duration.', '请填写时长。')],
                     [width, t('Fill in the width.', '请填写宽度。')], [height, t('Fill in the height.', '请填写高度。')],
                     [seed, t('Fill in the seed.', '请填写种子。')], [count, t('Fill in the number of videos.', '请填写生成数量。')],
-                    [baseSteps, t('Fill in the first-pass steps.', '请填写第一遍步数。')],
-                    [refineSteps, t('Fill in the second-pass steps.', '请填写第二遍步数。')]]).get(invalid)
+                    [baseSteps, t('Fill in the first-pass steps.', '请填写一采步数。')],
+                    [refineSteps, t('Fill in the second-pass steps.', '请填写二采步数。')]]).get(invalid)
                     || t('Check the settings, then generate.', '请检查设置后再生成。');
                 // On the field's own row when the opened tray shows it; the status line would be under the tray.
                 const row = fieldNotes.get(invalid);

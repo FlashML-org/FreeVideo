@@ -10,6 +10,11 @@ const walk = (en, zh, t) => typeof en === 'string' ? t(en, typeof zh === 'string
 // The same tree in the page's language: each text is t(en, zh). Nothing there: ''.
 export const localized = (value, t) => walk(value?.en, value?.zh, t) ?? '';
 
+// A sentence the engine sends in both languages. One with a value in it (an error's name) also comes with message_key: the
+// pair the language files hold, and the value apart. Nothing sent: ''.
+export const engineSaid = (said, t) => said?.message_key ? t(said.message_key.en, said.message_key.zh, {error: said.message_key.error})
+    : localized({en: said?.message_en || '', zh: said?.message_zh || said?.message_en || ''}, t);
+
 // An example's prompt: what the models read and people may edit, so it is not translated. Chinese on a Chinese page
 // (in Traditional characters on a Traditional one), English on every other. cn: what the caller read, as isChinese().
 // On a Traditional page the language file's own words for the example come first (the same key as t(en, zh): converted

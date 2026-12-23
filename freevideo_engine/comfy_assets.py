@@ -289,12 +289,16 @@ def connect_assets(assets, *, first=None, last=None, reference=None, reference_a
     if set(images) - set(REFERENCE_INPUTS[1:]):
         raise TypeError('Unknown reference image input')
     images = dict(reference=reference, **images)
-    from .original_audio import fields, original
+    from .original_audio import fields, only_sound, original
     audio_fields = fields(dict(kind='audio', use=audio_use))
     if audio_fields and reference_audio is None:
-        # The node's setting is for connected audio. With nothing connected it can only repeat a card's own choice.
+        # The node's setting is for connected audio. With nothing connected it repeats a card's own choice, or makes it for
+        # the only sound in the panel.
         if original(result) is None:
-            raise ValueError('Connect audio before selecting Use as is')
+            at = only_sound(result.get('references', []))
+            if at is None:
+                raise ValueError('Connect audio before selecting Use as is')
+            result['references'] = [dict(row, **audio_fields) if index == at else row for index, row in enumerate(result['references'])]
         audio_fields = {}
     original(dict(references=[*result.get('references', []), *([dict(kind='audio', **audio_fields)]
                   if reference_audio is not None else [])]))

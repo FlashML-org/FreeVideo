@@ -114,6 +114,13 @@ def normalize_references(task, references=None):
                 raise ValueError('A still guide takes the canvas size; give no width or height.')
             rows.append(GUIDE)
             continue
+        if row.get('unsized') is True:
+            # The page does not know this item's size or length (a library picture or voice clip): count the
+            # largest one the canvas allows, so the time never falls short of a longer clip or a bigger picture.
+            if kind not in ('image', 'video', 'audio') or set(row) != {'kind', 'unsized'}:
+                raise ValueError('An unsized reference takes only its kind.')
+            rows.append((kind, None, None, None, None))
+            continue
         allowed = {'kind', 'seconds', 'use'} if kind == 'audio' else {'kind', 'width', 'height'}
         if kind == 'video':
             allowed |= {'seconds', 'audio_seconds', 'guide'}
@@ -174,6 +181,7 @@ def reference_parameters(references):
     if references is None:
         return None
     return [{'kind': 'image', 'guide': True} if row == GUIDE else
+            {'kind': row[0], 'unsized': True} if row[0] != 'guide' and row[1:5] == (None,) * 4 else
             {k: v for k, v in zip(('kind', 'width', 'height', 'seconds', 'audio_seconds', 'use'), row) if v is not None}
             for row in references]
 
@@ -209,6 +217,11 @@ def _material(canvas, task, references):
             duration += 5.
             continue
         kind, width, height, seconds, soundtrack = row[:5]
+        if width is None and seconds is None and soundtrack is None and len(row) == 5:
+            # Unsized (normalize_references): the canvas-sized picture, the output-length clip or voice.
+            width, height = (canvas['width'], canvas['height']) if kind != 'audio' else (None, None)
+            seconds = None if kind == 'image' else canvas['frames'] / 24.
+            soundtrack = None
         if len(row) == 6:
             # Original audio occupies the existing target rows. Keep all
             # ordinary model/decoder budgets, without duplicating the track.

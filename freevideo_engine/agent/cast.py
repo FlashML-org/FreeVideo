@@ -21,6 +21,8 @@ import uuid
 
 from . import assets, errors, operation_receipts, schema, spec, voice_clean
 from .jobs import ACTIVE, DONE, JobError, iso
+from .. import shared_file
+from ..picture_open import open_picture
 
 CARD = re.compile(r'c[0-9a-f]{12}')
 KINDS = ('character', 'setting', 'prop', 'image')
@@ -117,7 +119,7 @@ def reference_prompt(card, *, face=False):
         return ('%s. The object alone in the centre of the frame, slowly turning in place, in front of a plain '
                 'light grey backdrop, even soft light, a static camera, sharp focus, no people, no text.' % who)
     from ..image_gen import cast_subject
-    subject = cast_subject.subject_of(card.get('description') or '')
+    subject = cast_subject.chosen_subject(card.get('description') or '', card.get('subject'))
     if subject == cast_subject.FIGURE:
         # A robot, a toy, a cartoon: no face, skin or shoulders are named, which would make a person of it.
         if face:
@@ -144,7 +146,7 @@ def reference_prompt(card, *, face=False):
                 'below the chin, looking straight at the camera with a neutral expression, in front of a plain light '
                 'grey studio backdrop. The person stays still. Even soft studio light, a static camera, sharp focus, '
                 'no text.' % (face_words(card.get('description') or '') or card['name'].strip().rstrip('.')))
-    wear = ' ' + cast_subject.WEAR_SENTENCE.strip() if cast_subject.needs_everyday_clothes(card.get('description') or card.get('name') or '') else ''
+    wear = ' ' + cast_subject.WEAR_SENTENCE.strip() if cast_subject.needs_everyday_clothes(card.get('description') or card.get('name') or '', card.get('subject')) else ''
     return (('%s.' + wear + ' The person stands alone in the centre of the frame, the whole body from head to feet, in front '
              'of a plain light grey studio backdrop, in a neutral pose with the arms relaxed. The person turns '
              'slowly in place from facing the camera to facing away from it. Even soft studio light, a static '
@@ -331,7 +333,7 @@ class Cast:
         self.directory = jobs.directory / 'cast'
         self.records = {}
         self.deleted = {}
-        self._unreadable = set()  # Bad cards whose quarantine rename failed.
+        self._unreadable = set()  # Cards that could not be read, or bad ones whose quarantine rename failed.
         self.changed = threading.Condition(jobs.lock)
         self.landing = set()  # Cards whose reference pictures a tick is landing now (under the lock).
         self.load()
@@ -344,7 +346,7 @@ class Cast:
                 if not CARD.fullmatch(path.stem):
                     continue
                 try:
-                    record = json.loads(path.read_text(encoding='utf-8'))
+                    record = json.loads(shared_file.read_text(path))
                     if target is self.deleted:
                         slim, files = _check_tombstone(record, path.stem)
                         if files or slim != record:
@@ -363,7 +365,12 @@ class Cast:
                     self._unreadable.discard(path)
                 except FileNotFoundError:
                     continue  # A missing record is not an unreadable card.
-                except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, OSError):
+                except OSError:
+                    # The system did not let it be read this time: nothing is known to be wrong with the card, so it stays.
+                    if target is self.records:
+                        self._unreadable.add(path)
+                    logging.getLogger(__name__).warning('A cast card could not be read; it is kept, and other cards remain available')
+                except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
                     try:
                         path.replace(path.with_name(path.name + '.bad-' + uuid.uuid4().hex))
                         self._unreadable.discard(path)
@@ -431,7 +438,7 @@ class Cast:
                 json.dump(record, stream, ensure_ascii=False, allow_nan=False)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, path)
+            shared_file.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -525,8 +532,7 @@ class Cast:
         # The extension alone lets a renamed or cut-off file in; decode it once so a broken picture is refused here,
         # not when a video first uses the card.
         try:
-            from PIL import Image
-            with Image.open(self.jobs.port.input_path(relative)) as image:
+            with open_picture(self.jobs.port.input_path(relative)) as image:
                 image.load()
         except Exception:  # noqa: BLE001 - any decoder failure means the picture cannot be used
             raise CastError('invalid_media', 'A card picture must be a readable image.',
@@ -910,6 +916,10 @@ class Cast:
                                 card=view(card), job=job)
             if value['face'] and card['kind'] != 'character':
                 raise spec.SpecError([schema.diagnostic('/face', 'false for a setting or prop card', True)])
+            if value.get('subject') and card['kind'] != 'character':
+                raise spec.SpecError([schema.diagnostic('/subject', 'only for a character card', True)])
+            # Whether to draw a person or an animal, when the user said so: for these pictures only, never kept on the card.
+            drawn = dict(card, subject=value.get('subject'))
             ready = value.get('source') != 'video' and getattr(self.jobs.port, 'image_ready', lambda: False)()
             from ..image_gen.loras import validate_selection
             loras = validate_selection(value.get('loras', []))
@@ -925,12 +935,12 @@ class Cast:
                 from ..image_gen.cast_views import VIEWS, SETTING_VIEWS, PROP_VIEWS
                 # A picture takes seconds, so a character always gets every view, the face close-up included.
                 views = list(SETTING_VIEWS if card['kind'] == 'setting' else PROP_VIEWS if card['kind'] == 'prop' else VIEWS)
-                items = self._image_items(card, views[:1], seed, loras=loras)
+                items = self._image_items(drawn, views[:1], seed, loras=loras)
             else:
                 parts = [('turn', SCENE if card['kind'] == 'setting' else PROP if card['kind'] == 'prop' else TURN, False)]
                 if value['face']:
                     parts.append(('face', CLOSE_UP, True))
-                items = [dict(kind='generate', prompt=reference_prompt(card, face=face), seed=seed,
+                items = [dict(kind='generate', prompt=reference_prompt(drawn, face=face), seed=seed,
                               label=('Cast · %s · %s' % (card['name'], part))[:120],
                               metadata=dict(cast_card=identity, cast_part=part), **shot)
                          for part, shot, face in parts]
@@ -946,6 +956,8 @@ class Cast:
                                             description=card['description'])
                 if loras:
                     card['_generating']['loras'] = loras
+                if value.get('subject'):
+                    card['_generating']['subject'] = value['subject']
             result = dict(job=jobs[0], jobs=jobs, card=view(card))
             self._remember(record, ref, digest, result, client)
             self._save(record)
@@ -962,7 +974,7 @@ class Cast:
             images = [front] if uses_front(part) else [photo] if part == 'front' and photo else []
             # When the front was made from a photo, the photo and not the text says what the person looks like. The later views
             # are edits of the front alone here (the page sends the close-up too).
-            prompt = (photo_prompt(cast_subject.subject_of(card.get('description') or '')) if part == 'front' and photo else
+            prompt = (photo_prompt(cast_subject.chosen_subject(card.get('description') or '', card.get('subject'))) if part == 'front' and photo else
                       view_prompt(dict(card, photo=True) if from_photo else card, part, one_picture=True))
             items.append(dict(kind='image', prompt=prompt, width=width, height=height, seed=seed,
                               images=images, label=('Cast · %s · %s' % (card['name'], part))[:120],
@@ -981,7 +993,8 @@ class Cast:
                 return True
             record = deepcopy(record)
             card = record['card']
-            basis = dict(id=identity, kind=hidden['kind'], name=hidden['name'], description=hidden['description'])
+            basis = dict(id=identity, kind=hidden['kind'], name=hidden['name'], description=hidden['description'],
+                         subject=hidden.get('subject'))
             items = self._image_items(basis, hidden['views'], hidden['seed'], dict(file=front['result']['file']),
                                       from_photo=bool(front['spec'].get('images')), loras=hidden.get('loras'))
             jobs, _ = self.jobs.submit_request(dict(jobs=items, ref='cast-' + hidden['ref'] + '-views'),
@@ -1220,8 +1233,7 @@ def _sheet_intact(path):
         key = (str(path), status.st_size, status.st_mtime_ns)
         if key in _SHEETS_SEEN:
             return True
-        from PIL import Image
-        with Image.open(path) as opened:
+        with open_picture(path) as opened:
             if opened.size != SHEET_SIZE:
                 return False
             opened.load()
@@ -1245,7 +1257,7 @@ def compose_sheet(pictures, out):
     sheet = Image.new('RGB', SHEET_SIZE, SHEET_GROUND)
     left = gap
     for (width, height), source in zip(SHEET_CELLS, pictures):
-        with Image.open(io.BytesIO(source) if isinstance(source, bytes) else source) as opened:
+        with open_picture(io.BytesIO(source) if isinstance(source, bytes) else source) as opened:
             picture = ImageOps.exif_transpose(opened)
             if picture.mode in ('RGBA', 'LA', 'P'):
                 flat = Image.new('RGB', picture.size, SHEET_GROUND)

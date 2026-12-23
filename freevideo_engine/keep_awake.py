@@ -50,7 +50,7 @@ def choose(root, value):
     if not isinstance(value, bool):
         raise ValueError('Choose whether the computer is kept awake')
     from .monitoring import save
-    save(Path(root) / FILE, dict(enabled=value))
+    save(Path(root) / FILE, dict(enabled=value), durable=True)
     KEEPER.look_again()
     return dict(enabled=value)
 

@@ -59,7 +59,7 @@ export const TIPS = Object.freeze({
     whiteboxSkip: {name: ['Skip', '跳过'], use: ['Go on without this preview', '不用这个预览，继续']},
     editCancel: {name: ['Cancel', '取消'], use: ['Keep the message as it was', '保留原来的消息']},
     editSend: {name: ['Send', '发送'], use: ['Send the changed message', '发送修改后的消息'], key: 'Enter'},
-    copyConnect: {name: ['Copy', '复制'], use: ['Copy the steps to paste to your assistant', '复制连接说明，粘贴给助手']},
+    copyConnect: {name: ['Copy', '复制'], use: ['Copy the steps to paste to your assistant. Messages and the images it views are sent to the service it uses.', '复制连接说明，粘贴给助手。对话和它查看的画面会发送给助手所用的服务。']},
     retryAddress: {name: ['Retry', '重试'], use: ['Ask for the connection steps again', '重新获取连接说明']},
     close: {name: ['Close', '关闭'], use: ['Back to the chat', '回到对话'], key: 'Esc'},
     activity: {name: ['Assistant tasks', '助手的任务'], use: ['See what the assistant is making', '查看助手正在生成的内容']},

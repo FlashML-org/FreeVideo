@@ -1,6 +1,7 @@
 """CPU SAM 2.1 Hiera small; one pixel-hashed image encoding per worker."""
 import hashlib
 import math
+from ..picture_open import open_picture
 
 
 # Bound full-resolution candidate logits as well as image decompression.
@@ -26,7 +27,7 @@ def validate_points(points, size=None):
 def load_image(path):
     from PIL import Image
     try:
-        with Image.open(path) as image:
+        with open_picture(path) as image:
             if image.width * image.height > MAX_PIXELS:
                 raise ValueError('invalid_media')
             # Match region_edit: coordinates and output dimensions are stored pixels.

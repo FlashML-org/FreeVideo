@@ -68,7 +68,8 @@ IP_HOST = re.compile(r'^(?:\[[^\]]*\]|\d{1,3}(?:\.\d{1,3}){3})(?=:\d+$|$)')
 # The shipped files that name download addresses and repositories; their hosts are public_hosts.
 DOWNLOAD_CONFIGS = ('bootstrap_versions.json', 'curl_windows.json', 'dependencies.json', 'depth_reference_model.json',
                     'frame_preview_weights.json', 'frame_upscale_model.json', 'gcc_linux.json', 'git_linux.json',
-                    'git_macos.json', 'macos_reference_catalog.json', 'model_files.json', 'model_shares.json',
+                    'git_macos.json', 'macos_reference_catalog.json', 'model_files.json', 'model_repos.json',
+                    'model_shares.json',
                     'prepared_models.json', 'rife_interp_model.json', 'subtitle_pack.json', 'swap_lora.json',
                     'torch_downloads.json', 'uv_downloads.json', 'windows_arm64.json')
 # Hosts that keep anyone's repositories, shares or channels: the first part of a path there is usually

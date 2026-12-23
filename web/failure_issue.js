@@ -3,7 +3,7 @@
 import { translatorFor } from './i18n.js';
 const PHASES = [
     [/download|dependenc/i, ['downloading files', '下载文件']],
-    [/load/i, ['loading the model', '载入模型']],
+    [/load/i, ['loading the model', '模型加载']],
     [/prompt|text|encod|reference/i, ['encoding', '编码']],
     [/sampl|denois|first|second|refine|pass|step/i, ['sampling', '采样']],
     [/decod|vae/i, ['decoding', '解码']],

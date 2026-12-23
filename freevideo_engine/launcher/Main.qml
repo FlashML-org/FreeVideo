@@ -72,6 +72,8 @@ ApplicationWindow {
     property string closeChoice: ""
     property int closeWaiting: 0
     property bool closeDownloading: false
+    // On a download's progress row: with no FreeVideo running the window closes without a question, so this says it there.
+    readonly property string downloadGoesOn: t("The download continues in the background after this window is closed.", "关闭窗口后，会在后台继续下载。")
     property string closePlace: "tray"
     property var stopAsk: null
     property bool cleanupConfirm: false
@@ -382,8 +384,18 @@ ApplicationWindow {
     // #1479: a driver that is too old is fixed on NVIDIA's page, and the card checks again by itself when the window comes
     // back; a card whose memory holds no video cannot be helped by retrying. Neither has the retry key.
     readonly property bool driverCard: !!s.retry_kind && s.failure.kind === "gpu-driver-old"
-    readonly property bool noRetryCard: !!s.retry_kind && (s.failure.kind === "gpu-memory" || s.failure.kind === "gpu-driver-old")
+    readonly property bool noRetryCard: !!s.retry_kind && (s.failure.kind === "gpu-memory" && !s.card_fits || s.failure.kind === "gpu-driver-old")
+    // No card here can make a video: a calm page that says what the computer has and what FreeVideo needs, with nothing to
+    // install and nothing to retry (graphics_card.py).
+    readonly property var low: s.card_unfit || null
+    readonly property bool lowMemory: !!low && low.kind === "gpu-memory"
+    readonly property var lowRows: !low ? [] : [
+        lowMemory ? [t("This computer", "这台电脑"), t("{n} GB of graphics memory", "{n} GB 显存", {n: low.gb}), low.name] : [t("This computer", "这台电脑"), low.name, ""],
+        [t("Minimum", "最低需要"), lowMemory ? t("{n} GB of graphics memory", "{n} GB 显存", {n: 8}) : t("RTX 30 series or newer", "RTX 30 系列或更新的显卡"), ""]]
     readonly property bool diskFailure: !!disk && (s.failure.kind || "").indexOf("disk") === 0
+    // The update asked for was taken back: one plain sentence, nothing to retry, download or report.
+    readonly property bool updateWithdrawn: s.update.withdrawn === true && !s.update.candidate
+    onUpdateWithdrawnChanged: if (updateWithdrawn) manualUpdate = true     // also when it was asked for from the banner, which is gone now
     readonly property bool updateOffered: s.update.engine || (!!s.update.candidate && ["available", "downloading", "ready", "error", "cancelled"].indexOf(s.update.status) >= 0)
     // An engine update needs no download; offer it as the way to launch.
     // A card whose way out is the user's own step (open a newer launcher, move a file) marks itself manual:
@@ -419,9 +431,9 @@ ApplicationWindow {
         if (u.status === "downloading") return upgradeForFast ? t("Downloading the new model", "正在下载新模型") : t("Downloading the faster model", "正在下载更快的模型")
         if (u.status === "downloaded" && u.waiting === "comfy") return t("Switching after FreeVideo is closed", "关闭 FreeVideo 后切换")
         if (u.status === "downloaded" && u.held) return t("Switching once you resume the queue and it finishes", "队列继续并完成后切换")
-        // "After the current video" only while a video is running; otherwise the switch starts now, and the card says what
+        // "When the queue finishes" only while something is running; otherwise the switch starts now, and the card says what
         // it says while switching.
-        if (u.status === "downloaded" && u.video_running) return upgradeForFast ? t("New model downloaded", "新模型已下载") : t("Switching after the current video", "当前视频完成后切换")
+        if (u.status === "downloaded" && u.video_running) return upgradeForFast ? t("New model downloaded", "新模型已下载") : t("Switching when the queue finishes", "队列全部完成后切换")
         if (upgradeForFast && (u.status === "downloaded" || u.status === "switching")) return t("Checking the new model", "正在检查新模型")
         if (u.status === "downloaded" || u.status === "switching") return upgradeForFast ? t("Switching models", "正在切换模型")
                                                                                          : t("Switching to the faster model", "正在切换到更快的模型")
@@ -491,7 +503,7 @@ ApplicationWindow {
             return upgradeForFast ? t("The new model is ready. The queue is paused; FreeVideo switches to it after you resume the queue and it finishes.", "新模型已下载好。队列已暂停，继续队列并全部完成后自动切换。")
                                   : t("The faster model is ready. The queue is paused; FreeVideo switches to it after you resume the queue and it finishes.", "更快的模型已下载好。队列已暂停，继续队列并全部完成后自动切换。")
         if (upgradeForFast && u.status === "downloaded" && u.video_running)
-            return t("The check starts when the current generation finishes.", "当前的生成完成后开始检查。")
+            return t("The check starts when the queue finishes.", "队列全部完成后开始检查。")
         if (upgradeForFast && (u.status === "downloaded" || u.status === "switching"))
             return (u.check && u.check.total ? t("{done} / {total} · ", "{done} / {total} · ", {done: u.check.done || 0, total: u.check.total}) : "")
                 + t("Generation is unavailable during the check.", "检查期间暂时不能生成。")
@@ -540,7 +552,7 @@ ApplicationWindow {
         if (phase === "downloading") return t("Downloading update {percent}", "正在下载更新 {percent}", {percent: percent(s.update.progress)})
         if (phase === "waiting" && s.update.waits_for === "download") return t("Stopping the model download, then updating", "正在停止模型下载，然后更新")
         if (phase === "waiting") return s.update.held ? t("Updates once you resume the queue and it finishes", "队列继续并完成后自动更新")
-                                                       : t("Updating after the current video finishes", "当前视频生成完成后自动更新")
+                                                       : t("Updating when the queue finishes", "队列全部完成后自动更新")
         if (phase === "restarting") return t("Restarting FreeVideo…", "正在重启 FreeVideo…")
         if (phase === "engine") return t("Updating…", "正在更新…")
         if (phase === "checking") return t("Checking for updates…", "正在检查更新…")
@@ -582,7 +594,19 @@ ApplicationWindow {
         if (s.page === "launcher") return s.status === "open" ? t("Open FreeVideo", "打开 FreeVideo") : s.status === "restart-required" ? t("Connect again", "重新连接") : t("Launch FreeVideo", "启动 FreeVideo")
         return s.status === "review" ? t("Install & launch", "安装并启动") : s.status === "restart-required" ? t("Connect again", "重新连接") : t("Check & resume", "检查并继续")
     }
+    // A switch asked for by opening the file: the report is offered when the second try failed as well.
+    readonly property bool firstSwitchFailure: !!s.switch_failed && !s.switch_failed.again
+    // Its card names the switch, so the cause goes under it: in the words a known one has, nothing for one nobody knows
+    // (the technical details keep the original line).
+    function switchCause() {
+        // A download that broke off is said with the version it was for.
+        if (s.failure.kind !== "unknown" && !(s.failure.kind === "download" && s.switch_failed.network)) return [s.failure.title || "", s.failure.detail || s.failure.action || ""].join("\n")
+        return s.switch_failed.network ? t("{version} did not finish downloading. Check the network, then try again.", "{version} 没有下载完，请检查网络后重试。", {version: s.switch_failed.new}) : ""
+    }
+    readonly property string failureText: s.switch_failed ? switchCause() : String(s.failure.detail || s.failure.action || "")
     function retryText() {
+        // A cause that names the button by its usual name keeps that name.
+        if (s.switch_failed && failureText.indexOf(t("Retry installation", "重试安装")) < 0) return t("Retry", "重试")
         if (s.retry_kind === "check") return t("Check again", "重新检查")
         // The stop note names this button.
         if (s.retry_kind === "install" && setupStopped) return t("Check & resume", "检查并继续")
@@ -678,7 +702,7 @@ ApplicationWindow {
         objectName: "sidebar"
         width: win.narrow ? 64 : win.compact ? 200 : 232
         anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.left: parent.left
-        color: s.first_start ? theme.side : win.color
+        color: s.first_start || low ? theme.side : win.color
         Rectangle { width: 1; color: theme.border; anchors.right: parent.right; height: parent.height }
         ColumnLayout {
             anchors.fill: parent; anchors.margins: win.narrow ? 8 : 16; spacing: 4
@@ -752,11 +776,11 @@ ApplicationWindow {
                 PathRectangle { x: 0; y: 0; width: content.width; height: content.height } }
         }
         Item {
-            objectName: "installBacklight"; anchors.fill: parent; visible: s.first_start
+            objectName: "installBacklight"; anchors.fill: parent; visible: s.first_start || !!low
             Glow { cx: content.width * 0.5; cy: -content.height * 0.30; r: content.width * 0.95; c: "#1b94fc"; a: theme.lite ? 0.08 : 0.16 }
         }
         Item {
-            objectName: "pageBacklight"; anchors.fill: parent; visible: !s.first_start
+            objectName: "pageBacklight"; anchors.fill: parent; visible: !s.first_start && !low
             // One faint light at the top of the page, in the accent; nothing else on the canvas.
             Glow { cx: content.width * 0.5; cy: -content.height * 0.35; r: content.width * 0.8; c: theme.accent; a: theme.lite ? 0.04 : 0.07 }
         }
@@ -767,7 +791,7 @@ ApplicationWindow {
             Row {
                 id: steps
                 objectName: "setupSteps"
-                visible: win.pane === "page" && s.page !== "launcher" && !s.first_start
+                visible: win.pane === "page" && s.page !== "launcher" && !s.first_start && !low
                 spacing: win.narrow ? 4 : win.compact ? 8 : 12
                 anchors.verticalCenter: parent.verticalCenter
                 x: win.narrow ? 12 : Math.max(20, Math.min((parent.width - width) / 2, headerTools.x - width - 16))
@@ -866,10 +890,10 @@ ApplicationWindow {
                 x: (scroll.availableWidth-width)/2
                 spacing: shortWindow ? 14 : 20
                 transform: Translate { id: pageShift }
-                Item { Layout.preferredHeight: s.first_start ? (shortWindow ? 84 : Math.max(84, Math.round(scroll.height * 0.22))) : (shortWindow ? 0 : 16) }
+                Item { Layout.preferredHeight: s.first_start || low ? (shortWindow ? 84 : Math.max(84, Math.round(scroll.height * 0.22))) : (shortWindow ? 0 : 16) }
                 ColumnLayout {
                     Layout.fillWidth: true; spacing: 8; Layout.bottomMargin: shortWindow ? 0 : 10
-                    FText { objectName: "pageHeading"; horizontalAlignment: Text.AlignHCenter; text: s.page === "launcher" ? t("Launch", "启动") : s.page === "comfy" ? t("Set up FreeVideo", "安装 FreeVideo") : s.page === "models" ? t("Set up your models", "准备模型") : s.status === "review" ? t("Ready to install", "确认安装") : s.busy ? t("Setting things up", "正在准备 FreeVideo") : (s.failure && (s.failure.kind === "permission" || s.failure.kind === "folder-denied" || s.failure.kind === "engine-folder-denied")) ? t("Set up FreeVideo", "安装 FreeVideo") : t("Continue your setup", "继续安装"); font.pixelSize: win.compact ? 26 : theme.hero; font.weight: Font.DemiBold; font.letterSpacing: -0.6; Layout.fillWidth: true }
+                    FText { objectName: "pageHeading"; horizontalAlignment: Text.AlignHCenter; text: s.page === "progress" && s.switch_failed ? t("Switch to FreeVideo {new}", "切换到 FreeVideo {new}", s.switch_failed) : s.page === "launcher" ? t("Launch", "启动") : low ? (lowMemory ? t("Not enough graphics memory", "显存不足") : t("Graphics card not supported", "显卡不受支持")) : s.page === "comfy" ? t("Set up FreeVideo", "安装 FreeVideo") : s.page === "models" ? t("Set up your models", "准备模型") : s.status === "review" ? t("Ready to install", "确认安装") : s.busy ? t("Setting things up", "正在准备 FreeVideo") : (s.failure && (s.failure.kind === "permission" || s.failure.kind === "folder-denied" || s.failure.kind === "engine-folder-denied")) ? t("Set up FreeVideo", "安装 FreeVideo") : t("Continue your setup", "继续安装"); font.pixelSize: win.compact ? 26 : theme.hero; font.weight: Font.DemiBold; font.letterSpacing: -0.6; Layout.fillWidth: true }
                     FText { objectName: "actionNotice"; visible: !!s.action_notice; text: s.action_notice || ""; color: theme.muted; Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter }
                     RowLayout {
                         objectName: "mainPageAddress"; visible: s.action_notice_key === "update_page_failed" && !!(s.update && s.update.release_page); Layout.fillWidth: true; spacing: 8
@@ -883,7 +907,7 @@ ApplicationWindow {
 
                 Rectangle {
                     id: failureCard
-                    objectName: "failureCard"; visible: !!s.error; Layout.fillWidth: true
+                    objectName: "failureCard"; visible: !!s.error && !low; Layout.fillWidth: true
                     implicitHeight: failureBody.implicitHeight + 36; radius: theme.radiusMd
                     // A stopped installation is no error: the neutral card, not the red one.
                     color: setupStopped ? theme.surface : theme.dangerSubtle; border.color: setupStopped ? theme.border : theme.dangerLine
@@ -897,12 +921,12 @@ ApplicationWindow {
                     }
                     ColumnLayout {
                         id: failureBody; x: 18; y: 18; width: parent.width - 36; spacing: 10
-                        FText { objectName: "failureTitle"; text: s.failure.kind === "version-incomplete" ? versionIncompleteTitle() : (holdNames(s.failure.title) || t("Couldn’t complete this step", "暂时未能完成")); color: setupStopped ? theme.text : theme.danger; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                        FText { objectName: "failureTitle"; text: s.switch_failed ? t("FreeVideo did not switch to {new}. {old} is still in use.", "没有切换到 {new}，现在仍是 {old}。", s.switch_failed) : s.failure.kind === "version-incomplete" ? versionIncompleteTitle() : (holdNames(s.failure.title) || t("Couldn’t complete this step", "暂时未能完成")); color: setupStopped ? theme.text : theme.danger; font.weight: Font.DemiBold; Layout.fillWidth: true }
                         // One paragraph per line, 8 px apart, so what happened, what to do and what it costs read apart.
                         ColumnLayout {
-                            objectName: "failureParagraphs"; visible: !!(s.failure.detail || s.failure.action); Layout.fillWidth: true; spacing: 8
+                            objectName: "failureParagraphs"; visible: failureText.trim().length > 0; Layout.fillWidth: true; spacing: 8
                             Repeater {
-                                model: String(s.failure.detail || s.failure.action || "").split("\n").filter(line => line.trim().length > 0)
+                                model: failureText.split("\n").filter(line => line.trim().length > 0)
                                 FText { text: holdNames(modelData); color: theme.text; Layout.fillWidth: true }
                             }
                         }
@@ -927,13 +951,16 @@ ApplicationWindow {
                         FButton { objectName: "offlinePackagesLink"; visible: s.failure.kind === "bundled-git-start" && !!s.offline.runtime_supported; link: true; flat: true; flushLeft: true; Layout.maximumWidth: parent.width
                                   text: t("Or use the offline packages, no Git needed ↗", "也可以改用离线安装包，不需要 Git ↗"); onClicked: backend.link("https://github.com/FlashML-org/FreeVideo" + (win.uiLanguage.indexOf("zh") === 0 ? "/blob/main/README.zh-CN.md" : "") + "#windows") }
                         // Every failure that offers a report says what the report is for, in the words the web pages use.
-                        FText { objectName: "failureReportInvite"; visible: !diskFailure && !notAFault && !driverCard && s.failure.kind !== "model-folder-crowded"; Layout.fillWidth: true
+                        FText { objectName: "failureReportInvite"; visible: !firstSwitchFailure && !diskFailure && !notAFault && !driverCard && s.failure.kind !== "model-folder-crowded"; Layout.fillWidth: true
                                 color: theme.muted; font.pixelSize: theme.micro
                                 text: t("Send us the report and we'll tune FreeVideo for your device.", "把报告发给我们，我们会针对你的设备专门优化。") }
                         Flow {
                             // No row (and no space for one) when the card has no button to show.
                             objectName: "failureActions"; visible: !notAFault && !crowdedFolderNoButtons; Layout.fillWidth: true; spacing: 8
                             // Actions that resolve the problem first, then the report buttons.
+                            // The version still in use, without looking for its icon.
+                            FButton { objectName: "openKeptVersion"; visible: !!s.switch_failed; enabled: !s.busy; text: s.switch_failed ? t("Open {old}", "打开 {old}", s.switch_failed) : ""
+                                      onClicked: backend.action("open-kept", false) }
                             FButton { objectName: "moveToDisk"; visible: diskFailure && s.form.new_comfy && !!bestDisk; enabled: !s.busy; primary: true
                                       text: bestDisk ? t("Install on \"{name}\"", "改装到“{name}”", {name: bestDisk.name}) : ""
                                       onClicked: backend.useDisk(bestDisk.path) }
@@ -967,8 +994,8 @@ ApplicationWindow {
                             // A missing Visual C++ runtime: Microsoft's page, not the installer file itself; the person can fix it, so no report.
                             FButton { objectName: "vcRuntimeLink"; visible: s.failure.kind === "vc-runtime"
                                       text: t("Download runtime ↗", "下载运行库 ↗"); onClicked: backend.link("https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist") }
-                            FButton { objectName: "exportError"; visible: !diskFailure && !notAFault && !driverCard && s.failure.kind !== "model-folder-crowded"; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: startReportExport() }
-                            FButton { id: reportKey; objectName: "reportProblem"; visible: s.failure.kind !== "model-folder-crowded" && !diskFailure && !notAFault && !setupStopped && !unsupportedGpu && !driverCard && s.failure.kind !== "port-taken" && s.failure.kind !== "comfy-restart" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
+                            FButton { objectName: "exportError"; visible: !firstSwitchFailure && !diskFailure && !notAFault && !driverCard && s.failure.kind !== "model-folder-crowded"; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: startReportExport() }
+                            FButton { id: reportKey; objectName: "reportProblem"; visible: !firstSwitchFailure && s.failure.kind !== "model-folder-crowded" && !diskFailure && !notAFault && !setupStopped && !unsupportedGpu && !driverCard && s.failure.kind !== "port-taken" && s.failure.kind !== "comfy-restart" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
                         }
                         FButton {
                             objectName: "showError"; visible: !notAFault; text: t("Technical details", "技术详情"); flat: true
@@ -1008,10 +1035,53 @@ ApplicationWindow {
                 }
 
                 ColumnLayout {
+                    objectName: "lowPage"; visible: !!low; Layout.fillWidth: true; spacing: shortWindow ? 14 : 20
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 0
+                        Item { Layout.fillWidth: true }
+                        FCard {
+                            objectName: "lowCard"; glass: true; Layout.preferredWidth: Math.min(520, page.width); padding: 22; spacing: 14
+                            Repeater {
+                                model: lowRows
+                                delegate: ColumnLayout {
+                                    required property var modelData; required property int index
+                                    Layout.fillWidth: true; spacing: 14
+                                    FDivider { visible: index > 0; Layout.fillWidth: true }
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: 16
+                                        FText { text: modelData[0]; color: theme.muted; Layout.alignment: Qt.AlignTop }
+                                        ColumnLayout {
+                                            Layout.fillWidth: true; spacing: 4
+                                            FText { objectName: "lowValue" + index; text: modelData[1]; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignRight; Layout.fillWidth: true }
+                                            FText { visible: !!modelData[2]; text: modelData[2]; color: theme.muted; font.pixelSize: theme.micro; horizontalAlignment: Text.AlignRight; Layout.fillWidth: true }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                    FButton { objectName: "lowLink"; flat: true; Layout.alignment: Qt.AlignHCenter; Layout.maximumWidth: page.width
+                              text: t("See supported graphics cards ↗", "查看支持的显卡 ↗")
+                              onClicked: backend.link("https://github.com/FlashML-org/FreeVideo" + (win.uiLanguage.indexOf("zh") === 0 ? "/blob/main/README.zh-CN.md#简介" : "#about")) }
+                    ColumnLayout {
+                        // Only here: a report can lead to work for a card with little memory; it cannot change the card's generation.
+                        objectName: "lowReport"; visible: lowMemory; Layout.fillWidth: true; Layout.topMargin: 8; spacing: 4
+                        FText { text: t("Send us the report and we'll tune FreeVideo for your device.", "把报告发给我们，我们会针对你的设备专门优化。"); color: theme.muted
+                                font.pixelSize: theme.micro; horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true }
+                        FButton { readonly property string title: t("Not enough graphics memory", "显存不足")
+                                  readonly property string error: s.error ? plainText(s.error) : low ? "This graphics card has " + low.gb + " GB of graphics memory, which is not enough for FreeVideo (" + low.name + ")" : ""
+                                  objectName: "lowReportProblem"; text: reportOpened(error, title) ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题")
+                                  enabled: !reportOpened(error, title); flat: true; implicitHeight: theme.heightSm; font.pixelSize: theme.micro; Layout.alignment: Qt.AlignHCenter
+                                  onClicked: backend.reportProblem(error, title) }
+                    }
+                }
+
+                ColumnLayout {
                     objectName: "comfyPage"
-                    visible: s.page === "comfy"; Layout.fillWidth: true; spacing: shortWindow ? 14 : 20
+                    visible: s.page === "comfy" && !low; Layout.fillWidth: true; spacing: shortWindow ? 14 : 20
                     FChoiceRow {
-                        objectName: "firstStartChoice"; visible: s.first_start
+                        objectName: "firstStartChoice"; visible: s.first_start && !low
                         Layout.fillWidth: true
                         FChoice { objectName: "automaticInstall"; glass: true; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1; Layout.fillHeight: true
                                   text: t("Automatic install", "自动安装"); checked: !firstPickOffline; enabled: !s.busy
@@ -1338,7 +1408,7 @@ ApplicationWindow {
                 }
 
                 FCard {
-                    visible: s.page === "progress" && (s.busy || s.status === "review"); reveal: true
+                    visible: s.page === "progress" && !low && (s.busy || s.status === "review"); reveal: true
                     Layout.fillWidth: true; padding: 22; spacing: 14
                     RowLayout {
                         Layout.fillWidth: true; spacing: 16
@@ -1410,7 +1480,7 @@ ApplicationWindow {
 
                 FCard {
                     // The environment-only first install lists no model: none is downloaded there (the Models page adds them).
-                    objectName: "progressModels"; Layout.fillWidth: true; visible: s.page === "progress" && !envOnly
+                    objectName: "progressModels"; Layout.fillWidth: true; visible: s.page === "progress" && !low && !envOnly
                     padding: 20; spacing: 0
                     Repeater {
                         // Keep the rows alive when counters or elapsed time change.
@@ -1435,7 +1505,7 @@ ApplicationWindow {
                                     FText { text: modelData.detail; font.pixelSize: theme.micro; Layout.fillWidth: true; color: modelData.state === "ready" ? theme.success : theme.muted }
                                 }
                                 // What this group downloads, as in the plan; nothing for one already here.
-                                FText { objectName: "modelSize-" + modelData.id; visible: modelData.download > 0; text: t("{size} to download", "需下载约 {size}", {size: bytes(modelData.download).replace(" ", "\u00a0")}); font.pixelSize: theme.micro; color: theme.muted; font.features: { "tnum": 1 } }
+                                FText { objectName: "modelSize-" + modelData.id; visible: modelData.download > 0; text: t("{size} to download", "需要下载 {size}", {size: bytes(modelData.download).replace(" ", "\u00a0")}); font.pixelSize: theme.micro; color: theme.muted; font.features: { "tnum": 1 } }
                                 FButton { objectName: "modelFiles-" + modelData.id; text: downloads.copy.title + "  ›"; implicitHeight: theme.heightSm; flat: true; font.pixelSize: theme.micro + 1; visible: s.form.model_method === "manual" && modelData.links !== false; onClicked: { backend.setDownloadScope(modelData.id === "image" ? "image" : "video"); modelInfoOpen = true } }
                             }
                         }
@@ -1540,7 +1610,7 @@ ApplicationWindow {
                             readonly property var shownTitles: [t("FreeVideo is ready", "FreeVideo 已就绪"), t("Startup interrupted", "启动未完成"), t("Starting FreeVideo", "正在启动 FreeVideo"),
                                 t("FreeVideo stopped", "FreeVideo 已停止"), t("Restart FreeVideo", "请重启 FreeVideo"), t("Ready to launch", "准备就绪"), t("Stopping FreeVideo", "正在停止 FreeVideo")]
                             readonly property real titleNeed: { var f = statusTitle.font; return Math.max.apply(null, titleTexts.concat(shownTitles).concat([t("Check needed", "需要重新检查")]).map(function(x) { return Math.ceil(titleMetrics.advanceWidth(x)) })) }
-                            readonly property bool stacked: titleNeed + 64 + columnSpacing > width
+                            readonly property bool stacked: titleNeed + 64 + columnSpacing > parent.width      // of the card, see imagePackRow
                             FontMetrics { id: titleMetrics; font: statusTitle.font }
                             columns: stacked ? 1 : 2; columnSpacing: 20; rowSpacing: 14; Layout.fillWidth: true
                             Item {
@@ -1655,11 +1725,17 @@ ApplicationWindow {
                         color: s.image_pack.install.state === "failed" ? theme.dangerSubtle : theme.surface
                         border.color: s.image_pack.install.state === "failed" ? theme.dangerLine : theme.border
                         GridLayout {
-                            Layout.fillWidth: true; columnSpacing: 14; rowSpacing: 10; columns: width < 640 ? 1 : 2
+                            id: imagePackRow; objectName: "imagePackRow"
+                            // The columns follow the card's own room, never this layout's width: the columns decide how wide its parts
+                            // may be, so a layout that asks its own width asks what its answer changes, and at some widths it never
+                            // ends (the window stays white and stops answering). Two columns only where the buttons leave the words room.
+                            Layout.fillWidth: true; columnSpacing: 14; rowSpacing: 10
+                            columns: parent.width < Math.max(640, imagePackActions.rowWidth + columnSpacing + 160) ? 1 : 2
                             ColumnLayout {
                                 Layout.fillWidth: true; spacing: 4
                                 FText { objectName: "imagePackTitle"; text: s.image_pack.title; font.weight: Font.DemiBold; Layout.fillWidth: true }
                                 FText { objectName: "imagePackStatus"; visible: s.image_pack.install.state !== "failed"; text: s.image_pack.detail; color: theme.muted; Layout.fillWidth: true }
+                                HoverHandler { id: imagePackWordsHover }
                             }
                             Flow {
                                 id: imagePackActions
@@ -1667,7 +1743,7 @@ ApplicationWindow {
                                 // Wide: one row at its natural width. Narrow: the size takes the first line and the buttons start the next, aligned with it.
                                 property real rowWidth: { var w = 0, n = 0; for (var i = 0; i < children.length; i++) if (children[i].visible) { w += children[i].implicitWidth; n++ } return w + Math.max(0, n - 1) * spacing }
                                 Layout.minimumWidth: parent.columns === 1 ? 0 : rowWidth
-                                Layout.preferredWidth: parent.columns === 1 ? -1 : rowWidth
+                                Layout.preferredWidth: parent.columns === 1 ? 0 : rowWidth      // 0, not its own: the size line is as wide as this row
                                 // As tall as the buttons beside it, its words centred on theirs: one row (12-18).
                                 FText { objectName: "imagePackSize"; width: imagePackActions.parent.columns === 1 ? imagePackActions.width : implicitWidth; height: Math.max(implicitHeight, theme.height); verticalAlignment: Text.AlignVCenter; text: gb(s.image_pack.total_bytes); color: theme.muted }
                                 FButton { objectName: "imagePackInstall"; visible: !s.image_pack.ready && !(s.image_pack.repairable && s.image_pack.downloaded_bytes > 0) && !s.image_pack.busy; text: s.image_pack.downloaded_bytes > 0 ? t("Resume", "继续") : t("Download", "下载"); enabled: s.image_pack.can_act; onClicked: backend.imagePackAction("install") }
@@ -1700,6 +1776,10 @@ ApplicationWindow {
                         FMeter {
                             objectName: "imagePackProgress"; visible: s.image_pack.busy; Layout.fillWidth: true; active: visible
                             fraction: s.image_pack.install.total > 0 ? s.image_pack.install.done / s.image_pack.install.total : -1
+                            // A download goes on after the window has closed; a repair, a check or a removal does not.
+                            HoverHandler { id: imagePackMeterHover; margin: 10 }
+                            FToolTip { objectName: "imagePackDownloadTip"; y: parent.height + 8; text: win.downloadGoesOn
+                                       visible: parent.visible && s.image_pack.install.action === "install" && (imagePackWordsHover.hovered || imagePackMeterHover.hovered) && !win.dialogShown }
                         }
                     }
                     FCard {
@@ -1709,7 +1789,8 @@ ApplicationWindow {
                         visible: fastModelOffer
                         Layout.fillWidth: true; padding: 22; spacing: 10
                         GridLayout {
-                            Layout.fillWidth: true; columnSpacing: 14; rowSpacing: 10; columns: width < 640 ? 1 : 2
+                            objectName: "fastModelRow"
+                            Layout.fillWidth: true; columnSpacing: 14; rowSpacing: 10; columns: parent.width < 640 ? 1 : 2
                             ColumnLayout {
                                 Layout.fillWidth: true; spacing: 4
                                 FText { objectName: "fastModelTitle"; text: t("Video model", "视频模型"); font.weight: Font.DemiBold; Layout.fillWidth: true }
@@ -1769,7 +1850,7 @@ ApplicationWindow {
         }
 
         Rectangle {
-            id: footer; objectName: "footer"; visible: win.pane === "page"
+            id: footer; objectName: "footer"; visible: win.pane === "page" && (!low || !!low.back)
             height: win.narrow ? (narrowActions.twoRows ? 112 : s.setup_job_wait ? 84 : 64) : shortWindow ? 64 : 76
             anchors.bottom: parent.bottom; width: parent.width; color: s.first_start ? "transparent" : theme.canvas
             Rectangle { height: 1; width: parent.width; color: theme.border }
@@ -1781,7 +1862,7 @@ ApplicationWindow {
                 FButton { visible: s.busy && !s.cleanup.busy && !s.stopping; text: t("Cancel", "取消"); onClicked: backend.action("stop", false) }
                 FButton { objectName: win.narrow ? "" : "launchInstalledButton"; visible: updateFirst && s.retry_kind !== "launch"; flat: true; text: t("Launch current version", "启动当前版本"); onClicked: backend.action("primary", accepted) }
                 FButton {
-                    objectName: win.narrow ? "" : "primaryButton"; visible: !noRetryCard; primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard && !deviceCheck; implicitWidth: Math.max(160, contentItem.implicitWidth+40); implicitHeight: theme.heightLg; waiting: !!s.setup_job_wait
+                    objectName: win.narrow ? "" : "primaryButton"; visible: !noRetryCard && !low; primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard && !deviceCheck; implicitWidth: Math.max(160, contentItem.implicitWidth+40); implicitHeight: theme.heightLg; waiting: !!s.setup_job_wait
                     text: s.setup_pending ? s.setup_wait_text : s.busy ? t("Working…", "正在处理…") : primaryText()
                     enabled: !s.busy && !s.setup_pending && !needsRuntime && !(s.page === "launcher" && s.needs_consent && !accepted)
                              && !(s.page === "progress" && s.status === "review" && !s.retry_kind && (!accepted || !!s.error))
@@ -1816,7 +1897,7 @@ ApplicationWindow {
                     visible: updateFirst && s.retry_kind !== "launch"; flat: true; text: t("Launch current version", "启动当前版本"); onClicked: backend.action("primary", accepted)
                 }
                 FButton {
-                    id: primaryButton; objectName: win.narrow ? "primaryButton" : ""; visible: !noRetryCard
+                    id: primaryButton; objectName: win.narrow ? "primaryButton" : ""; visible: !noRetryCard && !low
                     anchors.right: parent.right; y: narrowActions.twoRows ? parent.height - height - 10 : (parent.height - height) / 2
                     primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard && !deviceCheck
                     leftPadding: 12; rightPadding: 12
@@ -2133,13 +2214,17 @@ ApplicationWindow {
                 objectName: "modelProgress"; fill: theme.surface; padX: 20; padY: 16; gap: 8
                 visible: !!modelPage.m && modelPage.m.state === "downloading"; Layout.fillWidth: true; Layout.topMargin: 13
                 RowLayout { Layout.fillWidth: true; spacing: 12
+                    HoverHandler { id: modelWordsHover }
                     FText { text: t("Downloading", "下载中"); font.weight: Font.Medium; color: theme.accent }
                     FText { text: modelPage.m ? gb(modelPage.m.done) + " / " + gb(modelPage.m.bytes) : ""; font.weight: Font.Normal }
                     Item { Layout.fillWidth: true }
                     FText { visible: !!modelPage.m && modelPage.m.rate > 0; font.pixelSize: theme.micro; color: theme.muted; font.weight: Font.Normal
                             text: modelPage.m ? gb(modelPage.m.rate) + "/s" + (modelPage.m.left > 0 ? " · " + win.modelEta(modelPage.m) : "") : "" }
                     FText { text: modelPage.m ? win.modelPct(modelPage.m) + "%" : ""; font.weight: Font.Normal; font.features: { "tnum": 1 } } }
-                FMeter { Layout.fillWidth: true; active: true; fraction: modelPage.m && modelPage.m.bytes > 0 ? Math.min(1, modelPage.m.done / modelPage.m.bytes) : -1 }
+                FMeter { Layout.fillWidth: true; active: true; fraction: modelPage.m && modelPage.m.bytes > 0 ? Math.min(1, modelPage.m.done / modelPage.m.bytes) : -1
+                    HoverHandler { id: modelMeterHover; margin: 10 }
+                    FToolTip { objectName: "modelDownloadTip"; y: parent.height + 8; text: win.downloadGoesOn
+                               visible: parent.visible && (modelWordsHover.hovered || modelMeterHover.hovered) && !win.dialogShown } }
                 RowLayout {
                     visible: win.modelConfirm === "cancel:" + win.modelOpen; objectName: "modelCancelAsk"; Layout.fillWidth: true; Layout.topMargin: 4; spacing: 12
                     FText { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: theme.muted; font.weight: Font.Normal
@@ -2287,7 +2372,7 @@ ApplicationWindow {
                             GridLayout {
                                 // The button goes under the words when beside them a word would have to break.
                                 Layout.fillWidth: true; columnSpacing: 12; rowSpacing: 8
-                                columns: fitsBeside(width - speedTestButton.implicitWidth - columnSpacing, speedTitle.text, speedNote.text) ? 2 : 1
+                                columns: fitsBeside(parent.width - speedTestButton.implicitWidth - columnSpacing, speedTitle.text, speedNote.text) ? 2 : 1
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 2
                                     FText { id: speedTitle; text: t("Connection speed", "连接速度"); Layout.fillWidth: true }
@@ -2327,7 +2412,7 @@ ApplicationWindow {
                             FText { objectName: "tokenError"; visible: s.field_error.key === "token"; text: visible ? s.field_error.message : ""; color: theme.danger; font.pixelSize: theme.micro; Layout.fillWidth: true }
                             GridLayout {
                                 Layout.fillWidth: true; columnSpacing: 12; rowSpacing: 4
-                                columns: fitsBeside(width - tokenLinkButton.implicitWidth - columnSpacing, "", tokenNote.text) ? 2 : 1
+                                columns: fitsBeside(parent.width - tokenLinkButton.implicitWidth - columnSpacing, "", tokenNote.text) ? 2 : 1
                                 FText { id: tokenNote; text: t("Use your account's download quota. Kept for this session only.", "使用账号下载额度，仅本次打开有效。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                                 FButton { id: tokenLinkButton; objectName: "tokenLinkButton"; text: t("Get a token ↗", "获取令牌 ↗"); flat: true; implicitHeight: theme.heightSm - 2; font.pixelSize: theme.micro + 1; onClicked: backend.link("https://huggingface.co/settings/tokens") }
                             }
@@ -2350,14 +2435,19 @@ ApplicationWindow {
                             }
                             FDivider {}
                             GridLayout {
-                                // Beside the words while they keep a fair width; under them in a narrow window, so no word breaks.
+                                // Beside the words while they fit; under them in a narrow window.
                                 objectName: "updatesRow"
                                 Layout.fillWidth: true; columnSpacing: 12; rowSpacing: 8
-                                columns: fitsBeside(width - checkUpdatesButton.implicitWidth - columnSpacing, updatesTitle.text, updatesNote.text) ? 2 : 1
+                                // The link is one line, so it needs its whole width there.
+                                columns: parent.width - checkUpdatesButton.implicitWidth - columnSpacing >= Math.max(updatesTitle.implicitWidth, updatesNote.implicitWidth) ? 2 : 1
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 2
                                     FText { id: updatesTitle; text: t("Updates", "更新"); Layout.fillWidth: true }
-                                    FButton { id: updatesNote; objectName: "releaseNotesLink"; leftPadding: 0; text: t("Version & release notes", "版本与更新说明") + " · " + releaseVersion(currentRelease); link: true; flat: true; implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; Layout.alignment: Qt.AlignLeft; onClicked: releaseNotesOpen = true }
+                                    FButton {
+                                        id: updatesNote; objectName: "releaseNotesLink"
+                                        // As wide as its words where they fit, never holding the row wider than the card.
+                                        Layout.fillWidth: true; Layout.maximumWidth: implicitWidth
+                                        leftPadding: 0; text: t("Version & release notes", "版本与更新说明") + " · " + releaseVersion(currentRelease); link: true; flat: true; implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; Layout.alignment: Qt.AlignLeft; onClicked: releaseNotesOpen = true }
                                 }
                                 FButton { id: checkUpdatesButton; objectName: "checkUpdatesButton"; text: s.update.check_requested ? s.update.check_text : t("Check for updates", "检查更新"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; onClicked: { manualUpdate = true; backend.checkUpdates("") } }
                             }
@@ -2377,6 +2467,8 @@ ApplicationWindow {
                                         : s.version_refused.reason === "video" ? t("A video is generating. Try again when it finishes.", "视频正在生成，完成后再试。")
                                         : t("The background task is busy. You can do this when it finishes.", "后台正在忙，完成后可以操作")
                                     readonly property bool confirming: confirmingWay === modelData
+                                    // FreeVideo is open now and the older version opens it again by itself.
+                                    readonly property bool starts: !!s.update.rollback && s.update.rollback[modelData + "_starts"] === true
                                     readonly property real download: s.update.rollback && s.update.rollback[modelData + "_download"] ? s.update.rollback[modelData + "_download_bytes"] || 0 : 0
                                     function go() {
                                         confirmingWay = ""; askedWay = modelData
@@ -2393,10 +2485,12 @@ ApplicationWindow {
                                             FText {
                                                 objectName: wayBack.first ? "previousVersionNote" : "earlierVersionNote"
                                                 text: wayBack.move && wayBack.move.phase === "downloading" ? t("Downloading {version} again…", "正在重新下载 {version}…", {version: wayBack.move.version}) + (percent(wayBack.move) ? " " + percent(wayBack.move) : "")
-                                                    : wayBack.move ? t("Going back to {version}. When this is done, click Start FreeVideo in the launcher.", "正在退回到 {version}，完成后请在启动器中点击“启动 FreeVideo”。", {version: wayBack.move.version})
+                                                    : wayBack.move ? (wayBack.move.starts ? t("Going back to {version}. FreeVideo restarts on its own when this is done.", "正在退回到 {version}，完成后 FreeVideo 会自动重启。", {version: wayBack.move.version})
+                                                        : t("Going back to {version}. When this is done, click Start FreeVideo in the launcher.", "正在退回到 {version}，完成后请在启动器中点击“启动 FreeVideo”。", {version: wayBack.move.version}))
                                                     : wayBack.refused && !wayBack.confirming ? wayBack.refused
                                                     : wayBack.failure ? wayBack.failure.text
-                                                    : wayBack.confirming ? t("Models and videos are kept. Afterwards, start FreeVideo from the launcher.", "模型和视频都会保留。退回后请在启动器中启动 FreeVideo。")
+                                                    : wayBack.confirming ? (wayBack.starts ? t("Models and videos are kept. FreeVideo restarts on its own afterwards.", "模型和视频都会保留。退回后 FreeVideo 会自动重启。")
+                                                        : t("Models and videos are kept. Afterwards, start FreeVideo from the launcher.", "模型和视频都会保留。退回后请在启动器中启动 FreeVideo。"))
                                                     : wayBack.download > 0 ? t("Download about\u00a0{size}", "需下载约\u00a0{size}", {size: bytes(wayBack.download)})
                                                     : t("Go back to the version you used before. Models and videos are kept.", "回到之前使用的版本。模型和视频都会保留。")
                                                 font.pixelSize: theme.micro; color: wayBack.failure ? theme.danger : theme.muted; Layout.fillWidth: true
@@ -2406,12 +2500,14 @@ ApplicationWindow {
                                             readonly property string title: t("Go back", "回到此版本")
                                             readonly property bool opened: !!wayBack.failure && reportOpened(wayBack.failure.text + "\n" + wayBack.failure.report, title)
                                             objectName: wayBack.first ? "previousVersionReport" : "earlierVersionReport"
+                                            implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1
                                             visible: !!wayBack.failure && !!wayBack.failure.report
                                             text: opened ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !opened; flat: true
                                             onClicked: backend.reportProblem(plainText(wayBack.failure.text) + "\n" + wayBack.failure.report, plainText(title))
                                         }
                                         FButton {
                                             objectName: wayBack.first ? "previousVersionButton" : "earlierVersionButton"
+                                            implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1
                                             text: wayBack.move ? t("Going back…", "正在退回…") : wayBack.checking ? t("Checking…", "正在检查…")
                                                 : wayBack.failure ? t("Retry", "重试")
                                                 : wayBack.confirming ? t("Confirm", "确认退回") : t("Go back", "回到此版本")
@@ -2547,7 +2643,7 @@ ApplicationWindow {
                                 visible: !!s.lan_qr && s.lan_qr.length > 0
                                 Layout.fillWidth: true; columnSpacing: 16; rowSpacing: 12
                                 // The minimum launcher width stacks the code above its text.
-                                columns: width < 460 ? 1 : 2
+                                columns: parent.width < 460 ? 1 : 2
                                 FQrCode { objectName: "lanQr"; rows: s.lan_qr || []; Layout.alignment: Qt.AlignTop }
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 10
@@ -2577,7 +2673,7 @@ ApplicationWindow {
                                 Layout.fillWidth: true; spacing: 10
                                 GridLayout {
                                     Layout.fillWidth: true; columnSpacing: 12; rowSpacing: 8
-                                    columns: width < 460 ? 1 : 2
+                                    columns: lanPasswordRow.parent.width < 460 ? 1 : 2
                                     ColumnLayout {
                                         Layout.fillWidth: true; spacing: 2
                                         FText { text: t("Password", "密码"); Layout.fillWidth: true }
@@ -2595,7 +2691,7 @@ ApplicationWindow {
                                 GridLayout {
                                     objectName: "lanPasswordEditor"
                                     visible: lanPasswordEditing; Layout.fillWidth: true; columnSpacing: 8; rowSpacing: 8
-                                    columns: width < 460 ? 1 : 2
+                                    columns: lanPasswordRow.parent.width < 460 ? 1 : 2
                                     FField {
                                         id: lanPasswordInput; objectName: "lanPasswordField"; Layout.fillWidth: true
                                         echoMode: lanPasswordShown ? TextInput.Normal : TextInput.Password
@@ -2864,7 +2960,7 @@ ApplicationWindow {
                 // hold every label on one line: one full-width column, the actions first and Close last.
                 readonly property real rowWidth: closeDownloadList.implicitWidth + (checkDownloadList.visible ? checkDownloadList.implicitWidth : 0)
                     + (useDownloadedFolder.visible ? useDownloadedFolder.implicitWidth : 0) + exportDownloadList.implicitWidth + (actionCount + 1) * columnSpacing
-                readonly property bool stacked: win.narrow || rowWidth > width
+                readonly property bool stacked: win.narrow || rowWidth > parent.width
                 readonly property int actionCount: (checkDownloadList.visible ? 1 : 0) + (downloads.scope === "image" ? 1 : 2)
                 FButton { id: closeDownloadList; objectName: "closeDownloadList"; Layout.row: downloadListActions.stacked ? 3 : 0; Layout.column: 0; Layout.fillWidth: downloadListActions.stacked; text: downloads.copy.close; flat: true; onClicked: modelInfoOpen = false }
                 Item { visible: !downloadListActions.stacked; Layout.row: 0; Layout.column: 1; Layout.fillWidth: true }
@@ -2979,17 +3075,17 @@ ApplicationWindow {
                 // An update is named by its version in the notes below; the window has no title for it.
                 FText { visible: !s.update.candidate; text: s.update.engine ? t("Engine update", "引擎更新") : t("Updates", "更新"); font.pixelSize: theme.section + 2; font.weight: Font.DemiBold; Layout.fillWidth: true; Layout.row: 0; Layout.column: 0 }
                 FButton { id: updateClose; objectName: "updateCloseButton"; text: "×"; flat: true; implicitWidth: implicitHeight; leftPadding: 0; rightPadding: 0; Layout.row: 0; Layout.column: 1; Layout.alignment: Qt.AlignTop | Qt.AlignRight; Accessible.name: t("Close", "关闭"); onClicked: { manualUpdate = false; backend.dismissUpdate() } }
-                FText { objectName: "updateDialogText"; text: s.update.phase === "waiting" && s.update.waits_for === "download" ? t("Stopping the model download, then updating. What was downloaded is kept, and the download goes on after the update.", "正在停止模型下载，然后更新。已下载的部分会保留，更新后接着下载。") : s.update.phase === "waiting" && s.update.held ? heldUpdateText(s.update.held) : s.update.phase === "waiting" ? t("A video is still generating. FreeVideo restarts and updates as soon as it finishes.", "还有视频正在生成，完成后会自动重启并更新。") : s.update.status === "ready" && s.update.candidate ? t("Downloaded. Restart to finish; models and settings are kept.", "下载完成，重启可完成更新，模型和设置都会保留。") : s.update.candidate && s.update.manual ? t("FreeVideo ", "FreeVideo ") + releaseVersion(s.update.candidate) + t(" is available (current ", " 已发布（当前 ") + releaseVersion(currentRelease) + t("). Download it and replace this version; models and settings are kept.", "）。下载新版后替换当前版本，模型和设置会保留。") : s.update.candidate ? t("FreeVideo ", "FreeVideo ") + releaseVersion(s.update.candidate) + t(" is available (current ", " 已发布（当前 ") + releaseVersion(currentRelease) + t("). Updating keeps your models and settings. FreeVideo restarts after the download; running videos finish first.", "）。更新会保留模型和设置，下载完成后自动重启；正在生成的视频会先完成。") : s.update.engine ? t("This launcher already includes engine ", "启动器已带有新版引擎 ") + releaseVersion(currentRelease) + t(" (installed: ", "（已安装 ") + engineVersion + (s.status === "open" ? t("). Updating takes about a minute, restarts FreeVideo once and keeps your models and settings.", "）。更新约需 1 分钟，会重启一次 FreeVideo，模型和设置都会保留。") : t("). Updating takes about a minute, then FreeVideo starts; models and settings are kept.", "）。更新约需 1 分钟，完成后自动启动，模型和设置都会保留。")) : s.update.status === "current" ? t("You're up to date", "已是最新版本") : s.update.status === "development" ? t("Running from source. Update with Git.", "当前从源码运行，请通过 Git 更新。") : s.update.status === "error" ? t("Could not check for updates.", "暂时无法检查更新。") : t("Checking the latest release…", "正在检查最新版本…"); color: theme.muted; Layout.fillWidth: true
+                FText { objectName: "updateDialogText"; text: updateWithdrawn ? s.update.error : s.update.phase === "waiting" && s.update.waits_for === "download" ? t("Stopping the model download, then updating. What was downloaded is kept, and the download goes on after the update.", "正在停止模型下载，然后更新。已下载的部分会保留，更新后接着下载。") : s.update.phase === "waiting" && s.update.held ? heldUpdateText(s.update.held) : s.update.phase === "waiting" ? t("A video is still generating. FreeVideo restarts and updates as soon as it finishes.", "还有视频正在生成，完成后会自动重启并更新。") : s.update.status === "ready" && s.update.candidate ? t("Downloaded. Restart to finish; models and settings are kept.", "下载完成，重启可完成更新，模型和设置都会保留。") : s.update.candidate && s.update.manual ? t("FreeVideo ", "FreeVideo ") + releaseVersion(s.update.candidate) + t(" is available (current ", " 已发布（当前 ") + releaseVersion(currentRelease) + t("). Download it and replace this version; models and settings are kept.", "）。下载新版后替换当前版本，模型和设置会保留。") : s.update.candidate ? t("FreeVideo ", "FreeVideo ") + releaseVersion(s.update.candidate) + t(" is available (current ", " 已发布（当前 ") + releaseVersion(currentRelease) + t("). Updating keeps your models and settings. FreeVideo restarts after the download; running videos finish first.", "）。更新会保留模型和设置，下载完成后自动重启；正在生成的视频会先完成。") : s.update.engine ? t("This launcher already includes engine ", "启动器已带有新版引擎 ") + releaseVersion(currentRelease) + t(" (installed: ", "（已安装 ") + engineVersion + (s.status === "open" ? t("). Updating takes about a minute, restarts FreeVideo once and keeps your models and settings.", "）。更新约需 1 分钟，会重启一次 FreeVideo，模型和设置都会保留。") : t("). Updating takes about a minute, then FreeVideo starts; models and settings are kept.", "）。更新约需 1 分钟，完成后自动启动，模型和设置都会保留。")) : s.update.status === "current" ? t("You're up to date", "已是最新版本") : s.update.status === "development" ? t("Running from source. Update with Git.", "当前从源码运行，请通过 Git 更新。") : s.update.status === "error" ? t("Could not check for updates.", "暂时无法检查更新。") : t("Checking the latest release…", "正在检查最新版本…"); color: theme.muted; Layout.fillWidth: true
                 // Beside the close button when there is no title, its first line level with the ×; under the title otherwise.
                 Layout.row: s.update.candidate ? 0 : 1; Layout.column: 0; Layout.columnSpan: s.update.candidate ? 1 : 2
                 Layout.alignment: Qt.AlignTop
                 Layout.topMargin: s.update.candidate ? Math.max(0, Math.round((updateClose.implicitHeight - contentHeight / Math.max(1, lineCount)) / 2)) : 0 }
             }
-            FText { objectName: "updateDialogError"; visible: !!s.update.error; text: s.update.error || ""; color: theme.danger; Layout.fillWidth: true; font.pixelSize: theme.micro }
+            FText { objectName: "updateDialogError"; visible: !!s.update.error && !updateWithdrawn; text: s.update.error || ""; color: theme.danger; Layout.fillWidth: true; font.pixelSize: theme.micro }
             // Under the reason, one row from its left edge; the buttons wrap only when the window is too narrow.
             Flow {
                 objectName: "updateFailureActions"; Layout.fillWidth: true; spacing: 8
-                visible: s.update.status === "error" && (!!s.update.release_page || !!s.update.error)
+                visible: s.update.status === "error" && !updateWithdrawn && (!!s.update.release_page || !!s.update.error)
                 FButton { objectName: "updateManualDownloadButton"; text: t("Download from the release page ↗", "去发布页手动下载 ↗"); flat: true; visible: s.update.status === "error" && !!s.update.release_page; onClicked: backend.link(s.update.release_page) }
                 FButton { objectName: "updateDialogReport"; text: reportOpened(s.update.error, t("Update", "更新")) ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.update.error, t("Update", "更新")); flat: true; visible: s.update.status === "error" && !!s.update.error; onClicked: backend.reportProblem(plainText(s.update.error), plainText(t("Update", "更新"))) }
             }
@@ -3001,9 +3097,10 @@ ApplicationWindow {
             FScrollFade { objectName: "updateDialogFade"; view: updateScroll; barWidth: updateScroll.ScrollBar.vertical.width }
             RowLayout {
                 id: updateActions; Layout.fillWidth: true
-                FButton { objectName: "updateLaterButton"; text: s.update.candidate || s.update.engine ? t("Later", "稍后更新") : t("Close", "关闭"); flat: true; onClicked: { manualUpdate = false; backend.dismissUpdate() } }
+                layoutDirection: updateWithdrawn ? Qt.RightToLeft : Qt.LeftToRight     // nothing left to do: Close is the main key
+                FButton { objectName: "updateLaterButton"; text: s.update.candidate || s.update.engine ? t("Later", "稍后更新") : t("Close", "关闭"); flat: !updateWithdrawn; primary: updateWithdrawn; onClicked: { manualUpdate = false; backend.dismissUpdate() } }
                 Item { Layout.fillWidth: true }
-                FButton { objectName: "updateNowButton"; text: s.update.status === "error" ? t("Retry update", "重试更新") : s.update.status === "ready" && s.update.candidate ? t("Restart & update", "重启并更新") : s.update.manual && s.update.candidate ? t("Download ↗", "去下载 ↗") : s.update.candidate || s.update.engine ? t("Update now", "立即更新") : t("Check again", "重新检查"); primary: true; enabled: ["checking","downloading"].indexOf(s.update.status) < 0 && s.update.phase !== "waiting"; onClicked: { manualUpdate = (!!s.update.candidate || !s.update.engine) && !(s.update.manual && s.update.candidate); backend.update("") } }
+                FButton { objectName: "updateNowButton"; text: s.update.status === "error" && !updateWithdrawn ? t("Retry update", "重试更新") : s.update.status === "ready" && s.update.candidate ? t("Restart & update", "重启并更新") : s.update.manual && s.update.candidate ? t("Download ↗", "去下载 ↗") : s.update.candidate || s.update.engine ? t("Update now", "立即更新") : t("Check again", "重新检查"); primary: !updateWithdrawn; flat: updateWithdrawn; enabled: ["checking","downloading"].indexOf(s.update.status) < 0 && s.update.phase !== "waiting"; onClicked: { manualUpdate = (!!s.update.candidate || !s.update.engine) && !(s.update.manual && s.update.candidate); backend.update("") } }
             }
         }
     }

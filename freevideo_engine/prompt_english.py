@@ -293,13 +293,22 @@ def _ask_all(wanted, ask, people, known):
             reply = None
         # An answer that is still not English is not kept.
         got = {text: _with_who(value.strip(), [p for p in people if p != text], known)
-               for text, value in zip(batch, reply['en']) if value.strip() and not needs(_unquoted(value))} \
+               for text, value in zip(batch, map(_shown, reply['en'])) if value.strip() and not needs(_unquoted(value))} \
             if reply is not None else {}
         known.put(got)
         settled(batch, failed=[t for t in batch if t not in got])
 
 
 QUOTED = re.compile(r'["“「『][^"”」』]*["”」』]')
+
+
+# The local model writes words shown in the picture in single marks at times ('出口'); the video model reads only double ones.
+SINGLE = re.compile(r"(?<!\w)['‘]([^'‘’\n]+)['’](?!\w)")
+
+
+def _shown(text):
+    """`text` as it is when it is English, else with such words in double marks."""
+    return SINGLE.sub(lambda found: '"%s"' % found[1] if needs(found[1]) else found[0], text) if needs(_unquoted(text)) else text
 
 
 def _unquoted(text):

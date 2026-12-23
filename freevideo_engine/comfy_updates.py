@@ -56,6 +56,10 @@ def launcher_view(status):
     view['phase'] = str(view['phase'] or '')
     if isinstance(status.get('updated'), str) and status['updated']:
         view['updated'] = status['updated']   # the version a start-time install just brought in
+    # Present only when they hold. `background`, `next_start`: downloaded by itself, installs at the next start. `stays`: the
+    # download does not restart anything when it is done. `withdrawn`: the update asked for was taken back; `error` says so, and there is no candidate.
+    view.update({k: True for k in ('background', 'next_start', 'stays', 'withdrawn') if status.get(k) is True})
+    view.update({k: status[k] for k in ('stage', 'waits_for') if isinstance(status.get(k), str) and status[k]})
     held = status.get('held')
     if type(held) is int and held > 0:
         view['held'] = held   # videos a paused queue holds back: the update or model switch waits for a resume
@@ -63,7 +67,7 @@ def launcher_view(status):
     if isinstance(status.get('rollback'), dict):
         view['rollback'] = {k: status['rollback'].get(k) for k in (
             'back', 'earlier', 'forward', 'skipped', 'bytes', 'switching', 'refused', 'back_download', 'back_download_bytes',
-            'earlier_download', 'earlier_download_bytes', 'forward_download', 'forward_download_bytes', 'offline')}
+            'earlier_download', 'earlier_download_bytes', 'forward_download', 'forward_download_bytes', 'offline', 'back_starts', 'earlier_starts')}
         view['skipped'] = status.get('skipped') if isinstance(status.get('skipped'), str) else ''
     auto = status.get('auto_update')
     if isinstance(auto, dict):
@@ -284,7 +288,8 @@ def register():
         if value in ('back', 'earlier', 'forward') and generating():
             # The launcher would refuse as well, but only its own window says so: the page that asked can say it here.
             return web.json_response(dict(error='generating'), status=409, headers={'Cache-Control': 'no-store'})
-        setting(bridge, 'version', direction=value)
+        # `stay`: updating by itself is turned off with the switch, or the newest version would come straight back.
+        setting(bridge, 'version', direction=value, **({'stay': True} if body.get('stay') is True else {}))
         return web.json_response(dict(status='requested'), headers={'Cache-Control': 'no-store'})
 
     @server.routes.post('/freevideo/updates/auto')

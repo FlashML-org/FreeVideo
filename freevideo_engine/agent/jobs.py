@@ -29,6 +29,7 @@ from . import schema, errors, assets, restart
 from .. import canvas_words
 from .length import limit_decides_parts, record_assumed, single_frame_limit
 from ..system import windows
+from ..picture_open import open_picture
 
 ACTIVE = ('waiting', 'queued', 'running', 'cancelling')
 OTHER_GPU = ('audio', 'encode', 'setup', 'other')  # dubbing registers as audio; music and separation yield
@@ -3008,7 +3009,7 @@ class Jobs:
             if isinstance(text, str) and text:
                 message = message.replace(text, '<prompt>')
         detail = dict(block=block['index'] + 1 if block else None, total=len(chain['blocks']))
-        detail.update({key: reason[key] for key in ('alternatives', 'failure_kind', 'report') if key in reason})
+        detail.update({key: reason[key] for key in ('alternatives', 'system_memory', 'paging_stop', 'failure_kind', 'report') if key in reason})
         next_action = ('Lower the size or duration, then POST /freevideo/agent/v1/jobs to submit a new job.'
                        if code == 'insufficient_memory' else
                        'POST /freevideo/agent/v1/jobs/%s/resume to retry unfinished work.' % row['id'])
@@ -3155,9 +3156,8 @@ class Jobs:
         if phase in ('queued', 'starting', 'progress', 'cancelling'):
             row['_phase'] = state.get('stage') if phase == 'progress' else phase
         elif phase == 'complete':
-            from PIL import Image
             relative = state['file']
-            with Image.open(self.port.input_path(relative)) as picture:
+            with open_picture(self.port.input_path(relative)) as picture:
                 width, height = picture.size
             result = dict(assets.view(relative, 'input'), width=width, height=height)
             result['thumbnail'] = result['url']
@@ -3302,7 +3302,7 @@ class Jobs:
 VLM_ERRORS = {
     'busy': 'The GPU was busy; the job can be submitted again',
     'model_missing': 'The prompt VLM is not installed; install it from FreeVideo Settings or POST /freevideo/agent/v1/vlm/install',
-    'ram_space': 'The local VLM needs about 11 GiB of available RAM',
+    'ram_space': 'Not enough free system memory to load the local VLM (about 4 GiB when it fits on the graphics card, about 11 GiB otherwise)',
     'context_length': 'The question or images are too long for the local VLM',
     'invalid_output': 'The VLM answer did not follow the required format',
     'vlm_invalid_json': 'The VLM did not return valid JSON',

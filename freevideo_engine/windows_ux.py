@@ -75,10 +75,30 @@ def open_browser(url):
         return webbrowser.open(url, new=2)
 
 
-
-# Browsers started by their own program when the default one does not open a page: Windows registers each one's program
-# under App Paths whether or not it is the default (Edge is part of Windows 10 and 11).
-DIRECT_BROWSERS = ('msedge.exe', 'chrome.exe')
+# The other ways to open FreeVideo's page when the system's own way did not (open_browser). The default browser's open
+# command can be broken (a removed or damaged default browser): Windows then returns without error and no page opens.
+# First a known browser started by its own program, then a Chromium-family browser as an app window with a profile of
+# its own, which a browser process that hangs or a broken default profile does not affect.
+ROUTES = ('browser', 'window')
+# Windows registers each browser's program under App Paths whether or not it is the default (Edge is part of Windows 10
+# and 11); the usual install folders cover a registration that is missing.
+_WINDOWS_BROWSERS = {
+    'edge': ('msedge.exe', ('Microsoft', 'Edge', 'Application', 'msedge.exe')),
+    'chrome': ('chrome.exe', ('Google', 'Chrome', 'Application', 'chrome.exe')),
+    'firefox': ('firefox.exe', ('Mozilla Firefox', 'firefox.exe')),
+}
+_LINUX_BROWSERS = {
+    'chrome': ('google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'),
+    'edge': ('microsoft-edge', 'microsoft-edge-stable'),
+    'firefox': ('firefox',),
+}
+_MAC_BROWSERS = {
+    'chrome': '/Applications/Google Chrome.app',
+    'edge': '/Applications/Microsoft Edge.app',
+    'firefox': '/Applications/Firefox.app',
+}
+# The browser each way looks for, in order: any browser for the first, only Chromium-family ones (--app) for the window.
+_ROUTE_BROWSERS = {'browser': ('edge', 'chrome', 'firefox'), 'window': ('edge', 'chrome')}
 
 
 def browser_program(name):
@@ -96,24 +116,72 @@ def browser_program(name):
     return None
 
 
-def open_browser_directly(url):
-    """Start a browser's own program on url, Edge first, on Windows. The default browser's open command can be broken
-    (a removed or damaged default browser): os.startfile then returns without error and no page opens. True when a
-    program was started."""
-    if not windows():
-        return False
+def _find_browser(kind):
+    """The program (an .exe or command on Windows and Linux, an .app on macOS) of a browser kind, or None."""
+    if windows():
+        registered, folders = _WINDOWS_BROWSERS[kind]
+        try:
+            found = browser_program(registered)
+        except (ImportError, OSError):
+            found = None
+        if found:
+            return found
+        for base in ('ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'):
+            folder = os.environ.get(base)
+            if folder:
+                path = os.path.join(folder, *folders)
+                if os.path.isfile(path):
+                    return path
+        return None
+    if sys.platform == 'darwin':
+        path = _MAC_BROWSERS[kind]
+        return path if os.path.isdir(path) else None
+    import shutil
+    return next((found for found in map(shutil.which, _LINUX_BROWSERS[kind]) if found), None)
+
+
+def _route_browsers(name):
+    """The browsers of this way that are on this computer, in the order they are tried: (kind, program)."""
+    return ((kind, found) for kind in _ROUTE_BROWSERS[name] for found in [_find_browser(kind)] if found)
+
+
+def browser_routes():
+    """The other ways to open a page this computer has a browser for, in the order they are tried."""
+    return [name for name in ROUTES if any(_route_browsers(name))]
+
+
+def _route_command(name, kind, program, url, profile):
+    if name == 'browser':
+        args = ['-new-window' if kind == 'firefox' else '--new-window', url]
+    else:
+        args = ['--app=' + url, '--user-data-dir=' + str(profile), '--no-first-run', '--no-default-browser-check']
+    if sys.platform == 'darwin':
+        # open -a hands the address to the running browser; an app window needs its own instance (-n) for its profile.
+        return ['/usr/bin/open', '-a', program, url] if name == 'browser' else ['/usr/bin/open', '-na', program, '--args'] + args
+    return [program] + args
+
+
+def open_route(name, url, profile):
+    """Open url another way (ROUTES): True when a browser was started, False when there is none or none could start.
+    A browser that is there but does not start (one the computer's rules forbid) is passed over for the next."""
     import subprocess
-    with external_python():
-        for name in DIRECT_BROWSERS:
-            program = browser_program(name)
-            if not program:
-                continue
-            try:
-                subprocess.Popen([program, '--new-window', url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, close_fds=True)
-            except OSError:
-                continue
+    for kind, program in _route_browsers(name):
+        try:
+            with external_python():
+                options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if windows():
+                    options['creationflags'] = (getattr(subprocess, 'DETACHED_PROCESS', 0x8)
+                                                | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0x200))
+                    options['close_fds'] = True
+                else:
+                    options['start_new_session'] = True
+                    if sys.platform.startswith('linux'):
+                        from .linux_bundle import child_environment
+                        options['env'] = child_environment()
+                subprocess.Popen(_route_command(name, kind, program, url, profile), **options)
             return True
+        except (OSError, ValueError, KeyError):
+            continue
     return False
 
 

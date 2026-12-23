@@ -185,8 +185,7 @@ def built(value):
     import hashlib
     from .media_request import digest, verify_files
     from .monitoring import save
-    from . import online_lora_folders
-    from . import fast_pack
+    from . import fast_pack, model_folder, online_lora_folders
     from .storage import fingerprint
     adapters = [row for row in value.get('adapters') or [] if row.get('strength') != 0]
     if (value.get('mode') != 'online' or len(adapters) != 1 or not adapters[0].get('only_factors')
@@ -214,13 +213,14 @@ def built(value):
         if not marker.is_file():
             return None
         saved = json.loads(marker.read_text(encoding='utf-8'))
-        if saved.get('lora_identity') != identity:
+        if (saved.get('lora_identity') != identity
+                or saved.get(model_folder.KEY) != model_folder.entry(output, cache, identity['source_manifest_sha256'])):
             return None
         refreshed = False
         for group in saved['groups']:
-            path = output / group['file']
+            path = model_folder.file(output, cache, group['file'])
             stamp = fingerprint(path)
-            if stamp != saved['lora_file_stamps'].get(group['file']):
+            if not online_lora_folders.same_file(stamp, saved['lora_file_stamps'].get(group['file'])):
                 if digest(path) != group['sha256']:
                     return None
                 saved['lora_file_stamps'][group['file']] = stamp
@@ -231,13 +231,7 @@ def built(value):
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
     online_lora_folders.touch(output)
-    current = {k: identity[k] for k in ('source_manifest_sha256', 'implementation_sha256', 'index_sha256', 'names_sha256')}
-    removed = []
-    try:
-        removed = [dict(event='lora_folder_removed', folder=Path(folder).name, reason=reason, bytes=freed)
-                   for folder, reason, freed in online_lora_folders.prune(output.parent, current, keep=output)]
-    except OSError:
-        pass
+    removed = online_lora_folders.tidy(cache, keep=output)
     return dict(cache=str(output), report=dict(enabled=True, mode='online', cache_hit=True, **summary), removed=removed)
 
 

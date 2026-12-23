@@ -10,7 +10,6 @@ import argparse
 import asyncio
 import hmac
 import hashlib
-import html
 import math
 import time
 import ipaddress
@@ -24,7 +23,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, TCPConnector, WSMsgType, client_exceptions, web
 from yarl import URL
-from . import proxy_identity, lan_password
+from . import device_pages, lan_addresses, lan_password, proxy_identity, shared_file
 from .origin_scheme import effective_scheme
 from .lan_auth import PasswordAuth, DEVICE_COOKIE, REMEMBER_SECONDS, LOGIN_DELAY
 
@@ -41,38 +40,9 @@ COOKIE = 'freevideo_access'
 PROOF_COOKIE = 'freevideo_proof'
 DAYS = 30
 LOGIN_PATH = '/m/login'
-# All password-page text lives here; the lockout line matches web/phone_model.js.
-PASSWORD_COPY = dict(
-    en=dict(title='FreeVideo', password='Password', remember='Keep me signed in',
-            submit='Sign in', incorrect='Incorrect password', retry='Too many attempts. Try again in {minutes} min.',
-            phone='FreeVideo mobile'),
-    zh=dict(title='FreeVideo', password='密码', remember='保持登录',
-            submit='登录', incorrect='密码不正确', retry='尝试次数过多，请 {minutes} 分钟后再试。',
-            phone='FreeVideo 手机版'))
-
-
-def password_language(request):
-    """'zh' when the browser's most preferred language is Chinese, else 'en'."""
-    first = request.headers.get('Accept-Language', '').split(',')[0].split(';')[0].strip().lower()
-    return 'zh' if first == 'zh' or first.startswith('zh-') else 'en'
-
-
-def password_page(request, *, error='', retry_after=0, status=401):
-    language = password_language(request)
-    copy = PASSWORD_COPY[language]
-    message = copy['retry'].format(minutes=math.ceil(retry_after / 60)) if retry_after else error
-    response = web.Response(status=status, content_type='text/html', text=(
-        '<!doctype html><html lang="{language}"><head><meta charset="utf-8"><meta name="viewport" '
-        'content="width=device-width,initial-scale=1"><title>{title}</title></head><body>'
-        '<h1>{title}</h1><p data-retry-after="{retry_after}">{message}</p><form method="post" action="{action}">'
-        '<label>{password}<input type="password" name="password" autocomplete="current-password" required></label>'
-        '<label><input type="checkbox" name="remember" value="1" checked>{remember}</label>'
-        '<button type="submit">{submit}</button></form></body></html>').format(
-            **{k: html.escape(v) for k, v in copy.items()}, language=language, message=html.escape(message), retry_after=retry_after, action=LOGIN_PATH))
-    response.headers['Cache-Control'] = 'no-store'
-    # Chromium sends Origin: null from a no-referrer page, which the login would refuse.
-    response.headers['Referrer-Policy'] = 'same-origin'
-    response.headers['Content-Security-Policy'] = "default-src 'none'; form-action 'self'; frame-ancestors 'none'"
+def password_page(request, *, incorrect=False, retry_after=0, status=401):
+    response = device_pages.password(request, LOGIN_PATH, incorrect=incorrect, retry_after=retry_after,
+                                     minutes=math.ceil(retry_after / 60), status=status)
     if retry_after:
         response.headers['Retry-After'] = str(retry_after)
         response.headers['X-FreeVideo-Retry-After'] = str(retry_after)
@@ -92,7 +62,19 @@ def phone_file(path, root=None):
     return found if found.parent in (root, root / 'assets', root / 'glass') and found.is_file() else None
 
 
+def elsewhere(request):
+    """The address of a private network the browser says, where it is not this computer's own (lan_addresses), or None."""
+    said = lan_addresses.parse(request.host, 443 if request.secure else 80) if len(request.headers.getall('Host', [])) == 1 else None
+    socket = request.transport.get_extra_info('sockname') if request.transport else None
+    if said is None or not socket:
+        return None
+    return None if said == lan_addresses.parse(('[%s]:%d' if ':' in socket[0] else '%s:%d') % (socket[0].split('%')[0], socket[1])) else said
+
+
 def same_origin(request):
+    """Whether the sign-in form was this proxy's own page. Also at an address of a private network nobody allowed yet: the
+    page there came from here too (a number cannot be pointed here by another website, as a name can), and signed in it
+    only gets to ask for the address."""
     try:
         if len(request.headers.getall('Host', [])) != 1 or len(request.headers.getall('Origin', [])) != 1:
             return False
@@ -104,7 +86,8 @@ def same_origin(request):
         if ipaddress.ip_address(socket[0].split('%')[0]).is_loopback:
             allowed.update(('localhost', '127.0.0.1', '::1'))
         own_port = host.port or (443 if scheme == 'https' else 80)
-        return (host.hostname in allowed and own_port == socket[1] and origin.hostname == host.hostname
+        mapped = lan_addresses.parse(request.host, own_port) is not None
+        return ((host.hostname in allowed and own_port == socket[1] or mapped) and origin.hostname == host.hostname
                 and (origin.port or (443 if origin.scheme == 'https' else 80)) == own_port
                 and origin.scheme == scheme and not any((origin.path, origin.query, origin.fragment,
                                                          origin.username, origin.password)))
@@ -223,13 +206,6 @@ def inject_proof(html):
 # Hop-by-hop headers belong to one connection; Content-Length follows the body actually sent.
 HOP_BY_HOP = frozenset(('connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
                         'te', 'trailer', 'transfer-encoding', 'upgrade', 'content-length'))
-DENIED = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FreeVideo</title></head><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#10151e;
-color:#e7edf7;font:15px/1.6 'Segoe UI','Noto Sans CJK SC','Noto Sans SC',system-ui,sans-serif"><main style="max-width:520px;
-padding:28px 32px;border:1px solid #2a3443;border-radius:12px;background:#1a222e"><h1 style="margin:0 0 10px;font-size:19px">
-This FreeVideo server opens from its access link</h1><p style="margin:0 0 18px;color:#a5b3c6">Copy the link in the launcher under Settings → Preferences → Local network. On a Linux server, run
-<code>freevideo status</code> to see it.</p><h1 style="margin:0 0 10px;font-size:19px">请使用访问链接打开这台 FreeVideo 服务器</h1>
-<p style="margin:0;color:#a5b3c6">请在启动器的“设置 → 偏好 → 局域网”中复制链接。Linux 服务器上运行 <code>freevideo status</code> 可以看到链接。</p></main></body></html>"""
 
 
 # Through this proxy a device on the network reads ComfyUI's input folder only in FreeVideo's own folders: the
@@ -274,7 +250,7 @@ def supplied(request):
 
 def denied(request):
     if 'text/html' in request.headers.get('Accept', ''):
-        return web.Response(status=401, text=DENIED, content_type='text/html')
+        return device_pages.link(request)
     return web.json_response(dict(error='This FreeVideo server needs its access token.'), status=401)
 
 
@@ -307,6 +283,7 @@ def create(upstream, token, engine=None):
     # services behind it then trust nothing from it, and a browser still proves its changes here).
     proof_secret = hop_secret or secrets.token_hex(32)
     auth = PasswordAuth(engine)
+    door = lan_addresses.Door(engine)
     login_lock = asyncio.Lock()
 
     def browser_headers(response, request):
@@ -347,13 +324,13 @@ def create(upstream, token, engine=None):
         ip = request.remote or ''  # Never trust X-Forwarded-For for attempt limits.
         async with login_lock:
             started = time.monotonic()
-            auth.reload()
+            await asyncio.to_thread(auth.reload, shared_file.TRIES)
             record = auth.record
             correct = await asyncio.to_thread(lan_password.verify_record, record, text)
             await asyncio.sleep(max(0, LOGIN_DELAY - (time.monotonic() - started)))
-            auth.reload()
+            await asyncio.to_thread(auth.reload, shared_file.TRIES)
             if not auth.enabled or auth.record != record:
-                return password_page(request, error=PASSWORD_COPY[password_language(request)]['incorrect'])
+                return password_page(request, incorrect=True)
             now = time.monotonic()
             remaining = auth.attempts.remaining(ip, now)
             if remaining:
@@ -363,9 +340,9 @@ def create(upstream, token, engine=None):
                 remaining = auth.attempts.failed(ip, now)
                 if remaining:
                     auth.log(ip, 'locked')
-                return password_page(request, error=PASSWORD_COPY[password_language(request)]['incorrect'], retry_after=remaining,
+                return password_page(request, incorrect=True, retry_after=remaining,
                                      status=429 if remaining else 401)
-            value = auth.issue(remember, time.time())
+            value = await asyncio.to_thread(auth.issue, remember, time.time())
             auth.attempts.success(ip)
             auth.log(ip, 'success')
             response = web.Response(status=303, headers={'Location': '/m/', 'Cache-Control': 'no-store'})
@@ -374,7 +351,10 @@ def create(upstream, token, engine=None):
             return response
 
     def forwarding_headers(request):
-        headers = forwarded(request) + proxy_identity.headers(request, hop_secret)
+        # An address the person allowed is this FreeVideo's as much as its own: the services behind compare with it
+        # (agent.access.check), and an Origin that says another is refused there as ever.
+        said = request.get('lan_address')
+        headers = forwarded(request) + proxy_identity.headers(request, hop_secret, request.host if said else None)
         if request.get('lan_device'):
             headers.append((proxy_identity.DEVICE, request['lan_device']))
         return headers
@@ -469,7 +449,11 @@ def create(upstream, token, engine=None):
         if auth.enabled:
             if request.path == LOGIN_PATH and request.method == 'POST':
                 return await login(request)
-            session = auth.authenticate(request.cookies.get(DEVICE_COOKIE), time.time())
+            cookie = request.cookies.get(DEVICE_COOKIE)
+            try:
+                session = auth.authenticate(cookie, time.time(), strict=True)
+            except OSError:         # in use for a moment: asked again beside the other devices' requests, not before them
+                session = await asyncio.to_thread(auth.authenticate, cookie, time.time(), 4)
             if session:
                 request['lan_device'] = session['hash']
                 request['lan_session'] = session
@@ -498,6 +482,19 @@ def create(upstream, token, engine=None):
             rest = [(k, v) for k, v in request.rel_url.query.items() if k != 'token']
             location = request.path + ('?' + urlencode(rest) if rest else '')
             return browser_headers(web.Response(status=303, headers={'Location': location}), request)
+        address = elsewhere(request) if engine is not None else None
+        if address is not None and door.allows(address):
+            request['lan_address'], address = address, None
+        polls = request.path == device_pages.ADDRESS_PATH
+        if request.method == 'GET' and request.get('lan_device') and (polls or address is not None and 'text/html' in request.headers.get('Accept', '')):
+            if address is not None:
+                try:
+                    (door.still if polls else door.ask)(address, time.time())
+                except OSError as error:        # the page asks again, and names the command that allows it
+                    logging.getLogger(__name__).warning('[FreeVideo] An address waiting to be allowed could not be kept (%s).', type(error).__name__)
+            if polls:
+                return web.json_response(dict(allowed=address is None), headers={'Cache-Control': 'no-store'})
+            return browser_headers(device_pages.waiting(request, address), request)
         refused = await needs_proof(request, proof_secret)
         if refused == 'too_large':
             return browser_headers(web.json_response(dict(error=dict(code='request_too_large', message=FORM_TOO_LARGE)),

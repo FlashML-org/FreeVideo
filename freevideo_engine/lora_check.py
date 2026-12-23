@@ -84,6 +84,11 @@ def read_header(path):
         text = stream.read(size)
     if len(text) != size:
         raise ValueError('Truncated safetensors header')
+    return parse_header(text)
+
+
+def parse_header(text):
+    """read_header for the header's own bytes (without the eight that give its length)."""
     try:
         header = json.loads(text.decode('utf-8'))
     except (UnicodeDecodeError, ValueError) as error:
@@ -323,6 +328,12 @@ def check_installed_file(path):
     Unknown installation/manifest means the precision-independent check, never an
     assumed int8 warning. Only the precision leaves the server, not model paths.
     """
+    precision, targets = installed_targets()
+    return dict(check_file(path, int8_targets=targets), precision=precision)
+
+
+def installed_targets():
+    """(precision, the int8 model's linear shapes) of the installed model; (None, None) when that is not known."""
     from .comfy_bridge import installation
     from .long_paths import io_path
     precision, targets = None, None
@@ -337,7 +348,7 @@ def check_installed_file(path):
                 raise ValueError('Invalid linear index')
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         precision, targets = None, None
-    return dict(check_file(path, int8_targets=targets), precision=precision)
+    return precision, targets
 
 
 def require_usable(path):

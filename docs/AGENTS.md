@@ -526,7 +526,8 @@ the first and last moments are skipped), labelled `front`, `three_quarter`, `sid
 and `back` with `label_guess: true` (plus `face`), each with `from_job`, and a new
 revision; `generated` records the job, seed and prompt version, and each call uses a
 new seed. New pictures fill empty slots; `replace: true` replaces pictures the user
-did not add. If the user changed the pictures while the job ran, or an agent asked
+did not add. A character is drawn as a person or an animal by its description; when the user says which, send
+`subject: "person"` or `subject: "animal"` (for these pictures only). If the user changed the pictures while the job ran, or an agent asked
 for pictures on a card whose pictures the user edited, the new ones go to
 `candidates` (up to six); move one into `images` with `PATCH`. A failure or a cancel
 sets `generate_error` (`clip_unreadable` when the clip could not be read,

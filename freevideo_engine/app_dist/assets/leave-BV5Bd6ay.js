@@ -1,1 +1,0 @@
-import{Yd as e,kd as t}from"./opening-5dIFt718.js";var n=t;function r(t,r,i=n){e()?r():(t(),setTimeout(r,i))}export{r as t};

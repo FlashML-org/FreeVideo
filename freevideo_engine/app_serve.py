@@ -446,8 +446,7 @@ class Page:
         return ('page', index) if index else ('damaged',)
 
 
-# A browser on another device while network access is off on this computer, (title, what to do), English first as the sign-in
-# proxy's own page.
+# A browser on another device while network access is off on this computer, (title, what to do), English first.
 TURNED_AWAY = (
     ('LAN access is off on the computer running FreeVideo',
      'In the FreeVideo launcher on that computer, turn on "LAN access" under Settings → Preferences → Local network, then open the link shown there. '
@@ -458,13 +457,18 @@ TURNED_AWAY = (
 )
 
 
+TURNED_AWAY_PAGE = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FreeVideo</title></head><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#10151e;
+color:#e7edf7;font:15px/1.6 system-ui,'Noto Sans CJK SC','Noto Sans SC',sans-serif"><main style="max-width:520px;
+padding:28px 32px;border:1px solid #2a3443;border-radius:12px;background:#1a222e">{words}</main></body></html>"""
+
+
 def turned_away_page():
     """TURNED_AWAY as a whole page. Nothing of the request is in it."""
     from html import escape
-    from .access_proxy import DENIED
     words = ''.join('<h1 style="margin:0 0 10px;font-size:19px">%s</h1><p style="margin:0 0 18px;color:#a5b3c6">%s</p>'
                     % tuple(map(escape, each)) for each in TURNED_AWAY)
-    return DENIED[:DENIED.index('<h1')] + words + DENIED[DENIED.rindex('</main>'):]
+    return TURNED_AWAY_PAGE.format(words=words)
 
 
 def damaged_page():

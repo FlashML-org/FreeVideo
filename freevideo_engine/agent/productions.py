@@ -25,7 +25,7 @@ from . import drama, production, schema, spec, errors, operation_receipts, take_
 from .jobs import DONE, JobError, chain_after, chain_limit, iso, parts_problems
 from .forecast import generation_estimate
 from .length import WAIT_SECONDS, capability_table, single_frame_limit
-from .. import chain_plan
+from .. import chain_plan, shared_file
 
 SHEET_LEAST, SHEET_MOST = 6, 24  # frames per take when the caller gives no count: one per second
 
@@ -208,7 +208,7 @@ class Productions:
             return
         for path in paths:
             try:
-                record = json.loads(path.read_text(encoding='utf-8'))
+                record = json.loads(shared_file.read_text(path))
                 state = record['state']
                 schema.validate(schema.PRODUCTION, state['id'])
                 if path.stem != state['id'] or state['version'] != 1 or type(state['revision']) is not int:
@@ -242,7 +242,10 @@ class Productions:
                     logging.getLogger(__name__).warning('Kept a readable production receipt stalled (%s)',
                                                         record['stalled']['code'])
                 self.records[state['id']] = record
-            except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, OSError):
+            except OSError:
+                # The system did not let it be read this time: nothing is known to be wrong with it, so it stays.
+                logging.getLogger(__name__).warning('A production receipt could not be read; it is kept, and other films remain available')
+            except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
                 try:
                     path.replace(path.with_name(path.name + '.bad-' + uuid.uuid4().hex))
                 except OSError:
@@ -267,7 +270,7 @@ class Productions:
             from .. import private_store
             from ..private_refs import uses
             with private_store.LOCK:
-                os.replace(temporary, path)
+                shared_file.replace(temporary, path)
                 private_store.claim(uses(json.dumps(record, ensure_ascii=False)))
         finally:
             temporary.unlink(missing_ok=True)
@@ -1276,8 +1279,7 @@ class Productions:
             if not 0 <= first < frames:
                 return [(0, '')]
             # The screenplay as last reshot; a note is one line of at most 120 characters.
-            text = ' '.join(str(shot.get('action') or shot.get('idea') or '').split())
-            rows.append((first, text[:120]))
+            rows.append((first, drama.words(shot)[:120]))
             index += count
         return rows
 

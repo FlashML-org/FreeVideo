@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from . import network, processes
+from . import model_places, network, processes
 from .monitoring import save
 from .system import system_memory
 from .storage import fingerprint
@@ -355,9 +355,11 @@ def sdk_worker(request):
             file_download._download_to_tmp_and_move = durable_download
             token = (get_token() or False) if source in ('official', 'user') else False
             try:
-                hf_hub_download(row['repo'], row['file'], revision=row['revision'], token=token,
+                hf_hub_download(row['repo'], row.get('remote_file', row['file']), revision=row['revision'], token=token,
                                 endpoint=network.source_url('models', source), local_dir=stage,
                                 cache_dir=stage / 'hub-cache', tqdm_class=Bar)
+                if row.get('remote_file'):
+                    _land_remote_path(stage, target, row['remote_file'])
             finally:
                 file_download.xet_get, file_download.http_get = originals[:2]
                 if originals[2] is not None:
@@ -707,6 +709,7 @@ def download(row, path, plan, progress_callback, headers_for, *, transfer_comple
             parent_check()
         cache.check()
     networking = dict(plan.get('network', {}), resource_check=resource_check)
+    row = model_places.current(networking, row)
     retained_manual=retained_payload(stage_directory('manual',row,path),row)
     if not space_saver and (active.get('source') not in (None,'auto') or retained_manual):
         candidates=network.model_urls(networking,row)
@@ -772,7 +775,51 @@ def _download(row, path, plan, progress_callback, headers_for, *, transfer_compl
     """Downloads one model file. A retained prefix that no source can continue (the server ignores Range, the provider
     has no resume data) does not stop the setup: the prefix is set aside and the file is downloaded once more from the
     start, through the same source choice and the same digest check (the set-aside copies go once the file passes,
-    network.forget_failed). Only when that fresh download pauses too does the setup stop, with the pause's sentence."""
+    network.forget_failed). Only when that fresh download pauses too does the setup stop, with the pause's sentence.
+    When every source of the repository gave nothing, the file is downloaded from the next one that holds it
+    (model_places.after), going on from what is here; with none left, or when what is here cannot be taken along, the
+    last failure stands. A failure of this computer's disk does not go on to another repository."""
+    try:
+        return _download_here(row, path, plan, progress_callback, headers_for, transfer_complete=transfer_complete)
+    except network.LocalFailure:
+        raise
+    except RuntimeError as error:
+        networking = plan.get('network', {})
+        if plan.get('model_downloader') == 'xet':      # asked for by name: no other way is taken
+            raise
+        for other in model_places.after(networking, row):
+            carried = _carry(row, path, plan)
+            if carried is None:
+                raise error
+            if carried['bytes'] == row['bytes'] and path.is_file():
+                return
+            network.event(networking, category=network.model_family(other), file=path.name, action='other-repository',
+                          repo=other['repo'], reason=type(error).__name__, resume_bytes=carried['bytes'])
+            onward = dict(plan, manual_ranges=True) if carried['ranges'] else plan
+            try:
+                return _download_here(other, path, onward, progress_callback, headers_for, transfer_complete=transfer_complete)
+            except network.LocalFailure:
+                raise
+            except RuntimeError as again:
+                error = again
+        raise error
+
+
+def _carry(row, path, plan):
+    """What is here of an unfinished file, put where a download from any repository goes on from it (the bytes are the
+    same, only the address differs): {'ranges', 'bytes'}; None when it cannot be, and then it stays where it is."""
+    if plan.get('disk_mode') == 'extreme':      # one plain prefix, which every source continues
+        return dict(ranges=False, bytes=0)
+    from .transfer_handoff import migrate
+    names = {stage.name.split('-', 1)[1] for stage in _stages(row, path)}
+    try:
+        return migrate(row, path, [(name, None) for name in sorted(names)])
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _download_here(row, path, plan, progress_callback, headers_for, *, transfer_complete=None):
+    """_download from one repository."""
     try:
         return _download_round(row, path, plan, progress_callback, headers_for, transfer_complete=transfer_complete)
     except network.ResumePaused:
@@ -889,7 +936,7 @@ def _download_round(row, path, plan, progress_callback, headers_for, *, transfer
                     unresumable = reason == 'ResumeUnavailable' or (stage / 'model.xet.incomplete').exists()
                     permanent = reason in ('ValueError', 'ModuleNotFoundError', 'ImportError', 'unexpected-transfer-size')
                     if reason in ('PermissionError', 'OSError'):
-                        network.pause_download(networking, name, path, retained, 'local disk or file access failed')
+                        network.pause_download(networking, name, path, retained, 'local disk or file access failed', local=True)
                     if (not resource_failure and not permanent and not (unresumable and retained)
                             and route_index + 1 < len(routes) and attempt + 1 < SAME_SOURCE_ATTEMPTS
                             and (network.connection_failure(reason) or reason in

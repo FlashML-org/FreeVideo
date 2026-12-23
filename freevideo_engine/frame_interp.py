@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import time
 
-from . import processes
+from . import processes, video_threads
 from .paths import data_root
 
 STAGE = 'frame_interp'
@@ -163,7 +163,7 @@ def write(source, target, *, fps, video_options, cuts, between, emit, check):
             video = output.add_stream('libx264', rate=fps)
             video.width, video.height, video.pix_fmt = stream.codec_context.width, stream.codec_context.height, 'yuv420p'
             video.options = dict(video_options)
-            video.codec_context.thread_count = 4
+            video_threads.pin(video, 4)
             audio = output.add_stream_from_template(sound) if sound is not None else None
             packets = sound_reader.demux(sound) if sound is not None else iter(())
             pending = None

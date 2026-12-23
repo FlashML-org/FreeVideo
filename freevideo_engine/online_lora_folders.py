@@ -3,16 +3,17 @@
 prepare() in lora_online_cache names a folder after the digest of its identity
 (model manifest, the code that builds it, every adapter and strength), so each
 new combination, strength or code update leaves another folder. Each holds the
-adapter factors it built and hard links to the model's unchanged groups.
+adapter factors it built and names the folder of its model (model_folder); one an
+earlier version made also holds hard links to, or copies of, the model's files.
 
 A folder is ours only when its name is the digest it was built under, its
 manifest names it, and every file is regular and listed by that manifest.
 Removal takes exactly those files: a link only drops its count, so the model
 it points at is never touched, and unknown files stay.
 
-A folder is stale once nothing can select it again - its model manifest or
-the code that built it has changed - or nobody has used it for a long time.
-Use is recorded as the manifest's modification time.
+The KEPT last used stay, however old; the others go, and so does one nothing can
+select again: its model manifest or the code that built it has changed. Making
+one again takes seconds. Use is recorded as the manifest's modification time.
 """
 import json
 import os
@@ -28,8 +29,13 @@ LORA_FILE = re.compile(r'lora/(root|\d{2})\.(safetensors|partial)')
 ADALN_FILE = re.compile(r'adaln-tables-v2-[0-9a-f]{24}/(identity|producer)\.json|adaln-tables-v2-[0-9a-f]{24}/\d{2}\.(safetensors|json)')
 MARKER = 'manifest.json'
 MARKER_LIMIT = 64 << 20
-IDLE_DAYS = 30
-EXPIRED_IDLE_DAYS = 1
+KEPT = 3
+# Another card's video may still read a folder that is not among the last used: half a day is longer than any video.
+OTHER_CARD_SECONDS = 12 * 3600
+# Two installations may use one model folder, each under a lease the other does not see. What a preparation of the other
+# may still be writing stays an hour; a folder that only names its model, which another version built, half a day. One
+# with the model's own files is of an earlier version: after an hour it goes.
+WRITING_SECONDS = 3600
 REPARSE_POINT = 0x400
 
 
@@ -106,7 +112,7 @@ def owned_files(folder):
                 continue
             if redirected(info) or not stat.S_ISREG(info.st_mode):
                 continue
-            if relative in names or LORA_FILE.fullmatch(relative):
+            if relative in names or LORA_FILE.fullmatch(relative) or ADALN_FILE.fullmatch(relative):
                 found.append(Path(plain(path)))
     return found
 
@@ -137,29 +143,94 @@ def touch(folder):
         pass
 
 
-def stale(folder, current, now=None):
-    """Why this folder can go, or None. current holds the digests a folder built today would carry."""
-    value = manifest(folder)
-    used = last_used(folder)
-    if value is None or used is None:
-        return None
-    idle = ((now if now is not None else time.time()) - used) / 86400
-    identity = value['lora_identity']
-    expired = any(identity.get(key) != digest for key, digest in current.items())
-    if expired and idle >= EXPIRED_IDLE_DAYS:
-        return 'code or model changed'
-    if idle >= IDLE_DAYS:
-        return 'unused for %d days' % IDLE_DAYS
-    return None
+MOVED = ('ctime_ns', 'change_time_ns')
+
+
+def same_file(now, noted):
+    """Whether a file is the one a manifest noted: size, modification time and id as they were. A link made or removed
+    elsewhere, or new permissions, only move its change time (hash_receipt's rule for the LoRA files themselves). Where that
+    cannot be read, and for any other difference, the file is to be hashed."""
+    return now == noted or (isinstance(noted, dict) and now.keys() == noted.keys() and None not in now.values()
+                            and all(noted[key] == now[key] for key in now if key not in MOVED))
 
 
 @plain_errors
-def remove(folder):
-    """Remove one owned folder's files, then its empty directories. Bytes released by files that had no other link."""
+def renew(beside):
+    """Keep what the folders of an earlier version below beside noted about their files true after a file only gained or
+    lost a link. One that names its model (model_folder) is checked by same_file and never written for that: its manifest is
+    part of what a loaded engine and a preview are known by, and both would be made again.
+
+    Folders of an earlier version link the model's files, and removing one changes the change time of all of them. The
+    next video of each other folder then read the whole model again (over 20 GB) to prove it is still the same. Any other
+    difference is left for the check that hashes. Returns how many files were noted anew."""
+    from .model_folder import KEY
+    from .monitoring import save
+    from .storage import fingerprint
+    renewed = 0
+    for folder in listing(beside):
+        value = manifest(folder)
+        stamps = value.get('lora_file_stamps') if value else None
+        if not isinstance(stamps, dict) or KEY in value:
+            continue
+        fresh = {}
+        for name, noted in stamps.items():
+            if not safe_relative(name) or not isinstance(noted, dict):
+                continue
+            try:
+                now = fingerprint(folder / name)
+            except (OSError, ValueError):
+                continue
+            if now != noted and same_file(now, noted):
+                fresh[name] = now
+        if not fresh:
+            continue
+        marker = io_path(folder) / MARKER
+        try:
+            used = marker.stat()
+            save(marker, dict(value, lora_file_stamps=dict(stamps, **fresh)))
+            os.utime(marker, ns=(used.st_atime_ns, used.st_mtime_ns))   # its time is when the folder was last used
+            renewed += len(fresh)
+        except OSError:
+            continue
+    return renewed
+
+
+def stale(folder, current):
+    """Whether nothing can select this folder again. current holds the digests a folder built today would carry."""
+    value = manifest(folder)
+    return value is not None and any(value['lora_identity'].get(key) != digest for key, digest in current.items())
+
+
+@plain_errors
+def abandoned(folder, before):
+    """The files of a folder without a manifest that only a stopped preparation, or a removal that left the time tables
+    an earlier version had saved in it, can have left; [] when it holds anything else or was written after `before`."""
+    folder = io_path(folder)
+    if os.path.lexists(folder / MARKER):
+        return []
+    found, newest = [], folder.lstat().st_mtime
+    for current, directories, files in os.walk(folder, followlinks=False):
+        if any(redirected((Path(current) / name).lstat()) for name in directories):
+            return []
+        for name in files:
+            path = Path(current) / name
+            relative, info = path.relative_to(folder).as_posix(), path.lstat()
+            if (redirected(info) or not stat.S_ISREG(info.st_mode)
+                    or not (LORA_FILE.fullmatch(relative) or ADALN_FILE.fullmatch(relative))):
+                return []
+            found.append(Path(plain(path)))
+            newest = max(newest, info.st_mtime)
+    return found if newest <= before else []
+
+
+@plain_errors
+def remove(folder, files=None):
+    """Remove one owned folder's files (or the given ones), then its empty directories. Bytes released by files that had
+    no other link."""
     folder = io_path(folder)
     freed, left = 0, False
     # The manifest is what makes the folder ours, so it goes last, and only when every other file went.
-    for path in sorted(owned_files(folder), key=lambda p: p.relative_to(Path(plain(folder))).as_posix() == MARKER):
+    for path in sorted(owned_files(folder) if files is None else files, key=lambda p: p.relative_to(Path(plain(folder))).as_posix() == MARKER):
         if path.name == MARKER and path.parent == Path(plain(folder)) and left:
             continue
         try:
@@ -177,14 +248,62 @@ def remove(folder):
     return freed
 
 
+def lately(environ=os.environ):
+    """Seconds since its last use in which a folder stays whatever the count: 0, or OTHER_CARD_SECONDS where several cards
+    make videos, each under a lease of its own."""
+    from .paths import data_root
+    own = Path(environ.get('FREEVIDEO_LOCK_PATH') or data_root() / 'engine.lock')
+    try:
+        others = any(path != own for path in own.parent.glob('engine*-gpu-*.lock'))
+    except OSError:
+        others = True
+    return OTHER_CARD_SECONDS if others or '-gpu-' in own.name else 0
+
+
 @plain_errors
-def prune(beside, current, keep=None, now=None):
-    """Remove stale folders beside a prepared model, except keep. Returns (folder, reason, bytes) rows."""
-    removed = []
+def prune(beside, current, keep=None, now=None, spare=None):
+    """Remove the folders beside a prepared model that nothing can select again and all but the KEPT last used, never
+    keep. Under the lease of the engine. Returns (folder, reason, bytes) rows."""
+    from . import model_folder
+    now = time.time() if now is None else now
+    spare = lately() if spare is None else spare
+    keep = None if keep is None else plain(Path(keep))
+    removed, usable = [], []
     for folder in listing(beside):
-        if keep is not None and Path(plain(folder)) == Path(plain(keep)):
-            continue
-        reason = stale(folder, current, now)
-        if reason:
-            removed.append((plain(folder), reason, remove(folder)))
+        used, name = last_used(folder), plain(folder)
+        if name == keep:
+            usable.append((float('inf'), name))
+        elif used is None:
+            if left := abandoned(folder, now - max(spare, WRITING_SECONDS)):
+                removed.append((name, 'left without a manifest', remove(folder, left)))
+        elif stale(folder, current):
+            if now - used >= max(spare, OTHER_CARD_SECONDS if model_folder.KEY in manifest(folder) else WRITING_SECONDS):
+                removed.append((name, 'code or model changed', remove(folder)))
+        elif manifest(folder) is not None:
+            usable.append((used, name))
+    for used, name in sorted(usable, reverse=True)[KEPT:]:
+        if now - used >= spare:
+            removed.append((name, 'not among the last %d used' % KEPT, remove(name)))
     return removed
+
+
+def builders(cache):
+    """The digests a folder built today for this model carries."""
+    from .media_request import digest
+    here = Path(__file__)
+    return dict(source_manifest_sha256=digest(io_path(cache) / MARKER),
+                implementation_sha256=digest(here.with_name('lora_online_cache.py')),
+                index_sha256=digest(here.with_name('lora_cache.py')), names_sha256=digest(here.with_name('lora_names.py')))
+
+
+def tidy(cache, keep=None):
+    """prune beside this model, as rows for the log; never an error. Also where no LoRA is used: one who never uses one
+    again would otherwise keep the copies of the model an earlier version made on a disk without hard links."""
+    try:
+        beside = Path(cache).resolve().parent
+        if not listing(beside):
+            return []
+        return [dict(event='lora_folder_removed', folder=Path(folder).name, reason=reason, bytes=freed)
+                for folder, reason, freed in prune(beside, builders(cache), keep=keep)]
+    except (OSError, ValueError):
+        return []

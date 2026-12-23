@@ -14,7 +14,7 @@ import time
 import uuid
 
 from .long_paths import io_path
-from . import monitoring
+from . import monitoring, shared_file
 
 NAME = 'jobs-journal.json'
 LIMIT = 200
@@ -56,11 +56,16 @@ def clean(row):
     return out if 'id' in out else None
 
 
-def _rows(root):
+def _rows(root, *, shown=False):
+    """The rows. shown: only to be shown, so one that cannot be read now is an empty list; what is written back raises instead."""
     path = io_path(root / NAME)
     try:
-        value = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
-    except (OSError, ValueError):
+        value = json.loads(shared_file.read_text(path, tries=1 if shown else shared_file.TRIES)) if path.is_file() else {}
+    except (FileNotFoundError, ValueError):
+        return []
+    except OSError:
+        if not shown:
+            raise
         return []
     rows = value.get('jobs') if isinstance(value, dict) else None
     return [row for row in map(clean, rows) if row] if isinstance(rows, list) else []
@@ -108,7 +113,7 @@ def read(*, root):
     """The recorded jobs, oldest first; an unreadable file gives an empty list."""
     with _LOCK:
         _sweep(root)
-        return _recent(_rows(root), time.time())
+        return _recent(_rows(root, shown=True), time.time())
 
 
 def append(row, *, root):

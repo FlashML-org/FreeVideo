@@ -8,6 +8,8 @@ import threading
 from . import comfy_bridge
 
 PREFETCH_DELAY = 15.
+# How often a page that opened before its engine looks whether a video model is installed.
+INSTALL_POLL = 15.
 
 
 def busy():
@@ -60,6 +62,34 @@ def begin():
             logging.info('[FreeVideo] %s not started: %s', work.__name__, type(error).__name__)
 
 
+def video_ready():
+    """Whether this installation can make a video: its engine and a video model are there."""
+    try:
+        return comfy_bridge.installation()[1].get('video_model') is not False
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def follow(wait=None):
+    """Begin, and on a new installation compile once more when it can make a video.
+
+    There the page opens before the engine and the video model are installed, so begin() finds nothing to compile
+    with, and the first video would compile all its kernels itself. A video already asked for by then closed the
+    session's compile, and COMPILE.start does nothing. The files need no reading ahead: they were just written.
+    """
+    ready = video_ready()
+    begin()
+    if ready:
+        return
+    wait = wait or threading.Event().wait
+    while not video_ready():
+        wait(INSTALL_POLL)
+    try:
+        background_compile()
+    except (ImportError, OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+        logging.info('[FreeVideo] background_compile not started: %s', type(error).__name__)
+
+
 async def started(app):
     # Reading what is owed takes a moment on a slow disk: never on the page's own thread.
-    threading.Thread(target=begin, name='FreeVideo startup work', daemon=True).start()
+    threading.Thread(target=follow, name='FreeVideo startup work', daemon=True).start()

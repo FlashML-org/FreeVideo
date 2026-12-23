@@ -614,6 +614,15 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
                               'Cached encoder receipts do not describe this request’s peak.'),
             bridge={k:bridge[k] for k in ('status', 'error', 'bridge_seconds', 'bridge_wall_seconds', 'sampling_cache_install', 'encoder_prewarm', 'traceback', 'busy_lock') if k in bridge},
             collection_notes=notes, log_tails={})
+        try:
+            # What the Generation speed page says of this run, so a reader starts from it and can see a wrong one.
+            from .comfy_bridge import installation_root
+            from .speed_compare import conclusion
+            speed = conclusion(installation_root(), engine_output)
+        except Exception:
+            speed = None
+        if speed:
+            payload['speed'] = speed
         stalled = agent_video_stalls(bridge.get('agent_generation_jobs') or
                                      agent_poll.get('agent_generation_jobs'))
         if stalled:
@@ -666,7 +675,7 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
             summary['findings'].append(dict(kind='measured',
                 message='This request continued from a preview, an earlier request of %.0f s. The preview\'s encoding, '
                         'load, first pass and decode are reported under preview_request and are not counted here.' % seconds,
-                message_zh='本次请求从预览继续，预览是之前的一次请求（%.0f 秒）。预览的编码、加载、第一遍和解码单独列在'
+                message_zh='本次请求从预览继续，预览是之前的一次请求（%.0f 秒）。预览的编码、加载、一采和解码单独列在'
                            '“预览阶段（之前的请求）”（preview_request），不计入本次用时。' % seconds))
         rewrite = read_json('prompt-rewrite', output.parent / 'prompt-rewrite.json')
         if rewrite.get('schema') == 'freevideo.prompt-vlm':

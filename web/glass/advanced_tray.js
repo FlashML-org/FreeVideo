@@ -118,7 +118,7 @@ function markSeed(tray, fields) {
 function markSteps(tray, fields, warning) {
     const section = group(tray, 'steps', 'Sampling steps', '采样步数');
     fields.classList.add('fv-at-rows'); fields.style.marginTop = '';
-    const names = [say(tray, 'First-pass steps', '第一遍步数'), say(tray, 'Second-pass steps', '第二遍步数')];
+    const names = [say(tray, 'First-pass steps', '一采步数'), say(tray, 'Second-pass steps', '二采步数')];
     const caution = say(tray, 'Changing steps may lower quality.', '改步数可能降低质量。');
     for (const [index, label] of [...fields.querySelectorAll(':scope > label.fv-field')].entries()) {
         row(label); const input = label.querySelector('input'); stepper(tray, input);

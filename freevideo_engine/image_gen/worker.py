@@ -13,6 +13,7 @@ import time
 from . import LINE_LIMIT, keep
 from .failure import Context, classify_exception, exception_details, host_memory_shortage, safe_plan
 from .step_preview import LIMIT as PREVIEW_LIMIT
+from ..picture_open import open_picture
 
 
 class Inbox:
@@ -96,10 +97,9 @@ def _upright(image):
 def load_references(stack, paths, *, edited_first=False):
     """The reference pictures as the model reads them: upright, RGB, transparency on white. With edited_first (a mask
     is drawn on the first one) that picture keeps its stored pixels, which the mask and the requested size are in."""
-    from PIL import Image
     references = []
     for index, path in enumerate(paths):
-        image = stack.enter_context(Image.open(path))
+        image = stack.enter_context(open_picture(path))
         references.append(_flatten(image if edited_first and index == 0 else _upright(image)))
     return references
 
@@ -373,7 +373,6 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
             context = Context('generate', value)
             result = None
             try:
-                from PIL import Image
                 from . import region_edit
                 with ExitStack() as stack, redirect_stdout(sys.stderr):
                     if inbox.cancel.is_set():
@@ -401,7 +400,7 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                     references = load_references(stack, value.get('images', []), edited_first=bool(value.get('mask')))
                     region = {}
                     if value.get('mask'):
-                        region['edit_mask'] = stack.enter_context(Image.open(value['mask']))
+                        region['edit_mask'] = stack.enter_context(open_picture(value['mask']))
                         region['edit_mask'].load()
                         region['edit_mask'] = region_edit.fit_mask(region['edit_mask'], references[0].size)
                     loras = value.get('loras') or None

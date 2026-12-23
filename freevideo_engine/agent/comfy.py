@@ -10,6 +10,7 @@ import uuid
 from . import spec as specs
 from .jobs import JobError
 from .. import comfy_queue
+from ..picture_open import open_picture
 
 
 class Request:
@@ -420,13 +421,13 @@ class ComfyPort:
     def edit(self, source, recipe, out, target=None):
         """Render a recipe (or an editor document) of the input file `source`; keep the document beside it."""
         from . import edit
-        from PIL import Image, ImageOps
+        from PIL import ImageOps
         resolve = lambda name: self.input_path(name)
         try:
             if recipe.get('version') == 2 and 'layers' in recipe:
                 doc = recipe
             else:
-                with Image.open(resolve(source)) as image:
+                with open_picture(resolve(source)) as image:
                     size = ImageOps.exif_transpose(image).size
                 doc = edit.compile_recipe(recipe, source=source, source_size=size, target=target, resolve=resolve)
             made = edit.save(doc, resolve, out)
@@ -459,8 +460,13 @@ def run_error(port, text, run):
         engine = _read(run.with_suffix('.engine.json'))
         if report.get('resource_error'):
             details = report['resource_error'] if isinstance(report['resource_error'], dict) else {}
-            error.update(code='insufficient_memory', retryable=False,
-                         alternatives=(details.get('details') or details).get('alternatives') or [])
+            details = details.get('details') or details
+            error.update(code='insufficient_memory', retryable=False, alternatives=details.get('alternatives') or [])
+            # Sizes named for want of system memory alone (refused before the start, or stopped because paging slowed
+            # it); without either they are the graphics memory's.
+            short = details.get('ram_requirement') if details.get('insufficient') == ['ram'] else None
+            if short in ('host_staging', 'paging_stop'):
+                error['system_memory' if short == 'host_staging' else 'paging_stop'] = True
         failure = engine.get('failure') or {}
         if failure.get('kind') in ('gpu_oom', 'ram_pressure'):
             error.update(code='out_of_memory', retryable=True)

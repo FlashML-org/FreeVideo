@@ -42,8 +42,9 @@ export function aboutTime(seconds, t) {
     return t('About {hours} h', '约 {hours} 小时', { hours });
 }
 
-// Send material facts only. An incomplete reference list uses the server's
-// documented task fallback, rather than pretending the known subset is all of it.
+// Send material facts only. A reference whose size or length the page does not know (a library picture or voice
+// clip carries none) goes as an unsized row: the server counts the largest one the canvas allows, so the time
+// follows the number of references and never falls short.
 export function capabilityContext(node, state) {
     if (linked(node, 'conditioning') || linked(node, 'width') || linked(node, 'height')
             || ['base_steps', 'refine_steps', 'two_pass', 'step_cache', 'upscale_factor'].some(name => linked(node, name))) return null;
@@ -51,12 +52,14 @@ export function capabilityContext(node, state) {
     try { items = referenceItems(node); assets = JSON.parse(value(upstream(node, 'media'), 'assets') || '[]'); }
     catch { return null; }
     const refs = items.filter(r => !r.role), first = items.some(r => r.role === 'first'), last = items.some(r => r.role === 'last');
+    const known = row => row.kind === 'audio' ? positive(row.seconds)
+        : [row.width, row.height].every(n => Number.isInteger(n) && n > 0 && n <= 65536) && (row.kind === 'image' || positive(row.seconds));
     const rows = refs.map(item => {
         const source = assets[item.assetIndex] || {}, row = {kind: item.kind};
         if (item.kind !== 'audio') { row.width = source.width; row.height = source.height; }
         if (item.kind !== 'image') row.seconds = source.seconds;
         if (item.kind === 'video' && item.sound !== false && positive(source.audio_seconds)) row.audio_seconds = source.audio_seconds;
-        return row;
+        return known(row) ? row : {kind: item.kind, unsized: true};
     });
     const audio = refs.some((r, i) => r.kind === 'audio' || positive(rows[i].audio_seconds));
     let visual = refs.some(r => r.kind !== 'audio');
@@ -84,9 +87,7 @@ export function capabilityContext(node, state) {
     const query = new URLSearchParams({task, adapters: adapters ? '1' : '0'});
     if (state.custom) { query.set('width', value(node, 'width')); query.set('height', value(node, 'height')); }
     else { if (!positive(state.ratio)) return null; query.set('aspect', `${state.ratio}:1`); }
-    const complete = rows.length && rows.every(r => r.guide || (r.kind === 'audio' || [r.width, r.height].every(n => Number.isInteger(n) && n > 0 && n <= 65536))
-        && (r.kind === 'image' || positive(r.seconds)));
-    if (complete) query.set('references', JSON.stringify(rows));
+    if (rows.length) query.set('references', JSON.stringify(rows));
     return query.toString();
 }
 

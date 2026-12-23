@@ -195,7 +195,10 @@ class Feed:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self.path.with_name(self.path.name + '.' + uuid.uuid4().hex[:8] + '.tmp')
-            temporary.write_text(json.dumps(value), encoding='utf-8')
+            with temporary.open('w', encoding='utf-8') as stream:
+                stream.write(json.dumps(value))
+                stream.flush()
+                os.fsync(stream.fileno())
             os.replace(temporary, self.path)
         except OSError:
             # The pause still holds in this process; only a restart would forget it.

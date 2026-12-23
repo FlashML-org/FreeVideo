@@ -14,11 +14,13 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import traceback
 
+from . import shared_file
 from .keep_awake import work
 from .locking import runtime_lock
 from .long_paths import io_path
-from .model_store import Cancelled, Paused, Store
+from .model_store import Cancelled, ModelError, Paused, Store
 
 IDLE_SECONDS = 30
 STOP_FILE = 'model-downloader.stop'
@@ -36,6 +38,7 @@ def stop_asked(folder):
     except OSError:
         return False
 REPORT_SECONDS = 0.5
+END_TRIES = 10          # 28 seconds in all
 LOG_BYTES = 1 << 20
 
 
@@ -59,39 +62,61 @@ def _speed(samples, done, now):
     return max(0, (done - first) / (now - start)) if now > start else 0
 
 
+def _end(store, row_id, *how, fetched=None):
+    """How a run ended, written down. Progress is written again in a moment, an end is not: it is worth more patience than
+    one write has (shared_file), END_TRIES times that. Refused after all, or for another reason, it is raised."""
+    for left in reversed(range(END_TRIES)):
+        try:
+            return store.finish(row_id, *how, fetched=fetched)
+        except PermissionError:
+            if not left or not shared_file.windows():
+                raise
+
+
 def run_one(store, row_id, clock=time.monotonic):
     """Run one claimed row to its end and record how it ended."""
     provider = next((p for p in store.providers.values() if any(r['id'] == row_id for r in p.rows())), None)
     if provider is None:
-        return store.finish(row_id, 'failed', 'unknown_model')
-    samples, last = [], [0.0, None]
+        return _end(store, row_id, 'failed', 'unknown_model')
+    samples, last, refused, fetched, asked = [], [0.0, None], [], None, []
 
     def check():
-        if stop_asked(store.folder):
-            raise Stopping()
-        stop = store.stopped(row_id)
+        stop = Stopping() if stop_asked(store.folder) else store.stopped(row_id)
         if stop is not None:
+            asked[:] = [stop]
             raise stop
 
     def progress(done, total, reason=None, more=None):
-        now = clock()
+        nonlocal fetched
+        now, fetched = clock(), (done, total)
         if now - last[0] >= REPORT_SECONDS or done >= total or reason != last[1]:
             last[0], last[1] = now, reason
-            store.report(row_id, done, total, 0 if reason else _speed(samples, done, now), reason, more)
+            try:
+                store.report(row_id, done, total, 0 if reason else _speed(samples, done, now), reason, more)
+            except OSError as error:
+                # Only how far it is could not be written: the download goes on, and the next look writes it again. Where nothing
+                # can be written at all, the end cannot either, and that is not passed over (finish).
+                if not refused:
+                    print('The progress of %s could not be saved: %s' % (row_id, error), file=sys.stderr)
+                refused.append(now)
 
     # A provider that waits for a generation asks whether the user wants it to go on.
     check.anyway = lambda: store.goes_on(row_id)
     try:
         provider.run(row_id, progress, check)
-    except Stopping:
-        return store.requeue(row_id)
-    except Paused:
-        return store.finish(row_id, 'paused')
-    except Cancelled:
-        return store.finish(row_id, 'absent')
     except Exception as error:
-        return store.finish(row_id, 'failed', getattr(error, 'reason', None) or 'failed', getattr(error, 'more', None))
-    return store.finish(row_id, 'ready')
+        # Most packs turn whatever ends them into an error of their own: what check() raised says whether it was asked for.
+        ended = asked[0] if asked else error
+        if isinstance(ended, Stopping):
+            return store.requeue(row_id)
+        if isinstance(ended, Paused):
+            return _end(store, row_id, 'paused', fetched=fetched)
+        if isinstance(ended, Cancelled):
+            return _end(store, row_id, 'absent')
+        if not isinstance(error, ModelError):
+            traceback.print_exc()               # into the downloader's log
+        return _end(store, row_id, 'failed', *provider.failed(row_id, error), fetched=fetched)
+    return _end(store, row_id, 'ready', fetched=fetched)
 
 
 def serve(store, *, idle=IDLE_SECONDS, sleep=time.sleep, clock=time.monotonic):

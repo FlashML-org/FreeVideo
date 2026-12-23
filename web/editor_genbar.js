@@ -38,7 +38,7 @@ export const startingText = (s, t) => {
 // Provisional copy keys; decode/save sentences follow Studio's stage vocabulary.
 export const CLIP_FINALIZATION_COPY = {
     prepareDecode: ['Preparing video output', '正在准备输出视频'],
-    loadDecoder: ['Loading the video decoder', '正在载入视频解码器'],
+    loadDecoder: ['Loading the video decoder', '正在加载视频解码器'],
     decodeVideo: ['Rendering the video', '正在输出视频'],
     decodeAudio: ['Rendering the audio', '正在输出音频'],
     saveVideo: ['Saving the video', '正在保存视频'],
@@ -121,8 +121,8 @@ export function createEditorGenbar(host, {state, t, actions, text = ''}) {
     let stopPass = null, stopEffort = null;
     if (passMenu) {
         const toggle = el('summary'); toggle.setAttribute('aria-label', t('Sampling', '采样')); toggle.append(el('span', 'fv-chevron'));
-        tip(toggle, {name: t('Sampling', '采样'), use: t('Quality level and the second pass choice for this part', '这一段的质量档位和第二遍')});
-        const panel = el('div', 'fv-ed-pass-menu'); twoPassTitle = el('strong', 'fv-ed-pass-sub', t('Second pass', '第二遍'));
+        tip(toggle, {name: t('Sampling', '采样'), use: t('Quality level and the second pass choice for this part', '这一段的质量档位和二采')});
+        const panel = el('div', 'fv-ed-pass-menu'); twoPassTitle = el('strong', 'fv-ed-pass-sub', t('Second pass', '二采'));
         panel.append(el('strong', null, t('Sampling', '采样')), ...(effortControl ? [effortControl.element, twoPassTitle] : []), passControl.element);
         passMenu.append(toggle, panel); passMenu.hidden = true; generate.after(passMenu);
         stopPass = actions.onPass?.(() => render()) || null;

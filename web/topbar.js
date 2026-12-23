@@ -337,7 +337,7 @@ function jobTitle(row, t) {
 // The row's tip: the whole text when the line left the first shot's label out, else the line's start, as before.
 const jobTip = (row, t) => row.source !== 'agent' && fullTip(jobText(row)) || jobTitle(row, t).slice(0, 40);
 function jobLine(row, t) {
-    if (row.status === 'queued' || row.status === 'submitting') return row.position > 0 ? t('Waiting, {position} ahead', '排队中，前面 {position} 个', { position: row.position }) : t('Waiting', '排队中');
+    if (row.status === 'queued' || row.status === 'submitting') return row.position > 0 ? t('Waiting, {position} ahead', '排队中，前面还有 {position} 个', { position: row.position }) : t('Waiting', '排队中');
     if (row.status === 'cancelling') return t('Stopping', '正在停止');
     if (row.status === 'running') {
         const percent = Math.round(100 * (Number(row.percent) || 0));
@@ -354,7 +354,7 @@ function jobFigures(row, t) {
         const percent = Math.round(100 * (Number(row.percent) || 0));
         return [`${percent}%`, Number.isFinite(row.eta_seconds) && row.eta_seconds > 0 ? SECONDS(t, row.eta_seconds) : ''].filter(Boolean).join(' · ');
     }
-    if (row.status === 'queued' || row.status === 'submitting') return row.position > 0 ? t('{position} ahead', '前面 {position} 个', { position: row.position }) : t('Waiting', '排队中');
+    if (row.status === 'queued' || row.status === 'submitting') return row.position > 0 ? t('{position} ahead', '前面还有 {position} 个', { position: row.position }) : t('Waiting', '排队中');
     if (row.status === 'cancelling') return t('Stopping', '正在停止');
     if (row.status === 'done') return t('Finished', '已完成');
     if (row.status === 'cancelled') return t('Stopped', '已停止');

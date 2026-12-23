@@ -20,6 +20,7 @@ import uuid
 
 from .comfy_library import _video, _report
 from .keep_awake import awake_for
+from .picture_open import open_picture
 
 
 def saved_graph(path):
@@ -90,12 +91,11 @@ def first_frame(root, identity):
 
 def layout(data):
     """Bound dimensions, decoded bytes and media placement before encoding."""
-    from PIL import Image
     value = data.get('template')
     if not isinstance(value, str) or len(value) > 3 * 1024 * 1024:
         raise ValueError('Invalid sharing frame')
     encoded = base64.b64decode(value, validate=True)
-    with Image.open(io.BytesIO(encoded)) as image:
+    with open_picture(io.BytesIO(encoded)) as image:
         width, height = image.size
         if image.format != 'PNG' or not (320 <= width <= 1920 and 320 <= height <= 2400
                                         and width * height <= 4_000_000 and width % 2 == height % 2 == 0):
@@ -144,8 +144,10 @@ def video_export(root, identity, data, stop):
                 raise ValueError('Unsupported video frame rate')
             video = writer.add_stream('libx264', rate=rate)
             video.width, video.height = template.size
-            video.pix_fmt = 'yuv420p'; video.codec_context.thread_count = 2
+            video.pix_fmt = 'yuv420p'
             video.options = {'crf': '18', 'preset': 'fast'}
+            from . import video_threads
+            video_threads.pin(video, 2)
             audio_source = next(iter(reader.streams.audio), None)
             audio = writer.add_stream_from_template(audio_source) if audio_source else None
             streams = [source] + ([audio_source] if audio_source else [])

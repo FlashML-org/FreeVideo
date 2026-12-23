@@ -151,12 +151,15 @@ class Events:
 
 def own_files(root, files):
     """./setup.sh keeps works, uploads and settings in <engine>/FreeVideo-files (in <engine>/ComfyUI when that version
-    installed a ComfyUI): that folder is the engine's own."""
-    from .installed_files import FOLDER
-    root, files = io_path(root), io_path(files)
-    if files == root / FOLDER:
+    installed a ComfyUI): that folder is the engine's own. So is the one the installation's own record names: FreeVideo
+    already runs on it, and refusing it here would only stop its updates and repairs."""
+    from .installed_files import FOLDER, recorded
+    if io_path(files) == io_path(root) / FOLDER:
         return True
-    return files == root / 'ComfyUI' and (files / '.freevideo-comfy-source.json').is_file()
+    if io_path(files) == io_path(root) / 'ComfyUI' and (io_path(files) / '.freevideo-comfy-source.json').is_file():
+        return True
+    found = recorded(root)
+    return found is not None and io_path(found['files']) == io_path(files)
 
 
 class Setup:
@@ -168,6 +171,7 @@ class Setup:
         self.logs = self.source / '.freevideo' / 'comfy-setup'
         self.runner = runner_factory(self.source, self.events, self.logs)
         self.state = {'status': 'idle'}
+        self.read_error = None, False
         self.plan = self.selection = None
         self.token = secrets.token_urlsafe(32)
         from .download_settings import Probe
@@ -328,7 +332,7 @@ class Setup:
         windows_names.check(value)
         root = resolved(Path(value).expanduser())
         host = resolved(self.folder_paths.base_path)
-        if root == Path(root.anchor) or root == host or (root in host.parents and not own_files(root, host)):
+        if root == Path(root.anchor) or ((root == host or root in host.parents) and not own_files(root, host)):
             raise ValueError('Use a dedicated FreeVideo folder, not the folder of your works or its parent')
         prefix = resolved(sys.prefix)
         # Refuse to pip into the interpreter that is running, and nothing more.
@@ -542,7 +546,17 @@ class Setup:
                         self.state['ready'] = True
                     except (OSError, ValueError) as error:
                         self.state.update(status='failed', error=plain_text(error))
-        return dict(self.state, **self.events.snapshot(), busy=self.runner.busy)
+        return dict(self.state, **self.events.snapshot(), busy=self.runner.busy, interrupted=self._interrupted())
+
+    def _interrupted(self):
+        """Whether the failure on show is only a broken download; read from the error's text once, as the page asks often."""
+        error = self.state.get('error') if self.state.get('status') == 'failed' else None
+        if not error:
+            return False
+        if self.read_error[0] != error:
+            from .failure_details import download_interrupted
+            self.read_error = error, download_interrupted(error)
+        return self.read_error[1]
 
 
 def register():

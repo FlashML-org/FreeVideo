@@ -5,7 +5,8 @@ plays it from /view: a file under ComfyUI's output or input folder. A card with 
 failed or running one, a text card, an import that has only a preview) is left out and named with its reason.
 
 The files go in the order they sit on the canvas, top to bottom and then left to right, named "{nn} {title}.{ext}",
-with manifest.json saying what each one is. The zip is written while it is sent (stored, not compressed: video and
+with manifest.json saying what each one is. An export leaves this machine, so like every download it has no prompt in
+it: the manifest names none, and a video that carries its prompt and workflow goes as a copy without them. The zip is written while it is sent (stored, not compressed: video and
 pictures are compressed already), never whole in memory, so an export holds any number of cards and bytes.
 An export names cards, or particular versions of them (item 14's review: several versions of one card); several
 versions of one card are told apart by the version after the title, and a version's review mark (its `flag` in the
@@ -14,8 +15,11 @@ document) goes in the manifest.
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
+import logging
+import os
 from pathlib import Path
 import re
 import threading
@@ -160,11 +164,9 @@ def manifest(canvas, title, entries, skipped, document, *, now=None):
     files = []
     for entry in entries:
         card, view = table[entry['card']], entry['view']
-        settings = card.get('settings') or {}
         files.append({key: value for key, value in dict(
             file=entry['file'], card=entry['card'], title=entry['title'] or None, type=card.get('type'),
-            version=entry['version'], ref=entry['ref'], flag=entry.get('flag'), prompt=settings.get('prompt') or None,
-            seconds=view.get('seconds'), width=view.get('width'), height=view.get('height'), bytes=entry['bytes']).items()
+            version=entry['version'], ref=entry['ref'], flag=entry.get('flag'), seconds=view.get('seconds'), width=view.get('width'), height=view.get('height'), bytes=entry['bytes']).items()
             if value is not None})
     when = (now or datetime.now(timezone.utc)).isoformat(timespec='seconds')
     return dict(format='freevideo.canvas.export', version=1, canvas=canvas, title=title, exported_at=when, files=files,
@@ -197,24 +199,56 @@ class _Pipe:
         return False
 
 
+@contextmanager
+def without_prompt(path):
+    """The file to send for `path`: itself, or a copy without the prompt and workflow, deleted afterwards."""
+    from .comfy_metadata import carries_graph, stripped_copy
+    if path.suffix.lower() != '.mp4' or not carries_graph(path):
+        yield path
+        return
+    copy = path.with_name('.download-' + os.urandom(16).hex() + '.mp4')
+    try:
+        yield stripped_copy(path, copy)
+    finally:
+        copy.unlink(missing_ok=True)
+
+
 def write_zip(entries, info, send, *, stopped=lambda: False):
     """Write the export to `send(bytes)`: the files in order, then manifest.json. `stopped()` ends it early (the page
-    went away)."""
+    went away). A video whose copy without the prompt cannot be made is left out and named in the manifest."""
     pipe = _Pipe(send)
+    sizes, left = {}, []
     with zipfile.ZipFile(pipe, 'w', compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
         for entry in entries:
             if stopped():
                 return
             member = zipfile.ZipInfo(entry['file'], date_time=_stamp(entry['path']))
             member.compress_type = zipfile.ZIP_STORED
-            with open(entry['path'], 'rb') as source, archive.open(member, 'w', force_zip64=True) as target:
-                while True:
-                    block = source.read(CHUNK)
-                    if not block or stopped():
-                        break
-                    target.write(block)
-        archive.writestr('manifest.json', json.dumps(info, ensure_ascii=False, indent=2))
+            started = False
+            try:
+                with without_prompt(entry['path']) as path:
+                    started = True
+                    with open(path, 'rb') as source, archive.open(member, 'w', force_zip64=True) as target:
+                        while True:
+                            block = source.read(CHUNK)
+                            if not block or stopped():
+                                break
+                            target.write(block)
+                        sizes[entry['file']] = source.tell()
+            except Exception:
+                if started or not entry['path'].is_file():
+                    raise
+                logging.getLogger(__name__).warning('[FreeVideo] A video was left out of a canvas export: no copy without its prompt.', exc_info=True)
+                left.append(entry)
+        archive.writestr('manifest.json', json.dumps(_as_sent(info, sizes, left), ensure_ascii=False, indent=2))
     pipe.flush()
+
+
+def _as_sent(info, sizes, left):
+    """The manifest of what went in: the bytes sent, and the files left out while sending with their reason."""
+    names = {entry['file'] for entry in left}
+    return dict(info, files=[dict(f, bytes=sizes.get(f['file'], f['bytes'])) for f in info.get('files', ()) if f['file'] not in names],
+                skipped=[*info.get('skipped', ()), *(dict(card=e['card'], version=e['version'], reason='no_copy') for e in left)])
 
 
 def _stamp(path):

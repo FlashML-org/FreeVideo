@@ -1,7 +1,7 @@
 """White-model scenes: the Agent writes the scene, the user's page renders it, the video joins the library.
 
 The video is a rough stand-in for the real shot (boxes, camera, motion). A confirmed one is then used as a
-reference video that only guides the first steps (early_steps), so the final video keeps its layout and motion."""
+reference video that only guides the first steps (early_steps), so the final video keeps its layout and camera."""
 import json
 import os
 import secrets
@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import media
 from .jobs import JobError
+from .. import shared_file
 
 ID = r'^wb[0-9a-f]{10}$'
 MAX_CODE = 64 * 1024
@@ -79,7 +80,7 @@ class Whitebox:
         path = self.directory / (record['id'] + '.json')
         temporary = path.with_name(path.name + '.tmp')
         temporary.write_text(json.dumps(record, ensure_ascii=False), encoding='utf-8')
-        os.replace(temporary, path)
+        shared_file.replace(temporary, path)
         stale = sorted(self.records.values(), key=lambda r: r['created_at'])[:-KEPT]
         for old in stale:
             self.records.pop(old['id'], None)

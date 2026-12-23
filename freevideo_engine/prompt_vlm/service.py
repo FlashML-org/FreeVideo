@@ -18,6 +18,8 @@ from ..disk_space import ran_out
 # How long a rewrite that does not fit waits for other programs to free the
 # GPU (the page names them) before it fails; the user can cancel meanwhile.
 GPU_WAIT_SECONDS = 300
+# For the memory of what was let go to come back (Windows returns it a moment after the exit): at most, and without any more of it.
+RAM_WAIT_SECONDS, RAM_QUIET_SECONDS = 20, 4
 # Graphics memory left unplanned for the one run that follows a run that was placed and still ran out.
 EXTRA_VRAM_RESERVE = 2**30
 
@@ -547,7 +549,7 @@ class Service:
             # `context` (a request past the input limit) holds whole numbers only.
             report = {key: item for key, item in self.state.items()
                       if key in ('phase', 'error', 'exception', 'error_details', 'oom_source', 'timings', 'diagnostics',
-                                 'resources', 'cleanup', 'worker_returncode', 'output_rejection', 'context', 'gpu_wait',
+                                 'resources', 'cleanup', 'worker_returncode', 'output_rejection', 'context', 'gpu_wait', 'ram_wait',
                                  'check_counts')}
             try:
                 spec = assets.catalog()
@@ -593,7 +595,7 @@ class Service:
         waited = dict(waits=0, seconds=0., freed=0)
         extra_reserve = 0
         self.release_readings = None
-        exclusive = False
+        exclusive = room_made = False
         while True:
             # A claimed idle worker has no inherited lease. Keep the parent's lease
             # through bounded cleanup, including failures before request submission.
@@ -608,6 +610,11 @@ class Service:
                     session.close()
                     self.active_worker = None
                     self.process = None
+            if self.state.get('phase') == 'failed' and self.state.get('error') == 'ram_space' and not room_made:
+                room_made = True
+                if self.make_ram():
+                    continue
+                return
             if self.state.get('phase') != 'failed' or self.state.get('error') != 'out_of_memory':
                 if exclusive and self.state.get('phase') != 'failed':
                     from ..oom_guard import record
@@ -658,6 +665,42 @@ class Service:
                 for key in ('error', 'exception', 'error_details', 'oom_source', 'gpu_holders', 'gpu_short_bytes'):
                     self.state.pop(key, None)
                 self.state['phase'] = 'loading'
+
+    def make_ram(self):
+        """The model found too little system memory: end what is idle, the video worker's own process included, and wait for
+        that memory to come back. True when the model may be tried again, the state cleared for it; else the state holds the
+        failure."""
+        from ..tasks import engine_executor
+        from .worker import available_memory
+        with self.mutex:
+            failed = {key: self.state.pop(key) for key in ('error', 'exception', 'error_details') if key in self.state}
+            self.state['phase'] = 'loading'      # the page goes on waiting meanwhile
+        stats = self.state.get('diagnostics') or {}
+        needed, found = stats.get('ram_required_bytes'), stats.get('ram_available_bytes')
+        released, since, free = False, time.monotonic(), None
+        try:
+            if type(needed) is int and self.give_card():
+                released = bool(engine_executor.release_idle('prompt_model_memory')['released'])      # on every card
+                if type(found) is int:      # a model read whole is measured after its imports: this process still sees that memory as free
+                    needed += max(0, (stats.get('available_memory_at_start_bytes') or 0) - found)
+                most, gained = 0, since
+                while (free := available_memory()) < needed:
+                    now = time.monotonic()
+                    if free > most + 2**26:
+                        most, gained = free, now
+                    if now - since >= RAM_WAIT_SECONDS or now - gained >= RAM_QUIET_SECONDS:
+                        break
+                    self.check()
+                    self.stop.wait(.5)
+        except InterruptedError:
+            raise
+        except Exception:
+            logging.warning('[FreeVideo] Could not free memory for the prompt model', exc_info=True)
+        enough = free is not None and free >= needed
+        self.progress(dict(ram_wait=dict(released=released, seconds=time.monotonic() - since, free_bytes=free, enough=enough)))
+        if not enough:
+            self.progress(dict(phase='failed', **failed))
+        return enough
 
     def give_card(self):
         """Let go of every idle model on the card before the last try; False when a video holds the card."""

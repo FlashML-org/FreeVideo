@@ -1,39 +1,76 @@
 {
   "schema": 1,
-  "product_version": "0.7.7",
+  "product_version": "0.7.8",
   "en": {
-    "summary": "Edit images right on the canvas and choose first frame, last frame or reference as you link them; redrawing part of a video or image starts much sooner.",
+    "summary": "An easier first start, a better canvas and library, and a page that shows where the time went.",
     "changes": [
-      "Canvas, images: drag a line out of an image and choose what it is for: first frame, last frame, reference, or an edit of it. Or select an image, choose “Edit this image” above its box and say what to change; a new image is made and the original stays.",
-      "Canvas, LoRA and prompt enhance: the strength of a linked LoRA can be changed directly under “Advanced” on shot and image cards; after “Enhance again”, “Previous version” on the card brings back the earlier text, and spoken lines read as plain quotes.",
-      "Canvas, display and progress: images look sharper when you zoom in; after the connection drops, the canvas and the queue pick up the progress by themselves; an image card with no frame chosen is made at the 16:9 it shows; in Images, one queued behind a video waits for its turn; opening “Not finished” in the top bar lists every task that did not finish; dragging on empty canvas selects cards, and when it catches none, a hint can switch it to panning in one click.",
-      "Canvas, Autopilot and last frame: after Stop, AI makes no more changes to the canvas; when a file for AI cannot be uploaded because the disk is full, it says so; with only a last frame linked and no frame size chosen, the video takes the last frame's shape.",
-      "Characters: “Generate with AI” can now make animals, robots, toys and cartoon characters too; for these, describe only how it looks, without clothes, actions or expressions, for example “an orange cat with green eyes and short fur”.",
-      "Changing part of a video or image: preparing the selected area is much faster, most of all on long videos.",
-      "Speed and versions: after a video is interrupted, FreeVideo may use a steadier but slower setting for a while, and goes back by itself once videos finish normally; if you chose a slower level in Settings yourself, “Normal speed” above the Generate button turns it off. Going back to the previous version is more reliable, and an earlier one you have used can be chosen too; the version you left is not installed again by itself (Windows and Linux, except offline installations).",
-      "Windows: when the second pass is retried automatically after running out of memory, the finished first pass is used again, and a log file still in use no longer stops it.",
-      "Media: in Canvas and Edit, if a first frame, last frame or reference is still uploading when you generate, it starts once the upload is done; “Reuse settings” brings back the images, videos and sounds used before, and clears and names any that can no longer be read; in Edit, choosing a new first or last frame replaces the old one.",
-      "Starting FreeVideo: starting it while the same version is already running opens the one that runs; when another FreeVideo is open, the task list and the connection card in Autopilot say so, and when the other one is idle, the card can close it and continue; choosing Launch on the left of the launcher while FreeVideo is running no longer hides Stop and the LAN link; after starting from the command line, the launcher still shows your creations.",
-      "Also: videos saved from a phone no longer carry the prompt, as with other downloads; on a phone, the canvas list shows text, enhance, join, sound, character and LoRA cards, and the prompt keys in Edit are easier to press; the page shows Ready only once the queue has been read; submenus of the canvas's right-click menu no longer close on the way to them; the size options no longer cover the key that opens them; on Linux, models keep downloading after the launcher is closed; creations can be deleted normally after their folder was opened in Finder or File Explorer."
+      "First start: every place shows the same download progress and time left; if the graphics card cannot make videos, the launcher says why before installing.",
+      "Disk space: some working files are cleared once a video is finished, and those from earlier videos once after the update. Your creations stay.",
+      "Canvas, cards: a copied card keeps its incoming links; a waiting card says how many tasks are before it and what is being made; a quality chosen anew is the one used. With many cards and links, dragging is smoother.",
+      "Canvas history and Autopilot: snapshots in the canvas history have small pictures; with no AI assistant connected, a white model preview in Autopilot can still make the video or open in Create.",
+      "Canvas, voice: characters that speak with your own recording sound closer to it; the recording and the lines need to be in the same language.",
+      "Create: drag reference images to reorder them, and the prompt follows; Generate pressed during an upload starts once it is done; single, batch, loop and preview only share one menu; the media section folds once it holds something.",
+      "Images and Library: the keys stand right under the image, with its name; an image's report stays available after a restart; search, Favorites and Recently deleted are tidier; Large on a phone shows a bigger creation; when a creation cannot be deleted, the reason is shown.",
+      "Generation speed: after a few videos of the same kind, a new page says whether one was faster or slower than usual, and at which step. Open it from a creation's information or the task panel.",
+      "LoRA: after a LoRA is added or removed, videos with other LoRAs start sooner, without reading the whole video model again.",
+      "Going back to an older version: if FreeVideo was open, it opens again by itself (0.7.1 and later); the desktop icon opens the version you chose; offline installations can go back to one used before, from 0.7.7 on.",
+      "Also: a character made from a photo of a person keeps the look of a photo in all four views; when a video cannot be made for lack of memory, the sizes and lengths that fit now are listed; prompt enhance keeps the lines you wrote more completely and people in the place you name; after the network drops, pages reconnect and catch up; videos saved from a canvas no longer carry the prompt; reports leave out more text that may come from a prompt.",
+      "Fixed: on some computers the launcher opened as a white window and did not respond."
     ]
   },
   "zh": {
-    "summary": "画布上可以直接修改图片，连线时就能选好首帧、尾帧或参考；局部重绘开始得更快。",
+    "summary": "第一次使用更顺，画布和作品库更好用；可以看到每次生成的时间用在哪里。",
     "changes": [
-      "画布 · 图片：从图片拉出连线时，可以直接选用作首帧、尾帧、参考，或改这张图；选中图片，在输入框上方选“改这张图”，写出要改什么，就能另外做出一张新的，原图不变。",
-      "画布 · LoRA 和提示词增强：在视频卡和图片卡的“高级”里，可以直接调整已连接的 LoRA 的强度；增强卡重新增强后，点“换回上一版”可以换回原来的文字，台词直接显示成引号里的话。",
-      "画布 · 显示和进度：图片放大看更清晰；网络中断后，画布和任务列表会自动接上进度；没有选画幅的图片卡，按卡上写的 16:9 生成；在图像页，排在视频后面的图片会一直等到轮到它；点开顶栏的“未完成”，会列出每一个没完成的任务；在画布空白处拖动默认是框选，没有框到卡片时会出现提示，可以一键改为平移。",
-      "画布 · AI 全自动和尾帧：点“停止”后，AI 不会再改动画布；给 AI 的文件因磁盘空间不足没有传上去时，会写明原因；只连了尾帧、没有另选画幅时，视频的画幅会与尾帧一致。",
-      "角色：用“AI 生成”新建角色时，也可以做动物、机器人、玩偶和卡通形象；做这几类时，提示词里只写外形，不写穿戴、动作和表情，例如“一只橘猫，绿眼睛，短毛”。",
-      "局部重绘：修改视频或图片的一部分时，准备选区快了很多，长视频上最明显。",
-      "速度和版本：视频生成意外中断后，可能会暂时改用更稳但较慢的设置，恢复正常生成后会自动换回；自己在设置里选了较慢的档位时，可以点生成按钮上方的“恢复正常速度”。退回上一个版本更可靠，还可以选更早用过的一版；退回后，不会自动装回刚离开的版本（Windows 和 Linux，离线安装除外）。",
-      "Windows：二采因内存不足自动重试时，会接着用已完成的一采，不再因为日志文件被占用而停下。",
-      "素材：在画布和剪辑视图里，刚换的首帧、尾帧或参考图还在上传时点生成，会等上传完成再开始；“复用设置”会带回原来用的图片、视频和声音，读不出的会清空并写明；剪辑视图里从“首帧”“尾帧”选新图，会直接换掉旧图。",
-      "启动：同一版本的 FreeVideo 已在运行时再次启动，会直接打开正在运行的那个；同时开着另一个 FreeVideo 时，任务列表和“AI 全自动”的连接卡片会写明，对方空闲时，可以在卡片上关闭它后继续；运行中点启动器左侧的“启动”，停止键和局域网链接不再消失；用命令行启动过之后，从启动器打开也能看到原来的作品。",
-      "其他：从手机保存的视频不再带提示词，和其他下载一致；手机上的画布列表会列出文字、增强、拼接、声音、角色和 LoRA 卡片，剪辑视图的提示词按钮更容易点中；读到任务队列后才显示“就绪”；画布右键菜单里的下一级菜单不再中途关闭；尺寸选项不再盖住打开它的按钮；在 Linux 上关闭启动器后，模型会继续下载；用访达或文件资源管理器打开过文件夹的作品，也能正常删除。"
+      "第一次使用：下载视频模型时，各处显示同一个进度和剩余时间；显卡不能生成视频时，启动器会在安装之前写明原因。",
+      "磁盘空间：视频完成后，会自动清理一部分不再需要的中间文件；以前留下的，更新后也会清理一次。作品不受影响。",
+      "画布 · 卡片：复制卡片时会保留连入的线，方便用同一组参考接着做下一条；排队中的卡片会写明前面还有几个任务、正在做什么；改选质量后，按新选的档位生成。卡片和连线很多时，拖动更流畅。",
+      "画布历史和 AI 全自动：画布历史里的快照带小图；没有连接 AI 助手时，“AI 全自动”里的白模预览也能直接生成视频，或在创作面板打开。",
+      "画布 · 声音：用自己的录音让角色说话时，声音更接近录音；录音和台词需要是同一种语言。",
+      "创作：参考图可以拖动换次序，提示词里的编号跟着改；素材还在上传时点“生成”，传完会自动开始；单次、批量、循环和只生成预览，都在生成键旁的同一个菜单里；加了素材后，素材区可以收起。",
+      "图像和作品库：图片下方的键紧挨图片，并写出图片的名称；图片的生成报告会一直保留，重新启动后也能下载；作品库的搜索、收藏和“最近删除”重新整理过，手机上选“大图”可以放大看作品；作品删不掉时会写明原因。",
+      "生成速度：新增“生成速度”页，同类视频做过几次以后，会写明这次和平时相比是快是慢、慢在哪一步。从作品的信息或任务面板打开。",
+      "LoRA：增减 LoRA 后，用其他 LoRA 的视频不再重新读取整个视频模型，开始得更快。",
+      "退回旧版本：退回时 FreeVideo 如果开着，会自动重新打开（0.7.1 及以后的版本）；桌面图标会打开选定的版本；离线安装可以退回用过的版本（0.7.7 起）。",
+      "其他：上传真人照片做角色时，四视图保持照片的样子；因内存不够没能生成时，会列出现在能做的尺寸和时长；提示词增强更完整地保留写好的台词，人物会留在写明的地点；网络中断后会自动重新连接并补上进度；从画布下载和导出的视频不再带提示词；诊断报告会去掉更多可能含有提示词的内容。",
+      "修复部分电脑上启动器打开后白屏、没有响应的问题。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.7.7",
+      "en": {
+        "summary": "Edit images right on the canvas and choose first frame, last frame or reference as you link them; redrawing part of a video or image starts much sooner.",
+        "changes": [
+          "Canvas, images: drag a line out of an image and choose what it is for: first frame, last frame, reference, or an edit of it. Or select an image, choose “Edit this image” above its box and say what to change; a new image is made and the original stays.",
+          "Canvas, LoRA and prompt enhance: the strength of a linked LoRA can be changed directly under “Advanced” on shot and image cards; after “Enhance again”, “Previous version” on the card brings back the earlier text, and spoken lines read as plain quotes.",
+          "Canvas, display and progress: images look sharper when you zoom in; after the connection drops, the canvas and the queue pick up the progress by themselves; an image card with no frame chosen is made at the 16:9 it shows; in Images, one queued behind a video waits for its turn; opening “Not finished” in the top bar lists every task that did not finish; dragging on empty canvas selects cards, and when it catches none, a hint can switch it to panning in one click.",
+          "Canvas, Autopilot and last frame: after Stop, AI makes no more changes to the canvas; when a file for AI cannot be uploaded because the disk is full, it says so; with only a last frame linked and no frame size chosen, the video takes the last frame's shape.",
+          "Characters: “Generate with AI” can now make animals, robots, toys and cartoon characters too; for these, describe only how it looks, without clothes, actions or expressions, for example “an orange cat with green eyes and short fur”.",
+          "Changing part of a video or image: preparing the selected area is much faster, most of all on long videos.",
+          "Speed and versions: after a video is interrupted, FreeVideo may use a steadier but slower setting for a while, and goes back by itself once videos finish normally; if you chose a slower level in Settings yourself, “Normal speed” above the Generate button turns it off. Going back to the previous version is more reliable, and an earlier one you have used can be chosen too; the version you left is not installed again by itself (Windows and Linux, except offline installations).",
+          "Windows: when the second pass is retried automatically after running out of memory, the finished first pass is used again, and a log file still in use no longer stops it.",
+          "Media: in Canvas and Edit, if a first frame, last frame or reference is still uploading when you generate, it starts once the upload is done; “Reuse settings” brings back the images, videos and sounds used before, and clears and names any that can no longer be read; in Edit, choosing a new first or last frame replaces the old one.",
+          "Starting FreeVideo: starting it while the same version is already running opens the one that runs; when another FreeVideo is open, the task list and the connection card in Autopilot say so, and when the other one is idle, the card can close it and continue; choosing Launch on the left of the launcher while FreeVideo is running no longer hides Stop and the LAN link; after starting from the command line, the launcher still shows your creations.",
+          "Also: videos saved from a phone no longer carry the prompt, as with other downloads; on a phone, the canvas list shows text, enhance, join, sound, character and LoRA cards, and the prompt keys in Edit are easier to press; the page shows Ready only once the queue has been read; submenus of the canvas's right-click menu no longer close on the way to them; the size options no longer cover the key that opens them; on Linux, models keep downloading after the launcher is closed; creations can be deleted normally after their folder was opened in Finder or File Explorer."
+        ]
+      },
+      "zh": {
+        "summary": "画布上可以直接修改图片，连线时就能选好首帧、尾帧或参考；局部重绘开始得更快。",
+        "changes": [
+          "画布 · 图片：从图片拉出连线时，可以直接选用作首帧、尾帧、参考，或改这张图；选中图片，在输入框上方选“改这张图”，写出要改什么，就能另外做出一张新的，原图不变。",
+          "画布 · LoRA 和提示词增强：在视频卡和图片卡的“高级”里，可以直接调整已连接的 LoRA 的强度；增强卡重新增强后，点“换回上一版”可以换回原来的文字，台词直接显示成引号里的话。",
+          "画布 · 显示和进度：图片放大看更清晰；网络中断后，画布和任务列表会自动接上进度；没有选画幅的图片卡，按卡上写的 16:9 生成；在图像页，排在视频后面的图片会一直等到轮到它；点开顶栏的“未完成”，会列出每一个没完成的任务；在画布空白处拖动默认是框选，没有框到卡片时会出现提示，可以一键改为平移。",
+          "画布 · AI 全自动和尾帧：点“停止”后，AI 不会再改动画布；给 AI 的文件因磁盘空间不足没有传上去时，会写明原因；只连了尾帧、没有另选画幅时，视频的画幅会与尾帧一致。",
+          "角色：用“AI 生成”新建角色时，也可以做动物、机器人、玩偶和卡通形象；做这几类时，提示词里只写外形，不写穿戴、动作和表情，例如“一只橘猫，绿眼睛，短毛”。",
+          "局部重绘：修改视频或图片的一部分时，准备选区快了很多，长视频上最明显。",
+          "速度和版本：视频生成意外中断后，可能会暂时改用更稳但较慢的设置，恢复正常生成后会自动换回；自己在设置里选了较慢的档位时，可以点生成按钮上方的“恢复正常速度”。退回上一个版本更可靠，还可以选更早用过的一版；退回后，不会自动装回刚离开的版本（Windows 和 Linux，离线安装除外）。",
+          "Windows：二采因内存不足自动重试时，会接着用已完成的一采，不再因为日志文件被占用而停下。",
+          "素材：在画布和剪辑视图里，刚换的首帧、尾帧或参考图还在上传时点生成，会等上传完成再开始；“复用设置”会带回原来用的图片、视频和声音，读不出的会清空并写明；剪辑视图里从“首帧”“尾帧”选新图，会直接换掉旧图。",
+          "启动：同一版本的 FreeVideo 已在运行时再次启动，会直接打开正在运行的那个；同时开着另一个 FreeVideo 时，任务列表和“AI 全自动”的连接卡片会写明，对方空闲时，可以在卡片上关闭它后继续；运行中点启动器左侧的“启动”，停止键和局域网链接不再消失；用命令行启动过之后，从启动器打开也能看到原来的作品。",
+          "其他：从手机保存的视频不再带提示词，和其他下载一致；手机上的画布列表会列出文字、增强、拼接、声音、角色和 LoRA 卡片，剪辑视图的提示词按钮更容易点中；读到任务队列后才显示“就绪”；画布右键菜单里的下一级菜单不再中途关闭；尺寸选项不再盖住打开它的按钮；在 Linux 上关闭启动器后，模型会继续下载；用访达或文件资源管理器打开过文件夹的作品，也能正常删除。"
+        ]
+      }
+    },
     {
       "product_version": "0.7.6",
       "en": {
@@ -386,39 +423,6 @@
           "图片：图片模型和文字编码器的加载显示为“加载”阶段。Qwen-Image 2.1 安装时会在权重旁写入它的许可原文。",
           "报告：导出报告在保存前列出全部文件，需要时可以加上最近的生成记录。超长文字不再拖慢错误面板和报告脱敏，含特殊字符的日志也能正常显示。Windows 安装失败时，会另存一份安装日志副本，把 FreeVideo 文件夹、用户文件夹、账号名和计算机名换成占位符，并提示附到报告之前先看一遍。",
           "启动器和安装：分段生成的视频从开始到拼完都算在运行，关窗口、重启或更新前会先询问。成对的选项并排放不下时上下排列，不再从单词中间断开。Windows 安装时，若新环境的 Python 文件被其他程序占用，会等得更久。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.25",
-      "en": {
-        "summary": "0.6.25 offers both 1.5× upscales at any frame rate, continues a stopped text-only video from its first pass, adds a Stop FreeVideo button to the launcher, no longer runs out of graphics memory for long videos on Windows cards with more than 18 GB, no longer saves a black video when decoding fails, and improves pictures, the Create panel, the library, Windows messages and diagnostic reports.",
-        "changes": [
-          "Upscale: The detailed 1.5× size accepts videos at any frame rate; the result is 24 fps, and the time estimate is based on the 24 fps result. The quick 1.5× size is offered at any frame rate and keeps each frame at its own time. When the quick step is used instead of the detailed one, the page says why in the display language, including when a clip is too short for the detailed step.",
-          "Stopped videos: A text-only video that stopped after its first pass continues from that pass when the same request is made again, instead of starting over.",
-          "Long videos on Windows: On graphics cards with more than 18 GB, a long video made in 15-second parts no longer runs out of graphics memory while sampling.",
-          "Video decoding: When decoding produces invalid pixel values, the video is decoded once more at higher precision, and if they are still invalid, generation stops with an error instead of saving a black video with sound only.",
-          "Launcher: A Stop FreeVideo button stops the engine and keeps the window open, and an open page says that FreeVideo was stopped rather than that it crashed. When the bundled Git cannot start, the launcher says so and links to the offline packages, which need no Git. A source folder that cannot be renamed during setup is tried again, and if it still fails, a failure card names that folder.",
-          "Pictures: When a picture needs different memory settings from the running background process, FreeVideo waits up to 60 seconds for that process to close, and says so if it does not, instead of failing.",
-          "Create panel: With “Match image” chosen and no image in Media, the video is made in the last chosen shape (16:9 if none) and the status line says which. A shape and resolution outside the supported sizes is brought to the nearest size with a line saying so, and the line stays while the video runs.",
-          "Library: Videos made through the assistant or with a 10-bit copy can be deleted, also after an interrupted copy. The list of creations loads faster when there are many saved videos, so the editor no longer times out with “Creations could not be loaded”.",
-          "Windows: When Windows application control (Smart App Control) blocks a file while a video is being made, the page explains it as the launcher does, in any Windows display language, instead of offering a Repair that cannot help.",
-          "Diagnostic reports: The launcher report includes recent generation records, shown before saving. Reports hide more media names, including names inside translated messages and subfolder paths, and the startup error file no longer contains local folders. “Report a mistake” for a LoRA check names no file or folder; the file’s size and SHA-256 prefix identify it."
-        ]
-      },
-      "zh": {
-        "summary": "0.6.25 让两种 1.5× 放大都支持任意帧率，让中途停止的纯文字视频从第一遍接着做，在启动器里加入“停止 FreeVideo”按钮，解决 Windows 上显存超过 18 GB 的显卡生成长视频时显存不足的问题，解码失败时不再保存全黑视频，并改进了图片、创作面板、作品库、Windows 提示和诊断报告。",
-        "changes": [
-          "放大：精细 1.5× 放大支持任意帧率的视频，成片为 24 fps，时间估算按这个长度计算。快速 1.5× 放大在任意帧率下都可以选，并保留每一帧原来的时间。改用快速放大时，页面会用当前语言说明原因，包括视频太短、无法做精细放大的情况。",
-          "中途停止的视频：只用文字描述的视频在第一遍完成后停止时，再次提交同样的请求会从第一遍接着做，不再从头开始。",
-          "Windows 上的长视频：显存超过 18 GB 的显卡，按 15 秒分段生成长视频时，采样不再出现显存不足。",
-          "视频解码：解码出现无效的像素值时，会以更高精度再解码一次；仍然无效就报错停止，不再保存只有声音的全黑视频。",
-          "启动器：新增“停止 FreeVideo”按钮，停止引擎但保留窗口，已打开的页面会说明 FreeVideo 是被停止的，而不是崩溃。自带的 Git 无法启动时，启动器会说明，并给出不需要 Git 的离线包链接。安装时无法重命名的源码文件夹会先重试，仍然失败时在单独的失败卡片里写明这个文件夹。",
-          "图片：图片需要的内存设置与正在运行的后台进程不同时，会等待最多 60 秒让这个进程关闭；仍未关闭时会说明原因，不再直接失败。",
-          "创作面板：选了“跟随图片”但素材里没有图片时，视频按上次选的比例生成（没有就用 16:9），状态栏会写明用的是哪个。超出支持范围的比例和分辨率会调到最接近的尺寸并写明，这行说明在生成期间一直显示。",
-          "作品库：通过助手生成的视频、带 10-bit 副本的视频都可以删除，复制中断后也一样。保存的视频很多时，作品列表加载更快，编辑器不再因此超时显示“作品库未能加载”。",
-          "Windows：生成视频时，如果 Windows 的应用控制（智能应用控制）拦下了某个文件，页面会像启动器一样说明原因，任何系统显示语言下都能识别，不再提示无法解决问题的“修复”。",
-          "诊断报告：启动器导出的报告会附上最近的生成记录，保存前可以先查看。报告会隐去更多素材名称，包括翻译后的消息和子文件夹路径里的名称，启动错误文件里也不再包含本地文件夹。LoRA 检查的“报告误判”不再写出文件名或文件夹，改用文件大小和 SHA-256 前缀识别文件。"
         ]
       }
     }

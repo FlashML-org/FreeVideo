@@ -37,11 +37,12 @@ except ImportError:  # no aiohttp: no server either
     pass
 
 
-def headers(request, secret):
+def headers(request, secret, said=None):
+    """`said`: the host and port the browser named, where the person allowed that address (lan_addresses)."""
     peer = request.transport.get_extra_info('peername') if request.transport else None
     socket = request.transport.get_extra_info('sockname') if request.transport else None
     host = ('[%s]' if ':' in socket[0] else '%s') % socket[0] if socket else ''
-    origin = '%s://%s:%d' % (request.scheme, host, socket[1]) if socket else ''
+    origin = '%s://%s' % (request.scheme, said) if said else '%s://%s:%d' % (request.scheme, host, socket[1]) if socket else ''
     return [(HEADER, secret or 'unconfigured'), (PEER, str(peer[0]) if peer else ''), (ORIGIN, origin)]
 
 

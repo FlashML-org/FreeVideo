@@ -18,27 +18,52 @@ FONT_FAMILIES = {
 
 
 def ask_older_version(old, new):
-    """Which build to run when an older AppImage is opened while a newer one is ready: ('new' | 'old' | 'cancel', remember).
-    A window that cannot be shown answers 'old': the build the user opened stays."""
+    """What to do when an older version is opened while a newer one is ready: (answer, remember), where the answer is 'new',
+    'old' (go back to it), 'cancel' (open nothing) or None: the window could not be shown."""
+    return _ask_version(old, new, lambda say: dict(
+        title=say('FreeVideo has been updated to {new}', 'FreeVideo 已更新到 {new}'),
+        text=say('You opened the older version {old}.\nGoing back keeps creations, models and settings.',
+                 '当前打开的是旧版本 {old}。\n退回后，作品、模型和设置都会保留。'),
+        check=say("Don't ask again", '不再提示'),
+        accept=say('Continue with {new}', '继续使用 {new}'),
+        reject=say('Go back to {old}', '退回到 {old}')))
+
+
+def ask_newer_version(old, new):
+    """After going back to `old` the newer version's own file was opened by hand: 'new' switches to it, 'old' keeps the one
+    in use. Not asked while a launcher is open (None): that window comes to the front, as for any other start."""
+    if launcher_open(instance_name()):
+        return None, False
+    return _ask_version(old, new, lambda say: dict(
+        title=say('Switch to FreeVideo {new}?', '切换到 FreeVideo {new}？'),
+        text=say('FreeVideo {old} is in use. The package you opened is {new}.', '当前使用的是 {old}，打开的安装包是 {new}。'),
+        check=say("Don't ask again", '不再提示'),
+        accept=say('Switch to {new}', '切换到 {new}'),
+        reject=say('Keep using {old}', '继续使用 {old}')))
+
+
+def launcher_open(name):
     try:
-        from PySide6.QtCore import QObject, Property, QUrl, Slot
+        from PySide6.QtNetwork import QLocalSocket
+    except ImportError:
+        return False
+    socket = QLocalSocket()
+    socket.connectToServer(name)
+    found = socket.waitForConnected(500)
+    socket.abort()
+    return found
+
+
+def _ask_version(old, new, write):
+    try:
+        from PySide6.QtCore import QObject, QUrl, Slot
         from PySide6.QtGui import QFont
         from PySide6.QtQml import QQmlApplicationEngine
         from PySide6.QtWidgets import QApplication
         from .desktop_runtime import launcher_root
         from .launcher_settings import Store, default_language
         zh = str(Store(launcher_root()).read().get('language') or default_language()).lower().startswith('zh')
-        values = dict(old=old, new=new)
-
-        def say(en, cn):
-            return (cn if zh else en).format(**values)
-
-        words = dict(
-            title=say('FreeVideo has been updated to {new}', 'FreeVideo 已更新到 {new}'),
-            text=say('You opened the older version {old}.', '当前打开的是旧版本 {old}。'),
-            check=say("Don't ask again", '不再提示'),
-            accept=say('Continue with {new}', '继续使用 {new}'),
-            reject=say('Launch {old}', '启动 {old}'))
+        words = write(lambda en, cn: (cn if zh else en).format(old=old, new=new))
 
         class Older(QObject):
             result = ('cancel', False)
@@ -57,12 +82,12 @@ def ask_older_version(old, new):
         context.setContextProperty('backend', dict(fontFamily=QFont().family()))      # FText reads the font from it
         engine.load(QUrl.fromLocalFile(str(Path(__file__).parent / 'launcher/OlderVersion.qml')))
         if not engine.rootObjects():
-            return 'old', False
+            return None, False
         app.exec()
         engine.deleteLater()
         return Older.result
     except Exception:  # noqa: BLE001 - the question never keeps the app from starting
-        return 'old', False
+        return None, False
 
 
 # The first-install window's light set (r13 B light); the launcher's other pages stay dark.
@@ -1093,9 +1118,10 @@ def main(session=None):
         from .portable_launcher import portable_session
         session = portable_session(portable_root)
     if not smoke and session is None:
-        from .launcher_update import current_build, forward_approved, handed_over
+        from .launcher_update import current_build, forward_approved, handed_over, opened_under_update
         identity = current_build()
-        if identity and forward_approved(identity, launcher_root(), ask_older_version):
+        if identity and (forward_approved(identity, launcher_root(), ask_older_version, ask_newer_version)
+                         or opened_under_update(launcher_root(), ask_older_version)):
             return
     if os.name == 'nt':
         # Console helpers inherit one hidden console instead of opening CMD windows.

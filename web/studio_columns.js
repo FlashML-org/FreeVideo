@@ -99,11 +99,11 @@ export function layoutColumns({t, controls, consoleUI, parts, fold, rail}) {
         section('size', t('Frame & size', '画幅与尺寸'), 'size', [parts.size], {fixed: true}).element,
         section('duration', t('Duration', '时长'), 'clock', [parts.duration], {fixed: true}).element,
         section('quality', t('Quality', '质量'), 'gen', [parts.quality, ...(parts.qualityMore || [])], {fixed: true}).element,
-        section('pass', t('Second pass', '第二遍'), 'split', [parts.pass], {fixed: true}).element,
+        section('pass', t('Second pass', '二采'), 'split', [parts.pass], {fixed: true}).element,
         advanced.element);
     // On the narrow rail every section has its own icon, in the column's order; it opens the drawer at that section.
     const railIcons = [['prompt', 'prompt', t('Prompt', '提示词')], ['size', 'size', t('Frame & size', '画幅与尺寸')], ['duration', 'clock', t('Duration', '时长')],
-        ['quality', 'gen', t('Quality', '质量')], ['pass', 'split', t('Second pass', '第二遍')], ['advanced', 'sliders', t('Advanced options', '高级选项')]];
+        ['quality', 'gen', t('Quality', '质量')], ['pass', 'split', t('Second pass', '二采')], ['advanced', 'sliders', t('Advanced options', '高级选项')]];
     for (const [name, iconName, label] of railIcons) {
         rail.append(railButton('fv-iv-icon-btn fv-sc-rail-icon', {iconName, name: label, onClick: () => {
             const body = controls.closest('.fv-body'); body?.studioPanels?.setPanel('left', true);

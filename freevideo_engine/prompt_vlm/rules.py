@@ -376,7 +376,7 @@ CJK_SPEECH = ('说道', '喊道', '叫道', '问道', '答道', '笑道', '叹�
               '回应', '回复', '告诉', '宣布', '感叹', '自语', '叮嘱', '嘱咐', '曰',
               '言う', '言っ', '叫ぶ', '叫ん', '囁', 'つぶや', '呟', '答え', '尋ね', '歌う', '話す',
               '말하', '외치', '묻', '대답', '속삭')
-CJK_STRONG = ('说', '喊', '问', '答', '吼', '嚷', '唱', '讲', '骂')
+CJK_STRONG = ('说', '喊', '问', '答', '吼', '嚷', '唱', '讲', '骂', '补了一句', '补上一句', '加了一句', '补充')
 EN_SPEECH = re.compile(r"\b(?:says?|said|saying|asks?|asked|asking|repl(?:y|ies|ied|ying)|answers?|answered|"
                        r"shouts?|shouted|shouting|yells?|yelled|yelling|whispers?|whispered|whispering|"
                        r"calls? out|called out|cries|cried|crying out|screams?|screamed|mutters?|"
@@ -658,34 +658,91 @@ def dialogue(text, scene):
         position = match.end()
     pieces.append(text[position:])
     text = ''.join(pieces)
-    if len(by_words) == 1 and not re.search(r'\(S\d+', text):
+    sung, speakers = sung_lines(scene), {}
+    if len(by_words) == 1 and not sung and not re.search(r'\(S\d+', text):
         # One speaker in the scene: give the line its stable ID.
         text = re.sub(r'(?<!\) )<d>\[', '(S1) <d>[', text)
+    # A line set after the description, among the sound sections, is spoken there by nobody: it goes back with the missing ones.
+    at = len(description(text))
+    # A line the music sings stays with the music.
+    def back(found):
+        line = match_line(found.group(2))
+        if not line or line in sung:
+            return found.group()
+        if found.group(1):
+            speakers.setdefault(line, found.group(1))
+        return ''
+    after = SPOKEN_AFTER.sub(back, text[at:])
+    if after != text[at:]:
+        # A section that held nothing else says so: an empty one is refused.
+        text = text[:at] + re.sub(r'(?m)^([ \t]*\w+_\w+:)[ \t.]*$', r'\1 N/A', after.rstrip())
     missing = missing_lines(text, scene)
     if missing:
         # Last resort after the worker's retry: never drop the user's dialogue silently.
         ids = [int(n) for n in re.findall(r'\(S(\d+)', text)]
         speaker = 'S%d' % (max(ids) + 1 if ids else 1)
-        said = ' '.join('The speaker (%s) says: <d>[%s] %s</d>' % (speaker, language(line, around), line)
-                       for line in missing)
-        found = re.search(r'(?m)^overall_soundscape:', text)
-        end = found.start() if found else len(text)
-        text = text[:end].rstrip() + ' ' + said + ('\n\n' + text[end:] if end < len(text) else '')
+        said = ['The speaker (%s) says: <d>[%s] %s</d>' % (speakers.get(line, speaker), language(line, around), line) for line in missing]
+        shown = description(text)
+        rest, shown = text[len(shown):], shown.rstrip()
+        # Such a draft mostly tells that someone speaks and leaves out the words: each line goes right after its own sentence,
+        # so that a pause between two lines stays between them. Lines with no such sentence left end the description.
+        spots = [] if '<d>' in shown else [each.end() for each in SENTENCE.finditer(shown)
+                                          if SPEAKS.search(each.group()) and not UNSAID.search(each.group())]
+        spots = spots[:len(said)] + [len(shown)] * (len(said) - len(spots))
+        for at, line in reversed(list(zip(spots, said))):
+            shown = shown[:at] + ' ' + line + shown[at:]
+        text = shown + ('\n\n' + rest if rest else '')
     return text
+
+
+SENTENCE = re.compile(r'[^.!?\n]+[.!?]+(?=\s|$)')
+SPEAKS = re.compile(r'\b(?:says?|saying|speaks?|speaking|asks?|asking|repl(?:y|ies|ying)|answers?|answering|shouts?|shouting|yells?|yelling|'
+                    r'whispers?|whispering|call(?:s|ing)? out|repeats? (?:the|her|his|their) call|cries out|screams?|mutters?|muttering|'
+                    r'murmurs?|murmuring|adds?|exclaims?|announces?)\b', re.I)
+UNSAID = re.compile(r"\b(?:not|never|without|nobody|no one|nothing)\b|n[’']t\b", re.I)
 
 
 TIMED_MARK = re.compile(r'\bAt (\d{2}:\d{2}\.\d{3})')
 TAGGED = re.compile(r'<d>(?:\[[A-Za-z]+\])?\s*([^<\n]{1,400}?)\s*</d>')
 
 
+# With what leads to it ("The man (S1) says:"), never a section's heading.
+SPOKEN_AFTER = re.compile(r'\s*(?:(?:(?<=[.!?>\n])|(?<=_soundscape:)|(?<=_music:))(?!\s*\w+_\w+:)[^.!?<>:()\n]{0,80}:?\s*)?'
+                          r'(?:\((S\d+)(?:,S\d+)*\)[^()<\n]{0,16})?<d>(?:\[[A-Za-z]+\])?\s*([^<\n]{1,400}?)\s*</d>')
+# The music, not a person, has the words: 背景音乐唱着：“…”, a song plays, singing "…". Only where the music itself is what sings: its name
+# opens the clause and the verb follows it. Anything else (“他关掉音乐说”, "the music teacher says") is somebody speaking.
+MUSIC_SINGS = re.compile(
+    r'^(?:这时|此时|忽然|远处|耳边|[^他她它我你们人孩者员师，,]{0,8}(?:里|中|上|的)){0,2}(?:背景|轻柔的?|温柔的?|舒缓的?)?'
+    r'(?:音乐|配乐|歌声|歌曲|歌词|主题曲|片尾曲|片头曲|插曲|歌(?=[里中])|[一这那]首[^他她我你，,]{0,5}歌)(?:里|中)?(?:的?(?:女声|男声|童声|合唱))?'
+    r'(?:正|在|又|也|还|轻轻|缓缓|慢慢|低低|反复|地|的)*(?:唱(?:着|道|出|到|的是)?|写(?:着|道))$'
+    r'|(?:^|\b(?:while|as|and|where) )(?:(?:a|an|the|its|soft|slow|quiet|old|sad|background|theme|closing) )*(?:bgm|music|song|soundtrack|lyrics?|ballad|chorus)'
+    r'(?: (?:on|in|over|from) the \w+)?(?: (?:plays?|playing))?,? ?(?:softly |quietly )?(?:sings?|singing|says?|goes?|going)$', re.I)
+
+
+def sung_lines(scene):
+    """The quoted lines of the scene that its music sings."""
+    lines = []
+    for match, words in spoken_quotes(scene) if isinstance(scene, str) else ():
+        clause = re.split(r'[.!?;。！？；\n]', scene[:match.start()].rstrip(' :：,，\u3000'))[-1].strip()
+        if MUSIC_SINGS.search(clause) or MUSIC_SINGS.search(re.split('[,，]', clause)[-1].strip()):
+            lines.append(words)
+    return lines
+
+
+def description(text):
+    """The first section of a rewrite, where speech belongs: all before the sound sections, or all where there are none."""
+    found = re.search(r'(?m)^[ \t]*overall_soundscape[ \t]*:', text)
+    return text[:found.start()] if found else text
+
+
 def missing_lines(text, scene):
-    """The user's spoken lines that the rewrite does not contain at all."""
-    have = plain(text)
+    """The user's spoken lines that the rewrite's description does not contain: one that stands only after it is missing too."""
+    have, heard, sung = plain(description(text)), plain(text), sung_lines(scene)
     lines = spoken_lines(scene)
     if TIMED_MARK.search(scene):
         # A timed scene already wraps its dialogue as <d>[Language] ...</d>; those lines are as fixed as quoted ones.
         lines += [line for line in TAGGED.findall(scene) if plain(line)]
-    return [line for line in dict.fromkeys(lines) if plain(line) not in have]
+    return [line for line in dict.fromkeys(lines) if plain(line) not in (heard if line in sung else have)]
 
 
 def lost_marks(text, scene):
@@ -698,8 +755,9 @@ TIMING_RETRY = ('Your rewrite lost or reordered these fixed times. Keep every se
                 'and every [Shot n] At MM:SS.mmm cut exactly as given, in the same order: ')
 
 
-DIALOGUE_RETRY = ('Your rewrite left out these spoken lines. Rewrite the whole prompt again in the same format and '
-                  'include each line once, verbatim, at the moment it is spoken, as (S1) <d>[Language] ...</d>:\n')
+DIALOGUE_RETRY = ('Your rewrite left out these spoken lines. Rewrite the whole prompt again in the same format. Write each line once, '
+                  'verbatim, as (S1) <d>[Language] ...</d>, inside the first section, in the sentence where that person speaks; what '
+                  'happens between two lines (a pause, a look, a movement) stays between them. Write nothing after the sound sections:\n')
 
 CJK_RUN = re.compile('[\u3041-\u3096\u30a1-\u30fa\u30fc\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3]+')
 LEFT_WORDS_RETRY = ('Your rewrite left these words of the user untranslated in the English description: %s. Write each in English '
@@ -794,14 +852,103 @@ def described(scene):
     return scene
 
 
+# The user's own words on what is behind: then the rewrite is left as it is.
+BEHIND = re.compile('背景|底色|纯色|純色|白底|黑底|抠像|绿幕|(?i:back(?:ground|drop)|green screen)')
+PLACE_RULE = ('\n\nThe reference pictures only show what the subjects look like. If the scene names a place, put them there in detailed_description, tell what '
+              'is seen around them there, and have them do what the user asks.')
+# A place in an English rewrite: after a preposition and before a pause or a joining word, so that a school uniform, a forest green
+# sweater or a sea turtle is none. One that is not here leaves the rewrite as it is.
+_PLACE_WORDS = (
+    r'streets?|roads?|alleys?|avenue|sidewalk|pavement|crossing|crosswalk|highway|bridge|tunnel|city|town|village|cityscape|skyline|downtown|plaza|market|'
+    r'bazaar|mall|shop|store|supermarket|caf[eé]|coffee shop|restaurant|pub|diner|bakery|kitchen|dining (?:room|table)|living room|bedroom|bathroom|room|'
+    r'hallway|corridor|attic|basement|garage|balcony|rooftop|house|apartment|building|office|school|classroom|campus|library|museum|gallery|hospital|station|'
+    r'airport|subway|bus stop|harbou?r|dock|pier|port|stage|theat(?:er|re)|cinema|studio|gym|stadium|playground|playing field|pool|park|garden|yard|'
+    r'courtyard|lawn|meadow|grassland|farm|barn|orchard|vineyard|forest|woods?|jungle|rainforest|bamboo grove|mountains?|hill(?:side)?|slope|cliff|valley|'
+    r'canyon|cave|desert|dunes?|snow(?:field)?|glacier|iceberg|beach|shore(?:line)?|coast(?:line)?|sea(?:side)?|ocean|seabed|reef|island|lake|river(?:bank)?|'
+    r'stream|pond|waterfall|swamp|castle|palace|temple|church|shrine|pagoda|tower|ruins|great wall|space(?:ship|craft)?|planet|moon|mars|circus|carnival|'
+    r'amusement park|zoo|aquarium|greenhouse|laborator(?:y|ies)|lab|factory|warehouse|construction site|campsite|campfire|tent|boat|ship|tokyo|paris|london|'
+    r'new york|beijing|shanghai|lanes?|(?:running |race)?track|fields?|platform|promenade|(?:outer )?space|square|bar|path|trail|sofa|couch|bench|bed|stairs|'
+    r'staircase|doorway|roof|grass|sand|counter|table|home|sky|clouds|train|car|deck')
+PLACES = re.compile(
+    r"\b(?:in|on|at|through|along|across|inside|outside|near|beside|by|around|into|onto|down|up|under|beneath|behind|past|over|to|towards?|from|between|amid|among|off|overlooking|surrounded by)\s+"
+    r"(?:(?:[a-z'-]+|<[^>]+>),?\s+){0,5}?(?:" + _PLACE_WORDS + r")(?=\s*(?:[.,;:!?)\n<]|$)|\s+(?:and|with|as|while|at|in|on|under|of|is|are|where|that|behind|beside|by|near|during|after|before|full|"
+    r"lined|lit|covered|surrounded|filled|to|from|through|looking|holding|towards?|against)\b)|\bunderwater\b", re.I)
+# The empty ground a character sheet or a product shot stands on, as a rewrite tells it: never "a white background card" or "a soft background hum".
+_EMPTY = (r'(?:(?:plain|solid|simple|clean|blank|empty|neutral|uniform|seamless|flat|smooth|light|dark|pale|soft|off|white|black|gr[ae]y|beige|cream|ivory|tan|pink|blue|'
+          r'green|yellow|colou?red|colou?r|studio|minimal|minimalist|single)[\s,-]+(?:and\s+)?)+')
+_ENDS = r'(?=\s*(?:[.,;!?)\n]|<Picture|and\b|while\b|as\b|$))'
+BACKDROP = re.compile(r',?\s*(?:\b(?:is|are|while)\s+)?(?:\b(?:standing|stands|sitting|sits|set|placed|shown|posed|isolated|depicted|positioned)\s+)?'
+                      r'\b(?:on|against|in front of|over|with|and)\s+(?:a|an|the)\s+%sback(?:ground|drop)\b%s' % (_EMPTY, _ENDS), re.I)
+_BETWEEN = re.compile(r'(?i)%s,(?=\s)' % BACKDROP.pattern.replace(r',?\s*', r',\s*', 1))       # between two commas
+# "The background is a plain, single-color surface.": a sentence of its own goes whole.
+BACKDROP_SENTENCE = re.compile(r'(?<=[.!?\]>])[ \t]+The\s+back(?:ground|drop)\s+(?:is|remains|stays)\s+(?:a\s+|an\s+)?(?:%s)?(?:back(?:ground|drop)|surface|ground|wall|colou?r|beige|white|'
+                               r'gr[ae]y|cream)(?:,[^.!?\n]*)?[.!?]' % _EMPTY, re.I)
+# "He was", "She's", "is now", "is shown", "is slowly": the "standing" after it is the sentence's own verb.
+_UNFINISHED = re.compile(r"(?i)(?:\b(?:was|were|be|been|being|is|are|am|not|now|still|also|just|then|shown|seen|depicted|pictured|remains?|keeps?|kept|(?!only\b)[a-z]+ly)"
+                         r"|n['\u2019]t|['\u2019](?:s|re|m))$")
+_ASIDE = re.compile(r'(<d>.*?</d>|"[^"\n]*"|\u201c[^\u201d\n]*\u201d)', re.S)       # spoken or written words
+_SECTION = re.compile(r'(?m)^(?=[a-z_]+:)')
+
+
+def pictured(value):
+    """Whether pictures show what the subjects look like and the user says nothing of what is behind them."""
+    return bool(any(row['role'] == 'reference' and row.get('kind', 'image') == 'image' for row in value.get('media') or ())
+                and not BEHIND.search(described(value['text'])))
+
+
+def without_backdrop(text, value):
+    """The rewrite without the empty ground of a reference picture, where it puts the subject in some other place as well. With
+    no such place that ground is where the subject is. "stands on a light beige background, mouth open" keeps its "stands"."""
+    if not pictured(value):
+        return text
+    def left(match):
+        if match.string[:match.start()].endswith(('scene', 'Scene')):       # "The scene is set on ..." says nothing without it
+            return match.group()
+        # "He is on a white background and waves" says nothing without it; "is standing on ..., smiling" keeps "is standing".
+        said = re.match(r'\W*((?:is|are)\b(?:\s+(?:standing|sitting)\b)?)', match.group(), re.I)
+        if said and ' ' not in said.group(1).strip():
+            return match.group()
+        rest = re.match(r'\s+(\w+)', match.string[match.end():])
+        # "A crocodile, shown on ..., opens its mouth" needs neither comma, "on a sofa, standing on ..., a lamp beside her" one.
+        comma = ',' if match.group().endswith(',') and not (rest and re.fullmatch(r'(?!(?:his|its|this)$)\w+(?:s|ed)|and', rest.group(1), re.I)) else ''
+        own = '|standing|sitting' if not match.group().startswith(',') and _UNFINISHED.search(match.string[:match.start()]) else ''
+        verb = re.search(r'\b(?:stands|sits%s)\b' % own, match.group(), re.I)
+        if said:
+            return ' ' + said.group(1) + (',' if match.group().endswith(',') else '')
+        return (' ' + verb.group() if verb else '') + comma
+    def bare(part):
+        return BACKDROP.sub(left, _BETWEEN.sub(left, BACKDROP_SENTENCE.sub('', part)))
+    def plain(part):
+        return ''.join(piece if _ASIDE.fullmatch(piece) else bare(piece) for piece in _ASIDE.split(part))
+    sections = _SECTION.split(text)
+    story = ' '.join(_ASIDE.sub(' ', plain(each)) for each in sections if each.startswith(('summary:', 'detailed_description:', 'integrated_multimodal_description:')))
+    if not PLACES.search(story):
+        return text
+    return ''.join(plain(each) if each.startswith(('subject_definitions:', 'summary:', 'detailed_description:', 'integrated_multimodal_description:')) else each
+                   for each in sections)
+
+
+def spoken_marked(scene):
+    """The scene with what someone plainly says in it already as <d>[Language] ...</d>: a model told only below which lines to keep
+    often writes that a person speaks and leaves out the words. Writing seen in the picture stays in its quotes."""
+    if '<d>' in scene:
+        return scene                    # a timed scene has them so already
+    parts, at, sung = [], 0, sung_lines(scene)
+    for match, words in spoken_quotes(scene):
+        if said_at(scene, match) and words not in sung:
+            parts += [scene[at:match.start()], '<d>[%s] %s</d>' % (language(words, scene), words)]
+            at = match.end()
+    return ''.join(parts) + scene[at:]
+
+
 def user_text(value):
     """The user's scene, plus the spoken lines the rewrite must keep verbatim."""
-    text = f'User scene to rewrite (preserve every requested action):\n{value["text"]}'
+    text = f'User scene to rewrite (preserve every requested action):\n{spoken_marked(value["text"])}'
     lines = spoken_lines(value['text'])
     if lines:
         text += '\n\nSpoken lines to keep verbatim inside <d>[Language] ...</d>:\n' + '\n'.join(
             '- [%s] %s' % (language(line, value['text']), line) for line in lines)
-    return text + names.shown(described(value['text']))
+    return text + (PLACE_RULE if pictured(value) else '') + names.shown(described(value['text']))
 
 
 ASK_SYSTEM = """You are a precise visual assistant for video production. The user supplies images

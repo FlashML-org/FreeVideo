@@ -32,6 +32,7 @@ from ..exit_diagnostics import clean_reading
 from ..monitoring import save
 from .failure import (Context, classify_exception, HOST_MESSAGE, host_memory_shortage, ERRORS, FailureError, MESSAGE_ZH, MESSAGES, NO_REPORT, STAGES, UNIFIED_MESSAGES,
                       classify_exception)
+from ..picture_open import open_picture
 
 def messages(code):
     """A failure's sentence in English and Chinese, as message_en and message_zh; nothing for a code without one."""
@@ -101,6 +102,9 @@ HISTORY_LIMIT = 500  # most names one trash or delete request carries
 HISTORY_PAGE = 200  # default page of the history
 # Where a picture came from (editor saves, and generations that name a source), beside image-models.json.
 RECORDS_FILE = 'image-records.json'
+# The run's report of each picture, beside the pictures: <picture's name>.<report id>.json, gone with its picture.
+REPORTS_FOLDER = '.reports'
+REPORT_NAME = re.compile(r'(.+)\.([0-9a-f]{32})\.json')
 # The longest prompt a picture's record keeps, as long as a video's prompt.txt can be (prompt_vlm.rules.PROMPT_CHARS).
 RECORD_PROMPT_CHARS = 12000
 # How old a staging copy of the records must be to count as left by a write that failed (drop_staging).
@@ -748,7 +752,7 @@ class Service:
         # Done, and the files are not there: they were removed since, so nothing of it is left to go on with.
         if value['state'] in ('idle', 'done') or problem and value['state'] not in ('running', 'paused_for_generation', 'failed'):
             return problem
-        from ..failure_details import image_pack_failure
+        from ..failure_details import image_pack_failure, image_pack_unexpected
         row = dict(state=value['state'], done=value.get('done', 0), total=value.get('total', 0),
                    bytes_per_second=round(value.get('bytes_per_second', 0)),
                    **({'phase': 'verify', 'verify_done': value.get('verify_done'), 'verify_total': value.get('verify_total')}
@@ -757,8 +761,12 @@ class Service:
             # What it waits for, in the page's own words: a video, a picture, or another task on the card.
             row['reason'] = value.get('reason') or 'busy_engine'
         if value['state'] == 'failed':
-            row.update(reason=value.get('reason'), message_en=image_pack_failure(value.get('reason'), write=value.get('write'))['detail'],
-                       message_zh=image_pack_failure(value.get('reason'), zh=True, write=value.get('write'))['detail'])
+            said = {name: value.get(name) for name in ('write', 'stage', 'error')}
+            row.update(reason=value.get('reason'), message_en=image_pack_failure(value.get('reason'), **said)['detail'],
+                       message_zh=image_pack_failure(value.get('reason'), zh=True, **said)['detail'])
+            unexpected = image_pack_unexpected(value.get('reason'), said['stage'], said['error'])
+            if unexpected:      # the same sentence as the language files hold it, with the name apart
+                row['message_key'] = dict(zip(('en', 'zh', 'error'), unexpected))
             if value.get('report_id'):
                 row['report_id'] = value['report_id']
         return row
@@ -835,11 +843,13 @@ class Service:
                                      kept=len(result.get('skipped') or []), kept_files=(result.get('skipped') or [])[:5],
                                      in_use=len(result.get('in_use') or []), in_use_files=(result.get('in_use') or [])[:5])
             elif state['state'] == 'failed':
-                from ..failure_details import image_pack_failure
-                reason = state.get('reason')
+                from ..failure_details import image_pack_failure, image_pack_unexpected
+                reason, said = state.get('reason'), {name: state.get(name) for name in ('write', 'stage', 'error')}
+                unexpected = image_pack_unexpected(reason, said['stage'], said['error'])
                 row['failure'] = dict(reason=reason, report_id=state.get('report_id'),
-                                      message_en=image_pack_failure(reason, write=state.get('write'))['detail'],
-                                      message_zh=image_pack_failure(reason, zh=True, write=state.get('write'))['detail'])
+                                      message_en=image_pack_failure(reason, **said)['detail'],
+                                      message_zh=image_pack_failure(reason, zh=True, **said)['detail'],
+                                      **(dict(message_key=dict(zip(('en', 'zh', 'error'), unexpected))) if unexpected else {}))
         return row
 
     def remove_model(self, model):
@@ -1073,9 +1083,48 @@ class Service:
             rows[Path(path).name] = record
             # A picture waiting in the trash keeps its record: undo needs it, and the final delete forgets its prompt by it.
             present = {entry.name for entry in output.iterdir()} | self.trashed_names(output)
-            save(output / RECORDS_FILE, {name: row for name, row in rows.items() if name in present})
+            save(output / RECORDS_FILE, {name: row for name, row in rows.items() if name in present}, durable=True)
         except (OSError, ValueError):
             pass
+
+    @staticmethod
+    def kept_reports(output):
+        """Picture name -> the id of the report kept for it. The names alone say it: no file is read."""
+        try:
+            found = [REPORT_NAME.fullmatch(name) for name in os.listdir(output / REPORTS_FOLDER)]
+        except OSError:
+            return {}
+        return {match[1]: match[2] for match in found if match}
+
+    def keep_picture_report(self, path, report_id, report):
+        """A picture's report stays as long as the picture, as a video's does. One that cannot be written costs only itself."""
+        try:
+            folder = self.output_directory() / REPORTS_FOLDER
+            folder.mkdir(exist_ok=True)
+            save(folder / ('%s.%s.json' % (Path(path).name, report_id)), report)
+        except (OSError, TypeError, ValueError):
+            logging.warning('[FreeVideo] Could not keep the report of a picture.', exc_info=True)
+
+    def read_picture_report(self, report_id):
+        try:
+            output = self.output_directory()
+            for name, kept in self.kept_reports(output).items():
+                if kept == report_id:
+                    value = json.loads((output / REPORTS_FOLDER / ('%s.%s.json' % (name, kept))).read_text(encoding='utf-8'))
+                    return value if isinstance(value, dict) else None
+        except (OSError, ValueError):
+            pass
+        return None
+
+    @classmethod
+    def drop_reports(cls, output, gone):
+        """Remove the reports of the pictures ``gone`` says are no longer there."""
+        for name, report_id in cls.kept_reports(output).items():
+            if gone(name):
+                try:
+                    (output / REPORTS_FOLDER / ('%s.%s.json' % (name, report_id))).unlink(missing_ok=True)
+                except OSError:
+                    pass  # still open on Windows: the next look at the works removes it
 
     def history_save(self, value):
         """Save the image editor's picture as a new work: the page uploads it to the request folder, it is written
@@ -1092,7 +1141,7 @@ class Service:
                 raise ValueError('too_large')
             from PIL import Image
             try:
-                with Image.open(path) as image:
+                with open_picture(path) as image:
                     image.load()
                     clear = image.convert('RGBA') if image.mode in ('RGBA', 'LA', 'PA') or 'transparency' in image.info else None
                     transparent = clear is not None and clear.getchannel('A').getextrema()[0] < 255
@@ -1136,7 +1185,7 @@ class Service:
     def history(self, offset=0, limit=None):
         """The pictures generated here, newest first, a page at a time (`more` says whether older ones remain); the
         folder is the record, so it outlives sessions. `origin`, `cast_name` and `prompt` come from the picture's
-        record (this computer's page only, as every image-gen action)."""
+        record (this computer's page only, as every image-gen action); `report_id` is there when its run's report is kept."""
         if type(offset) is not int or offset < 0 or limit is not None and (type(limit) is not int or not 1 <= limit <= 1000):
             raise ValueError('invalid_request')
         limit = HISTORY_PAGE if limit is None else limit
@@ -1154,7 +1203,13 @@ class Service:
         # A picture removed some other way (by hand, by a cleanup) takes its small copy for the grids with it now.
         from ..work_thumbnails import prune_pictures
         prune_pictures(self.input_directory(), present=set(names))
-        made, records = self.made_by(output), self.records(output)
+        # So does its report; one waiting in the trash keeps it, for when it is put back.
+        # Looked at while nothing moves in or out of the trash: a picture on its way there is in neither place.
+        listed = set(names)
+        with self.trash_mutex:
+            waiting = self.trashed_names(output)
+            self.drop_reports(output, lambda name: name not in listed and name not in waiting and not (output / name).exists())
+        made, records, reports = self.made_by(output), self.records(output), self.kept_reports(output)
 
         def item(name):
             row = dict(file='freevideo-image/' + name, name=name)
@@ -1164,6 +1219,8 @@ class Service:
             for key in ('origin', 'cast_name', 'prompt'):
                 if isinstance(kept.get(key), str):
                     row[key] = kept[key]
+            if name in reports:
+                row['report_id'] = reports[name]
             return row
         page = names[offset:offset + limit]
         return dict(items=[item(name) for name in page], more=offset + limit < len(names), total=len(names))
@@ -1199,7 +1256,7 @@ class Service:
             rows = self.made_by(output)
             rows[Path(path).name] = model
             present = {entry.name for entry in output.iterdir()} | self.trashed_names(output)
-            save(output / MODELS_FILE, {name: value for name, value in rows.items() if name in present})
+            save(output / MODELS_FILE, {name: value for name, value in rows.items() if name in present}, durable=True)
         except (OSError, ValueError):
             pass
 
@@ -1258,17 +1315,19 @@ class Service:
             rows = self.made_by(output)
             gone = {name.rpartition('/')[2] for name in names}
             if gone & set(rows):
-                save(output / MODELS_FILE, {name: model for name, model in rows.items() if name not in gone})
+                save(output / MODELS_FILE, {name: model for name, model in rows.items() if name not in gone}, durable=True)
             records = self.records(output)
             if gone & set(records):
                 kept = {name: row for name, row in records.items() if name not in gone}
-                save(output / RECORDS_FILE, kept)
+                save(output / RECORDS_FILE, kept, durable=True)
                 kept_prompts = {row.get('prompt_hash') for row in kept.values()} | self.video_prompts()
                 private_store.forget_prompts({row.get('prompt_hash') for name, row in records.items() if name in gone}
                                              - kept_prompts - {None})
             # A write that could not replace its file (Windows: a reader held it) leaves its staging copy, which would
             # still hold a gone picture's prompt: the records' and the trash batches' copies go with the picture.
             self.drop_staging(output, RECORDS_FILE + '.')
+            self.drop_reports(output, gone.__contains__)
+            self.drop_staging(output / REPORTS_FOLDER, '')
             with self.trash_mutex:
                 for trash in self.trash_folders():
                     self.drop_staging(trash, '.pending-')
@@ -1950,10 +2009,9 @@ class Service:
             if not paths:
                 raise ValueError('invalid_media')
             mask_path = self.media_path(mask)
-            from PIL import Image
             # A mask of another size is not refused: the worker scales it to the picture (nearest, so it stays a mask).
             try:
-                with Image.open(paths[0]), Image.open(mask_path):
+                with open_picture(paths[0]), open_picture(mask_path):
                     pass
             except OSError:
                 raise ValueError('invalid_media') from None
@@ -2499,13 +2557,12 @@ class Service:
             reading.update(self.budget_reading.value or {})
         if budget is None:
             return
-        from PIL import Image
         from .image_policy import FLOOR_MARGIN, plan_image, windows_decode_margin
         # An Apple GPU plans against half the machine's memory and keeps the full margin there.
         floor = None if self.unified_total(machine) is not None else FLOOR_MARGIN
         reference_pixels = 0
         for path in value['images']:
-            with Image.open(path) as image:
+            with open_picture(path) as image:
                 scale = (1024**2 / (image.width * image.height)) ** .5
                 reference_pixels += round(image.width * scale) * round(image.height * scale)
         decode_margin = windows_decode_margin()
@@ -2618,7 +2675,7 @@ class Service:
                 or any(char not in '0123456789abcdef' for char in report_id)):
             return None
         with self.mutex:
-            report = self.reports.get(report_id) or image_download.read_report(self.lease_root, report_id)
+            report = self.reports.get(report_id) or self.read_picture_report(report_id) or image_download.read_report(self.lease_root, report_id)
             context = self.context
             if report is None and context is not None and getattr(context, 'report_id', None) == report_id and self._busy:
                 report = self.progress_report(context)
@@ -2693,6 +2750,11 @@ class Service:
                     and secrets.compare_digest(key.encode('utf-8'), self.key.encode('utf-8'))):
                 return self.preview['serial'], self.preview['jpeg']
         return None
+
+    def job_of(self, request):
+        """The job made for a request of this name, or None."""
+        with self.mutex:
+            return dict(job=self.request_jobs.get(request) if isinstance(request, str) else None)
 
     def status(self, key):
         with self.mutex:
@@ -3309,7 +3371,7 @@ class Service:
         if value.get('mask') and value.get('images'):
             from PIL import Image
             try:
-                with Image.open(value['images'][0]) as picture:
+                with open_picture(value['images'][0]) as picture:
                     return picture.size
             except (OSError, Image.DecompressionBombError):
                 pass
@@ -3537,8 +3599,7 @@ class Service:
                     path = Path(value['path'])
                     if row.get('path') != str(path) or path.is_symlink() or not path.is_file():
                         raise RuntimeError('worker_exit')
-                    from PIL import Image
-                    with Image.open(path) as image:
+                    with open_picture(path) as image:
                         if image.format != ('JPEG' if path.suffix == '.jpg' else 'PNG') or image.size != self.result_size(value):
                             raise RuntimeError('worker_exit')
                         image.verify()
@@ -3567,6 +3628,7 @@ class Service:
                             self.reports.move_to_end(report_id)
                             while len(self.reports) > REPORT_LIMIT:
                                 self.reports.popitem(last=False)
+                        self.keep_picture_report(path, report_id, done)
                     result = dict(phase='complete', file='freevideo-image/' + path.name,
                                   seconds=seconds, plan=row.get('plan'), report_id=report_id)
                     if isinstance(row.get('attention'), dict):
@@ -3789,9 +3851,10 @@ def register():
             name = request.match_info['action']
             if name == 'cast-views':
                 from .cast_views import page_views
-                result = page_views(value.get('description'), value.get('kind', 'character'))
+                result = page_views(value.get('description'), value.get('kind', 'character'), value.get('subject'))
             elif name == 'status':
-                result = service.status(value.get('job'))
+                # By the page's own name for a request: whether one whose answer was lost was taken. It asks only.
+                result = service.job_of(value['request']) if 'request' in value else service.status(value.get('job'))
             elif name == 'preview':
                 found = service.preview_image(value.get('job'))
                 if found is None:

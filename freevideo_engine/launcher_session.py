@@ -159,10 +159,6 @@ STEP_CAUSES = (
 BUSY_KEYS = ('busy_switch', 'busy_download', 'busy_install', 'busy_import', 'busy_cleanup', 'busy_update')
 
 
-class BrowserRefused(OSError):
-    """The system did not accept the request to open the browser."""
-
-
 # Texts a function gave only in Chinese (no English to look the pair up by); Session.both notes them, tests read it.
 CHINESE_ONLY = set()
 
@@ -207,18 +203,10 @@ def _recorded_source(selected):
         return None
 
 
-def _running_overlay():
-    """The source-update folder this launcher runs on top of its executable, or None."""
-    try:
-        import freevideo_source_bootstrap
-        active = freevideo_source_bootstrap.ACTIVE
-        return str(active['folder']) if active else None
-    except (ImportError, KeyError, TypeError):
-        return None
-
-
 class Session:
     opened = None              # (server, selection, state) of the FreeVideo this launcher started, as last seen open
+    back_version = ''          # the older version that waits for a video (action_notice back_waits)
+    back_asked = 0.0           # when an older version's wish to go back to it was last looked for
     lan_switched = None        # when the LAN access switch was used here, until it is saved
     # A launcher started from an offline package (portable_launcher.PortableSession).
     bundled = False
@@ -228,8 +216,11 @@ class Session:
     version_switch = None
     version_switch_cancel = None
     version_refused = None   # {direction, reason} of a switch that something running held back, until that has ended
-    version_waiting = None   # (direction, deadline) of a switch asked for before the queue was known
+    version_stay = False     # that switch turns updating by itself off (change_version)
+    version_waiting = None   # (direction, deadline, revision) of a switch asked for before the queue was known
     version_noted = False
+    switching_from = None     # the version this one takes over from after its file was opened by hand (update_rollback.ask_switch)
+    switch_tries = 0
     # Model folders this session leaves out of the check because they held too much to check (never saved).
     skipped_model_folders = ()
     skip_check_ran = False  # the check started with skipped folders has been seen running
@@ -238,6 +229,8 @@ class Session:
     update_intent = None
     update_source = 'launcher'
     update_waiting = update_restarting = False
+    stops_for_update = False    # closing to put an update in: the open pages are told before the service ends
+    switch_stopped = False      # its service was stopped for a switch of versions
     update_waits_since = None   # when an update began to wait for the model download to stop, None while it does not
     update_hold = False
     update_background = False   # downloaded by itself for the next start: no bar, nothing restarts
@@ -257,6 +250,10 @@ class Session:
     code_replaced = frozenset()   # the source folders a start that ended on their own code was replaced for
     # A page this launcher opened (it may still be open in the browser when FreeVideo starts again).
     page_opened = False
+    # The other ways to open the page still to try (windows_ux.ROUTES), the address they open, and when the page was
+    # last opened one of the ways.
+    browser_routes_left = ()
+    browser_address = browser_tried = None
     # The controller's status and address when an engine update began (its inspection replaces the state): what a
     # wait for a running video goes back to.
     engine_update_from = None
@@ -287,6 +284,7 @@ class Session:
     image_engine_probe, image_engine_clicked = None, False
     # The report form opened last: (key, when). The same report is not opened again within REPORT_COOLDOWN.
     report_opened = ('', 0.)
+    _card_read, _card = False, None             # _read_card: graphics_card.read's answer
     pending_update = None
     pending_check = None
     upgrade = image_installer = h3_installer = prompt_installer = None
@@ -374,7 +372,6 @@ class Session:
         from .page_check import PageCheck
         self.page_check = PageCheck()
         self.browser_opened = None
-        self.browser_direct = False   # the one direct start after a silent page (_tick_page_check)
         self.page_error = ''
         self.started = None
         self.closing = False
@@ -412,7 +409,7 @@ class Session:
         candidate = None
         if self.updater and not smoke:
             from .launcher_settings import auto_update_setting
-            from .launcher_update import manual_install, next_start_candidate
+            from .launcher_update import manual_install, next_start_candidate, next_start_unasked
             # One downloaded by itself waits while automatic updates are turned off.
             candidate = next_start_candidate(self.updater.root, self.updater.available,
                                              automatic_on=auto_update_setting()['on'])
@@ -424,7 +421,7 @@ class Session:
             # Held update: download it again (a verified file is reused) and install before the engine starts.
             self.next_start_install = True
             self.update_intent, self.update_source, self.update_hold = 'launcher', 'start', False
-            self.updater.run('download', candidate)
+            self.updater.run('download', candidate, **({'background': True} if next_start_unasked(self.updater.root) else {}))
         elif self.updater and not self.updater.busy:
             self.updater.run('check')
         if self.updater and replaced and not smoke:
@@ -1039,21 +1036,25 @@ class Session:
 
     def installed_form(self, form):
         """The form for work on what is installed (repair, update): an image-only installation keeps its own image
-        model, whatever the model step says now (it defaults to the video model, and a card can be clicked without
-        going on)."""
+        model and an engine without a model stays one, whatever the model step says now (it defaults to the video model,
+        and a card can be clicked without going on)."""
         machine = self.installed_machine()
         if machine.get('video_model') is not False:
             return form
         from .image_gen import image_pack
         kept = dict(form, install_model='image', install_image=image_pack.first_choice(machine.get('image_group')))
-        if sys.platform == 'darwin':
+        if not machine.get('image_group') and (machine.get('engine_only') or sys.platform == 'darwin'):
+            # The engine alone (a first start): otherwise a repair would plan the image model, a download nobody asked for,
+            # and the one after a lost Python installs without a question. Models added from the page stay as they are.
+            kept['only'] = 'engine'
+        elif sys.platform == 'darwin':
             # A Mac's setup offers no choice of model (model_choice), so what is installed is named here: without it the
             # check takes the missing video model for work to do, and an update stops there until somebody presses Install.
-            kept['only'] = 'image' if machine.get('image_group') else 'engine'
+            kept['only'] = 'image'
         return kept
 
     def _model_step_asks_as_shown(self):
-        """Back at the model step after an update or a Mac's repair: "Check & continue" there asks for what the step shows,
+        """Back at the model step after an update or a repair: "Check & continue" there asks for what the step shows,
         not for what that work named as installed (installed_form)."""
         request = self.repair_request
         if request and (request.get('only') or not request.get('repair')):
@@ -1099,8 +1100,11 @@ class Session:
                 and not f.get('image_model') and not f.get('prompt_model') and f.get('sampling_caches') is not False)
 
     def first_use_values(self):
-        """What the controller needs for a first start: the folder (it derives the engine and files folders itself)."""
+        """What the controller needs for a first start: the folder (it derives the engine and files folders itself, but for an
+        engine folder chosen under Settings)."""
         values = dict(destination=self.form['destination'], token=self.token, lan_access=self.form.get('lan_access') is True)
+        if (self.form.get('engine') or '').strip():
+            values['engine'] = self.form['engine']
         # The launcher's own interpreter builds the page environment when it is the version the engine uses; otherwise, and for a
         # packaged launcher, that version is downloaded.
         if not getattr(sys, 'frozen', False) and sys.version_info[:2] == (3, 12):
@@ -1128,7 +1132,7 @@ class Session:
             values['skip_libraries'] = list(self.skipped_model_folders)
         if form.get('only') or self.image_only_choice(form):
             # An image model alone: an automatic download of the engine and the image model, nothing of the video model.
-            # Or the engine alone, on a Mac (installed_form): no model at all.
+            # Or the engine alone (installed_form): no model at all.
             values.update(only=form.get('only') or 'image', model_method='auto', offline_models=[], sampling_caches=False,
                           image_model=False, prompt_model=False)
             return values
@@ -1305,8 +1309,13 @@ class Session:
             self.started = time.monotonic()
             self.attention += 1
             return
+        if name == 'open-kept':
+            self.open_kept_version()
+            return
         if name == 'retry':
             kind = retry or self.retry_kind()
+            if self.switching_from:
+                self.switch_tries += 1
             if kind == 'import':
                 _, paths, destination = self.import_retry
                 self.importer.start(paths, destination)
@@ -1427,6 +1436,11 @@ class Session:
                 self.import_retry = ('prepare',)
                 self.prepare_offline()
                 return
+            if self.start_mode() and self.form['engine'].strip() and self.controller.restore(self.form):
+                # The engine folder chosen has an installation: that one opens, as at the launcher's next start.
+                self.remember(self.controller.selection)
+                self.inspect_compatibility()
+                self.page = 'launcher'; return
             if self.start_mode():
                 # The first install sets up the environment alone and FreeVideo opens: no model step. Models are
                 # installed later from the Models page (download, offline packages, existing folders) or where the app needs one.
@@ -1596,6 +1610,50 @@ class Session:
         self._driver_ready = False
         if self.retry_kind() and not getattr(self.controller, 'busy', False):
             self.action('retry')
+
+    def _card_failure(self, failure):
+        """Whether the installation page shows that the last installation found no card that can make a video."""
+        from .graphics_card import KINDS
+        return self.page == 'progress' and failure.get('kind') in KINDS and self.retry_kind() in ('install', 'check')
+
+    def _read_card(self, failure):
+        """Once, when the first page of a new installation is up, or a failure about the card, which may be from before another
+        card was put in: read the graphics card in the background. Until then, and when it cannot be read, the page is as usual."""
+        if self._card_read or sys.platform == 'darwin' or not (self.first_start() or self._card_failure(failure)):
+            return
+        self._card_read = True
+
+        def read():
+            from . import graphics_card
+            try:
+                self._card = graphics_card.read()
+            except Exception:
+                pass                        # setup makes its own check
+        threading.Thread(target=read, name='freevideo-card', daemon=True).start()
+
+    def card_unfit(self, failure, error):
+        """What the page about a card that can make no video names: dict(kind, name, gb, back), or None. The card that is in
+        now decides; the last installation's words count only while it cannot be read, and then `back` leads out."""
+        self._read_card(failure)
+        first = self.first_start()
+        if first and self.error or not first and not self._card_failure(failure) or self._card == 'fits':
+            return None
+        if self._card:
+            return dict(self._card, back=False)
+        if first:
+            return None
+        kind, name, gb = failure['kind'], '', 0
+        if kind == 'gpu-memory':
+            found = re.search(r'This graphics card has (\d+) GB of graphics memory', error)
+            gb = int(found[1]) if found else 0
+            hardware = ((self.controller.state.get('plan') or {}).get('inventory') or {}).get('hardware') or {}
+            name = hardware.get('gpu_name') or ''
+        elif kind == 'gpu-architecture':
+            found = re.search(r'\[CUDA_ARCH_UNSUPPORTED\]\s+(.+?)\s+\(SM', error)
+            name = found[1] if found else ''
+        else:
+            name = failure.get('adapter') or ''
+        return dict(kind=kind, name=name, gb=gb, back=True) if (gb if kind == 'gpu-memory' else name) else None
 
     def nvidia_device_state(self):
         """device_status.nvidia_state, read again at most every few seconds: the view is built many times a second, and
@@ -1895,7 +1953,8 @@ class Session:
         elif active.get('state') == 'cancelled':
             detail = self.t('Paused', '已暂停')
         elif active.get('state') == 'failed':
-            failure = self.both(lambda zh: image_pack_failure(active.get('reason'), zh=zh, write=active.get('write')))
+            failure = self.both(lambda zh: image_pack_failure(
+                active.get('reason'), zh=zh, **{name: active.get(name) for name in ('write', 'stage', 'error')}))
             detail = failure['detail']
             repairable = repairable or active.get('reason') in ('needs_repair', 'integrity_failed')
         blocked = self.model_actions_blocked()
@@ -1909,18 +1968,24 @@ class Session:
                     repairable=repairable, failure=failure, report_id=active.get('report_id'),
                     # A write that failed for a known reason has its own next step: the export stays, "Report a problem" goes.
                     report_offered=not (active.get('reason') == 'write_failed' and image_pack_write_known(active.get('write'))),
-                    report_line=self._image_pack_report_line(),
+                    report_line=self._image_pack_report_line(installer),
                     engine_state=engine_state,
                     engine_note=self.both(lambda zh: image_pack_failure('busy_engine', zh=zh))['detail'] if running else '',
                     engine_clicked=running and self.image_engine_clicked)
 
-    def _image_pack_report_line(self):
+    def _image_pack_report_line(self, installer=None):
         """Where and how the pack operation stopped, for the issue form: stage, code and exception class only."""
-        report = self.image_pack_report()
-        if not report:
-            return ''
+        installer = installer or self.image_installer
+        report = installer.failure_report() if installer else None
+        if not isinstance(report, dict):
+            # Without a report (it could not be kept) the row still says where it stopped and by what.
+            state = installer.state() if installer else {}
+            parts = [str(state.get(name) or '') for name in ('stage', 'reason', 'error')] if state.get('state') == 'failed' else []
+            return 'Image pack: ' + ', '.join(part for part in parts if part) + ', no report' if any(parts) else ''
         error = report.get('error') or {}
         parts = [str(report.get('stage_at_failure') or ''), str(error.get('code') or ''), str(error.get('class') or '')]
+        if error.get('cause') and error['cause'] != error.get('class'):
+            parts.append(str(error['cause']))       # what the class only carries: the error itself
         # A write that failed: its step and the codes the system gave (no file: the card above names it).
         write = (error.get('details') or {}).get('write') or {}
         parts += [str(write.get('step') or '')] + [('curl %d' % write['curl']) if type(write.get('curl')) is int else '',
@@ -2286,33 +2351,44 @@ class Session:
         # from the operating system. Keep the controller's canonical URL
         # unchanged so saved installations and existing integrations remain
         # compatible; only the browser hint is added at launch time.
-        self.browser_direct = False
+        # When the system's own way does not open the page, the other ways are tried at once (windows_ux.ROUTES);
+        # one that starts a browser whose page never reports is followed by the next (_tick_page_check).
+        from . import windows_ux
+        self.browser_address = address
         try:
-            refused = None
-            try:
-                opened = open_browser(address)
-            except OSError as error:
-                opened, refused = False, error
-            if not opened:
-                from .windows_ux import open_browser_directly
-                # No URL association (or a refused one): a browser started by its own program, once. Without one,
-                # what the system said stays the failure.
-                if not open_browser_directly(address):
-                    raise refused or BrowserRefused()
-                self.browser_direct = True
+            self.browser_routes_left = list(windows_ux.browser_routes())
+        except Exception:
+            self.browser_routes_left = []
+        try:
+            opened = bool(open_browser(address))
+        except Exception as error:
+            # What the system said goes to the launcher's log (and its report); the user is shown our sentence.
+            log_error("Opening the browser the system's way failed: %s: %s" % (type(error).__name__, error))
+            opened = False
+        while not opened and self.browser_routes_left:
+            opened = self._open_next_way()
+        if opened:
             if moved_from:
                 self.port_notice_url = self.browser_url
             self.browser_error = ''
-            self.browser_opened = time.monotonic()
+            self.browser_opened = self.browser_tried = time.monotonic()
             self.page_opened = True
-        except Exception as error:
-            def cause(t, error=error):
-                if isinstance(error, BrowserRefused):
-                    return t("Couldn't open the browser. Click Copy address and open it in your browser.",
-                             '未能自动打开浏览器。请点击“复制地址”，在浏览器中打开。')
-                return str(error)
-            self.browser_error = self.phrase(lambda t: t('FreeVideo is ready. Open the browser again, or copy the address and open it by hand.\n',
-                                                         'FreeVideo 已就绪。请重新打开浏览器，或复制地址手动打开。\n') + cause(t))
+        else:
+            self.browser_error = self.phrase(lambda t: t('FreeVideo is ready, but the browser could not be opened. Click Copy address and open it in your browser.',
+                                                         'FreeVideo 已就绪，但未能自动打开浏览器。请点击“复制地址”，在浏览器中打开。'))
+
+    def _open_next_way(self):
+        """Open the page the next way left (windows_ux.open_route); False when it could not start a browser."""
+        from . import windows_ux
+        name = self.browser_routes_left.pop(0)
+        try:
+            from .desktop_runtime import launcher_root
+            profile = Path(launcher_root()) / 'browser-window'
+            if name == 'window':
+                profile.mkdir(parents=True, exist_ok=True)
+            return bool(windows_ux.open_route(name, self.browser_address, profile))
+        except Exception:
+            return False
 
     def select_source(self, name):
         self._engine_write(lambda root: self.probe.select(root, name))
@@ -2354,26 +2430,37 @@ class Session:
         """The saved graphics card against the one the driver lists now: `{before, after}` or None.
 
         Read again only when machine.json changes (a finished check rewrites it, which ends the notice), so the
-        driver is asked once per installation state and not on every refresh of the page.
+        driver is asked once per installation state and not on every refresh of the page. It is asked in the
+        background: a driver that does not answer must not hold the window. None until it has answered.
         """
         try:
             path = io_path(self.engine_root()) / 'machine.json'
-            stamp = path.stat().st_mtime_ns
+            key = (str(path), path.stat().st_mtime_ns)
         except (OSError, ValueError):
             return None
-        if getattr(self, '_device_stamp', None) != (str(path), stamp):
-            from .device_change import changed_device, refresh_device
-            try:
-                self._device_found = changed_device(path.parent)
-                # The card was replaced: describe the new one in machine.json without asking anything. Only an
-                # installation whose model files suit another kind of card keeps the notice and the check.
-                if self._device_found and refresh_device(path.parent) == 'refreshed':
-                    self._device_found = None
-                    stamp = path.stat().st_mtime_ns
-            except Exception:
-                self._device_found = None
-            self._device_stamp = (str(path), stamp)
-        return self._device_found
+        running = getattr(self, '_device_check', None)
+        if getattr(self, '_device_stamp', None) != key and (running is None or not running.is_alive()):
+            self._device_check = threading.Thread(target=self._read_device, args=(path, key),
+                                                  name='freevideo-device-check', daemon=True)
+            self._device_check.start()
+        found = getattr(self, '_device_found', None)
+        return found[1] if found and found[0] == key[0] else None
+
+    def _read_device(self, path, key):
+        from .device_change import changed_device, refresh_device
+        try:
+            found = changed_device(path.parent)
+            # The card was replaced: describe the new one in machine.json without asking anything. Only an
+            # installation whose model files suit another kind of card keeps the notice and the check.
+            outcome = refresh_device(path.parent) if found else None
+            if outcome in ('refreshed', 'unchanged'):
+                found = None      # unchanged: the file was written meanwhile, and is read again
+            if outcome == 'refreshed':
+                key = (key[0], path.stat().st_mtime_ns)
+        except Exception:
+            found = None
+        self._device_found = (key[0], found)
+        self._device_stamp = key
 
     def set_compatibility(self, level, automatic):
         from .compatibility import Store, installed_identity
@@ -2691,6 +2778,8 @@ class Session:
                 self.prompt_installer.cancel()
         if self.task_busy() or self.updater and self.updater.busy:
             self.pending_update = (token, source, hold, force)
+            if not background:
+                self.update_background = False      # asked for now: the download under way by itself is shown from here on
             self.action_notice = 'update_queued'
             return
         self.pending_update = None
@@ -2716,7 +2805,7 @@ class Session:
                 else:
                     self._restart_when_idle()
             elif not self.updater.busy:
-                self.updater.run('download', row['candidate'])
+                self.updater.run('download', row['candidate'], **({'background': True} if self.update_background else {}))
         elif self.engine_update_pending():
             self._unsnooze()
             self.update_intent = 'engine'
@@ -2800,7 +2889,9 @@ class Session:
         from .launcher_update import started_by_update, take_relaunch
         try:
             self.handed_off = bool(started_by_update(self.updater.current, self.updater.root))
-            self.relaunched = self.relaunch_start = take_relaunch(self.updater.root) is not None
+            reason = take_relaunch(self.updater.root)
+            # After a switch of versions a start that ends silently still gets its one more try.
+            self.relaunch_start, self.relaunched = reason is not None, reason not in (None, 'version-switch')
         except Exception:
             log_error('Reading the launcher restart records failed:\n' + __import__('traceback').format_exc())
 
@@ -2887,10 +2978,13 @@ class Session:
             return
         if self._waits_for_downloads():
             return
-        from .launcher_update import (DownloadedLauncherUnavailable, LauncherStartBlocked, START_RETRY_WAITS, handoff,
-                                      launch_download)
+        from .launcher_update import (DownloadedLauncherUnavailable, LauncherStartBlocked, START_RETRY_WAITS, ask_again,
+                                      handoff, launch_download)
         if time.monotonic() < self.update_start_retry_at:
             return  # Security software may still be examining the new file: tick tries again after the wait.
+        if ask_again(row):
+            self.updater.run('download', row['candidate'])  # the whole file is used as it is; only the question is new
+            return
         self.persist()
         try:
             handoff(row['candidate'], self.updater.root, self.update_source,
@@ -2920,7 +3014,7 @@ class Session:
                 forget_next_start(self.updater.root)
             except OSError:
                 pass
-        self.update_restarting = True
+        self.update_restarting = self.stops_for_update = True
         self._write_bridge_status(force=True)
         self.closing = True
 
@@ -2972,6 +3066,7 @@ class Session:
         now = time.monotonic()
         updater = self.updater
         self.note_running_version()
+        self._go_back_when_asked(now)
         if updater:
             updater.poll(allow_download=not (self.controller.busy or self.importer.busy or self.cleaner.busy))
         if (updater and self.pending_check is not None and not updater.busy and not self.closing
@@ -3002,7 +3097,7 @@ class Session:
             from .launcher_bridge import take_settings
             for setting in take_settings(self.bridge):
                 if setting['action'] == 'version':
-                    self.change_version(setting.get('direction'))
+                    self.change_version(setting.get('direction'), stay=setting.get('stay') is True)
                 elif setting['action'] == 'auto_update':
                     self.set_auto_update(setting.get('on'), setting.get('asked'))
             request = take_request(self.bridge)
@@ -3056,6 +3151,10 @@ class Session:
             self.resume_polled = now
             from .launcher_update import resumed_update
             resumed = resumed_update(self.updater.current, self.updater.root)
+            if not resumed:
+                from .update_rollback import switch_asked
+                self.switching_from = switch_asked(self.updater.root, self.updater.current)
+                resumed = self.switching_from and dict(source='launcher', pages=False)
             if resumed:
                 self.resume_until = 0.
                 if resumed['source'] == 'start':
@@ -3174,6 +3273,8 @@ class Session:
         from .launcher_update import error_text, manual_install, release_page
         if row.get('error_code'):
             view['error'] = self.both(lambda zh: error_text(row, zh))
+            if row['error_code'] == 'withdrawn':
+                view['withdrawn'] = True    # nothing failed and nothing is left to retry, download or report
         view['release_page'] = release_page(self.updater.current) if self.updater else ''
         if self.updater and self.updater.install_failed and view.get('candidate'):
             # The new app did not go in and the old one is back: the reminder says so.
@@ -3222,25 +3323,43 @@ class Session:
 
     def rollback_view(self):
         """Going back / forward on the version page: the versions, the room they hold, and a switch in progress."""
-        if not self.updater or self.updater.current.get('packaging') == 'app' or not self.running_executable():
+        if not self.updater or not self.running_executable():
             return None
+        if self.updater.current.get('packaging') == 'app':
+            from . import mac_app_update
+            if not mac_app_update.replaceable():
+                return None     # started from the disk image, or from a folder that cannot be written
         from . import update_rollback
         try:
-            view = dict(update_rollback.view(self.updater.root, self.updater.current), switching=self.version_switch,
+            opens = self.opens_offline()
+            view = dict(update_rollback.view(self.updater.root, self.updater.current, opens), switching=self.version_switch,
                         refused=self.version_refused)
-            if self.without_way_back():
-                view.update(update_rollback.NO_WAY, offline=True)
+            if opens is not None and not (view['back'] or view['earlier'] or view['forward']):
+                view.update(offline=True)
+            if not self._open_now():
+                view.update(back_starts=False, earlier_starts=False)
             return view
         except (TypeError, ValueError, KeyError, OSError):
             return None  # an unreadable ledger offers no way back and never breaks the launcher's view
 
-    def without_way_back(self):
-        """Whether the installation was made from offline packages. Its engine code is named by its own record, which only
-        this launcher's code can take the place of (PortableController), so no other version is offered for it."""
-        from . import engine_binding
+    def _open_now(self):
+        """Whether this launcher has FreeVideo open: it opens again after a switch of versions only then."""
+        controller = getattr(self, 'controller', None)
+        owns = getattr(controller, 'owns_server', None)
+        state = getattr(controller, 'state', None)
+        return isinstance(state, dict) and state.get('status') == 'open' and callable(owns) and owns() is True
+
+    def opens_offline(self):
+        """None for an ordinary installation. For one made from offline packages, whether it can open a version (a ledger row):
+        only one whose engine code ran with this very environment before (PortableController.ran_here)."""
+        from . import engine_binding, update_rollback
         from .portable_launcher import PortableController
-        engine = (getattr(self, 'selected', None) or {}).get('engine')
-        return isinstance(getattr(self, 'controller', None), PortableController) or isinstance(engine, str) and engine != '' and engine_binding.from_package(engine)
+        controller, engine = getattr(self, 'controller', None), (getattr(self, 'selected', None) or {}).get('engine')
+        if isinstance(controller, PortableController):
+            return lambda row: controller.can_switch() and update_rollback.knows_offline(row) and controller.ran_here(row.get('source'))
+        if isinstance(engine, str) and engine != '' and engine_binding.from_package(engine):
+            return lambda row: False
+        return None
 
     def note_running_version(self):
         """Once the installation uses this launcher's own engine source, remember both for going back."""
@@ -3249,20 +3368,43 @@ class Session:
             return
         from . import update_rollback
         from .desktop_runtime import source_release
+        from .launcher_update import running_overlay
         build = self.updater.current
         if source_release(source).get('built_at') != build.get('built_at'):
             return
         exe = self.running_executable()
         if exe is None:
             return
-        self.version_noted = True
+        self.version_noted, self.switching_from = True, None
+        paused = update_rollback.updates_paused(self.updater.root)
+        if paused:
+            self.set_auto_update(**paused)      # as it was until going back to a version that skips none, or loses it
         try:
             # The version this one replaced, when it never noted itself (from before going back existed).
             update_rollback.claim_previous(self.updater.root, build, engine=(self.selected or {}).get('engine'))
         except (OSError, ValueError, TypeError, KeyError):
             pass
         update_rollback.note_run(self.updater.root, build, exe, source, candidate=self._cached_candidate(),
-                                 overlay=_running_overlay())
+                                 overlay=running_overlay())
+
+    def switch_failed(self):
+        """The versions a switch that did not succeed is between ({'old', 'new', 'again', 'network'}), or None. `again`: more than once."""
+        from .failure_details import network_trouble
+        row = self.controller.state
+        if (not self.switching_from or self.controller.busy
+                or not (row.get('status') == 'failed' or row.get('status') == 'review' and row.get('errors'))):
+            return None
+        return dict(old=self.switching_from['product_version'], new=self.updater.current.get('product_version') or '',
+                    again=self.switch_tries > 0, network=network_trouble(row.get('error'), row.get('exception')))
+
+    def open_kept_version(self):
+        """Close this window and open the version still in use, as the icon does."""
+        from .launcher_update import forward_approved
+        self.persist()
+        self.closing = True     # set first: the launcher that opens asks this one and is told it is closing
+        if not forward_approved(self.updater.current, self.updater.root):
+            self.closing = False
+            self.error = self.t('Open FreeVideo from its icon.', '请从图标打开 FreeVideo。')
 
     def running_executable(self):
         """The file this launcher was started from: the AppImage itself on Linux (the interpreter runs from its
@@ -3344,10 +3486,11 @@ class Session:
             return False
         return 'failed-start'
 
-    def change_version(self, direction):
+    def change_version(self, direction, revision=None, stay=False):
         """'back' to the previous version, 'earlier' to the one before it, or 'forward' to the one just left ('cancel'
         stops its download). Waits for nothing: a running job or queue refuses. The switch (engine packages, entry point) runs off the page's thread; the launcher then
-        closes as it does for an update."""
+        closes as it does for an update. `revision`: 'back' to that older version (an older launcher was opened by hand).
+        `stay`: updating by itself is turned off for a version gone back to, and only if it opens."""
         from . import update_rollback
         if direction == 'cancel':
             self.cancel_version_switch()
@@ -3359,44 +3502,74 @@ class Session:
             # Offer the version that was left again: only the note that skipped it goes.
             update_rollback.clear_skip(self.updater.root)
             return
-        if self.without_way_back():
-            return  # not offered (rollback_view), so nothing to say
         queue = self._queue_busy(any_server=True)
         if self.task_busy() or queue is True:
             self.version_waiting = None
+            if not self.task_busy() and self._back_waits(revision):
+                return
             self._refuse_version(direction, video=queue is True)
             return
         if queue is None:
             # The queue is being asked right now (the first ask takes up to a few seconds): the click is kept and
             # decided as soon as the answer is in (tick), instead of being dropped without a word.
             if not self.version_waiting:
-                self.version_waiting = (direction, time.monotonic() + VERSION_WAIT_SECONDS)
+                self.version_waiting, self.version_stay = (direction, time.monotonic() + VERSION_WAIT_SECONDS, revision), stay
             return
         self.version_waiting = self.version_refused = None
         root, build = self.updater.root, self.updater.current
         if update_rollback.noted(root, build) is None:
             return  # not offered before this version is noted (rollback_view), so nothing to say
-        row = dict(back=update_rollback.previous, earlier=update_rollback.earlier,
-                   forward=update_rollback.forward)[direction](root, build, fetch=True)
+        row = (update_rollback.chosen(root, build, revision) if revision else
+               dict(back=update_rollback.previous, earlier=update_rollback.earlier,
+                    forward=update_rollback.forward)[direction](root, build, fetch=True))
         if row is None:
             # The failure card names the version and offers the release page (failure_details, VERSION_INCOMPLETE).
-            self.error = '[VERSION_INCOMPLETE %s]' % (update_rollback.aimed(root, build, direction) or '-')
+            self.error = '[VERSION_INCOMPLETE %s]' % (update_rollback.version_of(root, revision)
+                                                       or update_rollback.aimed(root, build, direction) or '-')
             return
+        opens = self.opens_offline()
+        if opens is not None and not opens(row):
+            return  # not offered (rollback_view), so nothing to say
         version = row.get('product_version')
         fetch = ((update_rollback.fetchable(row) or update_rollback.damaged(row))
                  and not update_rollback.downloaded(root, row))
 
         before = self.version_switch or {}
+        starts = self._open_now() and update_rollback.starts_itself(row)     # FreeVideo is open there again by itself
         # How many times in a row it has not worked: from the second time the launcher offers to report it as well.
         tries = 1 + (before.get('tries') or 0) if (before.get('phase'), before.get('version')) == ('failed', version) else 1
 
         def show(phase, done=0, total=0, reason=None, **more):
             self.version_switch = dict(direction=direction, version=version, phase=phase, done=done, total=total,
-                                       reason=reason, tries=tries, **more)
+                                       reason=reason, tries=tries, starts=starts, **more)
         cancel = self.version_switch_cancel = threading.Event()
         show('downloading' if fetch else 'working')
         selected = dict(self.selected or self.controller.selection or {})
         self.persist()
+
+        def launch(target):
+            # Just before the other version starts, which reads the setting; as it was if that did not start.
+            from .launcher_settings import auto_update_setting
+            before = auto_update_setting()
+            lost = update_rollback.loses_setting(row)
+            # Put back when this version is back.
+            again = lost or (not stay and before['on'] and not update_rollback.shows_ways(row))
+            if direction == 'forward' or not (again or (stay and before['on'])):
+                return self._open_version(target, start=starts)
+            if again:
+                # Nothing there skips the version left: it must not come back by itself. And a version that drops the
+                # setting must not turn it on again for the person who turned it off.
+                try:
+                    update_rollback.pause_updates(root, **(dict(on=False, asked=True) if stay else before))
+                except OSError:
+                    pass        # a full disk does not keep anybody here; the setting itself says it is off
+            self.set_auto_update(on=False, asked=True if stay else None)
+            try:
+                return self._open_version(target, start=starts)
+            except BaseException:
+                self.set_auto_update(**before)
+                update_rollback.updates_paused(root)
+                raise
 
         def work():
             try:
@@ -3413,10 +3586,15 @@ class Session:
                         raise RuntimeError(ENGINE_UPDATE_WAITS)
                     announce_stop(url, 'back' if direction == 'earlier' else direction)
                 update_rollback.go(root, build, row, switch_engine=lambda source: self.controller.switch_source(selected, source),
-                                   launch=lambda target: update_rollback.launch_row(target, root))
+                                   launch=launch)
+                from .launcher_update import forget_newer_choice
+                forget_newer_choice(root)
                 self.update_restarting = True
                 self.closing = True
             except Exception as error:
+                if self.switch_stopped:     # this version stays: FreeVideo opens here again (_start_after_relaunch)
+                    self.controller.state = dict(self.controller.state, status='ready')
+                    self.relaunch_start, self.switch_stopped = True, False
                 reason = _switch_reason(error)
                 if reason == 'cancelled':
                     self.version_switch = None      # asked for by the user: no failure row
@@ -3434,6 +3612,50 @@ class Session:
                     show('failed', reason=reason)
         threading.Thread(target=work, name='freevideo-version', daemon=True).start()
 
+    def _go_back_when_asked(self, now):
+        """An older version opened by hand left its wish to go back to it (update_rollback.ask_back). Not before this
+        version is noted: without that there is no way forward again."""
+        if not self.updater or not self.version_noted or now - self.back_asked < 1:
+            return
+        self.back_asked = now
+        from .update_rollback import asked_back
+        revision = asked_back(self.updater.root)
+        if revision:
+            self.change_version('back', revision)
+
+    def _back_waits(self, revision):
+        """An older version opened by hand has to wait for the video being made: say so, and where it is found afterwards."""
+        from . import update_rollback
+        root, build = self.updater.root, self.updater.current
+        row = update_rollback.chosen(root, build, revision) if revision else None
+        if row is None:
+            return False
+        listed = [r['revision'] for r in (update_rollback.previous(root, build, fetch=True), update_rollback.earlier(root, build, fetch=True)) if r]
+        self.back_version = row.get('product_version') or ''
+        self.action_notice = 'back_waits' if revision in listed else 'back_waits_reopen'
+        return True
+
+    def _open_version(self, row, start):
+        """Open the launcher of another version; `start`: FreeVideo was open here and starts there by itself too."""
+        from . import update_rollback
+        from .launcher_update import drop_start_note, leave_start_note
+        root = self.updater.root
+        try:
+            if start:
+                leave_start_note(root, 'version-switch')
+        except OSError:
+            start = False       # the person presses Start, as before
+        try:
+            if start:
+                # Before the other launcher looks for a service to join: this version's own must be gone by then.
+                self.switch_stopped = True
+                self.controller.stop_owned_server(grace=3)
+            return update_rollback.launch_row(row, root)
+        except BaseException:
+            if start:
+                drop_start_note(root)
+            raise
+
     def version_checking(self):
         """A confirmed switch is kept while the queue is still being asked: its key says it is checking (snapshot)."""
         return bool(self.version_waiting)
@@ -3449,10 +3671,10 @@ class Session:
             self.version_refused = None         # what it was held back for has ended
         if not self.version_waiting:
             return
-        direction, deadline = self.version_waiting
+        direction, deadline, revision = self.version_waiting
         if self._queue_busy(any_server=True) is not None:
             self.version_waiting = None
-            self.change_version(direction)
+            self.change_version(direction, revision, stay=self.version_stay)
         elif time.monotonic() >= deadline:
             self.version_waiting = None
             self._refuse_version(direction, video=False)
@@ -3477,7 +3699,7 @@ class Session:
         if package is None:
             raise VersionSwitchFailed('manual')
         try:
-            updater.run('download', package)
+            updater.run('download', package, chosen=True)
         except ValueError:
             raise VersionSwitchFailed('manual')
         show('downloading')
@@ -3568,11 +3790,11 @@ class Session:
                 and not self.version_switch):
             phase = 'ready'
         value = dict(version=__version__, phase=phase, model=self.model_phase(), held=view['held'],
-                     status=view.get('status'),
-                     progress=view.get('progress'), stage=view.get('stage'), background=bool(view.get('background')), manual=view['manual'], channel=view['channel'], track=view['track'],
+                     status=view.get('status'), waits_for=view['waits_for'],
+                     progress=view.get('progress'), stage=view.get('stage'), background=bool(view.get('background')), stays=bool(self.pending_update[2] if self.pending_update else self.update_hold), manual=view['manual'], channel=view['channel'], track=view['track'],
                      candidate=public_details(candidate) if candidate.get('version') else None,
                      engine=dict(view['current_release'], pending=view['engine'], installed=view['installed']),
-                     error=str(view.get('error') or '')[:500],
+                     error=str(view.get('error') or '')[:500], withdrawn=view.get('withdrawn') is True,
                      rollback=view['rollback'], skipped=view['skipped'], auto_update=self.auto_update_view(),
                      next_start=bool(candidate.get('revision')) and candidate.get('revision') == self.held_next_start,
                      updated=self.updated_at_start)
@@ -3613,6 +3835,9 @@ class Session:
                 self.prompt_installer.cancel()
                 if self.prompt_installer.thread:
                     self.prompt_installer.thread.join(5)
+            url = getattr(self.controller, 'server_url', None)
+            if self.stops_for_update and url and self.controller.owns_server():
+                announce_stop(url, 'update')
             self.controller.close()
             from .launcher_bridge import remove
             remove(self.bridge)
@@ -3764,6 +3989,7 @@ class Session:
 
     def _tick_parts(self):
         self._retry_after_driver()
+        self._read_card({})
         if isinstance(self.controller, Controller) and not self.controller.busy:
             self.controller.check_server_exit()
             self.controller.poll_access_proxy()
@@ -3976,6 +4202,8 @@ class Session:
             if self.action_notice == 'setup_queued':
                 self.action_notice = ''
             self.page = page
+            if name == 'primary' and page == 'models':
+                self._model_step_asks_as_shown()      # an update may have run, and failed, while this waited
             if retry:
                 Session.action(self, name, accepted, retry=retry)
             else:
@@ -3991,8 +4219,26 @@ class Session:
         from .app_entry import base_url
         address = base_url(row['url'])
         self.page_check.poll(address)
-        self._open_silent_page_directly()
-        self.page_error = self.page_check.text(self.t, self.browser_opened, address)
+        opened = self.browser_opened
+        if opened is not None and not self.page_check.report.get('state'):
+            # No page has run FreeVideo since the browser was opened: after a while the next way opens it; the page is
+            # said to be silent only once every way was tried and the last one had the full wait (page_check).
+            from .page_check import DIRECT_AFTER
+            now = time.monotonic()
+            tried = self.browser_tried if self.browser_tried is not None else opened
+            if self.browser_routes_left and now - tried >= DIRECT_AFTER and self._clients_connected():
+                # A page is open there already (one the browser had kept, say): no other window is started.
+                self.browser_routes_left = []
+            if self.browser_routes_left and now - tried >= DIRECT_AFTER:
+                while self.browser_routes_left:
+                    if self._open_next_way():
+                        self.browser_tried = tried = now
+                        break
+            # The last way gets the full wait before the card says the page did not open.
+            opened = None if self.browser_routes_left else tried
+        else:
+            self.browser_routes_left = []
+        self.page_error = self.page_check.text(self.t, opened, address)
         request = self.page_check.report.get('add_video')
         at = request.get('at') if isinstance(request, dict) else None
         if type(at) in (int, float) and at != self.add_video_seen:
@@ -4003,21 +4249,6 @@ class Session:
             elif self.can_add_video() and self.page != 'progress':
                 self.add_video_seen = at
                 self.action('add-video', False)
-
-    def _open_silent_page_directly(self, now=None):
-        """The default browser said yes but no page has reported: start a browser's own program once (Windows), and
-        give it the full wait again before the card says the browser has not opened FreeVideo."""
-        from .page_check import DIRECT_AFTER
-        now = time.monotonic() if now is None else now
-        if (self.browser_direct or self.browser_opened is None or self.page_check.report.get('state')
-                or now - self.browser_opened < DIRECT_AFTER or not self.browser_url):
-            return
-        self.browser_direct = True
-        if self._clients_connected():
-            return
-        from .windows_ux import open_browser_directly
-        if open_browser_directly(self._browser_url(self.browser_url)):
-            self.browser_opened = now
 
     def engine_exit_text(self, row):
         """The sentence for a ComfyUI that stopped by itself while it was open; empty otherwise."""
@@ -4569,7 +4800,7 @@ class Session:
                 from .failure_details import UNSUPPORTED_VENDOR, card_text
                 failure['title'], failure['action'] = self.both(lambda zh: card_text(UNSUPPORTED_VENDOR, zh, launch))
                 # Its own kind: like an unsupported card it offers no "Report a problem" (a report cannot change it).
-                failure['kind'] = 'gpu-vendor'
+                failure['kind'], failure['adapter'] = 'gpu-vendor', names[0]
             elif nvidia_driver_listed(names):
                 # Its driver named the card, so a driver is installed but does not answer: reinstall it.
                 from .failure_details import DRIVER_NOT_WORKING, card_text
@@ -4687,7 +4918,7 @@ class Session:
             video_missing=self.page == 'launcher' and self.video_missing(), can_add_video=self.can_add_video(),
             page=self.page, status=('review' if offline_review else self.importer.state['status'] if offline_progress
                                     else row.get('status', 'idle')), busy=busy, working=working,
-            action_notice=self.t(*ACTION_COPY[self.action_notice]) if self.action_notice else '',
+            action_notice=self.t(*ACTION_COPY[self.action_notice], {'old': self.back_version}) if self.action_notice else '',
             action_notice_key=self.action_notice or '',
             setup_pending=bool(self.pending_action) or self.setup_job_wait, setup_job_wait=self.setup_job_wait,
             setup_wait_text=self.t(*ACTION_COPY['setup_job' if self.setup_job_wait else 'setup_queued']),
@@ -4721,7 +4952,7 @@ class Session:
             # The elapsed row is only shown while working. An idle clock would
             # keep publishing changed snapshots after a launch has failed.
             elapsed=duration(time.monotonic()-self.started) if self.started and busy else '', summary=' · '.join(estimate),
-            failure=failure, report_opened=self.report_opened[0] if self.report_cooling(self.report_opened[0]) else '',
+            failure=failure, switch_failed=self.switch_failed(), card_unfit=self.card_unfit(failure, str(raw_error or '')), card_fits=self._card == 'fits', report_opened=self.report_opened[0] if self.report_cooling(self.report_opened[0]) else '',
             source=source, source_name=self.both(lambda zh: source_name(source, zh)), proxy_mode=preferences['proxy_mode'],
             probe=probe, speeds=speeds, token_set=bool(self.token),
             log=self.t(*ACTION_COPY['first_use_log']) if first_use else self.tail.text,

@@ -11,11 +11,18 @@ UPSCALER = dict(
     role='latent_upscaler')
 
 
-def validate_steps(base_steps=8, refine_steps=3, enabled=True):
+# The step count the model is published with before a LoRA for fewer steps is merged into it. Only its unquantized
+# weights without such a LoRA run it, in one pass (generate.py); every other request ends at 32.
+UNACCELERATED_STEPS = 50
+
+
+def validate_steps(base_steps=8, refine_steps=3, enabled=True, *, unaccelerated=False):
+    """`unaccelerated`: UNACCELERATED_STEPS in one pass is a count to accept too."""
     from .input_error import InputError
     if type(enabled) is not bool:
         raise ValueError('Two-pass generation must be a boolean')
-    if type(base_steps) is not int or not 1 <= base_steps <= 32:
+    most = unaccelerated and not enabled and type(base_steps) is int and base_steps == UNACCELERATED_STEPS
+    if not most and (type(base_steps) is not int or not 1 <= base_steps <= 32):
         raise InputError('base_steps', 'First-pass steps must be an integer between 1 and 32')
     if type(refine_steps) is not int or not 1 <= refine_steps <= 31:
         raise InputError('refine_steps', 'Second-pass steps must be an integer between 1 and 31')
@@ -135,7 +142,7 @@ def plan(canvas, enabled=True, task='t2va', *, base_steps=8, refine_steps=3, sta
     """
     from .geometry import geometry
     from .media_request import TASKS
-    validate_steps(base_steps, refine_steps, enabled)
+    validate_steps(base_steps, refine_steps, enabled, unaccelerated=True)
     if scale not in SCALES:
         raise ValueError('Two-pass upscale factor must be one of ' + ', '.join('%g' % value for value in SCALES))
     if task not in TASKS:
@@ -236,7 +243,7 @@ def steps(sampling_plan=None):
         return 8
     enabled = sampling_plan.get('enabled')
     base, refine = sampling_plan.get('base_steps'), sampling_plan.get('refine_steps')
-    validate_steps(base, refine if enabled else 2, enabled)
+    validate_steps(base, refine if enabled else 2, enabled, unaccelerated=True)
     expected = base + refine if enabled else base
     if enabled and sampling_plan.get('refine_schedule') == 'upscale-sigma3-v1':
         expected = refine   # a finished video is the first pass: only the refinement is sampled

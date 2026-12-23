@@ -13,6 +13,8 @@ def main():
     backend = sys.argv[1]
     torch.set_num_threads(4)
     torch.manual_seed(171)
+    from .local_build import activate
+    compatible = activate()   # nothing compiled on a computer that refuses modules built on it
     with runtime_lock():
         if backend == 'linear':
             from .paths import add_vdn
@@ -88,6 +90,7 @@ def main():
         print(json.dumps({'backend': backend, 'status': 'complete', 'policy': policy,
                           'gpu': torch.cuda.get_device_name(), 'capability': torch.cuda.get_device_capability(),
                           'scope': 'Small-shape execution only', 'finite': True,
+                          **({'route': 'compatible'} if compatible else {}),
                           'relative_rmse': relative, 'relative_rmse_limit': tolerance,
                           'shapes': shapes,
                           'torch_flash_compiled': torch.backends.cuda.is_flash_attention_available(),

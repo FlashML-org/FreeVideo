@@ -98,6 +98,16 @@ export function createEditorState(record, {limit = 200} = {}) {
             current = next; undo = nextUndo; redo = nextRedo;
             if (changed) { emit('record'); reconcile(); } return current;
         },
+        // A newer version of this same edit, saved elsewhere: one step. The records kept go on from its revision, so that one
+        // brought back is saved over it. One that says the same is no step.
+        take(label, record) {
+            const next = retainSerial(parse(record)), {id, revision} = next, said = value => JSON.stringify({...value, id: null, revision: 0, serial: 0});
+            const same = said(next) === said(current);
+            session.adopt({id, revision});
+            if (same) return current;
+            remember({record: current, label}); current = next; emit('record', label); reconcile();
+            return current;
+        },
         replace(record) { const next = parse(record); maxSerial = next.serial; current = next; step++; undo = []; redo = []; selection = null; rangeDraft = null; playhead = 0; emit('record'); emit('selection'); emit('playhead'); return current; },
         restoreView(value) {
             // View drafts are untrusted and may refer to content changed elsewhere.

@@ -9,11 +9,12 @@ from concurrent.futures import ThreadPoolExecutor, CancelledError
 
 from .bootstrap import PACKAGE, model_target, installation_model_files
 from .locking import runtime_lock
+from . import kept_records
 from .monitoring import save, load_ledger
 from .install_tuning import hf_receipt, unchanged_before
 from . import network
 from .storage import record_download, compact_sources, fingerprint
-from . import model_transfer
+from . import model_places, model_transfer
 from . import model_repair
 from . import disk_space
 from .install_activity import byte_progress, step
@@ -158,7 +159,7 @@ def _models(plan, retained):
     # gigabytes of unrelated local weights. A local match is never downloaded.
     for row in files:
         path = model_target(row, model_dir, encoder_dir, prepared['directory'] if prepared else None)
-        hf_directory = Path(prepared['directory']) if row.get('prepared') else model_dir if row['repo'].startswith('OpenVDN/') else encoder_dir
+        hf_directory = Path(prepared['directory']) if row.get('prepared') else model_dir if model_places.is_video(row) else encoder_dir
         if path in destinations:
             raise ValueError('Duplicate model destination in installation plan: ' + str(path))
         destinations.add(path)
@@ -574,7 +575,8 @@ def _models(plan, retained):
     # not check) is of no more use.
     vae_files.remove_superseded(all_files, model_dir, release)
     # JSON is valid YAML and safely represents spaces and punctuation in paths.
-    save(root / 'encoder-paths.yaml', {'freevideo': {'base_path': str(encoder_dir), 'text_encoders': 'text_encoders/'}})
+    save(root / 'encoder-paths.yaml', {'freevideo': {'base_path': str(encoder_dir), 'text_encoders': 'text_encoders/'}},
+         durable=True)
 
 
 def verify_cache(plan, cache):
@@ -654,7 +656,7 @@ def prepare(plan, out):
     if prepared:
         record['prepared_model'] = {k: prepared[k] for k in ('repo', 'revision', 'scale_granularity')}
     save(out, record)
-    save(root / 'prepared-cache.json', record)
+    save(root / 'prepared-cache.json', record, durable=True)
 
 
 def prefetch(plan, out):
@@ -682,7 +684,8 @@ def prefetch(plan, out):
         def readiness(value):
             # Change only the flag: the file may have been updated since it was read.
             current = json.loads((root / 'machine.json').read_text(encoding='utf-8'))
-            save(root / 'machine.json', dict(current, ready=value))
+            save(root / 'machine.json', dict(current, ready=value), durable=True)
+            kept_records.mend(root)
         if encoder_repair:
             readiness(False)
         try:

@@ -42,11 +42,11 @@ const PLAIN_ERRORS = [
         title: ['This computer can\'t extend a video', '这台电脑无法接着生成视频'],
         summary: ['Extending a video needs an NVIDIA GPU or a Mac. To make a new video, clear "Extend from video".', '接着生成视频需要 NVIDIA 显卡或 Mac。要生成新视频，请清空“接着生成”。']},
     {key: 'continuation-passes', message: 'Extend from video cannot be used with these settings. Turn on "Faster second pass" and turn off the first-pass preview.',
-        title: ['Extending needs the faster second pass', '接着生成需要第二遍加速'],
-        summary: ['Turn on "Faster second pass" and turn off the first-pass preview.', '请打开“第二遍加速”，并关闭先出预览。']},
+        title: ['Extending needs the faster second pass', '接着生成需要二采加速'],
+        summary: ['Turn on "Faster second pass" and turn off the first-pass preview.', '请打开“二采加速”，并关闭先出预览。']},
     {key: 'continuation-refine', message: 'Extend from video cannot be used with these settings. Clear either "Second pass of preview" or "Extend from video".',
         title: ['An extended part is made in full', '接着生成时会完整生成这一段'],
-        summary: ['Clear either "Second pass of preview" or "Extend from video".', '请清空“继续第二遍”或“接着生成”其中一项。']},
+        summary: ['Clear either "Second pass of preview" or "Extend from video".', '请清空“继续二采”或“接着生成”其中一项。']},
     {key: 'continuation-media', message: 'Extend from video cannot be used with these settings. Use images as references, and remove video, audio and pre-encoded inputs.',
         title: ['An extended part takes image references only', '接着生成时只能用图片参考'],
         summary: ['Use images as references, and remove video, audio and pre-encoded inputs.', '参考素材只用图片，请移除视频、音频参考和预编码输入。']},
@@ -55,8 +55,8 @@ const PLAIN_ERRORS = [
         title: ['Use references or first and last frames', '参考素材与首尾帧请选其一'],
         summary: ['On a Mac, keep one of the two: turn off the media cards or inputs you are not using, then generate again.', '在 Mac 上请保留其中一种：关闭本次不用的素材卡片或输入，再重新生成。']},
     {key: 'audio-original-passes', prefixes: ['audio_original_passes:'],
-        title: ['This audio needs the faster second pass', '这段音频需要第二遍加速'],
-        summary: ['Turn on "Faster second pass" or set the audio to "Reference".', '请打开“第二遍加速”，或把音频改选“参考”。']},
+        title: ['This audio needs the faster second pass', '这段音频需要二采加速'],
+        summary: ['Turn on "Faster second pass" or set the audio to "Reference".', '请打开“二采加速”，或把音频改选“参考”。']},
     {key: 'audio-original-route', prefixes: ['audio_original_route:'],
         title: ['"Use as is" is not available here', '这里还不能用“原样使用”'],
         summary: ['Set the audio to "Reference".', '请把音频改选“参考”。']},
@@ -622,8 +622,8 @@ const PLAN_FITS = ['This computer can make {sizes} right now. Change the duratio
 const RETRY_REPORT = ['Try again. Send us the report and we\'ll tune FreeVideo for your device.', '请重试。把报告发给我们，我们会针对你的设备专门优化。'];
 // The engine's refusal of a preview with other first-pass steps (preview.validate_flags).
 const PREVIEW_STEPS = [/A preview uses two-pass generation, which runs only with 8 first-pass steps/,
-    'preview-steps', ['Preview first needs 8 first-pass steps', '先出预览需第一遍 8 步'], ['', ''],
-    ['Set the first-pass steps to 8, or turn off Preview first, then generate again.', '请将第一遍步数改为 8，或关闭“先出预览”，再重新生成。']];
+    'preview-steps', ['Preview first needs 8 first-pass steps', '先出预览需一采 8 步'], ['', ''],
+    ['Set the first-pass steps to 8, or turn off Preview first, then generate again.', '请将一采步数改为 8，或关闭“先出预览”，再重新生成。']];
 // A redo whose name was already used with other settings (chain_errors.py redo_request_changed): what happened and where
 // to look first, instead of a plain "try again".
 const REDO_CHANGED = [/This redo was already submitted with the earlier settings\./,
@@ -695,8 +695,8 @@ export function failureAdvice(value, t, known = knownError(value)) {
             size = unit ? Number((bytes / unit[0]).toFixed(unit[2])) + ' ' + unit[1] : Math.round(bytes / 1e3) + ' KB';
         }
         // An upscale of a finished video is no quality level, and no other level would do instead.
-        if (known.upscale) return {...row('sampling-table', ['Sampling caches for upscaling are not downloaded yet', '放大所需的采样缓存尚未下载'], ['', ''], ['', '']),
-            summary: t('The first upscale needs to download sampling caches (about {size}), and the download did not finish this time. Check the network connection, then upscale again.', '第一次放大需要先下载采样缓存（约 {size}），这次未能完成。请检查网络后再放大一次。', { size }), plain: true};
+        if (known.upscale) return {...row('sampling-table', ['The files for upscaling are not downloaded yet', '放大所需的文件尚未下载'], ['', ''], ['', '']),
+            summary: t('The first upscale needs a download (about {size}) that did not finish this time. Check the network connection, then upscale again.', '第一次放大要先下载（约 {size}），这次未能下载完成。请检查网络后再放大一次。', { size }), plain: true};
         // A custom step count is not a quality level: no "档" / "quality level" for it.
         const title = custom
             ? ['Custom ({steps} steps) is not downloaded yet', '“自定义（{steps} 步）”尚未下载', { steps: known.base_steps }]
@@ -737,6 +737,11 @@ export function failureAdvice(value, t, known = knownError(value)) {
                 const values = { size: `${f.width}\u00a0×\u00a0${f.height}`, seconds: f.seconds.toFixed(1) };
                 return f.longest ? t('{size} up to {seconds}\u00a0s', '{size} 最长 {seconds}\u00a0秒', values) : t('{size} at {seconds}\u00a0s', '{size} 生成 {seconds}\u00a0秒', values);
             }).join(t(', or ', '，或 '));
+            // The planner's own words say which memory refused it.
+            if (/could not admit this request: RAM\s*(?:\n|$)/.test(text))
+                return row('resources', ['Not enough memory', '内存不足'],
+                    ['Generation did not start because there is not enough available RAM or GPU memory.', '可用内存或显存不足，本次生成未开始。'],
+                    [...PLAN_FITS, { sizes }]);
             return row('resources', ['Not enough GPU memory', '显存不足'],
                 ['Generation needs more GPU memory than is currently available.', '生成所需显存超过当前可用量。'],
                 [...PLAN_FITS, { sizes }]);

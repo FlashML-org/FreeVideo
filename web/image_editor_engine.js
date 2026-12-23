@@ -990,7 +990,11 @@ export class Renderer {
         return shape;
     }
     async preload(doc) {
-        for (const l of doc.layers) if (l.src) { const img = await this.image(l.src); this.images.get(l.src).value = img; }
+        for (const l of doc.layers) if (l.src) {
+            const img = await this.image(l.src), held = this.images.get(l.src);
+            // Closed while the picture was still being read (release): there is nothing to keep it in.
+            if (held) held.value = img;
+        }
         await loadFonts(textFonts(doc)).catch(error => console.warn('FreeVideo image editor fonts unavailable; using fallback fonts.', error));
     }
     // Raster of a layer at scale × its native pixels, edits applied (before

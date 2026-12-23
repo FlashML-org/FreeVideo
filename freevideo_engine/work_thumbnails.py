@@ -18,6 +18,7 @@ import re
 import stat
 import time
 from pathlib import Path
+from .picture_open import open_picture
 
 # The history's own names (image_gen.service.HISTORY_NAME and LEGACY_NAME).
 PICTURE = re.compile(r'image-\d{8}-\d{6}-\d{2}\.(?:png|jpg)|[0-9a-f]{32}\.png')
@@ -111,7 +112,7 @@ def _size(path):
     """The picture's own width and height, from its header only."""
     from PIL import Image
     try:
-        with Image.open(path) as image:
+        with open_picture(path) as image:
             return image.size
     except (OSError, ValueError, Image.DecompressionBombError):
         return None
@@ -135,7 +136,7 @@ def cached_picture(input_directory, file, edge=EDGE):
 def _small(path, edge=EDGE):
     """(WebP bytes of the small copy, the picture's own size)."""
     from PIL import Image
-    with Image.open(path) as image:
+    with open_picture(path) as image:
         size = image.size
         if image.width * image.height > MOST_PIXELS:
             raise ValueError('The picture is too large for a small copy')

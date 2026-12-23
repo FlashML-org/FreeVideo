@@ -15,8 +15,9 @@ placed there, one file at a time:
   but table files.
 
 * the online LoRA folders beside its cache that this installer built (see
-  online_lora_folders): they hardlink the model's groups, so they are removed
-  first and the model files then count only their own link;
+  online_lora_folders): they are of no use without it, and those of an earlier
+  version hardlink its files, so they are removed first and the model files then
+  count only their own link;
 
 A variant with fused LoRA variants beside its cache is kept whole: int8 cannot
 merge those adapters yet, so the old model is still the only way to use them.
@@ -90,8 +91,8 @@ def unshared_file(path, links=1):
 
 
 def variant_folder(root, catalog, name):
-    variant = catalog['variants'][name]
-    return root / 'prepared' / ('edge-' + variant.get('revision', catalog['revision'])[:16])
+    from .prepared_model import folder_name
+    return root / 'prepared' / folder_name(catalog, catalog['variants'][name])
 
 
 @plain_errors

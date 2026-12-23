@@ -34,11 +34,13 @@ OWN_TASK_WORDS = dict(picture=('making an image', '生成图片'), prompt=('rewr
 OWN_BUSY_DETAIL = ('FreeVideo is {task}. Try again when it finishes.', 'FreeVideo 正在{task}，请在完成后重试。')
 
 
+# These show beside keys of different names (the page's Retry; the launcher's Resume, Repair or Retry installation), so no
+# sentence that both places show names a key.
 IMAGE_PACK_FAILURES = {
     'disk_space': ('Not enough disk space to install the image model.', '磁盘空间不足，无法安装图像模型。'),
     'offline': ('The network is unavailable; the image model could not be downloaded.', '网络不通，无法下载图像模型。'),
-    'source_failed': ('The image model could not be downloaded completely. Click "Retry"; the part already downloaded is kept.',
-                      '图像模型未能下载完成。请点“重试”，已下载的部分会保留。'),
+    'source_failed': ('The image model could not be downloaded completely. The part already downloaded is kept. Please try again.',
+                      '图像模型未能下载完成。已下载的部分会保留，请重试。'),
     'integrity_failed': ('The image model files are incomplete or damaged. Repair them in the launcher.', '图像模型文件不完整或已损坏，请在启动器里修复。'),
     'write_failed': ('The image model files are in use or cannot be written or deleted. Close programs that may be using them (for example an antivirus scan), check that the model folder can be written to, then try again.',
                      '图像模型文件被占用，或无法写入／删除。请关闭可能正在使用它们的程序（例如杀毒软件扫描），确认模型文件夹可以写入，然后重试。'),
@@ -122,11 +124,11 @@ def image_pack_error_code(error):
     return 'failed'
 
 
-# A file the video install shares differs from the tested version, shown where there is no Repair button (the picture
-# page): the file and how it is renamed are on the confirmation page, so this says only where to go.
+# A file the video install shares differs from the tested version: the file and how it is renamed are on the launcher's
+# confirmation page, so this says only what to do. It names no key: the picture page's is Retry, the launcher's is not.
 SHARED_MISMATCH_ELSEWHERE = (
-    'A model file needs to be downloaded again, and FreeVideo could not finish it. Click "Retry".',
-    '一个模型文件需要重新下载，FreeVideo 未能完成。请点“重试”。')
+    'A model file needs to be downloaded again, and FreeVideo could not finish it. Please try again.',
+    '一个模型文件需要重新下载，FreeVideo 未能完成。请重试。')
 # A portable (offline package) installation has no Repair in its launcher.
 SHARED_MISMATCH_PORTABLE = (
     'A model file differs from the tested version and was left unchanged. '
@@ -305,11 +307,54 @@ def image_pack_write_text(write, *, zh=False):
     return ('' if zh else ' ').join(parts)
 
 
-def image_pack_failure(code, *, zh=False, file=None, write=None):
+# An end nobody foresaw, by the step it came in (image_pack.Installer's `stage`). {error} is the error's name from code, with
+# the system's number (KeyError, OSError 22, WinError 1392), never its text: that holds folders and names.
+IMAGE_PACK_UNEXPECTED = {
+    'download': ('Downloading the image model stopped because of an unexpected error ({error}). Send us the report and we\'ll tune FreeVideo for your device.',
+                 '下载图像模型时出现意外错误（{error}）。把报告发给我们，我们会针对你的设备专门优化。'),
+    'verify': ('Verifying the image model stopped because of an unexpected error ({error}). Send us the report and we\'ll tune FreeVideo for your device.',
+               '校验图像模型时出现意外错误（{error}）。把报告发给我们，我们会针对你的设备专门优化。'),
+    'repair': ('Repairing the image model stopped because of an unexpected error ({error}). Send us the report and we\'ll tune FreeVideo for your device.',
+               '修复图像模型时出现意外错误（{error}）。把报告发给我们，我们会针对你的设备专门优化。'),
+    'remove': ('Removing the image model stopped because of an unexpected error ({error}). Send us the report and we\'ll tune FreeVideo for your device.',
+               '删除图像模型时出现意外错误（{error}）。把报告发给我们，我们会针对你的设备专门优化。'),
+    'check': ('Checking the image model stopped because of an unexpected error ({error}). Send us the report and we\'ll tune FreeVideo for your device.',
+              '检查图像模型时出现意外错误（{error}）。把报告发给我们，我们会针对你的设备专门优化。'),
+    None: ('The image model operation stopped because of an unexpected error ({error}). Send us the report and we\'ll tune FreeVideo for your device.',
+           '图像模型操作因意外错误停止（{error}）。把报告发给我们，我们会针对你的设备专门优化。'),
+}
+
+
+def error_name(error):
+    """An exception's name to show and to report: the class, or the system's answer with its number. One raised only to carry
+    another (PackError('download_failed') from a missing folder) names that other."""
+    seen = set()
+    while error.__cause__ is not None and id(error) not in seen:
+        seen.add(id(error))
+        error = error.__cause__
+    if type(getattr(error, 'winerror', None)) is int:
+        return 'WinError %d' % error.winerror
+    return type(error).__name__ + (' %d' % error.errno if isinstance(error, OSError) and type(error.errno) is int else '')
+
+
+def image_pack_unexpected(code, stage, error):
+    """(English, Chinese, name) of such an end, or None where the code has words of its own or nothing names the error."""
+    if code in IMAGE_PACK_FAILURES and code != 'failed':
+        return None
+    name = error or (code if code != 'failed' else None)        # a code without words is the name itself
+    if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.]{0,60}( \d{1,10})?', name):
+        return None
+    return (*(IMAGE_PACK_UNEXPECTED.get(stage) or IMAGE_PACK_UNEXPECTED[None]), name)
+
+
+def image_pack_failure(code, *, zh=False, file=None, write=None, stage=None, error=None):
     if code == 'shared_mismatch':
         return dict(kind='image-pack', title=('图像模型操作未完成' if zh else 'Image model operation stopped'),
                     detail=shared_mismatch_text(zh=zh), action='')
     detail = image_pack_write_text(write, zh=zh) if code == 'write_failed' else None
+    unexpected = image_pack_unexpected(code, stage, error)
+    if unexpected:
+        detail = fill(unexpected[bool(zh)], dict(error=unexpected[2]))
     return dict(kind='image-pack', title=('图像模型操作未完成' if zh else 'Image model operation stopped'),
                 detail=detail or IMAGE_PACK_FAILURES.get(code, IMAGE_PACK_FAILURES['failed'])[bool(zh)], action='')
 
@@ -322,7 +367,7 @@ def sampling_table_details(value):
                              str(value)[:65536], re.M):
         try:
             details = json.loads(match[1])
-            if (type(details['base_steps']) is int and 1 <= details['base_steps'] <= 32
+            if (type(details['base_steps']) is int and (1 <= details['base_steps'] <= 32 or details['base_steps'] == 50)
                     and type(details['two_pass']) is bool
                     and type(details['refine_steps']) is int and 0 <= details['refine_steps'] <= 31
                     and type(details['missing_bytes']) is int and details['missing_bytes'] > 0
@@ -349,10 +394,10 @@ def sampling_table_failure(value, *, zh=False):
         # An upscale of a finished video: not a quality level, and no other level would do instead.
         size = size_text(details['missing_bytes'], details['decimal_sizes'])
         if zh:
-            return dict(kind='sampling-table', title='放大所需的采样缓存尚未下载',
-                        detail='第一次放大需要先下载采样缓存（约 %s），这次未能完成。请检查网络后再放大一次。' % size, action='')
-        return dict(kind='sampling-table', title='Sampling caches for upscaling are not downloaded yet',
-                    detail='The first upscale needs to download sampling caches (about %s), and the download did not finish this '
+            return dict(kind='sampling-table', title='放大所需的文件尚未下载',
+                        detail='第一次放大要先下载（约 %s），这次未能下载完成。请检查网络后再放大一次。' % size, action='')
+        return dict(kind='sampling-table', title='The files for upscaling are not downloaded yet',
+                    detail='The first upscale needs a download (about %s) that did not finish this '
                            'time. Check the network connection, then upscale again.' % size, action='')
     # Tables follow the step count: 16 steps is high, 20 steps is max.
     level = table_level(details['base_steps'], details['two_pass'], details['refine_steps'],
@@ -814,7 +859,8 @@ DEPENDENCIES = (('The environment needs repair', '运行环境需要修复'),
 ENVIRONMENT_FILES = 'Files are missing or changed in these ComfyUI environment packages: '
 
 # Windows refused to load a file (Smart App Control or another application control policy).
-APPLICATION_CONTROL = r'WinError 4551|Application Control policy has blocked'
+# A program it refused to start (python.exe) is named by its number only, or by Python's own words for the error.
+APPLICATION_CONTROL = r'(?:WinError|Windows error) 4551\b|\bNone, 4551, None\)|Application Control policy has blocked'
 # What happened, what can be done, and what turning it off costs: one line each, as the launcher looks each line up.
 # Facts only; the card does not advise turning it off.
 APPLICATION_CONTROL_LINES = (
@@ -1093,8 +1139,8 @@ SOURCE_PROXY_FROM = {'proxy from environment variables': ('proxy environment var
                      'proxy from system settings': ('system proxy', '系统代理'),
                      'proxy from Git settings': ('Git proxy setting', 'Git 代理设置')}
 # Every try through the current connection failed reaching a proxy on this computer itself: nothing listens there.
-PROXY_NOT_RUNNING = ('FreeVideo could not connect to the network. Check the network connection, then click "Retry".',
-                     'FreeVideo 无法连接网络。请检查网络连接后点“重试”。')
+PROXY_NOT_RUNNING = ('FreeVideo could not connect to the network. Check the network connection, then try again.',
+                     'FreeVideo 无法连接网络。请检查网络连接后重试。')
 _LOCAL_PROXY = re.compile(r'\b(?:via|connect to) \[?(?:127(?:\.\d{1,3}){3}|localhost|::1)\]?(?![\w.-])', re.I)
 SOURCE_CUSTOM = ('custom source', '自定义源')
 SOURCE_CARD_LINES = 6
@@ -1187,7 +1233,7 @@ DETECTED_DRIVER = ('Detected: {model}, driver {version}', '检测到：{model}�
 DETECTED = ('Detected: {model}', '检测到：{model}')
 DETECTED_TWO = ('Detected: {first}, {second}', '检测到：{first}、{second}')
 INSTALLED_DRIVER = ('Installed driver: {version}', '当前驱动版本：{version}')
-VALUE_LINES = (DETECTED_DRIVER, DETECTED, DETECTED_TWO, INSTALLED_DRIVER)
+VALUE_LINES = (DETECTED_DRIVER, DETECTED, DETECTED_TWO, INSTALLED_DRIVER, *IMAGE_PACK_UNEXPECTED.values())
 # A card found only in the PCI list has no model name: the line names it in words of the interface language.
 DETECTED_NVIDIA = ('Detected: NVIDIA graphics card', '检测到：NVIDIA 显卡')
 
@@ -1203,6 +1249,12 @@ PERMISSION_ACTION_OTHER = (
     '请确认当前账户可以写入 FreeVideo 的安装位置，然后重试。')
 # The System Settings step is a Mac step: Windows and Linux are not told to open it.
 PERMISSION_ACTION = PERMISSION_ACTION_MAC if sys.platform == 'darwin' else PERMISSION_ACTION_OTHER
+
+
+DOWNLOAD_INTERRUPTED = (
+    ('Download interrupted', '下载已中断'),
+    ('Check your network or change the source or connection mode in Settings → Downloads, then retry.',
+     '检查网络，或在“设置 → 下载”中切换下载源、连接模式后重试。'))
 
 
 def launcher_failure(value, *, zh=False, **options):
@@ -1503,17 +1555,17 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
          ("This computer can't extend a video", '这台电脑无法接着生成视频'),
          ('Extending a video needs an NVIDIA GPU or a Mac. To make a new video, clear "Extend from video".', '接着生成视频需要 NVIDIA 显卡或 Mac。要生成新视频，请清空“接着生成”。')),
         (r'Extend from video cannot be used with these settings\. Turn on "Faster', 'continuation-passes',
-         ('Extending needs the faster second pass', '接着生成需要第二遍加速'),
-         ('Turn on "Faster second pass" and turn off the first-pass preview.', '请打开“第二遍加速”，并关闭先出预览。')),
+         ('Extending needs the faster second pass', '接着生成需要二采加速'),
+         ('Turn on "Faster second pass" and turn off the first-pass preview.', '请打开“二采加速”，并关闭先出预览。')),
         (r'audio_original_passes: ', 'audio-original-passes',
-         ('This audio needs the faster second pass', '这段音频需要第二遍加速'),
-         ('Turn on "Faster second pass" or set the audio to "Reference".', '请打开“第二遍加速”，或把音频改选“参考”。')),
+         ('This audio needs the faster second pass', '这段音频需要二采加速'),
+         ('Turn on "Faster second pass" or set the audio to "Reference".', '请打开“二采加速”，或把音频改选“参考”。')),
         (r'audio_original_route: ', 'audio-original-route',
          ('"Use as is" is not available here', '这里还不能用“原样使用”'),
          ('Set the audio to "Reference".', '请把音频改选“参考”。')),
         (r'Extend from video cannot be used with these settings\. Clear either', 'continuation-refine',
          ('An extended part is made in full', '接着生成时会完整生成这一段'),
-         ('Clear either "Second pass of preview" or "Extend from video".', '请清空“继续第二遍”或“接着生成”其中一项。')),
+         ('Clear either "Second pass of preview" or "Extend from video".', '请清空“继续二采”或“接着生成”其中一项。')),
         (r'Extend from video cannot be used with these settings\. Use images as references', 'continuation-media',
          ('An extended part takes image references only', '接着生成时只能用图片参考'),
          ('Use images as references, and remove video, audio and pre-encoded inputs.', '参考素材只用图片，请移除视频、音频参考和预编码输入。')),
@@ -1667,8 +1719,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
           'click "Retry installation"; files already downloaded are kept.',
           'FreeVideo 未能从任何下载源获取安装所需的工具。请检查网络连接后点“重试安装”，已下载的文件会保留。')),
         (r'Model download paused|unexpected-transfer-size|ConnectionError|ConnectTimeout|ReadTimeout|HTTP probe failed|Could not resolve host|SSL certificate|Every download source failed|All Git sources failed|All package sources failed|Python download failed on every route', 'download',
-         ('Download interrupted', '下载已中断'),
-         ('Check your network or change the source or connection mode in Settings → Downloads, then retry.', '检查网络，或在“设置 → 下载”中切换下载源、连接模式后重试。')),
+         *DOWNLOAD_INTERRUPTED),
         (r'FreeVideo cannot read its program files', 'unreadable-files',
          ('FreeVideo cannot read its own files', 'FreeVideo 读不到自己的程序文件'),
          ('Windows denies this account access to them, usually because they were created while FreeVideo ran as administrator. '
@@ -1838,7 +1889,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         # is for the report, not the card. The next step goes under it, as for an unexpected failure.
         return dict(title='暂时未能完成' if zh else 'Couldn’t complete this step',
                     detail=inspection_reason(lines[0], zh) + '\n' + UNKNOWN_NEXT_STEP[zh], action='', kind='unknown')
-    if len(lines) == 1 and re.fullmatch(r'[A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt)', lines[0]):
+    if (len(lines) == 1 and re.fullmatch(r'[A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt)', lines[0])
+            and (launch or offline or not _transfer_broken(lines[0], exception))):
         # An exception without a message: its name is the only cause there is, so say that and give the next step.
         name = lines[0].rsplit('.', 1)[-1]
         detail = ('程序意外停止（%s，无附带说明）。' if zh else 'The program stopped unexpectedly (%s, with no message).') % name
@@ -1867,6 +1919,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
     # keeps its words. Anything else is unexpected: a traceback says so, and so does the launcher's record of the
     # exception when the message is only its str().
     types = [row.get('exception_type') for row in exception or () if isinstance(row, dict)]
+    if not launch and not offline and not step and _transfer_broken(causes[-1] if causes else detail, exception):
+        return dict(title=DOWNLOAD_INTERRUPTED[0][zh], detail='', action=DOWNLOAD_INTERRUPTED[1][zh], kind='download')
     own = re.match(r'(?:[\w.]+\.)?ValueError:', causes[-1] if causes else '') or (types[:1] == ['ValueError'])
     if not own and exception:
         own = _raised_by_freevideo(exception)
@@ -2005,6 +2059,42 @@ _IN_USE_ERRNO, _IN_USE_WINERROR = {16, 26}, {32, 33}
 _MISSING_ERRNO, _MISSING_WINERROR = {2}, {2, 3}
 # Not allowed: EPERM (a Mac's privacy protection, a protected or locked folder), EACCES, EROFS; Windows' access denied.
 _DENIED_ERRNO, _DENIED_WINERROR = {1, 13, 30}, {5}
+# The words Python, Windows, curl, uv and Git use for a transfer that timed out, was cut off or found no way to its server.
+# "timed out" only in their phrases: a command or a start of our own that took too long is no download.
+_TRANSFER_BROKEN = re.compile(
+    r'^(?:[\w.]+: )?timed out$|(?:read|operation|connection|connect|handshake)(?: operation)? timed out|<urlopen error timed out>|'
+    r'operation too slow|connection (?:was |has been )?(?:reset|aborted|closed)|reset by peer|forcibly closed|'
+    r'remote end (?:closed|hung up)|early eof|unexpected eof while reading|unexpected_eof_while_reading|incompleteread|incomplete message|transfer closed|'
+    r'connection ?(?:reset|aborted) ?error|remotedisconnected|error sending request|error decoding response body|'
+    r'getaddrinfo|name resolution|name or service not known|nodename nor servname|failed to lookup address|'
+    r'network is unreachable|no route to host|cannot connect to proxy|failed to connect to \S+ port|'
+    r'\bcurl: \((?:6|7|18|28|35|52|55|56)\)|\bwinerror (?:1005[01348]|10060|10065|1100[12])\b|'
+    r'\berrno (?:101|104|110|113)\]', re.I)
+# A file's own path after the system's error: a folder on a network drive that went away, which no download source replaces.
+_FILE_ERROR = re.compile(r'\[(?:Errno|WinError) \d+\][^\r\n]*: ([\'"])[^\r\n]*[\\/][^\r\n]*\1\s*$')
+_THIS_COMPUTER = re.compile(r'\blocalhost\b|\b127\.0\.0\.1\b|\[?::1\]?:\d', re.I)
+
+
+def _transfer_broken(line, exception=None):
+    """Whether the cause line, or the launcher's record of its exception, is a broken transfer. FreeVideo's own service is on
+    this computer: no other source or network helps when that one does not answer."""
+    if _THIS_COMPUTER.search(line) or _FILE_ERROR.search(line) or _raised_by_freevideo(exception):
+        return False
+    if _TRANSFER_BROKEN.search(line):
+        # With a record, "timed out" has to come from a network module or carry a network error number.
+        return not exception or _plain_cause(line, exception) is PLAIN_CAUSES['network']
+    return False
+
+
+def download_interrupted(error):
+    """Whether a failed setup stopped on its downloads: Retry goes on from the files kept, and nothing else needs doing. The
+    page says that in its own words, never with the error's."""
+    text = str(error or '')
+    causes = [line.strip() for line in text.splitlines() if re.match(r'\s*[\w.]+(?:Error|Exception|timeout):', line)]
+    kind = launcher_failure(text).get('kind')
+    return kind in ('download', 'model-source') or kind == 'unknown' and bool(causes) and _transfer_broken(causes[-1])
+
+
 PLAIN_CAUSES = {
     'network': (('FreeVideo could not reach the network.', 'FreeVideo 无法连接网络。'),
                 ('Check the network connection, then try again. ' + REPORT_STEP[0], '请检查网络连接后重试。' + REPORT_STEP[1])),
@@ -2039,6 +2129,17 @@ def _plain_cause(text, exception=None):
     else:
         kind = 'other'
     return PLAIN_CAUSES[kind]
+
+
+# What the installer's tools print without an exception's name or number.
+_NETWORK_WORDS = re.compile(r'\bdns error\b|name resolution|getaddrinfo|error sending request|client error \(Connect\)|urlopen error'
+                            r'|connection (?:was |has been )?(?:reset|refused|aborted|closed)|connection timed out|network is unreachable', re.I)
+
+
+def network_trouble(text, exception=None):
+    """Whether an error is a connection that failed or broke off."""
+    text = str(text or '')
+    return bool(_NETWORK_WORDS.search(text)) or _plain_cause(text, exception) is PLAIN_CAUSES['network']
 
 
 def inspection_reason(summary, zh):

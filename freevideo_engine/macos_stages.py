@@ -119,11 +119,12 @@ def first_pass_identity(value):
     they are excluded, as for CUDA's retained first passes.
     """
     from .decode_resume import _digest
+    from .model_folder import manifest_digest
     cache = Path(value['cache'])
     return dict(seed=value['seed'], canvas=value['canvas'], sampling=value['sampling'],
                 task=value.get('task', 't2va'), base=str(Path(value['base']).resolve()),
                 checkpoint=str(Path(value['checkpoint']).resolve()), cache=str(cache.resolve()),
-                cache_manifest_sha256=_digest(cache / 'manifest.json'),
+                cache_manifest_sha256=manifest_digest(cache),
                 conditioning=str(Path(value['conditioning']).resolve()),
                 conditioning_sha256=_digest(value['conditioning']))
 

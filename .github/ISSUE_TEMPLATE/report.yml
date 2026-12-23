@@ -6,9 +6,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for submitting a diagnostic report. We'll use it to optimize FreeVideo specifically for your hardware configuration, and it helps other users too. The report contains hardware details, generation settings and timings only, with no prompts, reference images or videos.
+        Thank you for submitting a diagnostic report. We'll use it to optimize FreeVideo specifically for your hardware configuration, and it helps other users too. The report includes hardware, settings, timings, errors and the last part of the run log. Prompts, file paths and keys are removed automatically; no images or videos. Everything submitted here is public.
 
-        感谢您提交诊断报告。我们会据此针对您的硬件配置进行专门优化，也能帮助其他用户。报告仅包含硬件信息、生成参数和耗时，不含提示词、参考图或视频。
+        感谢您提交诊断报告。我们会据此针对您的硬件配置进行专门优化，也能帮助其他用户。报告包含硬件、设置、耗时、错误信息和末段运行日志。提示词、文件路径和密钥会自动去掉，不含图片和视频。提交到 GitHub 后，任何人都能看到。
   - type: textarea
     id: report
     attributes:

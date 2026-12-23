@@ -39,7 +39,7 @@ def prepared_files(cache):
     found = [os.path.normcase(part) for part in Path(cache).resolve().parts]
     for variant in value['variants'].values():
         revision = variant.get('revision', value['revision'])
-        folder = ['prepared', 'edge-' + revision[:16], *variant['cache_prefix'].split('/')]
+        folder = ['prepared', prepared_model.folder_name(value, variant), *variant['cache_prefix'].split('/')]
         if found[-len(folder):] == [os.path.normcase(part) for part in folder]:
             prefix = variant['cache_prefix'] + '/'
             return {row['file'][len(prefix):]: dict(row, repo=value['repo'], revision=revision, prepared=True,

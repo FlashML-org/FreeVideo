@@ -312,9 +312,12 @@ def safe_details(value):
                     or k == 'confirm' and isinstance(v, str) and re.fullmatch(r'cf[0-9a-f]{10}', v)
                     # Why an address was refused (access.check): one of three fixed words, never request text.
                     or k == 'reason' and v in ('port', 'origin', 'name')
-                    else safe_details(v)) for k, v in value.items() if k in {
+                    # Whether a size that fits is at the asked length or the longest at the asked size.
+                    or k == 'kind' and v in ('shorter', 'smaller')
+                    else safe_details(v)) for k, v in value.items() if k == 'kind' and v in ('shorter', 'smaller') or k in {
             'field', 'path', 'allowed', 'got', 'limit_bytes', 'block', 'total',
-            'width', 'height', 'frames', 'seconds', 'failure_kind', 'alternatives', 'owner', 'agent', 'ui', 'count',
+            'width', 'height', 'frames', 'seconds', 'failure_kind', 'alternatives', 'system_memory', 'paging_stop',
+            'owner', 'agent', 'ui', 'count',
             'confirm', 'reason', 'port'}}
     if value is None or type(value) in (bool, int):
         return value

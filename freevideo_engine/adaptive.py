@@ -114,13 +114,34 @@ def card_lost(error, failure, metrics):
             and not any(part in text for part in DEVICE_STATE_ERRORS if part not in CARD_LOST_ERRORS))
 
 
+# How a worker ends that would only end so again: an instruction this processor does not have, a library it cannot load.
+SAME_AGAIN_EXITS = (-4, 0xC000001D, 0xC0000135, 0xC0000139, 0xC0000142)
+
+
+def ended_once(error):
+    """A worker that disappeared (another program ended it, or it crashed), so that the same try may well go through.
+    Not one the user ended (a closed window, Ctrl+C) or that ended with an error of its own in its log, and not one the
+    system may have ended for want of memory: known ones are not an unknown exit (classify_failure), and where the
+    system keeps no count of them (macOS) a killed worker may be one."""
+    if not isinstance(error, WorkerExit) or type(error.returncode) is not int:
+        return False
+    code = error.returncode
+    if code in (-9, -15) and error.oom_kills != 0:
+        return False
+    from .engine_exit import by_the_user
+    if by_the_user(code):
+        return False
+    return (code not in SAME_AGAIN_EXITS and code + 2 ** 32 not in SAME_AGAIN_EXITS
+            and 'traceback (most recent call last)' not in str(error).lower())
+
+
 def first_pass_resumable(error, failure, metrics, attempts, artifacts=None):
     """The card was lost before the first pass was whole: one fresh process goes on after its last saved step.
 
     The placement stays, so the saved steps are this pass's own and the video is the one the uninterrupted run would
-    have made; without a saved step (the model was still loading, or the first step running) the pass starts over, but
-    not after a worker that ended without a word in a computer that did not sleep: it would only end so again. It is
-    not repeated, and a worker that may still own the device never gets it.
+    have made; without a saved step (the model was still loading, or the first step running) the pass starts over. After a
+    worker that ended without a word in a computer that did not sleep it does so only where the end may have been a
+    single one (ended_once). It is not repeated, and a worker that may still own the device never gets it.
     """
     from .decode_resume import completed_sampling, refine_checkpoint_complete
     if getattr(error, 'worker_stop_confirmed', None) is False or not card_lost(error, failure, metrics):
@@ -130,7 +151,7 @@ def first_pass_resumable(error, failure, metrics, attempts, artifacts=None):
         return False
     if failure.get('kind') == 'unknown_worker_exit' and not failure.get('slept_seconds'):
         from .step_resume import step_path
-        if not artifacts or not step_path(artifacts).is_file():
+        if not (artifacts and step_path(artifacts).is_file()) and not ended_once(error):
             return False
     return not any(row.get('decision', {}).get('first_pass_resume') for row in attempts)
 
@@ -999,8 +1020,11 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                     numerical_class='unchanged', decode_resume=True)
             elif resume and not second_resume:
                 updated, decision = copy.deepcopy(current), dict(
-                    reason='The graphics card was lost in the first pass; go on after its last saved step '
-                           'in a fresh worker with the same placement.',
+                    reason=('The worker ended without a word in the first pass; '
+                            if failure['kind'] == 'unknown_worker_exit' else
+                            'The graphics card was lost in the first pass; ')
+                           + 'go on after its last saved step, or from the start without one, '
+                             'in a fresh worker with the same placement.',
                     numerical_class='unchanged', first_pass_resume=True)
             elif resume:
                 updated, decision = copy.deepcopy(current), dict(

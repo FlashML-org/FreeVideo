@@ -12,10 +12,12 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 from .long_paths import io_path
 
 LEDGER = 'versions.json'
+LEDGER_COPY = 'versions.kept.json'
 STATE = 'rollback.json'
 KEEP = 4
 EARLIER_ROOM = 10 * 2**30     # the version before the previous one is kept only while its disks have this much free
@@ -26,6 +28,12 @@ def _read(path):
         return json.loads(io_path(path).read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return None
+
+
+def mend_ledger(root):
+    """Put the noted versions back from their copy when a power loss damaged the file, or bring the copy up to date."""
+    from .kept_records import mend_file
+    mend_file(_updates(root) / LEDGER, _updates(root) / LEDGER_COPY)
 
 
 def _updates(root):
@@ -66,11 +74,62 @@ def _last(root):
     return last if isinstance(last, str) else None
 
 
+NOTES_ITSELF = '0.7.0'
+
+
+def _opened_since(row, build, root):
+    """Whether the version gone back to has been open since, for one from before versions noted themselves. Every start of a
+    launcher looks for updates: a list of updates newer than the going back that names `build` or an older version was found
+    by an older one, as no version lists itself. A list that names a still newer one, or a line in the log, can be from
+    `build` as well, so these count only until `build` opened itself (`stays`). Once seen it is kept with the note of the
+    going back (`came_up`): the icon may be pressed again before that version has looked for updates. A version that noted
+    itself after the going back ends all this."""
+    from .launcher_update import SOURCE_LOG, newer
+    from .release_notes import older
+    if not row.get('product_version') or not older(_release(row), dict(product_version=NOTES_ITSELF, built_at=None)):
+        return False
+
+    def at(name):
+        try:
+            return os.stat(io_path(_updates(root) / name)).st_mtime_ns
+        except OSError:
+            return 0
+    switched, note = at(STATE), state(root)
+    if not note or at(LEDGER) >= switched:
+        return False
+    if note.get('came_up') is True:
+        return True
+    listed, found = _read(_updates(root) / 'available.json') if at('available.json') > switched else None, False
+    if isinstance(listed, dict):
+        try:
+            found = not newer(listed, build)
+        except (TypeError, ValueError, KeyError):
+            listed = None
+    if not found and note.get('stays') is not True:
+        found = isinstance(listed, dict) or at(SOURCE_LOG) > switched
+    if note.get('came_up' if found else 'stays') is not True:
+        _add_to_note(root, dict(note, **{'came_up' if found else 'stays': True}))
+    return found
+
+
+def _add_to_note(root, value):
+    """Rewrite the note of the last going back; its time stays the time of the going back."""
+    from .monitoring import save
+    path = _updates(root) / STATE
+    try:
+        when = os.stat(io_path(path)).st_mtime_ns
+        save(path, value, durable=True)
+        os.utime(io_path(path), ns=(when, when))
+    except OSError:
+        pass
+
+
 def note_run(root, build, exe, source, *, candidate=None, ran=True, overlay=None):
     """Remember that this build ran from `exe` with the engine source in `source`; the last KEEP builds stay. On its
     first start the build that ran before it is noted as where it came from. `ran=False` notes a build found on disk
     (claim_previous) without counting it as the one running now."""
     from .monitoring import save
+    mend_ledger(root)
     exe = os.path.abspath(exe)
     try:
         found = os.stat(io_path(exe))
@@ -97,16 +156,17 @@ def note_run(root, build, exe, source, *, candidate=None, ran=True, overlay=None
             row['from'] = came
     # One file holds one build: a file replaced in place under the same name (an AppImage, say) is the new build now,
     # so an older row naming it would start this build while switching the engine to the older one.
+    # A Mac app is replaced in place by every full update: the one before is set aside or fetched again (_app_copy).
     replaced = [r for r in entries(root) if r['revision'] != row['revision'] and _same_file(r['exe'], exe)
-                and r.get('overlay') == row.get('overlay')]
+                and r.get('overlay') == row.get('overlay') and not _mac_app(row)]
     # A build that replaced the one that ran before it in the same file came from where that one came from.
     for gone in replaced:
         if row.get('from') == gone['revision']:
             row['from'] = gone['from'] if isinstance(gone.get('from'), str) else None
             if row['from'] is None:
                 del row['from']
-    rows = [r for r in entries(root) if r['revision'] != row['revision']
-            and not (_same_file(r['exe'], exe) and r.get('overlay') == row.get('overlay'))]
+    gone = {r['revision'] for r in replaced} | {row['revision']}
+    rows = [r for r in entries(root) if r['revision'] not in gone]
     for r in rows:
         # Noted by a version that did not count them: counted now, at the first start after it.
         if r.get('overlay') and type(r.get('overlay_files')) is not int:
@@ -120,9 +180,11 @@ def note_run(root, build, exe, source, *, candidate=None, ran=True, overlay=None
     try:
         _updates(root).mkdir(parents=True, exist_ok=True)
         save(_updates(root) / LEDGER, dict(entries=[_settled(r) for r in rows], **({'last': row['revision']} if ran else
-                                                                                  {'last': before} if before else {})))
+                                                                                  {'last': before} if before else {})),
+             durable=True)
     except OSError:
         pass
+    mend_ledger(root)
 
 
 def _package(row):
@@ -159,7 +221,7 @@ def settle(root):
     rows = [_settled(r) if isinstance(r, dict) else r for r in value['entries']]
     if rows != value['entries']:
         try:
-            save(_updates(root) / LEDGER, dict(value, entries=rows))
+            save(_updates(root) / LEDGER, dict(value, entries=rows), durable=True)
         except OSError:
             pass
 
@@ -180,7 +242,7 @@ def note_replaced(root, build, source):
         return None
     try:
         _updates(root).mkdir(parents=True, exist_ok=True)
-        save(_updates(root) / REPLACED, dict(revision=build['revision'], came=row['revision']))
+        save(_updates(root) / REPLACED, dict(revision=build['revision'], came=row['revision']), durable=True)
     except OSError:
         return None
     return row
@@ -352,18 +414,45 @@ def _same_file(a, b):
     return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
+def _mac_app(row):
+    """Told by its path: versions before 0.7.8 noted themselves on a Mac too, without saying what they are."""
+    return '.app/Contents/MacOS/' in str(row.get('exe')).replace(os.sep, '/')
+
+
+def _in_place(row):
+    """The row's executable is where it ran. The same size and, when noted, the same modification time: a different file
+    in that place is not this build."""
+    try:
+        found = os.stat(io_path(row['exe']))
+    except OSError:
+        return False
+    return found.st_size == row.get('size') and (type(row.get('mtime_ns')) is not int or found.st_mtime_ns == row['mtime_ns'])
+
+
+def _app_copy(row):
+    """The Mac app of this build that the update after it set aside, or None."""
+    if not _mac_app(row):
+        return None
+    from .mac_app_update import kept_copy
+    return kept_copy(row['exe'], row.get('size'), row.get('mtime_ns'))
+
+
+def _waits(row):
+    """The Mac app of this build stands aside until the one that replaced it has run for a while (mac_app_update.settle).
+    It is not opened before that, but the cleanup, which runs as soon as the page is open, must leave its engine source."""
+    if not isinstance(row, dict) or not _mac_app(row) or not _source_whole(row):
+        return False
+    from .mac_app_update import kept_copy
+    return kept_copy(row['exe'], row.get('size'), row.get('mtime_ns'), waiting=True) is not None
+
+
 def _complete(row):
     """The executable is where it was with the size it had, and the engine source it deployed is whole. A row without
     them (a version that was never noted) is not complete."""
     exe = row.get('exe') if isinstance(row, dict) else None
     if not isinstance(exe, str):
         return False
-    try:
-        found = os.stat(io_path(exe))
-    except OSError:
-        return False
-    # The same size and, when noted, the same modification time: a different file in that place is not this build.
-    if found.st_size != row.get('size') or (type(row.get('mtime_ns')) is int and found.st_mtime_ns != row['mtime_ns']):
+    if not _in_place(row) and _app_copy(row) is None:
         return False
     source = row.get('source')
     overlay = row.get('overlay')
@@ -390,7 +479,7 @@ def _point_overlays(root, target):
     if before is None and not entries:
         return lambda: None
     io_path(path.parent).mkdir(parents=True, exist_ok=True)
-    save(path, dict(entries=entries))
+    save(path, dict(entries=entries), durable=True)
 
     def restore():
         try:
@@ -416,14 +505,9 @@ def skipped(root):
 
 def clear_skip(root):
     """Offer the version that was left again; the way forward back to it stays."""
-    from .monitoring import save
     value = state(root)
-    if not value.get('skipped'):
-        return
-    try:
-        save(_updates(root) / STATE, dict(value, skipped=''))
-    except OSError:
-        pass
+    if value.get('skipped'):
+        _add_to_note(root, dict(value, skipped=''))
 
 
 def fetchable(row):
@@ -457,7 +541,8 @@ def downloaded(root, row):
         return False
     try:
         return (source_update.prepared(update.manifest(candidate), root) is not None
-                or update.verified(update.executable_path(root, update.manifest(candidate)), candidate['asset']))
+                or update.verified(update.executable_path(root, update.manifest(candidate)), candidate['asset'])
+                and (not _mac_app(row) or update.staged_app(root, candidate) is not None))
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -484,6 +569,102 @@ def earlier(root, build, fetch=False):
     wants to pass over it. None when there is none."""
     back = previous(root, build, fetch=fetch)
     return previous(root, back, fetch=fetch) if back is not None else None
+
+
+REQUEST = 'go-back.json'
+PAUSED = 'automatic-paused.json'
+SWITCH = 'switch-here.json'
+REQUEST_SECONDS = 600
+
+
+def ask_back(root, build, exe, source, *, overlay=None):
+    """An older version was opened by hand and the person chose to go back to it. It is noted, and the newer version does
+    the switch once it is up (asked_back), with the steps and the messages of any other way back. One noted before that can
+    still be opened stays as it is: its row says more (its small update, its package, where it came from)."""
+    from .monitoring import save
+    known = next((row for row in entries(root) if row['revision'] == build['revision']), None)
+    if known is None or not _complete(known):
+        note_run(root, build, exe, source, ran=False, overlay=overlay, candidate=_package(known))
+    if noted(root, build) is None:
+        raise OSError('The older version could not be noted')
+    save(_updates(root) / REQUEST, dict(revision=build['revision'], at=time.time()))
+
+
+def asked_back(root):
+    """The revision an older version asked to go back to a moment ago, or None. Read once: it is not asked again."""
+    path = _updates(root) / REQUEST
+    value = _read(path)
+    if value is None:
+        return None
+    try:
+        io_path(path).unlink()
+    except OSError:
+        return None     # it would be done again at every start
+    at, revision = value.get('at'), value.get('revision')
+    return revision if type(at) in (int, float) and 0 <= time.time() - at < REQUEST_SECONDS and isinstance(revision, str) else None
+
+
+def ask_switch(root, build, old):
+    """A newer version the person had gone back from was opened by hand and they chose to switch to it from `old`. It is
+    the one running, so it moves the engine itself once it is up (switch_asked)."""
+    from .monitoring import save
+    save(_updates(root) / SWITCH, dict(revision=build['revision'], at=time.time(),
+                                       old=dict(revision=old['revision'], product_version=old.get('product_version') or '')))
+
+
+def switch_asked(root, build):
+    """The version `build` was asked to take over from a moment ago ({'revision', 'product_version'}), or None. Read once."""
+    path = _updates(root) / SWITCH
+    value = _read(path)
+    if value is None:
+        return None
+    try:
+        io_path(path).unlink()
+    except OSError:
+        return None     # it would be done again at every start
+    at, old = value.get('at'), value.get('old')
+    if (value.get('revision') != build['revision'] or type(at) not in (int, float) or not 0 <= time.time() - at < REQUEST_SECONDS
+            or not isinstance(old, dict) or not isinstance(old.get('revision'), str)):
+        return None
+    return dict(revision=old['revision'], product_version=str(old.get('product_version') or ''))
+
+
+def chosen(root, build, revision):
+    """The older version noted under `revision`, when it can be opened; None otherwise."""
+    from .release_notes import older
+    row = next((r for r in entries(root) if r['revision'] == revision), None)
+    return row if row is not None and older(_release(row), _release(build)) and (_complete(row) or fetchable(row)) else None
+
+
+def version_of(root, revision):
+    """The product version noted under `revision`; '' when there is none."""
+    return next((r.get('product_version') or '' for r in entries(root) if revision and r['revision'] == revision), '')
+
+
+def pause_updates(root, on=True, asked=False):
+    """Automatic updates were on and are switched off for a version that can not skip the one it came from. `on`, `asked`:
+    the setting as it was. A version that does not know it (loses_setting) drops it when it writes the settings."""
+    from .monitoring import save
+    save(_updates(root) / PAUSED, dict(at=time.time(), on=on is True, asked=asked is True), durable=True)
+
+
+def loses_setting(target):
+    """Whether `target` is from before updates could install by themselves: it does not keep the setting for that."""
+    from .release_notes import older
+    return older(_release(target), dict(product_version=NOTES_ITSELF, built_at=None))
+
+
+def updates_paused(root):
+    """The setting pause_updates kept, {'on': bool, 'asked': True or None}, or None when there is none. Read once: from then on
+    the setting is the person's own again."""
+    path = _updates(root) / PAUSED
+    note = _read(path)
+    try:
+        io_path(path).unlink()
+    except OSError:
+        return None
+    note = note if isinstance(note, dict) else {}
+    return dict(on=note.get('on') is not False, asked=True if note.get('asked') is True else None)
 
 
 def forward(root, build, fetch=False):
@@ -525,12 +706,14 @@ def kept(root, build):
     # place leaves no earlier file). Otherwise a whole version first, then one that can be fetched.
     def before(one):
         came = _came_from(entries(root), one, root)
-        return (came if came is not None and (_complete(came) or fetchable(came))
+        return (came if came is not None and (_complete(came) or fetchable(came) or _waits(came))
                 else previous(root, one) or previous(root, one, fetch=True))
     back = before(build)
     # And the one before that, which the version page offers too (earlier): the first to go when a disk fills up.
     second = back and before(back)
-    rows = [row for row in (back, second if second and _room(second) else None, forward(root, build) or forward(root, build, fetch=True)) if row]
+    left = state(root).get('left')
+    ahead = forward(root, build) or forward(root, build, fetch=True) or (left if _waits(left) else None)
+    rows = [row for row in (back, second if second and _room(second) else None, ahead) if row]
     return dict(exes=[Path(row['exe']) for row in rows], sources=[Path(row['source']) for row in rows if row.get('source')])
 
 
@@ -561,20 +744,18 @@ def noted(root, build):
     return row if row is not None and _complete(row) else None
 
 
-# The view of an installation that no other version can be opened for.
-NO_WAY = dict(back=None, earlier=None, forward=None, back_download=False, back_download_bytes=0, earlier_download=False,
-              earlier_download_bytes=0, forward_download=False, forward_download_bytes=0, bytes=0)
-
-
-def view(root, build):
+def view(root, build, opens=None):
     """What the version page shows: {'back': version or None, 'earlier': the one before that or None, 'forward': version or
-    None, 'skipped': version}. Nothing is offered until this build is noted."""
+    None, 'skipped': version}. Nothing is offered until this build is noted, nor a row that `opens` says no to."""
     here = noted(root, build) is not None
     back, ahead = (previous(root, build, fetch=True), forward(root, build, fetch=True)) if here else (None, None)
     before = earlier(root, build, fetch=True) if here else None
+    if opens is not None:
+        back, before, ahead = (row if row is not None and opens(row) else None for row in (back, before, ahead))
     loaded = [r for r in (back, before, ahead) if r and not fetchable(r)]
     return dict(back=back.get('product_version') if back else None, earlier=before.get('product_version') if before else None,
                 forward=ahead.get('product_version') if ahead else None,
+                back_starts=bool(back and starts_itself(back)), earlier_starts=bool(before and starts_itself(before)),
                 skipped=skipped(root), back_download=bool(back and fetchable(back)),
                 back_download_bytes=(_package(back)['asset'].get('bytes') if back and fetchable(back)
                                      and type(_package(back)['asset'].get('bytes')) is int else 0),
@@ -590,6 +771,35 @@ def view(root, build):
 # The first release whose way forward puts overlay/active.json back (_point_overlays). Earlier ones go forward by
 # starting the left row's executable with its engine source only.
 OVERLAY_FORWARD = '0.7.2'
+# The first Mac release whose pages show the way back, and with it the key that offers a skipped version again.
+MAC_BACK = '0.7.8'
+
+
+# The first release that leaves an installation from offline packages alone when another version was opened for it. An
+# earlier one shows a way forward there that it cannot go.
+OFFLINE_BACK = '0.7.7'
+
+
+# The first release that starts FreeVideo by itself when the launcher that opened it asks for it (launcher_update
+# take_relaunch). In an earlier one the person presses Start.
+STARTS_ITSELF = '0.7.1'
+
+
+def starts_itself(target):
+    from .release_notes import older
+    return not older(_release(target), dict(product_version=STARTS_ITSELF, built_at=None))
+
+
+def knows_offline(target):
+    from .release_notes import older
+    return not older(_release(target), dict(product_version=OFFLINE_BACK, built_at=None))
+
+
+def shows_ways(target):
+    """Whether that version's pages can offer the version that was left again. One that can not must not be told to skip
+    it: nothing there would bring it back."""
+    from .release_notes import older
+    return not _mac_app(target) or not older(_release(target), dict(product_version=MAC_BACK, built_at=None))
 
 
 def _left_note(mine, target):
@@ -636,7 +846,8 @@ def go(root, build, target, *, switch_engine, launch):
     withdraw, withdrawn = _updates(root) / 'active.json', None
     overlays = lambda: None
     try:
-        save(_updates(root) / STATE, dict(left=left, skipped=build.get('product_version') or '' if back else ''))
+        save(_updates(root) / STATE, dict(left=left, skipped=build.get('product_version') or '' if back and shows_ways(target) else '',
+                                          **({'chosen': target.get('revision')} if back else {})), durable=True)
         overlays = _point_overlays(root, target)
         try:
             record = _read(withdraw) or {}
@@ -669,7 +880,7 @@ def go(root, build, target, *, switch_engine, launch):
             pass
         if withdrawn is not None:
             try:
-                save(withdraw, withdrawn)  # the install waiting for the next start is waiting again
+                save(withdraw, withdrawn, durable=True)  # the install waiting for the next start is waiting again
             except OSError:
                 pass
         raise
@@ -684,15 +895,31 @@ def launch_row(row, root, *, popen=None):
     active = _updates(root) / 'active.json'
     counted = {k: row[k] for k in ('overlay_files',) if type(row.get(k)) is int}
     candidate = _package(row)
+    app = None if _in_place(row) else _app_copy(row)
+    if app is not None:
+        # It takes the place of the running app once that has ended, and that one comes back if it does not stay open.
+        import subprocess
+        from . import mac_app_update
+        folder = _updates(root) / 'back'
+        folder.mkdir(parents=True, exist_ok=True)
+        process = mac_app_update.activate(app, mac_app_update.current_app(), folder, popen=popen or subprocess.Popen)
+        save(active, dict(approved=True, candidate=update.manifest(candidate), rollback=True, **counted) if candidate else
+             dict(approved=False, rollback=True, opened=row.get('revision'), **counted))
+        return process
     if candidate:
         # A source update holds only the files its own executable does not have, and an executable passes over one older
         # than itself: after a full package, only the earlier executable can open it.
-        process = (_start(row, root, popen) if _another_executable(row) and _own_update(row)
-                   else update.launch_download(candidate, root, popen=popen))
-        save(active, dict(approved=True, candidate=update.manifest(candidate), rollback=True, **counted))
+        if _another_executable(row) and _own_update(row):
+            process = _start(row, root, popen)
+        else:
+            if row.get('overlay'):
+                from . import source_update
+                source_update.note_again(update.manifest(candidate), root, row['overlay'])
+            process = update.launch_download(candidate, root, popen=popen)
+        save(active, dict(approved=True, candidate=update.manifest(candidate), rollback=True, **counted), durable=True)
         return process
     process = _start(row, root, popen)
-    save(active, dict(approved=False, rollback=True, opened=row.get('revision'), **counted))
+    save(active, dict(approved=False, rollback=True, opened=row.get('revision'), **counted), durable=True)
     return process
 
 
@@ -742,20 +969,45 @@ def was_left(build, revision, root):
     """Whether `build`, opened now, is a version the person left for the older one `revision`: it has run here, and the
     older one was the last to run. A newer version installed by hand after going back has not run here yet, or ran last
     itself, and so did the version that was left when the older one never came up: those open as usual."""
-    return any(r['revision'] == build['revision'] for r in entries(root)) and _last(root) in (None, revision)
+    rows = {r['revision']: r for r in entries(root)}
+    return build['revision'] in rows and (_last(root) in (None, revision) or revision in rows and _opened_since(rows[revision], build, root))
 
 
-def reopen_chosen(revision, build, root):
+def went_back(revision, build, root):
+    """Whether the last switch here went back to `revision`, from `build` or, after more than one step back, from a version
+    between the two. The version in between may be from before 0.7.8 and note only the one it left, itself: then the order
+    of the three tells."""
+    from .release_notes import older
+    note = state(root)
+    left, chosen = note.get('left'), note.get('chosen')
+    if not isinstance(left, dict) or revision == build['revision']:
+        return False
+    if isinstance(chosen, str):
+        return chosen == revision
+    row = next((r for r in entries(root) if r['revision'] == revision), None)
+    return left.get('revision') == build['revision'] or (
+        row is not None and older(_release(row), _release(left)) and older(_release(left), _release(build)))
+
+
+def reopen_chosen(revision, build, root, instead=None):
     """The desktop icon keeps opening the version that was left: an older version never takes the icon from a newer one.
     So a start of `build` opens the version the person went back to (`revision`), when that one is older, still whole
-    and `build` is one they left for it (was_left). False: not possible."""
+    and `build` is one they left for it (was_left). False: not possible, or `instead(row)` says that `build` opens."""
     from .release_notes import older
+    if revision is None:
+        # Versions before 0.7.7 do not note which version installed by hand they went back to. It is the one that ran
+        # last, when the note of the going back fits it: one that never came up did not run, and the icon opens as usual.
+        revision = _last(root)
+        if not isinstance(revision, str) or not went_back(revision, build, root):
+            return False
     row = _chosen(revision, root)
     if (row is None or not was_left(build, revision, root) or not older(_release(row), _release(build))
             or not _another_executable(row)):
         return False
     # With a source update that is no longer whole its executable would go on without it, as a still older version.
-    return (_own_update(row) if row.get('overlay') else _complete(row)) and _reopened(row, root)
+    if not (_own_update(row) if row.get('overlay') else _complete(row)) or (instead is not None and instead(row)):
+        return False
+    return _reopened(row, root)
 
 
 def _reopened(row, root):

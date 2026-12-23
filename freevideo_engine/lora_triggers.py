@@ -11,6 +11,7 @@ import re
 import tempfile
 import threading
 
+from . import shared_file
 from .comfy_assets import resolve_loras
 from .launcher_settings import Store
 from .long_paths import io_path
@@ -29,13 +30,18 @@ def settings_directory():
     return Store(data_root()).primary.parent
 
 
-def _read(path):
+def _read(path, *, strict=False):
+    """strict: for a caller that writes the file back; one that is there and cannot be read is raised, not taken for empty."""
     try:
         def invalid_number(value):
             raise ValueError('Invalid JSON number')
-        value = json.loads(io_path(path).read_text(encoding='utf-8'), parse_constant=invalid_number)
+        value = json.loads(shared_file.read_text(io_path(path), tries=shared_file.TRIES if strict else 1), parse_constant=invalid_number)
         return value if isinstance(value, dict) else {}
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
+        return {}
+    except OSError:
+        if strict:
+            raise
         return {}
 
 
@@ -50,7 +56,7 @@ def _write(path, value):
             json.dump(value, stream, ensure_ascii=False, allow_nan=False)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        shared_file.replace(temporary, path)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -109,8 +115,8 @@ def fingerprint(path, directory=None):
         return digest
 
 
-def _entries(directory):
-    rows = _read(directory / TRIGGERS_FILE).get('triggers', {})
+def _entries(directory, *, strict=False):
+    rows = _read(directory / TRIGGERS_FILE, strict=strict).get('triggers', {})
     if not isinstance(rows, dict):
         return {}
     return {key: dict(words=row['words'].strip(), source='user', name=row.get('name', ''))
@@ -141,7 +147,7 @@ def set_trigger(name, words, *, folders=None):
         path = resolve_name(name, folders)
         directory = settings_directory()
         digest = fingerprint(path, directory)
-        rows = _entries(directory)
+        rows = _entries(directory, strict=True)
         if words:
             rows[digest] = dict(name=name, words=words, source='user')
         else:

@@ -1,1 +1,0 @@
-import{c as e}from"./imageCard-BEiXT8vP.js";import{n as t,t as n}from"./pictureShape-C8_rUNKC.js";function r(t,r){let i=n(t,r);return i?e({},i):{}}var i=(e,n)=>t(e,n);export{r as editSettings,i as readShape};

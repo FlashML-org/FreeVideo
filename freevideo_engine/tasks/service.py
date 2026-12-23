@@ -423,6 +423,7 @@ class Tasks:
     def submit(self, document, *, owner):
         """(task, replay). replay is True when the same owner sent this client_id before: same task back."""
         body, client_id = model.to_job(document)
+        model.no_local_files(body)
         client = model.owner_client(owner)
         rows, replay = self._call(lambda: self.jobs.submit_request(body, client=client, key=client_id,
                                                                     priority=model.priority(document)))

@@ -25,6 +25,7 @@ import logging
 from pathlib import Path
 import threading
 
+from .agent import drama
 from .edit_names import edit_name
 
 log = logging.getLogger(__name__)
@@ -329,8 +330,7 @@ def _screenplay(view, shot_id):
 
 
 def _shot_title(source):
-    text = ' '.join(str(source.get('action') or source.get('idea') or '').split())
-    return text[:MAX_TITLE] or None
+    return drama.words(source)[:MAX_TITLE] or None
 
 
 def _drama_versions(row):
@@ -366,7 +366,7 @@ def _drama_mark(view, row, chosen):
 def _drama_settings(view, row, chosen):
     source = _screenplay(view, row['id'])
     settings = dict(drama=_drama_mark(view, row, chosen))
-    prompt = source.get('prompt') or source.get('action') or source.get('idea')
+    prompt = source.get('prompt') or drama.cut_words(source) or source.get('action') or source.get('idea')
     if isinstance(prompt, str) and prompt.strip():
         settings['prompt'] = prompt.strip()
     if isinstance(source.get('seconds'), (int, float)) and not isinstance(source.get('seconds'), bool):

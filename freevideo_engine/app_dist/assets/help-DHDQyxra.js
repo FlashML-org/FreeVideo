@@ -1,0 +1,1 @@
+export{ic as queuedFallbackText}from"./creation-DYTKwKZ-.js";

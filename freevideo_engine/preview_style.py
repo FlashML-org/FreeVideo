@@ -25,5 +25,5 @@ def write(root, style):
     if style not in STYLES:
         raise ValueError('The preview is shown automatically, as a loop or as a sheet')
     result = dict(style=style, chosen=True)
-    save(Path(root) / FILE, result)
+    save(Path(root) / FILE, result, durable=True)
     return result

@@ -17,10 +17,11 @@ from pathlib import Path
 import threading
 import time
 
+from . import shared_file
 from .locking import runtime_lock
 
 VERSION = 1
-KINDS = ('video', 'image', 'fast', 'swap', 'subtitles', 'music', 'prompt', 'dubbing', 'upscale')
+KINDS = ('video', 'image', 'fast', 'swap', 'subtitles', 'music', 'prompt', 'dubbing', 'upscale', 'lora')
 # absent: never chosen. queued: waits for the downloader. downloading / paused / checking: in progress.
 # ready: on disk and verified. failed: stopped with a reason. unsupported: this machine cannot use it.
 STATES = ('absent', 'queued', 'downloading', 'paused', 'checking', 'ready', 'failed', 'unsupported')
@@ -45,8 +46,9 @@ class ModelError(Exception):
 
 class Provider:
     """What a kind of model supplies. Rows are dicts: id, kind, bytes, have_bytes, needs=[ids], ready, unsupported
-    (a reason or None). `run` fetches one row: progress(done, total) is called as bytes arrive and check() raises
-    Paused / InterruptedError to stop; the files already written are kept. `remove` deletes its files."""
+    (a reason or None), and reused (optional) when its file was the user's own before. `run` fetches one row:
+    progress(done, total) is called as bytes arrive and check() raises Paused / InterruptedError to stop; the files
+    already written are kept. `remove` deletes its files."""
     kind = None
 
     def rows(self):
@@ -57,6 +59,11 @@ class Provider:
 
     def remove(self, row_id):
         raise NotImplementedError
+
+    def failed(self, row_id, error):
+        """(reason, more) of a run that ended with `error`: what its row says of it."""
+        from .failure_details import error_name
+        return getattr(error, 'reason', None) or 'failed', dict(getattr(error, 'more', None) or {}, error=error_name(error))
 
     def files(self, row_id):
         """What a row is made of for finding it in a folder the user already has: dicts with file, bytes, sha256 or
@@ -76,6 +83,9 @@ class Cancelled(InterruptedError):
     """Raised from check() to stop a download that was cancelled."""
 
 
+_last_read = {}         # the text of each queue file as it was last read here
+
+
 class Store:
     def __init__(self, folder, providers=()):
         self.folder = Path(folder)
@@ -93,11 +103,22 @@ class Store:
     def lock(self):
         return runtime_lock(self.folder / 'model-queue.lock', inherit=False, wait_seconds=10)
 
-    def read(self):
+    def read(self, *, strict=False, tries=None):
+        """The queue file, as an empty table when there is none. One that is there and cannot be read: as this process read it
+        last, without waiting (windows and pages look again by themselves). `strict`, for what is written back: waited for,
+        and raised."""
+        key = str(self.path)
         try:
-            value = json.loads(self.path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
+            text = shared_file.read_text(self.path, tries=tries or (shared_file.TRIES if strict else 1))
+            value = json.loads(text)
+            _last_read[key] = text
+        except (FileNotFoundError, ValueError):
+            _last_read.pop(key, None)
             value = {}
+        except OSError:
+            if strict:
+                raise
+            value = json.loads(_last_read.get(key, '{}'))
         if not isinstance(value, dict) or value.get('version') != VERSION:
             value = {}
         value.setdefault('version', VERSION)
@@ -106,16 +127,20 @@ class Store:
         return value
 
     def _write(self, value):
-        self.folder.mkdir(parents=True, exist_ok=True)
         value['updated'] = time.time()
         partial = self.path.with_name(self.path.name + '.%d.part' % os.getpid())
-        partial.write_text(json.dumps(value, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
-        os.replace(partial, self.path)
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            partial.write_text(json.dumps(value, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+            shared_file.replace(partial, self.path)
+        except OSError as error:
+            error.pack_step = 'record'          # failure_details.image_pack_write_details: which write it was
+            raise
 
     def update(self, change):
         """Read, change and write under the lock; `change(value)` returns what the caller wants back."""
         with self.lock():
-            value = self.read()
+            value = self.read(strict=True)      # one that cannot be read is not written over as an empty one
             answer = change(value)
             self._write(value)
             return answer
@@ -141,7 +166,7 @@ class Store:
         total = row.get('bytes', 0)
         done = kept.get('done', 0) if state in ('queued', 'downloading', 'paused', 'checking', 'failed') else (
             total if state == 'ready' else 0)
-        reused = bool(kept.get('reused')) and state == 'ready'
+        reused = bool(kept.get('reused') or row.get('reused')) and state == 'ready'
         return dict(id=row['id'], kind=row['kind'], bytes=total, have_bytes=row.get('have_bytes', 0), state=state,
                     done=done, total=kept.get('total', total) if state != 'ready' else total,
                     speed=kept.get('speed', 0) if state == 'downloading' else 0, reason=kept.get('reason'),
@@ -233,8 +258,9 @@ class Store:
             return kept.get('state')
         return self.update(change)
 
-    def finish(self, row_id, state, reason=None, more=None):
-        """`more`: what a failure also says (its report, the room it needed)."""
+    def finish(self, row_id, state, reason=None, more=None, *, fetched=None):
+        """`more`: what a failure also says (its report, the room it needed). `fetched`: (done, total) as last heard, for a row
+        whose last progress could not be written."""
         if state not in ('ready', 'failed', 'paused', 'absent'):
             raise ValueError(state)
 
@@ -248,6 +274,8 @@ class Store:
                 state_now = state
             kept.update(state=state_now, reason=reason if state_now == 'failed' else None, speed=0,
                         more=dict(more or {}) if state_now == 'failed' else {})
+            if fetched is not None and state_now not in ('queued', 'absent'):
+                kept.update(done=fetched[1] if state_now == 'ready' else fetched[0], total=fetched[1])
             kept.pop('anyway', None)
             if state_now != 'queued' and row_id in value['queue']:
                 value['queue'].remove(row_id)

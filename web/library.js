@@ -888,7 +888,7 @@ export function openLibrary(t, options = {}) {
             ['.fv-share-trigger', t('Share', '分享'), t('Make an image or clip to share', '生成可分享的图片或短片')],
             ['.fv-action-report', t('Download report', '下载报告'), t('Save the diagnostic report of this run', '保存这次生成的诊断报告')],
             ['.fv-action-delete > summary', t('Delete', '删除'), t('Delete it; undo for 10 seconds', '删除这个作品，10 秒内可撤销')],
-            ['.fv-action-second-pass', t('Run second pass', '继续第二遍'), t('Finish the full-resolution video', '从预览继续生成全分辨率视频')],
+            ['.fv-action-second-pass', t('Run second pass', '继续二采'), t('Finish the full-resolution video', '从预览继续生成全分辨率视频')],
         ]) for (const node of root.querySelectorAll(selector)) if (!node.dataset.fvTipName) tip(node, name, use);
     }
     function pictureActions(row) {
@@ -1070,7 +1070,7 @@ export function openLibrary(t, options = {}) {
             await secondPassRunner()(row);
             if (!disposed && selected === workKey(row)) notice.textContent = t('Queued. It appears in "Creations" when done.', '已加入队列，完成后在“作品”里。');
         } catch (error) {
-            if (!disposed && selected === workKey(row)) fault(notice, userMessage(error, t, t('Could not start the second pass. Try again.', '未能开始第二遍，请重试。')), ['Second pass', '第二遍'], null, error);
+            if (!disposed && selected === workKey(row)) fault(notice, userMessage(error, t, t('Could not start the second pass. Try again.', '未能开始二采，请重试。')), ['Second pass', '二采'], null, error);
             throw error;
         }
     }
@@ -1079,7 +1079,7 @@ export function openLibrary(t, options = {}) {
         : reason === 'editor-in-use' ? t('Not deleted: these edits use it: ', '未删除：这些剪辑正在使用它：') + kept.join(', ')
         : reason === 'editor-unavailable' ? t('Not deleted: saved edits could not be checked. Try again in a moment.', '未删除：暂时无法检查已保存的剪辑，请稍后再试。')
         : reason === 'continuation-in-use' ? t('Not deleted: a video continuing from it is running or queued. Try again after it finishes.', '未删除：接在这条视频后面的生成正在运行或排队，请等它完成后再试。')
-        : reason === 'in-use' ? t('Not deleted: its second pass is running, or the video is still open. Try again in a moment.', '未删除：正在用它跑第二遍，或视频仍被占用，请稍后再试。')
+        : reason === 'in-use' ? t('Not deleted: its second pass is running, or the video is still open. Try again in a moment.', '未删除：正在用它跑二采，或视频仍被占用，请稍后再试。')
         // Through a linked day folder: where it is saved, when that is another day of the library (the server names it).
         : reason === 'linked-folder' ? (/^\d{4}-\d{2}-\d{2}$/.test(kept[0] || '')
             ? t('Not deleted: it is shown here through a linked folder. Delete it under {date}, where it is saved.', '未删除：它是通过链接的文件夹显示在这里的，请到 {date} 下删除，那里是它实际保存的位置。', { date: dayName(kept[0]) })
@@ -1261,7 +1261,7 @@ export function openLibrary(t, options = {}) {
         favorite.hidden = !row.favorite; picture.append(favorite);
         if (row.kind === 'image') { const kind = el('span', null, 'fv-library-kind'); kind.append(line('picture')); picture.append(kind); }
         else { const kind = el('span', null, 'fv-library-kind'); kind.append(line('video')); picture.append(kind); }
-        if (row.preview) picture.append(el('span', t('First-pass preview', '第一遍预览'), 'fv-preview-badge'));
+        if (row.preview) picture.append(el('span', t('First-pass preview', '一采预览'), 'fv-preview-badge'));
         // Made by an AI agent: a mark on the corner, the shot's name on hover and as the card's title line.
         if (row.agent) {
             const badge = el('span', null, 'fv-agent-badge'); badge.append(line('spark'));
@@ -1475,7 +1475,7 @@ export function openLibrary(t, options = {}) {
             filterMenu.append(menuItem(label, filter.source === key, () => { filter.source = key; drawFilterMenu(); applyFilter(); }));
         }
         filterMenu.append(el('div', null, 'fv-library-menu-sep'), el('div', t('Only', '只看'), 'fv-library-menu-label'));
-        filterMenu.append(menuItem(t('First-pass previews', '第一遍预览'), filter.preview, () => { filter.preview = !filter.preview; drawFilterMenu(); applyFilter(); }, 'menuitemcheckbox', t('Videos that still need a second pass', '尚未继续第二遍的视频')));
+        filterMenu.append(menuItem(t('First-pass previews', '一采预览'), filter.preview, () => { filter.preview = !filter.preview; drawFilterMenu(); applyFilter(); }, 'menuitemcheckbox', t('Videos that still need a second pass', '尚未继续二采的视频')));
         filterMenu.append(menuItem(t('Made by the assistant', '助手生成'), filter.agent, () => { filter.agent = !filter.agent; drawFilterMenu(); applyFilter(); }, 'menuitemcheckbox', t('Videos made by the assistant', '由助手生成的视频')));
         const clear = button(t('Clear filters', '清除筛选'), () => { filter.period = 'any'; filter.source = ''; filter.preview = filter.agent = false; drawFilterMenu(); applyFilter(); }, 'fv-library-menu-clear');
         clear.disabled = filter.period === 'any' && !filter.source && !filter.preview && !filter.agent;
@@ -1562,10 +1562,10 @@ export function openLibrary(t, options = {}) {
                 downloadOne(one);
             }});
             if (one.kind !== 'image') {
-                if (one.preview) items.push({id: 'second-pass', icon: 'history', label: ['Run second pass', '继续第二遍'],
+                if (one.preview) items.push({id: 'second-pass', icon: 'history', label: ['Run second pass', '继续二采'],
                     use: ['Finish the full-resolution video', '从预览继续生成全分辨率视频'],
-                    disabled: secondPassRunner() ? '' : ['Open the create view first, then run the second pass', '请先打开创作页，再继续第二遍'],
-                    run: () => secondPass(one).then(() => say(t('Queued. It appears in "Creations" when done.', '已加入队列，完成后在“作品”里。')), error => say(t('Could not start the second pass: ', '未能继续第二遍：') + error.message, true))});
+                    disabled: secondPassRunner() ? '' : ['Open the create view first, then run the second pass', '请先打开创作页，再继续二采'],
+                    run: () => secondPass(one).then(() => say(t('Queued. It appears in "Creations" when done.', '已加入队列，完成后在“作品”里。')), error => say(t('Could not start the second pass: ', '未能继续二采：') + error.message, true))});
                 // The quick 1.5× size and the 4K size by a small model, and the detailed 1.5× step where this computer can
                 // generate it: each shown on its own with about how long it takes, the same rows as the result's "⋯" (upscaleChoices).
                 if (defaultUpscaleWork) for (const choice of upscaleChoices(one, upscaleOffer)) {
@@ -1574,7 +1574,7 @@ export function openLibrary(t, options = {}) {
                             error => say(t(...UPSCALE_FAILED) + error.message, true))});
                 }
                 items.push({id: 'reuse', icon: 'reuse', label: ['Reuse settings', '复用设置'],
-                    disabled: one.preview ? ['A first-pass preview: finish it first', '这是第一遍预览，先继续第二遍'] : '',
+                    disabled: one.preview ? ['A first-pass preview: finish it first', '这是一采预览，先继续二采'] : '',
                     run: () => reuseSaved(one)});
                 items.push({id: 'extend', icon: 'arrow', label: ['Extend', '接着生成'], disabled: canExtend(one) ? '' : ['This video cannot be extended', '这条视频不能接着生成'],
                     run: () => extendSaved(one)});
@@ -2360,15 +2360,15 @@ export function openLibrary(t, options = {}) {
         const extendButton = viewerAction(t('Extend', '接着生成'), canExtend(row) ? t('Make a longer video from its end', '从结尾继续生成更长的视频') : t('This video cannot be extended', '这条视频不能接着生成'), icon('extend'), () => { closeViewer(); extendSaved(row); });
         extendButton.disabled = !canExtend(row);
         const again = row.preview && secondPassRunner()
-            ? viewerAction(t('Run second pass', '继续第二遍'), t('Finish the full-resolution video', '从预览继续生成全分辨率视频'), icon('reuse'), () => { closeViewer(); secondPass(row); })
-            : viewerAction(t('Reuse settings', '复用设置'), row.preview ? t('A first-pass preview: finish it first', '这是第一遍预览，先继续第二遍') : t('Fill the creation panel with these settings', '把这次的设置填回创作面板'), icon('reuse'), () => { closeViewer(); reuseSaved(row); });
+            ? viewerAction(t('Run second pass', '继续二采'), t('Finish the full-resolution video', '从预览继续生成全分辨率视频'), icon('reuse'), () => { closeViewer(); secondPass(row); })
+            : viewerAction(t('Reuse settings', '复用设置'), row.preview ? t('A first-pass preview: finish it first', '这是一采预览，先继续二采') : t('Fill the creation panel with these settings', '把这次的设置填回创作面板'), icon('reuse'), () => { closeViewer(); reuseSaved(row); });
         if (row.preview && !secondPassRunner()) again.disabled = true;
         foot.append(download);
         // The work's own report, written out after Download as in the details and in Create, when the work kept one.
         const kept = reportToken(row.report_id);
         if (kept) {
             const label = t('Download report', '下载报告');
-            const report = viewerAction(label, t('Hardware, settings and timings, to send us', '硬件、设置和耗时，可发给我们'), icon('report'), async () => {
+            const report = viewerAction(label, t('Hardware, settings, timings, errors and logs, to send us', '硬件、设置、耗时、错误和日志，可发给我们'), icon('report'), async () => {
                 const text = report.lastElementChild;
                 report.disabled = true; text.textContent = t('Preparing…', '正在整理…');
                 let gone = false;

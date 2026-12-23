@@ -16,12 +16,11 @@ user will hear them. Without sound separation (Mac, AMD, small cards) steps 1, 2
 import copy
 import json
 import math
-import os
 import secrets
 import shutil
 from pathlib import Path
 
-from .. import comfy_editor
+from .. import comfy_editor, shared_file
 from .jobs import JobError
 
 FOLDER = 'freevideo-sound'
@@ -304,7 +303,7 @@ class _Journal:
 def _write_json(path, value):
     temporary = path.with_name(path.name + '.partial')
     temporary.write_text(json.dumps(value), encoding='utf-8')
-    os.replace(temporary, path)
+    shared_file.replace(temporary, path)
 
 
 class _Recording:

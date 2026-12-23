@@ -12,7 +12,7 @@ from pathlib import Path
 import os
 import time
 
-from . import frame_preview
+from . import frame_preview, model_folder
 from .macos_compute import FLOOR_FAILURE, WORKER_FLOOR_BYTES
 from .macos_conditions import BLOCK_SECONDS_SCOPE, runtime_conditions
 from .sampling_progress import SamplingProgress
@@ -280,6 +280,7 @@ class Engine:
         self.residency = None
         self.specs = []
         self.manifest = json.loads((self.cache / 'manifest.json').read_text())
+        self.model_folder = model_folder.find(self.cache, self.manifest)     # a LoRA folder holds only the adapter's factors
         manifest = self.manifest
         precision = manifest.get('precision')
         int8_compute = False
@@ -310,7 +311,7 @@ class Engine:
             raise ValueError('Duplicate prepared model group')
         def path(name):
             row = groups[name]
-            value = asset_path(self.cache, row['file'])
+            value = asset_path(self.cache if row['file'].startswith(model_folder.OWN) else self.model_folder, row['file'])
             if value.stat().st_size != row['bytes']:
                 raise ValueError('Incomplete prepared model group: ' + name)
             return value
@@ -358,7 +359,7 @@ class Engine:
                     # (as on CUDA, where runtime.Engine builds none).
                     times = schedule_timesteps(steps, device='mps', task=schedule_task)
                     self.cursor = ScheduleCursor(times)
-                tables = None if fast is not None else TableCache(self.cache, manifest['source_id'], steps,
+                tables = None if fast is not None else TableCache(self.model_folder, manifest['source_id'], steps,
                     manifest=manifest, timesteps=times, channels=model.config.hidden_size, device='cpu', task=schedule_task)
                 embeddings = None
                 delivery_checked = False
@@ -387,7 +388,7 @@ class Engine:
                             and f'adaln/{index:02d}' not in groups):
                         from .macos_reference import prepare_missing
                         delivery_checked = True
-                        if prepare_missing(self.cache, tables.identity, count):
+                        if prepare_missing(self.model_folder, tables.identity, count):
                             table = tables.load(index, steps)
                             if table is None:
                                 raise RuntimeError('Downloaded reference constants are incomplete; files retained')
@@ -399,7 +400,7 @@ class Engine:
                             # through the existing shared path only on a miss.
                             # The package manifest and published tables stay
                             # immutable; verified computed tables are reusable.
-                            groups.update({row['group']: row for row in restore_projections(self.cache, manifest)})
+                            groups.update({row['group']: row for row in restore_projections(self.model_folder, manifest)})
                         load_group(layer.adaln_proj, path(f'adaln/{index:02d}'), self.linears,
                                    prefix=f'transformer_blocks.{index}.adaln_proj.', decoder=self.weight_decoder)
                         if embeddings is None:

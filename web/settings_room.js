@@ -637,10 +637,10 @@ export async function openSetup(options) {
 
     // ════════════ Page check ════════════
     const health = pane('health', t('Page check', '页面检查'));
-    const healthRun = button(t('Check for updates', '立即检查'), {kind: 'fill'});
+    const healthRun = button(t('Check now', '立即检查'), {kind: 'fill'});
     const healthReload = button(t('Reload page', '刷新页面'));
     const healthRow = row({iconName: 'shield', title: t('Page files', '页面文件'), sub: t('Not checked yet', '尚未检查'), end: [healthReload, healthRun]});
-    tip(healthRun, t('Check for updates', '立即检查'), t('Confirm every page file loads', '确认页面的每个文件都能载入'));
+    tip(healthRun, t('Check now', '立即检查'), t('Confirm every page file loads', '确认页面的每个文件都能载入'));
     tip(healthReload, t('Reload page', '刷新页面'), t('Load the page again; generations keep running', '重新载入页面，生成不受影响'));
     const healthList = el('div', 'st-sub st-hlist'); healthList.hidden = true;
     health.append(groupHead(t('This page', '本页面')), card(healthRow.element, healthList),

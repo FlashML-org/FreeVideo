@@ -768,7 +768,7 @@ jobs:
           @'
           """Release check: which installed code folders this launcher takes as whole, and which as holding two versions.
 
-              python folders.py <work folder> <new FreeVideo.exe> <0.6.29 FreeVideo.exe> <0.7.3 FreeVideo.exe> <0.7.4 FreeVideo.exe> <0.7.5 FreeVideo.exe> <0.7.6 FreeVideo.exe>
+              python folders.py <work folder> <new FreeVideo.exe> <0.6.29 FreeVideo.exe> <0.7.3 FreeVideo.exe> <0.7.4 FreeVideo.exe> <0.7.5 FreeVideo.exe> <0.7.6 FreeVideo.exe> <0.7.7 FreeVideo.exe>
 
           Each launcher's own code writes its folder, as at an installation. A whole folder taken for a damaged one would be
           installed again at every start; a mixed one taken for whole does not start.
@@ -818,7 +818,7 @@ jobs:
           def main():
               work = Path(sys.argv[1]).resolve() / 'Free Video \u4e2d\u6587 (1)'
               os.environ.update(FREEVIDEO_LAUNCHER_HOME=str(work / 'launcher-home'))
-              new, *earlier = [unpack(Path(p).resolve(), work / name) for name, p in zip(('new', '0.6.29', '0.7.3', '0.7.4', '0.7.5', '0.7.6'), sys.argv[2:8])]
+              new, *earlier = [unpack(Path(p).resolve(), work / name) for name, p in zip(('new', '0.6.29', '0.7.3', '0.7.4', '0.7.5', '0.7.6', '0.7.7'), sys.argv[2:9])]
               sys.path.insert(0, str(new))
               from freevideo_engine import installed_files
               from freevideo_engine.desktop_runtime import compare_source, own_code_broken, source_damaged
@@ -830,7 +830,7 @@ jobs:
               deep = deploy(new, work / ('long ' * 24).strip() / 'engine')
               check('also below a long path (%d characters)' % len(str(deep)), not source_damaged(deep) and not source_damaged(deep, ours), deep)
               folders = {}
-              for name, bundle in zip(('0.6.29', '0.7.3', '0.7.4', '0.7.5', '0.7.6'), earlier):
+              for name, bundle in zip(('0.6.29', '0.7.3', '0.7.4', '0.7.5', '0.7.6', '0.7.7'), earlier):
                   folders[name] = folder = deploy(bundle, work / ('engine ' + name))
                   check('the folder %s wrote is whole, and other code than ours' % name,
                         not source_damaged(folder) and not source_damaged(folder, ours) and compare_source(ours, folder) is False, folder)
@@ -866,7 +866,7 @@ jobs:
               check('an offline installation of 0.6.29 gets this code before it starts', first(folders['0.6.29']) is True)
               check('a mixed one too', first(halfway) is True)
               check('one that has it starts as it is, not again and again', not first(again) and not first(ours))
-              for name in ('0.7.3', '0.7.4', '0.7.5', '0.7.6'):
+              for name in ('0.7.3', '0.7.4', '0.7.5', '0.7.6', '0.7.7'):
                   check('one of %s starts as it is' % name, not first(folders[name]) and installed_files.runs_alone(folders[name]))
               print('%d failed' % len(failed), flush=True)
               sys.exit(1 if failed else 0)
@@ -875,12 +875,12 @@ jobs:
           if __name__ == '__main__':
               main()
           '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'folders.py') -Encoding utf8
-          foreach ($tag in 'v0.6.29', 'v0.7.3', 'v0.7.4', 'v0.7.5', 'v0.7.6') {
+          foreach ($tag in 'v0.6.29', 'v0.7.3', 'v0.7.4', 'v0.7.5', 'v0.7.6', 'v0.7.7') {
             gh release download $tag -R FlashML-org/FreeVideo -p FreeVideo.exe -D (Join-Path $env:RUNNER_TEMP $tag)
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
-          python -B (Join-Path $env:RUNNER_TEMP 'folders.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe (Join-Path $env:RUNNER_TEMP 'v0.6.29/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.3/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.4/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.5/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.6/FreeVideo.exe')
+          python -B (Join-Path $env:RUNNER_TEMP 'folders.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe (Join-Path $env:RUNNER_TEMP 'v0.6.29/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.3/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.4/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.5/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.6/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.7/FreeVideo.exe')
           if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The code-folder check failed on Windows; read it before promoting.' }
           exit $LASTEXITCODE
 
@@ -3116,8 +3116,8 @@ jobs:
       PYTHONIOENCODING: utf-8
       # The environment package of this release (its size and SHA-256 as in the offline packages' list).
       PACKAGE: https://modelscope.cn/models/BowenXue/FreeVideo-releases/resolve/master/offline/FreeVideo-%E8%BF%90%E8%A1%8C%E7%8E%AF%E5%A2%83.zip
-      PACKAGE_BYTES: '2339818087'
-      PACKAGE_SHA256: bff54e0c77c4019ca1eaefa276a843aee79ffc4ed5a0b44757fb2693e97f19a8
+      PACKAGE_BYTES: '2339943913'
+      PACKAGE_SHA256: 10beaf70f6ed71b387a8b6fc81bb2f736457951d2092fc141159866bb4d13c21
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -3336,6 +3336,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The offline first installation check failed on Windows; read it before promoting.' }
           exit $LASTEXITCODE
 
+      - name: What the installation holds
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          foreach ($folder in Get-ChildItem -Directory (Join-Path $env:RUNNER_TEMP 'fv')) {
+            Write-Output ('== ' + $folder.Name)
+            python -I .github/checks/big_files.py $folder.FullName
+          }
   windows-update:
     # A stage run's check on Windows: earlier official launchers update to the launcher of this run by their own update
     # code, open it, and the works and settings stay. The release feed is this runner itself, under a throwaway
@@ -3350,7 +3360,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        from: [v0.6.17, v0.6.18, v0.7.3, v0.7.4, v0.7.5, v0.7.6]
+        from: [v0.6.17, v0.6.18, v0.7.3, v0.7.4, v0.7.5, v0.7.6, v0.7.7]
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -3633,7 +3643,7 @@ jobs:
           exit $LASTEXITCODE
       - name: The small update, made here, in place of the whole launcher
         # Decides only whether the small update is offered (read its log before that); the stage goes on without it.
-        if: matrix.from == 'v0.7.6' && !cancelled()
+        if: matrix.from == 'v0.7.7' && !cancelled()
         continue-on-error: true
         shell: pwsh
         timeout-minutes: 8
@@ -3917,561 +3927,6 @@ jobs:
             ${{ runner.temp }}/up/opened *
           retention-days: 7
 
-  windows-back-to-previous:
-    # Going back to the previous version with the real launchers and icons. Its log is read before the release.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage
-    needs: [installation, windows]
-    runs-on: windows-2025
-    timeout-minutes: 40
-    continue-on-error: true   # also when a download fails: the packages must still be made
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        case: [hand, small, gone]
-    env:
-      PYTHONUTF8: '1'
-      PYTHONIOENCODING: utf-8
-      CUDA_VISIBLE_DEVICES: ''
-      CASE: ${{ matrix.case }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: '3.12'
-      - run: python -m pip install -r constraints/windows-launcher.txt
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: windows-launcher
-          path: new
-      - name: Going back opens the version used before, and it stays
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force $env:RUNNER_TEMP/check, $env:RUNNER_TEMP/rel | Out-Null
-          @'
-          """Going back to the previous version, with the packages themselves (Windows and Linux).
-
-              python back_check.py <case> <work folder> <earliest> [<middle>] <newest>
-
-          Each version is a folder with what a release publishes for this system: the launcher and its update-<system>.json.
-          The installation is a stand-in without an engine; every launcher opened is the real package.
-
-            hand   earliest was installed by hand; the newest came as an update; going back opens earliest.
-            small  the middle version came to earliest as a small update, the newest as a whole package; going back opens middle.
-            gone   the middle version came as a whole package and its file was removed since; going back downloads it again.
-            both   the middle version and the newest both came as small updates; going back opens middle.
-            new    earliest was installed by hand and the newest came as a small update; going back opens earliest.
-
-              python back_check.py describe <launcher> <launcher-build.json> <folder>      a version that is not published yet
-
-          Going back calls what the launcher's own key calls. Afterwards every way a person opens FreeVideo (the first launcher file,
-          and on Windows the desktop icon and the Start menu) must open the version gone back to, twice, and no other one. Then the newest is taken again and must open.
-          The last line is VERDICT: PASS, FAIL or CANNOT TELL (something of the check itself did not work).
-          With CHECK_FACTS=1 it only says what happened at each step, and is red only when the check itself did not work.
-          """
-          import hashlib
-          import json
-          import os
-          from pathlib import Path
-          import shutil
-          import subprocess
-          import sys
-          import time
-
-          WINDOWS = os.name == 'nt'
-          LAUNCHER, UPDATE = ('FreeVideo.exe', 'update-windows.json') if WINDOWS else ('FreeVideo-Linux-x86_64.AppImage', 'update-linux.json')
-          OPENS = 300      # a one-file launcher unpacks itself first, and a busy computer takes minutes
-
-          # What each version's own code does, run as inside that launcher: its bundled source, and its file as the program.
-          FROZEN = '''import json, os, sys; from pathlib import Path
-          bundle, launcher, home = sys.argv[1:4]
-          python = sys.executable
-          sys.path.insert(0, str(Path(bundle) / 'engine-source'))
-          sys._MEIPASS = bundle
-          if os.name != 'nt': os.environ['APPIMAGE'] = launcher
-          import freevideo_source_bootstrap as source
-          # As the launcher's own start does: with the small update that is in use, before its code is imported.
-          source.activate(Path(home), (source.read_manifest(source.io_path(bundle) / 'source-base.json'), source.io_path(bundle) / 'engine-source'))
-          runs = Path(source.ACTIVE['source']) if source.ACTIVE else Path(bundle) / 'engine-source'
-          print('runs as', source.ACTIVE['folder'].name if source.ACTIVE else 'its own files', file=sys.stderr)
-          def as_launcher():
-              sys.frozen, sys.executable = True, launcher
-          from freevideo_engine import launcher_update as u
-          def candidate(folder): return u.manifest(json.loads(Path(folder).read_text(encoding='utf-8')))
-          def build(folder): return u.build_identity({k: v for k, v in json.loads(Path(folder).read_text(encoding='utf-8')).items() if k != 'asset'})
-          class Started:
-              pid = 0
-              def poll(self): return None
-          '''
-          INSTALL = FROZEN + '''
-          manifest, place, port = sys.argv[4:7]
-          from freevideo_engine import desktop_shortcut, installed_files
-          from freevideo_engine.desktop_runtime import materialize_source
-          from freevideo_engine.launcher_settings import Store
-          engine, files = Path(place) / 'FreeVideo-engine', Path(place) / 'FreeVideo-files'
-          (engine / 'launcher').mkdir(parents=True)
-          deployed = materialize_source(Path(bundle) / 'engine-source', engine / 'launcher/source')
-          installed_files.record(files, deployed, engine)
-          machine = dict.fromkeys(('cache', 'base', 'checkpoint', 'comfy_root', 'vdn_root', 'model_paths', 'model_root', 'encoder', 'gpu_uuid'), 'stand-in')
-          machine.update(ready=True, root=str(engine), python=python, comfy_python=python)
-          (engine / 'machine.json').write_text(json.dumps(machine), encoding='utf-8')
-          store = Store(home)
-          store.write({k: v for k, v in store.read().items() if k not in ('language', 'installation', 'setup', 'saved_at_ns')}, 'en',
-                      dict(root=str(files), engine=str(engine), source=str(deployed), python=python, url='http://127.0.0.1:' + port))
-          store.save_auto_update(on=False, asked=True)      # only what this check does updates anything
-          icons = []
-          if os.name == 'nt':
-              now = build(manifest); u.current_build = lambda: now
-              as_launcher()
-              made = desktop_shortcut.create(engine, deployed)
-              icons = [made['path'], made['start_menu']['path']]
-          print(json.dumps(icons))'''
-          TAKE = FROZEN + '''
-          manifest, package, small = sys.argv[4:7]
-          as_launcher()
-          new = candidate(manifest)
-          if small == 'yes':
-              target = u.download(new, home, '', language='en')      # over the network, as a person gets it
-              if 'overlay' not in Path(target).parts: sys.exit('it took the whole launcher: %s' % target)
-          else:
-              import shutil
-              target = u.executable_path(home, new)
-              Path(target).parent.mkdir(parents=True, exist_ok=True)
-              shutil.copy2(package, target)
-              if not u.verified(target, new['asset']): sys.exit('the package is not the published one')
-          u.launch_download(new, home, popen=lambda *a, **k: Started())
-          print(json.dumps(str(target)))'''
-          BACK = FROZEN + '''
-          manifest, removed = sys.argv[4:6]
-          from freevideo_engine import comfy_launcher_runtime as runtime, update_rollback as back
-          from freevideo_engine.launcher_settings import Store
-          installation = Store(home).read()['installation']
-          now, controller = build(manifest), runtime.Controller(runs)
-          as_launcher()
-          row = back.previous(home, now, fetch=True)
-          if back.noted(home, now) is None: sys.exit('this version is not noted, so the launcher offers no way back')
-          if row is None: sys.exit('no way back is offered')
-          print('offered', row.get('product_version'), 'to download' if back.fetchable(row) else 'on this computer', file=sys.stderr)
-          if removed == 'yes' and not back.fetchable(row): sys.exit('the removed version is not offered for download')
-          if back.fetchable(row) and not back.downloaded(home, row): u.download(back._package(row) if hasattr(back, '_package') else row['candidate'], home, '', language='en')
-          sys.executable = python if os.name != 'nt' else launcher
-          back.go(home, now, row, switch_engine=lambda source: controller.switch_source(installation, source), launch=lambda target: back.launch_row(target, home))
-          print(json.dumps(row['revision']))'''
-          ICON = FROZEN + '''
-          from freevideo_engine.desktop_shortcut import read_link_targets
-          print(json.dumps(read_link_targets(sys.argv[4:])))'''
-
-
-          FACTS = os.environ.get('CHECK_FACTS') == '1'      # a trial: say what happened at each step, without a verdict
-
-
-          class CannotTell(Exception):
-              pass
-
-
-          def sha(path):
-              value = hashlib.sha256()
-              with open(path, 'rb') as stream:
-                  while data := stream.read(1 << 20):
-                      value.update(data)
-              return value.hexdigest()
-
-
-          def free_port():
-              import socket
-              with socket.socket() as sock:
-                  sock.bind(('127.0.0.1', 0))
-                  return sock.getsockname()[1]
-
-
-          def unpack(launcher, folder):
-              """The source a launcher carries, as it finds it when it runs."""
-              folder.mkdir(parents=True)
-              if WINDOWS:
-                  from PyInstaller.archive.readers import CArchiveReader
-                  archive = CArchiveReader(str(launcher))
-                  for name in archive.toc:
-                      plain = name.replace('\\', '/')
-                      if plain == 'source-base.json' or plain.startswith('engine-source/'):
-                          (folder / plain).parent.mkdir(parents=True, exist_ok=True)
-                          (folder / plain).write_bytes(archive.extract(name))
-                  return folder
-              subprocess.run([str(launcher), '--appimage-extract', 'usr/lib/FreeVideo/_internal'], cwd=folder, check=True, stdout=subprocess.DEVNULL)
-              return folder / 'squashfs-root/usr/lib/FreeVideo/_internal'
-
-
-          class Version:
-              def __init__(self, folder, work):
-                  self.folder, self.launcher, self.update = folder, folder / LAUNCHER, folder / UPDATE
-                  value = json.loads(self.update.read_text(encoding='utf-8'))
-                  self.name, self.revision = value['product_version'], value['revision']
-                  if sha(self.launcher) != value['asset']['sha256']:
-                      raise CannotTell('%s is not the launcher its update file names' % self.launcher)
-                  self.bundle = unpack(self.launcher, work / 'bundles' / self.name)
-
-
-          class Computer:
-              """One person's computer: a launcher folder, a stand-in installation, and what was opened."""
-
-              def __init__(self, work):
-                  self.home, self.place, self.logs = work / 'launcher-home', work / 'my FreeVideo', work / 'logs'
-                  for folder in (self.home, self.place, self.logs, work / 'Temp', work / 'Documents'):
-                      folder.mkdir(parents=True, exist_ok=True)
-                  self.env = dict(os.environ, FREEVIDEO_LAUNCHER_HOME=str(self.home), FREEVIDEO_DOCUMENTS_HOME=str(work / 'Documents'),
-                                  TEMP=str(work / 'Temp'), TMP=str(work / 'Temp'), TMPDIR=str(work / 'Temp'), QT_QUICK_BACKEND='software',
-                                  CUDA_VISIBLE_DEVICES='')
-                  if WINDOWS:
-                      self.env['LOCALAPPDATA'] = str(work / 'LocalAppData')
-                      (work / 'LocalAppData').mkdir(exist_ok=True)
-                  else:
-                      self.env.update(APPIMAGE_EXTRACT_AND_RUN='1', QT_QPA_PLATFORM='offscreen', HOME=str(work), XDG_DATA_HOME=str(work / 'share'), XDG_CONFIG_HOME=str(work / 'config'))
-                  self.failed, self.told, self.icons, self.count, self.asks = [], 0, [], 0, None
-
-              def check(self, text, good, *facts):
-                  if FACTS:
-                      print('%s: %s' % (text, 'yes' if good else 'no'), *([] if good else ['|'.join(str(fact).strip().splitlines()[-1:])[-300:] for fact in facts]), flush=True)
-                  else:
-                      print('PASS' if good else 'FAIL', text, *([] if good else [str(fact)[-1500:] for fact in facts]), flush=True)
-                  self.told += 1
-                  if not good:
-                      self.failed.append(text)
-                  return good
-
-              def code(self, version, code, *arguments):
-                  self.count += 1
-                  out, err = self.logs / ('code %02d.txt' % self.count), self.logs / ('code %02d.err.txt' % self.count)
-                  # Files, not pipes: the launcher that a switch opens keeps the pipes of the one that opened it.
-                  with out.open('w', encoding='utf-8') as stdout, err.open('w', encoding='utf-8') as stderr:
-                      done = subprocess.run([sys.executable, '-X', 'utf8', '-B', '-c', code, str(version.bundle), str(self.launcher_of(version)), str(self.home),
-                                             *map(str, arguments)], env=self.env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, timeout=400)
-                  done.stdout, done.stderr = (path.read_text(encoding='utf-8', errors='replace') for path in (out, err))
-                  return done
-
-              def launcher_of(self, version):
-                  """The file that runs this version here: the one opened by hand, else the one the update kept."""
-                  return getattr(version, 'runs', version.launcher)
-
-              def ledger(self):
-                  try:
-                      return json.loads((self.home / 'updates/versions.json').read_text(encoding='utf-8'))
-                  except (OSError, ValueError):
-                      return {}
-
-              def noted_at(self):
-                  try:
-                      return (self.home / 'updates/versions.json').stat().st_mtime_ns
-                  except OSError:
-                      return 0
-
-              def launchers(self):
-                  """Every process of a launcher started here, however it was started."""
-                  import psutil
-                  rows, mine = [], {os.getpid(), *(p.pid for p in psutil.Process().parents())}
-                  for process in psutil.process_iter():
-                      try:
-                          if process.pid not in mine and process.environ().get('FREEVIDEO_LAUNCHER_HOME') == str(self.home):
-                              rows.append(process)
-                      except (psutil.Error, OSError):
-                          pass
-                  return rows
-
-              def close(self):
-                  import psutil
-                  for _ in range(3):      # one opens another: until none is left
-                      rows = self.launchers()
-                      for process in rows:
-                          try:
-                              process.kill()
-                          except psutil.Error:
-                              pass
-                      psutil.wait_procs(rows, timeout=20)
-                      time.sleep(1)
-                      if not self.launchers():
-                          return
-                  raise CannotTell('a launcher could not be closed')
-
-              def opened(self, start):
-                  """The revision that runs in the end after `start`; every version notes itself at each start."""
-                  before = self.noted_at()
-                  if not WINDOWS and self.asks:
-                      # Linux asks which one to open when the older file is opened by hand; a person who updated says: the new one.
-                      path = self.home / 'updates/older-ask.json'
-                      path.parent.mkdir(exist_ok=True)
-                      path.write_text(json.dumps(dict(revision=self.asks.revision, choice='new', at=0)), encoding='utf-8')
-                  start()
-                  end = time.monotonic() + OPENS
-                  while self.noted_at() == before and time.monotonic() < end:
-                      time.sleep(.5)
-                  if self.noted_at() == before:
-                      return None
-                  time.sleep(4)           # it may still hand over to another one
-                  return self.ledger().get('last')
-
-              def file(self, path):
-                  return lambda: subprocess.Popen([str(path)], env=self.env, cwd=str(Path(path).parent), stdin=subprocess.DEVNULL,
-                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-              def icon(self, path):
-                  def start():
-                      os.environ.update({key: self.env[key] for key in ('FREEVIDEO_LAUNCHER_HOME', 'FREEVIDEO_DOCUMENTS_HOME', 'LOCALAPPDATA', 'TEMP', 'TMP',
-                                                                        'QT_QUICK_BACKEND')})
-                      os.startfile(path)
-                  return start
-
-
-          def name_of(versions, revision):
-              return next((version.name for version in versions if version.revision == revision), revision)
-
-
-          def open_as(computer, versions, start, how, wanted):
-              revision = computer.opened(start)
-              computer.close()
-              if revision is None:
-                  raise CannotTell('%s: nothing noted itself in %d s' % (how, OPENS))
-              return computer.check('%s opens %s' % (how, wanted.name), revision == wanted.revision, 'it opened', name_of(versions, revision))
-
-
-          def take(computer, by, version, small=False):
-              done = computer.code(by, TAKE, version.update, version.launcher, 'yes' if small else 'no')
-              if done.returncode:
-                  raise CannotTell('%s could not take %s: %s' % (by.name, version.name, done.stderr[-1500:]))
-              if not small:
-                  version.runs = Path(json.loads(done.stdout.splitlines()[-1]))
-
-
-          def describe(launcher, build, folder):
-              """The folder of a version that is not published yet, from its launcher and its launcher-build.json."""
-              launcher, folder = Path(launcher), Path(folder)
-              folder.mkdir(parents=True)
-              shutil.copy2(launcher, folder / launcher.name)
-              value = {k: v for k, v in json.loads(Path(build).read_text(encoding='utf-8')).items() if k != 'asset'}
-              value['asset'] = dict(id=1, bytes=launcher.stat().st_size, sha256=sha(launcher))
-              name = {'FreeVideo.exe': 'update-windows.json', 'FreeVideo-Mac-arm64.dmg': 'update-macos.json'}.get(launcher.name, 'update-linux.json')
-              (folder / name).write_text(json.dumps(value), encoding='utf-8')
-
-
-          def main():
-              if sys.argv[1] == 'describe':
-                  return describe(*sys.argv[2:5])
-              case, work = sys.argv[1], Path(sys.argv[2]).resolve()
-              if work.exists() and any(work.iterdir()):
-                  raise SystemExit('the work folder must be new')
-              work.mkdir(parents=True, exist_ok=True)
-              folders = [Path(value).resolve() for value in sys.argv[3:]]
-              print('sha256 %s  %s' % (sha(folders[-1] / LAUNCHER), LAUNCHER), flush=True)
-              versions = [Version(folder, work) for folder in folders]
-              first, newest, middle = versions[0], versions[-1], versions[1] if len(versions) == 3 else None
-              wanted = middle or first
-              print(case + ':', ' -> '.join(version.name for version in versions), 'and back to', wanted.name, flush=True)
-              here = work / 'Downloads'       # the file the person downloaded
-              here.mkdir()
-              first.runs = Path(shutil.copy2(first.launcher, here / LAUNCHER))
-              computer = Computer(work)
-              computer.asks = first
-              try:
-                  made = computer.code(first, INSTALL, first.update, computer.place, free_port())
-                  if made.returncode:
-                      raise CannotTell('the stand-in installation was not made: ' + made.stderr[-1500:])
-                  computer.icons = json.loads(made.stdout.splitlines()[-1])
-                  mine = computer.file(first.runs)
-                  open_as(computer, versions, mine, 'the downloaded file', first)
-                  if middle:
-                      take(computer, first, middle, small=case in ('small', 'both'))
-                      open_as(computer, versions, mine, 'after the first update, the downloaded file', middle)
-                      if case in ('small', 'both'):
-                          middle.runs, middle.bundle, computer.asks = first.runs, first.bundle, middle
-                  def newer():
-                      take(computer, middle or first, newest, small=case in ('both', 'new'))
-                      if case in ('both', 'new'):
-                          newest.runs, newest.bundle, computer.asks = first.runs, first.bundle, newest      # one program file carries both versions
-                  newer()
-                  open_as(computer, versions, mine, 'after the update, the downloaded file', newest)
-                  for path in computer.icons:
-                      open_as(computer, versions, computer.icon(path), 'after the update, ' + Path(path).parent.name, newest)
-                  if computer.failed:
-                      raise CannotTell('the updates before going back did not end as they should')
-                  if case == 'gone':
-                      middle.runs.unlink()
-                  before, done = computer.noted_at(), None
-                  done = computer.code(newest, BACK, newest.update, 'yes' if case == 'gone' else 'no')
-                  if computer.check('going back from %s is offered and done' % newest.name, done.returncode == 0, done.stderr):
-                      end = time.monotonic() + OPENS
-                      while computer.noted_at() == before and time.monotonic() < end:
-                          time.sleep(.5)
-                      time.sleep(4)
-                      last = computer.ledger().get('last')
-                      computer.check('going back opens ' + wanted.name, computer.noted_at() != before and last == wanted.revision, 'it opened', name_of(versions, last))
-                      computer.close()
-                      for again in ('', ', once more'):
-                          open_as(computer, versions, mine, 'afterwards the downloaded file' + again, wanted)
-                          for path in computer.icons:
-                              open_as(computer, versions, computer.icon(path), 'afterwards ' + Path(path).parent.name + again, wanted)
-                      if case != 'gone':
-                          newer()
-                          open_as(computer, versions, mine, 'updated again, the downloaded file', newest)
-                  works = computer.place / 'FreeVideo-engine/machine.json'
-                  computer.check('the installation is still there', works.is_file())
-                  verdict = 'FAIL' if computer.failed else 'PASS'
-              except CannotTell as error:
-                  print('STOPPED', error, flush=True)
-                  verdict = 'CANNOT TELL'
-              finally:
-                  try:
-                      computer.close()
-                  except CannotTell as error:
-                      print(error)
-              if FACTS:
-                  print('DONE, %d answers: %d yes, %d no' % (computer.told, computer.told - len(computer.failed), len(computer.failed)) if verdict != 'CANNOT TELL' else 'NOT DONE', flush=True)
-                  return 0 if verdict != 'CANNOT TELL' else 2
-              for text in computer.failed:
-                  print('failed:', text)
-              print('VERDICT: ' + verdict, flush=True)
-              return dict(PASS=0, FAIL=1).get(verdict, 2)
-
-
-          if __name__ == '__main__':
-              sys.exit(main())
-          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'check/back_check.py') -Encoding utf8
-          function fetch($version, $folder) {
-            New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/rel/$folder" | Out-Null
-            foreach ($name in 'FreeVideo.exe', 'update-windows.json') {
-              curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/rel/$folder/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$version/$name"
-              if ($LASTEXITCODE) { throw "$version $name was not downloaded" }
-            }
-          }
-          foreach ($v in 'v0.7.5', 'v0.7.6') { fetch $v $v }
-          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
-          $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
-          python -B $env:RUNNER_TEMP/check/back_check.py describe $exe $build $env:RUNNER_TEMP/rel/new
-          $rel = Join-Path $env:RUNNER_TEMP 'rel'
-          $versions = if ($env:CASE -in 'hand', 'new') { @("$rel/v0.7.6", "$rel/new") } else { @("$rel/v0.7.5", "$rel/v0.7.6", "$rel/new") }
-          python -B $env:RUNNER_TEMP/check/back_check.py $env:CASE (Join-Path $env:RUNNER_TEMP 'back') @versions
-          exit $LASTEXITCODE
-      - name: The kernel in use before stays in use
-        if: matrix.case == 'hand' && !cancelled()
-        shell: pwsh
-        run: |
-          @'
-          """After an update, the attention kernel a card used before stays in use, whatever got in the way of its check.
-
-              python route_check.py <the launcher of this release> <its update-<system>.json>
-
-          No graphics card here: the checks are the package's own, and the program each one starts is replaced by one that ends as a
-          real check does. The last line is VERDICT: PASS, FAIL or CANNOT TELL.
-          """
-          import json
-          import os
-          from pathlib import Path
-          import subprocess
-          import sys
-          import tempfile
-          from unittest import mock
-
-          sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-          from back_check import Version, sha  # noqa: E402
-
-          G = 2**30
-
-
-          def main():
-              package, update = (Path(value).resolve() for value in sys.argv[1:3])
-              print('sha256 %s  %s' % (sha(package), package.name), flush=True)
-              work = Path(tempfile.mkdtemp(prefix='route '))
-              os.environ.update(FREEVIDEO_HOME=str(work / 'home'), FREEVIDEO_LOCK_PATH=str(work / 'engine.lock'))
-              (work / 'home').mkdir()
-              folder = work / 'package'
-              folder.mkdir()
-              for path in (package, update):
-                  os.link(path, folder / path.name) if path.stat().st_dev == folder.stat().st_dev else __import__('shutil').copy2(path, folder / path.name)
-              version = Version(folder, work)
-              # FV_SOURCE: another source in its place, to try the check itself before there is a package.
-              sys.path.insert(0, os.environ.get('FV_SOURCE') or str(version.bundle / 'engine-source'))
-              from freevideo_engine import doctor, kernel_capabilities as kernels
-              from freevideo_engine.hardware import Hardware
-              from freevideo_engine.policy import choose
-              print('version', version.name, 'from', kernels.__file__, flush=True)
-              card = Hardware('RTX 4070', (8, 9), 12 * G, 11 * G, 32 * G, 20 * G, system='Windows' if os.name == 'nt' else 'Linux', torch_version='2.14.0',
-                              cuda_version='13.0', gpu_uuid='GPU-1', driver_version='1')
-              found, failed = {'sage2', 'cudnn'}, []
-
-              def child(kind):
-                  def run(command, env, descriptor, *rest):
-                      backend = command[-1]
-                      answer = lambda code, **row: subprocess.CompletedProcess(command, code, json.dumps(dict(backend=backend, **row)) + '\n', '')
-                      if backend != 'sage2' or kind == 'passes':
-                          return answer(0, status='complete')
-                      if kind == 'memory':
-                          return answer(1, status='error', error='OutOfMemoryError: CUDA out of memory.')
-                      if kind == 'time':
-                          error = subprocess.TimeoutExpired(command, 600)
-                          error.attempts, error.waited = 3, 1200
-                          raise error
-                      if kind == 'no answer':
-                          return subprocess.CompletedProcess(command, 3221225477, '', '')
-                      return answer(1, status='error', error='Kernel relative RMSE 0.400000 exceeded 0.06')
-                  return run
-
-              def checks(kind, start):
-                  with mock.patch.object(doctor, 'run_probe', child(kind)), mock.patch.object(kernels, 'app_start', lambda *a: start, create=True), \
-                          mock.patch.object(doctor, 'app_start', lambda *a: start, create=True):
-                      doctor.doctor(probe=True, hardware=card, backends=found, lease=3)
-
-              def used():
-                  offered = kernels.available_backends(card, discovered=found, probe_missing=False)
-                  return choose(card, available_backends=offered, precision='int8').engine['attention']
-
-              def again(start):
-                  with mock.patch.object(kernels, 'app_start', lambda *a: start, create=True):
-                      return hasattr(kernels, 'repeat_when_idle') and kernels.repeat_when_idle(json.loads(kernels.receipt_path().read_text(encoding='utf-8')))
-
-              def before_the_update(kind='passes'):
-                  kernels.receipt_path().unlink(missing_ok=True)
-                  checks(kind, 'an earlier start')
-                  value = json.loads(kernels.receipt_path().read_text(encoding='utf-8'))
-                  value['identity']['source_sha256'] = {'triton_compat.py': 'of the version before'}
-                  kernels.receipt_path().write_text(json.dumps(value), encoding='utf-8')
-
-              def check(text, good, *facts):
-                  print('PASS' if good else 'FAIL', text, *([] if good else facts), flush=True)
-                  if not good:
-                      failed.append(text)
-
-              fast = 'sage2/sage2'
-              before_the_update()
-              check('after the update, before the checks run again', used() == fast, used())
-              for kind, kept in (('memory', True), ('time', True), ('no answer', False)):
-                  before_the_update()
-                  checks(kind, 'start 1')
-                  check('the check ends by %s: %s' % (kind, 'the kernel stays in use' if kept else 'the kernel is not used unproven'), (used() == fast) is kept, used())
-                  check('... it is repeated at the next start, not in this one', again('start 2') and not again('start 1'))
-                  checks('passes', 'start 2')
-                  check('... and is in use once it passed', used() == fast and not again('start 3'), used())
-              before_the_update('memory')
-              check('a check that ended by memory in the version before is not held against the kernel', used() == fast, used())
-              before_the_update()
-              checks('wrong numbers', 'start 1')
-              check('a kernel that gives wrong numbers is not used', used() == 'cudnn/cudnn', used())
-              if os.environ.get('FV_SOURCE'):
-                  print('not the package: no verdict;', 'failed' if failed else 'all passed')
-                  return 2
-              print('VERDICT: ' + ('FAIL' if failed else 'PASS'), flush=True)
-              return bool(failed)
-
-
-          if __name__ == '__main__':
-              try:
-                  sys.exit(main())
-              except Exception:
-                  import traceback
-                  traceback.print_exc()
-                  print('VERDICT: CANNOT TELL', flush=True)
-                  sys.exit(2)
-          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'check/route_check.py') -Encoding utf8
-          python -B $env:RUNNER_TEMP/check/route_check.py $env:RUNNER_TEMP/rel/new/FreeVideo.exe $env:RUNNER_TEMP/rel/new/update-windows.json
-          exit $LASTEXITCODE
   macos-older-app:
     # Opening an earlier version again on a Mac loses nothing. Its log is read before the release.
     if: github.event_name == 'workflow_dispatch' && inputs.stage
@@ -4870,7 +4325,7 @@ jobs:
             mkdir -p "$RUNNER_TEMP/rel/$2"
             for name in FreeVideo-Mac-arm64.dmg update-macos.json; do curl -fsSL --retry 3 -o "$RUNNER_TEMP/rel/$2/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$1/$name"; done
           }
-          fetch v0.7.6 v0.7.6
+          fetch v0.7.7 v0.7.7
           cat > "$RUNNER_TEMP/check/back_check.py" <<'EOF'
           """Going back to the previous version, with the packages themselves (Windows and Linux).
 
@@ -5256,7 +4711,427 @@ jobs:
               sys.exit(main())
           EOF
           python -B "$RUNNER_TEMP/check/back_check.py" describe new/FreeVideo-Mac-arm64.dmg new/launcher-build.json "$RUNNER_TEMP/rel/new"
-          python -B "$RUNNER_TEMP/check/older_app.py" "$RUNNER_TEMP/older" "$RUNNER_TEMP/rel/v0.7.6" "$RUNNER_TEMP/rel/new"
+          python -B "$RUNNER_TEMP/check/older_app.py" "$RUNNER_TEMP/older" "$RUNNER_TEMP/rel/v0.7.7" "$RUNNER_TEMP/rel/new"
+  windows-back-to-previous:
+    # Going back to the previous version with the real launchers and icons. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 40
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [hand, small, gone, closed, open, old]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: Going back opens the version used before, and it stays
+        shell: pwsh
+        run: |
+          function fetch($version) {
+            New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/rel/$version" | Out-Null
+            foreach ($name in 'FreeVideo.exe', 'update-windows.json') {
+              curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/rel/$version/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$version/$name"
+              if ($LASTEXITCODE) { throw "$version $name was not downloaded" }
+            }
+          }
+          $rel = Join-Path $env:RUNNER_TEMP 'rel'
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
+          python -B .github/checks/back_check.py describe $exe $build $rel/new
+          if ($LASTEXITCODE) { throw 'the new package was not described' }
+          $versions = switch ($env:CASE) {
+            { $_ -in 'small', 'gone' } { 'v0.7.6', 'v0.7.7' }
+            'old' { , 'v0.6.18' }
+            default { , 'v0.7.7' }
+          }
+          foreach ($v in $versions) { fetch $v }
+          $folders = @($versions | ForEach-Object { "$rel/$_" }) + "$rel/new"
+          python -B .github/checks/back_check.py $env:CASE (Join-Path $env:RUNNER_TEMP 'back') @folders
+          exit $LASTEXITCODE
+      - name: The kernel in use before stays in use
+        if: matrix.case == 'hand' && !cancelled()
+        shell: pwsh
+        run: |
+          python -B .github/checks/route_check.py $env:RUNNER_TEMP/rel/new/FreeVideo.exe $env:RUNNER_TEMP/rel/new/update-windows.json
+          exit $LASTEXITCODE
+  macos-back-to-previous:
+    # Going back to the previous version with the disk images themselves. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, macos]
+    runs-on: macos-15
+    timeout-minutes: 40
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [kept, fetched]
+    env:
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: The packages of the launcher and of the page's own Python
+        run: |
+          python -m pip install -r constraints/macos-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" > "$RUNNER_TEMP/packages.txt"
+          python -m pip install -r "$RUNNER_TEMP/packages.txt"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: macos-launcher
+          path: new
+      - name: Back, opened twice, and forward again
+        run: |
+          versions=(v0.7.7); if [ "$CASE" = fetched ]; then versions=(v0.7.6 v0.7.7); fi
+          folders=()
+          for v in "${versions[@]}"; do
+            mkdir -p "$RUNNER_TEMP/rel/$v"; folders+=("$RUNNER_TEMP/rel/$v")
+            for name in FreeVideo-Mac-arm64.dmg update-macos.json; do curl -fsSL --retry 3 -o "$RUNNER_TEMP/rel/$v/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$v/$name"; done
+          done
+          python -B .github/checks/back_check.py describe new/FreeVideo-Mac-arm64.dmg new/launcher-build.json "$RUNNER_TEMP/rel/new"
+          python -B .github/checks/mac_back_check.py "$CASE" "$RUNNER_TEMP/walk" "${folders[@]}" "$RUNNER_TEMP/rel/new"
+  windows-source-layout:
+    # An installation made in a source folder takes the update. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [own, comfyui, inside]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: Open it, update it, open it again
+        shell: pwsh
+        run: |
+          function fetch($version) {
+            New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/rel/$version" | Out-Null
+            foreach ($name in 'FreeVideo.exe', 'update-windows.json') {
+              curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/rel/$version/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$version/$name"
+              if ($LASTEXITCODE) { throw "$version $name was not downloaded" }
+            }
+          }
+          $rel = Join-Path $env:RUNNER_TEMP 'rel'
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
+          python -B .github/checks/back_check.py describe $exe $build $rel/new
+          if ($LASTEXITCODE) { throw 'the new package was not described' }
+          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.7.7.zip"
+          if ($LASTEXITCODE) { throw 'the source was not downloaded' }
+          Expand-Archive "$env:RUNNER_TEMP/source.zip" "$env:RUNNER_TEMP/source"
+          $source = (Get-ChildItem "$env:RUNNER_TEMP/source" -Directory | Select-Object -First 1).FullName
+          fetch 'v0.7.7'
+          python -B .github/checks/source_layout_check.py $env:CASE $env:RUNNER_TEMP/walk $source "$rel/v0.7.7" "$rel/new"
+          exit $LASTEXITCODE
+  windows-after-stuck:
+    # The earlier launcher does not answer and is ended; the new file opened by hand takes over. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [ended]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: Open the new version
+        shell: pwsh
+        run: |
+          function fetch($version) {
+            New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/rel/$version" | Out-Null
+            foreach ($name in 'FreeVideo.exe', 'update-windows.json') {
+              curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/rel/$version/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$version/$name"
+              if ($LASTEXITCODE) { throw "$version $name was not downloaded" }
+            }
+          }
+          $rel = Join-Path $env:RUNNER_TEMP 'rel'
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
+          python -B .github/checks/back_check.py describe $exe $build $rel/new
+          if ($LASTEXITCODE) { throw 'the new package was not described' }
+          fetch 'v0.7.7'
+          python -B .github/checks/stuck_check.py $env:CASE $env:RUNNER_TEMP/walk "$rel/v0.7.7" "$rel/new"
+          exit $LASTEXITCODE
+  windows-cannot-reach:
+    # What the launcher makes of an address of this computer that can not be reached. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [ports]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: With no port left for a connection
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          python -B -c "import sys; sys.path.insert(0, '.github/checks'); from pathlib import Path; from back_check import unpack; unpack(sys.argv[1], Path(sys.argv[2]))" $exe $env:RUNNER_TEMP/bundle
+          if ($LASTEXITCODE) { throw 'the source of the new version was not read' }
+          python -B .github/checks/cannot_reach_check.py $env:RUNNER_TEMP/bundle/engine-source
+          exit $LASTEXITCODE
+  windows-browser-ways:
+    # When the default browser opens nothing, the launcher opens the page in another way, with the real Edge. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [ways]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: A default browser that opens nothing
+        shell: pwsh
+        run: |
+          $env:FV_SOURCE = $env:GITHUB_WORKSPACE
+          python -B .github/checks/browser_ways_check.py -v
+          if ($LASTEXITCODE) { Write-Host 'VERDICT: FAIL'; exit 1 }
+          Write-Host 'VERDICT: PASS'
+  windows-shared-file:
+    # A small file one process rewrites while another reads it. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [both]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: The old way and the way of this version
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          python -B -c "import sys; sys.path.insert(0, '.github/checks'); from pathlib import Path; from back_check import unpack; unpack(sys.argv[1], Path(sys.argv[2]))" $exe $env:RUNNER_TEMP/bundle
+          if ($LASTEXITCODE) { throw 'the source of the new version was not read' }
+          python -B .github/checks/windows_shared_file_check.py $env:RUNNER_TEMP/bundle/engine-source $env:RUNNER_TEMP/shared
+          exit $LASTEXITCODE
+  windows-model-folders:
+    # The folders of an image model are made by its download. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [folders]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: A new, a moved and an emptied model folder
+        shell: pwsh
+        run: |
+          python -B .github/checks/unit_check.py $env:GITHUB_WORKSPACE test_image_pack_folders
+          exit $LASTEXITCODE
+  windows-protected-folder:
+    # What Windows answers when its folder protection stops a program. It measures and decides nothing: no result of it holds a release.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 10
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [measure]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: A new folder and a new file in a protected folder
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          python -I -B .github/checks/windows_protected_folder_check.py
+          if ($LASTEXITCODE -eq 2) { Write-Host 'not measured on this machine'; exit 0 }
+          exit $LASTEXITCODE
   macos:
     if: github.event_name == 'workflow_dispatch' && (inputs.release || inputs.stage)
     needs: [installation]
@@ -5354,7 +5229,7 @@ jobs:
           ver() { /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$1/Contents/Info.plist" 2>/dev/null; }
           count() { pgrep -f "$1/Contents/MacOS/" | wc -l | tr -d ' '; }
           stop() { for p in $(pgrep -f "$1/Contents/MacOS/"); do kill "$p" 2>/dev/null; done; }
-          for v in v0.6.17 v0.6.18 v0.7.3 v0.7.4 v0.7.5 v0.7.6; do
+          for v in v0.6.17 v0.6.18 v0.7.3 v0.7.4 v0.7.5 v0.7.6 v0.7.7; do
             W="$WORK/$v"; APP="$W/FreeVideo.app"; U="$W/home/updates/x"; mkdir -p "$U" "$W/docs" "$W/mnt" "$W/old"
             gh release download $v -R FlashML-org/FreeVideo -p FreeVideo-Mac-arm64.dmg -p SHA256SUMS.txt -D "$W/old"
             want=$(awk '$2 ~ /FreeVideo-Mac-arm64.dmg$/ {print $1}' "$W/old/SHA256SUMS.txt"); have=$(shasum -a 256 "$W/old/FreeVideo-Mac-arm64.dmg" | cut -c1-64)
@@ -5545,6 +5420,15 @@ jobs:
           os._exit(bad)   # the launcher's helper threads never hold the result back
           EOF
           python -B "$RUNNER_TEMP/first.py" "$RUNNER_TEMP/fv-first" "$RUNNER_TEMP/code"
+      - name: What the installation holds
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          for folder in "$RUNNER_TEMP/fv-first/FreeVideo/FreeVideo-engine" "$RUNNER_TEMP/fv-first/launcher" "$RUNNER_TEMP/fv-first/home"; do
+            echo "== ${folder#"$RUNNER_TEMP/"}"
+            [ ! -d "$folder" ] || python3 -I .github/checks/big_files.py "$folder"
+          done
   linux:
     if: github.event_name == 'workflow_dispatch' && (inputs.release || inputs.stage)
     needs: [installation]

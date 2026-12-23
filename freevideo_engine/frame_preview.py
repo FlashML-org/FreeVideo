@@ -13,6 +13,8 @@ import json
 import os
 from pathlib import Path
 
+from . import shared_file
+
 WEIGHTS = Path(__file__).with_name('frame_preview_weights.json')
 FILE = 'frame-preview.jpg'
 MARKER = 'frame-preview-off'
@@ -205,7 +207,7 @@ class _Preview:
         target = directory / FILE
         temporary = directory / (FILE + '.tmp')
         Image.fromarray(strip).save(temporary, 'JPEG', quality=QUALITY)
-        os.replace(temporary, target)
+        shared_file.replace(temporary, target, tries=3)     # the page reads it now; the steps do not wait long for a picture
         # Never repeats within a request, also when the second pass runs in another process.
         _serial = max(_serial + 1, step)
         n = len(self.indices)

@@ -10,7 +10,7 @@ import types
 
 import torch
 
-from . import engine_preload
+from . import engine_preload, model_folder
 from .adaln import CachedModulation, TableCache, ScheduleCursor, schedule_embeddings, schedule_timesteps
 from .attention import WindowAttention
 from .backends import get_backend
@@ -142,6 +142,7 @@ class Engine:
         self.refined_text_memo_capacity = refined_text_memo_capacity(self.canvas)
         started = time.perf_counter()
         manifest = json.loads((self.cache / 'manifest.json').read_text(encoding='utf-8'))
+        self.model_folder = model_folder.find(self.cache, manifest)     # a LoRA folder holds only the adapter's factors
         online_lora = manifest.get('online_lora', {})
         self.online_lora_root = online_lora.get('blocks', {}).get('root', {}).get('file')
         if online_lora:
@@ -170,7 +171,7 @@ class Engine:
             # Through the long-path form, as the manifest was read: a deep install path is not a missing file. One
             # that is missing stops the run with FileNotFoundError, which the page answers by downloading the
             # model's missing files again (comfy_bridge.repair_model_files).
-            if io_path(self.cache / group['file']).stat().st_size != group['bytes']:
+            if io_path(model_folder.file(self.cache, self.model_folder, group['file'])).stat().st_size != group['bytes']:
                 raise ValueError('Incomplete prepared weights')
         self.attention = WindowAttention(attention, query_chunk, window_batch,
                                          window_varlen=window_varlen,
@@ -213,20 +214,20 @@ class Engine:
             # SafetensorLayers indexes every streamed shard up front.  Slim
             # caches may restore their AdaLN projections lazily, so ensure
             # those files exist before constructing that index.
-            if any(not (self.cache / f'adaln/{index:02d}.safetensors').is_file()
+            if any(not (self.model_folder / f'adaln/{index:02d}.safetensors').is_file()
                    for index in range(resident_blocks, len(model.transformer_blocks))):
-                restore_projections(self.cache, manifest)
+                restore_projections(self.model_folder, manifest)
         if stream_weights and (not pin_host_gb or incremental_pinning):
             from .streamed_weights import SafetensorLayers
             streamed_prefixes = ([f'token_refiner.refiner_blocks.{index}.'
                                   for index in range(streamed_refiner_count)]
                                  + [f'transformer_blocks.{index}.'
                                     for index in range(resident_blocks, len(model.transformer_blocks))])
-            streamed_paths = ([self.cache / 'root.safetensors'] if streamed_refiner_count else [])
-            streamed_paths += [self.cache / f'blocks/{index:02d}.safetensors'
+            streamed_paths = ([self.model_folder / 'root.safetensors'] if streamed_refiner_count else [])
+            streamed_paths += [self.model_folder / f'blocks/{index:02d}.safetensors'
                                for index in range(resident_blocks, len(model.transformer_blocks))]
             if not adaln_cache:
-                streamed_paths += [self.cache / f'adaln/{index:02d}.safetensors'
+                streamed_paths += [self.model_folder / f'adaln/{index:02d}.safetensors'
                                    for index in range(resident_blocks, len(model.transformer_blocks))]
             if streamed_prefixes:
                 streamed_source = SafetensorLayers(streamed_paths + lora_paths, streamed_prefixes, host_views=True,
@@ -252,7 +253,7 @@ class Engine:
                                nonlocal_reserve_bytes=self.nonlocal_reserve_bytes,
                                commit_reserve_bytes=self.gpu_commit_reserve(), limits=pin_limits):
                 return None
-            tensors = streamed_source.placeholders(layer, self.cache / f'blocks/{index:02d}.safetensors')
+            tensors = streamed_source.placeholders(layer, self.model_folder / f'blocks/{index:02d}.safetensors')
             if tensors is not None:
                 prepared_pins['unread'] += 1
                 prepared_pins['unread_bytes'] += sum(streamed_source.layer_bytes(layer).values())
@@ -281,7 +282,7 @@ class Engine:
                 prepared_pins['views'] += int(streamed_source.adopt(index))
         precision = manifest.get('precision', 'bf16')
         actual_fp8_gemm = self.device_backend.prepare_linears(model, manifest, linear_compute, fp8_gemm)
-        root_weights = _load_safetensors(self.cache / 'root.safetensors')
+        root_weights = _load_safetensors(self.model_folder / 'root.safetensors')
         root_weights = {name: value if offload_refiner and name.startswith('token_refiner.refiner_blocks.') else value.to(self.device_backend.device)
                         for name, value in root_weights.items()}
         result = model.load_state_dict(root_weights, strict=False, assign=True)
@@ -311,7 +312,7 @@ class Engine:
         embeddings = None
         if adaln_cache and fast is None:
             self.cursor = ScheduleCursor(schedule_timesteps(steps, task=self.adaln_task))
-        table_cache = (TableCache(self.cache, manifest['source_id'], steps, task=self.adaln_task, manifest=manifest,
+        table_cache = (TableCache(self.model_folder, manifest['source_id'], steps, task=self.adaln_task, manifest=manifest,
                                  timesteps=self.cursor.timesteps, channels=model.config.hidden_size, device='cpu',
                                  fetch=fetch_tables)
                        if adaln_cache and fast is None and (adaln_disk_cache or portable_adaln) else None)
@@ -347,10 +348,10 @@ class Engine:
                 table_cache_hits += 1
                 del table
             else:
-                if not (self.cache / f'adaln/{index:02d}.safetensors').is_file():
-                    restore_projections(self.cache, manifest)
+                if not (self.model_folder / f'adaln/{index:02d}.safetensors').is_file():
+                    restore_projections(self.model_folder, manifest)
                 adaln = {name.removeprefix(prefix): value for name, value in
-                         _load_safetensors(self.cache / f'adaln/{index:02d}.safetensors').items()}
+                         _load_safetensors(self.model_folder / f'adaln/{index:02d}.safetensors').items()}
             if adaln_cache and fast is None and not cache_hit:
                 if embeddings is None:
                     _, embeddings = schedule_embeddings(model, steps, task=self.adaln_task)
@@ -365,7 +366,7 @@ class Engine:
             weights = unread_weights(index)
             unread = weights is not None
             if not unread:
-                weights = _load_safetensors(self.cache / f'blocks/{index:02d}.safetensors')
+                weights = _load_safetensors(self.model_folder / f'blocks/{index:02d}.safetensors')
             weights = {name.removeprefix(prefix): value for name, value in weights.items()}
             if not adaln_cache:
                 weights.update(adaln)
@@ -457,11 +458,11 @@ class Engine:
             from .streamed_weights import SafetensorLayers
             prefixes = ([f'token_refiner.refiner_blocks.{index}.' for index in range(len(model.token_refiner.refiner_blocks))]
                         if offload_refiner and not cache_refined_text else [])
-            paths = [self.cache / 'root.safetensors'] if prefixes else []
+            paths = [self.model_folder / 'root.safetensors'] if prefixes else []
             prefixes += [f'transformer_blocks.{index}.' for index in range(resident_blocks, len(model.transformer_blocks))]
-            paths += [self.cache / f'blocks/{index:02d}.safetensors' for index in range(resident_blocks, len(model.transformer_blocks))]
+            paths += [self.model_folder / f'blocks/{index:02d}.safetensors' for index in range(resident_blocks, len(model.transformer_blocks))]
             if not adaln_cache:
-                paths += [self.cache / f'adaln/{index:02d}.safetensors' for index in range(resident_blocks, len(model.transformer_blocks))]
+                paths += [self.model_folder / f'adaln/{index:02d}.safetensors' for index in range(resident_blocks, len(model.transformer_blocks))]
             self.stream_weight_source = SafetensorLayers(paths + lora_paths, prefixes, host_views=True,
                                                          host_view_reserve=self.host_view_reserve_bytes)
         self.host_preload_seconds = 0.
@@ -505,7 +506,7 @@ class Engine:
             preload_start = time.perf_counter()
             buffer = bytearray(8 * 1024 * 1024)
             from .work_progress import WorkProgress
-            read_files = [self.cache / group['file'] for group in manifest['groups']
+            read_files = [model_folder.file(self.cache, self.model_folder, group['file']) for group in manifest['groups']
                           if not (group['group'].startswith('adaln/') and adaln_cache)]
             read_report = WorkProgress('load', 'weight_read', max(1, sum(path.stat().st_size for path in read_files)), 'bytes')
             bytes_read = 0
@@ -1147,7 +1148,7 @@ class Engine:
             from .storage import fingerprint
             try:
                 implementation = Path(sys.modules[type(self.transformer).__module__].__file__)
-                identity = dict(manifest=digest(self.cache / 'manifest.json'), weights=fingerprint(self.cache / 'root.safetensors'),
+                identity = dict(manifest=digest(self.cache / 'manifest.json'), weights=fingerprint(self.model_folder / 'root.safetensors'),
                     engine=digest(Path(__file__)), upstream=digest(implementation), torch=str(torch.__version__),
                     arithmetic={k: self.config[k] for k in ('attention', 'linear_compute', 'fp8_gemm', 'inference_kernels', 'head_chunk', 'projection_chunk')},
                     **self.device_backend.arithmetic_identity())
@@ -1170,7 +1171,7 @@ class Engine:
         if self.refiner_released and not self.stream_refiner_count:
             prefix = 'token_refiner.refiner_blocks.'
             values = {name.removeprefix(prefix): tensor for name, tensor in
-                      _load_safetensors(self.cache / 'root.safetensors').items() if name.startswith(prefix)}
+                      _load_safetensors(self.model_folder / 'root.safetensors').items() if name.startswith(prefix)}
             if self.online_lora_root:
                 values.update({name.removeprefix(prefix): tensor for name, tensor in
                                _load_safetensors(self.cache / self.online_lora_root).items()})

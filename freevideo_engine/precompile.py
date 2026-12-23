@@ -42,6 +42,10 @@ DEFAULT_SHAPE = dict(task='t2va', width=1344, height=768, frames=243, two_pass=T
 # Medium starts from a larger first pass, which is another canvas to compile. An
 # installation with no request on record has not shown which level it uses.
 MEDIUM_SHAPE = dict(DEFAULT_SHAPE, upscale_factor=1.5)
+# The page starts at 10 s whichever way the frame is turned, and the turned frame
+# is another canvas: a new installation's first video may be either.
+TALL_SHAPE = dict(DEFAULT_SHAPE, width=768, height=1344)
+TALL_MEDIUM_SHAPE = dict(MEDIUM_SHAPE, width=768, height=1344)
 # A portrait canvas and a picture-referenced request are other compiled shapes
 # (the frame count too, so portrait is compiled at 5.2 s, the length it is made
 # at), and a first request of either compiled its own on the spot. The picture
@@ -50,8 +54,10 @@ REFERENCE_ROWS = 1008
 PORTRAIT_SHAPE = dict(DEFAULT_SHAPE, width=768, height=1344, frames=124)
 REFERENCE_SHAPE = dict(DEFAULT_SHAPE, task='ref2va', reference_video_tokens=REFERENCE_ROWS,
                        text_tokens=(460 + REFERENCE_ROWS,))
-DEFAULT_SHAPES = [DEFAULT_SHAPE, MEDIUM_SHAPE, PORTRAIT_SHAPE, REFERENCE_SHAPE,
-                  dict(REFERENCE_SHAPE, width=768, height=1344, frames=124)]
+# Compiled after an installation's recent shapes too.
+OTHER_SHAPES = [PORTRAIT_SHAPE, REFERENCE_SHAPE, dict(REFERENCE_SHAPE, width=768, height=1344, frames=124)]
+# In the order a first request is likely to ask for them: a request stops the run where it is.
+DEFAULT_SHAPES = [DEFAULT_SHAPE, TALL_SHAPE, MEDIUM_SHAPE, TALL_MEDIUM_SHAPE, *OTHER_SHAPES]
 SHAPES = 2
 LENGTHS = 2
 TIMEOUT_SECONDS = 600
@@ -167,7 +173,7 @@ def with_other_defaults(recent):
     def kind(shape):
         return {name: value for name, value in shape.items() if name != 'text_tokens'}
     seen = [kind(shape) for shape in recent]
-    return recent + [shape for shape in DEFAULT_SHAPES[2:] if kind(shape) not in seen]
+    return recent + [shape for shape in OTHER_SHAPES if kind(shape) not in seen]
 
 
 def plan_request(machine, shape, history, identity):

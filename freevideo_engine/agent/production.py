@@ -185,7 +185,9 @@ def corrected_prompt(play, shot, note=None):
     marker = '\x00'
     shot['action'] = (shot.get('action') or shot.get('idea') or '').rstrip()
     play, shot = _english(play, shot)
-    shot['action'] = shot['action'] + ' ' + marker
+    # A shot written as cuts says what happens in its cuts only.
+    shown = shot['cuts'][-1] if shot.get('cuts') else shot
+    shown['action'] = ((shown.get('action') or '').rstrip() + ' ' + marker).lstrip(' ')
     return drama.prompt(play, shot).replace(marker, correction)
 
 

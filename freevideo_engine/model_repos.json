@@ -1,0 +1,21 @@
+{
+  "OpenVDN/vdn-minimax-h3": {
+    "kind": "video"
+  },
+  "OpenVDN/vdn-minimax-h3-edge": {
+    "kind": "video"
+  },
+  "t8star/Vdn-Minimax-H3-Comfy": {
+    "kind": "text",
+    "after": [
+      {
+        "repo": "Comfy-Org/MiniMax-H3",
+        "revision": "4b53a35191437de05370da548e59aeabe2a5a09a",
+        "of": "d6aa5dfc669a749dc9364a36f3b6d4d1545a53e8",
+        "files": {
+          "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors": "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+        }
+      }
+    ]
+  }
+}

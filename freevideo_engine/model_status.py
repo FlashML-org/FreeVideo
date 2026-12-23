@@ -1,6 +1,7 @@
 """User-facing model families and byte progress, independent of file names."""
 import math
 import threading
+from . import model_places
 
 FAMILIES = ('video', 'text', 'decoder', 'sampling', 'image')
 NAMES = {'video': ('Video model', '视频模型'), 'text': ('Prompt model', '提示词模型'),
@@ -14,7 +15,7 @@ def family(row):
         return 'image'
     if row.get('sampling_file'):
         return 'sampling'
-    if not row['repo'].startswith('OpenVDN/'):
+    if not model_places.is_video(row):
         return 'text'
     parts = row['file'].replace('\\', '/').split('/')
     return 'decoder' if any(p in ('vae', 'audio_vae', 'vocoder') for p in parts) else 'video'

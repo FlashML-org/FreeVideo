@@ -14,6 +14,7 @@ import re
 from contextlib import nullcontext
 from pathlib import Path
 from .checkpoint_files import checkpoint_files
+from .picture_open import open_picture
 
 
 REFERENCE_FRAMES = 360  # 15 s at 24 fps, the longest H3 generation
@@ -264,7 +265,7 @@ def prepare(media, canvas, directory):
         if not c_hash and info.get('path'):
             from .input_cache import digest
             c_hash = digest(info['path'])
-        with Image.open(info['path']) as source:
+        with open_picture(info['path']) as source:
             image = ImageOps.fit(ImageOps.exif_transpose(source).convert('RGB'),
                                  (canvas['width'], canvas['height']), method=Image.Resampling.LANCZOS)
         target = directory / (anchor.replace(':', '_') + '.npy')
@@ -314,13 +315,13 @@ def prepare(media, canvas, directory):
         target = directory / ('reference-%02d.npy' % index)
         if kind == 'image' and row.get('guide'):
             # Cropped to the canvas like a keyframe; like a guide clip, not described to the vision-language encoder.
-            with Image.open(path) as source:
+            with open_picture(path) as source:
                 image = ImageOps.fit(ImageOps.exif_transpose(source).convert('RGB'),
                                      (canvas['width'], canvas['height']), method=Image.Resampling.LANCZOS)
             np.save(target, np.array(image)[None], allow_pickle=False)
             ref.update(pixels=str(target), frames=1, width=canvas['width'], height=canvas['height'], crop_mode='fit')
         elif kind == 'image':
-            with Image.open(path) as source:
+            with open_picture(path) as source:
                 image = ImageOps.exif_transpose(source).convert('RGB')
                 target_w, target_h = reference_size(*image.size, canvas)
                 image = image.resize((target_w, target_h), Image.Resampling.LANCZOS)

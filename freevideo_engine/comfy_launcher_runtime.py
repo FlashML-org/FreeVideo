@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
+from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import ProxyHandler, Request, build_opener
@@ -29,10 +30,11 @@ from . import disk_space, launch_view
 from .comfy_environment import isolated_environment
 from .comfy_setup import Setup, SetupRunner
 from .desktop_runtime import materialize_source, own_code_broken, source_release
-from .monitoring import save
+from .monitoring import replace_bytes, save
 from .long_paths import io_path, resolved, plain, plain_error, plain_errors
 from .app_entry import base_url, page_url
-from . import engine_binding, engine_install, installed_files, page_environment, processes, lan_password, uv_restore
+from . import engine_binding, engine_install, installed_files, kept_records, page_environment, processes, lan_password
+from . import uv_restore
 
 PROTOCOL = 1
 TEMPLATE = 'FreeVideo-All-in-One.json'
@@ -55,13 +57,13 @@ WRONG_ANSWER_SECONDS = 30
 SHUTDOWN_POLL_SECONDS = .1
 
 
-def announce_stop(url, reason=None):
+def announce_stop(url, reason=None, timeout=2):
     """Tell the open pages that this end is the user's, so they do not report a crash. A server that does not answer
     is stopped all the same."""
     try:
         request = Request(loopback_url(url) + '/freevideo/launcher/stopping', data=json.dumps({'reason': reason} if reason else {}).encode(),
                           headers={'Content-Type': 'application/json'}, method='POST')
-        with build_opener(ProxyHandler({})).open(request, timeout=2):
+        with build_opener(ProxyHandler({})).open(request, timeout=timeout):
             pass
         # The message is sent from the server's own loop: give it a moment before the process ends.
         time.sleep(.3)
@@ -260,16 +262,21 @@ def matches_listener(info, url):
 
 def get_json(url, timeout=2):
     # Proxy settings must never send loopback requests to an external proxy.
-    with build_opener(ProxyHandler({})).open(Request(loopback_url(url), headers={'Accept': 'application/json'}), timeout=timeout) as reply:
-        value = reply.read(2 * 1024 * 1024 + 1)
-        if len(value) > 2 * 1024 * 1024:
-            raise ValueError('ComfyUI response is too large')
-        return json.loads(value)
+    try:
+        with build_opener(ProxyHandler({})).open(Request(loopback_url(url), headers={'Accept': 'application/json'}), timeout=timeout) as reply:
+            value = reply.read(2 * 1024 * 1024 + 1)
+            if len(value) > 2 * 1024 * 1024:
+                raise ValueError('ComfyUI response is too large')
+            return json.loads(value)
+    except HTTPException as error:
+        if isinstance(error, OSError):
+            raise   # closed without an answer: a connection's error, as the callers know it
+        raise ValueError('The answer is not HTTP') from error   # another program holds the port and speaks something else
 
 
 def server_info(url):
     """What answers at `url`. When nothing does, 'reason' says why FreeVideo's own address gave no answer:
-    no_answer_in_time, refused, not_freevideo or failed."""
+    no_answer_in_time, refused, not_freevideo, … (no_answer_reason)."""
     url = loopback_url(url)
     reason = 'failed'
     try:
@@ -294,11 +301,10 @@ def server_info(url):
 def no_answer_reason(error):
     """A request's failure in a word: no answer in time, refused (nothing listens); or what answered in FreeVideo's
     place (wrong_answer): an HTTP error (http_404), a connection broken at once (reset), a reply that is not JSON
-    (unreadable); failed for anything else."""
+    (unreadable). Anything else is failed_ and the system's number for it (failed_10013: Windows lets this program make no
+    such connection), or the error's kind when it has none (cannot_reach)."""
     if isinstance(error, HTTPError):
         return 'http_%d' % error.code
-    if isinstance(error, ValueError):
-        return 'unreadable'
     reason = getattr(error, 'reason', error)   # urllib wraps the socket error
     if isinstance(reason, (TimeoutError, socket.timeout)):
         return 'no_answer_in_time'
@@ -306,7 +312,16 @@ def no_answer_reason(error):
         return 'refused'
     if isinstance(reason, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
         return 'reset'
-    return 'failed'
+    if isinstance(error, ValueError):
+        return 'unreadable'
+    number = getattr(reason, 'winerror', None) or getattr(reason, 'errno', None)
+    return 'failed_%s' % (number if isinstance(number, int) else type(reason if isinstance(reason, Exception) else error).__name__)
+
+
+def cannot_reach(info):
+    """Whether this check never got to the address at all, for a reason of the system's own (failed_…). A service still
+    starting is not this: nothing listens there yet, so its checks are refused or have no answer in time."""
+    return info.get('status') == 'offline' and str(info.get('reason') or '').startswith('failed')
 
 
 def wrong_answer(info, token):
@@ -725,9 +740,7 @@ def install_prestartup(target, engine):
         if not backup.exists():
             backup.write_bytes(path.read_bytes())
     if not path.is_file() or path.read_bytes() != code:
-        temporary = path.with_suffix('.py.launcher-tmp')
-        temporary.write_bytes(code)
-        os.replace(temporary, path)
+        replace_bytes(path, code, temporary=path.with_suffix('.py.launcher-tmp'))
 
 
 def workflow_template(source):
@@ -794,11 +807,10 @@ def deploy(root, source, engine):
         backup.parent.mkdir(parents=True, exist_ok=True)
         if not backup.exists():
             backup.write_bytes(old)
-    save(source / 'comfyui.json', dict(installation=plain(engine)))
-    save(receipt, dict(protocol=PROTOCOL, source=plain(source), engine_root=plain(engine), entry_sha256=hashlib.sha256(code).hexdigest()))
-    temporary = entry.with_suffix('.py.launcher-tmp')
-    temporary.write_bytes(code)
-    os.replace(temporary, entry)
+    save(source / 'comfyui.json', dict(installation=plain(engine)), durable=True)
+    save(receipt, dict(protocol=PROTOCOL, source=plain(source), engine_root=plain(engine), entry_sha256=hashlib.sha256(code).hexdigest()),
+         durable=True)
+    replace_bytes(entry, code, temporary=entry.with_suffix('.py.launcher-tmp'))
     install_prestartup(target, engine)
     # FreeVideo 0.7 ships no workflow template: a source without one deploys its node and places no workflow.
     try:
@@ -1089,6 +1101,7 @@ class Controller:
                 files = installed_files.existing(values['comfy'])
                 engine = values.get('engine') or installed_files.engine_beside(files)
             engine = Path(plain(resolved(Path(engine).expanduser())))
+            kept_records.mend(engine)
             found = installed_files.recorded(engine, files)
             if found is None:
                 return False
@@ -1245,12 +1258,19 @@ class Controller:
         if self.setup:
             self.setup.runner.cancel(self.stop_reason)
 
+    def tell_exit(self):
+        """Before Exit ends an open FreeVideo: its pages say it was stopped here, as after Stop, not that it crashed. One that
+        does not answer holds the exit no longer than any other request of it."""
+        if self.state.get('status') == 'open' and self.owns_server() and self.server_url:
+            announce_stop(self.server_url, timeout=SHUTDOWN_REQUEST_SECONDS)
+
     def close(self):
         """Stop only the process tree created by this launcher instance."""
         with self._server_lock:
             self._closed = True
         try:
             self.cancel('exit')
+            self.tell_exit()
         finally:
             self.stop_owned_server(grace=3)
 
@@ -1285,8 +1305,10 @@ class Controller:
         else:
             files = installed_files.existing(values['comfy'])
             engine = installed_files.engine_beside(files)
-        files = plain(files)
         engine = Path(plain(resolved(Path(values.get('engine') or engine).expanduser())))
+        found = None if values.get('new_comfy', False) else installed_files.recorded(engine, files)
+        # An installation keeps the files folder its record names, the one it opens with (restore).
+        files = found['files'] if found else plain(files)
         check_installed_sources(self.source, files, engine)
         python = page_environment.python(engine, borrowed=True) or page_environment.base_python(engine)
         # Validate before copying even the small launcher payload.
@@ -1445,6 +1467,9 @@ class Controller:
         files, engine = installed_files.chosen(values.get('destination', ''))
         files, engine = plain(files), Path(plain(resolved(Path(values.get('engine') or engine).expanduser())))
         check_installed_sources(self.source, files, engine)
+        # The check its updates make, before anything is written.
+        folders = SimpleNamespace(base_path=files, models_dir=str(Path(files) / 'models'), get_folder_paths=lambda _: [])
+        Setup(self.source, folders, SetupRunner).validate_root(str(engine))
         source = materialize_source(self.source, engine / 'launcher' / 'source')
         def stopped():
             if self._closed or self.cancelled.is_set():
@@ -1866,7 +1891,8 @@ class Controller:
         waiting_since = time.monotonic()
         # What the checks found, so a start that runs out says whether the service ever answered (launch.json, details).
         checks, answered = {}, False
-        wrong_since = None   # since when every check was answered, but not by this start (wrong_answer)
+        # Since when every check was answered, but not by this start (wrong_answer), or never got there (cannot_reach).
+        wrong_since = None
         extended = False
         shown = 0.
         # Start-up has no countable steps. The bar creeps through the last section and stays below the
@@ -1907,7 +1933,7 @@ class Controller:
             info = server_info(url)
             check = start_check(info, selected['root'], selected['engine'], selected['source'], token)
             checks[check] = checks.get(check, 0) + 1
-            if wrong_answer(info, token):
+            if wrong_answer(info, token) or cannot_reach(info):
                 wrong_since = now if wrong_since is None else wrong_since
             else:
                 wrong_since = None
@@ -1922,8 +1948,9 @@ class Controller:
                     self._move_address(selected)
                 except ValueError:
                     break
-                logging.getLogger(__name__).warning('[FreeVideo] Another program answered at the page address (%s); '
-                                                    'starting on the next free port.', check)
+                logging.getLogger(__name__).warning('[FreeVideo] %s (%s); starting on the next free port.',
+                                                    'The page address could not be reached' if cannot_reach(info) else
+                                                    'Another program answered at the page address', check)
                 return self._connect_pages(moved=True)
             if not wrong_answer(info, token) and matches_server(info, selected['root'], selected['engine'], selected['source']):
                 self.stage('open', done=1, label='Ready')

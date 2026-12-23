@@ -89,7 +89,7 @@ export function taskTimes(job, t, {left = null, now = Date.now()} = {}) {
     if (key === 'running' || key === 'stopping') {
         const parts = [start && t('started {start}', '{start} 开始', { start })];
         if (Number.isFinite(began) && now > began) parts.push(t('{time} so far', '已用 {time}', { time: mmss((now - began) / 1000) }));
-        if (left > 0) parts.push(left >= 60 ? t('about {minutes} min left', '约 {minutes} 分钟', { minutes: Math.ceil(left / 60) }) : t('under 1 min left', '不到 1 分钟'));
+        if (left > 0) parts.push(left >= 60 ? t('about {minutes} min left', '还需约 {minutes} 分钟', { minutes: Math.ceil(left / 60) }) : t('under 1 min left', '不到 1 分钟'));
         return parts.filter(Boolean).join(' · ');
     }
     if (key === 'queued') return start ? t('added {start}', '{start} 加入', { start }) : '';

@@ -40,11 +40,16 @@ WITHOUT_TASKS = ('/freevideo/agent/session', '/freevideo/agent/connect/other')
 # What an empty wait tells the agent: the conversation is open for as long as the user keeps the page.
 # Words that arrived while the assistant worked come with the answer to what it was doing, and are read with it.
 SAID_MEANWHILE = ('The user said something new while you worked (inbox): read it now, it may change what you are doing. '
-                  'Do it as soon as the step under way is finished, before any wait for new words: they will not come again.')
+                  'Do it as soon as the step under way is finished, before any wait for new words.')
+GIVEN_BEFORE = ('The messages marked given_before came to you once already, with the answer to another request, where they are easily missed. '
+                'What you have done or answered for them stays as it is: do not do it twice and say nothing about it, only wait again. What you have not, do now.')
+SAID_BEFORE_THIS = ('Sent. But the user said something new before it (said_meanwhile), which it does not answer: wait for new words now, '
+                    'they come with that, and say at once what you took them to mean.')
 SAID_ON_CANVAS = ' How to do it on that canvas: GET /freevideo/agent/v1/canvases/%s/how.'
 # Seconds without a call after which an agent has left, by its last call, and once words of the user lie there that it has
 # not had. It says what it is about to do and then thinks: real ones made no call for up to 163 s after such words.
 AWAY, UNHEARD = dict(wait=60., hello=60., word=300.), dict(wait=15., hello=60., word=180.)
+WAIT_PART, WAIT_GAP = re.compile(r'([0-9a-f]{16}) (\d{1,6}\.\d\d)'), 1.     # one request of a longer wait; seconds until its next
 KEEP_WAITING = ('Nothing new yet. The user is still in FreeVideo and may speak at any moment: call this wait '
                 'again now. An empty wait never ends the conversation; do not end your turn or write a summary. '
                 'Print its answer whole, never cut: `next` in it says how to do what the user asks.')
@@ -615,7 +620,7 @@ def register():
             logging.getLogger(__name__).warning('[FreeVideo] Agent connection address refused: %s%s (opened by %s)',
                                                 code, ' ' + reason if reason else '', kind)
     # The conversation in the Autopilot view: the page and the connected agent talk in the agent's latest session.
-    chat = dict(client=None, waiting=0, folds={}, told={})
+    chat = dict(client=None, waiting=0, folds={}, told={}, waits={})
     chat_writes = asyncio.Lock()
     server._freevideo_agent_connection = connection
 
@@ -901,7 +906,7 @@ def register():
         there = store.listens_in(client, sid, chat['told'].get(client) or sid) if store is not None and client is not None and sid is not None else None
         return there if there not in (None, sid) and store.unread(there, client, peek=True) else None
 
-    def given_words(store, sid, client, unread, moved=''):
+    def given_words(store, sid, client, unread, moved='', *, refused=False):
         """The user's unread words as they go with an answer to something else."""
         words = [row for row in unread if row.get('type') == 'message']
         if not words:
@@ -910,6 +915,8 @@ def register():
         stopped = store.stop_unheard(sid, client)
         if working() is not None:
             working().reads(sid)     # given with this answer, not by the inbox
+        if not refused:     # the answer to a refused request is read, and says to send it again after these words; so is that to a wait
+            store.aside(sid, client, words)
         return dict(inbox=unread[-20:], about_inbox=moved + (STOPPED_BEFORE if stopped else '') + SAID_MEANWHILE + (
             SAID_ON_CANVAS % canvas if isinstance(canvas, str) else ''))
 
@@ -930,7 +937,8 @@ def register():
             await asyncio.to_thread(store.append, sid, done, by='agent', client=request['agent_client'])
         if left_us(request):
             return response
-        unread = await asyncio.to_thread(store.unread, sid, request['agent_client']) if isinstance(value, dict) else []
+        # A wait that ended behind a newer one is given no words with its empty answer either: they are for the newer one.
+        unread = await asyncio.to_thread(store.unread, sid, request['agent_client']) if isinstance(value, dict) and 'agent_behind' not in request else []
         moved = ''
         if not unread and isinstance(value, dict) and request.method == 'GET' and request.query.get('wait') and not request.path.endswith('/inbox'):
             # It waits for something else while the user has opened another conversation and spoken there.
@@ -940,7 +948,14 @@ def register():
                 unread, chat['told'][request['agent_client']] = await asyncio.to_thread(store.unread, sid, request['agent_client']), sid
         headers = {'X-FreeVideo-Session': sid}
         if unread:
-            value = dict(value, **await asyncio.to_thread(given_words, store, sid, request['agent_client'], unread, moved))
+            # First in the answer: some look at its beginning only.
+            given = await asyncio.to_thread(given_words, store, sid, request['agent_client'], unread, moved,
+                                            refused=response.status >= 400 or request.path.endswith('/inbox'))
+            if request.path.endswith('/inbox') and value.get('inbox'):
+                # They spoke once more while the answer to its wait was put together: both, in their order.
+                given['inbox'] = [*value['inbox'], *given['inbox']][-20:]
+                given['about_inbox'] = ' '.join(filter(None, (value.get('about_inbox'), given.get('about_inbox'))))
+            value = dict(given, **{name: item for name, item in value.items() if name not in given})
             headers['X-FreeVideo-Inbox'] = str(len(unread))
             fresh = reply(value, response.status)
             for key, item in response.headers.items():
@@ -1075,7 +1090,7 @@ def register():
                 return reply(await asyncio.to_thread(lan_page.apply, root, value, run))
             return reply(await asyncio.to_thread(lan_page.read, root, run))
         except lan_page.InvalidRequest as error:
-            field = error.field if error.field in ('enabled', 'password', '') else '<unknown>'
+            field = error.field if error.field in ('enabled', 'password', '') + lan_page.ADDRESS_FIELDS else '<unknown>'
             row = contract.diagnostic('/' + field, error.allowed, error.got)
             if field == 'password' and not isinstance(error.got, str):
                 row = contract.diagnostic('/password', error.allowed, None)
@@ -2191,6 +2206,9 @@ def register():
                 raise JobError('forbidden', 'Only the assistant says what is missing')
             missing = ' '.join(chat_text(missing).split())
         client = session_client(request, by)
+        # What the user said while this was written, seen before it is: the answer stands under it on the page.
+        more = [row['text'] for row in await asyncio.to_thread(sessions.unread, sid, client, peek=True)
+                if row['type'] == 'message' and row.get('text')] if by == 'agent' and value['type'] == 'message' and sessions.has(client, sid) else []
         def write():
             if value.get('attachments'):
                 value['attachments'] = chat_attachments(value['attachments'])
@@ -2214,6 +2232,9 @@ def register():
         row = await asyncio.to_thread(write)
         if by == 'agent' and value['type'] == 'message' and not row.get('inbox'):
             connection['rest'] = 'word'
+        if more and not row.get('next'):
+            # Told, not refused: real assistants that work by scripts of their own did not read a refusal, and lost the words.
+            row = dict(row, said_meanwhile=more[-5:], next=SAID_BEFORE_THIS)
         return reply(row, 201)
 
     @routes.get(PREFIX + '/confirmations')
@@ -2598,6 +2619,20 @@ def register():
         deadline = time.monotonic() + min(contract.INBOX_MOST, float(request[query_key].get('wait', '0') or 0))
         chat['waiting'] += 1
         heard = False
+        # An assistant may leave a wait open in the background and start another: only the newest in a conversation hears the
+        # user. The older one does not answer for that (two windows of one program would take turns for ever): it goes on
+        # once it is the newest. A wait may be many requests (mcp.Server.listen): each names it and says how long it has
+        # waited, and it keeps its place for the moment between two of them.
+        waits, part = chat['waits'].setdefault(client, []), WAIT_PART.fullmatch(request.headers.get('X-FreeVideo-Wait', ''))
+        mine = next((other for other in waits if part and other['key'] == part[1] and other['ended'] is not None), None)
+        if mine is None:
+            mine = dict(key=part and part[1], session=sid, began=time.monotonic() - (float(part[2]) if part else 0.))
+            waits.append(mine)
+        mine['ended'] = None
+        def newer():
+            now = time.monotonic()
+            waits[:] = [other for other in waits if other['ended'] is None or now - other['ended'] < WAIT_GAP]
+            return any(other is not mine and other['session'] == sid and other['began'] > mine['began'] for other in waits)
         try:
             while True:
                 if left_us(request):
@@ -2606,11 +2641,21 @@ def register():
                     # The user may delete the conversation the agent waits in; with none left, it listens in a new one.
                     sid = request['agent_session'] = await asyncio.to_thread(
                         lambda: store.listens_in(client, named, chat['told'].get(client)) or (sid if store.has(client, sid) else store.create(client=client)['id']))
+                mine['session'] = sid
+                if sid is not None and newer():
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        request['agent_behind'] = True
+                        return answer(dict(session=sid, inbox=[], again=True, next=KEEP_WAITING))
+                    await asyncio.sleep(min(left, .25))
+                    if dropped():
+                        return let_go()
+                    continue
                 if store is not None and sid is not None:
                     # Mark before reading so words arriving in between wake the wait below.
                     def read():
                         mark, before = store.get(sid)['last_seq'], store.read_until(sid, client)
-                        words = store.unread(sid, client)
+                        words = [*store.again(sid, client), *store.unread(sid, client)]
                         if any(row['type'] == 'message' for row in words):
                             store.holds(sid, client)
                         return mark, before, words
@@ -2631,6 +2676,8 @@ def register():
                             return answer(dict(session=sid, inbox=[], again=True, finished=True, next=FINISHED))
                     if pending:
                         value, canvases = dict(session=sid, inbox=pending[-20:]), getattr(server, '_freevideo_canvas', None)
+                        if any(row.get('given_before') for row in pending):
+                            value['about_inbox'] = GIVEN_BEFORE
                         if canvases is not None:
                             from . import canvas as canvas_tools
                             from ..canvas_ops import shared
@@ -2641,11 +2688,14 @@ def register():
                                 value['canvas'] = here
                         if left_us(request):
                             await asyncio.to_thread(store.give_back, sid, client, before)
+                            await asyncio.to_thread(store.aside, sid, client, [row for row in pending if row.get('given_before')])
                             return let_go()
                         heard = True
                         return answer(value)
                 left = deadline - time.monotonic()
                 if left <= 0:
+                    if sid is not None and newer():
+                        request['agent_behind'] = True
                     # again: nothing new this time; the caller simply waits once more. An agent decides what to
                     # do next from the last answer it read, so the empty one says it in words as well.
                     return answer(dict(session=sid, inbox=[], again=True, next=KEEP_WAITING))
@@ -2658,7 +2708,13 @@ def register():
                     return let_go()
         finally:
             chat['waiting'] -= 1
-            if (at := working()) is not None and sid is not None and not store.held(sid, client):
+            if part and not heard and not left_us(request):
+                mine['ended'] = time.monotonic()
+            else:
+                waits[:] = [other for other in waits if other is not mine]
+            if not waits and chat['waits'].get(client) is waits:
+                del chat['waits'][client]
+            if (at := working()) is not None and sid is not None and not store.held(sid, client) and all(other['session'] != sid or other['ended'] is not None for other in waits):
                 at.listens(sid, False)
             # The agent was here for the whole wait, not only when it began; not one the user disconnected.
             if not dropped():

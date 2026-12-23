@@ -1377,7 +1377,10 @@ class CanvasStore:
         self.held_dir.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(f'.{identity}.{secrets.token_hex(4)}.tmp')
         try:
-            temporary.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding='utf-8')
+            with temporary.open('w', encoding='utf-8') as stream:
+                stream.write(json.dumps(record, ensure_ascii=False, indent=1))
+                stream.flush()
+                os.fsync(stream.fileno())
             os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)

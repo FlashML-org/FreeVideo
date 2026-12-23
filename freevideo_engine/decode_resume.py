@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
+from . import shared_file
 
 # These change where immutable weights live, not the requested sampling math.
 ENGINE_PLACEMENT = frozenset(('resident_blocks', 'pin_host_gb', 'pin_host_weights',
@@ -74,7 +75,7 @@ def save_sampling(value, artifacts, torch):
         temporary = Path(stream.name)
     try:
         torch.save(value, temporary)
-        temporary.replace(artifacts / 'latents.pt')
+        shared_file.replace(temporary, artifacts / 'latents.pt')
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -157,6 +158,7 @@ def same_canvas(saved, canvas):
 
 def sampling_provenance(request):
     """Bind the result to the exact conditioning, model manifest and math."""
+    from .model_folder import manifest_digest
     from .paths import base_path
     options = request['engine_options']
     if (type(request.get('seed')) is not int or not isinstance(request.get('geometry'), dict)
@@ -164,7 +166,7 @@ def sampling_provenance(request):
         raise ValueError('Invalid sampling request identity')
     result = dict(version=1, seed=request['seed'], geometry=request['geometry'],
         cache=str(Path(request['cache']).resolve()),
-        cache_manifest_sha256=_digest(Path(request['cache']) / 'manifest.json'),
+        cache_manifest_sha256=manifest_digest(request['cache']),
         conditioning=str(Path(request['conditioning']).resolve()),
         conditioning_sha256=_digest(request['conditioning']),
         base=str(Path(options.get('base') or base_path()).resolve()),

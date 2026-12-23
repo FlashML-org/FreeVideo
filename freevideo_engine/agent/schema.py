@@ -946,6 +946,7 @@ def cast_schema(name, *, local=False):
     if name == 'generate':
         return obj(dict(face=dict(type='boolean', default=False, description='Also make one face close-up (video; the image model always does).'),
                         loras=image_loras(),
+                        subject=enum(('person', 'animal'), description='What to draw, when the user says; else judged from the description.'),
                         source=enum(('image', 'video'), description='Defaults to image when LoRAs are selected or the local image model is ready, otherwise video.'),
                         replace=dict(type='boolean', default=False,
                                      description='Replace pictures the user did not add; default fills empty slots.'),

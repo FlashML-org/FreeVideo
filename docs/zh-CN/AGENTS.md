@@ -156,7 +156,7 @@ print(done['result']['video']['path'])
 | `single` | false | `true`：不论多长都单次生成，前提是这台设备能生成该尺寸和时长。 |
 | `block_seconds` | | 分段生成时每段的长度，整秒，至少 5 秒。 |
 | `seed` | 随机 | 任务会返回实际使用的种子。 |
-| `quality` | `light` | `light` 为两遍采样 8 + 3 步，第一遍为一半尺寸（最快）；`medium` 为两遍采样 8 + 3 步，第一遍尺寸更大，细节更多；`high` 为单遍 16 步并使用步间缓存；`max` 为单遍 20 步并使用步间缓存；`fast` 为最快档，用额外的小模型采样两步，仅在 `GET /` 列出 `fast_mode` 时可用（不能预览、接续、自定 `sampling` 或分段，每种拒绝带 `reason`）。Mac 上相同。 |
+| `quality` | `light` | `light` 为两遍采样 8 + 3 步，一采为一半尺寸（最快）；`medium` 为两遍采样 8 + 3 步，一采尺寸更大，细节更多；`high` 为单遍 16 步并使用步间缓存；`max` 为单遍 20 步并使用步间缓存；`fast` 为最快档，用额外的小模型采样两步，仅在 `GET /` 列出 `fast_mode` 时可用（不能预览、接续、自定 `sampling` 或分段，每种拒绝带 `reason`）。Mac 上相同。 |
 | `sampling` | | `{two_pass, base_steps, refine_steps}`，会覆盖 `quality`。只有 `base_steps` 为 8 时才走两遍；其他步数按该步数单遍生成，任务结果里的 `notice` 会说明。 |
 | `media.first`、`media.last` | | 关键帧（图片）。只有首帧为图生视频，只有尾帧为尾帧生视频，两者都有为首尾帧生视频。 |
 | `media.middle` | | 视频在首帧和尾帧之间经过的图片，最多 3 张，每张为 `{file, at}`，`at` 以秒计。需要同时有 `first` 和 `last`，不与参考图同用；接续的视频不使用中间帧。 |
@@ -164,8 +164,8 @@ print(done['result']['video']['path'])
 | `loras` | | `[{"name": "style.safetensors", "strength": 0.8}]`，名称来自 ComfyUI 的 `loras` 目录（`GET /` 会列出；LoRA 保存的触发词会加到提示词前，`add_trigger_words` 为 false 时不加）。强度 −100 到 100。 |
 | `allow_empty_prompt` | false | 为 `true` 且 `"prompt": ""` 时不写描述也生成。 |
 | `add_trigger_words` | true | 为 `false` 时提示词按原文生成。 |
-| `preview` | false | 仅限两遍采样：第一遍（半尺寸）完成后先停下。 |
-| `refine_from` | | 一个已完成的预览任务（或已保存视频的编号）：为它跑全尺寸的第二遍。单独使用。 |
+| `preview` | false | 仅限两遍采样：一采（半尺寸）完成后先停下。 |
+| `refine_from` | | 一个已完成的预览任务（或已保存视频的编号）：为它跑全尺寸的二采。单独使用。 |
 | `upscale_to` | | 与指向已完成视频（不是预览）的 `refine_from` 一起用：按它自己的请求放大，`""` 为细节 1.5 倍，`"fast"` 为快速 1.5 倍，`"4k"` 为 4K。 |
 | `force_regenerate` | false | 跳过已保存结果的缓存。 |
 | `label`、`project`、`metadata` | | 供你自己记录，随任务原样返回。 |
@@ -322,7 +322,7 @@ for shot in report['shots']:
 
 `origin`（`user`、`agent` 或 `builtin`）、`made_for`、`used_by`、`by`、`revision` 和 `edited_by_user` 由服务填写，请求里带上会被拒绝。每次修改都要带上读到的版本号（`revision` 或 `If-Match`）；版本不一致返回 `stale_revision`，`error.card` 是当前的卡，在它上面重做修改再发。用户改过的字段（`edited_by_user` 里的 name、description、images、voice）agent 不能改，会返回 `changed_by_user`，保留用户的版本。agent 只能删除自己建的、用户没改过、也没有未完成的片子在用的卡；否则返回 `not_allowed` 或 `card_in_use`，这时保留这张卡并说明。删除的卡移到 `<任务目录>/cast/.deleted/`，输入文件保留。写操作接受 `ref` 或 `Idempotency-Key`。列表返回 `{cards, total}`，每行带一个 `thumbnail` 引用，可按 `q`、`kind`、`origin`、`production` 过滤。MCP 工具 `freevideo_cast_create`、`_list`、`_get`、`_update`、`_delete`、`_generate` 执行同样的操作。创作面板的人物库页面走 `/freevideo/agent/cast...`，需要页面会话，代表用户操作。
 
-`POST P/cast/{id}/generate` 为没有用户图片的卡生成参考图。它提交一个普通的生成任务（同样排队，可用 `POST P/jobs/{id}/cancel` 取消）：人物站在纯色背景前，从正面慢慢转到背面；`face: true` 再加一段面部近景。返回 `{job, jobs, card}`，卡上显示 `generating: {job, face_job, replace, at, by}`；生成期间再调用返回 `already_generating`，`error.job` 是正在跑的任务。任务结束后，卡上加入转身每一段里最清楚的一帧（跳过糊帧和开头结尾），标为 `front`、`three_quarter`、`side`、`back`，带 `label_guess: true`（面部近景标 `face`），每张记 `from_job`，版本号加一；`generated` 记下任务、种子和提示词版本，每次调用换新种子。新图默认填空位；`replace: true` 时替换不是用户加的图。任务进行中用户改了图，或者用户改过图的卡由 agent 发起生成，新图放进 `candidates`（最多六张），用 `PATCH` 挪进 `images`。失败或取消时卡上记 `generate_error`（片子读不了是 `clip_unreadable`，片子里没有清楚的帧是 `no_sharp_frame`），原有的图不变。
+`POST P/cast/{id}/generate` 为没有用户图片的卡生成参考图。它提交一个普通的生成任务（同样排队，可用 `POST P/jobs/{id}/cancel` 取消）：人物站在纯色背景前，从正面慢慢转到背面；`face: true` 再加一段面部近景。返回 `{job, jobs, card}`，卡上显示 `generating: {job, face_job, replace, at, by}`；生成期间再调用返回 `already_generating`，`error.job` 是正在跑的任务。任务结束后，卡上加入转身每一段里最清楚的一帧（跳过糊帧和开头结尾），标为 `front`、`three_quarter`、`side`、`back`，带 `label_guess: true`（面部近景标 `face`），每张记 `from_job`，版本号加一；`generated` 记下任务、种子和提示词版本，每次调用换新种子。新图默认填空位；`replace: true` 时替换不是用户加的图。人物卡按描述判断画人物还是动物；用户说了画哪一种，就带上 `subject: "person"` 或 `subject: "animal"`（只对这次的图有效）。任务进行中用户改了图，或者用户改过图的卡由 agent 发起生成，新图放进 `candidates`（最多六张），用 `PATCH` 挪进 `images`。失败或取消时卡上记 `generate_error`（片子读不了是 `clip_unreadable`，片子里没有清楚的帧是 `no_sharp_frame`），原有的图不变。
 
 拍摄时在剧本里写 `characters.<key>.card` 引用人物卡。每一版提交的那一刻才读卡，所以改卡之后提交的版和重拍都用新的图和声音，已经提交的版不变。不接续上一镜的镜头，每个出场人物在所有显卡档都带两张图：一张各视角的拼图，再加一张正脸特写（没有正脸用正面图），声音每镜最多三段。拼图是标为 `sheet` 的图；卡里没有拼图而有至少两张其他图时，服务用这些图拼一张，和新建人物对话框的拼图一样：一行四格，浅灰底，第一格是脸部特写、宽约其余各格的 1.4 倍，后面依次是正面、侧面、背面，不带文字，3478×1398（四分之三或其他图只在这四种缺一时才补进空格）；图不足两张，或拼图做不出来时，只带正脸（没有就用正面图）。`cast_pictures_each` 是镜头里每人最多带的张数。接续上一镜时，单人镜头带同样的两张，两到三人的镜头每人带一张（正脸，没有就用正面图）。提示词前加 `subject_definitions`，写明 `<Subject N>` 和它的 `<Picture …>`、`<Audio …>`。带不下所有人时，台词多的人优先。`POST P/drama/plan` 返回每镜的 `cast`、`references` 和 `cast_reference`：`cards`；`partial`（`cast_omitted` 里的人没带上，或 `cast_voice_omitted` 里的人只带了图、没带上声音）；`missing`（卡已删除，`cast_missing` 里的人按文字拍）；`inherited`（接续镜沿用上一镜的画面，不带参考）；`own`（镜头自己写了 `first` 或 `references`）。看板每镜显示同样的信息，每一版的 `cast` 是 `{卡: 版本号}`。人物库里没有的卡在 plan 时报错。
 
@@ -589,6 +589,6 @@ MCP `freevideo_session_events` / `freevideo_wait` 和 CLI `sessions events` 返�
 
 白模是镜头的粗糙 3D 替身（简单方块、镜头路径、运动），用来引导生成的前几步，让成片保留它的布局和运动。白模是可选项：只在用户提出时使用，agent 不自行选用。渲染在用户打开的 FreeVideo 页面里进行，因此需要页面处于打开状态（见 `GET P/capabilities` 的 `whitebox.page_open`）；Mac 引擎同样支持。
 
-按 `GET P/guide` 里 `whitebox_scene_prompt` 的提示写一个 ES 模块：`build(THREE)` 返回 `{scene, camera, update(t)}`，`t` 为 0 到 5 秒，至多 80 个网格。`POST P/whitebox`（`{code, summary?}`）返回 ID；轮询 `GET P/whitebox/{id}`，直到 `status` 为 `ready`（带 `work`，即素材库作品，以及 `early_steps`）或 `failed`（按 `error` 修代码重新提交，最多重试 3 次，再告诉用户）。让用户确认渲染出的场景后，用 `media.references: [{"library": "<work>", "early_steps": K}]` 生成，`K` 约为第一遍步数的 3/8 并四舍五入（8 步为 3，20 步为 8，答复里有 `early_ratio`）。
+按 `GET P/guide` 里 `whitebox_scene_prompt` 的提示写一个 ES 模块：`build(THREE)` 返回 `{scene, camera, update(t)}`，`t` 为 0 到 5 秒，至多 80 个网格。`POST P/whitebox`（`{code, summary?}`）返回 ID；轮询 `GET P/whitebox/{id}`，直到 `status` 为 `ready`（带 `work`，即素材库作品，以及 `early_steps`）或 `failed`（按 `error` 修代码重新提交，最多重试 3 次，再告诉用户）。让用户确认渲染出的场景后，用 `media.references: [{"library": "<work>", "early_steps": K}]` 生成，`K` 约为一采步数的 3/8 并四舍五入（8 步为 3，20 步为 8，答复里有 `early_ratio`）。
 
 MCP 工具：`freevideo_whitebox_submit`、`freevideo_whitebox_read`。CLI：`./freevideo whitebox submit scene.json`、`./freevideo whitebox get wb0123456789`。

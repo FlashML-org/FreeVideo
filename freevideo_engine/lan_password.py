@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import secrets
 
+from . import shared_file
 from .agent import private_file
 from .long_paths import io_path
 
@@ -29,7 +30,7 @@ def is_set(engine):
     return path(engine).exists()
 
 
-def save_private(target, value):
+def save_private(target, value, tries=shared_file.TRIES):
     target = io_path(target)
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     temporary = target.with_name('.' + target.name + '-' + secrets.token_hex(8))
@@ -40,7 +41,7 @@ def save_private(target, value):
             stream.write('\n')
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, target)
+        shared_file.replace(temporary, target, tries=tries)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -54,15 +55,17 @@ def derive(text, salt):
     return hashlib.scrypt(text.encode('utf-8'), salt=salt, n=N, r=R, p=P, dklen=32, maxmem=64 * 1024 ** 2)
 
 
-def read(engine):
+def read(engine, *, strict=False, tries=1):
+    """The record, or None without a valid one. strict: a file that is there and cannot be read now is raised."""
     try:
-        with path(engine).open(encoding='utf-8') as stream:
-            value = json.loads(stream.read(4096))
+        value = json.loads(shared_file.read_text(path(engine), tries=tries)[:4096])
         if (value['version'], value['n'], value['r'], value['p']) != (1, N, R, P):
             return None
         salt, digest = bytes.fromhex(value['salt']), bytes.fromhex(value['hash'])
         return (salt, digest) if len(salt) == 16 and len(digest) == 32 else None
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        if strict and isinstance(error, OSError) and not isinstance(error, FileNotFoundError):
+            raise
         return None
 
 

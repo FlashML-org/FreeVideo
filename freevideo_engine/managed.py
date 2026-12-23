@@ -10,7 +10,7 @@ from .agent import enabled as agent_enabled
 from .bootstrap import DEFAULT_ROOT
 from . import __version__
 from .locking import runtime_lock, describe_lock_holders, LOCK_ENV, ENGINE_BUSY
-from . import processes
+from . import kept_records, processes
 from .system import windows
 
 # A generation that finds the lease taken waits this long for it: a warm-up, a background compile or a kept
@@ -57,6 +57,7 @@ def _main(argv=None, *, lock_paths=None):
               '  server     Linux: keep FreeVideo running for other computers (SSH tunnel, or\n'
               '             --listen 0.0.0.0 with an access link); --enable starts it with your session\n'
               '  status     Show whether FreeVideo is running and its address\n'
+              '  allow-address  Allow an address of your router or container that leads to this FreeVideo\n'
               '  stop       Stop FreeVideo (not while a job runs, unless --force)\n'
               '  restart    Restart FreeVideo, for example after updating FreeVideo\n'
               '  setup      Detect hardware, review and install from scratch\n'
@@ -87,7 +88,7 @@ def _main(argv=None, *, lock_paths=None):
     if command == 'setup':
         from .bootstrap import main as setup
         return setup(['--root', str(args.root), *tail])
-    if command in ('open', 'stop', 'status', 'restart', 'server'):
+    if command in ('open', 'stop', 'status', 'restart', 'server', 'allow-address'):
         from .comfy_service import cli
         return cli(command, args.root, tail)
     if command == 'diagnose':
@@ -118,6 +119,8 @@ def _main(argv=None, *, lock_paths=None):
         from .optimize import main as optimize
         return optimize(['--help'])
     config = (args.config or args.root / 'machine.json').expanduser().resolve()
+    if config.name == 'machine.json':
+        kept_records.mend(config.parent)
     if not config.is_file():
         parser.error('Run ./setup.sh first or select the installation with --root (missing %s).' % config)
     # Acquire before reading readiness: setup cannot replace dependencies between

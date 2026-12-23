@@ -24,6 +24,7 @@ from . import canvas_words
 from .canvas_box import DEFAULT_FRAME, card_size
 from .canvas_store import ENHANCED_KEY, TURN, TURN_NAME
 from .media_request import MAX_MIDDLE
+from .picture_open import open_picture
 
 REF = re.compile(r'^(job|work|image|cast|input|import):(.{1,300})$')
 JOB_ID = re.compile(r'^j[0-9a-f]{12}$')
@@ -94,7 +95,7 @@ def picture_poster_bytes(path, edge=None):
     so a tall picture keeps the width a card crops it to, or to `edge` on its long side; transparency kept."""
     import io
     from PIL import Image, ImageOps
-    with Image.open(path) as image:
+    with open_picture(path) as image:
         image = ImageOps.exif_transpose(image)
         # A strip's copy stops at the 16383 pixels a side that WebP holds.
         scale = min(edge / max(image.width, image.height) if edge else
@@ -123,8 +124,8 @@ def picture_seconds(input_root, name):
     return round(took, 1) if seconds_value(took) else None
 
 
-def first_frame_poster(path):
-    """A video's first picture, upright, as a small JPEG, made in memory (nothing is written)."""
+def first_frame_poster(path, edge=None):
+    """A video's first picture, upright, as a small JPEG, or up to `edge` on its long side; made in memory (nothing is written)."""
     import io
     import av
     from PIL import Image
@@ -133,7 +134,7 @@ def first_frame_poster(path):
         stream = reader.streams.video[0]
         stream.thread_count = 1
         image = display_frame(next(reader.decode(stream)), stream.sample_aspect_ratio).to_image()
-    image.thumbnail(POSTER_SIZE, Image.Resampling.LANCZOS)
+    image.thumbnail((edge, edge) if edge else POSTER_SIZE, Image.Resampling.LANCZOS)
     target = io.BytesIO()
     image.convert('RGB').save(target, format='JPEG', quality=80)
     return target.getvalue()
@@ -520,14 +521,14 @@ class Objects:
     def input_poster(self, relative, large=False):
         """A small JPEG of an input video's first picture, or a small WebP of an input picture (picture_poster_bytes);
         FileNotFoundError for anything else. Kept in memory by name, size and time (POSTERS_KEPT, least recently used
-        out first), so a canvas opened again or by a second browser does not decode its pictures again. `large`: a
-        picture's larger copy (PICTURE_LARGE), for the few cards seen large, so not kept here."""
+        out first), so a canvas opened again or by a second browser does not decode its pictures again. `large`: the
+        larger copy (PICTURE_LARGE), for the few cards seen large, so not kept here."""
         path = self.input_file(relative)
         kind = INPUT_KINDS.get(relative.rsplit('.', 1)[-1].lower())
         if kind not in ('image', 'video'):
             raise FileNotFoundError(relative)
-        if large and kind == 'image':
-            return picture_poster_bytes(path, PICTURE_LARGE)
+        if large:
+            return (picture_poster_bytes if kind == 'image' else first_frame_poster)(path, PICTURE_LARGE)
         info = path.stat()
         key = (str(self.input_root), relative, info.st_size, info.st_mtime_ns)
         with _posters_lock:
@@ -603,6 +604,10 @@ def failure(error):
     fits = fits_now(error.get('details'))
     if fits:
         value['fits'] = fits
+        # The sizes come from the graphics memory's budget, unless the details say it was the system memory alone.
+        for key, short in (('system_memory', 'ram'), ('paging_stop', 'paging')):
+            if any(isinstance(detail, dict) and detail.get(key) is True for detail in error['details']):
+                value['fits_short'] = short
     # A sampling table that did not download: its numbers (the size, the levels that can be used now), never text.
     try:
         from .failure_details import sampling_table_details
@@ -1754,9 +1759,12 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
         from .prompt_gaps import without_gaps
         typed = written = without_gaps(request.get('prompt') or '').strip()
         if 'prompt' in request:
+            from .agent import cast_mention
             from .prompt_english import sent as in_english
             written = in_english(typed)
-            if written != typed and not same_marks(typed, written, strip_names(table, links, cast_card).values()):
+            sounds = [item for item in sent.values() if cast_mention.AUDIO.search(reference_file(item))]
+            sounds = [number for number, item in enumerate(sounds, 1) if item.get('use') != 'original']     # that one is heard as it is, nobody's voice
+            if written != typed and not same_marks(typed, written, strip_names(table, links, cast_card).values(), sounds):
                 written = typed     # a person or a picture lost from the English would be another one in the video
             read = enhance_pictures(worded, incoming_index(document), table) if worded and worded['type'] == 'enhance' else []
             labels = enhance_labels(read, picture_places(table, links, sent, media)) if read else {}
@@ -1955,13 +1963,15 @@ def strip_names(table, links, cast_card):
     return names
 
 
-def same_marks(one, other, names):
-    """Whether two versions of a prompt name the same people ("@name") and media (<Picture 1>)."""
+def same_marks(one, other, names, sounds=()):
+    """Whether `other`, the English of a prompt, names the same people ("@name") and media (<Picture 1>) as `one`. It may
+    name one of the `sounds` linked besides, by its number: whose voice it is ("<Audio 1> is her voice") is said to the video model
+    alone, the user's own words carry no mark for it."""
     from .agent import cast_mention
     names = [name for name in names if name]
     marks = [{name for _, _, name in cast_mention.mention_ranges(text, names)} | set(re.findall(r'<(?:Picture|Video|Audio) \d+>', text))
              for text in (one, other)]
-    return marks[0] == marks[1]
+    return marks[0] <= marks[1] and marks[1] - marks[0] <= {'<Audio %d>' % number for number in sounds}
 
 
 def mention_prompt(prompt, names, linked, references, shown, *, continued):
@@ -2181,7 +2191,7 @@ class Runner:
         try:
             path = (root / file).resolve()
             path.relative_to(root)
-            with Image.open(path) as picture:
+            with open_picture(path) as picture:
                 turned = picture.getexif().get(0x0112, 1) in (5, 6, 7, 8)
                 return picture.size[::-1] if turned else picture.size
         except (OSError, ValueError, TypeError, Image.DecompressionBombError):

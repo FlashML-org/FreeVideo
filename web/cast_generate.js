@@ -78,7 +78,9 @@ export function photoFaceModel(info) {
 // From an uploaded picture of any style (a drawing, a render, a photo): the same steps and words as from a photo, in the
 // picture's own style. The close-up has its own words (the photo's stay as measured); the front, side and back swap the
 // "real photograph" for the picture's style.
-const STYLE = 'The art style, line work, colours and shading are the same as in <Picture 1>.';
+// A photograph has no line work: asked for it, the model drew lines around a photographed person.
+const STYLE = 'The picture is of the same kind as <Picture 1>: from a photograph a real photograph, from a drawing or a rendering one in the same art style, '
+    + 'with the same colours and light.';
 export const IMAGE_PROMPTS = Object.freeze({
     // No list of a person's features: named on a robot with a screen for a face, they were drawn on it.
     face: 'Image 1 shows the character. A tight close-up portrait of this character: the head fills most of the picture, with the neck and the tops of the '
@@ -87,7 +89,7 @@ export const IMAGE_PROMPTS = Object.freeze({
         + 'On a plain light grey backdrop with soft even light. One picture of one character.',
     face_h3: '把<Picture 1>改成同一个角色的近景正面特写：画面从头顶到下巴，再带一点肩膀，角色正对画面，平视。'
         + '头和脸照<Picture 1>原样画，形状、五官、颜色、材质、年龄、发型和表情都一致：是人就还是同一个人，是机器人、动物或物品就还是同一个机器人、动物或物品。'
-        + '画风、线条、色彩和明暗也与<Picture 1>一致。背景是干净的浅灰色，细节清晰。',
+        + '画面的样子也与<Picture 1>一致：<Picture 1>是照片，画出来就是真实的照片；是绘画、动画或三维图，就是同样画风的绘画、动画或三维图。背景是干净的浅灰色，细节清晰。',
 });
 // The picture may be of anybody or anything (a robot, a cat in a coat), so its head is taken over whole, not feature by feature.
 const HEAD = 'with the same shape, features, colours and materials';

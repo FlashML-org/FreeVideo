@@ -295,11 +295,17 @@ def run(args):
                     minimum_available_bytes=(engine_floor(output.with_suffix('.engine.json'), resource)
                                              if name == 'engine' else resource['emergency_floor_bytes']),
                     ram_budget_is_estimate=resource['ram_budget_is_estimate'])
-            if adapters:
+            if not adapters:
+                from .online_lora_folders import tidy
+                for row in tidy(prepared_cache):
+                    print(json.dumps(row), flush=True)
+            else:
                 report['phase'] = 'lora'
                 save(output.with_suffix('.request.json'), report)
                 result_path = artifacts / 'lora-result.json'
                 print(json.dumps(dict(event='lora_prepare_start')), flush=True)
+                from .online_lora_folders import renew
+                renew(Path(prepared_cache).resolve().parent)
                 report['lora_resources'] = execute(dict(cache=str(prepared_cache), adapters=adapters,
                     result=str(result_path), mode='online'), 'lora',
                     module='freevideo_engine.fast_tier' if fast_spec is not None else 'freevideo_engine.lora_cache')
@@ -459,6 +465,8 @@ def run(args):
         processes.restore_handlers(previous)
         report['request_seconds'] = time.monotonic() - started
         save(output.with_suffix('.request.json'), report)
+        from .speed_record import record
+        record(output, report)
         write_debug(output)
 
 

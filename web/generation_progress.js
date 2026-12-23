@@ -40,11 +40,11 @@ const SUBACTIVITY = {
     reference: ['Processing reference images and videos', '正在处理参考图片和视频'],
     depth: ['Extracting depth from the reference video', '正在提取参考视频的深度'],
     lines: ['Drawing lines from the reference video', '正在把参考视频转成线稿'],
-    load: ['Loading the video model', '正在载入视频模型'],
+    load: ['Loading the video model', '正在加载视频模型'],
     // A Mac second pass waiting up to a minute for memory other processes give back (macos_stages.fitting_compute).
-    memory_wait: ['Waiting for free memory before the second pass', '正在等待可用内存，随后开始第二遍'],
+    memory_wait: ['Waiting for free memory before the second pass', '正在等待可用内存，随后开始二采'],
     // A stopped video made again from the first pass its folder kept (stopped_run).
-    first_kept: ['Using the first pass already done, continuing with the second pass', '沿用上次已完成的第一遍，接着做第二遍'],
+    first_kept: ['Using the first pass already done, continuing with the second pass', '沿用上次已完成的一采，接着做二采'],
     first: ['Running the first step (it takes longer the first time a size is used or after an update)',
         '正在进行第一步（首次使用这个尺寸或更新后，第一步要多花一些时间）'],
     upscale: ['Upscaling the video', '正在放大画面'],
@@ -60,7 +60,7 @@ const SAMPLING_NAME = {
     pass2: ['Generating video', '正在生成视频', 'Step', '正在生成 · 第 '],
     preview: ['Generating a preview', '正在生成预览', 'Step', '正在生成 · 第 '],
 };
-const SAMPLING_PASS = {first: ['first pass', '第一遍'], pass2: ['second pass', '第二遍'], preview: ['preview', '预览']};
+const SAMPLING_PASS = {first: ['first pass', '一采'], pass2: ['second pass', '二采'], preview: ['preview', '预览']};
 const SUBACTIVITY_LABELS = {
     'Extracting depth from the reference video': 'depth', 'Drawing lines from the reference video': 'lines',
     'Starting generation process': 'start', 'Starting text encoder': 'libraries',
@@ -136,13 +136,13 @@ const STALL_SECONDS_BY_PHASE = Object.freeze({
 // Normal stage sentences keep the sampling step or a download's size and speed.
 // After 15 s of engine silence SUBACTIVITY names the work without counts.
 // Raw engine labels and internal units remain available in the report.
-// Stage words the product already uses: settings say 第一遍 / 第二遍, results say 解码.
+// Stage words the product already uses: settings say 一采 / 二采, results say 解码.
 const ACTIVITY = {
     prepare: ['Preparing', '正在准备'],
     describe: ['Writing part prompts', '正在写各段提示词'],
     prompt: ['Processing the prompt', '正在处理提示词'],
     combined: ['Processing the prompt and references', '正在处理提示词和参考素材'],
-    load: ['Loading the video model', '正在载入视频模型'],
+    load: ['Loading the video model', '正在加载视频模型'],
     decode: ['Rendering the video', '正在输出视频'],
     save: ['Saving the video', '正在保存视频'],
 };
@@ -244,7 +244,7 @@ function baseActivityLabel(message, t, plan = {}, secondPass = false, references
         if (!ranOnePass(plan)) return named('prepare');
         const n = plan.base_steps;
         return {key: 'prepare', text: t('The faster second pass needs 8 first-pass steps. This video uses a single {n}-step pass.',
-            '只有第一遍为 8 步时才会使用第二遍加速，这次按 {n} 步只采样一遍。', { n })};
+            '只有一采为 8 步时才会使用二采加速，这次按 {n} 步只采样一遍。', { n })};
     }
     if (phase === 'recovery') return message.retry?.reuse_sampling === true ? named('decode')
         : message.retry?.reuse_first_pass === true ? steps('pass2', 'pass2') : named('prepare');
@@ -254,8 +254,8 @@ function baseActivityLabel(message, t, plan = {}, secondPass = false, references
     if (message.stage === 'latent_upscale' || phase === 'latent_upscale')
         return {key: 'upscale', text: Number.isInteger(second?.width) && Number.isInteger(second?.height)
             ? t('Second pass · upscaling to {width} × {height}',
-                '第二遍 · 放大到 {width} × {height}', { width: second.width, height: second.height })
-            : t('Second pass · upscaling', '第二遍 · 放大')};
+                '二采 · 放大到 {width} × {height}', { width: second.width, height: second.height })
+            : t('Second pass · upscaling', '二采 · 放大')};
     // The kept first pass is reported as a sampling event, so its sentence comes before the step counts.
     if (message.label === SUBACTIVITY.first_kept[0]) return {key: 'upscale', text: t(...SUBACTIVITY.first_kept)};
     if (phase === 'sampling' || phase === 'refinement' || message.stage === 'preview_mismatch') {
@@ -272,7 +272,7 @@ function baseActivityLabel(message, t, plan = {}, secondPass = false, references
         if (twoPass && plan.preview) return steps('preview', 'preview', step, count);
         const sampling = steps('pass1', twoPass ? 'first' : 'single', step, count);
         if (!twoPass && ranOnePass(plan))
-            sampling.text += t(' (single pass; the faster second pass needs 8 first-pass steps)', '（只采样一遍；第二遍加速需第一遍 8 步）');
+            sampling.text += t(' (single pass; the faster second pass needs 8 first-pass steps)', '（只采样一遍；二采加速需一采 8 步）');
         return sampling;
     }
     const key = labelActivities.get(message.label) || {
@@ -280,7 +280,7 @@ function baseActivityLabel(message, t, plan = {}, secondPass = false, references
         load: 'load', decode: 'decode', save: 'save',
     }[phase] || labelActivities.get(message.stage);
     if (!key) return null;
-    if (key === 'refine') return {key: 'upscale', text: t('Second pass · upscaling', '第二遍 · 放大')};
+    if (key === 'refine') return {key: 'upscale', text: t('Second pass · upscaling', '二采 · 放大')};
     // Named encoder and post-sampling events stay distinct, even before a pause.
     const substage = SUBACTIVITY_LABELS[message.label] || (key === 'reference' ? 'reference' : null);
     if (substage) return {key: ['prompt', 'combined', 'reference'].includes(key) ? 'encode' : key,
@@ -295,6 +295,7 @@ function baseActivityLabel(message, t, plan = {}, secondPass = false, references
 }
 
 function retryText(retry, t) {
+    if (typeof retry.goes_on === 'boolean' && retry.slept !== true && retry.reuse_sampling !== true) return t('The last try was interrupted. Retrying.', '上次意外中断，正在重试');
     const reason = {gpu_oom: ['Out of GPU memory', '显存不足'], ram_pressure: ['Out of RAM', '内存不足'],
         unified_memory: ['Out of RAM', '内存不足'], memory_take_paging: ['Out of RAM', '内存不足']}[retry.kind]
         || ['Previous attempt did not finish', '上一次尝试未完成'];

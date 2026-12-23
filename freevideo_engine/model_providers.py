@@ -101,6 +101,13 @@ class ImagePack(Provider):
         if state['state'] == 'cancelled':
             raise Cancelled('cancelled')
 
+    def failed(self, row_id, error):
+        """One that ended outside the installer, which reports its own (run), gets the same report."""
+        if isinstance(error, ModelError):
+            return error.reason, error.more
+        from .image_gen import image_download
+        return image_download.said_failed(self.pack.Installer(self.base, engine_root=self.engine_root, group=self._group(row_id)), error)
+
     def remove(self, row_id):
         self.pack.remove(self.base, engine_root=self.engine_root, group=self._group(row_id))
 
@@ -260,9 +267,14 @@ def music_provider(base, engine_root=None):
         unsupported=lambda: None if editor_music.available(pack.installation) else 'unsupported')
 
 
+def lora_provider(base, engine_root=None):
+    from .lora_repo import LoraProvider
+    return LoraProvider(engine_root or base)
+
+
 def default_providers(base, engine_root=None):
     providers = []
-    for make in (fast_provider, swap_provider, subtitle_providers, music_provider, image_provider, prompt_provider, dubbing_provider):
+    for make in (fast_provider, swap_provider, subtitle_providers, music_provider, image_provider, prompt_provider, dubbing_provider, lora_provider):
         try:
             providers.append(make(base, engine_root))
         except Exception:

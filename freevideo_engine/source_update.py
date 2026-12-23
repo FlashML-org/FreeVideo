@@ -153,6 +153,21 @@ def prepared(candidate, home):
         raise update.DownloadedLauncherUnavailable('Prepared source changed; download again') from None
 
 
+def note_again(candidate, home, folder):
+    """Writes the note of an applied update again when it is gone, from the update itself. An executable from before
+    updates were told apart by their base takes away the note of one not made for it as soon as it is opened. `prepared`
+    then checks the update as ever, its signature included."""
+    path = pending_path(home, candidate)
+    if path.exists():
+        return
+    try:
+        value = source.manifest(source.read_json(source.io_path(folder) / 'receipt.json')['manifest'])
+        if same_build(value['build'], candidate):
+            source.atomic_json(path, {'overlay': Path(folder).name, 'identity': value['identity']})
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+
 def made_for(folder):
     """The base an applied update was made for: only an executable with that base can open it."""
     return source.manifest(source.read_json(source.io_path(folder) / 'receipt.json')['manifest'])['base']

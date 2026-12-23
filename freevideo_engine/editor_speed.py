@@ -337,7 +337,8 @@ def reverse_copy(path, target, cancelled=None):
                 video = output.add_stream('libx264', rate=FPS)
                 video.width, video.height, video.pix_fmt = width, height, 'yuv420p'
                 video.options = {'crf': '18', 'preset': 'fast'}
-                video.codec_context.thread_count = 2
+                from . import video_threads
+                video_threads.pin(video, 2)
             if ain is not None:
                 sound = AudioReader(path, clip, cancelled)
                 readers.callback(sound.close)
