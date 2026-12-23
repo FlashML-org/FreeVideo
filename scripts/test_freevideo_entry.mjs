@@ -667,8 +667,15 @@ test('main browser entry registers both views and preserves node hooks', async t
                     }
                     owner.inputs = [{name: 'reference_audio', link: null}, {name: 'reference', link: 1}];
                     owner.onConnectionsChange(); await Promise.resolve(); assertWarning(true);
-                    // Uploaded audio has its own use switch: the warning points to the card while it is a reference.
+                    // The only audio in the panel is the one the node's setting means: nothing to warn about.
                     owner.widgets[0].value = JSON.stringify([{file: 'voice.wav', role: 'reference'}]);
+                    owner.onConfigure(); await Promise.resolve(); assertWarning(false);
+                    assert.equal(warning.classList.contains('fv-error'), false);
+                    // Turned off, it is not sent: there is no audio to mean.
+                    owner.widgets[0].value = JSON.stringify([{file: 'voice.wav', role: 'reference', enabled: false}]);
+                    owner.onConfigure(); await Promise.resolve(); assertWarning(true);
+                    // Of several, none is meant: the warning points to the cards' own switch.
+                    owner.widgets[0].value = JSON.stringify([{file: 'voice.wav', role: 'reference'}, {file: 'rain.wav', role: 'reference'}]);
                     owner.onConfigure(); await Promise.resolve();
                     assert.equal(plainText(warning.textContent), language === 'zh'
                         ? '请在音频卡片上选“原样使用”，或把“音频用途”改为“参考”后再生成。'
