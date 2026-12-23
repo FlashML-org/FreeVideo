@@ -15,7 +15,7 @@
       "LoRA: after a LoRA is added or removed, videos with other LoRAs start sooner, without reading the whole video model again.",
       "Going back to an older version: if FreeVideo was open, it opens again by itself (0.7.1 and later); the desktop icon opens the version you chose; offline installations can go back to one used before, from 0.7.7 on.",
       "Also: a character made from a photo of a person keeps the look of a photo in all four views; when a video cannot be made for lack of memory, the sizes and lengths that fit now are listed; prompt enhance keeps the lines you wrote more completely and people in the place you name; after the network drops, pages reconnect and catch up; videos saved from a canvas no longer carry the prompt; reports leave out more text that may come from a prompt.",
-      "Fixed: on some computers the launcher opened as a white window and did not respond."
+      "Fixed: videos made in Create could not be deleted; on some computers the launcher opened as a white window and did not respond."
     ]
   },
   "zh": {
@@ -32,7 +32,7 @@
       "LoRA：增减 LoRA 后，用其他 LoRA 的视频不再重新读取整个视频模型，开始得更快。",
       "退回旧版本：退回时 FreeVideo 如果开着，会自动重新打开（0.7.1 及以后的版本）；桌面图标会打开选定的版本；离线安装可以退回用过的版本（0.7.7 起）。",
       "其他：上传真人照片做角色时，四视图保持照片的样子；因内存不够没能生成时，会列出现在能做的尺寸和时长；提示词增强更完整地保留写好的台词，人物会留在写明的地点；网络中断后会自动重新连接并补上进度；从画布下载和导出的视频不再带提示词；诊断报告会去掉更多可能含有提示词的内容。",
-      "修复部分电脑上启动器打开后白屏、没有响应的问题。"
+      "修复：从创作面板做的视频删不掉；部分电脑上启动器打开后白屏、没有响应。"
     ]
   },
   "history": [

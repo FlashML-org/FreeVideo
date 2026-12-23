@@ -23,6 +23,8 @@ from .comfy_assets import output_summary
 from .runtime_alias import is_junction, checked_real_path, AliasUnavailable
 from .long_paths import io_path, plain
 from .disk_space import file_reason
+from .page_state import FILE as PAGE_FILE
+from .stopped_run import LOGS as STOPPED_LOGS
 from .system import windows
 
 _ID = re.compile(r'\d{4}-\d{2}-\d{2}/[0-9a-f]{32}')
@@ -1316,15 +1318,16 @@ def zip_stream(output_directory, input_directory, plan, left, *, workflow=False,
     yield sink.take()
 
 
-# What a FreeVideo request writes into its own run folder, including the
-# prompt-enhancement record, the work's recipe (recipe.py) and the staging copy
-# monitoring.save keeps when Windows would not let it replace a JSON record. A creation whose folder
+# What a FreeVideo request writes into its own run folder, including what the page showed (page_state), the logs of an
+# attempt gone on from (stopped_run) or repaired (comfy_bridge), the prompt-enhancement record, the work's recipe
+# (recipe.py) and the staging copy monitoring.save keeps when Windows would not let it replace a JSON record. A creation whose folder
 # holds anything else, or any link, is not deleted at all.
 _OWNED_FILE = re.compile(r'(?:video\.[A-Za-z0-9._-]+|video-10bit\.mp4'
                          r'|video-10bit(?:\.rgb16)?\.partial\.(?:mp4|npy)|agent-generation-poll\.json(?:\.[0-9a-f]{32}\.tmp)?'
-                         r'|prompt\.txt|workflow\.json|comfy-request\.json|generate\.log'
+                         r'|prompt\.txt|workflow\.json|' + re.escape(PAGE_FILE) + r'|comfy-request\.json|generate(?:\.before-repair)?\.log'
+                         r'|stopped-\d+\.(?:' + '|'.join(map(re.escape, STOPPED_LOGS)) + r')'
                          r'|continuation-source\.safetensors|recipe(?:\.local)?\.json'
-                         r'|frame-preview\.jpg|media\.json|prompt-rewrite\.json|input-conditioning\.pt|(?:first|last)\.png'
+                         r'|frame-preview\.jpg(?:\.tmp)?|media\.json|prompt-rewrite\.json|input-conditioning\.pt|(?:first|last)\.png'
                          r'|reference-\d{2}\.(?:png|mp4|wav)'
                          r'|\.(?:share|editor-export|download)-[0-9a-f]{32}\.mp4)(?:\.[a-z0-9_]{8}\.tmp)?')
 _OWNED_FOLDER = 'video.artifacts'
@@ -1653,10 +1656,11 @@ def _counts_working_files(path):
 
 
 def clear_working_files(output_directory, *, apply=False):
-    """Bytes the finished, non-preview videos' working files hold; deleted when ``apply``.
+    """Bytes the finished videos' decoded frames and working files hold; deleted when ``apply``.
 
-    A preview keeps them, since its upscale needs the first pass and the sampling
-    input. Nothing is touched for a video without a finished MP4 summary or one
+    A preview keeps its working files, since its upscale needs the first pass and the sampling
+    input. The decoded frames go as well: release_earlier looks once, and earlier versions left out every video whose
+    folder held a name they did not know. Nothing is touched for a video without a finished MP4 summary or one
     whose request is still queued or running. Paths Windows has open are counted
     in ``left`` and stay.
     """
@@ -1675,7 +1679,8 @@ def clear_working_files(output_directory, *, apply=False):
                 if (not _ID.fullmatch(folder.relative_to(root).as_posix())
                         or not _plain(folder.parent) or not _plain(folder)):
                     continue
-                if _counts_working_files(path) is not True:
+                finished = _counts_working_files(path)
+                if finished is None:
                     continue
                 request = folder / 'comfy-request.json'
                 if request.is_file():
@@ -1684,7 +1689,9 @@ def clear_working_files(output_directory, *, apply=False):
                         continue
             except (OSError, ValueError, TypeError):
                 continue
-            result = release_decoded(folder, _WORKING, measure=not apply)
+            # FREEVIDEO_KEEP_DECODED: for tests only (comfy_bridge.KEEP_DECODED).
+            names = (() if os.environ.get('FREEVIDEO_KEEP_DECODED') == '1' else _DECODED) + (_WORKING if finished else ())
+            result = release_decoded(folder, names, measure=not apply)
             totals['freed_bytes' if apply else 'bytes'] += result['freed_bytes']
             totals['left'] += len(result['left'])
     return totals
