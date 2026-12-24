@@ -8,7 +8,8 @@ earlier, newer: folders as for back_check.py. The icons are the ones earlier's o
   2  newer has renewed both icons by then; each opens newer, without a question.
   3  the file that was opened all along opens newer, without a question: it is older than the update.
   4  earlier's file, downloaded after the update, asks. The window is closed, and nothing opens.
-  5  the desktop icon still opens newer, without a question.
+  5  opened again and answered with "Continue", the same file opens newer.
+  6  the desktop icon still opens newer, without a question.
 
 "Without a question" is not looked for on the screen: a question that nobody answers keeps every version from opening, and here
 nobody answers. The last line is VERDICT: PASS, FAIL or CANNOT TELL; the exit code is 0 for PASS alone."""
@@ -70,6 +71,10 @@ def steps(person, first, newest):
     person.click(file)
     person.question('the older file downloaded now', words, file, 'close')
     person.nothing('the older file, closed')
+    person.close()
+    person.click(file)
+    person.question('the older file again', words, file, 'accept')
+    person.runs('the older file, continue', newest, newest.runs)
     person.close()
 
     now = names(person, first)[desktop]

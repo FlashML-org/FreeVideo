@@ -9,10 +9,10 @@ Every file is one row, named by its content: two stacks that share a file share 
 only adds files. It never replaces one that is there, and nothing here switches to what was fetched: a batch whose files are
 all there says `downloaded`, and who asked decides what happens then. Progress is added up from the rows, not kept twice.
 """
-import glob
 import json
 import os
 from pathlib import Path
+import re
 import time
 import types
 
@@ -254,7 +254,8 @@ def _take(source, row, check):
         except (OSError, ValueError):
             continue
         finally:
-            for part in io_path(row['path'].parent).glob(glob.escape(row['path'].name) + '.local-import-*'):
+            # Not glob.escape: one more standard-library module in the launcher, and the version before cannot take the small update.
+            for part in io_path(row['path'].parent).glob(re.sub(r'([*?[])', r'[\1]', row['path'].name) + '.local-import-*'):
                 part.unlink(missing_ok=True)            # a copy that was stopped: gigabytes nobody goes on with
     return False
 
