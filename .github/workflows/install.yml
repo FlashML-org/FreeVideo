@@ -3840,6 +3840,10 @@ jobs:
           from freevideo_engine.desktop_shortcut import read_link_targets
           print(json.dumps(read_link_targets(sys.argv[2:])))'''
 
+          # These copies stand for ones that were made when FreeVideo was installed: they came to this computer before the update did.
+          # (An older file that came after it asks before anything opens: icon_question.py.)
+          EARLIER = '''foreach ($file in $env:FILES -split '[|]') { (Get-Item -LiteralPath $file).CreationTime = (Get-Date).AddDays(-30) }'''
+
           PICTURE = '''Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $area = [System.Windows.Forms.SystemInformation]::VirtualScreen
           $picture = New-Object System.Drawing.Bitmap $area.Width, $area.Height
@@ -3905,10 +3909,16 @@ jobs:
               icons = dict(desktop=Path(receipt['path']), menu=Path(receipt['start_menu']['path']))
               first = {name: names(icon) for name, icon in icons.items()}
               check('both start the earlier launcher', all(path and sha(path) == sha(old_exe) for path in first.values()), first)
+              aged = subprocess.run(['powershell', '-NoProfile', '-Command', EARLIER], env=dict(os.environ, FILES='|'.join(map(str, set(first.values())))), capture_output=True, text=True)
+              came = lambda path: getattr(os.stat(path), 'st_birthtime', os.stat(path).st_ctime)
+              check('what the icons start came before the update', all(came(path) < came(taken) for path in first.values()), aged.stderr)
               started = [taken, old_exe, *first.values()]
               try:
                   os.startfile(icons['desktop'])
-                  check('opening the icon after the update starts the new launcher', until(lambda: running(taken)))
+                  opened = until(lambda: running(taken))
+                  if not opened:
+                      picture('the icon did not open it.png')
+                  check('opening the icon after the update starts the new launcher', opened)
                   renewed = lambda: all(path and path.is_file() and sha(path) == sha(exe) for path in map(names, icons.values()))
                   good = until(renewed)
                   time.sleep(5)
@@ -5723,7 +5733,14 @@ jobs:
         env:
           FREEVIDEO_LAUNCHER_HOME: ${{ runner.temp }}/freevideo-launcher-state
         run: |
-          python scripts/verify_macos_build.py --build build/macos --out build/macos-verification
+          # A busy runner's image tool can refuse an image it wrote a second ago. Only that is tried again.
+          for try in 1 2 3; do
+            if python scripts/verify_macos_build.py --build build/macos --out build/macos-verification; then break; fi
+            if [ "$try" = 3 ] || ! grep -q "Resource temporarily unavailable" build/macos-verification/result.json; then exit 1; fi
+            echo "The disk image could not be read yet; trying again in $((try * 15)) s."
+            mv build/macos-verification "build/macos-verification-$try"
+            sleep $((try * 15))
+          done
           build/macos/applications.noindex/FreeVideo.app/Contents/MacOS/FreeVideo --smoke-test "$RUNNER_TEMP/freevideo-smoke"
           python -c "import json, os; from pathlib import Path; value=json.loads((Path(os.environ['RUNNER_TEMP'])/'freevideo-smoke/smoke.json').read_text()); assert value['success'] and not value['model_modules_imported']"
       # Artifacts keep paths below the files' common folder; stage both side by side.

@@ -32,10 +32,35 @@ from freevideo_engine import engine_binding, package_updates as u
 engine, uv, how = Path(sys.argv[2]), sys.argv[3], sys.argv[4]
 engine_binding._uv = lambda *a, **k: Path(uv + '-not-there' if how == 'without' else uv)
 machine = json.loads((engine / 'machine.json').read_text(encoding='utf-8'))
+seen, files, python_run = [], u.package_files, u.subprocess_output.run_python      # why the new packages were not taken: said in full
+def listed(site):
+    seen.append('files that are not whole: %s' % files(site))
+    return files(site)
+def tried(command, **options):
+    try:
+        done = python_run(command, **options)
+    except Exception as error:
+        seen.append('Python did not start: %s %s' % (type(error).__name__, error))
+        raise
+    seen.append('Python ended with %s: %s' % (done.returncode, done.stderr[-300:]))
+    return done
+u.package_files, u.subprocess_output.run_python = listed, tried
 print('begins', flush=True)
 said = u.update_at_start(engine)
 python = machine['python']
-print(json.dumps(dict(said=said, have=u.installed(python), wanted=u.pins('unified'), pending=u.pending_at_start(engine), note=(engine / u.STATE).is_file())))'''
+print(json.dumps(dict(said=said, have=u.installed(python), wanted=u.pins('unified'), pending=u.pending_at_start(engine), note=(engine / u.STATE).is_file(), seen=seen)))'''
+
+
+# The packages imported once, the way every program of an installation is started: from its short folder where Windows needs one.
+LOADS = '''import json, os, sys
+sys.path.insert(0, sys.argv[1])
+from freevideo_engine import launch_view, subprocess_output
+view = launch_view.for_engine(sys.argv[2])
+try:
+    done = subprocess_output.run_python([sys.argv[3], '-I', '-B', '-c', sys.argv[4]], env=launch_view.environment_view(os.environ, view), capture_output=True, timeout=120)
+    print(json.dumps([done.returncode == 0, done.stderr[-300:], view.used]))
+except OSError as error:
+    print(json.dumps([False, str(error), view.used]))'''
 
 
 class CannotTell(Exception):
@@ -69,8 +94,13 @@ class Engine:
         return json.loads(done.stdout.splitlines()[-1])
 
     def loads(self):
-        done = run([self.python, '-I', '-B', '-c', self.imports])
-        return done.returncode == 0, done.stderr[-300:]
+        done = run([sys.executable, '-X', 'utf8', '-B', '-c', LOADS, self.new, self.folder, self.python, self.imports])
+        if done.returncode:
+            raise CannotTell('the packages could not be tried: ' + done.stderr[-900:])
+        good, said, short = json.loads(done.stdout.splitlines()[-1])
+        if WINDOWS and len(str(self.python)) > 259 and not short:
+            return False, 'this folder is too deep for Windows and has no short one: %s' % said
+        return good, said
 
     def log(self):
         path = self.folder / 'launcher/package-update.log'
@@ -152,7 +182,7 @@ def main():
             if not good:
                 failed.append(case + ': ' + text)
         try:
-            walk(case, Engine(folder / 'engine', old, new, uv), check)
+            walk(case, Engine(folder / 'FreeVideo-engine', old, new, uv), check)     # the name every installation gives it
         except (CannotTell, OSError, subprocess.SubprocessError, StopIteration) as error:
             print('STOPPED', type(error).__name__, error, flush=True)
             unsure = True

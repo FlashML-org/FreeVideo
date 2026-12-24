@@ -118,7 +118,11 @@ class HeldWorks(unittest.TestCase):
         self.assertEqual((clear()['left'], json.loads(marker.read_text(encoding='utf-8'))['pending']), (0, False))
         inside[held].add('video.artifacts/rgb.npy')
         self.assertEqual({video: files(video) for video in before}, expected())
-        self.assertIsNone(clear())
+        # Every later start looks at the videos saved since, and there are none: a video that was cleared once is not looked at again.
+        frames = done.with_suffix('.artifacts') / 'rgb.npy'
+        frames.parent.mkdir(exist_ok=True)
+        frames.write_bytes(GONE['rgb.npy'])
+        self.assertEqual((clear(), frames.exists()), (dict(bytes=0, freed_bytes=0, left=0), True))
         for number in (4, 5, 6):        # and they can still be deleted
             library.delete_video(self.root, name(number))
         self.assertEqual([video.exists() for video in before], [False, False, False, True])
