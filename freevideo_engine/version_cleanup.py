@@ -312,6 +312,19 @@ def downloads(parent, root, keep):
     return rows
 
 
+def recorded_targets(engine):
+    """The launchers this installation's record says its shortcuts start: the desktop's, and the Start menu's, which is the only
+    one where Windows did not allow the desktop. Only those that are there; empty when none is, or without a record that can
+    be read."""
+    try:
+        record = json.loads((io_path(engine) / 'launcher' / 'desktop-shortcut.json').read_text(encoding='utf-8'))
+        rows = [record, record.get('start_menu')]
+        targets = [io_path(row['target']) for row in rows if isinstance(row, dict) and isinstance(row.get('target'), str) and row['target']]
+        return [path for path in targets if path.exists()]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+
+
 def applications(parent, root, keep):
     """Launchers behind earlier desktop shortcuts, checked against the digest that names them."""
     rows = []
@@ -427,6 +440,13 @@ def torch_wheels(engine, pythons):
     return found
 
 
+def _links_below(folder):
+    """The Windows shortcuts in a folder and below it; ValueError when any part of it cannot be listed."""
+    def stop(error):
+        raise ValueError('The folder could not be read') from error
+    return [Path(parent) / name for parent, _, names in os.walk(folder, onerror=stop) for name in names if name.lower().endswith('.lnk')]
+
+
 def shortcut_targets():
     """Programs the user's own shortcuts, pinned taskbar items or Dock items start.
 
@@ -444,14 +464,28 @@ def shortcut_targets():
                     folders.append(Path(os.environ[variable]) / relative)
             links = []
             for folder in folders:
-                for path in (folder.rglob('*.lnk') if folder.is_dir() else ()):
+                # The desktop: one FreeVideo may not write to can hold an icon of an earlier version, so whatever cannot be
+                # read there (a folder that is away, any shortcut) leaves it unknown which copies are used.
+                desktop = folder is folders[0]
+                if desktop:
+                    paths = _links_below(folder)
+                else:
+                    paths = folder.rglob('*.lnk') if folder.is_dir() else ()
+                for path in paths:
                     try:
                         data = path.read_bytes()[:1 << 16]
+                    except FileNotFoundError:
+                        continue   # deleted meanwhile
                     except OSError:
+                        if desktop or 'freevideo' in path.name.lower():
+                            return None
                         continue
                     if b'FreeVideo' in data or 'FreeVideo'.encode('utf-16-le') in data:
                         links.append(path)
-            found |= {Path(target) for target in read_link_targets(links).values()}
+            targets = read_link_targets(links)
+            if any(str(path) not in targets for path in links):
+                return None
+            found |= {Path(target) for target in targets.values()}
         elif sys.platform == 'linux':
             from .desktop_shortcut import desktop_entry_target, linux_desktop_directory
             data = os.environ.get('XDG_DATA_HOME', '')
@@ -602,10 +636,8 @@ def run(*, launcher_root=None, launcher_source=None, launcher_build=None, runnin
             # shared by every installation: keep what any shortcut, running launcher or this
             # installation's record starts, and the copy of a running launcher's own version.
             keep = {path.parent for path in [*running, *linked, *rollback['exes']]}
-            try:
-                keep.add(io_path(json.loads((io_path(engine) / 'launcher' / 'desktop-shortcut.json').read_text(encoding='utf-8'))['target']).parent)
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
+            if engine:
+                keep.update(path.parent for path in recorded_targets(engine))
             versions = {path.parent.name[:64] for path in running}
             for path in applications(launcher_root / 'application', launcher_root, keep):
                 if path.name[:64] not in versions:
@@ -627,12 +659,9 @@ def run(*, launcher_root=None, launcher_source=None, launcher_build=None, runnin
                                 {receipt_source, engine_source, server_source, *in_use, *editable, *rollback['sources']}, receipt_source):
                 drop(path, engine, 'engine-source')
             result['released_bytes'] += finish_retired(engine / 'launcher' / 'source', engine, VERSION)
-        try:
-            target = json.loads((engine / 'launcher' / 'desktop-shortcut.json').read_text(encoding='utf-8')).get('target')
-        except (OSError, ValueError, TypeError):
-            target = None
-        if target and linked is not None:
-            keep = {io_path(target).parent, *(path.parent for path in [*running, *linked, *rollback['exes']])}
+        targets = recorded_targets(engine)
+        if targets and linked is not None:
+            keep = {*(path.parent for path in targets), *(path.parent for path in [*running, *linked, *rollback['exes']])}
             for folder in ('application', 'application.noindex'):
                 for path in applications(engine / 'launcher' / folder, engine, keep):
                     drop(path, engine, 'launcher-copy')

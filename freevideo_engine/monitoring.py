@@ -3,9 +3,11 @@ import bisect
 from collections import deque
 import csv
 import ctypes
+import errno
 import json
 import os
 import re
+import sys
 from pathlib import Path
 import threading
 import time
@@ -71,6 +73,34 @@ def replace_bytes(path, data, *, temporary):
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(temporary, path)
+
+
+def on_disk(*paths):
+    """Return once these files, all in one folder, would be there after a power loss: until then a file just written, and its
+    name, may be in the computer's memory only. Raises OSError when the disk does not say so."""
+    for path in paths:
+        with open(io_path(path), 'r+b' if windows() else 'rb') as stream:   # Windows does this only for a file opened for writing
+            _to_disk(stream.fileno())
+    if paths and not windows():                          # Windows keeps the name with the file
+        folder = os.open(io_path(paths[0]).parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        except OSError as error:
+            if error.errno not in (errno.EINVAL, errno.ENOTSUP):        # some network folders have no such thing
+                raise
+        finally:
+            os.close(folder)
+
+
+def _to_disk(descriptor):
+    if sys.platform == 'darwin':
+        import fcntl
+        try:
+            fcntl.fcntl(descriptor, fcntl.F_FULLFSYNC)      # fsync there leaves it in the disk's own memory
+            return
+        except OSError:
+            pass                                            # a disk that has no such thing
+    os.fsync(descriptor)
 
 
 class Memory(ctypes.Structure):
@@ -732,9 +762,10 @@ def step_activity(csv_path, steps, *, limit_bytes=64 * 2**20):
     if not windows:
         return 0
     try:
-        if Path(csv_path).stat().st_size > limit_bytes:
+        from .finished_records import monitor
+        if os.path.lexists(csv_path) and Path(csv_path).stat().st_size > limit_bytes:
             return 0
-        with open(csv_path, newline='', encoding='utf-8') as handle:
+        with monitor(csv_path) as handle:
             samples = list(csv.DictReader(handle))
     except (OSError, ValueError, csv.Error):
         return 0

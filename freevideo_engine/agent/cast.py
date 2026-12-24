@@ -21,7 +21,7 @@ import uuid
 
 from . import assets, errors, operation_receipts, schema, spec, voice_clean
 from .jobs import ACTIVE, DONE, JobError, iso
-from .. import shared_file
+from .. import picture_size, reference_words, shared_file
 from ..picture_open import open_picture
 
 CARD = re.compile(r'c[0-9a-f]{12}')
@@ -195,6 +195,8 @@ def view(card):
         value['voice'] = dict(deepcopy(card['voice']), media=media_view(card['voice']['media']),
                               clip=assets.view(card['voice']['clip']['file']))
     value['generate_error'] = errors.with_reason(value.get('generate_error'))
+    if reference_words.REFERENCE_WINS:      # what the page writes into a prompt beside the pictures, and beside the voice as well
+        value['told'] = {key: reference_words.told(card.get('description'), kind=card['kind'], heard=key == 'heard') for key in ('shown', 'heard')}
     if card.get('_sheet'):
         value['sheet'] = media_view(card['_sheet'])  # the sheet made from the pictures, when the card has none of its own
     return value
@@ -1266,8 +1268,8 @@ def compose_sheet(pictures, out):
                 picture = flat
             picture = picture.convert('RGB')
             shape = (picture.width / picture.height) / (width / height)
-            picture = (ImageOps.fit(picture, (width, height), Image.LANCZOS) if abs(shape - 1) <= SHEET_FILL
-                       else ImageOps.contain(picture, (width, height), Image.LANCZOS))
+            picture = (picture_size.fit(picture, (width, height), Image.LANCZOS) if abs(shape - 1) <= SHEET_FILL
+                       else picture_size.contain(picture, (width, height), Image.LANCZOS))
         sheet.paste(picture, (left + (width - picture.width) // 2, gap + (height - picture.height) // 2))
         left += width + gap
     sheet.save(out, format='PNG')

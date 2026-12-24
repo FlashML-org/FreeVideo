@@ -14,6 +14,7 @@ import re
 from contextlib import nullcontext
 from pathlib import Path
 from .checkpoint_files import checkpoint_files
+from . import picture_size
 from .picture_open import open_picture
 
 
@@ -266,8 +267,8 @@ def prepare(media, canvas, directory):
             from .input_cache import digest
             c_hash = digest(info['path'])
         with open_picture(info['path']) as source:
-            image = ImageOps.fit(ImageOps.exif_transpose(source).convert('RGB'),
-                                 (canvas['width'], canvas['height']), method=Image.Resampling.LANCZOS)
+            image = picture_size.fit(ImageOps.exif_transpose(source).convert('RGB'),
+                                     (canvas['width'], canvas['height']), resample=Image.Resampling.LANCZOS)
         target = directory / (anchor.replace(':', '_') + '.npy')
         np.save(target, np.array(image)[None], allow_pickle=False)
         key_images.append(torch.from_numpy(np.array(image)).float().div_(255)[None])
@@ -316,15 +317,15 @@ def prepare(media, canvas, directory):
         if kind == 'image' and row.get('guide'):
             # Cropped to the canvas like a keyframe; like a guide clip, not described to the vision-language encoder.
             with open_picture(path) as source:
-                image = ImageOps.fit(ImageOps.exif_transpose(source).convert('RGB'),
-                                     (canvas['width'], canvas['height']), method=Image.Resampling.LANCZOS)
+                image = picture_size.fit(ImageOps.exif_transpose(source).convert('RGB'),
+                                         (canvas['width'], canvas['height']), resample=Image.Resampling.LANCZOS)
             np.save(target, np.array(image)[None], allow_pickle=False)
             ref.update(pixels=str(target), frames=1, width=canvas['width'], height=canvas['height'], crop_mode='fit')
         elif kind == 'image':
             with open_picture(path) as source:
                 image = ImageOps.exif_transpose(source).convert('RGB')
                 target_w, target_h = reference_size(*image.size, canvas)
-                image = image.resize((target_w, target_h), Image.Resampling.LANCZOS)
+                image = picture_size.resize(image, (target_w, target_h), Image.Resampling.LANCZOS)
             np.save(target, np.array(image)[None], allow_pickle=False)
             ref.update(pixels=str(target), frames=1, width=target_w, height=target_h, crop_mode='resize')
             ref_items.append({'type': 'image', 'data': torch.from_numpy(np.array(image)).float().div_(255)[None]})

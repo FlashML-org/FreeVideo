@@ -476,7 +476,8 @@ def _inputs(**values):
                   force_regenerate=False, base_steps=8, refine_steps=3, preview=False, refine_from='',
                   continue_from='', frames=0, first_frame_reference=False, voice_reference=False, hide_tail=False,
                   step_cache='none', upscale_factor='2', allow_empty_prompt=False, upscale_from='', upscale_to='',
-                  fast_mode='none', shown_estimate=None, not_rewritten=False, requested_level=None, region_edit='')
+                  fast_mode='none', shown_estimate=None, not_rewritten=False, requested_level=None, region_edit='',
+                  attention='', chosen_set='')
     inputs.update(values)
     return inputs
 

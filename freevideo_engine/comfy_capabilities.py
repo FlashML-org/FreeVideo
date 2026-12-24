@@ -607,6 +607,13 @@ def register():
         except Exception:
             cache._log_once()
             result = dict(UNAVAILABLE)
+        # The set in use on the launcher's acceleration page, which Create and the cards list as a level.
+        from . import accel_use, comfy_bridge
+        chosen = await asyncio.to_thread(accel_use.told, comfy_bridge.installation_root)
+        if chosen is not None:
+            result = dict(result, acceleration=chosen)
+        elif gone := await asyncio.to_thread(accel_use.last_given_up, comfy_bridge.installation_root):
+            result = dict(result, acceleration_given_up=gone)
         return web.json_response(result, headers={'Cache-Control': 'no-store'})
 
 

@@ -7,12 +7,12 @@ FreeVideo runs MiniMax H3 locally on Apple silicon Macs with macOS 14 or later a
 ## Installation
 
 1. [Download FreeVideo-Mac-arm64.dmg](https://github.com/FlashML-org/FreeVideo/releases/latest/download/FreeVideo-Mac-arm64.dmg) and drag FreeVideo into Applications.
-2. Open FreeVideo. The preview needs your approval the first time; see [First open](#first-open).
+2. Open FreeVideo. It needs your approval the first time; see [First open](#first-open).
 3. Choose an install location (to reuse models downloaded before, choose **Reuse models**), and click **Get started**. The Mac environment is prepared automatically and missing models are downloaded when they are first needed.
 
 ## First open
 
-The Mac preview isn't notarized by Apple yet, so macOS blocks it the first time and says it can't verify the developer. Before approving it, make sure the file is the official one:
+The Mac app isn't notarized by Apple yet, so macOS blocks it the first time and says it can't verify the developer. Before approving it, make sure the file is the official one:
 
 1. Download it only from the [FreeVideo releases page](https://github.com/FlashML-org/FreeVideo/releases/latest).
 2. In Terminal, run `shasum -a 256 ~/Downloads/FreeVideo-Mac-arm64.dmg`. The result should match the value in SHA256SUMS.txt on the release.

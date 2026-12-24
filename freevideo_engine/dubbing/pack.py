@@ -172,6 +172,19 @@ def ready(root=None, spec=None):
         return False
 
 
+def present(root=None, spec=None):
+    """The runtime is unpacked and every file has its size; no hashing, no stamps."""
+    try:
+        claim(root)
+        spec = spec or catalog()
+        folder = directory(root)
+        return _unpacked(root, spec) and all(
+            (folder / row['file']).is_file() and (folder / row['file']).stat().st_size == row['bytes']
+            for row in rows(spec))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def settle(root=None, spec=None):
     """Same answer, but a file that moved without a stamp (a copied folder) is hashed here once.
     For request handlers, never for a UI thread or under a lock."""

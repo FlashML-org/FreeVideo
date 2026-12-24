@@ -1,0 +1,92 @@
+{
+  "schema": 1,
+  "id": "h3-image",
+  "kind": "image",
+  "license": {
+    "key": "model",
+    "consent": true
+  },
+  "run": {
+    "adapter": "freevideo_engine.image_gen.image_model:H3"
+  },
+  "groups": {
+    "text": {
+      "files": {
+        "nvfp4": [
+          {
+            "catalog": "image_models.json",
+            "group": "h3-text-encoder"
+          }
+        ]
+      }
+    },
+    "dit": {
+      "files": {
+        "int8": [
+          {
+            "catalog": "image_models.json",
+            "group": "h3-image-dit-int8"
+          }
+        ]
+      },
+      "blocks": 50,
+      "always_resident": []
+    },
+    "vae": {
+      "files": {
+        "fp16": [
+          {
+            "catalog": "image_models.json",
+            "group": "h3-image-core"
+          }
+        ]
+      }
+    }
+  },
+  "stages": [
+    {
+      "id": "encode",
+      "use": "text"
+    },
+    {
+      "id": "generate",
+      "use": "dit"
+    },
+    {
+      "id": "decode",
+      "use": "vae"
+    },
+    {
+      "id": "save"
+    }
+  ],
+  "slots": [
+    {
+      "id": "model",
+      "name": "Model",
+      "required": true,
+      "many": false,
+      "fallback": [
+        "model/h3-image"
+      ],
+      "by": [],
+      "params": {}
+    },
+    {
+      "id": "sampler",
+      "name": "Steps",
+      "required": true,
+      "many": false,
+      "fallback": [
+        "sampler/image-6"
+      ],
+      "by": [],
+      "params": {}
+    }
+  ],
+  "compute": [],
+  "original": [
+    "model/h3-image",
+    "sampler/image-6"
+  ]
+}

@@ -75,6 +75,9 @@ KEYS = {
     # The What's new pages already shown (app/src/guide/whatsnew/start.ts): {schema: 1, seen: [page ids]}. The old
     # page kept its own in the browser, which the page reads there, so nothing is carried over for it.
     'freevideo.app.whatsnew': 16 * KB,
+    # Set once this installation has said, or need not say, that the page now shows in the system's language
+    # (app/src/settings/appearance/switched.ts): '1'.
+    'freevideo.app.language-said': 1 * KB,
     # Canvas search's switch (app/src/canvas/findSwitch.ts): '1' once ?canvas_find=1 turned it on, removed by ?canvas_find=0.
     'freevideo.app.canvas_find': 1 * KB,
     # Canvas annotations' switch (app/src/notes/on.ts): '1' turns them on in this browser, '0' off.

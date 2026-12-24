@@ -1,0 +1,1 @@
+export{Qa as productVersion}from"./opening-DTlMeSbd.js";

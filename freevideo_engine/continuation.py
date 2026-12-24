@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from . import picture_size
 from .picture_open import open_picture
 
 OVERLAP_FRAMES = 22
@@ -240,7 +241,7 @@ def first_frame_reference(raw):
         scale = max(.5, FIRST_FRAME_REFERENCE_SHORT / min(width, height))
         if scale >= 1:
             return raw, width, height
-        small = image.convert('RGB').resize((round(width * scale), round(height * scale)), Image.LANCZOS)
+        small = picture_size.resize(image.convert('RGB'), (round(width * scale), round(height * scale)), Image.LANCZOS)
     target = io.BytesIO()
     small.save(target, format='PNG')
     return target.getvalue(), small.width, small.height

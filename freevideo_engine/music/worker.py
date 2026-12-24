@@ -28,13 +28,27 @@ class _Parser(argparse.ArgumentParser):
         raise BadRequest(message)
 
 
+MOST_SAID = 1 << 16
+
+
+def _said(line):
+    try:
+        caption = json.loads(line)
+    except ValueError:
+        caption = None
+    if not isinstance(caption, str):
+        raise BadRequest("the caption is missing")
+    return caption
+
+
 def main(argv=None):
     phase = "request"
     try:
         parser = _Parser(description=__doc__)
         parser.add_argument("--root", required=True)
         parser.add_argument("--out", required=True)
-        parser.add_argument("--caption", required=True)
+        # Left out, the caption comes as one JSON line on standard input: a command line is there for every program to read.
+        parser.add_argument("--caption")
         parser.add_argument("--seconds", required=True, type=float)
         parser.add_argument("--seed", required=True, type=int)
         parser.add_argument("--mode", choices=("auto",) + MODES, default="auto")
@@ -46,6 +60,8 @@ def main(argv=None):
         # Things the music should leave out, a JSON list of English names ("drums").
         parser.add_argument("--avoid", default="[]")
         args = parser.parse_args(argv)
+        if args.caption is None:
+            args.caption = _said(sys.stdin.buffer.readline(MOST_SAID))
         validate_request(args.caption, args.seconds, args.seed)
         quiet = _quiet(args.quiet)
         avoid = _avoid(args.avoid)

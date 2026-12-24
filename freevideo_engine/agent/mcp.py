@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 import secrets
 import sys
+import textwrap
 import threading
 import time
 
@@ -94,7 +95,7 @@ def tool_list():
     write = {'readOnlyHint': False, 'destructiveHint': False, 'openWorldHint': False}
     rows = [dict(name='freevideo_status', title='FreeVideo status', description='Readiness, limits, quality levels, aspects, installed LoRAs, local VLM and the queue.', annotations=read),
         dict(name='freevideo_capabilities', title='Device capabilities', description='Read the same capability cache as the studio. computing means retry after retry_after_seconds.', annotations=read),
-        dict(name='freevideo_asset', title='Retrieve a library asset', description='Download a saved video or thumbnail through authenticated HTTP to target. Use a library_id from a job or library.', annotations=write),
+        dict(name='freevideo_asset', title='Save a library file', description='Download a library_id\'s video or thumbnail to target. A file there stays unless overwrite.', annotations=write),
         dict(name='freevideo_prompt_guide', title='H3 prompt guide', description='How to write prompts: sections, shots and cuts, camera motion, dialogue, references, short-drama tips, and a full example.', annotations=read),
         dict(name='freevideo_schema', title='Job JSON Schemas', description='JSON Schemas of every job kind and of image edit recipes.', annotations=read),
         dict(name='freevideo_plan', title='Plan a job', description="Validate a job without running it: actual frames/seconds, sampling passes, warnings and a time estimate from this computer's history. Same fields as freevideo_generate.", annotations=read),
@@ -164,7 +165,7 @@ def listed_tools(rows=None):
     """What tools/list returns: the common tools in full, the rest through freevideo_tool_help and freevideo_call."""
     rows = rows if rows is not None else tool_list()
     hidden = hidden_tools()
-    brief = '; '.join('%s (%s)' % (r['name'], r['description'].split('. ')[0].rstrip('.')[:56]) for r in rows if r['name'] in hidden)
+    brief = '; '.join('%s (%s)' % (r['name'], textwrap.shorten(r['description'].split('. ')[0].rstrip('.'), 44, placeholder='')) for r in rows if r['name'] in hidden)
     read = {'readOnlyHint': True, 'openWorldHint': False}
     visible = [r for r in rows if r['name'] not in hidden]
     visible.append(dict(name='freevideo_tool_help', title='Schema of a tool not listed', annotations=read,
@@ -412,7 +413,8 @@ class Server:
             return c.capability_table(**args), []
         if name == 'freevideo_asset':
             return dict(id=args['id'], path=str(c.asset(args['id'], args['target'],
-                                                      thumbnail=args.get('thumbnail', False)))), []
+                                                      thumbnail=args.get('thumbnail', False),
+                                                      overwrite=args.get('overwrite', False)))), []
         if name == 'freevideo_prompt_guide':
             return c.guide(), []
         if name == 'freevideo_schema':

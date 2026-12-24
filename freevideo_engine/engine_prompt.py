@@ -97,6 +97,8 @@ class PromptQueue:
         prompt = body['prompt']
         node = self._node(prompt)
         inputs = prompt[node].get('inputs') or {}
+        from . import accel_use, comfy_bridge
+        accel_use.stamp(prompt, node, comfy_bridge.installation_root)
         try:
             from .tasks.engine_chain import NeedsComfyUI, graph_inputs
             values = graph_inputs(prompt, node, self.folders)

@@ -1,1 +1,0 @@
-export{za as productVersion}from"./opening-CFfdiXbn.js";

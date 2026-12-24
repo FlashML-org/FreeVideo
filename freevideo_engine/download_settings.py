@@ -1,12 +1,14 @@
 """Model mirror preferences and explicit commands for active download workers."""
 import json
+import logging
 import math
 from pathlib import Path
 import threading
 import time
 import uuid
+from . import shared_file
 from .monitoring import save
-from .long_paths import io_path, plain
+from .long_paths import io_path
 from .proxy import MODES
 
 CHOICES = ('auto', 'official', 'hf-mirror', 'modelscope')
@@ -58,16 +60,28 @@ def speed_text(row, zh=False):
     return '<0.01 MiB/s' if speed < .005 else (('%.2f' if speed < 1 else '%.1f') % speed + ' MiB/s')
 
 
-def read(path):
+_told = set()
+
+
+def read(path, tries=1):
+    """The chosen source and connection. What cannot be understood counts as not chosen: a file a power loss left empty or full of
+    zeros, or a choice only a newer version knows. It is read before every download and before a new choice is saved, so
+    refusing it would stop both for good. `tries`: for a caller that may wait while the file is being replaced (shared_file)."""
     try:
-        value=json.loads(io_path(path).read_text(encoding='utf-8'))
+        value = json.loads(shared_file.read_text(io_path(path), tries=tries))
     except FileNotFoundError:
-        return dict(source='auto', proxy_mode='auto')
-    if not isinstance(value,dict) or value.get('source') not in CHOICES:
-        raise ValueError('Invalid model download settings: '+plain(path))
-    value.setdefault('proxy_mode', 'auto')
-    if value['proxy_mode'] not in MODES:
-        raise ValueError('Invalid download connection mode')
+        value = None
+    except ValueError:
+        if str(path) not in _told:          # read before every download, and while it runs: said once
+            _told.add(str(path))
+            logging.warning('[FreeVideo] The chosen download source could not be read; the automatic choice is used.')
+        value = None
+    if not isinstance(value, dict):
+        value = {}
+    if value.get('source') not in CHOICES:
+        value['source'] = 'auto'
+    if value.get('proxy_mode') not in MODES:
+        value['proxy_mode'] = 'auto'
     return value
 
 
@@ -132,7 +146,7 @@ class SwitchRequested(Exception):
 
 def current(network):
     path=network.get('download_settings_path')
-    return read(path) if path else dict(source='auto', proxy_mode=network.get('proxy_mode', 'auto'))
+    return read(path, shared_file.TRIES) if path else dict(source='auto', proxy_mode=network.get('proxy_mode', 'auto'))
 
 
 def order(network, family, names):
@@ -141,7 +155,7 @@ def order(network, family, names):
     path=network.get('download_settings_path')
     if not path:
         return names
-    value=read(path)
+    value=read(path, shared_file.TRIES)
     rows=value.get('probe',{}).get('sources',{}).get(family,[])
     fresh=(time.time()-value.get('probe',{}).get('measured_at',0) < 86400 and
            value.get('probe',{}).get('proxy_mode', 'auto') == value['proxy_mode'])

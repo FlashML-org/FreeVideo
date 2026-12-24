@@ -10,7 +10,7 @@ recursive-include web/assets/whatsnew *.webp
 recursive-include web/howto *.png
 recursive-include web/fonts *.woff2
 recursive-include web/tutorial *.webp *.mp4
-recursive-include freevideo_engine/assets *.png *.ico
+recursive-include freevideo_engine/assets *.png *.ico *.webp
 recursive-include freevideo_engine/app_dist *.json *.js *.css *.svg *.png *.webp *.woff2
 recursive-include freevideo_engine/build_backend *.py
 recursive-include freevideo_engine/launcher *.qml

@@ -1,5 +1,6 @@
 // The launcher starts from the bundled graph. Keep creation choices by name,
 // alongside the existing schema-1 prompt draft; ordinary reloads keep their graph.
+import {cardWords} from './cast_mention.js';
 const FILE = '/userdata/' + encodeURIComponent('freevideo/prompt-draft.json');
 const WIDGETS = ['text', 'width', 'height', 'seconds', 'seed', 'control_after_generate', 'two_pass',
     'base_steps', 'refine_steps', 'force_regenerate', 'preview', 'refine_from', 'continue_from', 'frames', 'first_frame_reference',
@@ -202,7 +203,7 @@ async function stillThere(api, draft) {
             result.assets = result.assets.flatMap(row => {
                 if (!row.cast?.id) return [row];
                 const card = cards.get(row.cast.id);
-                return card ? [{...row, cast: {id: card.id || row.cast.id, name: card.name, description: card.description || '',
+                return card ? [{...row, cast: {id: card.id || row.cast.id, name: card.name, ...cardWords(card),
                     ...(card.kind === 'setting' ? {setting: true} : card.kind === 'prop' ? {prop: true} : {})}}] : [];
             });
         }

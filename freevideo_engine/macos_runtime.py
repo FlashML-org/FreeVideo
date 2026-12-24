@@ -282,6 +282,8 @@ class Engine:
         self.manifest = json.loads((self.cache / 'manifest.json').read_text())
         self.model_folder = model_folder.find(self.cache, self.manifest)     # a LoRA folder holds only the adapter's factors
         manifest = self.manifest
+        from .base_model import check_request
+        check_request(manifest, mac=True)
         precision = manifest.get('precision')
         int8_compute = False
         if precision == 'int8':

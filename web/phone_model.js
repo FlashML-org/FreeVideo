@@ -6,10 +6,12 @@ const fillText = (text, values) => values ? String(text).replace(/\{(\w+)\}/g, (
 export const phoneText = (language = '') => String(language).toLowerCase().startsWith('zh') ? (en, zh, values) => fillText(zh, values) : (en, zh, values) => fillText(en, values);
 export const activeJob = job => ['running', 'cancelling'].includes(job.status);
 export const queuedJob = job => ['waiting', 'queued'].includes(job.status);
+// A job's time as FreeVideo sends it (2026-12-24T10:58:03Z), or in seconds; 0 when it has none.
+export const jobTime = value => (typeof value === 'number' ? value * 1000 : Date.parse(value)) || 0;
 export function jobGroups(jobs) {
     const rows = Object.values(jobs).filter(job => ['generate', 'assemble'].includes(job.kind));
-    return {running: rows.filter(activeJob), queued: rows.filter(queuedJob).sort((a, b) => (a.progress?.queue_position ?? Infinity) - (b.progress?.queue_position ?? Infinity) || a.created_at - b.created_at),
-        done: rows.filter(job => job.status === 'succeeded').sort((a, b) => b.finished_at - a.finished_at || b.created_at - a.created_at)};
+    return {running: rows.filter(activeJob), queued: rows.filter(queuedJob).sort((a, b) => (a.progress?.queue_position ?? Infinity) - (b.progress?.queue_position ?? Infinity) || jobTime(a.created_at) - jobTime(b.created_at)),
+        done: rows.filter(job => job.status === 'succeeded').sort((a, b) => jobTime(b.finished_at) - jobTime(a.finished_at) || jobTime(b.created_at) - jobTime(a.created_at))};
 }
 export function mergePhoneJobs(previous, chat, activity, snapshots = []) {
     const jobs = {...previous};
@@ -43,7 +45,7 @@ export function remainingWords(seconds, t) {
 export function mediaPath(value, kind = 'video') {
     if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) return '';
     const path = value.split('?')[0];
-    return (kind === 'video' ? path === '/freevideo/agent/chat/video' : path === '/view' || /^\/freevideo\/frame-preview\/[^/]+$/.test(path)) ? value : '';
+    return (kind === 'video' ? path === '/freevideo/agent/chat/video' : ['/view', '/freevideo/library/thumbnail'].includes(path) || /^\/freevideo\/frame-preview\/[^/]+$/.test(path)) ? value : '';
 }
 export const isIOS = navigator => /iPad|iPhone|iPod/.test(navigator.userAgent || '') || navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
 export async function saveVideo(job, {navigator: nav = globalThis.navigator, fetch: get = globalThis.fetch, download, File: FileType = globalThis.File} = {}) {

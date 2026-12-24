@@ -496,10 +496,17 @@ def _is_a_saying(clause):
 
 def subject_of(description):
     """One of SUBJECTS for a description: a person unless its words say it is something else (see the module and figure_of)."""
+    description = _close_up(description)
     kind = _person_or_animal(description)
     if kind == PERSON:
         return FIGURE if figure_of(description) else PERSON
     return FIGURE if _is_drawn(description) or _named(description) else kind   # a cartoon bear is no photograph of a bear
+
+
+def _close_up(description):
+    """The words with one plain space between them (a line's end stays one): every search below would try a long run of blanks
+    from each of them anew, and a name of two words copied from a web page may hold another kind of space."""
+    return re.sub(r'\s+', lambda run: '\n' if '\n' in run[0] else ' ', description or '')
 
 
 def _person_or_animal(description):
@@ -560,6 +567,7 @@ def chosen_subject(description, choice=None):
         raise ValueError('invalid_request')
     if choice == PERSON:
         return PERSON
+    description = _close_up(description)
     # A cartoon bear, a robot dog, "a cat, anime style" and a wooden fox are still drawn, not photographed.
     if subject_of(description) == FIGURE or cast_style_words.drawn(description, (_ANIMAL_RE, _BIRD_RE, _FISH_RE)):
         return FIGURE
@@ -568,7 +576,7 @@ def chosen_subject(description, choice=None):
 
 def animal_kind(description):
     """ANIMAL, BIRD, FISH or CREATURE for a description somebody said is an animal."""
-    text = _plain_words((description or '').strip())
+    text = _plain_words(_close_up(description).strip())
     # In Chinese what it is comes after what is said of it: "爱吃鱼的猫" is a cat.
     head = _ZH_HEAD.match(text)
     return (head and _named_kind(head.group(1))) or _named_kind(text) or CREATURE
@@ -829,7 +837,7 @@ def needs_everyday_clothes(description, choice=None):
     """Whether a person drawn from this description gets the sentence that dresses them: every description drawn as a
     person (animals included while their words are off) except one whose head is a robot, a snowman and the like. The
     sentence agrees with any clothes the description names, so they are not looked for."""
-    text = (description or '').strip()
+    text = _close_up(description).strip()
     return bool(text) and chosen_subject(text, choice) in (PERSON, FIGURE) and not _head_is_not_human(text)
 
 
@@ -882,7 +890,7 @@ _HUMAN_SHAPED = re.compile(r'雕像|石像|铜像|銅像|人偶|手办|手辦|�
 def figure_of(description):
     """MACHINE, THING or DRAWN when a description is about neither a person nor a real animal, else None. Asked after the animals. A doubt is
     None: what is drawn then is what the card had before."""
-    text = (description or '').strip()
+    text = _close_up(description).strip()
     pieces = [piece.strip() for piece in _PIECE.split(text) if piece.strip()]
     if not pieces or _AGE.search(text):
         return None
@@ -1004,7 +1012,8 @@ _FLOATS = re.compile(r'悬浮|懸浮|漂浮|(?<!\w)(?:hovering|floating)(?!\w)',
 
 def build_of(description):
     """'animal' for a machine built like one, 'wheels' for a figure that moves on something else than legs, else None."""
-    pieces = [piece.strip() for piece in _PIECE.split(description or '') if piece.strip()] or ['']
+    description = _close_up(description)
+    pieces = [piece.strip() for piece in _PIECE.split(description) if piece.strip()] or ['']
     own = pieces[0]   # what it is itself: not what stands beside it, or floats round it ("红色机甲，背后悬浮着六把光剑")
     cut = None if _CJK.search(own) else _CUT.search(own)
     own = own[:cut.start()] if cut else own
@@ -1016,5 +1025,6 @@ def build_of(description):
 
 def may_look_human(description):
     """Whether a figure may come out looking like a person, so its words also say what to wear."""
+    description = _close_up(description)
     return (figure_of(description) == DRAWN or bool(_LIKE_A_PERSON.search(description) or _HAIR.search(description))
             or bool(_HUMAN_SHAPED.search(description)) and not _head_is_not_human(description))

@@ -30,6 +30,7 @@ from .editor_text import is_text_track, has_text_data, validate_text_project, pa
 from . import editor_export_options
 from .keep_awake import awake_for
 from .audio_loudness import Limiter
+from .windows_ux import reveal_file
 from .editor_speed import validate_clip, changed as speed_changed, audio_changed, independent_join, VideoReader, AudioReader
 from .editor_audio import (clip_fields, track_fields, clip_audible, track_audible, crossfade_reads, apply_track_audio,
                            duck_ranges, duck_gain, duck_sources)
@@ -1238,23 +1239,6 @@ def export_file(root, work):
     except (OSError, ValueError, ExportError):
         pass
     return video
-
-
-def reveal_file(path):
-    """Show `path` selected in this computer's file manager (Windows), or its folder elsewhere; False when that cannot
-    be done."""
-    from .system import windows
-    if not windows():
-        from .windows_ux import open_folder
-        return open_folder(Path(path).parent)
-    import subprocess
-    try:
-        # Windows' names cannot hold a quote, so the path needs no escaping inside one.
-        subprocess.Popen(f'explorer.exe /select,"{Path(path)}"', stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    except OSError:
-        return False
-    return True
 
 
 class ExportQueue:

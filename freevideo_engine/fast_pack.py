@@ -296,7 +296,8 @@ def install(root, progress=None, check=None, *, engine_root=None, spec=None):
     root = io_path(root)
     try:
         lock_root = Path(engine_root) if engine_root is not None else data_root()
-        with runtime_lock(lock_root / 'fast-pack-download.lock', inherit=False):
+        # A moment's wait: one let go just now can still be held by a program that was starting then (fork to exec).
+        with runtime_lock(lock_root / 'fast-pack-download.lock', inherit=False, wait_seconds=2):
             ledger = _ledger(root, spec, retain=True)
             todo = []
             for row in rows(spec):

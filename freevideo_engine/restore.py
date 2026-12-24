@@ -16,6 +16,7 @@ import re
 import struct
 import zlib
 
+from . import request_paths
 from .agent import spec_comfy
 from .agent.spec import SpecError
 
@@ -319,7 +320,7 @@ def _malformed(error, source):
 
 def inside(root, relative):
     """The real path of `relative` under `root`, or None when it leaves it (.., an absolute path, a link outward)."""
-    if not isinstance(relative, str) or not relative or '\x00' in relative:
+    if not request_paths.relative(relative):    # before resolve(), which asks the disk
         return None
     root = Path(root).resolve()
     path = (root / relative).resolve()

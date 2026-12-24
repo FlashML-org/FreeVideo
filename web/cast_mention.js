@@ -64,7 +64,7 @@ export function castInRows(rows) {
         if (!enabled(row) || !row.cast?.id || row.role !== 'reference' || !IMAGE.test(row.file || '')) return;
         const name = row.cast.name || '';
         // `handle` is what the text says after the @: the name, or "name (2)" when another present character has the same name.
-        const person = people.get(row.cast.id) || {id: row.cast.id, name, handle: row.cast.handle || name, description: row.cast.description || '', setting: row.cast.setting === true, prop: row.cast.prop === true, rows: []};
+        const person = people.get(row.cast.id) || {id: row.cast.id, name, handle: row.cast.handle || name, description: row.cast.description || '', ...(typeof row.cast.heard === 'string' ? {heard: row.cast.heard} : {}), setting: row.cast.setting === true, prop: row.cast.prop === true, rows: []};
         person.rows.push(index); people.set(row.cast.id, person);
     });
     // A card's voice rides along as one more reference row; it belongs to a person whose pictures are present.
@@ -150,7 +150,8 @@ export function expandCast(text, rows, {active = true, continued = false} = {}) 
             const last = ranges[ranges.length - 1];
             if (last && number === last[1] + 1) last[1] = number; else ranges.push([number, number]);
         }
-        return {name: person.name, handle: person.handle ?? person.name, description: person.description, pictures: ranges, audio: sounds.get(person.voice) ?? null};
+        const audio = sounds.get(person.voice) ?? null;
+        return {name: person.name, handle: person.handle ?? person.name, description: audio ? person.heard ?? person.description : person.description, pictures: ranges, audio};
     });
     const definitions = [...(subjects.length ? [subjectDefinitions(subjects)] : []), ...places, ...objects].join(' ');
     return {text: definitions + '\n\n' + result, subjects};
@@ -226,13 +227,20 @@ export function mentionHandle(rows, card, pending = new Map()) {
     return handle;
 }
 
+// What a prompt says of the card beside its pictures (reference_words.py; the server sends it as `told` once that is in use),
+// and beside its voice as well when that says less.
+export function cardWords(card) {
+    const {shown, heard} = card.told || {};
+    return {description: shown ?? (card.description || ''), ...(heard === undefined || heard === shown ? {} : {heard})};
+}
+
 // The media list with the character's pictures appended together, so one range of picture numbers covers them, and
 // then the card's voice clip, which the definitions name as the person's <Audio N> (agent/drama.py cast_references).
 export function withCharacter(rows, card, typed = '') {
     const list = Array.isArray(rows) ? rows.map(row => ({...row})) : [];
     if (castInRows(list).some(person => person.id === card.id)) return list;
     const handle = typed || mentionHandle(list, card);
-    const cast = {id: card.id, name: card.name, description: card.description || '', ...(card.kind === 'setting' ? {setting: true} : card.kind === 'prop' ? {prop: true} : {}), ...(handle === card.name ? {} : {handle})};
+    const cast = {id: card.id, name: card.name, ...cardWords(card), ...(card.kind === 'setting' ? {setting: true} : card.kind === 'prop' ? {prop: true} : {}), ...(handle === card.name ? {} : {handle})};
     const clip = voiceClip(card), heard = cardVoices(list) < MAX_VOICES;
     const pictures = cardPictures(card).slice(0, card.kind === 'prop' ? 1 : undefined).map(file => ({file, role: 'reference', enabled: true, cast}));
     const voice = pictures.length && clip ? [{file: clip, role: 'reference', enabled: heard, cast}] : [];

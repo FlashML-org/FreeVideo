@@ -63,6 +63,25 @@ export const withFastLevel = (levels, offer, unavailable = '') => {
     if (macLevels.has(levels)) macLevels.add(listed);
     return listed;
 };
+// The set in use on the launcher's acceleration page (a grid's `acceleration`: {at, name, original, request}). One whose steps
+// are a level's is that level; any other is one more level at the end, named by the person.
+export const setLevelOf = (levels, chosen) => {
+    const r = chosen?.request;
+    if (!r || !Number.isInteger(r.base_steps)) return null;
+    if (r.fast_mode && r.fast_mode !== 'none') return levels.find(tier => tier.fast) ?? null;
+    const row = {steps: r.base_steps, twoPass: r.two_pass === true, refine: r.refine_steps, stepCache: stepCacheOf(r.step_cache),
+        upscale: r.two_pass === true ? upscaleOf(r.upscale_factor) : 2};
+    return levels.find(tier => !tier.fast && tier.steps === row.steps && tier.twoPass === row.twoPass && tier.stepCache === row.stepCache
+        && tier.upscale === row.upscale && (!row.twoPass || row.refine === (tier.refine ?? 3)))
+        ?? Object.freeze({name: 'Set', zh: '', chosen: true, at: chosen.at, label: chosen.name || '', original: chosen.original === true, ...row});
+};
+export const withSetLevel = (levels, chosen) => {
+    const tier = setLevelOf(levels, chosen);
+    if (!tier?.chosen || levels.includes(tier)) return levels;
+    const listed = frozen([...levels, tier]);
+    if (macLevels.has(levels)) macLevels.add(listed);
+    return listed;
+};
 export const SAMPLING_EFFORTS_MAC = frozen(SAMPLING_EFFORTS);
 macLevels.add(SAMPLING_EFFORTS_MAC);
 // Earlier Max sampled 20 plain steps, on every platform.
@@ -106,7 +125,7 @@ export function effortsFrom(grid) {
 // two-pass levels apart (a single pass has none).
 export function effortFor(steps, twoPass, refine, stepCache = null, levels = SAMPLING_EFFORTS, upscale = 2) {
     const cache = stepCacheOf(stepCache), factor = twoPass ? upscaleOf(upscale) : 2;
-    return levels.find(tier => !tier.fast && tier.steps === steps && tier.twoPass === twoPass && (!twoPass || refine === 3)
+    return levels.find(tier => !tier.fast && tier.steps === steps && tier.twoPass === twoPass && (!twoPass || refine === (tier.refine ?? 3))
         && tier.stepCache === cache && tier.upscale === factor)
         || legacyMaxEffort(steps, twoPass, cache, levels)
         || (macLevels.has(levels) ? legacyMacEffort(steps, twoPass, cache, levels) : undefined);

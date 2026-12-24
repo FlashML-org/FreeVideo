@@ -66,11 +66,12 @@ def _ask_version(old, new, write):
         words = write(lambda en, cn: (cn if zh else en).format(old=old, new=new))
 
         class Older(QObject):
-            result = ('cancel', False)
+            result = None
 
             @Slot(str, bool)
             def answer(self, choice, remember):
-                Older.result = (choice, bool(remember))
+                # The first answer counts: the dialog and the window say "cancel" as they close after a key was pressed.
+                Older.result = Older.result or (choice, bool(remember))
                 QApplication.instance().quit()
         app = QApplication.instance() or QApplication([sys.argv[0]])
         older = Older()
@@ -85,7 +86,7 @@ def _ask_version(old, new, write):
             return None, False
         app.exec()
         engine.deleteLater()
-        return Older.result
+        return Older.result or ('cancel', False)
     except Exception:  # noqa: BLE001 - the question never keeps the app from starting
         return None, False
 
@@ -186,11 +187,117 @@ def wait_until_gone(name, seconds=WAIT_FOR_REPLACED_LAUNCHER):
         time.sleep(0.5)
 
 
+SILENT_LAUNCHER = 15
+BUSY = 'busy'           # truthy, as a window that is there
+BESIDE = '-beside'      # what a launcher adds to its name when the one that has the name never answers
+BESIDE_OPENS = 60       # seconds the launcher that opens beside it may take to its window, before another start goes ahead
+_beside_place = []      # the lock of the launcher that opened beside, held as long as it runs
+
+
+def _give_foreground():
+    """This start holds the foreground right from the click; hand it over, so the window shown comes to the front instead of
+    only flashing on the taskbar."""
+    if sys.platform == 'win32':
+        try:
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)  # ASFW_ANY
+        except (AttributeError, OSError):
+            pass
+
+
+def _ask_to_show(name):
+    """What the launcher on this name says to being asked to show its window: b'busy' for no answer, None when none is there."""
+    try:
+        from PySide6.QtNetwork import QLocalSocket
+    except ImportError:
+        return None
+    socket = QLocalSocket()
+    socket.connectToServer(name)
+    if not socket.waitForConnected(500):
+        # Windows keeps a few connections ready; those a stuck launcher never takes back run out, and it is still there.
+        # Elsewhere a refusal is the file of one that was killed: nobody listens on it any more, and this start replaces it.
+        kinds = QLocalSocket.LocalSocketError
+        gone = (kinds.ServerNotFoundError,) if sys.platform == 'win32' else (kinds.ServerNotFoundError, kinds.ConnectionRefusedError)
+        return None if socket.error() in gone else b'busy'
+    _give_foreground()
+    socket.write(b'show')
+    socket.waitForBytesWritten(500)
+    reply = bytes(socket.readAll()) if socket.waitForReadyRead(2000) else b'busy'
+    socket.abort()
+    return reply
+
+
+def _take_beside(keep):
+    """Whether no other start has the place beside the stuck launcher; with `keep` it is this one's from now on. It is taken
+    before the window is made, which takes seconds, so of two starts that waited only one opens."""
+    from .desktop_runtime import launcher_root
+    from .locking import runtime_lock
+    path = io_path(launcher_root()) / 'beside.lock'
+    if not keep and not path.is_file():
+        return True
+    lock = runtime_lock(path, inherit=False)
+    try:
+        lock.__enter__()
+    except BlockingIOError:
+        return False
+    except OSError as error:
+        from .launcher_session import log_error
+        log_error('The launcher folder takes no lock (%s); opening without one.' % error)
+        return True
+    if keep:
+        _beside_place.append(lock)
+    else:
+        lock.__exit__(None, None, None)
+    return True
+
+
+def own_name(name, replacing=False):
+    """The name this start answers later ones on, or None when a window that is already open was shown instead.
+
+    One that is only busy answers within moments. One whose window is stuck never does, and would keep every other start
+    from opening, that of the version which repairs it included: this start opens beside it, under a name of its own that
+    later starts ask as well. No program is ended, a video may be made in it; what both could write has a lock."""
+    # The launcher an update replaces may be the one beside; then the stuck one is not waited for (it does not end).
+    shown = hand_to_running_instance(name, replacing=replacing and _take_beside(keep=False))
+    if shown is True:
+        return None
+    stuck, started = bool(shown), time.monotonic()
+    if not stuck:       # none is there, or a stuck one on Windows that takes no further connection: only this tells them apart
+        reply = _ask_to_show(name)
+        if reply == b'ok':
+            return None
+        stuck = reply == b'busy'
+    while True:
+        waited = time.monotonic() - started
+        late = waited >= SILENT_LAUNCHER + BESIDE_OPENS
+        # The place first, then the question: one that had it and answers has its window; one that has it and does not
+        # answer yet is making it.
+        free = (not stuck or waited >= SILENT_LAUNCHER) and (_take_beside(keep=stuck) or late)
+        if _ask_to_show(name + BESIDE) == b'ok':
+            return None
+        if free:
+            break
+        time.sleep(.5)
+        if stuck:
+            reply = _ask_to_show(name)
+            if reply == b'ok':
+                return None
+            stuck = reply == b'busy'
+    if not stuck:
+        return name
+    from . import engine_binding
+    from .launcher_session import log_error
+    engine_binding.beside_another = True
+    log_error('The launcher that is open did not answer for %d seconds; starting beside it.' % waited)
+    return name + BESIDE
+
+
 def hand_to_running_instance(name, replacing=False):
-    """Ask a launcher already running for this installation to show its window; True once it is there.
+    """Ask a launcher already running for this installation to show its window; True once it is there, BUSY when one is
+    there and does not answer.
 
     A launcher that is closing says so, so a start during an update hand-over still opens its window.
-    One that accepts the connection but is too busy to answer is still running: it keeps its window.
+    One that accepts the connection but is too busy to answer is still running (own_name asks it again for a while).
     The exception is the start an update hands over to (replacing): the launcher it replaces stops its engine
     while it closes, which can take longer than the answer is waited for, so this start waits for it to end, and
     goes ahead when it has not ended after a minute and a half."""
@@ -202,14 +309,7 @@ def hand_to_running_instance(name, replacing=False):
     socket.connectToServer(name)
     if not socket.waitForConnected(500):
         return False
-    if sys.platform == 'win32':
-        # This start holds the foreground right from the click; hand it over, so the window shown
-        # comes to the front instead of only flashing on the taskbar.
-        try:
-            import ctypes
-            ctypes.windll.user32.AllowSetForegroundWindow(-1)  # ASFW_ANY
-        except (AttributeError, OSError):
-            pass
+    _give_foreground()
     socket.write(b'show')
     socket.waitForBytesWritten(500)
     reply = bytes(socket.readAll()) if socket.waitForReadyRead(5000) else b'busy'
@@ -222,7 +322,7 @@ def hand_to_running_instance(name, replacing=False):
             log_error('The launcher this update replaces still accepted connections after %d seconds without answering; '
                       'starting anyway.' % WAIT_FOR_REPLACED_LAUNCHER)
         return False
-    return reply in (b'ok', b'busy')
+    return BUSY if reply == b'busy' else reply == b'ok'
 
 
 def serve_instance(app, session, bridge, name):
@@ -312,6 +412,7 @@ def create_ui(session, *, show=True, instance=None):
             self.attended = session.attention
             self.tray = None
             self.menu = None
+            self.acceleration = None
             self.value = session.snapshot()
             self.lite = bool(system_light)
             self.download_value = session.downloads_view()
@@ -330,6 +431,12 @@ def create_ui(session, *, show=True, instance=None):
         @Property('QVariantMap', notify=downloadsChanged)
         def downloadList(self):
             return self.download_value
+
+        # The acceleration page. The same switch says whether a set chosen there is followed at all.
+        @Property(bool, constant=True)
+        def accelShown(self):
+            from .accel_use import shown
+            return shown()
 
         @Property(str, notify=fontsChanged)
         def fontFamily(self):
@@ -705,6 +812,23 @@ def create_ui(session, *, show=True, instance=None):
             self.invoke(QDesktopServices.openUrl, QUrl.fromLocalFile(str(folder.resolve())))
 
         @Slot()
+        def openShortcutTarget(self):
+            """FreeVideo's program, selected in its folder: the desktop and the Start menu have no entry for it."""
+            from .windows_ux import reveal_file
+            target = (session.controller.state.get('shortcut') or {}).get('target')
+            if not target or not Path(target).is_file() or not reveal_file(target):
+                session.action_notice = 'folder_open_failed'
+            self.refresh()
+
+        @Slot()
+        def openWindowsSecurity(self):
+            """Controlled folder access in Windows Security, else its first page; where neither opens, the key goes."""
+            from .windows_ux import open_security
+            if not open_security():
+                session.controller.state = dict(session.controller.state, shortcut=dict(session.controller.state.get('shortcut') or {}, no_security=True))
+            self.refresh()
+
+        @Slot()
         def openUpdateFolder(self):
             """The folder of a downloaded launcher Windows did not let start, so the user can start it there."""
             from PySide6.QtGui import QDesktopServices
@@ -840,6 +964,8 @@ def create_ui(session, *, show=True, instance=None):
             self.timer.stop()
             if self.tray is not None:
                 self.tray.hide()
+            if self.acceleration is not None:
+                self.acceleration.end()
             session.close()
 
         def show_window(self):
@@ -899,6 +1025,9 @@ def create_ui(session, *, show=True, instance=None):
     engine.rootContext().setContextProperty('runtimeLinks', runtime_links())
     engine.rootContext().setContextProperty('theme', theme(bridge.lite))
     engine.rootContext().setContextProperty('multimedia', multimedia_available())
+    from .launcher_accel import create as acceleration
+    bridge.acceleration = acceleration(bridge, session.engine_root, making=session.generating)       # does nothing until a page opens it
+    engine.rootContext().setContextProperty('accel', bridge.acceleration)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).parent / 'launcher/Main.qml')))
     if not engine.rootObjects():
         bridge.timer.stop()
@@ -1139,8 +1268,8 @@ def main(session=None):
         from .windows_ux import taskbar_identity
         taskbar_identity()
         QApplication.instance() or QApplication([sys.argv[0]])
-        instance = instance_name()
-        if hand_to_running_instance(instance, replacing=bool(identity and handed_over(identity, launcher_root()))):
+        instance = own_name(instance_name(), replacing=bool(identity and handed_over(identity, launcher_root())))
+        if instance is None:
             return
     from .launcher_session import Session
     from .launcher_settings import Store

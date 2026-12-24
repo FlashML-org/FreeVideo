@@ -412,7 +412,8 @@ def generate(request, resident=None):
             engine, reused = resident.engine(request, factory) if resident is not None else (factory(), False)
             if reused:
                 from .pass_configuration import configuration
-                retarget.enter_context(configuration(engine, options))
+                # A request that names no sparse attention has none, whatever the engine was loaded with.
+                retarget.enter_context(configuration(engine, {'sparse_attention': None, **options}))
             loaded_seconds = time.perf_counter() - tick
             load_read_end = _Counters.process_counters().get('read_bytes')
             load_read_bytes = (load_read_end - load_read_start) if all(isinstance(v, (int, float)) for v in (load_read_start, load_read_end)) else None

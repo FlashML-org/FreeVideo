@@ -1,1 +1,0 @@
-import{pf as e,qd as t}from"./opening-CFfdiXbn.js";var n=t;function r(t,r,i=n){e()?r():(t(),setTimeout(r,i))}export{r as t};

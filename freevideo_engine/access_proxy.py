@@ -25,6 +25,7 @@ from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, TCPConnector, 
 from yarl import URL
 from . import device_pages, lan_addresses, lan_password, proxy_identity, shared_file
 from .origin_scheme import effective_scheme
+from .request_paths import INPUT_FOLDERS
 from .lan_auth import PasswordAuth, DEVICE_COOKIE, REMEMBER_SECONDS, LOGIN_DELAY
 
 PHONE_WEB = Path(__file__).resolve().parents[1] / 'web'
@@ -206,11 +207,6 @@ def inject_proof(html):
 # Hop-by-hop headers belong to one connection; Content-Length follows the body actually sent.
 HOP_BY_HOP = frozenset(('connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
                         'te', 'trailer', 'transfer-encoding', 'upgrade', 'content-length'))
-
-
-# Through this proxy a device on the network reads ComfyUI's input folder only in FreeVideo's own folders: the
-# input folder itself and any other folder there may hold the user's own pictures.
-INPUT_FOLDERS = ('freevideo', 'freevideo-image', 'freevideo-image-ref', 'freevideo-draft')
 
 
 def on_phone(request):

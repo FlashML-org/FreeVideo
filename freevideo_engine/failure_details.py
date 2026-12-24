@@ -41,6 +41,10 @@ IMAGE_PACK_FAILURES = {
     'offline': ('The network is unavailable; the image model could not be downloaded.', '网络不通，无法下载图像模型。'),
     'source_failed': ('The image model could not be downloaded completely. The part already downloaded is kept. Please try again.',
                       '图像模型未能下载完成。已下载的部分会保留，请重试。'),
+    'disk_failed': ('The disk that holds the models reported an error, so the download stopped. Check that the disk is connected, or keep the models on another disk, then try again.',
+                    '存放模型的磁盘读写出错，下载已停下。请检查磁盘是否接好，或换一个磁盘存放模型，然后重试。'),
+    'disk_away': ('The disk or network location that holds the models cannot be reached, so the download stopped. Connect it, then try again. The part already downloaded is kept.',
+                  '找不到存放模型的磁盘或网络位置，下载已停下。请接好后重试，已下载的部分会保留。'),
     'integrity_failed': ('The image model files are incomplete or damaged. Repair them in the launcher.', '图像模型文件不完整或已损坏，请在启动器里修复。'),
     'write_failed': ('The image model files are in use or cannot be written or deleted. Close programs that may be using them (for example an antivirus scan), check that the model folder can be written to, then try again.',
                      '图像模型文件被占用，或无法写入／删除。请关闭可能正在使用它们的程序（例如杀毒软件扫描），确认模型文件夹可以写入，然后重试。'),
@@ -100,6 +104,31 @@ def _busy_reason(error):
     return 'busy'
 
 
+# Windows' numbers for a disk that reports errors (data error, device error, a damaged file system, a device that is gone) and
+# for a place that cannot be reached (a network folder, a drive that is not ready). DISK_DROPS are the ones often over in a
+# moment: a download tries again by itself first (image_pack._transfer). The others are not written to again and again.
+# 64 and 121 are also what Windows says of an internet connection: only errors of files may be asked about here.
+DISK_FAILED = (23, 433, 1117, 1167, 1392)
+DISK_AWAY = (21, 53, 55, 59, 64, 67, 121)
+DISK_DROPS = (55, 59, 64, 121, 433, 1167)
+
+
+def disk_code(error):
+    """'disk_failed' or 'disk_away' for an OSError that says so, else None."""
+    number = getattr(error, 'winerror', None)
+    if number in DISK_FAILED or error.errno == errno.EIO:
+        return 'disk_failed'
+    if number in DISK_AWAY:
+        return 'disk_away'
+    # A folder on a drive that is not there is only "not found": what says more is that the drive itself is missing.
+    if isinstance(error, FileNotFoundError) and isinstance(error.filename, str):
+        from .long_paths import plain
+        drive = os.path.splitdrive(plain(error.filename))[0]
+        if drive and not os.path.exists(drive + os.sep):
+            return 'disk_away'
+    return None
+
+
 def image_pack_error_code(error):
     """Keep specific pack reasons and OS causes through wrapper exceptions."""
     seen = set()
@@ -113,8 +142,13 @@ def image_pack_error_code(error):
         if isinstance(error, OSError):
             if error.errno in (errno.ENOSPC, getattr(errno, 'EDQUOT', errno.ENOSPC)) or getattr(error, 'winerror', None) == 112:
                 return 'disk_space'
+            from . import windows_blocked
+            disk = disk_code(error)
+            if disk:
+                return disk
             if (isinstance(error, PermissionError) or error.errno in (errno.EACCES, errno.EPERM, errno.EROFS, errno.EBUSY, errno.ETXTBSY)
-                    or getattr(error, 'winerror', None) in (5, 32, 33)):
+                    or getattr(error, 'winerror', None) in (33, *windows_blocked.REASONS)
+                    or windows_blocked.refuses_new(error)):
                 return 'write_failed'
             if isinstance(error, BlockingIOError):
                 return _busy_reason(error)
@@ -246,6 +280,10 @@ def image_pack_write_details(error, folders=()):
         value['winerror'] = winerror    # Windows' own code; the errno Python maps it to says less (5 and 32 are both EACCES)
     elif answer is not None and answer.errno in errno.errorcode:
         value['errno'] = errno.errorcode[answer.errno]
+    if answer is not None:
+        from . import windows_blocked
+        if windows_blocked.refuses_new(answer):
+            value['refused'] = True     # said as "not found", though the folder is there
     if type(curl) is int:
         value['curl'] = curl
     if kept_new:
@@ -273,6 +311,8 @@ def _write_answer_kind(write):
     from . import windows_blocked
     if write.get('winerror') in windows_blocked.REASONS:
         return windows_blocked.REASONS[write['winerror']]
+    if write.get('refused') is True:
+        return 'denied'
     return IMAGE_PACK_WRITE_ERRNOS.get(write.get('errno'))
 
 

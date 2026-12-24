@@ -9,6 +9,7 @@ import re
 from ..chain_plan import MAX_SECONDS
 from ..music_request import asks_for_no_music, writes_own_music
 from . import names
+from .. import reference_words
 from ..timed_prompt import language  # the tag timed lines get, so both paths agree
 
 BASE_FIELDS = ('integrated_multimodal_description', 'overall_soundscape', 'non_diegetic_music')
@@ -149,8 +150,13 @@ Dialogue belongs only in the first section, not in the sound sections.
         rule += ('The scene has fixed times. Keep every "At MM:SS.mmm" sentence and every [Shot n] At MM:SS.mmm cut '
                  'exactly as given, in the same order and at the same time; add the picture, camera and sound around them.\n')
     if value['mode'] == 'ref2va':
-        rule += """subject_definitions: Name each visible subject literally <Subject 1>, <Subject 2>, etc.,
+        rule += ("""subject_definitions: Name each visible subject literally <Subject 1>, <Subject 2>, etc.,
+with its source <Picture N> or <Video N>, and in two or three words which one it is there ("the woman", "the red car").
+The picture shows how it looks: say nothing anywhere of its face, hair, age, build or clothes, except what the user's own
+words say or change. Preserve the supplied numbering.
+""" if reference_words.REFERENCE_WINS else """subject_definitions: Name each visible subject literally <Subject 1>, <Subject 2>, etc.,
 with its appearance and source <Picture N> or <Video N>. Preserve the supplied numbering.
+""") + """\
 A video is shown as one still frame.
 summary: [reference generation] State what happens in the requested video.
 retention_analysis: Mark each subject fully_preserved, partially_preserved, attribute_transfer,

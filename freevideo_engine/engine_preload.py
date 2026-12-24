@@ -2,14 +2,15 @@
 
 Every warm-up (the start of the app, a return after a release, the creation panel) put only the text encoder back on
 the card: the first video after any of them still loaded the video model itself. Now the settings that decide whether
-a loaded video model can serve a request (``ModelBank.engine_parts``: the model pack and LoRAs, the size and length,
-the execution options the planner chose) are kept from the last successful video, and the warm-up loads the video
-model with them into the resident worker, before the encoder when a video was used last and after it otherwise:
+a loaded video model can serve a request (``ModelBank.engine_parts``: the model pack and the execution options the
+planner chose; the size and length for the fastest mode) are kept from the last successful video, and the warm-up
+loads the video model with them into the resident worker, before the encoder when a video was used last and after it otherwise:
 
 - only into room that is free: the card holds the model beside everything on it now, and host memory holds the
   weights it keeps there beside the next encoder's start, as after a video (``ModelBank.settle``); nothing else is
   released for it;
-- a next video with the same settings uses it (a hit); one with other settings loads its own, as before (a miss);
+- a next video with the same settings, in any size or length, uses it (a hit); one with other settings loads
+  its own, as before (a miss);
 - a video or a picture that starts stops a preload under way, as it stops the encoder's placement.
 
 Each preload, hit and miss is logged and kept in the worker's status (``preloads``) with what differed.

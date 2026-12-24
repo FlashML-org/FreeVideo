@@ -5,7 +5,7 @@ annotated-doc==0.0.5
 antlr4-python3-runtime==4.9.3
 anyio==4.15.1
 av==18.1.1
-certifi==2026.7.22
+certifi==2026.11.20
 cffi==2.1.1
 cryptography==50.0.1
 charset-normalizer==3.5.1
@@ -35,7 +35,7 @@ numpy==2.5.2
 omegaconf==2.3.1
 packaging==26.3
 peft==0.20.0
-pillow==12.3.0
+pillow==13.0.0
 pip==26.2.1
 psutil==7.2.2
 pygments==2.21.0
@@ -59,7 +59,7 @@ trampoline==0.1.2
 transformers==5.15.0
 typer==0.27.2
 typing-extensions==4.16.0
-urllib3==2.7.0
+urllib3==2.8.0
 wheel==0.48.0
 zipp==4.1.0
 triton-windows==3.7.1.post27

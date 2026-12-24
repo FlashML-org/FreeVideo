@@ -11,6 +11,7 @@ import json
 import ipaddress
 import os
 from pathlib import Path
+import secrets
 import socket
 import threading
 import time
@@ -303,10 +304,10 @@ class Client:
     def resume(self, identity, *, ref=None):
         return one_job(self.post('/jobs/%s/resume' % identity, {'ref': ref} if ref else {}))
 
-    def asset(self, identity, target, *, thumbnail=False):
-        """Retrieve a library file through authenticated HTTP only."""
+    def asset(self, identity, target, *, thumbnail=False, overwrite=False):
+        """Retrieve a library file through authenticated HTTP only. A file already at `target` stays unless `overwrite`."""
         path = '/freevideo/agent/v1/library/%s/%s' % (identity, 'thumbnail' if thumbnail else 'file')
-        return self.download({'url': path}, target)
+        return self.download({'url': path}, target, overwrite=overwrite)
 
     def upload(self, path, *, stage=None):
         """Read on the client computer and upload content; never send a local path.
@@ -387,20 +388,28 @@ class Client:
     def queue(self):
         return self.get('/queue')
 
-    def download(self, view, target):
-        """Save a result file (a job result's video/view dict) somewhere else."""
+    def download(self, view, target, *, overwrite=False):
+        """Save a result file (a job result's video/view dict) somewhere else. A file already at `target` stays unless
+        `overwrite`; it is then replaced only once the new one is whole."""
         target = Path(target)
+        if not overwrite and os.path.lexists(target):
+            raise self._name_taken()
         if self.token is None:
             raise ApiError(0, 'no_token', 'The local token is unavailable.')
         request = urllib.request.Request(self.relative_url(view['url']), headers={
             'Authorization': 'Bearer ' + (self.token or ''), 'X-FreeVideo-Client': self.name})
+        partial = target.with_name('.freevideo-%s.part' % secrets.token_hex(8))
         try:
-            with self.opener.open(request, timeout=600) as response, target.open('wb') as stream:
+            with self.opener.open(request, timeout=600) as response, partial.open('xb') as stream:
                 while True:
                     chunk = response.read(1 << 20)
                     if not chunk:
                         break
                     stream.write(chunk)
+                left = response.length      # a connection cut off reads as an ordinary end
+            if isinstance(left, int) and left > 0:
+                raise urllib.error.URLError('incomplete')
+            self._put(partial, target, overwrite)
         except urllib.error.HTTPError as error:
             try:
                 problem = json.loads(error.read()).get('error') or {}
@@ -413,4 +422,26 @@ class Client:
         except urllib.error.URLError:
             raise ApiError(0, 'unreachable', 'The FreeVideo server could not be reached.',
                            dict(details=[], next='Start FreeVideo, then retry the asset download.', retryable=True)) from None
+        finally:
+            partial.unlink(missing_ok=True)
         return target
+
+    @staticmethod
+    def _name_taken():
+        return ApiError(409, 'conflict', 'There is already a file at this path; it was left as it is.', dict(
+            details=[], next='Choose another name, or set overwrite (--overwrite on the command line) to replace the file.',
+            retryable=False))
+
+    def _put(self, partial, target, overwrite):
+        """Give the whole file its name; without `overwrite`, never over one made meanwhile."""
+        if overwrite:
+            os.replace(partial, target)
+            return
+        try:
+            os.link(partial, target)
+        except FileExistsError:
+            raise self._name_taken() from None
+        except OSError:     # a disk without links
+            if os.path.lexists(target):
+                raise self._name_taken() from None
+            os.rename(partial, target)

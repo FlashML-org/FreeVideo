@@ -82,10 +82,12 @@ def libraries_through_the_view():
 
 
 def start_process():
-    """For the package's import: a process started from a runtime's short folder accepts its real paths."""
-    if is_windows() and os.environ.get(VIEW_ENV):
+    """For the package's import: every process accepts deep paths, for a model folder may be deeper than the engine and what
+    one process downloads there another must find; one started from a runtime's short folder loads libraries through it."""
+    if is_windows():
         long_path_process()
-        libraries_through_the_view()
+        if os.environ.get(VIEW_ENV):
+            libraries_through_the_view()
 
 
 def plain(path, *, windows=None):
@@ -390,9 +392,9 @@ MEDIA_BEFORE_SENTENCE = re.compile(
     r'(?= (?:has no (?:video|audio) stream|contains no frames|is not an? (?:image|video|audio) file)\b)', re.M)
 # The upload's refusal of a file type (web/media_upload.js), in every language the page has: the name is the person's
 # whatever its type, which stays.
-_REFUSED_LEAD = (r'FreeVideo (?:cannot use \\?"|kann „|no puede usar \\?"|ne peut pas utiliser «\s?|tidak dapat menggunakan “|'
-                 r'не может использовать «|не може використати «|“)|O FreeVideo não pode usar \\?"|无法使用“|無法使用「')
-_REFUSED_END = (r'\\?": (?:this file type|este tipo)|“ nicht verwenden|\s?»\s?: ce type|”: jenis|»: (?:этот|цей) тип|'
+_REFUSED_LEAD = (r'FreeVideo (?:cannot use \\?"|kann „|no puede usar (?:\\?"|“)|ne peut pas utiliser «\s?|tidak dapat menggunakan “|'
+                 r'не может использовать «|не може використати «|“)|O FreeVideo não pode usar (?:\\?"|“)|无法使用“|無法使用「')
+_REFUSED_END = (r'(?:\\?"|”): (?:this file type|este tipo)|“ nicht verwenden|\s?»\s?: ce type|”: jenis|»: (?:этот|цей) тип|'
                 r'” dosyasını|”：不支持|」：不支援')
 MEDIA_REFUSED = re.compile('(?P<lead>' + _REFUSED_LEAD + r')(?P<name>[^\n]{1,300}?)(?=' + _REFUSED_END + ')')
 

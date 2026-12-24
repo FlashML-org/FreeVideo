@@ -47,11 +47,12 @@ def modulation(engine, schedule):
         return
     sigmas(schedule)
     import torch
-    from .adaln import CachedModulation, ScheduleCursor, TableCache
+    from .adaln import CachedModulation, ScheduleCursor, StepModulation, TableCache
     from .adaln_assets import restore_projections
     model = getattr(engine, 'transformer', None) or engine.model
     backend = getattr(engine, 'device_backend', None) or engine.backend
     device = backend.device
+    modulation_type = StepModulation if torch.device(device).type == 'cuda' else CachedModulation
     previous_cursor = engine.cursor
     # Uncached modulation evaluates the same exact clocks directly.
     if previous_cursor is None:
@@ -93,7 +94,7 @@ def modulation(engine, schedule):
                     del projection, state
                 else:
                     hits += 1
-                block.adaln_proj = CachedModulation(values, cursor).to(device)
+                block.adaln_proj = modulation_type(values, cursor).to(device)
                 del values
             del embeddings
         if not fetch and cache.placeholders:

@@ -1,5 +1,6 @@
 """Independent low-rank branches whose buffers follow the layer offloader."""
 import contextlib
+import itertools
 import types
 
 import torch
@@ -13,6 +14,8 @@ _shared = None
 
 
 def attach_block(block, index, cache, manifest, load, device='cpu'):
+    """Put the manifest's branches on one block, or on the parts outside the blocks ('root'). `device` None: each
+    branch goes where its layer's weights are."""
     spec = manifest.get('online_lora', {}).get('blocks', {}).get(str(index))
     if not spec:
         return
@@ -21,20 +24,49 @@ def attach_block(block, index, cache, manifest, load, device='cpu'):
     for name, patches in spec['modules'].items():
         module = block.get_submodule(name.removeprefix(prefix))
         branches = torch.nn.ModuleList()
+        place = next(itertools.chain(module.parameters(), module.buffers())).device if device is None else device
         for number, patch in enumerate(patches):
             factor = torch.nn.Module()
             key = name + '._freevideo_lora.' + str(number)
-            factor.register_buffer('a', values.pop(key + '.a').to(device=device))
-            factor.register_buffer('b', values.pop(key + '.b').to(device=device))
-            factor.scale = patch['scale']
+            factor.register_buffer('a', values.pop(key + '.a').to(device=place))
+            factor.register_buffer('b', values.pop(key + '.b').to(device=place))
+            factor.scale, factor.rank = patch['scale'], factor.a.shape[0]   # A streamed layer's tensors are empty.
             branches.append(factor)
         module.add_module('_freevideo_lora', branches)
         original = module.forward
         def forward(self, value, old=original):
             return apply(self, value, old(value))
+        forward.lora_branches = True
         module.forward = types.MethodType(forward, module)
     if values:
         raise ValueError('Unbound LoRA tensors')
+
+
+def detach_block(block, index, manifest):
+    """Take off what attach_block put on: each layer computes as if it never had a branch."""
+    prefix = f'transformer_blocks.{index}.' if index != 'root' else ''
+    for name in manifest['online_lora']['blocks'][str(index)]['modules']:
+        module = block.get_submodule(name.removeprefix(prefix))
+        if not getattr(vars(module).get('forward'), 'lora_branches', False):
+            raise ValueError('The layer computes through something put on after its LoRAs: ' + name)
+        del module.forward
+        del module._freevideo_lora
+
+
+def branch_factors(model, manifest):
+    """[(factor, its patch)] for every branch the manifest lists; raises where the model has others."""
+    found, listed = [], {}
+    for index, spec in manifest.get('online_lora', {}).get('blocks', {}).items():
+        for name, patches in spec['modules'].items():
+            branches = getattr(model.get_submodule(name), '_freevideo_lora', None)
+            if branches is None or [branch.rank for branch in branches] != [patch['rank'] for patch in patches]:
+                raise ValueError('The model carries other LoRA branches: ' + name)
+            found += zip(branches, patches)
+            listed[name] = True
+    if any(name.endswith('._freevideo_lora') and name.removesuffix('._freevideo_lora') not in listed
+           for name, _ in model.named_modules()):
+        raise ValueError('The model carries more LoRA branches')
+    return found
 
 
 @contextlib.contextmanager

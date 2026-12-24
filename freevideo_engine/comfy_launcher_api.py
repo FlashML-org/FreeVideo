@@ -214,6 +214,8 @@ def register():
                             ' | '.join(report['problems']) or 'no details', report['agent'])
         return web.json_response(dict(ok=True))
 
+    server._freevideo_page_view = lambda: launcher_view(page, server)
+
     @server.routes.get('/freevideo/launcher/ui')
     async def page_state(request):
         return web.json_response(launcher_view(page, server))

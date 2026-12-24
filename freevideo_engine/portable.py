@@ -247,7 +247,8 @@ def initialize(root, progress=lambda **kw: None):
         progress(stage='gpu', detail='Detecting the GPU', done=0, total=1)
         from .hardware import detect
         hardware = detect()
-        machine = configuration(root, value, hardware)
+        from .bootstrap import installed_beside
+        machine = dict(configuration(root, value, hardware), **installed_beside(root/'engine'))      # written anew at each start
         save(root/'engine/machine.json', machine, durable=True)
         save(root/'engine/encoder-paths.yaml', {'freevideo': {
             'base_path': machine['encoder_model_root'], 'text_encoders': 'text_encoders/'}}, durable=True)

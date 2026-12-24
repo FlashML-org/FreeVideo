@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-message: "FreeVideo runs VDN-H3. If you use FreeVideo in your research, please cite the Video DeltaNet paper."
+message: "If you use FreeVideo in your research, please cite it as below."
 title: FreeVideo
 type: software
 license: Apache-2.0
@@ -15,35 +15,3 @@ authors:
     family-names: Fan
   - given-names: Chenfeng
     family-names: Xu
-preferred-citation:
-  type: article
-  title: "Video DeltaNet: A Video-Native Hybrid Attention for Livestream Video Generation"
-  journal: "arXiv preprint arXiv:2609.20744"
-  year: 2026
-  url: "https://arxiv.org/abs/2609.20744"
-  identifiers:
-    - type: other
-      value: "arXiv:2609.20744"
-  authors:
-    - given-names: Haocheng
-      family-names: Xi
-    - given-names: Yiming
-      family-names: Xie
-    - given-names: Hexu
-      family-names: Zhao
-    - given-names: Yiwen
-      family-names: Zhang
-    - given-names: Michael
-      family-names: Liu
-    - given-names: Thomas
-      family-names: Creavin
-    - given-names: Kurt
-      family-names: Keutzer
-    - given-names: Xiuyu
-      family-names: Li
-    - given-names: Zhaoyang
-      family-names: Lv
-    - given-names: Chenfeng
-      family-names: Xu
-    - given-names: Haiwen
-      family-names: Feng

@@ -1,1 +1,0 @@
-export{Hi as goTo,Ui as placeOf,Wi as placeWord}from"./opening-CFfdiXbn.js";

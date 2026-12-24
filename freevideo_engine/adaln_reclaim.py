@@ -441,8 +441,8 @@ def _installed_engine_schedules(machine):
     ready = []
     def answer(steps):
         if not ready:
-            from . import paths
-            vdn = Path(machine['root']) / 'vendor' / 'vdn' if machine.get('root') else None
+            from . import model_code, paths
+            vdn = model_code.folder(machine['root']) if machine.get('root') else None
             paths.add_vdn(vdn if vdn is not None and (vdn / 'src/models/hybrid_attention.py').is_file() else None)
             ready.append(True)
         return engine_schedules(steps)

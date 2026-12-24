@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-from . import build_temp, execution_paths
+from . import build_temp, execution_paths, model_code
 from .log_tail import tail as log_tail
 from .environments import uv_build_environment
 from .long_paths import io_path
@@ -23,11 +23,17 @@ def install(root=None, *, packages=False):
     dependencies = json.loads((Path(__file__).resolve().parent / 'dependencies.json').read_text(encoding='utf-8'))
     spec = dependencies['vdn']
     root = (root or vdn_root()).expanduser().resolve()
-    network.clone(root, spec['url'], spec['commit'], sparse=list(VDN_SPARSE), partial=True)
-    head, dirty = network.repository_state(root, 'git', None)
-    if head != spec['commit'] or dirty:
-        raise RuntimeError('Existing VDN checkout does not match the clean pinned dependency; use another --vdn-root.')
-    diffusers = prepare_diffusers(root, dependencies)
+    vendor = data_root().expanduser().resolve() / 'vendor'
+    if model_code.package() and root.parent == vendor and model_code.folder(data_root()).name != 'vdn':
+        # The installation's own folder: the checked package, without Git.
+        root = model_code.prepare(data_root()).resolve()
+        head, diffusers = spec['commit'], root / spec['diffusers_subdirectory']
+    else:
+        network.clone(root, spec['url'], spec['commit'], sparse=list(VDN_SPARSE), partial=True)
+        head, dirty = network.repository_state(root, 'git', None)
+        if head != spec['commit'] or dirty:
+            raise RuntimeError('Existing VDN checkout does not match the clean pinned dependency; use another --vdn-root.')
+        diffusers = prepare_diffusers(root, dependencies)
     if packages:
         # Install Torch explicitly first; preserve that CUDA build here.
         if not os.environ.get('FREEVIDEO_UV') and importlib.util.find_spec('pip') is None:

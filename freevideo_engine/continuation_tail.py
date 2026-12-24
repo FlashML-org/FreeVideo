@@ -14,6 +14,7 @@ clock reads that length: the kept sound ends exactly where the picture ends.
 import math
 from pathlib import Path
 
+from . import picture_size
 from .continuation import (LATENT_FRAMES, MISSING, OVERLAP_FRAMES, SIZE_MISMATCH, audio_origin, validate_frames,
                            validate_path)
 from .editor_frames import orientation, shown_size, turned
@@ -34,7 +35,7 @@ LOW_RATE = "The previous video's frame rate is too low to extend; it needs at le
 
 def _fit(image, width, height):
     from PIL import Image
-    return image if image.size == (width, height) else image.resize((width, height), Image.Resampling.LANCZOS)
+    return image if image.size == (width, height) else picture_size.resize(image, (width, height), Image.Resampling.LANCZOS)
 
 
 def _picture(frame, pixel=None):
@@ -58,7 +59,7 @@ def _colours(frame):
     from PIL import Image
     size, frame = (frame.width, frame.height), sdr(frame)
     if (frame.width, frame.height) != size:
-        return frame.to_image().convert('RGB').resize(size)
+        return picture_size.resize(frame.to_image().convert('RGB'), size)
     if frame.format.name != 'yuv420p' or getattr(frame.color_range, 'value', frame.color_range) not in (0, 1):
         return frame.to_image().convert('RGB')
     y, cb, cr = frame.reformat(format='yuv444p', interpolation='BICUBIC').to_ndarray().astype(np.float32)

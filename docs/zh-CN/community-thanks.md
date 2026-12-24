@@ -4,7 +4,7 @@
 
 ## 视频与文章
 
-- [Ding Yi](https://github.com/dingyi)：[2026-10-03 产品发布视频发现汇总（Grok X 深度搜索）](https://github.com/dingyi/whatships.com/blob/main/docs/discovery/2026-10-03-zh-summary.md)，在中文汇总里介绍了 FreeVideo。
+- [Ding Yi](https://github.com/dingyi)：在中文汇总里介绍了 FreeVideo。
 - Fan Chuanyu：[FreeVideo for MiniMax H3: Local Setup, Memory Planning and ComfyUI](https://china-llm.com/blog/freevideo-minimax-h3-local-comfyui-guide)，英文的本地安装与使用指南。
 - [伊藤P｜生成AI時代の研究ノート](https://note.com/tg110)：[GPUは耐えた。先に仕事が止まった。RTX 3060 Ti 8GBでMiniMax H3を試す](https://note.com/tg110/n/nb7e43615e532)，日文的本机实测记录。
 - [T8star-Aix](https://space.bilibili.com/385085361)：[MiniMax H3低显存(8G)及新手福音！支持Mac！最易用且高质量的项目FreeVideo开源啦！](https://www.bilibili.com/video/BV1QnpP69Erv/)，中文的介绍和上手教程视频。
@@ -29,3 +29,7 @@
 ## 诊断报告
 
 感谢提交诊断报告的用户。[社区实测表](community-results.md)中的每一行都来自一份报告，这些报告帮助 FreeVideo 改进了在不同显卡上的速度。
+
+## 早期支持
+
+Impossible Research 在 FreeVideo 早期开发阶段提供过算力支持。

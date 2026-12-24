@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "vdn": "30b6b380c2482f3519469350810c2955d8847fd9",
+  "file": "freevideo-model-code-b8a3c48a.tar.gz",
+  "bytes": 2066389,
+  "sha256": "94f9bcaeb98baf460e626d788d251da6d580972854d0f572360ee6f0748689a0",
+  "listing_sha256": "b8a3c48a325c7481271e34f4454a7eef9769611a56aca9507c78a60e24765977",
+  "url": "https://github.com/FlashML-org/FreeVideo/releases/download/v0.7.9/freevideo-model-code-b8a3c48a.tar.gz",
+  "modelscope_url": "https://www.modelscope.cn/models/BowenXue/FreeVideo-releases/resolve/master/tools/freevideo-model-code-b8a3c48a.tar.gz"
+}

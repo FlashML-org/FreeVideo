@@ -33,6 +33,7 @@ from . import video_threads
 from .editor_frames import orientation, shown_size
 from .hdr_frames import is_hdr, sdr
 from .keep_awake import awake_for
+from .request_paths import on_network
 
 MIN_SOURCES = 2
 MAX_SOURCES = 64
@@ -82,6 +83,8 @@ def _resolve(index, source, output_root, input_root):
     if not isinstance(value, str) or not value.strip() or '\x00' in value:
         raise ConcatError('Source %d names no file' % (index + 1), 'invalid', index)
     value = value.strip().replace('\\', '/')
+    if on_network(value):
+        raise ConcatError('Source %d names no file' % (index + 1), 'invalid', index)
     if kind == 'work':
         relative = Path(value)
         if not value.startswith('FreeVideo/'):

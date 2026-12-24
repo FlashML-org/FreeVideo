@@ -26,6 +26,19 @@ import sys
 
 REFINE_STEPS = 3
 STEP_CACHES = (None, 'easycache-av', 'fbcache')
+# What a request may name for its attention (attention.BACKENDS, which loads torch; tests/test_attention_request.py keeps the two
+# alike). No level names one: without it the engine takes the best this computer passed its checks for.
+ATTENTIONS = ('cudnn', 'torch-flash', 'sage2', 'fa2', 'fa4')
+
+
+def attention(value):
+    """'global/window' of a request's attention, or None where it leaves the choice to the engine."""
+    if value in (None, '', 'auto'):
+        return None
+    parts = value.split('/') if isinstance(value, str) else []
+    if len(parts) not in (1, 2) or any(part not in ATTENTIONS for part in parts):
+        raise ValueError('Attention must be one or two (global/window) of ' + ', '.join(ATTENTIONS))
+    return '/'.join((parts * 2)[:2])
 
 TIERS = {
     'light': dict(steps=8, two_pass=True, step_cache=None, upscale=2),

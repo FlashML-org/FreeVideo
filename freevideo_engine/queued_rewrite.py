@@ -25,6 +25,14 @@ RUNNING = ('submitting', 'running', 'cancelling', 'unconfirmed')
 WAIT_LIMIT = 600
 
 
+# The definitions a prompt with characters opens with.
+DEFINITIONS = re.compile(r'^\s*subject_definitions:(?:[\s\S]*?\n\s*\n(?=[a-z_]+:)|[\s\S]*?\n\s*\n|[\s\S]*$)')
+
+# The people as the page defines them (web/cast_mention.js expandCast), before the places and objects.
+WRITTEN = re.compile(r'subject_definitions: ([\s\S]*?(?:its appearance|its voice)\.)(?=\n\n| setting: | prop: )')
+PERSON = re.compile(r'<Subject (\d+)> (is [\s\S]*?(?:its appearance|its voice)\.)(?= <Subject \d+> is |$)')
+
+
 def restore_cast(text, subjects):
     """The rewrite as the page shows it (web/cast_mention.js restoreCast): each <Subject N> back to its @mention."""
     text = '' if text is None else str(text)
@@ -33,8 +41,21 @@ def restore_cast(text, subjects):
     numbers = [int(number) for number in re.findall(r'<Subject (\d+)>', text)]
     if not numbers or any(number < 1 or number > len(handles) or not handles[number - 1] for number in numbers):
         return text
-    body = re.sub(r'^\s*subject_definitions:(?:[\s\S]*?\n\s*\n(?=[a-z_]+:)|[\s\S]*?\n\s*\n|[\s\S]*$)', '', text).strip()
+    body = DEFINITIONS.sub('', text).strip()
     return re.sub(r'<Subject (\d+)>', lambda match: '@' + handles[int(match.group(1)) - 1], body or text)
+
+
+def with_definitions(text, shown, sent):
+    """The rewrite as the engine reads it, word for word what the page sends for `shown` (restore_cast) in its box: the
+    people it names numbered in the order they appear, and their definitions, as `sent` has them, in front."""
+    front, body = WRITTEN.match(sent or ''), DEFINITIONS.sub('', text).strip()
+    people = dict(PERSON.findall(front.group(1))) if front else {}
+    order = list(dict.fromkeys(re.findall(r'<Subject (\d+)>', body)))
+    if shown == text or not order or any(number not in people for number in order):
+        return shown
+    said = ' '.join('<Subject %d> %s' % (place, people[number]) for place, number in enumerate(order, 1))
+    return 'subject_definitions: ' + said + '\n\n' + re.sub(
+        r'<Subject (\d+)>', lambda match: '<Subject %d>' % (order.index(match.group(1)) + 1), body)
 
 
 def enhancement(row):
@@ -179,7 +200,7 @@ class QueuedRewrites:
             text = restore_cast(status['text'], request.get('subjects'))
             inputs = row.prompt[node]['inputs']
             inputs.pop(ENHANCE_KEY, None)
-            inputs['text'] = text
+            inputs['text'] = with_definitions(str(status['text']), text, inputs.get('text'))
             self._versions(row, node, request, rewritten=text, report=status.get('rewrite_report_id'))
             self._mark(row, 'rewritten', rewritten=text)
             self.job, self.index = None, self.index + 1
@@ -386,9 +407,9 @@ class EngineRewrites(QueuedRewrites):
 
     def _fall_back(self, row, reason):
         super()._fall_back(row, reason)
-        self._retake(row)
+        self._retake(row, str(reason)[:64])
 
-    def _retake(self, row):
+    def _retake(self, row, reason=None):
         prompts = self.front.prompts
         with self.front.lock:
             queued = prompts.rows.get(row.task.id)
@@ -402,6 +423,8 @@ class EngineRewrites(QueuedRewrites):
             # Read as at /prompt, so this does not happen; the run goes as it was queued and says it was not rewritten.
             logging.exception('[FreeVideo] A rewritten request could not be read again')
             return
+        if reason:
+            values['not_rewritten'] = reason   # its result says why
         self.front.executor.retake(row.task.id, values)
 
 

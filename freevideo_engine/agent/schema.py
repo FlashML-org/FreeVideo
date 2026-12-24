@@ -138,10 +138,13 @@ CANVAS_ID = string(64, pattern=r'^[A-Za-z0-9_-]{1,64}$')
 CHAT_FILE = string(262, pattern=r'^input:[A-Za-z0-9_][A-Za-z0-9._ /-]*$')
 CHAT_DOCUMENT = obj(dict(name=string(255), text=string(200000)), ('name', 'text'))
 CHAT_CONTEXT = obj(dict(canvas=CANVAS_ID, cards=array(CANVAS_ID, 0, 256), proposal=CANVAS_ID, files=array(CHAT_FILE, 0, 8),
-                        documents=array(CHAT_DOCUMENT, 0, 4)), ('canvas',),
-                   description='Sent from the canvas: the canvas, the cards the user selected for this message, and the '
+                        documents=array(CHAT_DOCUMENT, 0, 4), project=PROJECT, clips=array(CLIP, 0, 256), playhead=EDITOR_FRAME,
+                        range=obj(dict(start=EDITOR_FRAME, end=EDITOR_FRAME), ('start', 'end'))),
+                   anyOf=[{'required': ['canvas']}, {'required': ['project']}],
+                   description='Where the user wrote it. From the canvas: the canvas, the cards selected for this message, and the '
                                'proposal they asked to change. Read those cards with the canvas tools. files: pictures, '
-                               'videos and sounds they put on it (a media card takes one as its ref); documents: texts.')
+                               'videos and sounds they put on it (a media card takes one as its ref); documents: texts. '
+                               'From the editor: the project, the clips selected, the playhead and the range marked, in frames.')
 CHAT_ATTACHMENT = obj(dict(name=CHAT_ATTACHMENT_NAME, original_name=string(255),
                            width=number(1, integer=True), height=number(1, integer=True)),
                       ('name', 'original_name', 'width', 'height'))
@@ -749,6 +752,11 @@ def contracts(*, local=False):
         else:
             extra.update(body=shape, idempotent=True, **({'status': 201} if name in ('create', 'generate', 'export', 'listen', 'music', 'stems', 'finish_sound', 'voice_lines', 'voice_replace', 'voice_say') else {}))
         routes[method, suffix] = route(summary, **extra)
+    routes['GET', '/projects/{id}/footage'] = route('Look over everything on a timeline before cutting it: what is said and said again, pauses, picture changes, '
+        'black, still and shaky parts, in timeline frames. Repeat with wait while state is looking.',
+        path=obj({'id': PROJECT}, ('id',)), query=obj(dict(wait=number(0, 60, default=0, description='Seconds to wait for files still being read.'))))
+    routes['GET', '/projects/{id}/sheet'] = route('See the timeline as the finished film shows it: one JPEG of moments with their frame and clip.',
+        path=obj({'id': PROJECT}, ('id',)), query=obj(dict(start=EDITOR_FRAME, end=EDITOR_FRAME, count=number(1, 24, integer=True, default=12))))
     routes['GET', '/canvases/{id}/how'] = route('How to work on this canvas for its user', path=obj({'id': canvas_id()}, ('id',)))
     for name, (method, suffix, summary) in CANVAS_OPERATIONS.items():
         shape = canvas_schema(name)
@@ -1867,6 +1875,8 @@ def openapi():
                                   (*CHAT_ATTACHMENT['required'], 'bytes'))
         elif suffix == '/freevideo/agent/chat/attachment':
             content_type, response_schema = 'image/png', {'type': 'string', 'format': 'binary'}
+        elif suffix == '/projects/{id}/sheet':
+            content_type, response_schema = 'image/jpeg', {'type': 'string', 'format': 'binary'}
         elif suffix == '/editor/sources/content':
             content_type, response_schema = 'application/octet-stream', {'type': 'string', 'format': 'binary'}
         elif suffix.endswith('/file') or suffix.endswith('/thumbnail'):
@@ -2129,7 +2139,8 @@ def _tool_schema(name):
             value['required'] = [k for k in value['required'] if k != 'id']
         return value
     if name == 'freevideo_asset':
-        return obj(dict(id=SAVED, target=string(4096), thumbnail={'type': 'boolean', 'default': False}), ('id', 'target'))
+        return obj(dict(id=SAVED, target=string(4096), thumbnail={'type': 'boolean', 'default': False},
+                        overwrite={'type': 'boolean', 'default': False}), ('id', 'target'))
     if name == 'freevideo_look':
         return obj(dict(source={'anyOf': [string(4096), media(local=True)]},
             mode=enum(('frame', 'sheet', 'image'), default='sheet'), at=dict(FRAME, default='last'),

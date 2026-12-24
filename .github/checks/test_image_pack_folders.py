@@ -1,5 +1,6 @@
 """The folders of an image model are made by its download, whatever became of them: a new model folder, one that was moved, and
 one whose empty folders were cleaned away. Small files from 127.0.0.1 with the real curl."""
+import getpass
 import hashlib
 import http.server
 import json
@@ -7,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -14,6 +17,7 @@ from unittest.mock import patch
 
 from freevideo_engine import failure_details, network
 from freevideo_engine.image_gen import image_pack
+from freevideo_engine.system import windows
 
 GROUPS = ('h3-image-core', 'h3-text-encoder', 'h3-image-dit-int8')
 
@@ -74,6 +78,40 @@ class FolderTests(unittest.TestCase):
                 state = self.install(second).state()
                 self.assertEqual((state['state'], state['reason']), ('done', None))
                 self.assertTrue(list((second / weights).glob('*.safetensors')))
+
+    def test_a_model_folder_deep_on_the_disk(self):
+        """Beyond Windows' 259 characters: installed here, and found and read by another process."""
+        root = self.top.joinpath(*['a folder with a long name %d' % n for n in range(9)], 'vdn')
+        self.assertGreater(len(str(root)), 259)
+        state = self.install(root).state()
+        self.assertEqual((state['state'], state['reason'], state.get('error')), ('done', None, None))
+        code = ('import json, sys\nfrom pathlib import Path\nfrom unittest.mock import patch\n'
+                'from freevideo_engine.image_gen import image_pack\n'
+                'root, spec = Path(sys.argv[1]), json.loads(sys.stdin.read())\n'
+                'with patch.object(image_pack, "catalog", return_value=spec):\n'
+                '    ready = image_pack.status(root, group="h3-image:int8")["ready"]\n'
+                '    heads = [image_pack.target(row, root).open("rb").read(4).decode() for row in image_pack.rows(group="h3-image:int8")]\n'
+                'print(json.dumps([ready, heads]))\n')
+        done = subprocess.run([sys.executable, '-c', code, str(root)], input=json.dumps(image_pack.catalog()), capture_output=True,
+                              text=True, encoding='utf-8', cwd=Path(image_pack.__file__).resolve().parents[2])
+        names = [Path(row['file']).name[:4] for row in image_pack.rows(group='h3-image:int8')]
+        self.assertEqual(json.loads(done.stdout or 'null'), [True, names], done.stderr[-600:])
+
+    def test_a_folder_nothing_may_be_written_to(self):
+        root = self.top / 'shut' / 'vdn'
+        root.mkdir(parents=True)
+        if windows():
+            who = getpass.getuser()
+            subprocess.run(['icacls', str(root), '/deny', who + ':(OI)(CI)(WD,AD,WEA,WA)'], check=True, capture_output=True)
+            self.addCleanup(subprocess.run, ['icacls', str(root), '/remove:d', who], capture_output=True)
+        elif os.geteuid() == 0:
+            self.skipTest('root may write anywhere')
+        else:
+            root.chmod(0o555)
+            self.addCleanup(root.chmod, 0o755)
+        state = self.install(root).state()
+        self.assertEqual((state['state'], state['reason']), ('failed', 'write_failed'))
+        self.assertTrue(failure_details.image_pack_failure(state['reason'], write=state.get('write'))['detail'])
 
     def test_a_folder_that_cannot_be_made_is_named_on_the_card_and_in_the_line_of_the_report(self):
         missing = FileNotFoundError(2, 'The system cannot find the path specified')

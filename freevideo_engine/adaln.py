@@ -52,6 +52,7 @@ class ScheduleCursor:
     def __init__(self, timesteps):
         self.timesteps = timesteps
         self.index = -1
+        self.blocks = []   # StepModulation of this schedule, in block order
 
     def before(self, model, args, kwargs):
         index = self.index + 1
@@ -59,6 +60,10 @@ class ScheduleCursor:
             raise ValueError('Reset the AdaLN schedule before each request')
         if not torch.equal(kwargs['timestep'], self.timesteps[index]):
             raise ValueError('The request changed the precomputed AdaLN schedule')
+        if self.blocks:
+            rows = torch.stack([block.steps[index] for block in self.blocks]).to(kwargs['timestep'].device)
+            for block, now in zip(self.blocks, rows.unbind()):
+                block.now = now
         self.index = index
 
     def reset(self, start_index=0):
@@ -90,6 +95,27 @@ class CachedModulation(torch.nn.Module):
         if len(values) < self.rows:
             values = torch.cat((values, values[-1:].expand(self.rows - len(values), -1)))
         return values.chunk(6, dim=-1)
+
+
+class StepModulation(torch.nn.Module):
+    """CachedModulation for a card: every step in host memory, only the step being computed on the card.
+
+    The cursor puts one step of all blocks there in one copy (about 20 MB) before the model's first block, so what a
+    schedule takes on the card does not grow with its steps. No buffers: the layer offloader and parking see nothing."""
+    def __init__(self, values, cursor):
+        super().__init__()
+        self.cursor, self.now = cursor, None
+        with serial_ops():
+            steps = [torch.cat(values_at_step, dim=-1).cpu() for values_at_step in values]
+            rows = max(len(step) for step in steps)
+            # The same rows for every step, for the reason CachedModulation gives.
+            self.steps = [step if len(step) == rows else torch.cat((step, step[-1:].expand(rows - len(step), -1))) for step in steps]
+        cursor.blocks.append(self)
+
+    def forward(self, temb):
+        if self.cursor.index < 0:
+            raise RuntimeError('AdaLN schedule has not started')
+        return self.now.chunk(6, dim=-1)
 
 
 class TableCache:

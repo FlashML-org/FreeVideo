@@ -85,9 +85,14 @@ def shown_estimate(prompt, node_id):
 # 2: a preview samples at 2x whatever its level, so its settings alone cannot tell Medium from Light). It only names
 # the work; it is not a generation setting, takes no part in reusing a saved video, and is not kept in the workflow.
 REQUESTED_LEVEL_KEY = 'freevideo_level'
-REQUESTED_LEVELS = ('light', 'medium', 'high', 'max', 'fast')
+REQUESTED_LEVELS = ('light', 'medium', 'high', 'max', 'fast', 'acceleration')
 # What a request's graph carries for this run only, never saved with the video.
-GRAPH_ONLY_KEYS = (SHOWN_ESTIMATE_KEY, REQUESTED_LEVEL_KEY)
+# The attention of the set chosen on the launcher's acceleration page, written into the request as it is queued
+# (accel_use.stamp), so that a set chosen later changes nothing already waiting. The video's report names it.
+ATTENTION_KEY = 'freevideo_attention'
+# Which choice of a set it was (accel_sets `at`): a failure counts against that one alone, and one given up since is not tried.
+SET_KEY = 'freevideo_set'
+GRAPH_ONLY_KEYS = (SHOWN_ESTIMATE_KEY, REQUESTED_LEVEL_KEY, ATTENTION_KEY, SET_KEY)
 
 
 def requested_level(prompt, node_id):
@@ -97,9 +102,23 @@ def requested_level(prompt, node_id):
     return value if isinstance(value, str) and value in REQUESTED_LEVELS else None
 
 
+def chosen_attention(prompt, node_id):
+    """The attention a request's graph carries (ATTENTION_KEY), '' for the engine's own choice."""
+    node = prompt.get(str(node_id)) if isinstance(prompt, dict) else None
+    value = (node.get('inputs') or {}).get(ATTENTION_KEY) if isinstance(node, dict) else None
+    return value if isinstance(value, str) else ''
+
+
+def chosen_set(prompt, node_id):
+    """Which choice of a set a request's graph was queued with (SET_KEY), '' for none."""
+    node = prompt.get(str(node_id)) if isinstance(prompt, dict) else None
+    value = (node.get('inputs') or {}).get(SET_KEY) if isinstance(node, dict) else None
+    return value if isinstance(value, str) else ''
+
+
 def without_shown_estimate(prompt, node_id):
     """The prompt to save with the video: this node's inputs without what the graph carries for this run only (the
-    shown time and the requested level)."""
+    shown time, the requested level and the chosen attention)."""
     node = prompt.get(str(node_id)) if isinstance(prompt, dict) else None
     if not isinstance(node, dict) or not any(key in (node.get('inputs') or {}) for key in GRAPH_ONLY_KEYS):
         return prompt
@@ -191,10 +210,10 @@ FIELDS = ('text', 'width', 'height', 'seconds', 'seed', 'first', 'last', 'refere
           'media', 'two_pass', 'force_regenerate', 'base_steps', 'refine_steps', 'preview', 'refine_from',
           'continue_from', 'frames', 'first_frame_reference', 'voice_reference', 'hide_tail', 'step_cache',
           'upscale_factor', 'allow_empty_prompt', 'chain', 'upscale_from', 'upscale_to', 'fast_mode',
-          'shown_estimate', 'not_rewritten', 'requested_level', 'region_edit')
+          'shown_estimate', 'not_rewritten', 'requested_level', 'region_edit', 'attention', 'chosen_set')
 # Inputs added after parts were first saved for the engine: a request without one reads its default.
 LATER = {'upscale_from': '', 'upscale_to': '', 'fast_mode': 'none', 'shown_estimate': None, 'not_rewritten': False,
-         'requested_level': None, 'region_edit': ''}
+         'requested_level': None, 'region_edit': '', 'attention': '', 'chosen_set': ''}
 
 
 def region_request(value):
@@ -223,14 +242,17 @@ def run(inputs, host):
     """Make one video. inputs: the All-in-One node's inputs by name (refine_from and continue_from already read
     as text), plus chain (the part of a chain this run is, or None), shown_estimate (the time the page showed
     beside Generate, for the report only, or None), not_rewritten (a queued prompt rewrite was not made, so the
-    result says the prompt is as written) and requested_level (the level the request names for itself, or None: it
-    only names the work). Returns dict(output, report, measured, summary, relative, output_root,
+    result says the prompt is as written; a text is the reason), requested_level (the level the request names for itself, or None: it
+    only names the work) attention (the attention chosen on the acceleration page, as tiers.attention reads it; '' for the
+    engine's own choice) and chosen_set (which choice of a set that was, '' for none). Returns dict(output, report, measured, summary, relative, output_root,
     reused)."""
     (text, width, height, seconds, seed, first, last, references, loras, conditioning, media, two_pass,
      force_regenerate, base_steps, refine_steps, preview, refine_from, continue_from, frames, first_frame_reference,
      voice_reference, hide_tail, step_cache, upscale_factor, allow_empty_prompt, chain, upscale_from,
      upscale_to, fast_mode, shown_estimate,
-     not_rewritten, requested_level, region_edit) = (inputs.get(key, LATER[key]) if key in LATER else inputs[key] for key in FIELDS)
+     not_rewritten, requested_level, region_edit, attention, chosen_set) = (inputs.get(key, LATER[key]) if key in LATER else inputs[key] for key in FIELDS)
+    from . import accel_use
+    requested_level, attention, chosen_set = accel_use.queued(requested_level, attention, chosen_set)
     # A generation starts: Create stops offering its first-run example prompts.
     from . import first_generation
     first_generation.mark()
@@ -420,13 +442,19 @@ def run(inputs, host):
         from . import fast_fallback
         from .tiers import REFINE_STEPS, TIERS
         light = TIERS['light']
+        # The launcher's set gave the steps too, or only the attention under a level of the person's own: then that level,
+        # Fast as well, is made again without it.
+        steps_chosen = requested_level == 'acceleration'
+        chosen = steps_chosen or bool(attention)
 
         def with_light(reason):
             return lambda message: progress(dict(message, route_note=fast_fallback.notes(reason)[0]))
 
-        def once(reason=None):
+        def once(reason=None, off=None):
+            # `reason`: why Light makes it. `off`: why the same level makes it without the chosen attention.
+            why = reason or off
             return comfy_bridge.generate(text, width, height, seconds, seed, output_root,
-                metadata=metadata.get('workflow', metadata), progress=progress if reason is None else with_light(reason),
+                metadata=metadata.get('workflow', metadata), progress=progress if why is None else with_light(why),
                 two_pass=two_pass if reason is None else light['two_pass'],
                 prompt_rewrite_report=rewrite_report,
                 encoder_prewarm=prewarm, force_regenerate=force_regenerate,
@@ -444,15 +472,31 @@ def run(inputs, host):
                 **({'upscale_from': upscale_from} if upscale_from else {}),
                 **({'upscale_to': upscale_to} if frames_upscale else {}),
                 **({'region_edit': region} if region is not None else {}),
-                **step_cache_option(step_cache),
-                **upscale_option(upscale_factor),
-                **(fast_mode_option(fast_mode) if reason is None else {'after_fast': reason}),
-                **({'shown_estimate': shown_estimate} if shown_estimate and reason is None else {}),
+                **(step_cache_option(step_cache) if reason is None or not steps_chosen else {}),
+                **({'attention': attention} if attention and why is None else {}),
+                **(upscale_option(upscale_factor) if reason is None or not steps_chosen else {}),
+                **(fast_mode_option(fast_mode) if reason is None else {}),
+                **({'after_fast': why} if why is not None else {}),
+                **({'shown_estimate': shown_estimate} if shown_estimate and why is None else {}),
                 **({'requested_level': requested_level} if requested_level and reason is None else {}),
                 # A part an earlier attempt stopped making goes on from its run folder (chain_runner keeps it).
                 **({'resume_run': chain['resume_run']} if chain is not None and chain.get('resume_run') else {}),
                 **({'report_extra': {'chain': report_fields(chain)}} if chain is not None else {}))
-        if fast_mode_option(fast_mode):
+        def without_set(reason):
+            if steps_chosen:
+                return once(reason), None
+            if not fast_mode_option(fast_mode):
+                return once(off=reason), None
+            return fast_fallback.make(lambda why: once(why, off=reason), cancelled=host.cancel_requested, queued=host.queued)
+        if chosen:
+            root = comfy_bridge.installation_root()
+            try:
+                output, light_used = fast_fallback.make_set(
+                    once, without_set, keeps_level=not steps_chosen, given_up=accel_use.given_up(root, chosen_set),
+                    cancelled=host.cancel_requested, ended=lambda failed: accel_use.ended(root, chosen_set, failed))
+            finally:
+                fast_fallback.ROW.passed(host.queued())
+        elif fast_mode_option(fast_mode):
             output, light_used = fast_fallback.make(once, cancelled=host.cancel_requested, queued=host.queued)
         else:
             try:
@@ -471,7 +515,7 @@ def run(inputs, host):
             summary['continuation']['requested_frames'] = options['frames']
         summary['result_cache_hit'] = result_reused[0]
         if not_rewritten:
-            summary['enhance_fallback'] = 'not_rewritten'
+            summary['enhance_fallback'] = not_rewritten if isinstance(not_rewritten, str) else 'not_rewritten'
         if detailed_instead:
             summary['upscale_route'] = detailed_instead
         if light_used:

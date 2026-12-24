@@ -898,9 +898,13 @@ def purge_prompt_text(cache_root, tuning_root=None):
     return removed
 
 
-# Working folders the image worker makes in the system's temporary folder (the pictures it reads and the prompt), which
-# it removes itself unless it was stopped hard. Windows never empties %TEMP%.
-TEMP_PREFIXES = ('freevideo-h3img-', 'freevideo-h3ref-')
+# Working folders made in the system's temporary folder (pictures and the prompt's encoding for an image, frames for the
+# prompt's rewriting, sound for the speech check, a voice sample), removed by who made them unless it was stopped hard.
+# Windows never empties %TEMP%.
+TEMP_PREFIXES = ('freevideo-h3img-', 'freevideo-h3ref-', 'freevideo-h3cond-', 'freevideo-prompt-', 'freevideo-helper-',
+                 'freevideo-voice-')
+# What earlier versions named a voice sample's folder: nothing in the name says it is ours, so its files must.
+OLD_VOICE, OLD_VOICE_FILES = re.compile(r'voice-clean-[a-z0-9_]{8}'), {'dialogue.wav', 'music.wav'}
 TEMP_AGE = 3600.
 
 
@@ -916,12 +920,15 @@ def clean_temp(*, folder=None, now=None, older=TEMP_AGE):
     except OSError:
         return 0
     for leaf in entries:
-        if not leaf.startswith(TEMP_PREFIXES) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', leaf):
+        old_voice = bool(OLD_VOICE.fullmatch(leaf))
+        if not old_voice and not leaf.startswith(TEMP_PREFIXES) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', leaf):
             continue
         path = folder / leaf
         try:
             info = os.lstat(path)
             if _link(info) or not stat.S_ISDIR(info.st_mode):
+                continue
+            if old_voice and not set(os.listdir(path)) <= OLD_VOICE_FILES:
                 continue
             files = _tree_files(path)
             newest = max([info.st_mtime] + [os.lstat(item).st_mtime for item, _ in files])

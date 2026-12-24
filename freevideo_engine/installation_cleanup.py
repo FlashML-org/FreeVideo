@@ -3,8 +3,11 @@
 Never walks model folders, environments, outputs or imported offline packages.
 uv owns its cache format and locking; removal of that cache goes through uv.
 """
+import json
+import logging
 import os
 from pathlib import Path
+import shutil
 import stat
 import sys
 import threading
@@ -80,6 +83,79 @@ def uv_path(root):
                 else uv_folder() + '/uv')
     path = root / 'tools' / relative
     return Path(plain(path)) if local_path(root, path) and path.is_file() else None
+
+
+# Above this the package cache is a second whole copy of what is installed, as on a disk without hard links;
+# with them it holds some tens of MB of its own, and what it shares with the environments is freed by nobody.
+CACHE_COPIED = 2 ** 30
+
+
+def cache_is_a_copy(root):
+    """Whether the package cache takes its whole size a second time. One that cannot be looked through is left, and on a Mac
+    each: its file system copies without taking the room twice, and nothing here can tell."""
+    cache = Path(root) / 'downloads' / 'uv-cache'
+    if sys.platform == 'darwin':
+        return False
+    try:
+        return local_path(root, cache) and cache.is_dir() and cache_bytes(cache) > CACHE_COPIED
+    except (OSError, ValueError):
+        return False
+
+
+USED_UP = '.used-up'         # a folder on its way out: half of one is never taken for a whole one
+
+
+def used_up(root, toolkits, manifest):
+    """[path] of what only the build on Linux reads, once it has done its work: the CUDA archives and their unpacked
+    pieces when the toolkit put together from them is whole, and the objects of SageAttention's build when its package is kept.
+    Its source stays: a newer compiler or PyTorch builds it again, and that must not need GitHub."""
+    root, found = Path(root), []
+    for cuda, spec in toolkits.items():
+        toolkit = root / 'tools' / ('cuda-' + cuda)
+        try:
+            whole = (json.loads((toolkit / '.freevideo-toolkit.json').read_text(encoding='utf-8')) == spec
+                     and all((toolkit / name).stat().st_size for name in spec['required_files']))
+        except (OSError, ValueError):
+            continue
+        if whole:
+            for component in spec['components'].values():
+                archive = Path(component['relative_path']).name
+                found += [root / 'downloads' / archive, root / 'tools' / 'cuda-components' / archive.removesuffix('.tar.xz')]
+    if manifest is not None:
+        source = root / 'vendor' / 'SageAttention'
+        try:
+            record = json.loads(Path(manifest).read_text(encoding='utf-8'))
+            built = (Path(manifest).parent / record['filename']).stat().st_size == record['bytes']
+        except (OSError, ValueError, KeyError, TypeError):
+            built = False
+        if built and (source / '.freevideo-build.json').is_file():
+            found += [source / 'build', *sorted(source.glob('build.previous-*'))]
+    found += [path.with_name(path.name + USED_UP) for path in found]        # a deletion that was stopped
+    return [path for path in found if os.path.lexists(path) and local_path(root, path)]
+
+
+def drop_used_up(root, toolkits, manifest):
+    """Delete it; what cannot go now goes after the next setup."""
+    for path in used_up(root, toolkits, manifest):
+        if not os.path.lexists(path):
+            continue        # gone with the one before it
+        try:
+            if path.is_dir():
+                gone = path
+                if not path.name.endswith(USED_UP):
+                    gone = path.with_name(path.name + USED_UP)
+                    if os.path.lexists(gone):
+                        shutil.rmtree(gone)
+                    path.rename(gone)
+                shutil.rmtree(gone)
+            else:
+                path.unlink()
+        except OSError as error:
+            logging.warning('[FreeVideo] Not deleted after setup: %s (%s)', path.name, type(error).__name__)
+    try:
+        (Path(root) / 'tools' / 'cuda-components').rmdir()          # only an empty one
+    except OSError:
+        pass
 
 
 def scan(root):

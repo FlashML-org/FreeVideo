@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import spec as specs
 from . import schema, errors, assets, restart
-from .. import canvas_words
+from .. import canvas_words, editor_live
 from .length import limit_decides_parts, record_assumed, single_frame_limit
 from ..system import windows
 from ..picture_open import open_picture
@@ -1374,6 +1374,9 @@ class Jobs:
                     if editor is not None:
                         # A project generation (projects.Projects.generate): its own blocks, filled into the project.
                         row['editor'] = deepcopy(editor)
+                    if editor_live.TURN.get() and (editor is not None or spec.get('editor_project')):
+                        # The sentence it was asked for in: what it makes is put into the edit as part of that.
+                        row['turn'] = editor_live.TURN.get()
                     if ref and take == 0:
                         names[ref] = row['id']
             if len(rows) > schema.MAX_BATCH:
@@ -2439,6 +2442,10 @@ class Jobs:
 
         def run():
             self.touch(row, status='running', started_at=self.clock())
+            with editor_live.delivering(row.get('turn')):
+                return work()
+
+        def work():
             if row['kind'] == 'export':
                 from .projects import run_export
                 result = run_export(self.port, row)

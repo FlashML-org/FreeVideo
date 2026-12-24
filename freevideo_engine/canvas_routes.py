@@ -14,6 +14,7 @@ import logging
 from pathlib import Path
 import re
 import sqlite3
+import time
 import weakref
 
 from . import canvas_store
@@ -48,6 +49,8 @@ class Canvases:
         self.cancel = None
         # listener(canvas, message) for every message published, on the server's loop (the Agent's long wait).
         self.listeners = []
+        # asked(canvas, act, page) -> (sentence, its assistant) a page's change was asked for, or None: set by the Agent's routes.
+        self.asked = lambda canvas, act, page: None
         # For route modules that extend the canvas API (script breakdown, the Agent's routes): the same route table,
         # guard and reply as these routes, set by register().
         self.routes = self.guarded = self.reply = self.author = None
@@ -79,8 +82,8 @@ class Canvases:
                                       ops=operations, patches=result['patches'], **(dict(turn=turn) if turn else {})))
         return dict(revision=result['revision'], applied=True, replayed=result.get('replayed', False), patches=result['patches'])
 
-    def publish(self, canvas, message):
-        """Send `message` to every page that has `canvas` open. Callable from any thread."""
+    def publish(self, canvas, message, page=None):
+        """Send `message` to every page that has `canvas` open, or only to `page` (author()). Callable from any thread."""
         loop = self.loop
         if loop is None or loop.is_closed():
             return
@@ -89,24 +92,37 @@ class Canvases:
         except RuntimeError:
             running = None
         if running is loop:
-            loop.create_task(self._send(canvas, message))
+            loop.create_task(self._send(canvas, message, page))
         else:
-            loop.call_soon_threadsafe(lambda: loop.create_task(self._send(canvas, message)))
+            loop.call_soon_threadsafe(lambda: loop.create_task(self._send(canvas, message, page)))
 
-    async def _send(self, canvas, message):
-        for listener in list(self.listeners):
+    async def _send(self, canvas, message, page=None):
+        for listener in list(self.listeners) if page is None else ():      # what one page is asked is nobody else's to hear
             try:
                 listener(canvas, message)
             except Exception:
                 log.warning('[FreeVideo] A canvas listener failed', exc_info=True)
         text = json.dumps(message, ensure_ascii=False, separators=(',', ':'))
         for socket in list(self.sockets.get(canvas, ())):
-            if socket.closed:
+            if socket.closed or (page is not None and socket.get('page') != page):
                 continue
             try:
                 await socket.send_str(text)
             except (ConnectionError, RuntimeError):
                 pass
+
+
+def write_over_when_quiet(canvases, path, making, wait=time.sleep):
+    """canvas_store.write_over_earlier, once nobody has a canvas open and nothing is being made: saving waits for it."""
+    wait(300)
+    while True:
+        try:
+            if not any(canvases.sockets.values()) and not making() and canvas_store.write_over_earlier(path) is not False:
+                return
+        except Exception:
+            log.warning('[FreeVideo] What the canvases said earlier could not be written over.', exc_info=True)
+            return
+        wait(600)
 
 
 def default_held():
@@ -157,6 +173,11 @@ def register(server=None, *, path=None, held_dir=None):
     rebuilding.start()
     canvases = server._freevideo_canvas = Canvases(store)
     canvases.rebuilding = rebuilding
+
+    def making():
+        queue = getattr(server, 'prompt_queue', None)
+        return queue is not None and any(queue.get_current_queue())
+    threading.Thread(target=write_over_when_quiet, args=(canvases, store.path, making), name='freevideo-canvas-quiet', daemon=True).start()
     routes = server.routes
 
     def reply(value, status=200):
@@ -226,11 +247,11 @@ def register(server=None, *, path=None, held_dir=None):
             raise CanvasError('invalid', 'the revision the change was based on', path='/base_revision')
         return value
 
-    def by(request):
+    def by(request, client=None):
         """Who made a change, for undo: the page's client name ('page' when it sends none), with the signed-in device
         when it came through the sign-in proxy, so one device's undo never takes back another's. 'server', 'agent:...'
         and 'assistant...' name FreeVideo's own writers, in any case: a page cannot claim them."""
-        client = request.headers.get('X-FreeVideo-Client', '')
+        client = request.headers.get('X-FreeVideo-Client', '') if client is None else client
         if not client:
             client = 'page'
         elif not CLIENT.match(client):
@@ -332,9 +353,19 @@ def register(server=None, *, path=None, held_dir=None):
     @guarded(True)
     async def operations(request, body):
         canvas = request.match_info['id']
-        ops = body.get('ops')
-        result = await asyncio.to_thread(store.apply, canvas, base(body), body.get('key'), ops, by=by(request))
-        return reply(committed(canvas, result, 'change', ops))
+        ops, author = body.get('ops'), by(request)
+        # What the page changes for something an assistant asked it to do belongs to that sentence (agent/canvas_acts).
+        asked = canvases.asked(canvas, body['act'], author) if body.get('act') is not None else None
+        if asked is None:
+            result = await asyncio.to_thread(store.apply, canvas, base(body), body.get('key'), ops, by=author)
+            return reply(committed(canvas, result, 'change', ops))
+        turn, author = asked
+        working = canvas_store.TURN.set(turn)
+        try:
+            result = await asyncio.to_thread(store.apply, canvas, base(body), body.get('key'), ops, by=author)
+            return reply(committed(canvas, result, 'change', ops))
+        finally:
+            canvas_store.TURN.reset(working)
 
     def step(name):
         async def handler(request, body):
@@ -393,7 +424,12 @@ def register(server=None, *, path=None, held_dir=None):
             return reply(error.view(), STATUS.get(error.code, 400))
         if sum(len(group) for group in canvases.sockets.values()) >= MAX_SOCKETS:
             return reply(dict(error='busy', message='Too many open canvas connections.'), 503)
+        try:
+            page = by(request, request.query.get('client', ''))     # a socket has no headers of its own to say it in
+        except CanvasError as error:
+            return reply(error.view(), STATUS.get(error.code, 400))
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=64 * 1024)
+        ws['page'] = page
         await ws.prepare(request)
         group = canvases.sockets.setdefault(canvas, weakref.WeakSet())
         # Join before catching up, then catch up from the store again: no commit falls between the two.

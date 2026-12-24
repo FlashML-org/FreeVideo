@@ -868,7 +868,8 @@ Use IDs returned by a completed job or `GET /library`:
 ```
 
 MCP equivalents are `freevideo_capabilities`, `freevideo_resume` and
-`freevideo_asset` (`id`, `target`, optional `thumbnail`). All call the HTTP API.
+`freevideo_asset` (`id`, `target`, optional `thumbnail` and `overwrite`). All call the
+HTTP API. A file already at `target` stays unless `--overwrite` (`overwrite`) is given.
 `Client.asset(id, target)` and `Client.download(result["video"], target)` send
 the token over HTTP; they do not copy the reported local path.
 

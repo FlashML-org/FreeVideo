@@ -76,7 +76,8 @@ def install(folder, names=(), progress=None, check=None, *, engine_root=None, sp
         return 'present'
     try:
         lock_root = Path(engine_root) if engine_root is not None else data_root()
-        with runtime_lock(lock_root / 'swap-lora-download.lock', inherit=False):
+        # A moment's wait, as in fast_pack.
+        with runtime_lock(lock_root / 'swap-lora-download.lock', inherit=False, wait_seconds=2):
             folder.mkdir(parents=True, exist_ok=True)
             todo = []
             for row in spec['files']:
@@ -178,6 +179,8 @@ class Installer:
 
     def status(self):
         spec = catalog()
+        # Read before the files are looked for: a download that ends in between would else be done with no file there.
+        install = self.state()
         try:
             claim(self.folder(), spec)
         except Exception:  # noqa: BLE001 - a file that could not move is looked for where it is
@@ -186,7 +189,7 @@ class Installer:
             found = present(self.names(), spec)
         except Exception:
             found = False
-        return dict(name=spec['name'], bytes=sum(r['bytes'] for r in spec['files']), present=found, install=self.state())
+        return dict(name=spec['name'], bytes=sum(r['bytes'] for r in spec['files']), present=found, install=install)
 
     def start(self):
         with self.lock:

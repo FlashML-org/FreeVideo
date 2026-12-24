@@ -105,13 +105,14 @@ export function upscale4kOffer(row) {
 // `read(width, height)` resolves to the longest single request in frames at that size, or null when not known;
 // `readTimes(width, height, frames, detailedFrames)` to the rows' seconds for a source of that size and length ({fast, detailed, 4k}).
 export function createUpscaleOffer(read, readTimes = null) {
-    const answers = new Map(), pending = new Map(), times = new Map(), timing = new Map();
+    const answers = new Map(), pending = new Map(), times = new Map(), timing = new Map(), old = new Set();
     const key = size => `${size.width}x${size.height}`;
     const timeKey = g => `${g.width}x${g.height}x${g.frames}x${framesOn24(g)}`;
     function ask(store, waiting, name, question, keep) {
-        if (store.has(name)) return store.get(name);
+        const kept = store.get(name);
+        if (store.has(name) && !old.has(kept)) return kept?.value ?? null;
         if (!waiting.has(name)) waiting.set(name, Promise.resolve().then(question).catch(() => null)
-            .then(value => { waiting.delete(name); store.set(name, keep(value)); return store.get(name); }));
+            .then(value => { waiting.delete(name); old.delete(kept); store.set(name, {value: keep(value)}); return store.get(name).value; }));
         return waiting.get(name);
     }
     function prepare(rows) {
@@ -129,18 +130,20 @@ export function createUpscaleOffer(read, readTimes = null) {
     }
     // Seconds this row's kind ('fast', 'detailed', '4k') takes for this work here, or null when not known yet.
     function seconds(row, kind) {
-        const value = times.get(timeKey(row?.geometry || {}))?.[kind];
+        const value = times.get(timeKey(row?.geometry || {}))?.value?.[kind];
         return Number.isFinite(value) && value > 0 ? value : null;
     }
     // The target size when this work can be upscaled here now; null hides the row.
     function offer(row) {
         const size = upscaleSource(row);
-        const frames = size && answers.get(key(size));
+        const frames = size && answers.get(key(size))?.value;
         return size && Number.isSafeInteger(frames) && size.frames <= frames ? {width: size.width, height: size.height} : null;
     }
     // A change of free memory or engine state can change every answer, and a finished upscale every time.
-    const forget = () => { answers.clear(); times.clear(); };
-    return {prepare, offer, forget, seconds};
+    const forget = () => { answers.clear(); times.clear(); old.clear(); };
+    // The same, for where the rows are read before the new answers are here: what was said last stands until then.
+    const renew = () => { for (const kept of [...answers.values(), ...times.values()]) old.add(kept); };
+    return {prepare, offer, forget, renew, seconds};
 }
 
 // The upscale rows of one finished video, the same wherever they are offered (the library's right-click menu, the

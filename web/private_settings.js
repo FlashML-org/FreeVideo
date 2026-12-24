@@ -104,7 +104,7 @@ export function privacySettings(t, api) {
     old.summary.addEventListener('click', event => { if (old.element.hasAttribute('data-empty')) event.preventDefault(); });
     const view = name => api.apiURL('/view?' + new URLSearchParams({filename: name, subfolder: '', type: 'input'}));
     const readOld = async () => (await json('/freevideo/private/legacy')).items || [];
-    const countOld = async () => { try { nothingOld(!(await readOld()).length); } catch { nothingOld(false); } };
+    const countOld = async () => { try { nothingOld(!(await readOld()).length); } catch (error) { nothingOld(false); old.element.hidden = error.status === 404; } };
     const listOld = async () => {
         grid.replaceChildren(); status.textContent = '';
         let items = [];

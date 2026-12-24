@@ -1,0 +1,21 @@
+{
+  "id": "model/h3-image",
+  "version": 1,
+  "slots": [
+    "model"
+  ],
+  "layer": "weights",
+  "bind": "process",
+  "picture": "same",
+  "saves": [],
+  "show": {
+    "name": "H3 Image",
+    "line": {
+      "words": "scheme.model.h3-image"
+    }
+  },
+  "value": {
+    "spec": "h3-image"
+  },
+  "code": 2
+}

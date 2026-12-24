@@ -87,3 +87,5 @@ engine-gpu-*.lock
 /agent/endpoint.json
 /agent/token
 /agent/.token-*.tmp
+# The one package that is part of the program.
+!freevideo_engine/model_code.tar.gz.json

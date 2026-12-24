@@ -113,6 +113,7 @@ ERRORS.update({
     'project_changed': (409, False, 'The project changed since you read it.', 'Apply your operations to error.project and send its revision.'),
     'canvas_changed': (409, False, 'The canvas changed since you read it; nothing was written.', 'Read the cards in error.changed again (the whole canvas when it is null), keep what others changed, and send a new request with error.current_revision.'),
     'card_in_hand': (409, True, 'The user is working on this card now; nothing was written.', 'Do the other changes first. Then read the cards in error.cards again and send the change; leave them as they are when it still answers this.'),
+    'clip_in_hand': (409, True, 'The user has a part in this operation in hand or changed it since the message; nothing was written.', 'Leave the parts in error.clips as the user has them. Do the rest without them, and say once at the end what was left.'),
     'clip_busy': (409, True, 'A part in this operation is still generating.', 'Wait for its job to end, get the project, then send the operations again.'),
     'clip_locked': (409, False, 'A part in this operation is on a track the user locked.', 'Leave the locked track unchanged and go on with the rest; say once at the end what was not changed because it is locked.'),
     'audio_full': (409, False, 'There is no free sound track for this operation.', 'Move or remove sound in error.project at that place, then retry.'),
@@ -333,7 +334,7 @@ IMAGE_ONLY = ('small_memory', 'busy_video', 'model_unreadable', 'device_unavaila
 # Program-facing codes: only an Agent or a command-line client meets them, never a person as a task's failure.
 PROTOCOL_ONLY = ('forbidden', 'redirect_forbidden', 'method_not_allowed', 'unauthorized', 'no_token', 'invalid_json',
                  'unsupported_media_type', 'idempotency_conflict', 'invalid_range', 'invalid_wait', 'invalid_resume',
-                 'invalid_library_id', 'invalid_capabilities_query', 'canvas_changed', 'card_in_hand')
+                 'invalid_library_id', 'invalid_capabilities_query', 'canvas_changed', 'card_in_hand', 'clip_in_hand')
 
 
 # One public sentence shared by conversation cards, HTTP and MCP. Backend text

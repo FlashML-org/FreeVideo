@@ -55,8 +55,9 @@ def build_parser():
     schema.cli_arguments(command, schema.contracts()['GET', '/capabilities']['query'])
     command = commands.add_parser('asset', help='Download a saved library video or thumbnail over HTTP')
     command.add_argument('id')
-    command.add_argument('target', type=Path)
+    command.add_argument('target', type=Path, help='Where to save it; a file already there stays unless --overwrite is given')
     command.add_argument('--thumbnail', action='store_true')
+    command.add_argument('--overwrite', action='store_true', help='Replace a file already at target, once the download is whole')
     for name, text in (('plan', 'Validate a job file and estimate it'), ('submit', 'Submit a job file (- = stdin)'),
                        ('batch', 'Submit {"jobs": [...]} with @ref links')):
         command = commands.add_parser(name, help=text)
@@ -242,7 +243,8 @@ def main(argv=None):
             fields = schema.contracts()['GET', '/capabilities']['query']['properties']
             result = client.capability_table(**{k: values[k] for k in fields if k in values})
         elif args.command == 'asset':
-            result = dict(id=args.id, path=str(client.asset(args.id, args.target, thumbnail=args.thumbnail)))
+            result = dict(id=args.id, path=str(client.asset(args.id, args.target, thumbnail=args.thumbnail,
+                                                            overwrite=args.overwrite)))
         elif args.command == 'plan':
             value = read(args.file) | {k: values[k] for k in schema.generate()['properties'] if k in values}
             schema.validate_job(value, local=True)

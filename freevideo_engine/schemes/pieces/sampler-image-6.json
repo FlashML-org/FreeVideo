@@ -1,0 +1,29 @@
+{
+  "id": "sampler/image-6",
+  "version": 1,
+  "slots": [
+    "sampler"
+  ],
+  "layer": "steps",
+  "bind": "none",
+  "picture": "changes",
+  "saves": [],
+  "show": {
+    "name": "6",
+    "line": {
+      "words": "scheme.sampler.image-6"
+    }
+  },
+  "value": {
+    "steps": 6,
+    "two_pass": false,
+    "refine_steps": 3,
+    "upscale": null
+  },
+  "fits": {
+    "model": [
+      "h3-image"
+    ]
+  },
+  "code": 8
+}

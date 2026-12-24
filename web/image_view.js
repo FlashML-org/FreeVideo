@@ -820,7 +820,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     // The engine reads <Picture N>; the page writes "@图N" / "@Image N" (and older prompts "图 N"). A prompt that names none gets them
     // listed, all but the sketches: the words around the description name those.
     function engineText(seed) {
-        const swapped = mentionsToEngine(prompt.value, references.length).replace(PICTURE_WORDS, (_, n) => `<Picture ${n}>`)
+        const swapped = mentionsToEngine(prompt.value, references.length).replace(PICTURE_WORDS, (all, n) => Number(n) >= 1 && Number(n) <= references.length ? `<Picture ${n}>` : all)
             .replace(SUBJECT_WORDS, (_, n) => `<Subject ${n}>`);
         // A sketch with mannequins takes the pose words (the other pictures listed in front when the text names none).
         const poseAt = references.findIndex((r, at) => r.sketch && r.pose && at < cap_(model));

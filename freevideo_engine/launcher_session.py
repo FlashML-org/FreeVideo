@@ -1407,7 +1407,14 @@ class Session:
             self.delete_archives(dialog=True); return
         if name == 'keep_archives':
             self.keep_archives(); return
-        if name == 'shortcut':
+        if name in ('shortcut', 'shortcut_seen'):
+            shortcut = self.controller.state.get('shortcut') or {}
+            if shortcut.get('say') and (self.controller.selection or {}).get('engine'):
+                from .desktop_shortcut import said
+                said(self.controller.selection['engine'])
+                self.controller.state = dict(self.controller.state, shortcut=dict(shortcut, say=''))
+            if name == 'shortcut_seen':
+                return
             self.controller.run('shortcut', self.controller.state.get('status')); return
         if name not in ('primary', 'launch'):
             return
@@ -2497,7 +2504,8 @@ class Session:
             errors += [row.get('error', ''), *row.get('errors', [])]
             if not row.get('error'):
                 errors.append(self.first_use_failure())
-            if shortcut.get('status') == 'failed':
+            # With `say` it is a hint beside its key (Windows): everything else is installed and works.
+            if shortcut.get('status') == 'failed' and 'say' not in shortcut:
                 errors.append(self.both(lambda zh: shortcut.get('error_zh' if zh else 'error') or shortcut.get('error', '')))
         message = plain_text('\n'.join(str(e) for e in errors if e))
         if installer and row.get('error') and row.get('denied'):
@@ -2979,12 +2987,18 @@ class Session:
         if self._waits_for_downloads():
             return
         from .launcher_update import (DownloadedLauncherUnavailable, LauncherStartBlocked, START_RETRY_WAITS, ask_again,
-                                      handoff, launch_download)
+                                      handoff, launch_download, overtaken)
         if time.monotonic() < self.update_start_retry_at:
             return  # Security software may still be examining the new file: tick tries again after the wait.
         if ask_again(row):
             self.updater.run('download', row['candidate'])  # the whole file is used as it is; only the question is new
             return
+        newest = overtaken(self.updater, row)
+        if newest is not None:
+            # The launcher that opened beside this one fetched it, so it is started as it is: a source update of a version
+            # in between is not here, and asking for the download would fetch the full package. Kept in the state, for a
+            # start that is refused is tried again.
+            row = self.updater.state = dict(row, candidate=newest)
         self.persist()
         try:
             handoff(row['candidate'], self.updater.root, self.update_source,
@@ -3170,11 +3184,11 @@ class Session:
             return False
         self.clients_polled = now
         from .app_entry import base_url
-        from .comfy_launcher_runtime import get_json
+        from .comfy_launcher_runtime import ask_unreachable, get_json
         try:
             return get_json(base_url(self.controller.state['url']) + '/freevideo/updates', timeout=1).get('clients', 0) > 0
-        except (OSError, ValueError, KeyError, AttributeError):
-            return False
+        except (OSError, ValueError, KeyError, AttributeError) as error:
+            return bool(ask_unreachable(self.controller.state.get('url') or '', error, 'clients', timeout=1))
 
     def update_phase(self):
         row = self._update_row()
@@ -3503,9 +3517,9 @@ class Session:
             update_rollback.clear_skip(self.updater.root)
             return
         queue = self._queue_busy(any_server=True)
-        if self.task_busy() or queue is True:
+        if self.task_busy() or queue is True or self._changed_elsewhere():
             self.version_waiting = None
-            if not self.task_busy() and self._back_waits(revision):
+            if queue is True and not self.task_busy() and self._back_waits(revision):
                 return
             self._refuse_version(direction, video=queue is True)
             return
@@ -3585,7 +3599,11 @@ class Session:
                     if queue_busy(url):     # a video that started since the check above: before the pages are told
                         raise RuntimeError(ENGINE_UPDATE_WAITS)
                     announce_stop(url, 'back' if direction == 'earlier' else direction)
-                update_rollback.go(root, build, row, switch_engine=lambda source: self.controller.switch_source(selected, source),
+                def waiting(other):     # another launcher is changing this installation
+                    if other:
+                        from .locking import ENGINE_BUSY
+                        raise BlockingIOError(ENGINE_BUSY)
+                update_rollback.go(root, build, row, switch_engine=lambda source: self.controller.switch_source(selected, source, waiting),
                                    launch=launch)
                 from .launcher_update import forget_newer_choice
                 forget_newer_choice(root)
@@ -3601,6 +3619,9 @@ class Session:
                 elif str(error).startswith(ENGINE_UPDATE_WAITS):
                     self.version_switch = None      # nothing failed: it waits for the video, as when the check above saw it
                     self._refuse_version(direction, video=True)
+                elif isinstance(error, BlockingIOError) and self._changed_elsewhere():
+                    self.version_switch = None      # it began since the check above
+                    self._refuse_version(direction, video=False)
                 elif reason == 'disk' and fetch:
                     asset = (row.get('candidate') or row.get('package') or {}).get('asset') or {}
                     # Where the package goes, which can be another disk than the launcher's own folder.
@@ -3660,6 +3681,13 @@ class Session:
         """A confirmed switch is kept while the queue is still being asked: its key says it is checking (snapshot)."""
         return bool(self.version_waiting)
 
+    def _changed_elsewhere(self):
+        """Whether another program (a second launcher, the `freevideo` command) is changing this installation right now."""
+        from . import engine_binding
+        chosen = self.selected or getattr(getattr(self, 'controller', None), 'selection', None)
+        engine = chosen.get('engine') if isinstance(chosen, dict) else None
+        return bool(engine) and engine_binding.being_changed(engine)
+
     def _refuse_version(self, direction, video):
         """Say why a switch does not start now, also in its own row: the notice stands elsewhere on the page."""
         self.version_refused = dict(direction=direction, reason='video' if video else 'busy')
@@ -3667,7 +3695,8 @@ class Session:
 
     def _decide_waiting_version(self):
         """A version switch asked for while the queue was still being asked: go on once the answer is in."""
-        if self.version_refused and not self.task_busy() and self._queue_busy(any_server=True) is False:
+        if (self.version_refused and not self.task_busy() and self._queue_busy(any_server=True) is False
+                and not self._changed_elsewhere()):
             self.version_refused = None         # what it was held back for has ended
         if not self.version_waiting:
             return

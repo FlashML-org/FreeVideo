@@ -389,10 +389,15 @@ class ReportDownloads:
         target = output.with_suffix('.live.debug.json')
         if is_link(output.parent) or target.is_symlink() or target.exists() and is_link(target):
             raise KeyError('Report unavailable')
-        path = write(output, live=True, restarted=restarted)
-        if path is None:
-            raise RuntimeError('Report not available yet')
-        data = path.read_bytes()
+        from . import finished_records
+        data = None if output.with_suffix('.debug.json').exists() else finished_records.report(output.parent)
+        if data is None:
+            path = write(output, live=True, restarted=restarted)
+            if path is None:
+                raise RuntimeError('Report not available yet')
+            data = path.read_bytes()
+            if finished_records.packed_away(output.parent):
+                path.unlink(missing_ok=True)
         with self.lock:
             dispatch = deepcopy(self.dispatches.get(token))
         if dispatch is not None:

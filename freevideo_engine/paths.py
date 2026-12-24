@@ -10,7 +10,10 @@ def data_root():
 
 
 def vdn_root():
-    return Path(os.environ.get('FREEVIDEO_VDN_ROOT', data_root() / 'vendor' / 'vdn')).expanduser()
+    if chosen := os.environ.get('FREEVIDEO_VDN_ROOT'):
+        return Path(chosen).expanduser()
+    from .model_code import folder
+    return folder(data_root())
 
 
 def model_root():

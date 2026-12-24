@@ -490,7 +490,8 @@ def register():
     server._freevideo_subtitle_pack = installer
 
     def pack_state():
-        return dict(subtitle_pack.status(), install=installer.state())
+        install = installer.state()   # before the files are looked for: a download that ends in between would be done with no file
+        return dict(subtitle_pack.status(), install=install)
 
     @server.routes.get('/freevideo/editor/subtitle-pack')
     async def pack_status(request):

@@ -245,6 +245,7 @@ LABEL_KEYS = frozenset((
     'Video model ready',
     'Video saved',
     'Waiting for another FreeVideo task',
+    'Waiting for free memory',
     'Waiting for free memory before the second pass',
     'compute_device',
     'other',

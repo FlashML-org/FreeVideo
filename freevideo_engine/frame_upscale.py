@@ -21,6 +21,7 @@ import tempfile
 import time
 
 from . import processes, video_threads
+from .request_paths import on_network
 
 STAGE = 'frame_upscale'
 LONG_SIDE = 3840
@@ -125,7 +126,7 @@ def _saved_request(video):
 def work_request(output_directory, relative, kind='4k'):
     """A finished, non-preview video in this output folder that the 4K size makes larger: (video, saved
     state). A video the library lists without a saved request, such as a merged one, qualifies by its summary."""
-    if not isinstance(relative, str) or not relative.strip():
+    if not isinstance(relative, str) or not relative.strip() or on_network(relative):
         raise NotUpscalable('outside')
     output_root = Path(output_directory).resolve()
     video = (output_root / relative).resolve()

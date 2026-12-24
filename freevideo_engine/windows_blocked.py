@@ -3,7 +3,9 @@ started, by its error code: one table (windows_blocked.json) for the launcher up
 freevideo.ps1, which reads the same file before any Python exists.
 """
 import json
+import os
 import re
+import tempfile
 from pathlib import Path
 
 _TABLE = json.loads(Path(__file__).with_name('windows_blocked.json').read_text(encoding='utf-8'))
@@ -27,6 +29,31 @@ _FILE_WRITE = re.compile(r'Failed to write to the distribution cache|failed to (
 # "Failed to install: torch-2.7.1+cu128-cp312-cp312-win_amd64.whl (torch==2.7.1+cu128)".
 _PACKAGE = re.compile(r'Failed to (?:read|download|build|prepare|install|unzip|extract)[^`\r\n]*`([A-Za-z0-9][A-Za-z0-9_.-]*)'
                       r'|Failed to (?:install|unzip wheel): ([A-Za-z0-9][A-Za-z0-9_.]*)-\d', re.I)
+
+
+def refuses_new(error, *, windows=None):
+    """Whether a "not found" (error 2) means that nothing new may be made in a folder that is there: Controlled folder access answers
+    so, not with "access denied". A file that is only missing gets the same error, so a file of our own is tried in the
+    same folder: only when that is "not found" too is it a refusal. Always False off Windows."""
+    from .long_paths import io_path, is_windows
+    if not (is_windows() if windows is None else windows) or not isinstance(error, FileNotFoundError) \
+            or getattr(error, 'winerror', None) not in (None, 2) or not isinstance(error.filename, str):
+        return False
+    folder = os.path.dirname(os.path.abspath(error.filename))
+    try:
+        if not os.path.isdir(folder):
+            return False
+        handle, name = tempfile.mkstemp(prefix='.freevideo-write-check-', dir=io_path(folder))
+    except FileNotFoundError:
+        return os.path.isdir(folder)
+    except (OSError, ValueError):
+        return False
+    os.close(handle)
+    try:
+        os.unlink(name)
+    except OSError:
+        pass
+    return False
 
 
 def code_in(text):

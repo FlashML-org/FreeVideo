@@ -1,0 +1,22 @@
+{
+  "id": "attention/cudnn",
+  "version": 1,
+  "slots": [
+    "attention_global",
+    "attention_window"
+  ],
+  "layer": "op",
+  "bind": "engine",
+  "picture": "last-bits",
+  "saves": [
+    "speed"
+  ],
+  "show": {
+    "name": "cuDNN",
+    "line": {
+      "words": "scheme.attention.cudnn"
+    }
+  },
+  "needs_kernel": "cudnn",
+  "code": 11
+}

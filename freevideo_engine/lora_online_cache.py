@@ -44,6 +44,68 @@ def _tidy(cache, output):
         print(json.dumps(row), flush=True)
 
 
+def _whole(output, saved):
+    """Whether the folder still has every factor file it was built with. The model's files are not its own: a missing or
+    changed one is an error, never a reason to write the factors again."""
+    for group in saved['groups']:
+        if group['file'].startswith(model_folder.OWN):
+            path = output / group['file']
+            try:
+                stamp = fingerprint(path)
+            except FileNotFoundError:
+                return False
+            if (not online_lora_folders.same_file(stamp, saved['lora_file_stamps'].get(group['file']))
+                    and digest(path) != group['sha256']):
+                return False
+    return True
+
+
+def _without_strength(identity):
+    return dict(identity, adapters=[{k: v for k, v in row.items() if k != 'strength'} for row in identity['adapters']])
+
+
+def _same_factors(output, identity):
+    """(folder, manifest) of the same LoRA files at other strengths, or None: the factors do not hold the strength.
+
+    Each factor file there is the one its folder recorded, or it is read whole once more; a changed or missing one
+    rules the folder out and the factors are built from the LoRA files again."""
+    wanted = _without_strength(identity)
+    for marker in sorted(output.parent.glob('vdn-online-lora-*/manifest.json')):
+        if marker.parent == output:
+            continue
+        try:
+            saved = json.loads(marker.read_text(encoding='utf-8'))
+            if _without_strength(saved['lora_identity']) != wanted:
+                continue
+            for spec in saved['online_lora']['blocks'].values():
+                group = next(row for row in saved['groups'] if row['file'] == spec['file'])
+                path = marker.parent / spec['file']
+                if (not online_lora_folders.same_file(fingerprint(path), saved['lora_file_stamps'].get(spec['file']))
+                        and digest(path) != group['sha256']):
+                    raise ValueError('Changed factors')
+        except (OSError, ValueError, KeyError, TypeError, StopIteration):
+            continue
+        return marker.parent, saved
+    return None
+
+
+def _take_factors(beside, block, patches, output):
+    """This block's factor file from the folder found, under these strengths: (its group row, its modules)."""
+    folder, saved = beside
+    spec = saved['online_lora']['blocks'][block]
+    held, modules = {name: list(rows) for name, rows in spec['modules'].items()}, {}
+    for patch in patches:
+        rank = held[patch['target']].pop(0)['rank']
+        modules.setdefault(patch['target'], []).append(dict(scale=patch['scale'], rank=rank))
+    if any(held.values()):
+        raise ValueError('Other LoRA branches')
+    group = next(row for row in saved['groups'] if row['file'] == spec['file'])
+    (output / spec['file']).parent.mkdir(exist_ok=True)
+    (output / spec['file']).unlink(missing_ok=True)
+    os.link(folder / spec['file'], output / spec['file'])   # Where the volume cannot link, it is built from the LoRA file.
+    return group, modules
+
+
 @torch.no_grad()
 def prepare(cache, adapters, output_root=None):
     cache = Path(cache).resolve()
@@ -66,18 +128,17 @@ def prepare(cache, adapters, output_root=None):
         # exact preparation path. Never silently omit an unsupported patch.
         path, report = prepare_fused(cache, adapters, output_root)
         return path, dict(report, mode='fused', reason='Adapter includes non-linear or modulation patches')
-    identity = dict(source_manifest_sha256=digest(cache / 'manifest.json'),
-        implementation_sha256=digest(__file__), index_sha256=digest(Path(__file__).with_name('lora_cache.py')),
-        names_sha256=digest(Path(__file__).with_name('lora_names.py')),
+    identity = dict(online_lora_folders.builders(cache),
         adapters=[{k: v for k, v in row.items() if k != 'path'} for row in adapters],
         arithmetic=('FP8' if precision == 'fp8' else 'ConvRot int8') + ' base plus independent BF16 low-rank branches')
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     output = Path(output_root or cache.parent) / ('vdn-online-lora-' + key[:24])
     marker = output / 'manifest.json'
-    if marker.is_file():
-        saved = json.loads(marker.read_text(encoding='utf-8'))
-        if saved.get('lora_identity') != identity:
-            raise ValueError('Adapter cache identity mismatch')
+    saved = json.loads(marker.read_text(encoding='utf-8')) if marker.is_file() else None
+    if saved is not None and saved.get('lora_identity') != identity:
+        raise ValueError('Adapter cache identity mismatch')
+    # Without a file of its own it is made again: its removal stopped where another program had one of them open.
+    if saved is not None and _whole(output, saved):
         place = model_folder.entry(output, cache, identity['source_manifest_sha256'])
         refreshed = saved.get(model_folder.KEY) != place
         saved[model_folder.KEY] = place
@@ -105,7 +166,18 @@ def prepare(cache, adapters, output_root=None):
     output.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
     records, specs, block_bytes = [], {}, {}
+    beside = _same_factors(output, identity)
     for block, patches in sorted(groups.items()):
+        if beside is not None:
+            try:
+                group, modules = _take_factors(beside, str(block), patches, output)
+            except (OSError, ValueError, KeyError, IndexError, StopIteration):
+                beside = None   # Built from the LoRA files from here on.
+            else:
+                records.append(group)
+                specs[str(block)] = dict(file=group['file'], modules=modules)
+                block_bytes[str(block)] = beside[1]['online_lora']['block_bytes'][str(block)]
+                continue
         values, modules = {}, {}
         for patch in patches:
             name = patch['target']
@@ -130,7 +202,10 @@ def prepare(cache, adapters, output_root=None):
         destination.parent.mkdir(exist_ok=True)
         temporary = destination.with_suffix('.partial')
         save_file(values, temporary)
-        temporary.replace(destination)
+        if destination.is_file() and digest(destination) == digest(temporary):
+            temporary.unlink()      # left by a removal that stopped, and perhaps still open there: Windows would not replace it
+        else:
+            temporary.replace(destination)
         block_bytes[str(block)] = sum(t.numel() * t.element_size() for t in values.values())
         records.append(dict(group=f'lora/{label}', file=relative,
                             bytes=destination.stat().st_size, sha256=digest(destination)))

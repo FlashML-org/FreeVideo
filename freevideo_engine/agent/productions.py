@@ -488,6 +488,16 @@ class Productions:
             return math.inf
         return self._single_seconds(dict(screenplay=state['screenplay']))
 
+    def shot_range(self, identity, shot, changes):
+        """(shortest, longest) whole seconds a shot can be with these changes."""
+        single_seconds = self._reshoot_seconds(identity, shot, changes)
+        with self.changed:
+            state = deepcopy(self._record(identity)['state'])
+        source = state['screenplay']['shots'][_domain(production._shot, state, shot)['index'] - 1]
+        # As a new shot it starts from a picture (production._open_from_previous).
+        source.update(changes, **({'first': True} if (changes or {}).get('continue') is False else {}))
+        return drama.seconds_range(state['screenplay'], source, single_seconds)
+
     def plan(self, request, *, local=True):
         single_seconds = self._single_seconds(request)
         result = _domain(production.plan, {k: v for k, v in request.items() if k != 'ref'},

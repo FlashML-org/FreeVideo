@@ -1,0 +1,21 @@
+{
+  "id": "model/vdn",
+  "version": 1,
+  "slots": [
+    "model"
+  ],
+  "layer": "weights",
+  "bind": "process",
+  "picture": "same",
+  "saves": [],
+  "show": {
+    "name": "H3 Edge",
+    "line": {
+      "words": "scheme.model.vdn"
+    }
+  },
+  "value": {
+    "spec": "vdn"
+  },
+  "code": 1
+}

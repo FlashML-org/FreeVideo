@@ -126,6 +126,10 @@ ApplicationWindow {
     // another language reads its file (the entry for both, then for the English, then the English itself). {name}
     // placeholders are filled from values. A binding through t() follows the language and its file, not every state change.
     readonly property string uiLanguage: s.ui_language || (s.zh ? "zh-Hans" : "en")
+    // A language besides English and Chinese: its Settings row is named Language too, for whoever cannot read it.
+    readonly property bool languageFromFile: ["en", "zh-Hans", "zh-Hant"].indexOf(uiLanguage) < 0
+    // The release notes are written in English and Chinese only: any other language says so over them.
+    readonly property bool notesInEnglish: !s.notes_zh && uiLanguage !== "en"
     readonly property var catalog: backend.catalog
     function fill(text, values) {
         return values ? String(text).replace(/\{(\w+)\}/g, (whole, name) => Object.prototype.hasOwnProperty.call(values, name) ? String(values[name]) : whole) : text
@@ -719,6 +723,7 @@ ApplicationWindow {
             FNav { objectName: "navLauncher"; glyph: "play"; text: t("Launch", "启动"); iconOnly: win.narrow; Layout.fillWidth: true; selected: pane === "page" && s.page === "launcher"; enabled: s.selected && !s.busy; onClicked: { pane = "page"; backend.action("launcher", false) } }
             FNav { objectName: "navSetup"; glyph: "download"; text: t("Installation", "安装"); iconOnly: win.narrow; Layout.fillWidth: true; selected: pane === "page" && s.page !== "launcher"; enabled: (s.can_manage || s.first_use_installing || s.first_use_failed) && !s.portable; onClicked: { pane = "page"; backend.action("setup", false) } }
             FNav { objectName: "navModels"; glyph: "cube"; text: t("Models", "模型"); iconOnly: win.narrow; Layout.fillWidth: true; selected: pane === "models"; enabled: s.selected; onClicked: pane = "models" }
+            FNav { objectName: "navAccel"; glyph: "bolt"; text: t("Speed", "加速"); iconOnly: win.narrow; Layout.fillWidth: true; selected: pane === "accel"; enabled: s.selected; visible: backend.accelShown; onClicked: pane = "accel" }
             FNav { objectName: "navTerminal"; glyph: "terminal"; text: t("Terminal", "终端"); iconOnly: win.narrow; Layout.fillWidth: true; selected: pane === "terminal"; onClicked: pane = "terminal" }
             FNav { objectName: "settingsButton"; glyph: "settings"; text: t("Settings", "设置"); iconOnly: win.narrow; Layout.fillWidth: true; selected: pane === "settings"; onClicked: pane = "settings" }
             Item { Layout.fillHeight: true }
@@ -1689,6 +1694,38 @@ ApplicationWindow {
                             FText { text: t("Install location", "安装位置"); font.weight: Font.DemiBold; Layout.fillWidth: true }
                             FButton { objectName: "shortcutButton"; text: ["created","present"].indexOf(s.shortcut.status) >= 0 ? t("Create desktop shortcut again", "重新创建桌面快捷方式") : t("Create desktop shortcut", "创建桌面快捷方式"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; enabled: s.can_shortcut && !s.busy; onClicked: backend.action("shortcut", false) }
                         }
+                        // The desktop icon could not be put there: one line below its key, never a failure of the page.
+                        Rectangle {
+                            id: shortcutHint; objectName: "shortcutHint"
+                            readonly property string say: s.shortcut.say || ""
+                            property string shown: ""   // the words stay while it fades out
+                            onSayChanged: if (say) shown = say
+                            Component.onCompleted: shown = say
+                            opacity: say ? 1 : 0; visible: opacity > 0
+                            Behavior on opacity { NumberAnimation { duration: 160 } }
+                            Layout.fillWidth: true; implicitHeight: Math.max(theme.heightLg, shortcutHintRow.implicitHeight + 12)
+                            radius: theme.radiusSm; color: theme.canvas
+                            RowLayout {
+                                id: shortcutHintRow
+                                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 14; rightMargin: 6 }
+                                spacing: 10
+                                FIcon { kind: "info"; ink: theme.muted; implicitWidth: 16; implicitHeight: 16 }
+                                FText {
+                                    objectName: "shortcutHintText"; Layout.fillWidth: true; font.pixelSize: theme.micro + 1
+                                    text: shortcutHint.shown === "folder" ? t("The desktop icon was not added. You can open FreeVideo from its install folder.", "桌面图标没有放上，可以从安装文件夹打开 FreeVideo。")
+                                        : shortcutHint.shown === "blocked" ? t("Windows blocked the icon. Allow FreeVideo in Controlled folder access and retry.", "Windows 阻止了桌面图标。请在“受控文件夹访问”中允许 FreeVideo，然后重试。")
+                                        : shortcutHint.shown === "again" ? t("The desktop icon was not added. Try again.", "桌面图标没有放上，请重试。")
+                                        : t("The desktop icon was not added. You can open FreeVideo from the Start menu.", "桌面图标没有放上，可以从开始菜单打开 FreeVideo。")
+                                }
+                                FButton {
+                                    objectName: "shortcutHintKey"; implicitHeight: 30; font.pixelSize: theme.micro + 1
+                                    visible: shortcutHint.shown === "folder" || shortcutHint.shown === "blocked" && !s.shortcut.no_security
+                                    text: shortcutHint.shown === "folder" ? t("Open folder", "打开文件夹") : t("Open Windows Security", "打开 Windows 安全中心")
+                                    onClicked: shortcutHint.shown === "folder" ? backend.openShortcutTarget() : backend.openWindowsSecurity()
+                                }
+                                FButton { objectName: "shortcutHintClose"; text: "×"; flat: true; implicitHeight: 32; implicitWidth: 32; leftPadding: 0; rightPadding: 0; Accessible.name: t("Close", "关闭"); onClicked: backend.action("shortcut_seen", false) }
+                            }
+                        }
                         GridLayout {
                             visible: !!s.form.comfy || !!s.form.engine
                             Layout.fillWidth: true; columns: 2; columnSpacing: 0; rowSpacing: 10
@@ -1969,6 +2006,15 @@ ApplicationWindow {
                 FButton { objectName: "adalnDeleteButton"; text: s.adaln_dialog.delete_text; primary: true; enabled: !s.adaln_dialog.busy; onClicked: backend.action("delete_adaln", false) }
             }
         }
+    }
+
+    AccelPage {
+        objectName: "accelPane"
+        visible: win.pane === "accel" && backend.accelShown
+        anchors.left: sidebar.right; anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+        anchors.topMargin: header.height
+        installed: !!s.selected; idle: installed && backend.accelShown && !s.busy
+        onInstallAsked: { pane = "page"; backend.action("setup", false) }
     }
 
     Item {
@@ -2424,7 +2470,7 @@ ApplicationWindow {
                             Layout.fillWidth: true; title: t("General", "通用")
                             RowLayout {
                                 Layout.fillWidth: true; spacing: 12
-                                FText { text: t("Interface language", "界面语言"); Layout.fillWidth: true }
+                                FText { objectName: "settingsLanguageLabel"; text: t("Interface language", "界面语言") + (languageFromFile ? " · Language" : ""); Layout.fillWidth: true }
                                 FLanguage {
                                     objectName: "settingsLanguage"
                                     Layout.preferredWidth: implicitWidth; Layout.preferredHeight: implicitHeight
@@ -3090,6 +3136,7 @@ ApplicationWindow {
                 FButton { objectName: "updateDialogReport"; text: reportOpened(s.update.error, t("Update", "更新")) ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.update.error, t("Update", "更新")); flat: true; visible: s.update.status === "error" && !!s.update.error; onClicked: backend.reportProblem(plainText(s.update.error), plainText(t("Update", "更新"))) }
             }
             FMeter { Layout.fillWidth: true; visible: s.update.status === "downloading"; active: true; fraction: s.update.progress && s.update.progress.total ? s.update.progress.done/s.update.progress.total : -1 }
+            FText { objectName: "updateNotesLanguage"; visible: notesInEnglish && !!availableRelease; text: t("The release notes are in English.", "更新说明为英文。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
             FReleaseNotes { t: win.t; objectName: "updateReleaseNotes"; visible: !!availableRelease; Layout.fillWidth: true; room: updateDialog.availableWidth; release: availableRelease; earlier: availableEarlier; zh: !!s.notes_zh; heading: releaseVersion(availableRelease) }
             FButton { text: t("Version & release notes", "版本与更新说明"); flat: true; Layout.maximumWidth: updateContents.width; onClicked: releaseNotesOpen = true }
             }
@@ -3200,7 +3247,11 @@ ApplicationWindow {
                 id: releaseScroll; clip: true; contentWidth: availableWidth
                 ColumnLayout {
                     id: releaseContents; width: releaseScroll.availableWidth - releaseScroll.ScrollBar.vertical.width; spacing: 18
-                    FText { text: t("Version & release notes", "版本与更新说明"); font.pixelSize: theme.section + 2; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: 4
+                        FText { text: t("Version & release notes", "版本与更新说明"); font.pixelSize: theme.section + 2; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                        FText { objectName: "releaseNotesLanguage"; visible: notesInEnglish; text: t("The release notes are in English.", "更新说明为英文。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                    }
                     FReleaseNotes { t: win.t; visible: !!s.update.candidate; Layout.fillWidth: true; room: releaseNotesPopup.availableWidth; release: s.update.candidate; earlier: s.update.candidate_earlier || []; zh: !!s.notes_zh; heading: releaseVersion(s.update.candidate) }
                     FDivider { visible: !!s.update.candidate }
                     FReleaseNotes { t: win.t; objectName: "currentReleaseNotes"; Layout.fillWidth: true; room: releaseNotesPopup.availableWidth; release: currentRelease; zh: !!s.notes_zh; heading: (separateVersions ? t("Launcher", "启动器") : t("Current version", "当前版本")) + " · " + releaseVersion(currentRelease) }

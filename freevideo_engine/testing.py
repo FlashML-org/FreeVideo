@@ -365,9 +365,13 @@ def provenance(machine, env):
                           ('nvidia_smi', [nvidia_smi(), '-q']),
                           ('engine_packages', [machine['python'], '-m', 'pip', 'freeze']),
                           ('encoder_packages', [machine['comfy_python'], '-m', 'pip', 'freeze'])]:
-        p = execution_paths.run(command, capture_output=True, text=True, timeout=30,
-                                env=network.checkout_environment(PACKAGE.parent, env) if name.startswith('git_') else env,
-                                encoding='utf-8', errors='replace')
+        try:
+            p = execution_paths.run(command, capture_output=True, text=True, timeout=30,
+                                    env=network.checkout_environment(PACKAGE.parent, env) if name.startswith('git_') else env,
+                                    encoding='utf-8', errors='replace')
+        except FileNotFoundError as error:      # Git is not needed to run FreeVideo
+            result[name] = {'returncode': None, 'stdout': '', 'stderr': str(error)}
+            continue
         result[name] = {'returncode': p.returncode, 'stdout': p.stdout, 'stderr': p.stderr}
     return result
 

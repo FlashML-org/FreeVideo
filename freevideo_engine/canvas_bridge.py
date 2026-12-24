@@ -23,9 +23,11 @@ from copy import deepcopy
 import hashlib
 import logging
 from pathlib import Path
+import re
 import threading
 
 from .agent import drama
+from .agent.jobs import JobError
 from .edit_names import edit_name
 
 log = logging.getLogger(__name__)
@@ -58,6 +60,11 @@ def current_version(card):
 def _cards(document):
     cards = document.get('cards') or {}
     return list(cards.values()) if isinstance(cards, dict) else list(cards)
+
+
+def _links(document):
+    links = document.get('links') or {}
+    return list(links.values()) if isinstance(links, dict) else list(links)
 
 
 # Where a creation sits ---------------------------------------------------------------------------------------------
@@ -356,22 +363,166 @@ def _chosen(row, versions):
     return identity if any(v['id'] == identity for v in versions) else None
 
 
+def _shot_words(source):
+    """What a shot's card says happens in it, as the user reads and edits it."""
+    words = source.get('prompt') or drama.cut_words(source) or source.get('action') or source.get('idea')
+    return words.strip() if isinstance(words, str) else ''
+
+
 def _drama_mark(view, row, chosen):
-    """What the canvas remembers of the production on a shot card: which take it last mirrored as chosen and which link
-    into the card it last made, so a later change of the production is told from a change the user made."""
-    link = _drama_link(view, row)
-    return dict(production=view['id'], shot=row['id'], chosen=chosen, link=link['use'] if link else None)
+    """What the canvas remembers of the production on a shot card: which take it last mirrored as chosen, which link into
+    the card it last made, and the words and length it last wrote, so a later change of the production is told from a
+    change the user made. `told`: the whole shot in words, camera and lines too, for a copy of the card, which is made
+    on its own."""
+    link, source = _drama_link(view, row), _screenplay(view, row['id'])
+    mark = dict(production=view['id'], shot=row['id'], chosen=chosen, link=link['use'] if link else None,
+                words=_shot_words(source), seconds=_length(source))
+    told = drama.told(view.get('screenplay') or {}, source) if source else None
+    if told and told != mark['words']:
+        mark['told'] = told
+    return mark
+
+
+def _length(source):
+    seconds = source.get('seconds')
+    return seconds if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) else None
 
 
 def _drama_settings(view, row, chosen):
-    source = _screenplay(view, row['id'])
-    settings = dict(drama=_drama_mark(view, row, chosen))
-    prompt = source.get('prompt') or drama.cut_words(source) or source.get('action') or source.get('idea')
-    if isinstance(prompt, str) and prompt.strip():
-        settings['prompt'] = prompt.strip()
-    if isinstance(source.get('seconds'), (int, float)) and not isinstance(source.get('seconds'), bool):
-        settings['seconds'] = source['seconds']
+    mark = _drama_mark(view, row, chosen)
+    settings = dict(drama=mark)
+    if mark['words']:
+        settings['prompt'] = mark['words']
+    if mark['seconds'] is not None:
+        settings['seconds'] = mark['seconds']
     return settings
+
+
+def _same(one, other):
+    """Whether two values of a card say the same: spaces and empty lines around the words are nothing the user wrote."""
+    return ((one or '').strip() == (other or '').strip() if isinstance(one or '', str) and isinstance(other or '', str) else one == other)
+
+
+def _followed(settings, mark, wanted, taken=None):
+    """The card's settings with the words and the length the production changed since; what the user wrote stays.
+    `taken`: the words on the card that the production has just taken: from here on the card says what it made of them."""
+    settings, before = dict(settings, drama=wanted), {}
+    for key, name in (('prompt', 'words'), ('seconds', 'seconds')):
+        on_card, now = settings.get(key), wanted[name]
+        if name not in mark:
+            # A canvas from before the card kept what was written. What it says may be an older text of the film's or the
+            # user's own: it stays, and is not taken for a change to send until it is written in again.
+            if not _same(on_card, now):
+                before[key] = on_card
+            continue
+        old = mark.get('before') or {}
+        ours = on_card is None or _same(on_card, mark[name]) or key in old and _same(on_card, old[key]) \
+            or key == 'prompt' and taken is not None and on_card == taken
+        if ours and now != mark[name]:
+            if now in (None, ''):
+                settings.pop(key, None)
+            else:
+                settings[key] = now
+        elif key in old and _same(on_card, old[key]):
+            before[key] = on_card
+    if before:
+        wanted['before'] = before
+    return settings
+
+
+MEDIA_LABEL = re.compile(r'<(?:Picture|Video|Audio) \d+>')
+
+
+def _own_media(words, source, card, document):
+    """The words with <Picture 1>, … of what the user linked into the card said by its name: a reshoot sends the film's
+    own pictures, and that number would be one of those. A label the film's words have is the film's."""
+    from .canvas_objects import source_kind
+    named, counts = {}, {}
+    cards = {c['id']: c for c in _cards(document)}
+    links = [l for l in _links(document) if l['to']['card'] == card.get('id') and l.get('enabled') is not False
+             and l['use'] in ('reference', 'sound') and l['from']['card'] in cards]
+    for link in sorted(links, key=lambda l: (l.get('order', 0), l['id'])):
+        kind = {'image': 'Picture', 'video': 'Video', 'audio': 'Audio'}.get(source_kind(cards[link['from']['card']]))
+        if kind:
+            counts[kind] = counts.get(kind, 0) + 1
+            named['<%s %d>' % (kind, counts[kind])] = ' '.join((cards[link['from']['card']].get('title') or '').split())
+    film = set(MEDIA_LABEL.findall(_shot_words(source)))
+    said = MEDIA_LABEL.sub(lambda found: found[0] if found[0] in film else named.get(found[0], ''), words)
+    return words if said == words else re.sub(r'(?<=\S)[ \t]{2,}', ' ', said).strip()
+
+
+def _card_words(card, document):
+    """The words the card is made from, as its box shows them: a linked text card's, else its own."""
+    from .canvas_objects import TEXT_CARDS
+    cards = {c['id']: c for c in _cards(document)}
+    for link in _links(document):
+        source = cards.get(link['from']['card'])
+        if link['to']['card'] == card.get('id') and link['use'] == 'prompt' and link.get('enabled') is not False \
+                and source and source.get('type') in TEXT_CARDS and (source.get('text') or '').strip():
+            return source['text']
+    return (card.get('settings') or {}).get('prompt')
+
+
+def drama_changes(source, card, document=None, play=None):
+    """What the user wrote on the shot's card since the production wrote it, as changes for a reshoot (none: {}).
+
+    The words are what happens; the camera and the lines the shot has stay as they are. A shot written as cuts keeps its
+    cuts while its words still have them one by one, else it becomes one shot of these words, with all its lines. In a
+    shorter shot, cuts that would start after its end move with the length; times the user wrote stay as written."""
+    settings = card.get('settings') or {}
+    mark = settings.get('drama') or {}
+    before, changes = mark.get('before') or {}, {}
+    words = _card_words(card, document or {})
+    words = _own_media(words.strip(), source, card, document or {}) if isinstance(words, str) else ''
+    plain = re.sub(r'(?m)^[ \t]*\[Shot \d+\](?:[ \t]*At [\d:.]+,)?[ \t]*', '', words).strip()     # one shot has no cuts to number
+    if words and 'words' in mark and not {words, plain} & {mark['words'], (before.get('prompt') or '').strip(), _shot_words(source)}:
+        if source.get('prompt'):
+            changes['prompt'] = words
+        elif source.get('cuts'):
+            cuts = drama.cuts_reworded(source, words)
+            changes.update(dict(cuts=cuts) if cuts else dict(
+                cuts=None, action=plain or words,
+                lines=[line for cut in source['cuts'] for line in cut.get('lines') or ()]))
+        else:
+            changes['action'] = plain or words
+    seconds = _length(settings)
+    if seconds is not None and 'seconds' in mark and seconds not in (mark['seconds'], before.get('seconds'), _length(source)):
+        changes['seconds'] = seconds
+        cuts = changes.get('cuts', source.get('cuts'))
+        if cuts and [cut.get('at') for cut in cuts] == [cut.get('at') for cut in source['cuts']]:
+            within = drama.cuts_within(cuts, drama.shot_seconds(play or {}, source), seconds)
+            if within != cuts:
+                changes['cuts'] = within
+    return changes
+
+
+def shot_refused(error, changes, shortest, longest):
+    """Why a reshoot was refused, when it is the length or the times of the cuts written on the card, as (English,
+    Chinese); None for any other reason."""
+    if 'seconds' in changes and not shortest <= changes['seconds'] <= longest:
+        return ('A shot can be %d to %d seconds long' % (shortest, longest), '时长需在 %d 到 %d 秒之间' % (shortest, longest))
+    fields = [str(row.get('field') or '') for row in error.view().get('details') or ()]
+    if 'seconds' in changes and any(field.endswith('/continue') for field in fields):     # past the parts one video may have
+        return ('At this length the continuous video would be too long. Make the shot shorter', '按这个时长，前后相接的视频会太长，请把镜头调短')
+    if changes.get('cuts') and any(field.endswith('/at') for field in fields):
+        return ('Each cut has to come after the one before it and before the shot ends', '每次切换要晚于上一次，并早于镜头结束')
+    return None
+
+
+def own_card(card):
+    """A copy of a production's shot card as a card of its own: made by itself, from all the words of the shot. Else its
+    Reshoot would make the production's shot again, and nothing on the copy."""
+    settings = card.get('settings') or {}
+    mark = settings.get('drama')
+    if not isinstance(mark, dict):
+        return card
+    settings = {key: value for key, value in settings.items() if key != 'drama'}
+    if mark.get('told') and (settings.get('prompt') or '') in ('', mark.get('words')):
+        settings['prompt'] = mark['told']
+    card = dict(card, settings=settings)
+    if str(card.get('ref') or '').startswith('shot:'):
+        del card['ref']
+    return card
 
 
 def drama_document(view):
@@ -406,7 +557,7 @@ def _ids(area):
     return set(area) if isinstance(area, dict) else {item['id'] for item in area or ()}
 
 
-def drama_operations(view, document):
+def drama_operations(view, document, taken=None):
     """The operations that bring an open production canvas up to date with its production.
 
     Only what the production decides changes, and only when the production changed it since the last time: a shot's
@@ -414,8 +565,7 @@ def drama_operations(view, document):
     changed (a version the user picked to look at stays picked), the link into a shot when the shot was reshot as a
     new cut. A card or a link the user removed stays removed; places, titles and anything the user added stay."""
     cards = {card['id']: card for card in _cards(document)}
-    links = document.get('links') or {}
-    links = list(links.values()) if isinstance(links, dict) else list(links)
+    links = _links(document)
     removed = _ids(document.get('trash'))
     operations, added = [], []
     rows = sorted(view.get('shots') or (), key=lambda r: r['index'])
@@ -472,8 +622,9 @@ def drama_operations(view, document):
             prefix = 'drama-%d-' % row['index']
             operations.extend(dict(op='unlink', id=l['id']) for l in links if l['id'].startswith(prefix) and l['to']['card'] == identity)
             added.append(row)
-        if wanted != mark:
-            change['settings'] = dict(settings, drama=wanted)
+        followed = _followed(settings, mark, wanted, (taken or {}).get(identity))
+        if followed != settings:
+            change['settings'] = followed
         if change:
             operations.append(dict(op='update', id=identity, set=change))
     # Links only for shots added now or whose link the production changed; the user's own links are never touched.
@@ -528,6 +679,16 @@ def production_ref(production, action, key):
 AUTOPILOT_CANVAS = '全自动 · '  # the name of a production's canvas starts with this
 
 
+class ShotRefused(JobError):
+    """A reshoot refused for something written on the card, said as the user can put it right."""
+    def __init__(self, error, english, chinese):
+        super().__init__(error.code, error.message)
+        self.refusal, self.status, self.words = error, getattr(error, 'status', None), dict(error_en=english, error_zh=chinese)
+
+    def view(self):
+        return dict(self.refusal.view(), **self.words)
+
+
 class Dramas:
     """Opens a production as a canvas and keeps the open ones in step with their productions."""
 
@@ -535,11 +696,11 @@ class Dramas:
         self.store, self.canvases, self.productions = store, canvases, productions
         self.lock = threading.Lock()
         self.synced = {}   # canvas id -> production revision last mirrored
+        self.taken = {}    # (canvas id, card id) -> the card's words, while the production is taking them
 
     def _view(self, production):
         productions = self.productions()
         if productions is None:
-            from .agent.jobs import JobError
             raise JobError('not_ready', 'Autopilot is off')
         return productions.get(production, compact=False)
 
@@ -591,7 +752,7 @@ class Dramas:
                 return []
             for _ in range(SYNC_TRIES):
                 found = self.store.get(identity)
-                operations = drama_operations(view, found['document'])
+                operations = drama_operations(view, found['document'], {card: words for (canvas, card), words in list(self.taken.items()) if canvas == identity})
                 if not operations:
                     break
                 key = 'server.production.%s.%d.%d' % (production, view['revision'], found['revision'])
@@ -616,7 +777,6 @@ class Dramas:
     def shot(self, production, shot):
         found = shot_actions(self._view(production), shot)
         if found is None:
-            from .agent.jobs import JobError
             raise JobError('not_found', 'The shot does not exist')
         return found
 
@@ -624,17 +784,44 @@ class Dramas:
         """The user's reshoot of a shot from its card; with cut, as a new shot from the last frame before."""
         productions = self.productions()
         if productions is None:
-            from .agent.jobs import JobError
             raise JobError('not_ready', 'Autopilot is off')
-        values = dict(changes={'continue': False}) if cut else {}
-        productions.reshoot(production, shot, by='user', ref=production_ref(production, 'cut' if cut else 'reshoot', key), **values)
-        return self._after(production, shot)
+        written, card = self._written(production, shot)
+        changes = dict(written, **({'continue': False} if cut else {}))
+        values = dict(changes=changes) if changes else {}
+        taking = (drama_canvas_id(production), card['id']) if written else None
+        if taking:
+            self.taken[taking] = (card.get('settings') or {}).get('prompt')
+        try:
+            try:
+                productions.reshoot(production, shot, by='user', ref=production_ref(production, 'cut' if cut else 'reshoot', key), **values)
+            except JobError as error:
+                # The same press sent twice: the first one took the words, so there are none to send now. It is done already.
+                if error.code == 'invalid_screenplay' and written:
+                    said = shot_refused(error, changes, *productions.shot_range(production, shot, changes))
+                    if said:
+                        raise ShotRefused(error, *said) from None
+                if error.code != 'idempotency_conflict':
+                    raise
+            return self._after(production, shot)
+        finally:
+            self.taken.pop(taking, None)
+
+    def _written(self, production, shot):
+        """(what the user wrote on the shot's card (drama_changes), the card); nothing when there is no such card."""
+        from .canvas_store import CanvasError
+        view = self._view(production)
+        row = next((r for r in view.get('shots') or () if r['id'] == shot), None)
+        try:
+            document = self.store.get(drama_canvas_id(view['id']))['document']
+        except CanvasError:
+            return {}, None
+        card = {c['id']: c for c in _cards(document)}.get(_shot_card_id(row)) if row else None
+        return (drama_changes(_screenplay(view, shot), card, document, view.get('screenplay')), card) if card else ({}, None)
 
     def choose(self, production, shot, version, key):
         """The user's choice of a take for the film, from a version on the card."""
         productions = self.productions()
         if productions is None:
-            from .agent.jobs import JobError
             raise JobError('not_ready', 'Autopilot is off')
         if not isinstance(version, str) or not version.startswith('t') or not version[1:].isdigit():
             from .canvas_store import CanvasError
@@ -934,7 +1121,6 @@ def media_page(output, *, kind=None, offset=0, limit=SHELF_PAGE):
 def register(server=None, *, output_root=None, projects=None):
     """Add these routes to the canvas routes (canvas_routes.register must have run). Returns the bridge or None."""
     from .agent import errors
-    from .agent.jobs import JobError
     from .canvas_store import CanvasError
     if server is None:
         from . import host

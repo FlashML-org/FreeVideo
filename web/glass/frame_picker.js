@@ -32,7 +32,10 @@ function loadStyle() {
     if (styled || typeof document === 'undefined') return; styled = true;
     const href = new URL('frame_picker.css', import.meta.url).href;
     if ([...document.querySelectorAll('link')].some(link => link.href === href)) return;
-    const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = href; document.head.append(link);
+    const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = href;
+    // Not fetched (FreeVideo was restarting): asked for again by the next picker, not taken as here for good.
+    link.onerror = () => { link.remove(); styled = false; };
+    document.head.append(link);
 }
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 function svgBox(size) { const s = document.createElementNS(SVG, 'svg'); s.setAttribute('viewBox', `0 0 ${size} ${size}`); s.setAttribute('aria-hidden', 'true'); return s; }

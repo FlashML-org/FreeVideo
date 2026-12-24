@@ -272,9 +272,18 @@ def lora_provider(base, engine_root=None):
     return LoraProvider(engine_root or base)
 
 
+def file_provider(base, engine_root=None):
+    """The files of chosen stacks, one row each (model_batches); none until something asks for a batch."""
+    from .model_batches import Files
+    if engine_root is None:
+        raise ValueError('No installation')
+    return Files(engine_root)
+
+
 def default_providers(base, engine_root=None):
     providers = []
-    for make in (fast_provider, swap_provider, subtitle_providers, music_provider, image_provider, prompt_provider, dubbing_provider, lora_provider):
+    for make in (fast_provider, swap_provider, subtitle_providers, music_provider, image_provider, prompt_provider, dubbing_provider, lora_provider,
+                 file_provider):
         try:
             providers.append(make(base, engine_root))
         except Exception:

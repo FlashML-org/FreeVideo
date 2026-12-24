@@ -146,7 +146,7 @@ def clean(clip, separate):
         mix, rate = _read_clip(clip)
         if len(mix) < rate:
             return False
-        with tempfile.TemporaryDirectory(prefix='voice-clean-') as folder:
+        with tempfile.TemporaryDirectory(prefix='freevideo-voice-') as folder:
             separate(Path(clip), Path(folder))
             dialogue = _read(Path(folder) / 'dialogue.wav', rate)
             music = _read(Path(folder) / 'music.wav', rate)

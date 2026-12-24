@@ -51,6 +51,8 @@
 }
 .fv-keys-or { padding: 0 var(--fv-sp-2, 2px); color: var(--fv-fg3, #99a1ae); font-size: var(--fv-fs-1, 12px); }
 :root .fv-cm .fv-cm-key { font-size: var(--fv-fs-1, 12px); color: var(--fv-fg3, #99a1ae); white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* A touch screen has no keyboard to press them on. */
+@media (hover: none) { :root .fv-cm .fv-cm-key:not(.fv-cm-note) { display: none; } }
 .fv-glyph { display: block; flex: none; }
 
 @media (prefers-reduced-motion: reduce) { :root .fv-cm .fv-cm-item { transition: none; } }

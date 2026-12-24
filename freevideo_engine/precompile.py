@@ -652,8 +652,9 @@ def main(argv=None):
         from .triton_compat import own_temporary_environment
         own_temporary_environment(machine.get('root'))
         os.environ.update(execution_environment(environment(machine)))
-        from .triton_compat import discard_replaced
+        from .triton_compat import discard_replaced, limit_kernels
         discard_replaced(machine['root'])
+        limit_kernels(machine['root'])
         owner = os.environ.get(OWNER_ENV)
         reclaim(machine)
         receipt = run(machine, background=args.background, owner=int(owner) if owner else None)

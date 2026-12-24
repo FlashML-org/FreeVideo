@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PIL import Image
 from .staging import position_prompt, scene_prompt
+from .. import picture_size
 from ..picture_open import open_picture
 
 MAX_PEOPLE = 3  # the model takes 4 pictures: the people (or none) plus the layout or the scene
@@ -23,7 +24,7 @@ def cut_out(picture, step=TOLERANCE):
     from collections import deque
     rgb = picture.convert('RGB')
     scale = min(1., 384 / max(rgb.size))
-    small = rgb.resize((max(2, round(rgb.width * scale)), max(2, round(rgb.height * scale))), Image.BILINEAR)
+    small = picture_size.resize(rgb, (max(2, round(rgb.width * scale)), max(2, round(rgb.height * scale))), Image.BILINEAR)
     width, height = small.size
     pixels = list(small.getdata())
     gone = bytearray(width * height)
@@ -46,7 +47,7 @@ def cut_out(picture, step=TOLERANCE):
                     queue.append(other)
     mask = Image.new('L', small.size)
     mask.putdata([0 if flag else 255 for flag in gone])
-    mask = mask.resize(rgb.size, Image.BILINEAR).point(lambda v: 255 if v > 127 else 0)
+    mask = picture_size.resize(mask, rgb.size, Image.BILINEAR).point(lambda v: 255 if v > 127 else 0)
     result = rgb.convert('RGBA')
     result.putalpha(mask)
     box = mask.getbbox()
@@ -57,13 +58,13 @@ def collage(scene, people, width, height):
     """The scene scaled to cover the canvas with each person pasted: people = [(picture, x, height, feet)] in 0-1."""
     canvas = scene.convert('RGB')
     scale = max(width / canvas.width, height / canvas.height)
-    canvas = canvas.resize((max(width, round(canvas.width * scale)), max(height, round(canvas.height * scale))))
+    canvas = picture_size.resize(canvas, (max(width, round(canvas.width * scale)), max(height, round(canvas.height * scale))))
     left, top = (canvas.width - width) // 2, (canvas.height - height) // 2
     canvas = canvas.crop((left, top, left + width, top + height))
     for picture, x, tall, feet in people:
         person = cut_out(picture)
         size = max(1, round(tall * height))
-        person = person.resize((max(1, round(person.width * size / person.height)), size))
+        person = picture_size.resize(person, (max(1, round(person.width * size / person.height)), size))
         at = (round(x * width - person.width / 2), round(feet * height - person.height))
         canvas.paste(person, at, person)
     return canvas

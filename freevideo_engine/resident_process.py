@@ -11,6 +11,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import subprocess
@@ -50,6 +51,10 @@ HOST_FLOOR = 4 * GiB
 # memory as available (credit) and the worker gives back only what that request needs (ModelBank.make_room).
 HOST_MARGIN_FRACTION = .05
 RELEASE_LOG = 20
+
+
+SESSIONS_KEPT = 10
+SESSION_NAME = re.compile(r'interactive-[0-9a-f]{16}')
 
 
 class SessionRestarted(RuntimeError):
@@ -146,6 +151,35 @@ def alive(pid, created):
         return process.create_time() == created and process.is_running() and process.status() != psutil.STATUS_ZOMBIE
     except (psutil.Error, ValueError):
         return False
+
+
+def forget_sessions(folder, keep=SESSIONS_KEPT):
+    """Remove what engine sessions long over left (an address, a log), all but the `keep` newest. One whose program or
+    engine still runs stays, and so does a folder holding a folder or a link: no session makes those."""
+    def running(path, pid, created):
+        try:
+            value = json.loads(path.read_text(encoding='utf-8'))
+            return alive(value[pid], value[created])
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+    try:
+        found = sorted((one.stat(follow_symlinks=False).st_mtime, one.path) for one in os.scandir(folder)
+                       if SESSION_NAME.fullmatch(one.name) and one.is_dir(follow_symlinks=False))
+    except OSError:
+        return
+    for _, path in found[:max(0, len(found) - keep)]:
+        path = Path(path)
+        if running(path/'endpoint.json', 'owner_pid', 'owner_created') or running(path/'ready.json', 'pid', 'created'):
+            continue
+        try:
+            files = list(os.scandir(path))
+            if any(one.is_symlink() or one.is_dir(follow_symlinks=False) for one in files):
+                continue
+            for one in files:
+                os.unlink(one.path)
+            path.rmdir()
+        except OSError:
+            continue
 
 
 def connect(path):
@@ -744,6 +778,7 @@ class SessionOwner:
             return str(self.endpoint)
         self.close()
         directory = Path(root)/'sessions'/('interactive-' + secrets.token_hex(8))
+        forget_sessions(directory.parent)
         directory.mkdir(parents=True, mode=0o700)
         self.endpoint = directory/'endpoint.json'
         family = 'AF_PIPE' if os.name == 'nt' else 'AF_UNIX'

@@ -19,6 +19,7 @@ from pathlib import Path
 import torch
 
 from . import h3_dit
+from .. import picture_size
 from ..resident_process import placed_encoder_bytes  # noqa: F401  (kept here: this module's callers and tests use the name)
 from ..log_tail import tail as log_tail
 from .h3_weights import load_h3_dit
@@ -239,7 +240,7 @@ def reference_copies(references):
 
         def fit(low, high):
             size = bound_short_edge(*image.size, low, high)
-            return image if image.size == size else image.resize(size, Image.LANCZOS)
+            return image if image.size == size else picture_size.resize(image, size, Image.LANCZOS)
         copies.append((fit(*REFERENCE_SHORT_EDGE), fit(VISION_SHORT_EDGE, VISION_SHORT_EDGE)))
     return copies
 

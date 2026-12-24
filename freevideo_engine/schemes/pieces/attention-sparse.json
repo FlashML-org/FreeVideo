@@ -1,0 +1,21 @@
+{
+  "id": "attention/sparse",
+  "version": 1,
+  "slots": [
+    "attention_view"
+  ],
+  "layer": "op",
+  "bind": "rebind",
+  "picture": "changes",
+  "saves": [
+    "speed"
+  ],
+  "show": {
+    "name": "Sparse attention",
+    "line": {
+      "words": "scheme.attention.sparse"
+    }
+  },
+  "state": "planned",
+  "code": 14
+}

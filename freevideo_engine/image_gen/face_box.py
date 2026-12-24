@@ -20,6 +20,7 @@ import io
 import json
 from pathlib import Path
 import threading
+from .. import picture_size
 from ..picture_open import open_picture
 
 WEIGHTS = Path(__file__).with_name('face_box_weights.json')
@@ -189,7 +190,7 @@ def find(model, image):
     from PIL import Image
     width, height = image.size
     k = min(1.0, SEARCH_SIDE / max(width, height))
-    small = image.resize((max(1, round(width * k)), max(1, round(height * k))), Image.Resampling.LANCZOS) if k < 1 else image
+    small = picture_size.resize(image, (max(1, round(width * k)), max(1, round(height * k))), Image.Resampling.LANCZOS) if k < 1 else image
     if min(small.size) < MIN_SIDE:
         return []
     sx, sy = width / small.width, height / small.height

@@ -22,7 +22,9 @@ from pathlib import Path
 import re
 import os
 import secrets
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 
@@ -67,6 +69,7 @@ NOTE_TEXT_MIN = (96, 48)         # a text's smallest width and height; a smaller
 NOTE_SIZES = ('s', 'm', 'l')
 NOTE_SHAPES = ('rect', 'ellipse')
 COORDINATE = 1e7
+WRITTEN_OVER = 1                # the file's user_version once write_over_earlier went through it
 KEEP_OPERATIONS = 2000          # per canvas; a client further behind than this reloads the whole document
 SNAPSHOT_EVERY = 300            # seconds between automatic snapshots while the canvas changes
 KEEP_AUTO_SNAPSHOTS = 48
@@ -1303,6 +1306,31 @@ def held_texts(path):
 
 
 # The store --------------------------------------------------------------------------------------------------
+def write_over_earlier(path):
+    """Once: earlier versions gave up the pages of words changed or deleted without writing over them, so they still stand
+    in the file. By a connection of its own, which nobody can write beside: only while no canvas is open (the caller sees to
+    that). Returns None when there is nothing to do any more, else whether it was done now: a disk without room for it, or
+    someone at work, leaves it for another time."""
+    path = Path(path)
+    if not path.is_file():
+        return None
+    db = sqlite3.connect(str(path), timeout=0, isolation_level=None)
+    try:
+        if db.execute('PRAGMA user_version').fetchone()[0] >= WRITTEN_OVER:
+            return None
+        # The new copy is made in the system's temporary folder, which may be on another disk, and goes through the log.
+        if any(shutil.disk_usage(folder).free < 3 * path.stat().st_size + 2**30 for folder in (path.parent, tempfile.gettempdir())):
+            return False
+        db.execute('VACUUM')
+        db.execute('PRAGMA user_version = %d' % WRITTEN_OVER)
+        db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall()
+        return True
+    except (sqlite3.OperationalError, OSError):
+        return False
+    finally:
+        db.close()
+
+
 class CanvasStore:
     """All canvases of one installation in one SQLite file. Safe to share between threads of one process."""
 
@@ -1322,6 +1350,8 @@ class CanvasStore:
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('PRAGMA synchronous=FULL')
         self.db.execute('PRAGMA busy_timeout=10000')
+        self.db.execute('PRAGMA secure_delete=ON')      # each change gives up the page of the words before it: written over
+        self.forgetting = None
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS canvases (
                 id TEXT PRIMARY KEY, project TEXT, episode TEXT, title TEXT, revision INTEGER NOT NULL,
@@ -1356,6 +1386,8 @@ class CanvasStore:
         ''')
 
     def close(self):
+        if self.forgetting is not None:
+            self.forgetting.join(30)
         with self.lock:
             self.db.close()
 
@@ -1489,18 +1521,30 @@ class CanvasStore:
                                            (cutoff,)).fetchall():
             self._erase(identity)
 
+    # Every table that may hold a canvas's words, with what is in it; the assistant's are canvas_proposals' own.
+    _WORDS = (('canvases', 'id', ('document',)), ('operations', 'canvas', ('operations', 'inverse', 'after')),
+              ('snapshots', 'canvas', ('document',)))
+    _ASSIST = ('assist_proposals', 'assist_steps', 'assist_spent', 'assist_version_cast', 'assist_cast_kept')
+
     def _erase(self, identity):
         with self.lock:
+            there = {name for name, in self.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            texts = [text for table, column, words in self._WORDS
+                     for row in self.db.execute(f"SELECT {', '.join(words)} FROM {table} WHERE {column} = ?", (identity,)) for text in row]
             self.db.execute('BEGIN IMMEDIATE')
             try:
                 for table, column in (('canvases', 'id'), ('operations', 'canvas'), ('snapshots', 'canvas'),
-                                      ('spent', 'canvas'), ('canvas_meta', 'canvas'), ('turns', 'canvas')):
+                                      ('spent', 'canvas'), ('canvas_meta', 'canvas'), ('turns', 'canvas'),
+                                      *((table, 'canvas') for table in self._ASSIST if table in there)):
                     self.db.execute(f'DELETE FROM {table} WHERE {column} = ?', (identity,))
                 self.db.execute('COMMIT')
             except BaseException:
                 if self.db.in_transaction:
                     self.db.execute('ROLLBACK')
                 raise
+            # In a large library this reads for seconds: beside the work on other canvases, never holding it up.
+            self.forgetting = threading.Thread(target=self._forget, args=(texts, self.forgetting), name='freevideo-canvas-forget', daemon=True)
+            self.forgetting.start()
             self.parsed.pop(identity, None)
             self.held.pop(identity, None)
             if self.held_dir is not None:
@@ -1508,6 +1552,30 @@ class CanvasStore:
                     (self.held_dir / f'{identity}.json').unlink()
                 except OSError:
                     pass
+
+    def _forget(self, texts, earlier):
+        """After a canvas went for good: the English kept of `texts`, where no other canvas has them, and what the log
+        beside the database still holds. By a connection of its own, which holds up nobody's writing."""
+        from . import prompt_english
+        if earlier is not None:
+            earlier.join()
+        try:
+            db = sqlite3.connect(str(self.path), timeout=1, isolation_level=None)
+            try:
+                def elsewhere(said):
+                    left = set(said)
+                    for table, _, words in self._WORDS:
+                        for row in db.execute(f"SELECT {', '.join(words)} FROM {table}"):
+                            left -= {text for text in left if any(text in document for document in row)}
+                            if not left:
+                                return set(said)
+                    return set(said) - left
+                prompt_english.memory().forget(texts, elsewhere)
+                db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall()        # someone reading: a later one does it
+            finally:
+                db.close()
+        except sqlite3.Error:
+            pass
 
     def _meta(self, identity):
         """(number, deleted_at) of a canvas that exists."""
@@ -1574,7 +1642,8 @@ class CanvasStore:
         title = _field('title', title, '/title')
         document = json.loads(_dumps(found['document']))
         left_out = set(without)
-        document['cards'] = {name: _no_rewrite(card) for name, card in document['cards'].items()}
+        from .canvas_bridge import own_card
+        document['cards'] = {name: own_card(_no_rewrite(card)) for name, card in document['cards'].items()}
         for card in document['cards'].values():
             if card.get('ref') in left_out:
                 del card['ref']
@@ -1623,6 +1692,11 @@ class CanvasStore:
             meta = self.db.execute('SELECT number, deleted_at FROM canvas_meta WHERE canvas = ?', (identity,)).fetchone()
         return dict(id=identity, project=project, episode=episode, title=title, revision=revision,
                     document=as_used(_loaded(document)), number=meta[0] if meta else None, deleted_at=meta[1] if meta else None)
+
+    def uses(self, ref):
+        """Whether a card of any canvas names the object `ref`."""
+        with self.lock:
+            return self.db.execute('SELECT 1 FROM canvases WHERE instr(document, ?) LIMIT 1', (_dumps(ref),)).fetchone() is not None
 
     def since(self, identity, cursor):
         """Changes after `cursor`, or the whole document when the log no longer reaches back that far."""

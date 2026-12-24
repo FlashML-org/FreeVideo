@@ -13,6 +13,16 @@ from pathlib import Path
 CUDA_FILES = ('first-pass.pt', 'first-pass.engine.json', 'video.json', 'conditioning.pt')
 # Native Mac stages keep their own first-pass receipt and engine request.
 MAC_FILES = ('first-pass.pt', 'first-pass.json', 'engine-request.json', 'conditioning.pt')
+# The large ones. Only the previews used last keep them (comfy_library.trim_working); without them the second pass makes them
+# again from the preview's own request: the same words, seed and settings, the same first pass, only later.
+REMADE = ('first-pass.pt', 'conditioning.pt')
+
+
+def first_pass_kept(output):
+    """Whether the second pass of this preview can start from its first one: every file of REMADE is there. One that was left
+    alone (Windows, a file that was open while the others were cleared) is of no use: the first pass is made again."""
+    folder = Path(output).with_suffix('.artifacts')
+    return all((folder / name).is_file() for name in REMADE)
 
 
 def validate_flags(preview, refine_from, two_pass, base_steps=None):
@@ -26,14 +36,15 @@ def validate_flags(preview, refine_from, two_pass, base_steps=None):
 
 
 def source(output, native=False):
-    """The retained first pass of a finished preview MP4, or a clear error."""
+    """The retained first pass of a finished preview MP4, or a clear error. `input` and `conditioning` are None when they
+    are to be made again (REMADE)."""
     output = Path(output).expanduser().resolve()
     if output.suffix.lower() != '.mp4' or not output.is_file():
         raise ValueError('Choose the preview MP4 to upscale')
     folder = output.with_suffix('.artifacts')
     names = MAC_FILES if native else CUDA_FILES
     missing = [name for name in names if not (folder / name).is_file()]
-    if missing:
+    if set(missing) - set(REMADE):
         raise ValueError('This preview no longer has its first pass (%s). Generate the preview again.'
                          % ', '.join(missing))
     report = json.loads(output.with_suffix('.request.json').read_text(encoding='utf-8'))
@@ -43,8 +54,8 @@ def source(output, native=False):
         from .decode_resume import first_pass_complete
         if not first_pass_complete(json.loads((folder / 'first-pass.engine.json').read_text(encoding='utf-8'))):
             raise ValueError('This preview did not keep a complete first pass')
-    result = dict(output=str(output), report=report, conditioning=str(folder / 'conditioning.pt'),
-                  input=str(folder / 'first-pass.pt'))
+    result = dict(output=str(output), report=report, conditioning=None if missing else str(folder / 'conditioning.pt'),
+                  input=None if missing else str(folder / 'first-pass.pt'))
     if native:
         result.update(metrics=str(folder / 'first-pass.json'), request=str(folder / 'engine-request.json'))
     else:

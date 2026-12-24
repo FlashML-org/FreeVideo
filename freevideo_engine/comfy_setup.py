@@ -13,7 +13,7 @@ import sys
 import threading
 import uuid
 
-from . import windows_names
+from . import request_paths, windows_names
 from .log_tail import tail as log_tail
 from .long_paths import io_path, resolved, plain, plain_text, plain_errors
 from .comfy_bridge import installation, installation_root, source_root
@@ -23,6 +23,8 @@ from .comfy_environment import isolated_environment
 from .local_models import library_roots
 from .monitoring import save
 from .setup_progress import ProgressState
+
+OTHER_INSTALLATION = 'FREEVIDEO_HOME selects another installation. Change it before starting FreeVideo.'
 
 
 def discover_libraries(folder_paths, environ=None):
@@ -325,11 +327,21 @@ class Setup:
             raise ValueError('Unknown compatibility action')
         return result
 
+    def _is_installation(self, value):
+        """Whether `value` is this installation's own folder, as it was chosen or as it is shown."""
+        chosen = os.environ.get('FREEVIDEO_HOME')
+        return any(request_paths.same_text(value, own) for own in (chosen, installation_root(self.source)) if own)
+
     @plain_errors
-    def validate_root(self, value):
+    def validate_root(self, value, asked=False):
+        """The installation folder `value` names. asked: it came in an address (GET), not from the person's own choice."""
         if not isinstance(value, str) or not value.strip() or len(value) > 4096:
             raise ValueError('Choose an engine installation folder')
-        windows_names.check(value)
+        selected = os.environ.get('FREEVIDEO_HOME')
+        # A folder on another computer is judged by its text first: resolving it already connects to that computer.
+        if (asked or selected) and request_paths.on_network(value) and not self._is_installation(value):
+            raise ValueError(OTHER_INSTALLATION if selected else 'Choose an engine installation folder')
+        windows_names.check(value)     # looks whether the folder is there
         root = resolved(Path(value).expanduser())
         host = resolved(self.folder_paths.base_path)
         if root == Path(root.anchor) or ((root == host or root in host.parents) and not own_files(root, host)):
@@ -347,9 +359,8 @@ class Setup:
         if root == prefix or prefix in root.parents or prefix in engine_envs:
             raise ValueError('FreeVideo cannot install packages into the environment it is '
                              'running in. Run setup from the FreeVideo launcher instead of this panel.')
-        selected = os.environ.get('FREEVIDEO_HOME')
         if selected and resolved(installation_root(self.source)) != root:
-            raise ValueError('FREEVIDEO_HOME selects another installation. Change it before starting FreeVideo.')
+            raise ValueError(OTHER_INSTALLATION)
         return Path(plain(root))
 
     @plain_errors
@@ -573,7 +584,7 @@ def register():
     @server.routes.get('/freevideo/setup')
     async def info(request):
         try:
-            root=setup.validate_root(request.query['root']) if request.query.get('root') else None
+            root=setup.validate_root(request.query['root'], asked=True) if request.query.get('root') else None
             return web.json_response(dict(discovery=setup.discovery(root), task=setup.status()))
         except (OSError, ValueError) as error:
             return web.json_response({'error': str(error)}, status=400)

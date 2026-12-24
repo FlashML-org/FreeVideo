@@ -36,11 +36,13 @@ class PageCheck:
         self.polled = now
 
         def read():
-            from .comfy_launcher_runtime import get_json
+            from .comfy_launcher_runtime import ask_unreachable, get_json
             try:
                 value = get_json(url + '/freevideo/launcher/ui', timeout=2)
-            except (OSError, ValueError):
-                return
+            except (OSError, ValueError) as error:
+                value = ask_unreachable(url, error, 'ui')
+                if value is None:
+                    return
             if self.url == url:
                 self.report = value if isinstance(value, dict) else {}
 

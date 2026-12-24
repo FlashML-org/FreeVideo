@@ -115,6 +115,25 @@ class Memory:
             while len(self.pairs) > LIMIT:
                 self.pairs.popitem(last=False)
             snapshot = dict(self.pairs)
+        self._save(snapshot)
+
+    def forget(self, documents, elsewhere):
+        """The canvas these `documents` (JSON texts) are of is gone for good: its texts leave the memory with their English,
+        except those `elsewhere` (texts as they are written inside a document -> those of them still found) finds."""
+        with self.lock:
+            keys = list(self.pairs)
+        written = {key: json.dumps(key.removeprefix(WHO), ensure_ascii=False)[1:-1] for key in keys}
+        said = {text for text in set(written.values()) if text and any(text in document for document in documents)}
+        said -= elsewhere(said) if said else set()
+        gone = [key for key in keys if written[key] in said]
+        if gone:
+            with self.lock:
+                for key in gone:
+                    self.pairs.pop(key, None)
+                snapshot = dict(self.pairs)
+            self._save(snapshot)
+
+    def _save(self, snapshot):
         if self.path is not None:
             try:
                 from .monitoring import save

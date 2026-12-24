@@ -23,6 +23,22 @@ def _pattern():
     return re.compile('|'.join(forms))
 
 
+@lru_cache(maxsize=1)
+def _removed():
+    words = {'[Removed reference]'}
+    for tag in i18n.available_languages(drafts=True):
+        said = json.loads((i18n.LOCALES / (tag + '.json')).read_text(encoding='utf-8')).get('[Removed reference]')
+        if isinstance(said, str) and said:
+            words.add(said)
+    return tuple(sorted(words))
+
+
+def names_removed(text):
+    """Whether the text still says "[Removed reference]" where it named media that is gone, in any language. Media that is
+    only turned off was left out on purpose, and its words are cut."""
+    return isinstance(text, str) and any(word in text for word in _removed())
+
+
 def without_gaps(text):
     """The text without those placeholders and without the space that stood between one and the text before it (at the
     start of a line, the space after it)."""

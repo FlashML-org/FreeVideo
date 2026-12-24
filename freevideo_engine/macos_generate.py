@@ -173,6 +173,8 @@ def run(args):
     preview = getattr(args, 'preview', False) is True
     validate_flags(preview, getattr(args, 'refine_from', None), args.two_pass, getattr(args, 'base_steps', None))
     refine_source = preview_source(args.refine_from, native=True) if getattr(args, 'refine_from', None) else None
+    # Whether the preview still has its first pass; if not, it is sampled again here, as the preview's own request was.
+    first_pass_kept = refine_source is not None and refine_source['input'] is not None
     output = Path(args.out).expanduser().resolve()
     artifacts = output.with_suffix('.artifacts')
     if any(p.exists() for p in (output, artifacts, output.with_suffix('.request.json'))):
@@ -279,7 +281,8 @@ def run(args):
         if preview:
             report['preview'] = dict(geometry=dict(sampling['first'], fps=canvas['fps']))
         if refine_source:
-            report['upscaled_preview'] = dict(output=refine_source['output'])
+            report['upscaled_preview'] = dict(output=refine_source['output'], **({} if first_pass_kept else dict(
+                first_pass_reused=False, reason='The preview no longer had its first pass; it was sampled again.')))
         env = environment(data_root(), dict(os.environ, PYTHONUNBUFFERED='1', OMP_NUM_THREADS='2', MKL_NUM_THREADS='2'))
         with runtime_lock() as descriptor, awake() as idle_sleep_prevented:
             report['idle_sleep_prevented'] = idle_sleep_prevented
@@ -334,7 +337,7 @@ def run(args):
                 # Keep the preview self-contained for its later upscale.
                 shutil.copyfile(conditioning, artifacts / 'conditioning.pt')
                 conditioning = artifacts / 'conditioning.pt'
-            if refine_source:
+            if first_pass_kept:
                 # The preview's own conditioning: the exact file its first pass used.
                 conditioning = Path(refine_source['conditioning'])
                 prior = refine_source['report']
@@ -344,7 +347,7 @@ def run(args):
                 task = prior.get('profile', {}).get('engine', {}).get('task', task)
                 report['profile']['engine']['task'] = task
                 print(json.dumps(dict(event='conditioning_reused', source='preview')), flush=True)
-            if args.prompt_file and not refine_source:
+            if args.prompt_file and not first_pass_kept:
                 report['phase'] = 'encoding'
                 save(output.with_suffix('.request.json'), report)
                 prompt = Path(args.prompt_file).read_text(encoding='utf-8')
@@ -402,7 +405,7 @@ def run(args):
             if text_tokens is None:
                 shape = report.get('encoding', {}).get('shape')
                 text_tokens = shape[0] if shape else None
-            if refine_source and not conditioning_info:
+            if first_pass_kept and not conditioning_info:
                 prior_admission = prior.get('memory_admission', {})
                 reference_tokens = prior_admission.get('reference_tokens', reference_tokens)
                 if text_tokens is None:
@@ -439,7 +442,7 @@ def run(args):
                 engine['output_size'] = [output_size['width'], output_size['height']]
             if preview:
                 engine['preview'] = True
-            if refine_source:
+            if first_pass_kept:
                 engine['refine_from'] = {key: refine_source[key] for key in ('input', 'metrics', 'request', 'output')}
             report['resources'] = execute(engine, 'engine')
             metrics = json.loads(output.with_suffix('.engine.json').read_text())

@@ -29,6 +29,17 @@ const ROUTE_NOTES = {
     light_used: ['Fast did not finish, so Light was used.', '极速档未完成，已改用轻量档。'],
     light_row: ['Fast did not finish for the last two videos. Using Light for this one', '前两条极速档未完成，这条改用轻量档生成'],
     light_row_used: ['Fast did not finish for the last two videos, so Light was used.', '前两条极速档未完成，这条已改用轻量档。'],
+    // The same for the set chosen on the launcher's acceleration page.
+    set_instead: ['The chosen acceleration did not work. Generating again with "Light"', '所选的加速没有成功，正在改用“轻量”重新生成'],
+    set_used: ['The chosen acceleration did not work, so this video was finished with "Light".', '所选的加速没有成功，这条视频已改用“轻量”完成。'],
+    set_dropped: ['The chosen acceleration did not work twice in a row, so the quality is back to "Light".', '所选的加速连续两次没有成功，已换回“轻量”。'],
+    set_row: ['The chosen acceleration did not work for the last two videos. Using "Light" for this one', '前两条使用所选的加速都没有成功，这条改用“轻量”生成'],
+    set_row_used: ['The chosen acceleration did not work for the last two videos, so "Light" was used.', '前两条使用所选的加速都没有成功，这条已改用“轻量”完成。'],
+    set_off_instead: ['The chosen acceleration did not work. Generating again without it', '所选的加速没有成功，正在关闭加速后重新生成'],
+    set_off_used: ['The chosen acceleration did not work, so this video was finished with it off.', '所选的加速没有成功，这条视频已在关闭加速后完成。'],
+    set_off_dropped: ['The chosen acceleration did not work twice in a row, so it is off now. The quality stays the same.', '所选的加速连续两次没有成功，已停用，质量不变。'],
+    set_off_row: ['The chosen acceleration did not work for the last two videos. Generating this one without it', '前两条使用所选的加速都没有成功，这条关闭加速后生成'],
+    set_off_row_used: ['The chosen acceleration did not work for the last two videos, so this one was made without it.', '前两条使用所选的加速都没有成功，这条已在关闭加速后完成。'],
 };
 // The approved substage sentences. Unknown engine labels never reach the UI.
 const SUBACTIVITY = {
@@ -40,6 +51,8 @@ const SUBACTIVITY = {
     reference: ['Processing reference images and videos', '正在处理参考图片和视频'],
     depth: ['Extracting depth from the reference video', '正在提取参考视频的深度'],
     lines: ['Drawing lines from the reference video', '正在把参考视频转成线稿'],
+    // A reference video's conversion waiting up to a minute for memory (depth_reference._FreeMemory).
+    reference_wait: ['Waiting for free memory', '正在等待可用内存'],
     load: ['Loading the video model', '正在加载视频模型'],
     // A Mac second pass waiting up to a minute for memory other processes give back (macos_stages.fitting_compute).
     memory_wait: ['Waiting for free memory before the second pass', '正在等待可用内存，随后开始二采'],
@@ -70,7 +83,7 @@ const SUBACTIVITY_LABELS = {
     'Loading video VAE': 'decoder', 'Loading and decoding audio': 'audio', 'Saving MP4 and audio': 'save',
     'Decoding the video': 'decode', 'Processing video colors': 'decode', 'Decoding audio': 'audio',
     'Saving decoded video': 'save', 'Saving decoded audio': 'save',
-    'Waiting for free memory before the second pass': 'memory_wait',
+    'Waiting for free memory before the second pass': 'memory_wait', 'Waiting for free memory': 'reference_wait',
 };
 // A video waiting for a task of this FreeVideo that holds the GPU (comfy_bridge: locking.wait_for_own_holders).
 const OWN_WAIT = 'Waiting for another FreeVideo task';
@@ -156,7 +169,7 @@ const LABEL_ACTIVITY = {
         'Preparing prompt data', 'Saving prompt cache', 'Reusing prompt cache', 'Prompt ready',
         'Releasing idle models and checking available memory again'],
     combined: ['Encoding text and images', 'Preparing the prompt and images', 'Preparing text and image tokens'],
-    reference: ['Extracting depth from the reference video', 'Drawing lines from the reference video', 'Preparing reference media', 'Retaining and checking input media', 'Encoding input media',
+    reference: ['Waiting for free memory', 'Extracting depth from the reference video', 'Drawing lines from the reference video', 'Preparing reference media', 'Retaining and checking input media', 'Encoding input media',
         'Encoding reference media', 'Encoding image/video references', 'Encoding reference audio',
         'Encoding long references', 'Encoding long references in smaller blocks'],
     load: ['Loading the video model', 'Loading video model', 'Loading native MPS model', 'Loading cached video model',
@@ -1006,7 +1019,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         }
     }
     // A wait with no usual length: for free memory before the second pass, or for another task of this FreeVideo.
-    const waitingNow = ended => !ended && ['memory_wait', 'own_wait'].includes(detail?.key);
+    const waitingNow = ended => !ended && ['memory_wait', 'reference_wait', 'own_wait'].includes(detail?.key);
     function drawActivity(age, ended) {
         // Waiting for memory has no usual length: its line stands alone, with no "so far (usually about …)". The
         // loading after it is a segment of its own, timed from its start.

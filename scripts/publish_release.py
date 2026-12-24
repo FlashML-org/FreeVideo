@@ -5,11 +5,15 @@ the platform tags (windows-preview, macos-preview) that launchers from before co
 Linux has no such launchers.
 Writes go through the gh CLI with retries. Update metadata is uploaded last and bound to the
 immutable asset IDs, so a reader never pairs new metadata with an old executable.
-Usage: publish_release.py --track stable|nightly --windows DIR --macos DIR --linux DIR --sha COMMIT [--expected-sha256 FILE]
+Usage: publish_release.py --track stable|nightly --windows DIR --macos DIR --linux DIR --sha COMMIT [--expected-sha256 FILE] --step publish|offer (stable)
 
 With --expected-sha256 (lines "<sha256>  <file name>", the files the release gates tested), every launcher about to be
 published must be one of those files, byte for byte, and every listed file must be published; otherwise nothing is
 written and the run stops.
+
+Launchers offer the release GitHub calls Latest, and older ones what the platform tags carry. --step publish makes the
+release public without touching either, so that an update from its real addresses can be tried before anybody is offered
+it; --step offer, with the same files, then makes it Latest and refreshes the platform tags. No single step does both.
 """
 import argparse
 import hashlib
@@ -193,6 +197,10 @@ class Releases:
         refs = self.api('Read tag %s' % tag, 'git/matching-refs/tags/' + tag)
         return any(r.get('ref') == 'refs/tags/' + tag for r in refs)
 
+    def tag_is(self, tag, sha):
+        refs = self.api('Read tag %s' % tag, 'git/matching-refs/tags/' + tag)
+        return any(r.get('ref') == 'refs/tags/' + tag and r['object']['sha'] == sha for r in refs)
+
     def point_tag(self, tag, sha):
         if self.tag_exists(tag):
             self.api('Move tag %s' % tag, 'git/refs/tags/' + tag, '-X', 'PATCH', '-f', 'sha=' + sha, '-F', 'force=true')
@@ -294,8 +302,8 @@ def check_tested(builds, path):
 
 
 def publish_stable(releases, builds, sha, folder):
-    version = builds[CHANNEL]['identity']['product_version']
-    tag = 'v' + version
+    """The release with every file, public at its own address. Not Latest: no launcher offers it yet."""
+    tag = 'v' + builds[CHANNEL]['identity']['product_version']
     if releases.tag_exists(tag) or releases.find(tag) is not None:
         raise SystemExit('::error::%s is already released. Bump product_version and the notes in '
                          'freevideo_engine/release_notes.json, merge, then publish again.' % tag)
@@ -306,8 +314,43 @@ def publish_stable(releases, builds, sha, folder):
     gh('Create draft %s' % tag, 'release', 'create', tag, '--verify-tag', '--draft', '--title', title, '--notes-file', body)
     gh('Upload launchers to %s' % tag, 'release', 'upload', tag, *(str(builds[c]['path']) for c in platforms(builds)), sums, '--clobber')
     bind_metadata(releases, tag, builds, platforms(builds), folder, {c: RELEASE_ASSETS[c][1] for c in platforms(builds)})
-    gh('Publish %s' % tag, 'release', 'edit', tag, '--draft=false', '--prerelease=false', '--latest',
+    # GitHub makes a newly published release Latest unless it is told not to.
+    gh('Publish %s' % tag, 'release', 'edit', tag, '--draft=false', '--prerelease=false', '--latest=false',
        '--title', title, '--notes-file', body)
+    print('Published %s/releases/tag/%s' % (PAGE, tag))
+
+
+def published(releases, builds, sha, folder):
+    """Why the release of these builds cannot be offered; [] when what is public is exactly these files at this commit."""
+    tag = 'v' + builds[CHANNEL]['identity']['product_version']
+    release = releases.find(tag)
+    if release is None or release.get('draft') or release.get('prerelease'):
+        return ['%s is not a public release' % tag]
+    problems = []
+    if not releases.tag_is(tag, sha):
+        problems.append('the tag %s is not at %s' % (tag, sha))
+    there = releases.assets(tag)
+    wanted = {builds[c]['path'].name: builds[c]['sha256'] for c in platforms(builds)}
+    problems += ['%s is not on the page' % name for name in wanted if name not in there]
+    if not problems:
+        for channel in platforms(builds):
+            name = RELEASE_ASSETS[channel][1]
+            wanted[name] = digest(metadata(builds[channel], there[builds[channel]['path'].name], Path(folder) / name, tag))
+        problems += ['%s on the page is not the file of this run' % name for name, value in wanted.items()
+                     if there.get(name, {}).get('digest') != 'sha256:' + value]
+    now = releases.api('Read the latest release', 'releases/latest')['tag_name']
+    if not re.fullmatch(r'v\d+(\.\d+)+', now) or version_key(now[1:]) > version_key(tag[1:]):
+        problems.append('%s is offered now, and %s is not newer' % (now, tag))
+    return problems
+
+
+def offer_stable(releases, builds, sha, folder):
+    """Every launcher offers the release from here on."""
+    problems = published(releases, builds, sha, folder)
+    if problems:
+        raise SystemExit('::error::Nothing was offered: ' + '; '.join(problems))
+    tag = 'v' + builds[CHANNEL]['identity']['product_version']
+    gh('Make %s the latest release' % tag, 'release', 'edit', tag, '--latest')
     # Launchers from before combined releases read the platform tags; keep them current.
     for channel in LEGACY_PLATFORMS:
         build = builds[channel]
@@ -328,7 +371,7 @@ def publish_stable(releases, builds, sha, folder):
         bind_metadata(releases, channel, builds, (channel,), staged, {channel: 'update.json'})
         gh('Describe %s' % channel, 'release', 'edit', channel, '--draft=false', '--prerelease', '--latest=false',
            '--title', 'FreeVideo %s for %s' % (tag, name), '--notes-file', legacy)
-    print('Published %s/releases/tag/%s' % (PAGE, tag))
+    print('Launchers now offer %s' % tag)
 
 
 def ignored(path):
@@ -380,7 +423,10 @@ def main():
     parser.add_argument('--sha', required=True)
     parser.add_argument('--repository', default=os.environ.get('GH_REPO', 'FlashML-org/FreeVideo'))
     parser.add_argument('--expected-sha256', type=Path, help='publish only if the launchers are exactly these tested files')
+    parser.add_argument('--step', choices=('publish', 'offer'), help='stable, required: make it public, or offer the public release to launchers')
     args = parser.parse_args()
+    if (args.track == 'stable') != bool(args.step):
+        parser.error('a stable release needs --step publish or --step offer; the nightly has no steps')
     builds = load_builds(args.windows, args.macos, args.linux, args.windows_arm64)
     if build_track(builds[CHANNEL]['identity']) != args.track:
         raise SystemExit('The builds are %s builds, not %s' % (build_track(builds[CHANNEL]['identity']), args.track))
@@ -388,7 +434,7 @@ def main():
         check_tested(builds, args.expected_sha256)
     releases = Releases(args.repository)
     with tempfile.TemporaryDirectory(prefix='freevideo-publish-') as folder:
-        (publish_stable if args.track == 'stable' else publish_nightly)(releases, builds, args.sha, folder)
+        {None: publish_nightly, 'publish': publish_stable, 'offer': offer_stable}[args.step](releases, builds, args.sha, folder)
 
 
 if __name__ == '__main__':

@@ -588,6 +588,7 @@ def _invalid_pixels(report, message):
 def recent_generations(root, comfy=None):
     """The newest generations' technical record, newest first. Each row is built field by field from numbers and
     fixed labels (diagnostic_summary.summary_report); no text of a request, error or file name is carried over."""
+    from . import finished_records
     from .diagnostic_summary import summary_report, _failure_kind, _label
     found = {}
     for folder in _generation_outputs(root, comfy):
@@ -595,7 +596,7 @@ def recent_generations(root, comfy=None):
             for run in io_path(Path(folder) / 'FreeVideo').glob('*/*'):
                 if is_link(run) or is_link(run.parent):
                     continue
-                for name in ('video.debug.json', 'video.live.debug.json'):
+                for name in ('video.debug.json', finished_records.PACKED, 'video.live.debug.json'):
                     path = run / name
                     if path.is_file() and not is_link(path):
                         found[os.path.normcase(str(path.resolve()))] = (path.stat().st_mtime, path)
@@ -607,7 +608,7 @@ def recent_generations(root, comfy=None):
         try:
             if path.stat().st_size > GENERATION_FILE_LIMIT:
                 continue
-            report = json.loads(path.read_bytes())
+            report = json.loads(finished_records.report(path.parent) or b'' if path.name == finished_records.PACKED else path.read_bytes())
             row = summary_report(report)
             version = (report.get('runtime_code') or {}).get('version')
             row.pop('version', None)
@@ -836,6 +837,9 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
         for name in ('page-check.json', 'page-checks.jsonl', 'workflow-repairs.jsonl', 'torch-install.json'):
             if installed and (root / 'logs' / name).is_file():
                 add_path('logs/' + name, root / 'logs' / name)
+        # What replacing the pinned packages of an existing installation said (package_updates.LOG).
+        if installed and (root / 'launcher' / 'package-update.log').is_file():
+            add_path('launcher/package-update.log', root / 'launcher' / 'package-update.log')
         if installed:
             add('source/web-files.json', json.dumps(web_files(root, machine)).encode())
         add_path('source/dependencies.json', io_path(__file__).with_name('dependencies.json'))

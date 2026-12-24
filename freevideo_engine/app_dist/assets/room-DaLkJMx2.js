@@ -1,1 +1,0 @@
-import{Gu as e,Ju as t}from"./opening-CFfdiXbn.js";var n=t=>new Intl.DateTimeFormat(e,{hour:`numeric`,minute:`2-digit`}).format(t),r=()=>t(`Not saved, retrying`,`未能保存，正在重试`);export{r as n,n as t};

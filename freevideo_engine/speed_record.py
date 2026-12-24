@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from statistics import mean, median
 
+from . import finished_records
 from .monitoring import _count, step_activity, worker_gpu
 
 VERSION = 1
@@ -154,9 +155,9 @@ def columns(csv_path, *names):
             return None
         return value if 0 <= value < float('inf') else None
     try:
-        if Path(csv_path).is_symlink() or Path(csv_path).stat().st_size > CSV_BYTES:
+        if Path(csv_path).is_symlink() or os.path.lexists(csv_path) and Path(csv_path).stat().st_size > CSV_BYTES:
             return []
-        with open(csv_path, newline='', encoding='utf-8', errors='replace') as handle:
+        with finished_records.monitor(csv_path) as handle:
             found = [tuple(number(row, name) for name in names) for row in csv.DictReader(handle)]
     except (OSError, ValueError, csv.Error):
         return []

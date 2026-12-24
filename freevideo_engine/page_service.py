@@ -105,6 +105,7 @@ class PageHost:
         self.taking = taking.state
         self.app = web.Application(client_max_size=1 << 34, middlewares=[same_machine, taking])
         self.app['page_host'] = self
+        self.app['any_site'] = []
         self.sockets = {}
         self.client_id = None
         self.loop = None
@@ -241,8 +242,11 @@ async def same_machine(request, handler):
     """While the service listens only on this machine, answer only requests addressed to this machine.
 
     A web page elsewhere can point its own name at 127.0.0.1 (DNS rebinding); the Host header then names that page,
-    not this machine. A request from another page in the browser (a different Origin) may not change anything.
+    not this machine. A request from another page in the browser (a different Origin) may not change anything, and
+    requests from other sites are not answered (from_another_site).
     """
+    if from_another_site(request):
+        raise web.HTTPForbidden(headers={'Cache-Control': 'no-store'})
     upgrade = request.headers.get('Upgrade', '').lower() == 'websocket'
     if request.app.get('loopback_only'):
         # The access proxy (LAN access) forwards its devices' own Host and proves its hop with a secret only it and this
@@ -264,6 +268,23 @@ async def same_machine(request, handler):
         # The page's event stream: another site's page may not open it, whatever the service listens on.
         raise web.HTTPForbidden()
     return await handler(request)
+
+
+def from_another_site(request):
+    """Whether another site's page asked for this, by the browser's own word (Sec-Fetch-Site).
+
+    Opening an address is a person's own act and stays: an access link in a chat, a bookmark, a link to a work or its
+    download. A program, and a browser that does not say, are answered by the other checks as before. The page's event
+    streams are judged by their Origin below, which every browser sends. A route whose files a frame without an origin
+    of its own reads names its address in app['any_site'] (a list of path beginnings)."""
+    if request.headers.get('Sec-Fetch-Site', '').strip().lower() not in ('cross-site', 'same-site'):
+        return False
+    if request.headers.get('Upgrade', '').lower() == 'websocket':
+        return False
+    if any(request.path.startswith(start) for start in request.app.get('any_site', ())):
+        return False
+    return not (request.method in ('GET', 'HEAD') and request.headers.get('Sec-Fetch-Mode', '').lower() == 'navigate'
+                and request.headers.get('Sec-Fetch-Dest', '').lower() == 'document')
 
 
 def loopback(name):
@@ -334,6 +355,10 @@ def build(base, *, models=None, web_root=WEB, listen='127.0.0.1', port=8190, eng
     return page
 
 
+# aiohttp's own line without the page a request came from: that address may hold the words of a description for a moment.
+ACCESS_LOG = '%a %t "%r" %s %b "-" "%{User-Agent}i"'
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='python -m freevideo_engine.page_service')
     parser.add_argument('--base', required=True, help='folder with output/, input/, user/ and models/')
@@ -348,8 +373,14 @@ def main(argv=None):
     page.app.on_startup.append(startup_work.started)
     if 'torch' in sys.modules:
         logging.warning('[FreeVideo] The page service imported torch; it should not.')
-    web.run_app(page.app, host=listen_hosts(args.listen), port=args.port,
-                print=lambda text: logging.info('[FreeVideo] %s', text))
+    from . import service_note
+    note = service_note.service(page)
+
+    def listening(text):    # said once the service listens
+        logging.info('[FreeVideo] %s', text)
+        if note is not None:
+            note.open()
+    web.run_app(page.app, host=listen_hosts(args.listen), port=args.port, print=listening, access_log_format=ACCESS_LOG)
 
 
 if __name__ == '__main__':

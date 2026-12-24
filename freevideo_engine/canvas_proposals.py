@@ -312,6 +312,7 @@ class Proposals:
         self.db = sqlite3.connect(str(path or store.path), timeout=10, isolation_level=None, check_same_thread=False)
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('PRAGMA busy_timeout=10000')
+        self.db.execute('PRAGMA secure_delete=ON')      # as canvas_store: these are the person's words too
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS assist_proposals (
                 canvas TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, by TEXT,
@@ -332,6 +333,10 @@ class Proposals:
                 canvas TEXT NOT NULL, card TEXT NOT NULL, version TEXT NOT NULL, revisions TEXT NOT NULL,
                 at REAL NOT NULL, PRIMARY KEY (canvas, card, version));
         ''')
+        # Earlier versions left these behind when a canvas was removed for good (canvas_store._erase takes them now).
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'canvases'").fetchone():
+            for table in store._ASSIST:
+                self.db.execute(f'DELETE FROM {table} WHERE canvas NOT IN (SELECT id FROM canvases)')
 
     def close(self):
         with self.lock:

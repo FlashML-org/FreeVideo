@@ -27,7 +27,12 @@ ENGINE_PASS_OPTIONS = ('head_chunk', 'window_batch', 'ff_chunk', 'projection_chu
 # Chunks whose wrappers exist only when they were on at load.
 ENGINE_CHUNK_SWITCHES = ('head_chunk', 'ff_chunk', 'projection_chunk')
 # Pass options that also change the arithmetic of the refined text a kept engine remembers.
-ENGINE_ARITHMETIC_OPTIONS = ('head_chunk', 'projection_chunk')
+ENGINE_ARITHMETIC_OPTIONS = ('head_chunk', 'projection_chunk', 'attention')
+# Set anew on a kept engine for each request (Engine.set_sampling).
+ENGINE_SAMPLING_OPTIONS = ('steps', 'step_cache', 'shifts', 'task', 'adaln_task')
+# What a video's size, length and references say about it (geometry.geometry, and the rows its references take).
+CANVAS_NAMES = ('width', 'height', 'requested_frames', 'requested_seconds', 'frames', 'seconds', 'latent_frames',
+                'video_tokens', 'reference_video_tokens', 'reference_audio_tokens', 'reference_text_tokens')
 # Resident blocks that a kept engine may lack against the plan and still be reused.
 RESIDENT_BLOCK_SHORTFALL = 2
 # Models given back by the bank itself, kept for the worker's status (decisions are cleared with each request).
@@ -123,6 +128,19 @@ def manifest_identity(path):
     from .long_paths import io_path
     path = Path(path).resolve()
     return dict(path=str(path), sha256=hashlib.sha256(io_path(path).read_bytes()).hexdigest())
+
+
+def model_identity(path):
+    """manifest_identity of the model itself: LoRAs placed online are not part of it, a kept model takes others
+    (Engine.rebind)."""
+    from .long_paths import io_path
+    path = Path(path).resolve()
+    held = manifest_identity(path)
+    manifest = json.loads(io_path(path).read_text(encoding='utf-8'))
+    if isinstance(manifest, dict) and manifest.get('online_lora'):
+        source = manifest['lora_identity'].get('source_manifest_sha256') if isinstance(manifest.get('lora_identity'), dict) else None
+        return dict(folder=str(path.parent.parent), sha256=source) if source else held
+    return dict(folder=str(path.parent.parent), sha256=held['sha256'])
 
 
 def gpu_bytes(model):
@@ -629,10 +647,20 @@ class ModelBank:
         return entry is not None and not is_parked(entry['model'])
 
     def engine_peak_key(self, request):
-        """The request's complete options: what its measured sampling peak and its refined text belong to."""
+        """The request's complete options: what its measured sampling peak belongs to."""
         options = request['engine_options']
-        return key(dict(engine=self.engine_key(request),
-                        plan={name: options.get(name) for name in (*ENGINE_PASS_OPTIONS, 'resident_blocks')}))
+        return key(dict(engine=self.refined_text_key(request), plan=(request.get('geometry') or {}).get('sampling_plan'),
+                        sampling={name: options.get(name) for name in ENGINE_SAMPLING_OPTIONS if name != 'task'}))
+
+    def refined_text_key(self, request):
+        """What refined text belongs to: everything but the steps, which the text refiner never sees. LoRAs do reach
+        it, so their strengths count here, and a peak measured with it (engine_peak_key) is that of one size."""
+        options = request['engine_options']
+        canvas = request.get('geometry') or {}
+        return key(dict(engine=self.engine_key(request), canvas={name: canvas.get(name) for name in CANVAS_NAMES},
+                        task=options.get('task') or 't2va', cache=manifest_identity(Path(request['cache'])/'manifest.json'),
+                        plan={name: options.get(name) for name in (*ENGINE_PASS_OPTIONS, 'attention', 'resident_blocks')},
+                        **({'sparse': options['sparse_attention']} if options.get('sparse_attention') else {})))
 
     def engine_key(self, request):
         """What a kept engine must share with a request to serve it (engine_parts), as opposed to engine_peak_key()."""
@@ -648,6 +676,9 @@ class ModelBank:
         free memory of the moment, so a plan that drifted by a few hundred MiB must not discard
         a loaded engine. Whether a chunk exists at all stays in the key: the wrappers that a
         later change replaces are installed only for chunks that were on at load.
+
+        The step count and the step cache are set on a reused engine too (Engine.set_sampling); the
+        fastest mode is built for its own steps and keeps them in the key.
         """
         options = {k: v for k, v in request['engine_options'].items() if k != 'pin_host_gb'}
         for name in ENGINE_PASS_OPTIONS:
@@ -655,9 +686,28 @@ class ModelBank:
         for name in ENGINE_CHUNK_SWITCHES:
             if request['engine_options'].get(name):
                 options[name + '_on'] = True
+        if options.get('head_chunk_on') and options.get('inference_kernels'):
+            # The attention operators hold no weights: a kept engine takes the request's own (pass_configuration),
+            # which it can do only on the bounded path.
+            options.pop('attention', None)
+            options.pop('sparse_attention', None)
+        if not options.get('sparse_attention'):
+            options.pop('sparse_attention', None)
         options.pop('resident_blocks', None)
-        parts = dict(cache=manifest_identity(Path(request['cache'])/'manifest.json'),
-                     options=options, geometry=request.get('geometry'),
+        geometry = request.get('geometry')
+        if options.get('fast_tier') is None:
+            for name in ENGINE_SAMPLING_OPTIONS:
+                options.pop(name, None)
+            if isinstance(geometry, dict):
+                # One pass or two is decided for each video. Only the room for early references, made at load,
+                # follows the plan (two_pass.stage_tokens).
+                left = ('steps',) if geometry.get('early_reference') is not None else ('steps', 'sampling_plan')
+                geometry = {k: v for k, v in geometry.items() if k not in left}
+                if geometry.get('early_reference') is None and {'width', 'height', 'frames'} <= set(geometry):
+                    # Size, length and references are given to a kept engine too (Engine.set_canvas).
+                    geometry = {k: v for k, v in geometry.items() if k not in CANVAS_NAMES}
+        parts = dict(cache=model_identity(Path(request['cache'])/'manifest.json'),
+                     options=options, geometry=geometry,
                      inputs=request.get('input_cache_dir'))
         from .local_build import refused
         if refused():
@@ -670,22 +720,80 @@ class ModelBank:
     def resident_blocks_serve(retained, wanted):
         """A kept engine with a few blocks fewer on the card than planned still serves the request.
 
-        The missing blocks stream like every other offloaded one, which costs far less than loading
-        the engine again. One with more blocks resident than planned does not: the plan counted on
-        that memory being free."""
+        The missing blocks stream like every other offloaded one. With more on the card than planned, or
+        far fewer, the engine first moves the difference (Engine.rebind)."""
         if type(retained) is not int or type(wanted) is not int:
             return True  # Nothing to compare: the rest of the key decided.
         return wanted - RESIDENT_BLOCK_SHORTFALL <= retained <= wanted
+
+    def rebind(self, engine, cache, options):
+        """Give a kept engine this request's LoRAs and blocks on the card. False: it could not take them and is gone."""
+        held, wanted = getattr(engine, 'cache', None), options.get('resident_blocks', 0)
+        config = getattr(engine, 'config', {})
+        blocks = None if self.resident_blocks_serve(config.get('resident_blocks'), wanted) else wanted
+        other = held is not None and Path(held).resolve() != Path(cache).resolve()
+        if not other and blocks is None and not getattr(engine, 'rebinding', False):
+            return True
+        started = time.perf_counter()
+        try:
+            if other and bool(options.get('ff_chunk', True)) != bool(config.get('ff_chunk', True)):
+                raise ValueError('Feed-forward tiling is chosen when the model is loaded')
+            done = engine.rebind(cache, blocks)
+        except Exception as error:
+            self.decisions.append(dict(action='rebind', role='engine', error=type(error).__name__))
+            self.drop('engine', 'The kept video model could not take the new LoRAs or placement')
+            return False
+        self.decisions.append(dict(action='rebind', role='engine', seconds=time.perf_counter() - started, **done))
+        return True
+
+    def set_canvas(self, engine, canvas):
+        """Give a kept engine this request's size, length and references. False: it could not take them and is gone."""
+        held = getattr(engine, 'canvas', None)
+        names = [name for name in CANVAS_NAMES if held is not None and canvas and held.get(name) != canvas.get(name)]
+        if not names:
+            return True
+        row = dict(action='set_canvas', role='engine', changed=names)
+        try:
+            engine.set_canvas(canvas)
+        except Exception as error:
+            self.decisions.append(dict(row, error=type(error).__name__))
+            self.drop('engine', 'The kept video model could not take the new size')
+            return False
+        self.decisions.append(row)
+        return True
+
+    def set_sampling(self, engine, options):
+        """Give a kept engine this request's step count, step cache, time shifts and task. False: it could not take them and is
+        gone."""
+        held, steps, cache = getattr(engine, 'config', {}), options.get('steps', 8), options.get('step_cache')
+        shifts = options.get('shifts')
+        task = options.get('task') or 't2va'  # What the engine takes when the request names none.
+        tasks = (task, options.get('adaln_task') or task)
+        had = (getattr(engine, 'task', task), getattr(engine, 'adaln_task', tasks[1]))
+        if (held.get('steps', steps) == steps and held.get('step_cache') == cache and held.get('shifts') == shifts
+                and had == tasks):
+            return True
+        row = dict(action='set_sampling', role='engine', steps=[held.get('steps'), steps],
+                   step_cache=[held.get('step_cache'), cache],
+                   **({} if held.get('shifts') == shifts else dict(shifts=[held.get('shifts'), shifts])),
+                   **({} if had == tasks else dict(task=[had[1], tasks[1]])))
+        started = time.perf_counter()
+        try:
+            engine.set_sampling(steps, cache, **({} if shifts is None else dict(shifts=shifts)),
+                                **({} if had == tasks else dict(task=task, adaln_task=options.get('adaln_task'))))
+        except Exception as error:
+            # Short of memory, a damaged table, or a step count without a stored table: load as for a first video.
+            self.decisions.append(dict(row, error=type(error).__name__))
+            self.drop('engine', 'The kept video model could not take the new sampling steps')
+            return False
+        self.decisions.append(dict(row, seconds=time.perf_counter() - started))
+        return True
 
     def engine(self, request, factory):
         preloaded = self.preloaded
         identity = self.engine_peak_key(request)
         options, canvas = request['engine_options'], request.get('geometry', {})
         reuse_identity = self.engine_key(request)
-        entry = self.entries.get('engine')
-        if (entry is not None and entry['identity'] == reuse_identity and not self.resident_blocks_serve(
-                getattr(entry['model'], 'config', {}).get('resident_blocks'), options.get('resident_blocks', 0))):
-            self.drop('engine', 'Resident block count no longer fits the plan')
         found = self.take('engine', reuse_identity)
         if found is not None:
             # The refined-text memo was computed with the arithmetic that the engine was loaded with.
@@ -749,11 +857,21 @@ class ModelBank:
             head_chunk=options.get('head_chunk', 8), window_batch=options.get('window_batch', 1),
             requested_pin_host_gb=requested_pin_gb,
             retained_pin_host_gb=retained_pin_gb if hit else None)
+        if found is not None and not self.set_canvas(found, canvas):
+            found, hit = None, False        # Known before its weights are put back on the card.
         if found is not None and is_parked(found):
             started = time.perf_counter()
-            moved = found.unpark()
+            # A plan with fewer blocks on the card: the others stay in host memory, where rebind() places them. The room
+            # made above is the new plan's, and all of them at once may not fit beside what was kept.
+            wanted = options.get('resident_blocks', 0)
+            held = getattr(found, 'config', {}).get('resident_blocks')
+            fewer = type(held) is int and held > wanted
+            moved = found.unpark(wanted) if fewer else found.unpark()
             self.decisions.append(dict(action='unpark', role='engine', moved_bytes=moved,
                                        seconds=time.perf_counter() - started))
+        if found is not None and not (self.rebind(found, request['cache'], options)
+                                      and self.set_sampling(found, options)):
+            found, hit = None, False
         if preloaded is not None:
             # The preloaded model is the one held until a request takes or drops it.
             if hit:
@@ -777,10 +895,11 @@ class ModelBank:
         self.engine_card_bytes = gpu_bytes(found)
         memo = getattr(found, 'refined_text_memo', None)
         if isinstance(memo, dict):
-            cached = self.take('conditioning', identity)
+            text_identity = self.refined_text_key(request)
+            cached = self.take('conditioning', text_identity)
             if cached is None:
                 cached = ConditioningMemo(memo)
-                self.put('conditioning', identity, cached)
+                self.put('conditioning', text_identity, cached)
             found.refined_text_memo = cached.memo
         return found, hit
 

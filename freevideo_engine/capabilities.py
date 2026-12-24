@@ -549,14 +549,15 @@ def _request_estimate(hardware, request, records, adapters, params, ratio, versi
 
 
 def request_seconds(machine, records, *, width, height, frames, steps, two_pass, adapters=False,
-                    step_cache=None, upscale=2, version=None):
+                    step_cache=None, upscale=2, version=None, fast_mode=None):
     """The grid's time for one text-to-video request (the figure on Generate's key), or None where it has none."""
     machine = _machine(machine)
     if machine is None:
         return None
     records = _recent(records)
     _idle_from_records(machine, records, version)
-    request, _, _ = _admit(machine, width, height, frames, steps, two_pass, step_cache=step_cache, upscale=upscale)
+    request, _, _ = _admit(machine, width, height, frames, steps, two_pass, step_cache=step_cache, upscale=upscale,
+                             fast_mode=fast_mode)
     if request is None:
         return None
     params, hardware = _params(None), _forecast_hardware(machine)

@@ -1,0 +1,1 @@
+import{Uo as e,Wo as t,Xc as n,qo as r}from"./creation-GrXIC-oI.js";import{bd as i}from"./opening-DTlMeSbd.js";function a(a,o){let s=!0,c=t(a,t=>{if(!s||!n(t.grid))return;let a=t.grid;a.fast_mode?.listed===!0?e().then(e=>{s&&o(r(a,e,i).find(e=>e.fast)??null)}):o(r(a,null,i).find(e=>e.fast)??null)});return()=>{s=!1,c()}}export{a as watchFastLevel};

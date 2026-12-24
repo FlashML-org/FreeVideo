@@ -82,7 +82,7 @@ function saveOutbox(session, entry) {
         return true;
     } catch { console.info('[FreeVideo editor] Local outbox unavailable.'); return false; }
 }
-export function createSaveQueue({write, read, onSaved = () => {}, onConflict = () => {}, onCopied = () => {},
+export function createSaveQueue({write, read, onSaved = () => {}, onConflict = () => {}, onCopied = () => {}, known = null, merge = null, onMerged = () => {},
     onMemory = () => {}, onError = () => {}, onStatus = () => {}, clock = clockDefault, delay = 600,
     initial = null, getRecord = null, copySuffix = ' (copy)', session = null, create = null, attempt: resumedAttempt = null}) {
     const owner = session || holdSession();
@@ -129,9 +129,17 @@ export function createSaveQueue({write, read, onSaved = () => {}, onConflict = (
                     const remote = await read(body.id || conflict.id);
                     if (disposed) return;
                     if (!remote) throw errorFor(response);
-                    const latest = copy(getRecord?.() || pending || sent);
+                    // Who made that version may be told a moment after it was saved.
+                    await known?.(remote);
+                    if (disposed) return;
+                    let latest = copy(getRecord?.() || pending || sent);
+                    // What the other writer did can be joined with this page's changes (an assistant at work on the same edit): no copy.
+                    const joined = lastSaved && merge?.(lastSaved, latest, remote);
                     if (lastSaved && savedContent(remote) === savedContent(lastSaved)) {
                         meta = {id: remote.id, revision: remote.revision};
+                    } else if (joined) {
+                        meta = {id: remote.id, revision: remote.revision}; lastSaved = copy(remote);
+                        onMerged(joined, remote); latest = copy(getRecord?.() || joined);
                     } else {
                         meta = {id: null, revision: 0}; createOperation = operationId();
                         latest.name = copyName(latest.name, copySuffix);
@@ -397,8 +405,8 @@ export function createEditorStore(api, {t = en => en, notify = () => {}, onGener
             }
         }, load: id => load({id}), byWork: work => load({work}),
         async projects() { return counted(await json('/freevideo/editor/projects', undefined, {items: []})); },
-        createSaveQueue(state, {onStatus = () => {}, onFailed = () => {}} = {}) {
-            const queue = createSaveQueue({clock, session, onStatus, initial: state.record, getRecord: () => state.record, copySuffix: t(' (copy)', '（副本）'), write: (record, create, operation) => { const options = post({project: record, operation, ...(create ? {create} : {})}); return request('/freevideo/editor/project', {...options, keepalive: new TextEncoder().encode(options.body).length < 60000}); },
+        createSaveQueue(state, {onStatus = () => {}, onFailed = () => {}, known = null, merge = null, onMerged = () => {}} = {}) {
+            const queue = createSaveQueue({clock, session, onStatus, known, merge, onMerged, initial: state.record, getRecord: () => state.record, copySuffix: t(' (copy)', '（副本）'), write: (record, create, operation) => { const options = post({project: record, operation, ...(create ? {create} : {})}); return request('/freevideo/editor/project', {...options, keepalive: new TextEncoder().encode(options.body).length < 60000}); },
                 read: id => store.load(id),
                 onSaved: (record, memory, local) => {
                     memoryProjects.set(record.id || local, copy({...state.record, id: record.id, revision: record.revision}));
