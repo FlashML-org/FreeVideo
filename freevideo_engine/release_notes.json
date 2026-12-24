@@ -8,14 +8,14 @@
       "Media in prompts: pictures, videos and sounds named in a prompt show as chips with a small picture, and their numbers follow a new order. A prompt that names removed media says so first; one key takes those words out and generates.",
       "Auto edit: say what you want in Edit, and the connected AI assistant picks, orders and trims the clips. Each sentence can be undone as a whole.",
       "Canvas, viewing: point at a card or select it, and its links light up and say what they are for. Tidy up leaves fewer crossings. Zooming and moving are smoother with many cards.",
-      "Generating: video cards on the canvas can be made at the Fast level. A card without a prompt gets a reminder in its input box first. With Enhance on, a queued video has its prompt rewritten when its turn comes.",
+      "Generating: video cards on the canvas can be set to Fast in Details. A card without a prompt gets a reminder in its input box first. With Enhance on, a queued video has its prompt rewritten when its turn comes.",
       "Canvas, AI: \"clear the canvas\", \"tidy up\", \"undo\" and the like happen at once. An assistant at work on something else says so.",
       "Not enough memory: the reason, a size that fits and a way to free memory are on one card; one press continues.",
       "Creations: several selected creations download in one go. Info shows time, size, length and seed at once. On phones, finished videos show their picture and finishing time.",
       "Languages: German, Spanish, French, Indonesian, Brazilian Portuguese, Russian, Turkish and Ukrainian are added; choose one in Settings › Appearance.",
       "Setup and updates: on Windows the first setup no longer downloads Git. A blocked download continues another way. When a disk fails, is disconnected or cannot be written to, the message says which. Models can be downloaded into very deep Windows folders.",
       "Disk space: finished videos leave smaller records, and the temporary files of the setup are removed once everything has been checked.",
-      "Fixed: a new launcher opens when an old one has stopped responding; words deleted or changed on a canvas are cleared from the local record as well; cleaning up and deleting conversations keep the pictures that creations still use. Security checks for local access are improved."
+      "Fixed: a new launcher opens when an old one has stopped responding; once a canvas is deleted for good, the words written on it are cleared from the canvas records as well; cleaning up and deleting conversations keep the pictures that creations still use. Security checks for local access are improved."
     ]
   },
   "zh": {
@@ -25,14 +25,14 @@
       "提示词里的素材：提到的图片、视频和声音会显示成带小图的标记，换了次序，编号跟着改；提到已移除的素材时会先提醒，一键去掉这几个字再生成。",
       "自动剪辑：在剪辑视图说一句话，已连接的 AI 助手会挑选片段、调整顺序和长短；每一句都能整句撤销。",
       "画布 · 查看：指向或选中一张卡时，和它相连的线会亮出并写明用途；“整理”会让连线少交叉；卡片很多时，缩放和移动更流畅。",
-      "生成：画布的视频卡可以用“极速”档生成；没写提示词时，输入框里会先提醒；开着提示词增强时，排队的视频会在轮到时先改写提示词。",
+      "生成：画布的视频卡可以在“详情”里选“极速”档；没写提示词时，输入框里会先提醒；开着提示词增强时，排队的视频会在轮到时先改写提示词。",
       "画布 · AI：“清空画布”“整理”“撤销”这类话会马上执行；AI 助手正在处理别的事情时会写明。",
       "内存不够时：说明、能做的尺寸和清理都在同一张卡片上，按一下就能接着做。",
       "作品：选中的多个作品可以一次下载；“信息”里一眼能看到用时、尺寸、时长和种子；手机上会显示成片的缩略图和完成时间。",
       "语言：新增德语、西班牙语、法语、印尼语、葡萄牙语（巴西）、俄语、土耳其语和乌克兰语，可在“设置 › 外观”里选择。",
       "安装和更新：Windows 上第一次安装不再下载 Git；下载被挡住时会换一种方式接着下；磁盘出错、断开或没有写入权限时，会写明是哪一种；很深的 Windows 文件夹里也能下载模型。",
       "磁盘占用：做完的视频留下的记录更小；安装时用过的临时文件，检查通过后会自动清理。",
-      "修复：启动器停止响应时，可以直接打开新的启动器；画布里删除或改写的文字，会同时从本机的记录中清除；清理文件和删除对话时，会保留作品仍在使用的图片。另外改进了本机访问的安全检查。"
+      "修复：启动器停止响应时，可以直接打开新的启动器；永久删除画布后，画布上写过的文字也会从画布记录中清除；清理文件和删除对话时，会保留作品仍在使用的图片。另外改进了本机访问的安全检查。"
     ]
   },
   "history": [
