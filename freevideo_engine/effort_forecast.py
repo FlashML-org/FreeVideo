@@ -30,15 +30,16 @@ def same_device(hardware, device):
 
 
 def _user_adapters(report, video):
-    """Whether the run applied LoRAs of the person's. The fastest mode applies its own adapter the same way (one
-    adapter in the report's count); that one is part of the mode, not a LoRA."""
+    """Whether the run applied LoRAs of the person's. The fastest mode and a model with an acceleration LoRA apply one
+    of their own the same way (one adapter in the report's count); that one is part of the choice, not a LoRA."""
     if report.get('profile', {}).get('engine', {}).get('loras'):
         return True
     online = report.get('lora') or video.get('config', {}).get('online_lora')
     if not online:
         return False
     count = online.get('adapter_count') if isinstance(online, dict) else None
-    return not (isinstance(report.get('fast_tier'), dict) and type(count) is int and count <= 1)
+    own = isinstance(report.get('fast_tier'), dict) or isinstance(report.get('model_lora'), dict)
+    return not (own and type(count) is int and count <= 1)
 
 
 def _built(steps, index, extra):
@@ -63,6 +64,9 @@ def timing_record(report, gpu_uuid, system, *, stage_details=True):
     video = report.get('video') or {}
     if (report.get('result_cache_hit') or video.get('sampling_reused')
             or video.get('first_pass_reused') or video.get('phase') != 'complete'):
+        return None
+    if (video.get('config') or {}).get('model') is not None:
+        # Another model than the one these records predict: its steps cost something else.
         return None
     hardware = report.get('profile', {}).get('policy', {}).get('hardware', {})
     if not same_device(hardware, gpu_uuid) or hardware.get('system') != system:

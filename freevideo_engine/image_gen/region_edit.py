@@ -8,6 +8,8 @@ a feathered edge, so pixels outside the grown selection are the original's.
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
+from .. import picture_size
+
 LATENT_CELL = 16
 DEFAULT_GROW = 24
 DEFAULT_FEATHER = 16
@@ -52,9 +54,9 @@ def combine_masks(size, added, removed=()):
     """Union of the added selections minus the union of the removed ones (L images, 255 = selected)."""
     result = np.zeros((size[1], size[0]), dtype=bool)
     for mask in added:
-        result |= np.asarray(mask.convert("L").resize(size)) >= 128
+        result |= np.asarray(picture_size.resize(mask.convert("L"), size)) >= 128
     for mask in removed:
-        result &= ~(np.asarray(mask.convert("L").resize(size)) >= 128)
+        result &= ~(np.asarray(picture_size.resize(mask.convert("L"), size)) >= 128)
     return Image.fromarray(result.astype(np.uint8) * 255, "L")
 
 
@@ -99,7 +101,7 @@ def composite(original, generated, alpha):
     """Original pixels where alpha is 0; generated pixels (resized to the original) where 1."""
     original = original.convert("RGB")
     if generated.size != original.size:
-        generated = generated.resize(original.size, Image.Resampling.LANCZOS)
+        generated = picture_size.resize(generated, original.size, Image.Resampling.LANCZOS)
     src = np.asarray(original, dtype=np.float32)
     new = np.asarray(generated.convert("RGB"), dtype=np.float32)
     out = new * alpha[..., None] + src * (1.0 - alpha[..., None])

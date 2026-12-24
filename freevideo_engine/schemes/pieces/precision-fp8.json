@@ -1,0 +1,30 @@
+{
+  "id": "precision/fp8",
+  "version": 1,
+  "slots": [
+    "precision"
+  ],
+  "layer": "weights",
+  "bind": "weights",
+  "picture": "changes",
+  "saves": [
+    "transfer"
+  ],
+  "show": {
+    "name": "FP8",
+    "line": {
+      "words": "scheme.precision.fp8"
+    }
+  },
+  "needs_machine": {
+    "installed": [
+      "fp8"
+    ]
+  },
+  "fits": {
+    "model": [
+      "vdn"
+    ]
+  },
+  "code": 4
+}

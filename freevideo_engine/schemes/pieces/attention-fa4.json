@@ -1,0 +1,23 @@
+{
+  "id": "attention/fa4",
+  "version": 1,
+  "slots": [
+    "attention_global",
+    "attention_window"
+  ],
+  "layer": "op",
+  "bind": "engine",
+  "picture": "last-bits",
+  "saves": [
+    "speed"
+  ],
+  "show": {
+    "name": "FlashAttention 4",
+    "line": {
+      "words": "scheme.attention.fa4"
+    }
+  },
+  "needs_kernel": "fa4",
+  "kernel_not_shipped": true,
+  "code": 13
+}

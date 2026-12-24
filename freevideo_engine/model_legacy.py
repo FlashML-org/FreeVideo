@@ -39,7 +39,8 @@ class Through:
         return [rows[i] for i in self._ids if i in rows]
 
     def status(self):
-        return dict(self._installer.status(), install=self.state())
+        install = self.state()   # before the files are looked for: see swap_lora.Installer.status
+        return dict(self._installer.status(), install=install)
 
     def state(self):
         rows = self._rows()

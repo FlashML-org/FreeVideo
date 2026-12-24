@@ -262,6 +262,7 @@ export const plainText = text => String(text ?? '').replace(/\u2060/g, '').repla
 if (typeof globalThis.document?.addEventListener === 'function' && !globalThis.__fvPlainCopy) {
     globalThis.__fvPlainCopy = true;
     globalThis.document.addEventListener('copy', event => {
+        if (event.defaultPrevented) return; // a box that copies its own words (its chips as their names) has done so
         const selected = globalThis.getSelection?.()?.toString() || '';
         if (!event.clipboardData || !/[\u2060\u00a0]/.test(selected)) return;
         event.clipboardData.setData('text/plain', plainText(selected));

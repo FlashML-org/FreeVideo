@@ -4,8 +4,8 @@ import triton.language as tl
 
 
 @triton.jit
-def _up_add(Z, B, Y, M, N: tl.constexpr, R: tl.constexpr,
-            SCALE: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BR: tl.constexpr):
+def _up_add(Z, B, Y, M, SCALE, N: tl.constexpr, R: tl.constexpr,
+            BM: tl.constexpr, BN: tl.constexpr, BR: tl.constexpr):
     m = tl.program_id(0) * BM + tl.arange(0, BM)
     n = tl.program_id(1) * BN + tl.arange(0, BN)
     r = tl.arange(0, BR)
@@ -23,6 +23,7 @@ def _up_add(Z, B, Y, M, N: tl.constexpr, R: tl.constexpr,
 def up_add(z, b, output, scale):
     m, n = output.shape
     _up_add[(triton.cdiv(m, 32), triton.cdiv(n, 128))](
-        z, b, output, m, n, z.shape[1], scale, 32, 128,
+        # The strength is an argument, not a constant of the kernel: another one compiles nothing.
+        z, b, output, m, float(scale), n, z.shape[1], 32, 128,
         max(32, triton.next_power_of_2(z.shape[1])), num_warps=4)
     return output

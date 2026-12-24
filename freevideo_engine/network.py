@@ -5,6 +5,8 @@ compared without changing user settings. Reports never include proxy credentials
 """
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import deque
+import contextlib
+import errno
 import hashlib
 import html
 import json
@@ -1179,6 +1181,19 @@ def hash_file(path, algorithm='sha256', git_blob=False, *, discard_cache=False, 
     return value.hexdigest()
 
 
+def tell_curl(process, config):
+    """Give curl its address. One that has ended already takes nothing, which Windows calls an invalid argument and others a
+    broken pipe: that says nothing of its own, and the caller goes on to curl's exit code, which does."""
+    try:
+        process.stdin.write(config)
+        process.stdin.close()
+    except OSError as error:
+        if not isinstance(error, BrokenPipeError) and error.errno != errno.EINVAL:
+            raise
+        with contextlib.suppress(OSError):
+            process.stdin.close()               # closed even so: closing tries once more to hand over what is left
+
+
 def retain_partial(path, reason, *, observed=None, algorithm='sha256', network=None, category=None, source=None):
     """Keep a file or prefix that failed its check, as <name>.<reason>-<time>.
 
@@ -1333,8 +1348,8 @@ def download_lease(path, network=None, category='download'):
     or resumes what the first left. The lease is an advisory lock on a small file beside the target
     (.<name>.download-lock), released by the operating system when its holder exits or is killed. The holder removes
     the file when it is done; one a killed holder left is taken and removed by the next download.
-    A launcher update is left out: one launcher fetches it, and its folder must hold the launcher alone
-    (version_cleanup). Where the lock file cannot be made, the download goes ahead as before.
+    A launcher update is left out: it has a lock of its own (launcher_update.only_download), for its folder must hold the
+    launcher alone (version_cleanup). Where the lock file cannot be made, the download goes ahead as before.
     """
     from contextlib import contextmanager, nullcontext
 
@@ -1405,10 +1420,10 @@ def download_lease(path, network=None, category='download'):
 
 
 def download(candidates, path, expected, *args, **options):
-    """Fetch into `path`; where curl cannot name it (Windows, beyond 259 characters), in a short folder.
+    """Fetch into `path`; where curl cannot name it (Windows, beyond 259 characters), by a short name of its folder.
 
-    The file and what resumes it (partial bytes, source record) go to the short
-    folder first, and whatever is left there comes back, also after a failure.
+    Where the folder can have no short name (runtime_alias.folder_view), the file and what resumes it (partial bytes,
+    source record) go to a short folder first, and whatever is left there comes back, also after a failure.
     One process at a time fetches a given path (download_lease).
     """
     path = Path(path)
@@ -1416,14 +1431,23 @@ def download(candidates, path, expected, *args, **options):
         return _download(candidates, path, expected, *args, **options)
 
 
+def _curl_cannot_name(path):
+    return path_chars(plain(path)) + DOWNLOAD_SIBLING_CHARS > GIT_PATH_LIMIT
+
+
 def _download(candidates, path, expected, *args, **options):
-    scratch = None
-    if is_windows() and path_chars(plain(path)) + DOWNLOAD_SIBLING_CHARS > GIT_PATH_LIMIT:
-        scratch = git_scratch_folder()
+    if not is_windows() or not _curl_cannot_name(path):
+        return download_here(candidates, path, expected, *args, **options)
+    from . import runtime_alias
+    io_path(path.parent).mkdir(parents=True, exist_ok=True)
+    short = runtime_alias.folder_view(path.parent)
+    if short is not None and not _curl_cannot_name(short / path.name):
+        return download_here(candidates, short / path.name, expected, *args, **options)
+    scratch = git_scratch_folder()
     if scratch is None:
         return download_here(candidates, path, expected, *args, **options)
     try:
-        io_path(path.parent).mkdir(parents=True, exist_ok=True)
+        room_for_download(path.parent, scratch, options.get('size'))
         for entry in io_path(path.parent).iterdir():
             if entry.name == path.name or entry.name.startswith(path.name + '.partial'):
                 move_file(entry, scratch / entry.name)
@@ -1432,6 +1456,15 @@ def _download(candidates, path, expected, *args, **options):
         for entry in io_path(scratch).iterdir():
             move_file(entry, path.parent / entry.name)
         remove_tree(scratch)
+
+
+def room_for_download(folder, scratch, size):
+    """A full disk said before the download, not halfway: `scratch` may be on another disk than `folder`, whose room was
+    looked at when the download was chosen, and holds the whole file for a while."""
+    if not size or os.stat(io_path(folder)).st_dev == os.stat(io_path(scratch)).st_dev:
+        return
+    if shutil.disk_usage(scratch).free < size:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(scratch))
 
 
 def download_here(candidates, path, expected, progress=None, *, network=None, env=None, size=None,
@@ -1551,7 +1584,8 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
         if matches(path):
             forget_failed(path, network, category=category)
             return
-        raise ValueError('Existing file failed integrity check; retained without overwrite: ' + str(path))
+        from .runtime_alias import real_path     # a short name of the folder tells the reader nothing
+        raise ValueError('Existing file failed integrity check; retained without overwrite: ' + str(real_path(path)))
     io_path(path.parent).mkdir(parents=True, exist_ok=True)
     partial = path.with_suffix(path.suffix + '.partial')
     if partial.is_file() and (size is None or partial.stat().st_size == size):
@@ -1585,6 +1619,39 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 candidates.sort(key=lambda row: row[0] != prior.get('source'))
         except (OSError, ValueError, AttributeError):
             pass
+    unreached = set()       # sources Python could not get through to the last time: that says nothing against the bytes that are there
+    def python_instead(refused=None):
+        """Python's own HTTPS for the sources this computer's curl refused outright (43), or for that one; whether the file is
+        there now. The caller's rule for addresses holds here too; never where it sends headers."""
+        from .python_fetch import Failed, Unsupported, fetch
+        nonlocal integrity_failed
+        unreached.clear()
+        if headers_for:
+            return False
+        for name, url, route, extra in [refused] if refused else candidates:
+            if extra or not refused and attempts.get((name, route)) != 'curl-43' or not url.startswith('https://'):
+                continue
+            event(network, category=category, source=name, route=route, file=path.name, action='attempt', method='python',
+                  resume_bytes=partial.stat().st_size if partial.exists() else 0)
+            try:
+                fetch(url, partial, size=size, env=route_environment(network, category, name, env, route),
+                      check=network.get('resource_check'), progress=progress, validate=validate_url)
+            except Failed as error:
+                event(network, category=category, source=name, route=route, file=path.name, action='fallback', method='python',
+                      reason=type(error).__name__)
+                if not isinstance(error, Unsupported):
+                    unreached.add((name, route))
+                continue
+            if matches(partial, name):
+                publish(partial)
+                source_health(network, category, name, True)
+                event(network, category=category, source=name, route=route, file=path.name, action='verified', method='python',
+                      bytes=path.stat().st_size)
+                return True
+            reject(partial, 'hash-rejected')
+            integrity_failed = integrity_failed or updating
+            note_failure(name, route, 'integrity-mismatch', address=url)
+        return False
     # Try the next ranked candidate promptly. The final candidate gets bounded
     # retries; every mirror must honor the retained prefix, with no silent reset.
     measured_rates = {}
@@ -1615,7 +1682,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
         for candidate_index, (name, original_url, route, extra_headers) in enumerate(candidates):
             if name in failed_sources or (name, route) in unresolved:
                 continue
-            url, redirects, restart = original_url, 0, 0
+            url, redirects, restart, aside = original_url, 0, 0, None
             # Redirects are individual curl requests when a caller supplies a
             # policy. Never let curl contact an unchecked redirect destination.
             tries, attempt = (16 if validate_url else (3 if model else 2)), 0
@@ -1689,10 +1756,9 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 reported_done = offset
                 recent = deque([(started, offset)])
                 try:
-                    process.stdin.write(curl_config(url,
+                    tell_curl(process, curl_config(url,
                         tuple(headers_for(name) if headers_for else ()) + extra_headers
                         if urlsplit(url).netloc == urlsplit(original_url).netloc else ()))
-                    process.stdin.close()
                     while process.poll() is None:
                         if network.get('resource_check'):
                             network['resource_check']()
@@ -1837,13 +1903,27 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                     note_failure(name, route, 'integrity-mismatch', address=url)
                     event(network, category=category, source=name, file=path.name, action='fallback', reason='integrity-mismatch')
                     break
+                if aside and (name, route) in unreached and not (partial.exists() and partial.stat().st_size):
+                    # The whole file was refused as well, and Python had no connection: the prefix was not to blame.
+                    try:
+                        aside.replace(partial)
+                    except OSError:
+                        pass        # held by another program: it stays where it is
+                    aside = None
                 if offset and process.returncode == 43 and restart == 0 and partial.exists():
+                    # Python goes on from the prefix where it can: a curl that refuses everything would throw it away each time
+                    # the download is stopped and started again.
+                    if python_instead((name, original_url, route, extra_headers)):
+                        return
+                    if not partial.exists() or partial.stat().st_size > offset:
+                        restart += 1
+                        continue        # Python got on, or found the bytes wrong: nothing to set aside
                     # curl refused an argument of the resumed request within a second (seen with hf-mirror): the
                     # prefix is set aside, not deleted, and this source is asked once for the whole file. A second
                     # 43 without a prefix is no resume matter and counts as a connection that failed.
                     event(network, category=category, source=name, route=route, file=path.name,
                           action='resume-bad-argument', resume_bytes=offset)
-                    retain_partial(partial, 'resume-bad-argument', network=network, category=category, source=name)
+                    aside = retain_partial(partial, 'resume-bad-argument', network=network, category=category, source=name)
                     restart += 1
                     continue
                 if offset and (process.returncode == 33 or process.returncode == 22 and status == '416') and restart == 0:
@@ -1886,6 +1966,8 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                     event(network, category=category, source=name, route=route, file=path.name, action='fallback', reason=reason, http_status=status, resume_bytes=current_size,
                           **(dict(detail=curl_message) if curl_message else {}))
                 break
+        if not cycle and python_instead():
+            return
         # Pause or start over only when a source refused the retained prefix and
         # no other source was merely slow, stalled or interrupted (it may still
         # finish from the same bytes in the next round). The last round never
@@ -2034,13 +2116,20 @@ RENAME_HELD_SECONDS = 8.0
 HELD_FOLDER_ERRORS = (5, 32)  # Windows: access denied, sharing violation (a file inside is open elsewhere)
 
 
-def rename_when_released(source, destination, commit, *, sleep=time.sleep, clock=time.monotonic):
-    """Put a finished Git download in place.
+def _copy_checkout(source, destination, commit):
+    shutil.copytree(source, destination, symlinks=True, copy_function=shutil.copyfile)
+    head = io_path(destination / '.git' / 'HEAD').read_text(encoding='utf-8').strip()
+    if head != commit:
+        raise OSError('The copied folder is not at the pinned commit')
+
+
+def rename_when_released(source, destination, commit=None, *, copy=None, sleep=time.sleep, clock=time.monotonic):
+    """Put a finished download in place: a Git checkout at `commit`, or a folder that `copy(source, destination)` copies whole or not at all.
 
     Windows refuses to rename a folder while a program (a virus scanner, the search indexer) still has
     one of the files just written open. Such a hold is usually short, so the rename is tried again for a
     few seconds; if the folder stays held, its files are copied instead, and the copy is accepted only
-    when it holds the pinned commit. Any other error, and a hold that outlasts both, is raised as it came.
+    when it is whole (for a checkout: it holds the pinned commit). Any other error, and a hold that outlasts both, is raised as it came.
     """
     source, destination = io_path(source), io_path(destination)
     try:
@@ -2062,10 +2151,10 @@ def rename_when_released(source, destination, commit, *, sleep=time.sleep, clock
                 raise
             failure = again
     try:
-        shutil.copytree(source, destination, symlinks=True, copy_function=shutil.copyfile)
-        head = io_path(destination / '.git' / 'HEAD').read_text(encoding='utf-8').strip()
-        if head != commit:
-            raise OSError('The copied folder is not at the pinned commit')
+        if copy:
+            copy(source, destination)
+        else:
+            _copy_checkout(source, destination, commit)
     except BaseException as error:
         try:
             if destination.exists():

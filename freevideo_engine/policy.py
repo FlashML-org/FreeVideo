@@ -812,7 +812,6 @@ class Policy:
     capacity_trial: bool = False
     lora_max_block_bytes: int = 0
     lora_root_bytes: int = 0
-    adaln_extra_bytes: int = 0
     preview_decoder_bytes: int = 0
     commit_gpu_limit_bytes: int | None = None
     # Other programs' memory the RAM budget counts (memory_take); 0 when none was taken.
@@ -1053,11 +1052,20 @@ def decoder_resident_blocks(gpu_budget, canvas=None, *, linear_compute_cache=Fal
                               / decoder_block_bytes(linear_compute_cache=linear_compute_cache))))
 
 
-def adaln_extra_bytes(canvas=None):
-    """Resident modulation constants beyond the measured eight-step schedule.
+# What of a longer sampling table lies inside the allowances for host work, which keep 0.44 GiB or more over what was measured
+# (system.weight_cache_headroom): all of it for 20 steps from text (0.22 GiB). Taking it from the locked weights too costs
+# a layer of them, read again from the drive in every step.
+TABLE_ROOM = 256 * 2**20
 
-    All fifty layers keep every schedule row on the GPU, even with streamed
-    weights. Each timestep has three modality rows of six 5376-channel BF16
+
+def adaln_extra_bytes(canvas=None):
+    """Modulation constants in host memory beyond the measured eight-step schedule.
+
+    Every schedule row of all fifty layers stays in host memory; the GPU holds
+    the step being computed (adaln.StepModulation), whatever the step count, so
+    placement pays nothing for more steps. What is kept in locked memory
+    beside them does: it leaves room for what is above TABLE_ROOM. The
+    eight-step table itself (0.14 GiB for text) is inside the measured allowances. Each timestep has three modality rows of six 5376-channel BF16
     vectors. Video and audio each add a timestep; image/keyframe conditioning
     and reference audio each add one more. The common first row cancels when
     subtracting the same task's eight-step table. This is tensor storage, not
@@ -1295,10 +1303,13 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
     # retained-host blocks below use the enlarged per-block storage as well.
     lora_workspace = (128 * 2**20 + 2 * lora_max_block_bytes + lora_root_bytes
                       if lora_max_block_bytes or lora_root_bytes else 0)
-    table_workspace = adaln_extra_bytes(canvas) if stage == 'generation' else 0
+    table_host = 0
+    if stage == 'generation':
+        # Refuses a step count or task without a sampling schedule.
+        table_host = max(0, adaln_extra_bytes(canvas) - TABLE_ROOM)
     fast2 = canvas is not None and fast_mode(canvas) == 'fast2'
     fast_weights = FAST2_EXTRA_WEIGHT_BYTES if fast2 and stage == 'generation' else 0
-    placement_workspace = lora_workspace + table_workspace + step_cache_bytes + fast_weights
+    placement_workspace = lora_workspace + step_cache_bytes + fast_weights
     if canvas is not None:
         checked = geometry(canvas['width'], canvas['height'], frames=canvas['frames'])
         if any(canvas.get(k) != checked[k] for k in ('width', 'height', 'frames', 'video_tokens')):
@@ -1820,15 +1831,26 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
         # a good price for a fifth to a third of the sampling time. When the
         # budget cannot cover them the host buffer stays, which is what the
         # 9 GiB/1344x768x345 corner needs.
+        staged_need = residual_need + GPU_ATTENTION_OUTPUT_BYTES
+        if int8:
+            staged_need = _vram().int8_output(effective_tokens, windows=desktop, full_tail=lora, below_measured=desktop)
+            if desktop:
+                staged_need = min(fp8_residual_need + GPU_ATTENTION_OUTPUT_BYTES, staged_need or float('inf'))
+        reduced = free_gpu - int(MIN_GPU_RESERVE_GIB * GiB) - placement_workspace
+        reduced_covers = (hardware.system == 'Linux' and not int8 and gpu_reserve_gib is None and free_gpu < 7.5 * GiB
+                          and reserve_gpu > MIN_GPU_RESERVE_GIB and reduced >= reserve + GPU_ATTENTION_OUTPUT_BYTES)
+        if (not residual_offload and not no_weights and not reduced_covers and staged_need
+                and staged_need <= gpu_budget < reserve + GPU_ATTENTION_OUTPUT_BYTES):
+            # The unstaged route has room for itself but not for the outputs: it would move them to host memory and
+            # stage the residual as well. Staging alone fits, and a slightly smaller budget already takes it.
+            head, reserve, residual_offload = 4, residual_need, True
         if int8 and residual_offload and not no_weights:
             # Int8 staging keeps its outputs on the GPU only where the measured
             # requirement of that placement fits; GPU_ATTENTION_OUTPUT_BYTES
             # was an FP8 surcharge absorbed by that path's larger estimate.
             # Windows has its own measurement (INT8_GPU_OUTPUT_PEAKS_WINDOWS)
             # and keeps the FP8-derived estimate wherever that one is lower.
-            need = _vram().int8_output(effective_tokens, windows=desktop, full_tail=lora, below_measured=desktop)
-            if desktop:
-                need = min(fp8_residual_need + GPU_ATTENTION_OUTPUT_BYTES, need or float('inf'))
+            need = staged_need
             cpu_outputs = gpu_budget < need
             if not cpu_outputs:
                 reserve = max(reserve, need)
@@ -1845,8 +1867,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
                         head, reserve = 8, wider
         else:
             cpu_outputs = not no_weights and gpu_budget < reserve + GPU_ATTENTION_OUTPUT_BYTES
-            if (cpu_outputs and hardware.system == 'Linux' and not int8 and gpu_reserve_gib is None and free_gpu < 7.5 * GiB
-                    and reserve_gpu > MIN_GPU_RESERVE_GIB):
+            if cpu_outputs and reduced_covers:
                 # Host outputs plus staging cost 70 to 100 times the sampling
                 # time, so a shortfall of a few MiB must not select them while
                 # the minimum growth reserve would cover the outputs. A 6 GiB
@@ -1855,12 +1876,10 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
                 # ran the plain route in 211 s. The plain route peaked 5312 MiB
                 # of a 6246 MiB cap at 6.1 GiB, so the reduced reserve is the
                 # same trade the residual admission above already makes.
-                reduced = free_gpu - int(MIN_GPU_RESERVE_GIB * GiB) - placement_workspace
-                if reduced >= reserve + GPU_ATTENTION_OUTPUT_BYTES:
-                    reserve_gpu = MIN_GPU_RESERVE_GIB
-                    request_gpu_budget = free_gpu - int(reserve_gpu * GiB)
-                    gpu_budget = reduced
-                    cpu_outputs = False
+                reserve_gpu = MIN_GPU_RESERVE_GIB
+                request_gpu_budget = free_gpu - int(reserve_gpu * GiB)
+                gpu_budget = reduced
+                cpu_outputs = False
             if not cpu_outputs:
                 reserve += GPU_ATTENTION_OUTPUT_BYTES
         # Outputs in host memory means the budget could not cover them on the
@@ -2024,7 +2043,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
             whole_stack = whole_stack and held == 50
             resident = min(resident, held)
             reference_fitted = (rows, planned, (head, window_batch, held, prefetch))
-    pin = max(0, min(22_000_000_000, retention_budget - HOST_WEIGHT_HEADROOM - fast_host)) / 1e9
+    pin = max(0, min(22_000_000_000, retention_budget - HOST_WEIGHT_HEADROOM - fast_host - table_host)) / 1e9
     pin = min(pin, (50 - (resident if pinned_like is None else pinned_like)) * block_bytes / 1e9)
     if small:
         # Only locking every offloaded layer removes the offloader's own
@@ -2118,7 +2137,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
         host_headroom = (weight_cache_headroom(system=hardware.system, streamed=True,
                                                cpu_outputs=cpu_outputs, canvas=canvas)
                          if ram_budget >= 8 * GiB or budget.get('ram_taken_bytes') else HOST_WEIGHT_HEADROOM)
-        host_headroom += residual_host + fast_host
+        host_headroom += residual_host + fast_host + table_host
         pin = max(0, min((50 - resident) * block_bytes, retention_budget - host_headroom)) / 1e9
     if small and not streamed_weights and pin * 1e9 < (50 - resident) * block_bytes:
         # All or nothing only when the weights already sit in RAM. On a
@@ -2242,11 +2261,6 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
     if lora_workspace:
         notes.append('Online LoRA reserves %d bytes per block plus %d bytes for transfer slots and bounded workspace.'
                      % (lora_max_block_bytes, lora_workspace))
-    if table_workspace:
-        notes.append('The %d-step %s schedule retains %d additional bytes of GPU modulation constants '
-                     'beyond the eight-step table. Weight placement pays for them in both passes; '
-                     'the decoder and system reserve keep the original request budget.' %
-                     (canvas['steps'], canvas.get('task', 't2va'), table_workspace))
     gpu_budget = request_gpu_budget
     decoder_offload = gpu_budget < 20 * GiB
     if reference_rows:
@@ -2331,5 +2345,5 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
                                linear_compute_cache=decoder_linear_cache, **pixel_head),
                   'Architecture-specific candidate; validate this exact policy on the target GPU.', notes,
                   capacity_trial=capacity_trial, lora_max_block_bytes=lora_max_block_bytes,
-                  lora_root_bytes=lora_root_bytes, adaln_extra_bytes=table_workspace,
+                  lora_root_bytes=lora_root_bytes,
                   commit_gpu_limit_bytes=commit_limit, ram_taken_bytes=budget.get('ram_taken_bytes', 0))

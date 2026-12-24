@@ -1,0 +1,1 @@
+export{Zi as goTo,Qi as placeOf,$i as placeWord}from"./opening-DTlMeSbd.js";

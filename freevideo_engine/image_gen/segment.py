@@ -1,6 +1,7 @@
 """CPU SAM 2.1 Hiera small; one pixel-hashed image encoding per worker."""
 import hashlib
 import math
+from .. import picture_size
 from ..picture_open import open_picture
 
 
@@ -152,7 +153,7 @@ class VideoTracker:
         import numpy as np
         import torch
         from PIL import Image
-        img = Image.fromarray(frame).resize((self.size, self.size))
+        img = picture_size.resize(Image.fromarray(frame), (self.size, self.size))
         x = torch.from_numpy(np.asarray(img, dtype=np.float32) / 255).permute(2, 0, 1)
         mean = torch.tensor(self.MEAN).view(3, 1, 1)
         std = torch.tensor(self.STD).view(3, 1, 1)

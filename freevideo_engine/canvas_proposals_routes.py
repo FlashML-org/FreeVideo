@@ -109,8 +109,10 @@ def register(server=None, *, ops=None):
     async def hands(request, body):
         return reply(await asyncio.to_thread(ops.hold, request.match_info['id'], by(request), body.get('cards'), body.get('ttl_s', 10)))
 
-    from .agent import canvas_tidy
+    from .agent import canvas_acts, canvas_tidy
     canvas_tidy.page_routes(routes, guarded, reply, ops, PREFIX, by)       # the page's laid-out places for a tidy the assistant asked for
+    canvas_acts.page_routes(routes, guarded, reply, ops, PREFIX, canvases.author)      # how what the assistant asked the page to do ended
+    canvases.asked = canvas_acts.acts(ops).sentence
 
     @routes.post(PREFIX + '/canvases/{id}/keep')
     @guarded(True)

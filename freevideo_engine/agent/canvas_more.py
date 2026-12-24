@@ -15,16 +15,18 @@ OPERATIONS = {
     'run_set': ('POST', '/canvases/{id}/run-set', 'Run a group or all not made. A group (segment) or every card that has made nothing yet, at the revision read; cards that cannot run are listed as skipped.'),
     'stop': ('POST', '/canvases/{id}/stop', 'Stop cards. Cancels the jobs and joins under way for these cards; cards not being made are left, what was made stays.'),
     'tidy': ('POST', '/canvases/{id}/tidy', 'Tidy cards. The open page lays out all cards, or only the ones named, in a clear grid by groups and links; only places change, and the sentence takes it back whole. Fails when no page is open.'),
+    'act': ('POST', '/canvases/{id}/act', 'Page actions. words: the user\'s, to find one; others: the rest by name, whose id as words tells all; do, args: the page does it as their click would. who "ask": they see it coming and can cancel.'),
     'look': ('POST', '/canvases/{id}/look', 'See cards. The current picture of one to four cards, or a sheet of up to eight frames for a video; nothing is changed.'),
 }
 CAPABILITIES_ZH = {
     ('POST', '/canvases/{id}/copy'): '复制卡片：副本带着原卡的画面或当前版本、文字和设置，复制卡片之间的连线、其他卡片连进来的线（写着提示词的文字卡和提示词增强卡会一起复制），以及整组复制时的组；原卡不动',
     ('POST', '/canvases/{id}/run-set'): '按读到的修订号运行一组，或运行所有还没做出来的卡片；不能运行的卡片列在 skipped 里',
     ('POST', '/canvases/{id}/tidy'): '整理卡片：由打开着的页面排版，全部卡片或只整理指定的；只改位置，整句撤销能一起退回；没有页面打开时做不到',
+    ('POST', '/canvases/{id}/act'): '给 words（用户的原话）时查页面上有哪些能做的操作、要什么参数；给 do 时让用户写这句话的那个页面做这件事，和用户自己点一样；录音这类会先让用户看见并可取消，回答做成、被取消还是做不了',
     ('POST', '/canvases/{id}/look'): '看 1 到 4 张卡片当前版本的画面：图片给一张图，视频给最多 8 帧的带时间图；只看当前版本，不接受文件路径',
     ('POST', '/canvases/{id}/stop'): '停止这些卡片正在做的任务；没在做的卡片不动，已经做好的留着',
 }
-TOOLS = dict(tidy='freevideo_canvas_tidy', copy='freevideo_canvas_copy', run_set='freevideo_canvas_run_set', stop='freevideo_canvas_stop', look='freevideo_canvas_look')
+TOOLS = dict(act='freevideo_canvas_act', tidy='freevideo_canvas_tidy', copy='freevideo_canvas_copy', run_set='freevideo_canvas_run_set', stop='freevideo_canvas_stop', look='freevideo_canvas_look')
 COPY_MOST = 50
 KEPT_OUT = ('script', 'segment')       # belong to a segment, which a copy makes only when the whole group is copied
 KEPT = ('title', 'text', 'ref', 'settings', 'natural')
@@ -47,6 +49,8 @@ def schema(name):
         return obj(dict(revision=revision, which=enum(('segment', 'unfinished')), segment=identity, say=say, ref=key), ('revision', 'which'))
     if name == 'stop':
         return obj(dict(cards=array(identity, 1, 200), say=say, ref=key), ('cards',))
+    if name == 'act':
+        return obj(dict(words={'type': 'string'}, do={'type': 'string'}, args={'type': 'object'}, say=say, ref=key))
     if name == 'tidy':
         return obj(dict(cards=array(identity, 1, 200), say=say))
     if name == 'look':
@@ -116,9 +120,10 @@ def copy_cards(ops, canvas, revision, key, cards, *, by, keep_inputs=True):
     another, moved together to where no card lies. The links between the copied cards with their uses, the links into
     them from other cards (keep_inputs) with the cards that hold their prompts copied along, and a group whose every card is
     copied. A script card or a segment is left out
-    on its own (it belongs to its group). A join card's film is not copied (its copy has made nothing yet). Answers
+    on its own (it belongs to its group). A film's shot is copied as a card of its own (canvas_bridge own_card). A join card's film is not copied (its copy has made nothing yet). Answers
     {cards: [{from, card}], links, segments}, and the revision."""
     from ..canvas_box import card_box
+    from ..canvas_bridge import own_card
     from ..canvas_ops import free_place
     asked = dict(op='copy', cards=cards, inputs=bool(keep_inputs))
     stored = ops._request_key(key, revision, asked)
@@ -155,7 +160,7 @@ def copy_cards(ops, canvas, revision, key, cards, *, by, keep_inputs=True):
             current = next((v for v in card.get('versions') or () if v.get('id') == card.get('current')), None)
             if current is not None:
                 made['versions'], made['current'] = [dict(current)], current['id']
-            operations.append(dict(op='add', card=made))
+            operations.append(dict(op='add', card=own_card(made)))
         operations.extend(dict(op='link', link=made) for made in plan['links'])
         operations.extend(dict(op='group', segment=dict(id=name, title=title, cards=members)) for name, title, members in plan['groups'])
         return operations
@@ -279,6 +284,11 @@ async def call(ops, operation, canvas, value, key, by, *, said, turn):
             raise
         end('done', revision=answer['revision'])
         return answer
+    if operation == 'act':
+        from . import canvas_acts
+        if 'do' not in value:
+            return canvas_acts.found(value.get('words'))
+        return await asyncio.to_thread(canvas_acts.acts(ops).ask, canvas, turn, by, value['do'], value.get('args') or {})
     if operation == 'look':
         from . import canvas_look
         return await asyncio.to_thread(canvas_look.look, ops, canvas, value.get('cards'), value.get('frames'))

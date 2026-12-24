@@ -159,4 +159,7 @@ class WindowAttention:
         for attn in iter_hybrids(transformer):
             attn._window_softmax = types.MethodType(window, attn)
             count += 1
+        if not count:
+            from .full_attention import install
+            count = install(transformer, policy)
         return count

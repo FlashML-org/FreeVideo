@@ -105,12 +105,10 @@ def identity(machine, hardware):
     # The text encoder is FreeVideo's own code (text_encoder/, fingerprinted through COMPUTE_FILES and ENCODING_FILES),
     # so no checkout of another project is pinned for it.
     revisions = {k: specs[k] for k in ('vdn', 'diffusers', 'sageattention')}
-    for checkout, ref, expected in ((machine['vdn_root'], 'HEAD', specs['vdn']['commit']),
-            (str(Path(machine['vdn_root']) / 'diffusers'), 'HEAD^{tree}', specs['diffusers']['patched_tree'])):
-        from . import network
-        observed_ref, dirty = network.repository_state(checkout, 'git', None, ref, timeout=10)
+    from . import model_code
+    for checkout, observed_ref, expected, dirty in model_code.revisions(machine['vdn_root'], specs, timeout=10):
         if observed_ref != expected or dirty:
-            raise ValueError('Pinned model code changed; saved tuning cannot be reused: ' + checkout)
+            raise ValueError('Pinned model code changed; saved tuning cannot be reused: ' + str(checkout))
     return {'schema': SCHEMA, 'system': hardware.system,
             'gpu': {k: observed['selected_gpu'][k] for k in ('uuid', 'name', 'driver_version')},
             'capability': list(hardware.capability), 'manifest_sha256': digest(manifest),

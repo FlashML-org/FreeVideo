@@ -1,6 +1,7 @@
 """Discover and repair Windows curl without a system install or another curl."""
 import hashlib
 import base64
+import http.client
 import json
 import os
 from pathlib import Path
@@ -177,7 +178,7 @@ class HTTPProxy(request.ProxyHandler):
         return None  # HTTPSHandler performs CONNECT and verifies the target TLS.
 
 
-def download(spec, path, env, route, mode, emit, cancelled):
+def download(spec, path, env, route, mode, emit, cancelled, url, limit):
     routed = proxy.environment(env, route)
     address = routed.get('https_proxy') or routed.get('all_proxy')
     if mode == 'proxy' and not address:
@@ -186,7 +187,7 @@ def download(spec, path, env, route, mode, emit, cancelled):
     opener = request.build_opener(HTTPProxy(proxies), HTTPSRedirect())
     started, last = time.monotonic(), 0.
     digest, size = hashlib.sha256(), 0
-    req = request.Request(spec['url'], headers={'User-Agent': 'FreeVideo-Setup/1', 'Accept-Encoding': 'identity'})
+    req = request.Request(url, headers={'User-Agent': 'FreeVideo-Setup/1', 'Accept-Encoding': 'identity'})
     with opener.open(req, timeout=10) as response, path.open('wb') as stream:
         if response.status != 200:
             raise CurlError('CURL_REPAIR_HTTP', 'Unexpected HTTP response: ' + str(response.status))
@@ -197,8 +198,8 @@ def download(spec, path, env, route, mode, emit, cancelled):
         while True:
             if cancelled():
                 raise CurlError('CURL_REPAIR_CANCELLED', 'Download tool preparation was cancelled.')
-            if time.monotonic() - started > 60:
-                raise CurlError('CURL_REPAIR_TIMEOUT', 'Download tool transfer exceeded 60 seconds.')
+            if time.monotonic() - started > limit:
+                raise CurlError('CURL_REPAIR_TIMEOUT', 'Download tool transfer exceeded %d seconds.' % limit)
             block = response.read1(min(128 * 1024, spec['bytes'] - size + 1))
             if not block:
                 break
@@ -259,18 +260,23 @@ def ensure(root, env=None, *, progress=None, cancelled=lambda: False):
             spec = catalog()
             mode = read(Path(root) / 'download-settings.json')['proxy_mode']
             report.update(proxy_mode=mode, repair='running')
-            for route in proxy.routes(env, mode=mode):
+            routes = proxy.routes(env, mode=mode)
+            addresses = [spec['url'], *spec.get('mirrors', [])]
+            tries = [(route, url) for route in routes for url in addresses]
+            for index, (route, url) in enumerate(tries):
+                # A slow line that still delivers gets through on the last try.
+                limit = 600 if index == len(tries) - 1 else 60
                 if cancelled():
                     report.update(status='CURL_REPAIR_CANCELLED', repair='cancelled')
                     raise CurlError('CURL_REPAIR_CANCELLED', 'Download tool preparation was cancelled.')
-                attempt = dict(source='curl.se', route=route)
+                attempt = dict(source=urlsplit(url).hostname, route=route)
                 started = time.monotonic()
                 report['repair_attempts'].append(attempt)
                 try:
                     with tempfile.TemporaryDirectory(prefix='curl-stage-', dir=cache) as temp:
                         staging = Path(temp)
                         archive = staging / 'curl.zip'
-                        download(spec, archive, env, route, mode, emit, cancelled)
+                        download(spec, archive, env, route, mode, emit, cancelled, url, limit)
                         folder = staging / 'tool'
                         unpack(archive, folder, spec)
                         check = probe(folder / 'bin/curl.exe', env)
@@ -287,16 +293,17 @@ def ensure(root, env=None, *, progress=None, cancelled=lambda: False):
                         attempt['status'] = 'ready'
                         emit('Download tool ready', done=spec['bytes'], total=spec['bytes'])
                         return report['selected']
-                except (OSError, ValueError, KeyError, CurlError, zipfile.BadZipFile) as error:
+                except (OSError, ValueError, KeyError, CurlError, http.client.HTTPException, zipfile.BadZipFile) as error:
                     status = (error.code if isinstance(error, CurlError) else
                               'CURL_REPAIR_STORAGE' if isinstance(error, PermissionError) or getattr(error, 'errno', None) == 28 else
                               'CURL_REPAIR_TLS' if isinstance(getattr(error, 'reason', error), ssl.SSLError) else
                               'CURL_REPAIR_DNS' if isinstance(getattr(error, 'reason', error), socket.gaierror) else
                               'CURL_REPAIR_TIMEOUT' if isinstance(getattr(error, 'reason', error), (TimeoutError, socket.timeout)) else
-                              'CURL_REPAIR_HTTP' if isinstance(error, urlerror.HTTPError) else 'CURL_REPAIR_FAILED')
+                              'CURL_REPAIR_HTTP' if isinstance(error, (urlerror.HTTPError, http.client.HTTPException)) else 'CURL_REPAIR_FAILED')
                     attempt.update(status=status, **error_fields(error))
                     report.update(status=status, repair='failed')
-                    if status == 'CURL_REPAIR_CANCELLED':
+                    # Another address cannot help a full disk; a file held by a virus scan may be free at the next try.
+                    if status == 'CURL_REPAIR_CANCELLED' or getattr(error, 'errno', None) == 28:
                         break
                 finally:
                     attempt['elapsed_seconds'] = round(time.monotonic() - started, 3)

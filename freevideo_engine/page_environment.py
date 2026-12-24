@@ -36,10 +36,10 @@ def packages(arm64=None):
     win_arm64 wheel: on Windows on Arm the editing tools say they are not available (editor_runtime.available). PyAV is
     held because a newer one reads and writes different audio."""
     arm64 = windows_arm64() if arm64 is None else arm64
-    return ('aiohttp==3.14.3', 'av==18.1.0', 'numpy==2.5.2', 'pillow==12.3.0', 'psutil==7.2.2', 'pyyaml==6.0.3',
+    return ('aiohttp==3.14.5', 'av==18.1.0', 'numpy==2.5.2', 'pillow==13.0.0', 'psutil==7.2.2', 'pyyaml==6.0.3',
             'safetensors==0.8.0',  # the sound kept beside a video, without PyTorch
             'aiohappyeyeballs==2.7.1', 'aiosignal==1.4.0', 'attrs==26.1.0', 'frozenlist==1.8.0', 'idna==3.19',
-            'multidict==6.8.0', 'propcache==0.5.2', 'typing-extensions==4.16.0', 'yarl==1.24.5',  # what aiohttp needs
+            'multidict==6.9.1', 'propcache==0.5.2', 'typing-extensions==4.16.0', 'yarl==1.25.1',  # what aiohttp needs
             *(() if arm64 else ('quickjs==1.19.4',)))
 
 

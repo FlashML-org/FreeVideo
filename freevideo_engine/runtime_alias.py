@@ -770,10 +770,26 @@ def runtime_view(root, longest=None) -> Path:
         raise AliasUnavailable(_reason(error), error) from error
 
 
-def _runtime_view(root):
+def folder_view(folder):
+    """A short folder that is `folder` itself, for a program that cannot open paths as long as its files have. It stays, as a
+    runtime's does, until the folder is gone (reclaim_views). None where none can be made: a network folder, a drive
+    without junctions, no place to put it."""
+    if not _backend.windows() or os.environ.get('FREEVIDEO_RUNTIME_ALIAS') == '0':
+        return None
+    try:
+        root = _ordinary(resolved(checked_real_path(folder)))
+        with _backend.coordinate(root):
+            view = _runtime_view(root, Path('.'))  # The folder may be empty: reaching it is the proof.
+        _reclaim_once()
+        return view
+    except (OSError, ValueError):
+        return None
+
+
+def _runtime_view(root, probe=None):
     try:
         _backend.validate_root(root)
-        probe = _probe(root)
+        probe = _probe(root) if probe is None else probe
     except AliasUnavailable:
         raise
     except OSError as error:

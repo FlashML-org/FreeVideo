@@ -1,5 +1,6 @@
 """Move managed editable installs only when an installation switches source."""
 import ast
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -187,34 +188,6 @@ def pending(machine, source):
     return result
 
 
-AV_RETRY = 6 * 3600
-AV_STATE = 'launcher/av-update.json'
-AV_ATTEMPT_LIMIT = 1200
-AV_START_BUDGET = 300  # an ordinary start waits this long for PyAV in all, then goes on without it
-AV_LABEL = 'Update packages'
-
-
-# The PyAV the engine's own requirements pin (pyproject.toml); the separate ComfyUI host that held this pin is gone.
-AV_PIN = '18.1.1'
-
-
-def pinned_av():
-    """The PyAV version this release's media code is measured on."""
-    return AV_PIN
-
-
-@plain_errors
-def installed_av(python):
-    """The PyAV version an environment holds, read from its metadata; None when it has none."""
-    python = io_path(python).absolute()
-    environment = python.parent.parent if python.parent.name in ('bin', 'Scripts') else python.parent
-    found = set()
-    for pattern in ('Lib/site-packages/av-*.dist-info', 'lib/python3*/site-packages/av-*.dist-info'):
-        for record in environment.glob(pattern):
-            found.add(record.name[3:-len('.dist-info')])
-    return next(iter(found)) if len(found) == 1 else None
-
-
 def _inside(python, folder):
     """Whether this Python belongs to the folder (without resolving the executable: venv Python links elsewhere)."""
     try:
@@ -240,25 +213,6 @@ def _environments(machine, engine_root):
     return result
 
 
-def _av_state(engine_root):
-    try:
-        value = json.loads((io_path(engine_root) / AV_STATE).read_text(encoding='utf-8'))
-        return value if isinstance(value, dict) and value.get('av') == pinned_av() else {}
-    except (OSError, ValueError, TypeError):
-        return {}
-
-
-def _save_av_state(engine_root, state):
-    try:
-        path = io_path(engine_root) / AV_STATE
-        if state.get('started') or state.get('failed'):
-            save(path, state, durable=True)
-        elif path.is_file():
-            path.unlink()
-    except OSError:
-        pass
-
-
 def from_package(engine_root):
     """An installation made from an Environment package: its files are checked one by one at every start
     (portable.verify), so the packages in it are not changed here. The engine folder is <root>/engine and the
@@ -267,134 +221,78 @@ def from_package(engine_root):
     return any((folder / name).is_file() for folder in (root, root.parent) for name in ('runtime.json', 'portable.json'))
 
 
-def av_pending(engine_root, machine, *, now=None):
-    """The environments whose PyAV is not the pinned one, when it is time to try (a failure waits AV_RETRY).
-
-    An update that stopped between removing the old PyAV and installing the new one is written down first
-    (`started`): an environment with none that is written there gets it again; one that never had it is left."""
-    if from_package(engine_root):
-        return []
-    state = _av_state(engine_root)
-    waiting = bool(state.get('failed')) and 0 <= (now or time.time()) - state['failed'] < AV_RETRY
-    started = set(state.get('started') or ())
-    # An environment left without PyAV (an interrupted update) cannot generate: it is tried at every start.
-    return [python for python in _environments(machine, engine_root)
-            if (installed_av(python) is None and str(python) in started)
-            or (not waiting and installed_av(python) not in (None, pinned_av()))]
-
-
-def _package_run(engine_root, machine, command, cancelled, deadline=None):
-    """One uv command with the installer's mirrors, proxy and retries; stopped as soon as `cancelled()` says so."""
-    from . import network, processes
-    from .comfy_environment import isolated_environment
-    root = Path(plain(io_path(engine_root).absolute()))
-    env = isolated_environment(root, Path(__file__).resolve().parents[1])
-    env.update(UV_LINK_MODE='hardlink', UV_CACHE_DIR=str(root / 'downloads' / 'uv-cache'), PYTHONUNBUFFERED='1')
-    try:
-        plan = json.loads((Path(machine['setup_run']) / 'plan.json').read_text(encoding='utf-8')).get('network', {})
-    except (KeyError, OSError, ValueError):
-        plan = {}
-    plan = dict(plan, quiet=True, download_settings_path=str(root / 'download-settings.json'))
-    log = root / 'launcher' / 'av-update.log'
-    log.parent.mkdir(parents=True, exist_ok=True)
-    stopped = []
-
-    def attempt(environment, _name):
-        environment = uv_build_environment(command, root, environment)
-        with log.open('a', encoding='utf-8') as stream:
-            child = processes.popen([str(item) for item in command], env=environment, stdin=subprocess.DEVNULL,
-                                    stdout=stream, stderr=subprocess.STDOUT, supervise=True, start_new_session=True)
-            started = time.time()
-            try:
-                while child.poll() is None:
-                    if cancelled is not None and cancelled():
-                        stopped.append(True)
-                        raise RuntimeError('Stopped; files retained')
-                    if time.time() - started > AV_ATTEMPT_LIMIT or (deadline is not None and time.time() > deadline):
-                        raise RuntimeError('The media library download took too long')
-                    try:
-                        child.wait(timeout=.3)
-                    except subprocess.TimeoutExpired:
-                        pass
-            finally:
-                if child.poll() is None:
-                    processes.stop(child)
-        if child.returncode:
-            raise RuntimeError('uv exit %s; see %s' % (child.returncode, log))
-        return 0
-
-    try:
-        network.package_command(plan, 'pypi', attempt, env)
-    except Exception:
-        if stopped:
-            raise RuntimeError('Stopped; files retained') from None
-        raise
-
-
-@plain_errors
-def update_av(engine_root, machine, pythons, *, uv, run=None, out=None, cancelled=None, budget=None):
-    """Install only the pinned PyAV (no other package) into each environment; a failure never stops a start.
-
-    It is written down before the first change, so a power loss between removing the old PyAV and installing
-    the new one is repaired at the next start. Returns the environments that could not be updated and remembers
-    the failure for AV_RETRY. `run(command, env)` replaces the installer's network run (tests)."""
-    state = dict(av=pinned_av(), started=[str(python) for python in pythons])
-    _save_av_state(engine_root, state)
-    failed = []
-    deadline = time.time() + budget if budget else None
-    for python in pythons:
-        if out:
-            out(AV_LABEL)
-        command = [str(uv), 'pip', 'install', '--python', str(python), '--no-deps', 'av==' + pinned_av()]
-        try:
-            if run is not None:
-                result = run(command, os.environ.copy())
-                ok = not result.returncode
-            else:
-                if deadline is not None and time.time() > deadline:
-                    raise RuntimeError('The media library download took too long')
-                _package_run(engine_root, machine, command, cancelled, deadline)
-                ok = True
-            ok = ok and installed_av(python) == pinned_av()
-        except Exception as error:
-            if cancelled is not None and cancelled():
-                raise RuntimeError('Stopped; files retained') from error
-            ok = False
-        if ok:
-            state['started'] = [item for item in state['started'] if item != str(python)]
-            _save_av_state(engine_root, state)
-        else:
-            failed.append(python)
-    if failed:
-        state['failed'] = time.time()
-    _save_av_state(engine_root, state)
-    return failed
-
-
-def av_pending_at(engine_root):
-    """av_pending for the installation's own machine.json; nothing when it cannot be read."""
-    try:
-        return av_pending(engine_root, json.loads((io_path(engine_root) / 'machine.json').read_text(encoding='utf-8')))
-    except (OSError, ValueError, TypeError):
-        return []
-
-
-def update_idle_av(engine_root, *, out=None, cancelled=None, restore=None, budget=AV_START_BUDGET):
-    """The start's own check: bring PyAV to the pinned version while nothing of ours is running. Never raises."""
-    try:
-        machine = json.loads((io_path(engine_root) / 'machine.json').read_text(encoding='utf-8'))
-        pythons = av_pending(engine_root, machine)
-        if pythons:
-            update_av(engine_root, machine, pythons, uv=_uv(Path(plain(io_path(engine_root).absolute())), machine, restore),
-                      out=out, cancelled=cancelled, budget=budget)
-    except Exception as error:
-        if cancelled is not None and cancelled():
-            raise
-        return str(error)
-    return None
-
-
 BACKUP = 'launcher/binding-backup'
+BINDING_WAIT = 900      # seconds a second program waits for the one that is changing this installation's packages
+beside_another = False  # whether this launcher opened beside one that did not answer (modern_launcher.own_name)
+_own_journals = {}      # engine folder -> the time stamp of the journal this program wrote last
+
+
+def _same_folder(engine_root):
+    return os.path.normcase(str(plain(io_path(engine_root))))
+
+
+def _journal_stamp(engine_root):
+    try:
+        return (io_path(engine_root) / BACKUP / 'journal.json').stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _older_at_work(engine_root):
+    """Whether the launcher beside this one may be in the middle of a change: versions up to 0.7.8 take no lock for it, only
+    their journal shows it. One older than BINDING_WAIT was left by a crash, and this program's own by its failure."""
+    stamp = _journal_stamp(engine_root) if beside_another else None
+    return stamp is not None and stamp != _own_journals.get(_same_folder(engine_root)) and time.time() - stamp / 1e9 < BINDING_WAIT
+
+
+@contextmanager
+def _alone(engine_root, waiting=None):
+    """One program at a time changes which source an installation's environments use: two launchers can be open (one whose
+    window stopped answering, and the one opened beside it), and the `freevideo` command is a third. Yields whether another
+    one had to be waited for; `waiting(True)` is called meanwhile and may raise to stop, `waiting(False)` when it is over. Raises BlockingIOError when the other one
+    is still at it after BINDING_WAIT seconds."""
+    from .locking import ENGINE_BUSY, runtime_lock
+    path, deadline, waited, held = io_path(engine_root) / 'launcher' / 'binding.lock', time.monotonic() + BINDING_WAIT, False, None
+    while held is None:
+        try:
+            lease = runtime_lock(path, inherit=False)
+            lease.__enter__()
+            held = lease
+            if _older_at_work(engine_root):
+                held.__exit__(None, None, None)
+                held = None
+                raise BlockingIOError(ENGINE_BUSY)
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise
+            waited = True
+            if waiting is not None:
+                waiting(True)
+            time.sleep(.2)
+        except OSError as error:
+            # A folder that takes no lock: the change itself says what is wrong with it, or goes on as it did without one.
+            print('The installation takes no lock (%s); changing its packages without one.' % error, file=sys.stderr, flush=True)
+            break
+    try:
+        if waited and waiting is not None:
+            waiting(False)
+        yield waited
+    finally:
+        if held is not None:
+            held.__exit__(None, None, None)
+
+
+def being_changed(engine_root):
+    """Whether another program is changing which source this installation uses right now."""
+    def leave(other):
+        raise BlockingIOError
+    if not (io_path(engine_root) / 'machine.json').is_file():
+        return False
+    try:
+        with _alone(engine_root, leave):
+            return False
+    except BlockingIOError:
+        return True
 
 
 def _environment_folder(python):
@@ -486,10 +384,19 @@ def _finish(engine_root):
     shutil.rmtree(io_path(engine_root) / BACKUP, ignore_errors=True)
 
 
-def recover_binding(engine_root, run=subprocess.run):
+def recover_binding(engine_root, run=subprocess.run, *, waiting=None):
     """A power loss or a crash in the middle of an update left the journal behind: put back what is not intact.
 
-    Returns the descriptions of environments that could not be put back (empty when all is well or nothing was left)."""
+    Returns the descriptions of environments that could not be put back (empty when all is well or nothing was left).
+    When it is the journal of an update another program is in the middle of, that one is waited for (see _alone), so what
+    follows never starts from half-changed packages."""
+    if not binding_unfinished(engine_root):
+        return []
+    with _alone(engine_root, waiting):
+        return _recover_binding(engine_root, run)
+
+
+def _recover_binding(engine_root, run):
     journal = io_path(engine_root) / BACKUP / 'journal.json'
     try:
         rows = json.loads(journal.read_text(encoding='utf-8'))['environments']
@@ -522,8 +429,8 @@ def binding_unfinished(engine_root):
 
 
 @plain_errors
-def rebind(engine_root, machine, source, *, uv=None, run=subprocess.run, restore=None, av=True, out=None,
-           cancelled=None, av_run=None):
+def rebind(engine_root, machine, source, *, uv=None, run=subprocess.run, restore=None, packages=True, out=None,
+           cancelled=None, package_run=None, package_check=None, waiting=None):
     """Rebind E/T, verify fresh imports, then atomically record the new source.
 
     A failure restores every attempted environment whose previous source still
@@ -532,6 +439,17 @@ def rebind(engine_root, machine, source, *, uv=None, run=subprocess.run, restore
     restore stops the update before any environment is touched.
     """
     engine_root = Path(plain(io_path(checked_real_path(engine_root))))
+    with _alone(engine_root, waiting) as waited:
+        if waited:      # the other program may have recorded something new meanwhile
+            machine = json.loads((io_path(engine_root) / 'machine.json').read_text(encoding='utf-8'))
+            if packages:    # it may run from these packages by now: they wait for a later start, unless it was stopped midway
+                from . import package_updates
+                packages = package_updates.unfinished(engine_root)
+        return _rebind(engine_root, machine, source, uv=uv, run=run, restore=restore, packages=packages, out=out,
+                       cancelled=cancelled, package_run=package_run, package_check=package_check)
+
+
+def _rebind(engine_root, machine, source, *, uv, run, restore, packages, out, cancelled, package_run, package_check):
     source = Path(plain(resolved(checked_real_path(source))))
     version = source_version(source)
     environments = pending(machine, source)
@@ -568,7 +486,7 @@ def rebind(engine_root, machine, source, *, uv=None, run=subprocess.run, restore
     attempted = []
     backups = {}
     if environments:
-        recover_binding(engine_root, run)
+        _recover_binding(engine_root, run)
         rows = []
         for index, (python, old) in enumerate(environments):
             backups[str(python)] = _snapshot(engine_root, python, index)
@@ -578,6 +496,7 @@ def rebind(engine_root, machine, source, *, uv=None, run=subprocess.run, restore
             journal = io_path(engine_root) / BACKUP / 'journal.json'
             journal.parent.mkdir(parents=True, exist_ok=True)
             monitoring.save(journal, dict(environments=rows), durable=True)
+            _own_journals[_same_folder(engine_root)] = _journal_stamp(engine_root)
         except OSError:
             pass
     bind_run = _retrying(run, engine_root)
@@ -606,12 +525,16 @@ def rebind(engine_root, machine, source, *, uv=None, run=subprocess.run, restore
             _finish(engine_root)
         raise RuntimeError(shown(str(error) + ('\n' + '\n'.join(rollback) if rollback else ''))) from error
     _finish(engine_root)
-    pythons = av_pending(engine_root, updated) if av else []
-    if pythons:
+    if packages:
         # After the source is bound: a failure here (offline, say) leaves a working installation and is tried again.
         try:
-            tool = Path(plain(uv)) if uv is not None else _uv(engine_root, machine, restore)
-            update_av(engine_root, machine, pythons, uv=tool, run=av_run, out=out, cancelled=cancelled)
+            from . import package_updates
+            package_updates.recover(engine_root)
+            rows = package_updates.pending(engine_root, updated)
+            if rows:
+                tool = Path(plain(uv)) if uv is not None else _uv(engine_root, machine, restore)
+                package_updates.update(engine_root, machine, rows, uv=tool, run=package_run, check=package_check, out=out,
+                                       cancelled=cancelled, budget=package_updates.UPDATE_BUDGET)
         except Exception:
             if cancelled is not None and cancelled():
                 raise

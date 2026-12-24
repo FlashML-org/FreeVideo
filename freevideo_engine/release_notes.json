@@ -1,41 +1,78 @@
 {
   "schema": 1,
-  "product_version": "0.7.8",
+  "product_version": "0.7.9",
   "en": {
-    "summary": "An easier first start, a better canvas and library, and a page that shows where the time went.",
+    "summary": "Prompts show the media they name, the canvas is clearer, and with enough memory the next video starts sooner.",
     "changes": [
-      "First start: every place shows the same download progress and time left; if the graphics card cannot make videos, the launcher says why before installing.",
-      "Disk space: some working files are cleared once a video is finished, and those from earlier videos once after the update. Your creations stay.",
-      "Canvas, cards: a copied card keeps its incoming links; a waiting card says how many tasks are before it and what is being made; a quality chosen anew is the one used. With many cards and links, dragging is smoother.",
-      "Canvas history and Autopilot: snapshots in the canvas history have small pictures; with no AI assistant connected, a white model preview in Autopilot can still make the video or open in Create.",
-      "Canvas, voice: characters that speak with your own recording sound closer to it; the recording and the lines need to be in the same language.",
-      "Create: drag reference images to reorder them, and the prompt follows; Generate pressed during an upload starts once it is done; single, batch, loop and preview only share one menu; the media section folds once it holds something.",
-      "Images and Library: the keys stand right under the image, with its name; an image's report stays available after a restart; search, Favorites and Recently deleted are tidier; Large on a phone shows a bigger creation; when a creation cannot be deleted, the reason is shown.",
-      "Generation speed: after a few videos of the same kind, a new page says whether one was faster or slower than usual, and at which step. Open it from a creation's information or the task panel.",
-      "LoRA: after a LoRA is added or removed, videos with other LoRAs start sooner, without reading the whole video model again.",
-      "Going back to an older version: if FreeVideo was open, it opens again by itself (0.7.1 and later); the desktop icon opens the version you chose; offline installations can go back to one used before, from 0.7.7 on.",
-      "Also: a character made from a photo of a person keeps the look of a photo in all four views; when a video cannot be made for lack of memory, the sizes and lengths that fit now are listed; prompt enhance keeps the lines you wrote more completely and people in the place you name; after the network drops, pages reconnect and catch up; videos saved from a canvas no longer carry the prompt; reports leave out more text that may come from a prompt.",
-      "Fixed: videos made in Create could not be deleted; on some computers the launcher opened as a white window and did not respond."
+      "A sooner start: on NVIDIA cards with enough memory, after changing the size, length, first frame, references or LoRAs, the next video usually no longer reads the whole video model again.",
+      "Media in prompts: pictures, videos and sounds named in a prompt show as chips with a small picture, and their numbers follow a new order. A prompt that names removed media says so first; one key takes those words out and generates.",
+      "Auto edit: say what you want in Edit, and the connected AI assistant picks, orders and trims the clips. Each sentence can be undone as a whole.",
+      "Canvas, viewing: point at a card or select it, and its links light up and say what they are for. Tidy up leaves fewer crossings. Zooming and moving are smoother with many cards.",
+      "Generating: video cards on the canvas can be made at the Fast level. A card without a prompt gets a reminder in its input box first. With Enhance on, a queued video has its prompt rewritten when its turn comes.",
+      "Canvas, AI: \"clear the canvas\", \"tidy up\", \"undo\" and the like happen at once. An assistant at work on something else says so.",
+      "Not enough memory: the reason, a size that fits and a way to free memory are on one card; one press continues.",
+      "Creations: several selected creations download in one go. Info shows time, size, length and seed at once. On phones, finished videos show their picture and finishing time.",
+      "Languages: German, Spanish, French, Indonesian, Brazilian Portuguese, Russian, Turkish and Ukrainian are added; choose one in Settings › Appearance.",
+      "Setup and updates: on Windows the first setup no longer downloads Git. A blocked download continues another way. When a disk fails, is disconnected or cannot be written to, the message says which. Models can be downloaded into very deep Windows folders.",
+      "Disk space: finished videos leave smaller records, and the temporary files of the setup are removed once everything has been checked.",
+      "Fixed: a new launcher opens when an old one has stopped responding; words deleted or changed on a canvas are cleared from the local record as well; cleaning up and deleting conversations keep the pictures that creations still use. Security checks for local access are improved."
     ]
   },
   "zh": {
-    "summary": "第一次使用更顺，画布和作品库更好用；可以看到每次生成的时间用在哪里。",
+    "summary": "提示词里能直接看到素材，画布更清楚；内存充足时，接着生成下一条开始得更快。",
     "changes": [
-      "第一次使用：下载视频模型时，各处显示同一个进度和剩余时间；显卡不能生成视频时，启动器会在安装之前写明原因。",
-      "磁盘空间：视频完成后，会自动清理一部分不再需要的中间文件；以前留下的，更新后也会清理一次。作品不受影响。",
-      "画布 · 卡片：复制卡片时会保留连入的线，方便用同一组参考接着做下一条；排队中的卡片会写明前面还有几个任务、正在做什么；改选质量后，按新选的档位生成。卡片和连线很多时，拖动更流畅。",
-      "画布历史和 AI 全自动：画布历史里的快照带小图；没有连接 AI 助手时，“AI 全自动”里的白模预览也能直接生成视频，或在创作面板打开。",
-      "画布 · 声音：用自己的录音让角色说话时，声音更接近录音；录音和台词需要是同一种语言。",
-      "创作：参考图可以拖动换次序，提示词里的编号跟着改；素材还在上传时点“生成”，传完会自动开始；单次、批量、循环和只生成预览，都在生成键旁的同一个菜单里；加了素材后，素材区可以收起。",
-      "图像和作品库：图片下方的键紧挨图片，并写出图片的名称；图片的生成报告会一直保留，重新启动后也能下载；作品库的搜索、收藏和“最近删除”重新整理过，手机上选“大图”可以放大看作品；作品删不掉时会写明原因。",
-      "生成速度：新增“生成速度”页，同类视频做过几次以后，会写明这次和平时相比是快是慢、慢在哪一步。从作品的信息或任务面板打开。",
-      "LoRA：增减 LoRA 后，用其他 LoRA 的视频不再重新读取整个视频模型，开始得更快。",
-      "退回旧版本：退回时 FreeVideo 如果开着，会自动重新打开（0.7.1 及以后的版本）；桌面图标会打开选定的版本；离线安装可以退回用过的版本（0.7.7 起）。",
-      "其他：上传真人照片做角色时，四视图保持照片的样子；因内存不够没能生成时，会列出现在能做的尺寸和时长；提示词增强更完整地保留写好的台词，人物会留在写明的地点；网络中断后会自动重新连接并补上进度；从画布下载和导出的视频不再带提示词；诊断报告会去掉更多可能含有提示词的内容。",
-      "修复：从创作面板做的视频删不掉；部分电脑上启动器打开后白屏、没有响应。"
+      "开始得更快：使用 NVIDIA 显卡、内存充足时，换尺寸、时长、首帧、参考或 LoRA 后接着生成，通常不再重新读取整个视频模型。",
+      "提示词里的素材：提到的图片、视频和声音会显示成带小图的标记，换了次序，编号跟着改；提到已移除的素材时会先提醒，一键去掉这几个字再生成。",
+      "自动剪辑：在剪辑视图说一句话，已连接的 AI 助手会挑选片段、调整顺序和长短；每一句都能整句撤销。",
+      "画布 · 查看：指向或选中一张卡时，和它相连的线会亮出并写明用途；“整理”会让连线少交叉；卡片很多时，缩放和移动更流畅。",
+      "生成：画布的视频卡可以用“极速”档生成；没写提示词时，输入框里会先提醒；开着提示词增强时，排队的视频会在轮到时先改写提示词。",
+      "画布 · AI：“清空画布”“整理”“撤销”这类话会马上执行；AI 助手正在处理别的事情时会写明。",
+      "内存不够时：说明、能做的尺寸和清理都在同一张卡片上，按一下就能接着做。",
+      "作品：选中的多个作品可以一次下载；“信息”里一眼能看到用时、尺寸、时长和种子；手机上会显示成片的缩略图和完成时间。",
+      "语言：新增德语、西班牙语、法语、印尼语、葡萄牙语（巴西）、俄语、土耳其语和乌克兰语，可在“设置 › 外观”里选择。",
+      "安装和更新：Windows 上第一次安装不再下载 Git；下载被挡住时会换一种方式接着下；磁盘出错、断开或没有写入权限时，会写明是哪一种；很深的 Windows 文件夹里也能下载模型。",
+      "磁盘占用：做完的视频留下的记录更小；安装时用过的临时文件，检查通过后会自动清理。",
+      "修复：启动器停止响应时，可以直接打开新的启动器；画布里删除或改写的文字，会同时从本机的记录中清除；清理文件和删除对话时，会保留作品仍在使用的图片。另外改进了本机访问的安全检查。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.7.8",
+      "en": {
+        "summary": "An easier first start, a better canvas and library, and a page that shows where the time went.",
+        "changes": [
+          "First start: every place shows the same download progress and time left; if the graphics card cannot make videos, the launcher says why before installing.",
+          "Disk space: some working files are cleared once a video is finished, and those from earlier videos once after the update. Your creations stay.",
+          "Canvas, cards: a copied card keeps its incoming links; a waiting card says how many tasks are before it and what is being made; a quality chosen anew is the one used. With many cards and links, dragging is smoother.",
+          "Canvas history and Autopilot: snapshots in the canvas history have small pictures; with no AI assistant connected, a white model preview in Autopilot can still make the video or open in Create.",
+          "Canvas, voice: characters that speak with your own recording sound closer to it; the recording and the lines need to be in the same language.",
+          "Create: drag reference images to reorder them, and the prompt follows; Generate pressed during an upload starts once it is done; single, batch, loop and preview only share one menu; the media section folds once it holds something.",
+          "Images and Library: the keys stand right under the image, with its name; an image's report stays available after a restart; search, Favorites and Recently deleted are tidier; Large on a phone shows a bigger creation; when a creation cannot be deleted, the reason is shown.",
+          "Generation speed: after a few videos of the same kind, a new page says whether one was faster or slower than usual, and at which step. Open it from a creation's information or the task panel.",
+          "LoRA: after a LoRA is added or removed, videos with other LoRAs start sooner, without reading the whole video model again.",
+          "Going back to an older version: if FreeVideo was open, it opens again by itself (0.7.1 and later); the desktop icon opens the version you chose; offline installations can go back to one used before, from 0.7.7 on.",
+          "Also: a character made from a photo of a person keeps the look of a photo in all four views; when a video cannot be made for lack of memory, the sizes and lengths that fit now are listed; prompt enhance keeps the lines you wrote more completely and people in the place you name; after the network drops, pages reconnect and catch up; videos saved from a canvas no longer carry the prompt; reports leave out more text that may come from a prompt.",
+          "Fixed: videos made in Create could not be deleted; on some computers the launcher opened as a white window and did not respond."
+        ]
+      },
+      "zh": {
+        "summary": "第一次使用更顺，画布和作品库更好用；可以看到每次生成的时间用在哪里。",
+        "changes": [
+          "第一次使用：下载视频模型时，各处显示同一个进度和剩余时间；显卡不能生成视频时，启动器会在安装之前写明原因。",
+          "磁盘空间：视频完成后，会自动清理一部分不再需要的中间文件；以前留下的，更新后也会清理一次。作品不受影响。",
+          "画布 · 卡片：复制卡片时会保留连入的线，方便用同一组参考接着做下一条；排队中的卡片会写明前面还有几个任务、正在做什么；改选质量后，按新选的档位生成。卡片和连线很多时，拖动更流畅。",
+          "画布历史和 AI 全自动：画布历史里的快照带小图；没有连接 AI 助手时，“AI 全自动”里的白模预览也能直接生成视频，或在创作面板打开。",
+          "画布 · 声音：用自己的录音让角色说话时，声音更接近录音；录音和台词需要是同一种语言。",
+          "创作：参考图可以拖动换次序，提示词里的编号跟着改；素材还在上传时点“生成”，传完会自动开始；单次、批量、循环和只生成预览，都在生成键旁的同一个菜单里；加了素材后，素材区可以收起。",
+          "图像和作品库：图片下方的键紧挨图片，并写出图片的名称；图片的生成报告会一直保留，重新启动后也能下载；作品库的搜索、收藏和“最近删除”重新整理过，手机上选“大图”可以放大看作品；作品删不掉时会写明原因。",
+          "生成速度：新增“生成速度”页，同类视频做过几次以后，会写明这次和平时相比是快是慢、慢在哪一步。从作品的信息或任务面板打开。",
+          "LoRA：增减 LoRA 后，用其他 LoRA 的视频不再重新读取整个视频模型，开始得更快。",
+          "退回旧版本：退回时 FreeVideo 如果开着，会自动重新打开（0.7.1 及以后的版本）；桌面图标会打开选定的版本；离线安装可以退回用过的版本（0.7.7 起）。",
+          "其他：上传真人照片做角色时，四视图保持照片的样子；因内存不够没能生成时，会列出现在能做的尺寸和时长；提示词增强更完整地保留写好的台词，人物会留在写明的地点；网络中断后会自动重新连接并补上进度；从画布下载和导出的视频不再带提示词；诊断报告会去掉更多可能含有提示词的内容。",
+          "修复：从创作面板做的视频删不掉；部分电脑上启动器打开后白屏、没有响应。"
+        ]
+      }
+    },
     {
       "product_version": "0.7.7",
       "en": {
@@ -386,43 +423,6 @@
           "退回到这一版：从更新的版本退回后，页面不再主动提示更新到那个版本，设置里仍可选择。清理时会保留更新版本的运行环境和启动器副本。",
           "带原声的长视频：某一段结束在最后一帧之后最近的音频采样点上时，生成后不会再被拒收。",
           "报告：在把日志或程序输出的末尾放进报告之前，会先隐去用户主文件夹的路径。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.26",
-      "en": {
-        "summary": "0.6.26 removes limits the models do not need, so long prompts, all characters and props, every subtitle line and all reference pictures of a continued part are kept. It plans videos with many reference pictures to fit RTX 50-series cards on the first attempt, keeps a long video's subject in every part, names videos by what you typed, and fixes redubbing and linked creations.",
-        "changes": [
-          "Limits: Prompts, part prompts, project names and other text you write are kept whole, with no length limit. Image prompts of any length are accepted; when a model reads only part of a long description or layout, the page says so on the picture. Layout boxes, box words and LoRA trigger words have no count limit.",
-          "Characters and props: Every character and prop mentioned with @ is written into the request. A request carries up to three character voices, the most the model accepts; the prompt box names any character whose voice is left out.",
-          "Continued parts: A continued part takes every reference picture and every scene. When the references are full, the node says what was left out.",
-          "Long videos without the prompt model: Every part keeps the subject named at the start of the description, and spoken lines reach each part as dialogue instead of being drawn as on-screen text. A quotation that follows the speaker's sentence is read as that speaker's line.",
-          "Reference pictures on RTX 50-series cards: A video with many reference pictures is planned to fit in graphics memory on the first attempt, so fewer retries are needed.",
-          "Video names: A video is named by the words you typed, not by the character definitions written for the model. A long video is named by its description, and a joined video by its first part.",
-          "Voice in Edit: Redub works again after a line has been silenced, and a silenced line that is written again comes back at its volume. A selection that starts inside a clip is replaced where it is heard. Subtitles keep every line. Redoing the sound of a whole video covers its full length; for some longer videos this adds one more part and takes a little longer.",
-          "Library: Deleting a creation that is a link removes only the link, never the creation it points to, and a linked creation is kept while a running request still reads it. Deleting a work or conversation keeps any file that has gained a new use in the meantime. The large view keeps a work's name readable.",
-          "Create panel: Before splitting a video into parts, Generate waits until this computer's longest single part is known, and says so while it waits. The prompt box grows with its text again, and a size you typed on one side is kept while the other side is empty. A stopped text-only video that continues from its first pass now says so on the page.",
-          "Pictures: Loading the picture model and its text encoder is shown as the loading stage. Qwen-Image 2.1 installs its license text beside its weights.",
-          "Reports: Export report lists every file before it is saved and can add recent generation records when you choose. Long lines no longer slow down the error panel or report redaction, and logs that contain unusual characters are displayed. When Windows setup fails, it saves a copy of the setup log with the FreeVideo folder, your user folder, and the account and computer names replaced by placeholders, and asks you to look it over before attaching it to a report.",
-          "Launcher and setup: The launcher counts a video made in parts as running from start to finish, so closing, restarting or updating asks first. Paired choices that do not fit side by side are stacked instead of breaking a word. Windows setup waits longer while another program holds the new environment's Python file."
-        ]
-      },
-      "zh": {
-        "summary": "0.6.26 去掉了模型并不需要的长度和数量上限，长提示词、所有角色和道具、全部字幕、接续段的全部参考图都会保留。同时，在 RTX 50 系显卡上，带多张参考图的视频第一次就能放下；长视频的每一段都保留主体；作品按输入的文字命名；并修复了重新配音和删除链接作品的问题。",
-        "changes": [
-          "上限：提示词、分段提示词、项目名等文字全部保留，不限长度。图片提示词长度不限；模型只读了长描述或布局的一部分时，页面会在图片上注明。布局框、框内文字和 LoRA 触发词不限个数。",
-          "角色和道具：所有用 @ 提到的角色和道具都会写进请求。一次请求最多带 3 个角色的声音，这是模型能接受的上限；没带上声音的角色会在输入框里写明。",
-          "接续段：接续生成的一段会带上全部参考图和全部场景；参考已满时，节点上会写明哪些没有放进去。",
-          "不用提示词模型的长视频：每一段都保留描述开头写的主体；台词作为对白传给每一段，不再被画成屏幕上的文字。紧接在说话人句子后面的引号，也算作这个人的台词。",
-          "RTX 50 系显卡上的参考图：带多张参考图的视频按显存规划，第一次就能放下，重试更少。",
-          "作品名称：作品按输入的文字命名，不再显示写给模型的角色定义。长视频按它的描述命名，拼接的视频按第一段命名。",
-          "剪辑页配音：静音过一句后，“重新配音”恢复正常；被静音的句子重新写过后，音量恢复。从片段中间开始的选区，在听到的位置替换。字幕保留全部条目。给整段视频重做声音时覆盖全长；部分较长的视频因此要多生成一段，用时略长。",
-          "作品库：删除链接型作品只删链接，不会删掉它指向的作品；正在运行的请求还在读的链接作品会保留。删除作品或对话时，期间被重新用到的文件会保留。大图视图里作品名称保持清晰可读。",
-          "创作面板：分段之前，“生成”会等读出本机单段最长时长，等待时有提示。提示词框重新随文字增高；尺寸只填了一边时，填的值会保留。纯文字视频从第一遍接着做时，页面上会写明。",
-          "图片：图片模型和文字编码器的加载显示为“加载”阶段。Qwen-Image 2.1 安装时会在权重旁写入它的许可原文。",
-          "报告：导出报告在保存前列出全部文件，需要时可以加上最近的生成记录。超长文字不再拖慢错误面板和报告脱敏，含特殊字符的日志也能正常显示。Windows 安装失败时，会另存一份安装日志副本，把 FreeVideo 文件夹、用户文件夹、账号名和计算机名换成占位符，并提示附到报告之前先看一遍。",
-          "启动器和安装：分段生成的视频从开始到拼完都算在运行，关窗口、重启或更新前会先询问。成对的选项并排放不下时上下排列，不再从单词中间断开。Windows 安装时，若新环境的 Python 文件被其他程序占用，会等得更久。"
         ]
       }
     }

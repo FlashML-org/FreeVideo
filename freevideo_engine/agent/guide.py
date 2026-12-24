@@ -4,6 +4,8 @@ Summarised from MiniMax's h3-prompt-writing skill (linked below) and FreeVideo's
 own prompt rules; the enhancement job applies the same contract.
 """
 from ..default_prompt import DEFAULT_PROMPT
+from ..reference_words import REFERENCE_WINS
+from .editing import HOW as EDIT_HOW
 from .schema import CAST_OPERATIONS, DRAMA_OPERATIONS, IMAGE_OPERATIONS, PROJECT_OPERATIONS, SESSION_OPERATIONS, WHITEBOX_OPERATIONS
 
 from .whitebox import SCENE_PROMPT
@@ -39,7 +41,8 @@ GUIDE = {
         'pedestal, arc shot, tracking shot, static shot, zoom, POV, roll; "with small amplitude", "at slow speed".',
     ],
     'dialogue': [
-        'Speakers are numbered (S1), (S2) once, in the order they first speak in the video, and keep that number throughout it; describe each voice when it first appears.',
+        'Speakers are numbered (S1), (S2) once, in the order they first speak in the video, and keep that number throughout it; describe each voice when it first appears'
+        + (', unless a recording gives it.' if REFERENCE_WINS else '.'),
         'Spoken words go inside <d>[Language] ...</d>, verbatim: The woman (S1) says: <d>[Chinese] 我们走吧。</d>',
         'Voiceover: "says in an off-screen voiceover: <d>...</d> while his lips remain completely closed."',
         'Visible text goes in double quotes: a neon sign reading "营业中". Never put spoken words in quotes: '
@@ -145,6 +148,7 @@ GUIDE = {
         'with the token at /library/{day}/{run}/file and /thumbnail. MCP freevideo_asset and CLI agent asset use HTTP.',
     ],
     'editing_projects': [
+        EDIT_HOW,
         'GET /projects lists timelines shared with the editor page. First GET /projects/{id} to read revision and clip IDs.',
         'For a new timeline POST /projects with {"project": {"name": "..."}} (width and height too if not 1344x768); it comes back empty at revision 1. Then add each clip with an insert operation.',
         'POST /projects/{id}/operations sends revision and 1-64 operations, using whole frames at 24 fps. The batch saves once or changes nothing.',
@@ -223,8 +227,11 @@ GUIDE = {
         'GET /drama?status=active and connect/hello unfinished identify films to continue. No built-in director loop starts automatically.',
     ],
     'short_drama': [
-        'One job = one shot or a few cuts of 5-10 s. Keep character descriptions identical across shots '
-        '(same words for face, hair, clothing) and give each speaker the same voice description.',
+        'One job = one shot or a few cuts of 5-10 s. ' + (
+            'Someone with a reference picture is not described: say which picture is who ("the woman of <Picture 1>") and only what the picture '
+            'does not show or the user wants changed; the same for a voice with a recording. Of someone without one keep the words identical across shots '
+            '(face, hair, clothing, voice).' if REFERENCE_WINS else
+            'Keep character descriptions identical across shots (same words for face, hair, clothing) and give each speaker the same voice description.'),
         'Text alone does not keep a face identical across cuts. For a new scene with the same character, start '
         'from an image of them: a frame of an earlier shot edited into the new framing (media.first with edit), '
         'or a character picture as a reference (experimental).',
@@ -347,6 +354,8 @@ RULES_ZH = [
 CAPABILITIES_ZH = {
     ('GET', ''): '查看可用功能、就绪状态和队列',
     ('GET', '/guide'): '阅读提示词和接口使用指南',
+    ('GET', '/projects/{id}/footage'): '剪之前把时间线上的素材看一遍：说了什么、哪些话说了不止一遍、停顿、画面切换、黑场、定住和晃动的地方，都用时间线的帧号给出',
+    ('GET', '/projects/{id}/sheet'): '按成片的样子看时间线：一张图里若干个时刻，标着帧号和片段',
     ('GET', '/canvases/{id}/how'): '阅读在这张画布上为用户做事的方法',
     ('GET', '/schema'): '查看任务的数据结构',
     ('GET', '/openapi.json'): '查看接口契约',
@@ -585,6 +594,8 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False):
                      '不要停下来问用户——你一停，用户在 FreeVideo 里说的话就没人听了。'
                      '用命令行调接口时，每次等待单独发一条命令（一条命令里不写循环，超时设得比 wait 长 10 秒以上），'
                      '返回后接着发下一条。'
+                     '手上另有自己的活时，动手前先在后台开一次等待（Claude Code：Bash 的 run_in_background，wait=540），再去干活：用户一说话它就结束并通知你，'
+                     '先回他、做他要的，再在后台开下一次。空等结束也马上再开一次。活干完要在自己窗口里交代时，也先留着一次后台等待，这样用户说话还能叫到你。开不了后台的，每做一步调一次 wait=0。'
                      '收到要求（inbox 里每条的 text）先回一句再动手，例如“好的，开始生成。”：只一句，不复述尺寸、'
                      '时长这些参数，也不说预计时间（任务卡上都有）。做完再说一句短的，例如“好了。”，'
                      '或者一句用户需要知道的话，发回同一个 session，再接着等。先把话发出去，再调等待接口；不要写成“等待返回后才发话”，那样这句话会晚到将近一分钟。中文用全角标点。'
@@ -604,6 +615,8 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False):
                      'user, because once you stop nobody hears what the user says in FreeVideo. From a command line, '
                      'each wait is its own command (no loop inside one command, timeout at least 10 seconds longer than wait); when it '
                      'returns, run the next one. '
+                     'With work of your own to do, first open one wait in the background (Claude Code: Bash with run_in_background, wait=540), then work: it ends as soon as the user speaks and you are told. '
+                     'Answer and do what they ask first, then open the next one in the background; an empty one too. Before you report that work in your own window, leave one open as well, so that the user can still reach you. If you cannot run anything in the background, call wait=0 after every step. '
                      'When a request arrives (text of each inbox row; a question about progress is answered, not started), answer with one sentence before you start, for example '
                      '"OK, starting.": one sentence only, without repeating size or length and without an estimate (the '
                      'job card shows them). When it is done say one short sentence, for example "Done.", or one thing the '
@@ -674,7 +687,8 @@ GUIDE['canvas_routes'] = _canvas.routes_guide()
 GUIDE['cast_routes'] = [dict(operation=name, method=method, path=path, description=summary)
     for name, (method, path, summary) in CAST_OPERATIONS.items()]
 GUIDE['cast'] = [
-    'A card is a character, setting or prop: name, a one-sentence English description used in prompts, up to six '
+    'A card is a character, setting or prop: name, a one-sentence English description ' + (
+        'its pictures are made from (a prompt tells only what a picture cannot show), up to six ' if REFERENCE_WINS else 'used in prompts, up to six ') +
     'labelled pictures (front, three_quarter, side, back, face, sheet, other) and an optional 2 to 15 s voice.',
     'Changes need the revision you read (body revision or If-Match); stale_revision returns the current card in '
     'error.card. Fields the user changed return changed_by_user: keep the user\'s version.',

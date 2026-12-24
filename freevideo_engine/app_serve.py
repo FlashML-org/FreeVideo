@@ -69,7 +69,9 @@ UNSERVED = frozenset(('build.json', 'index.html.json'))
 PAGE_FILES = ('index.html.json', 'index.html')
 # Types by whole name, before the extension table: the installed app's manifest is a .json file.
 NAMED_TYPES = {'manifest.json': 'application/manifest+json'}
-PAGE_HEADERS = {'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer'}
+# Other sites are told nothing of where a link was pressed. This service is: with 'no-referrer' a browser also names no origin
+# ("Origin: null") on a form the page posts, such as the ZIP of several creations, and this service refuses that as another site's.
+PAGE_HEADERS = {'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin'}
 LOCALE = re.compile(r'^[A-Za-z0-9-]{1,32}$')
 TUTORIAL = re.compile(r'^[a-z0-9][a-z0-9_-]{0,127}\.(webp|mp4)$')
 FONT = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,127}\.(woff2|otf)$')
@@ -185,6 +187,31 @@ def inside(root, name):
 def page_file(root):
     """The build's page file (index.html.json, else index.html), or None."""
     return next((found for found in (inside(root, name) for name in PAGE_FILES) if found is not None), None)
+
+
+def set_chosen():
+    """The set of the launcher's acceleration page that is in use, as accel_use.first_word says it; None: the recommended one."""
+    from . import accel_use
+    from .comfy_bridge import installation_root
+    try:
+        return accel_use.first_word(installation_root())
+    except Exception:           # noqa: BLE001 - the page opens all the same
+        return None
+
+
+SET_WAIT = .5           # seconds the page's first document may wait for the set's name; it says only that there is one after that
+
+
+async def with_set(etag, body):
+    """The page's first document and its tag with the set in use: Create then draws its place from the first frame."""
+    from html import escape
+    asked = asyncio.ensure_future(asyncio.to_thread(set_chosen))
+    done, _ = await asyncio.wait([asked], timeout=SET_WAIT)
+    said = asked.result() if done else {}
+    if said is None:
+        return etag, body
+    words = escape(json.dumps(said, ensure_ascii=False, separators=(',', ':'))).encode() if said else b''
+    return f'{etag[:-1]}-{hashlib.sha256(words).hexdigest()[:12]}"', body.replace(b'<html ', b'<html data-set="' + words + b'" ', 1)
 
 
 def read_page(path):
@@ -564,6 +591,7 @@ def register(server=None, *, app_dir=None, locales_dir=None, tutorial_dir=None, 
                 etag, body = await asyncio.to_thread(page.html, found[1])
             except (OSError, ValueError):
                 return await damaged()   # changed since the check
+            etag, body = await with_set(etag, body)
             headers = {'Cache-Control': REVALIDATE, 'ETag': etag, 'X-Content-Type-Options': 'nosniff', **PAGE_HEADERS}
             if web_cache.matches(request, etag):
                 return web.Response(status=304, headers=headers)

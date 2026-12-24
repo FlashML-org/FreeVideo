@@ -7,6 +7,7 @@ import re
 import sys
 import time
 import traceback
+from .. import picture_size
 from ..picture_open import open_picture
 
 PRESTART_ENV = 'FREEVIDEO_PROMPT_PRESTART_WORKER'
@@ -234,7 +235,7 @@ def open_image(path, ratio=False):
             raise ValueError('image_size')
         image = ImageOps.exif_transpose(source).convert('RGB')
         shape = '%d:%d' % (image.width // math.gcd(*image.size), image.height // math.gcd(*image.size))
-        image.thumbnail((768, 768))
+        image = picture_size.shrink(image, 768)
     return (image, shape) if ratio else image
 
 
@@ -688,7 +689,7 @@ def video_inputs(processor, frames, side, question):
     for row in frames:
         with open_picture(row['path']) as source:
             picture = source.convert('RGB')
-        picture.thumbnail((side, side))
+        picture = picture_size.shrink(picture, side)
         pictures.append(np.asarray(picture))
     clip = np.stack(pictures)
     times = [row['seconds'] for row in frames]

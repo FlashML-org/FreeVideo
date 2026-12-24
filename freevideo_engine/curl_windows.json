@@ -1,6 +1,7 @@
 {
   "version": "8.22.0_3",
   "url": "https://curl.se/windows/dl-8.22.0_3/curl-8.22.0_3-win64-mingw.zip",
+  "mirrors": ["https://modelscope.cn/models/BowenXue/FreeVideo-releases/resolve/master/tools/curl-8.22.0_3-win64-mingw.zip"],
   "bytes": 8688824,
   "sha256": "f38b0ac2e3a280fd414b607c874a21e6dd4d1ed0e2ae622afbf0020917446561",
   "prefix": "curl-8.22.0_3-win64-mingw/",

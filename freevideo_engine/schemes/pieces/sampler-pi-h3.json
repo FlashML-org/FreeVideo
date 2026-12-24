@@ -1,0 +1,63 @@
+{
+  "id": "sampler/pi-h3",
+  "version": 1,
+  "slots": [
+    "sampler"
+  ],
+  "layer": "steps",
+  "bind": "weights",
+  "picture": "changes",
+  "saves": [
+    "steps"
+  ],
+  "show": {
+    "name": "pi-H3",
+    "line": {
+      "words": "scheme.sampler.pi-h3"
+    }
+  },
+  "faster": true,
+  "download": "fast",
+  "needs": [
+    {
+      "slot": "precision",
+      "one_of": [
+        "precision/int8"
+      ],
+      "source": {
+        "file": "generate.py",
+        "says": "The fastest mode needs the int8 model"
+      }
+    }
+  ],
+  "fits": {
+    "model": [
+      "vdn"
+    ]
+  },
+  "excludes": [
+    {
+      "slot": "step_cache",
+      "source": {
+        "file": "fast_tier.py",
+        "says": "The fastest mode cannot be used with"
+      }
+    }
+  ],
+  "code": 19,
+  "params": {
+    "steps": {
+      "type": "int",
+      "min": 2,
+      "max": 2,
+      "step": 1,
+      "default": 2,
+      "ready": true
+    },
+    "two_pass": {
+      "type": "bool",
+      "default": false,
+      "ready": false
+    }
+  }
+}

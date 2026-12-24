@@ -364,6 +364,20 @@ def unload_streamed_layer(layer, source, index):
 
 
 @torch.no_grad()
+def restream_layer(layer, source, index):
+    """unload_streamed_layer for a layer that is unloaded already and may have new tensors beside its empty ones: the
+    same layer of another source (engine_rebind)."""
+    known = {name: (dtype, count, shape) for reference, name, dtype, count, shape in layer._freevideo_streamed_layout.entries
+             if reference() is not None}
+    entries = []
+    for name, value in cpu_weights(layer):
+        dtype, count, shape = (value.dtype, value.numel(), tuple(value.shape)) if value.numel() else known[name]
+        value.data = torch.empty(0, dtype=dtype)
+        entries.append((weakref.ref(value), name, dtype, count, shape))
+    layer._freevideo_streamed_layout = _StreamedLayout(weakref.ref(source), index, tuple(entries))
+
+
+@torch.no_grad()
 def prepare_streamed_layer(layer, source, index, *, pin_budget_bytes, headroom_bytes, nonlocal_reserve_bytes=None,
                            commit_reserve_bytes=0, limits=None):
     """Retain one affordable pinned layer or release it before loading the next.
@@ -491,6 +505,10 @@ class LayerOffloader:
             host={} if self.pinned_sources else {dtype: staging(count, dtype) for dtype, count in sizes.items()},
             device={dtype: torch.empty(count, dtype=dtype, device=self.device) for dtype, count in sizes.items()},
         ) for _ in range(2 if prefetch else 1)]
+        # The planes may be blocks that work queued before still reads or writes: the first copy into them waits for it.
+        queued = torch.cuda.current_stream(self.device).record_event()
+        for slot in self.slots:
+            slot.compute_done = queued
         self.copy_stream = torch.cuda.Stream(device=self.device)
         self.executor = ThreadPoolExecutor(max_workers=1) if prefetch else None
         self.pending = {}

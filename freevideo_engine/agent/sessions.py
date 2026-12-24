@@ -407,14 +407,15 @@ class Sessions:
         return named
 
     def other_text(self, sid):
-        """The text of every other conversation, to tell whether a folder is still named."""
+        """The text of every other conversation, to tell whether a folder is still named. One that cannot be read raises:
+        it may name it."""
         with self.lock:
             parent, pieces = self._path(sid).parent, []
             for path in parent.glob('*.jsonl'):
                 if path != self._path(sid):
                     try:
                         pieces.append(path.read_text(encoding='utf-8', errors='replace'))
-                    except OSError:
+                    except FileNotFoundError:
                         pass
         return ''.join(pieces)
 

@@ -17,9 +17,10 @@ NOTICES = 'THIRD_PARTY_NOTICES.txt'
 # Where and how a model may be used, below its row in the list the user opens.
 MODEL_TERMS = ('The MiniMax H3 Community License Agreement grants rights only outside the European Union, the United Kingdom, '
                'the Republic of Korea and the United States, and restricts how the model and its outputs may be used '
-               '(for example, content posted publicly must be disclosed as AI-generated). See the agreement and its Exhibit A.',
+               '(for example, content posted publicly must be disclosed as AI-generated, and outputs may not be used to improve other '
+               'AI models). See the agreement and its Exhibit A.',
                'MiniMax H3 社区许可协议只授权在欧盟、英国、韩国和美国以外的地区使用，并对模型及其生成内容的用途有限制'
-               '（例如公开发布生成的内容时须标明由 AI 生成），详见协议原文及附件 A。')
+               '（例如公开发布生成的内容时须标明由 AI 生成，生成的内容不得用于改进其他 AI 模型），详见协议原文及附件 A。')
 QWEN_IMAGE_TERMS = ('For research and evaluation only; commercial use needs a separate license', '仅限研究和评估使用，商用须另行取得许可')
 MODEL_URL = 'https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/blob/main/LICENSE'
 MODEL_TITLE = 'MiniMax H3 COMMUNITY LICENSE AGREEMENT'

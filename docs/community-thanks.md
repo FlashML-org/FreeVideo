@@ -4,7 +4,7 @@ We thank the community members below for introducing, listing and using FreeVide
 
 ## Videos and articles
 
-- [Ding Yi](https://github.com/dingyi): [2026-10-03 产品发布视频发现汇总（Grok X 深度搜索）](https://github.com/dingyi/whatships.com/blob/main/docs/discovery/2026-10-03-zh-summary.md), introduced FreeVideo in a Chinese roundup.
+- [Ding Yi](https://github.com/dingyi) introduced FreeVideo in a Chinese roundup.
 - Fan Chuanyu: [FreeVideo for MiniMax H3: Local Setup, Memory Planning and ComfyUI](https://china-llm.com/blog/freevideo-minimax-h3-local-comfyui-guide), an English guide to local setup and use.
 - [伊藤P｜生成AI時代の研究ノート](https://note.com/tg110): [GPUは耐えた。先に仕事が止まった。RTX 3060 Ti 8GBでMiniMax H3を試す](https://note.com/tg110/n/nb7e43615e532), a hands-on test on their own computer, in Japanese.
 - [T8star-Aix](https://space.bilibili.com/385085361): [MiniMax H3低显存(8G)及新手福音！支持Mac！最易用且高质量的项目FreeVideo开源啦！](https://www.bilibili.com/video/BV1QnpP69Erv/), an introduction and getting-started video in Chinese.
@@ -29,3 +29,7 @@ We thank the community members below for introducing, listing and using FreeVide
 ## Diagnostic reports
 
 We thank everyone who sent a diagnostic report. Each row in the [community results](community-results.md) comes from one of these reports, which helped make FreeVideo faster on more graphics cards.
+
+## Early support
+
+Impossible Research provided computation resources during the early development of FreeVideo.

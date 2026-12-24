@@ -153,9 +153,9 @@ class PortableController(Controller):
         except (OSError, TypeError, ValueError):
             return False
 
-    def switch_source(self, selected, source):
+    def switch_source(self, selected, source, waiting=None):
         """Name another version's engine code, one that ran here before, in portable.json: the packages of the environment are the
-        package's own and serve both. Everything is checked first, so a refusal changes nothing."""
+        package's own and serve both, so there is nobody to wait for. Everything is checked first, so a refusal changes nothing."""
         if not self.can_switch() or not self.ran_here(source):
             raise ValueError('This offline installation has not run that version. Nothing was changed.')
         from .desktop_runtime import source_damaged
@@ -362,11 +362,11 @@ class PortableController(Controller):
         # The package's own state is copied only when this check saw ComfyUI stop.
         self._sync_access(self.comfy_controller.state.get('status') != status)
 
-    def ensure_shortcut(self):
+    def ensure_shortcut(self, **asked):
         from .desktop_shortcut import create_after_install
         self.state = dict(self.state, shortcut=create_after_install(
             self.selection['engine'], self.source,
-            portable_root=self.root if (io_path(self.root)/'FreeVideo.exe').is_file() else None))
+            portable_root=self.root if (io_path(self.root)/'FreeVideo.exe').is_file() else None, **asked))
 
     def retain_comfy_controller(self, controller):
         with self._server_lock:

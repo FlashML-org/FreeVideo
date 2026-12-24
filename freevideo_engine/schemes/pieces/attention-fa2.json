@@ -1,0 +1,21 @@
+{
+  "id": "attention/fa2",
+  "version": 1,
+  "slots": [
+    "attention_global",
+    "attention_window"
+  ],
+  "layer": "op",
+  "bind": "engine",
+  "picture": "last-bits",
+  "saves": [],
+  "show": {
+    "name": "FlashAttention 2",
+    "line": {
+      "words": "scheme.attention.fa2"
+    }
+  },
+  "needs_kernel": "fa2",
+  "kernel_not_shipped": true,
+  "code": 12
+}

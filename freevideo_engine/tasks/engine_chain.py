@@ -40,10 +40,11 @@ def graph_inputs(graph, node, folders):
     from ..queued_rewrite import ENHANCE_KEY, request_left
     inputs = _inputs()
     # What the node reads from its own graph rather than as an input: the time the page showed beside Generate
-    # (for the report only), a queued rewrite no queue made (the part is made with the prompt as it is), and the level
-    # the request names for itself (it only names the work).
+    # (for the report only), a queued rewrite no queue made (the part is made with the prompt as it is), the level the
+    # request names for itself, and the attention it was queued with (accel_use.stamp).
     inputs.update(shown_estimate=generation.shown_estimate(graph, node), not_rewritten=request_left(graph, node),
-                  requested_level=generation.requested_level(graph, node))
+                  requested_level=generation.requested_level(graph, node), attention=generation.chosen_attention(graph, node),
+                  chosen_set=generation.chosen_set(graph, node))
     for name, value in (row.get('inputs') or {}).items():
         if name in (*generation.GRAPH_ONLY_KEYS, ENHANCE_KEY):
             continue
@@ -122,6 +123,11 @@ class EngineChainHost(ComfyHost):
         root = Path(self.executor.folders.get_output_directory()).resolve()
         output = (root / path).resolve()
         return output.is_relative_to(root) and output.is_file()
+
+    def begin(self, record):
+        """A video in parts is queued: every part has the attention chosen now."""
+        from .. import accel_use, comfy_bridge
+        accel_use.stamp(record['snapshot']['prompt'], record['node'], comfy_bridge.installation_root)
 
     def submit(self, prompt_id, prompt, extra_data):
         nodes = [key for key, row in prompt.items() if isinstance(row, dict) and row.get('class_type') == 'FreeVideoGenerate']

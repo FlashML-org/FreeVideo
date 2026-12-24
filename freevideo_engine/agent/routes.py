@@ -24,12 +24,14 @@ import time
 import uuid
 
 from . import API_VERSION, enabled
-from . import assets, attachments
+from . import assets, attachments, editing
 from . import private_file
 from . import spec as specs
+from .. import editor_live
 from .. import tiers as quality_tiers
 from . import schema as contract, errors, access
 from .jobs import ACTIVE, DONE, JobError, Jobs, chain_error, library_view, user_stop_notice
+from .projects import ON_EDIT
 
 PREFIX = '/freevideo/agent/v1'
 from .whitebox import MAX_VIDEO_BYTES as MAX_WHITEBOX_VIDEO
@@ -46,6 +48,7 @@ GIVEN_BEFORE = ('The messages marked given_before came to you once already, with
 SAID_BEFORE_THIS = ('Sent. But the user said something new before it (said_meanwhile), which it does not answer: wait for new words now, '
                     'they come with that, and say at once what you took them to mean.')
 SAID_ON_CANVAS = ' How to do it on that canvas: GET /freevideo/agent/v1/canvases/%s/how.'
+SAID_ON_EDIT = ' It is about the timeline the user has open: GET /freevideo/agent/v1/projects/%s.'
 # Seconds without a call after which an agent has left, by its last call, and once words of the user lie there that it has
 # not had. It says what it is about to do and then thinks: real ones made no call for up to 163 s after such words.
 AWAY, UNHEARD = dict(wait=60., hello=60., word=300.), dict(wait=15., hello=60., word=180.)
@@ -531,6 +534,13 @@ def register():
             pass  # No record for the diagnostic report; the agent works without it.
         sessions = Sessions(port.output_root / 'FreeVideo' / '.agent' / 'sessions')
         # The user's stop also cancels this session's queued and running agent work and pauses its productions.
+        async def stop_acts(sid):
+            from .. import canvas_ops
+            from .canvas_acts import acts
+            canvases = getattr(server, '_freevideo_canvas', None)
+            if canvases is not None:
+                acts(canvas_ops.shared(canvases)).stopped(sid)
+        sessions.on_stop.append(stop_acts)      # first: a microphone it opened is closed before anything slower
         sessions.on_stop.append(lambda sid: asyncio.to_thread(jobs.stop_session, sid))
 
         async def stop_joins(sid):
@@ -636,7 +646,7 @@ def register():
         return shared(canvases)
 
     def working():
-        """How far the assistant is with the message written on a canvas (canvas_working); None without canvases."""
+        """How far the assistant is with the message written on a canvas or at an edit (canvas_working); None without canvases."""
         canvases = getattr(server, '_freevideo_canvas', None)
         if canvases is None:
             return None
@@ -652,7 +662,9 @@ def register():
                 if connection['disconnected_at'] is not None:
                     return None
                 return time.time() - (connection['last_seen_at'] or 0)
-            ops.working = Working(canvases.publish, making, seen, wake=lambda: work_sessions() and work_sessions().wake(chat['client']),
+            def publish(place, message):
+                (editor_live.LIVE.turn if editor_live.EDIT.fullmatch(place) else canvases.publish)(place, message)
+            ops.working = Working(publish, making, seen, wake=lambda: work_sessions() and work_sessions().wake(chat['client']),
                                   here=lambda session: not work_sessions() or work_sessions().current_for(chat['client']) == session)
         return ops.working
 
@@ -917,8 +929,9 @@ def register():
             working().reads(sid)     # given with this answer, not by the inbox
         if not refused:     # the answer to a refused request is read, and says to send it again after these words; so is that to a wait
             store.aside(sid, client, words)
+        project = (words[-1].get('context') or {}).get('project')
         return dict(inbox=unread[-20:], about_inbox=moved + (STOPPED_BEFORE if stopped else '') + SAID_MEANWHILE + (
-            SAID_ON_CANVAS % canvas if isinstance(canvas, str) else ''))
+            SAID_ON_CANVAS % canvas if isinstance(canvas, str) else SAID_ON_EDIT % project if isinstance(project, str) else ''))
 
     async def session_after(request, response):
         store = work_sessions()
@@ -1551,6 +1564,19 @@ def register():
             if item['seq'] > said['seq'] and item['state'] == 'asked':
                 store.append(sid, dict(type='confirm', id=identity, state='declined'), by='user')
 
+    def written_on(request, turn):
+        """Remember the page a sentence was written on: only that one is asked to do something for it (canvas_acts)."""
+        from .. import canvas_ops
+        from ..canvas_store import CanvasError
+        from .canvas_acts import acts
+        canvases = getattr(server, '_freevideo_canvas', None)
+        if canvases is None or canvases.author is None or not request.headers.get('X-FreeVideo-Client'):
+            return      # a page that does not say which one it is cannot be told from another
+        try:
+            acts(canvas_ops.shared(canvases)).wrote(turn, canvases.author(request))
+        except CanvasError:
+            pass
+
     @routes.post('/freevideo/agent/chat')
     @guarded
     async def chat_say(request):
@@ -1599,8 +1625,12 @@ def register():
             if revised is not None:
                 message['revises'] = revised
             row = store.append(sid, message, by='user', context=context)
-            if context and isinstance(context.get('canvas'), str) and (at := working()) is not None:
-                loop.call_soon_threadsafe(at.began, sid, '%s.%d' % (sid, row['seq']), context['canvas'])
+            editor_live.LIVE.wrote('%s.%d' % (sid, row['seq']))
+            place = context and (context.get('canvas') or context.get('project'))
+            if isinstance(place, str) and (at := working()) is not None:
+                loop.call_soon_threadsafe(at.began, sid, '%s.%d' % (sid, row['seq']), place)
+            if context and isinstance(context.get('canvas'), str):
+                written_on(request, '%s.%d' % (sid, row['seq']))
             fold['sent'][value['id']] = row['seq']
             fold['ids'][row['seq']] = value['id']
             while len(fold['sent']) > 500:
@@ -1753,17 +1783,21 @@ def register():
                 store.end_delete(sid)
                 raise
             # Its chat pictures go too, unless another conversation, job or card still names them.
+            from ..private_refs import canvas_path, held_roots, release_attachments, release_folders, user_directory
+
+            def context():
+                image = getattr(server, '_freevideo_image_gen', None)
+                return dict(input_root=port.input_root, output_root=port.output_root, user_root=user_directory(),
+                            queue=getattr(server, 'prompt_queue', None), canvas=canvas_path(), roots=held_roots(),
+                            extra=image.held_tokens() if hasattr(image, 'held_tokens') else ())
             try:
-                from ..private_refs import canvas_path, release_attachments, user_directory
-                release_attachments(dict(input_root=port.input_root, output_root=port.output_root, user_root=user_directory(),
-                                         queue=getattr(server, 'prompt_queue', None), canvas=canvas_path()), named or [])
+                release_attachments(context(), named or [])
             except Exception:
                 logging.getLogger(__name__).warning('[FreeVideo] Could not remove the pictures of a deleted conversation.')
             try:
                 named_folders = set(getattr(store, 'folders_of_deleted', ())) | owned
-                from ..private_refs import release_folders
-                for folder in release_folders(port.input_root, named_folders,
-                                              lambda: store.other_text(sid) + jobs.text_outside_session(sid)):
+                for folder in release_folders(context(), named_folders,
+                                              lambda: store.other_text(sid) + jobs.text_outside_session(sid), session=sid):
                     if folder.rsplit('/', 1)[-1].startswith('i-'):  # an image-editing session goes with its folder
                         try:
                             jobs.images._path(folder.rsplit('/', 1)[-1]).unlink(missing_ok=True)
@@ -2026,8 +2060,12 @@ def register():
     async def submit(request):
         value = await body(request)
         client = access.client_name(request)
-        rows, replay = await asyncio.to_thread(jobs.submit_request, value, client=client,
-                                               key=request.headers.get('Idempotency-Key'))
+        sentence = editor_live.TURN.set(await asyncio.to_thread(canvas_turn, request))      # what it makes for an edit is of that sentence
+        try:
+            rows, replay = await asyncio.to_thread(jobs.submit_request, value, client=client,
+                                                   key=request.headers.get('Idempotency-Key'))
+        finally:
+            editor_live.TURN.reset(sentence)
         await jobs.tick()
         def read():
             return [jobs.view(row) for row in rows]
@@ -2686,6 +2724,9 @@ def register():
                                 # Before the cards: an assistant that cuts long answers short still learns what to do.
                                 value['next'] = canvas_tools.on_canvas(here['id'], await asyncio.to_thread(pictures_ready), empty=not (here['cards'] or here['selected']))
                                 value['canvas'] = here
+                        edit = await asyncio.to_thread(jobs.projects.at_hand, value['inbox'])
+                        if edit is not None:
+                            value.update(next=(ON_EDIT + editing.HOW).replace('{id}', edit['id']), edit=edit)
                         if left_us(request):
                             await asyncio.to_thread(store.give_back, sid, client, before)
                             await asyncio.to_thread(store.aside, sid, client, [row for row in pending if row.get('given_before')])
@@ -2858,7 +2899,18 @@ def register():
                     except (ValueError, KeyError, TypeError):
                         return None
                 extra['capability'] = capability
-            result = await asyncio.to_thread(getattr(projects, operation), *args, value, ref=key or ref, **extra)
+            turn = await asyncio.to_thread(canvas_turn, request)
+            sentence = editor_live.TURN.set(turn)
+            try:
+                result = await asyncio.to_thread(getattr(projects, operation), *args, value, ref=key or ref, **extra)
+            finally:
+                editor_live.TURN.reset(sentence)    # the next request on this connection is another one
+            if turn is not None and (at := working()) is not None:
+                at.did(turn, ran=operation in JOB_OPERATIONS)
+            if operation == 'operations' and result.get('project'):
+                over = await asyncio.to_thread(looks().left_over, result['project'])
+                if over is not None:        # first: a long timeline after it is cut short by some assistants
+                    result = dict(left_over=over, **result)
             if operation in JOB_OPERATIONS:
                 await jobs.tick()
             return reply(result, 201 if operation == 'create' or operation in JOB_OPERATIONS else 200)
@@ -2866,6 +2918,39 @@ def register():
 
     for operation, (method, suffix, _) in contract.PROJECT_OPERATIONS.items():
         getattr(routes, method.lower())(PREFIX + suffix)(project_handler(operation))
+
+    looked = []
+
+    def looks():
+        """Made when first asked for: where the record of jobs cannot be read there is none, and the other routes still stand."""
+        if not looked:
+            looked.append(editing.Looks(jobs.projects.root))
+        return looked[0]
+
+    @routes.get(PREFIX + '/projects/{id}/footage')
+    @guarded
+    async def project_footage(request):
+        project = (await asyncio.to_thread(jobs.projects.get, request.match_info['id']))['project']
+        turn = await asyncio.to_thread(canvas_turn, request)
+        value = await asyncio.to_thread(looks().over, project, float(request[query_key].get('wait') or 0), turn)
+        return reply(value)
+
+    drawing = asyncio.Semaphore(1)
+
+    @routes.get(PREFIX + '/projects/{id}/sheet')
+    @guarded
+    async def project_sheet(request):
+        from ..editor_export import resolve_source
+        project = (await asyncio.to_thread(jobs.projects.get, request.match_info['id']))['project']
+        asked = {name: int(number) for name, number in request[query_key].items() if name in ('start', 'end', 'count')}
+        async with drawing:
+            try:
+                data, there = await asyncio.to_thread(editing.sheet, project, resolve_source, **asked)
+            except ValueError:
+                return problem('invalid_request', 'There is no picture on the timeline there.', 422, details=[], retryable=False,
+                               next='GET /freevideo/agent/v1/projects/{id} and choose a start and end inside its picture clips.')
+        looks().showed(project, there)      # of a long timeline only some clips are on one sheet
+        return web.Response(body=data, content_type='image/jpeg', headers={'Cache-Control': 'private, no-store'})
 
     from . import canvas as canvas_api
     from .sessions import SessionError

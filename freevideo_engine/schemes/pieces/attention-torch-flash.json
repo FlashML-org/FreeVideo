@@ -1,0 +1,20 @@
+{
+  "id": "attention/torch-flash",
+  "version": 1,
+  "slots": [
+    "attention_global",
+    "attention_window"
+  ],
+  "layer": "op",
+  "bind": "engine",
+  "picture": "same",
+  "saves": [],
+  "show": {
+    "name": "SDPA",
+    "line": {
+      "words": "scheme.attention.torch-flash"
+    }
+  },
+  "needs_kernel": "torch-flash",
+  "code": 10
+}

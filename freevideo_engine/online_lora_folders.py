@@ -11,8 +11,8 @@ manifest names it, and every file is regular and listed by that manifest.
 Removal takes exactly those files: a link only drops its count, so the model
 it points at is never touched, and unknown files stay.
 
-The KEPT last used stay, however old; the others go, and so does one nothing can
-select again: its model manifest or the code that built it has changed. Making
+The KEPT last used stay, however old, and any used within the hour; the others go, and so
+does one nothing can select again: its model manifest or the code that built it has changed. Making
 one again takes seconds. Use is recorded as the manifest's modification time.
 """
 import json
@@ -26,17 +26,24 @@ from .long_paths import io_path, plain, plain_errors
 
 NAME = re.compile(r'vdn-online-lora-[0-9a-f]{24}')
 LORA_FILE = re.compile(r'lora/(root|\d{2})\.(safetensors|partial)')
-ADALN_FILE = re.compile(r'adaln-tables-v2-[0-9a-f]{24}/(identity|producer)\.json|adaln-tables-v2-[0-9a-f]{24}/\d{2}\.(safetensors|json)')
+ADALN_FILE = re.compile(r'adaln-tables-v2-[0-9a-f]{24}/(identity|producer)\.json|adaln-tables-v2-[0-9a-f]{24}/\d{2}\.(safetensors|json)'
+                        # projections a Mac fetched into the folder of an earlier version, which its manifest does not list
+                        r'|adaln/\d{2}\.safetensors')
 MARKER = 'manifest.json'
 MARKER_LIMIT = 64 << 20
 KEPT = 3
 # Another card's video may still read a folder that is not among the last used: half a day is longer than any video.
 OTHER_CARD_SECONDS = 12 * 3600
-# Two installations may use one model folder, each under a lease the other does not see. What a preparation of the other
-# may still be writing stays an hour; a folder that only names its model, which another version built, half a day. One
+# Two installations may use one model folder, each under a lease the other does not see. What the other
+# may still be writing, or used within the hour, stays; a folder that only names its model, which another version built, half a day. One
 # with the model's own files is of an earlier version: after an hour it goes.
 WRITING_SECONDS = 3600
 REPARSE_POINT = 0x400
+# How lora_online_cache.prepare writes a folder: the digest of that file when what it writes last changed (0.7.8). Folders are
+# named after it, and a kept first pass knows its model by its folder. The digest of the file as it is now would, with every
+# correction there, build all of them again and make the first pass of every preview with a LoRA once more. A change to what
+# is written gives this a new value; tests/test_lora_online.py asks at every change to the file.
+WRITTEN_AS = '3a49f1665f9842ac73bf06899523f7012bf0f163567d40b9f92769a5cd99d942'
 
 
 def redirected(info):
@@ -56,7 +63,14 @@ def listing(beside):
         found = sorted(path for path in beside.iterdir() if NAME.fullmatch(path.name))
     except OSError:
         return []
-    return [Path(plain(path)) for path in found if not redirected(path.lstat()) and path.is_dir()]
+    real = []
+    for path in found:
+        try:
+            if not redirected(path.lstat()) and path.is_dir():
+                real.append(Path(plain(path)))
+        except OSError:                 # another program took it away since
+            continue
+    return real
 
 
 @plain_errors
@@ -72,6 +86,7 @@ def manifest(folder):
         return None
     if (not isinstance(value, dict) or not isinstance(value.get('lora_identity'), dict)
             or not isinstance(value.get('online_lora'), dict)
+            or any(not isinstance(value.get(key, []), list) for key in ('groups', 'adaln_tables'))
             or str(value.get('source_id', ''))[:24] != Path(folder).name[len('vdn-online-lora-'):]):
         return None
     return value
@@ -84,7 +99,7 @@ def listed_names(value):
         if isinstance(group, dict) and safe_relative(group.get('file')):
             names.add(group['file'])
     for table in value.get('adaln_tables', []):
-        for row in table.get('files', []) if isinstance(table, dict) else []:
+        for row in (table.get('files') or []) if isinstance(table, dict) else []:
             if isinstance(row, dict) and safe_relative(row.get('file')):
                 names.add(row['file'])
     return names
@@ -154,8 +169,16 @@ def same_file(now, noted):
                             and all(noted[key] == now[key] for key in now if key not in MOVED))
 
 
-@plain_errors
 def renew(beside):
+    """renew_notes, never an error: a note that is not renewed only costs the next video the time to read the file."""
+    try:
+        return renew_notes(beside)
+    except (OSError, ValueError):
+        return 0
+
+
+@plain_errors
+def renew_notes(beside):
     """Keep what the folders of an earlier version below beside noted about their files true after a file only gained or
     lost a link. One that names its model (model_folder) is checked by same_file and never written for that: its manifest is
     part of what a loaded engine and a preview are known by, and both would be made again.
@@ -195,10 +218,9 @@ def renew(beside):
     return renewed
 
 
-def stale(folder, current):
-    """Whether nothing can select this folder again. current holds the digests a folder built today would carry."""
-    value = manifest(folder)
-    return value is not None and any(value['lora_identity'].get(key) != digest for key, digest in current.items())
+def outdated(value, current):
+    """Whether nothing can select the folder of this manifest again. current holds the digests one built today would carry."""
+    return any(value['lora_identity'].get(key) != digest for key, digest in current.items())
 
 
 @plain_errors
@@ -276,23 +298,24 @@ def prune(beside, current, keep=None, now=None, spare=None):
         elif used is None:
             if left := abandoned(folder, now - max(spare, WRITING_SECONDS)):
                 removed.append((name, 'left without a manifest', remove(folder, left)))
-        elif stale(folder, current):
-            if now - used >= max(spare, OTHER_CARD_SECONDS if model_folder.KEY in manifest(folder) else WRITING_SECONDS):
+        elif (value := manifest(folder)) is None:
+            continue
+        elif outdated(value, current):
+            if now - used >= max(spare, OTHER_CARD_SECONDS if model_folder.KEY in value else WRITING_SECONDS):
                 removed.append((name, 'code or model changed', remove(folder)))
-        elif manifest(folder) is not None:
+        else:
             usable.append((used, name))
     for used, name in sorted(usable, reverse=True)[KEPT:]:
-        if now - used >= spare:
+        if now - used >= max(spare, WRITING_SECONDS):       # the other installation may be about to read it
             removed.append((name, 'not among the last %d used' % KEPT, remove(name)))
     return removed
 
 
 def builders(cache):
-    """The digests a folder built today for this model carries."""
+    """The part of its identity a folder built today for this model has whatever its LoRAs are."""
     from .media_request import digest
     here = Path(__file__)
-    return dict(source_manifest_sha256=digest(io_path(cache) / MARKER),
-                implementation_sha256=digest(here.with_name('lora_online_cache.py')),
+    return dict(source_manifest_sha256=digest(io_path(cache) / MARKER), implementation_sha256=WRITTEN_AS,
                 index_sha256=digest(here.with_name('lora_cache.py')), names_sha256=digest(here.with_name('lora_names.py')))
 
 

@@ -1,0 +1,22 @@
+{
+  "id": "attention/sage2",
+  "version": 1,
+  "slots": [
+    "attention_global",
+    "attention_window"
+  ],
+  "layer": "op",
+  "bind": "engine",
+  "picture": "changes",
+  "saves": [
+    "speed"
+  ],
+  "show": {
+    "name": "SageAttention",
+    "line": {
+      "words": "scheme.attention.sage2"
+    }
+  },
+  "needs_kernel": "sage2",
+  "code": 9
+}

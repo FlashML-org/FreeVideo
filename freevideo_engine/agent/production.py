@@ -20,6 +20,8 @@ ACTIVE = ('waiting', 'queued', 'running', 'cancelling')
 TERMINAL = ('succeeded', 'failed', 'cancelled', 'interrupted')
 ACTORS = ('agent', 'builtin', 'user')
 CHANGES = ('action', 'lines', 'camera', 'framing', 'prompt', 'seconds', 'continue')
+# What the page may also change from the words on a shot's card: the cuts of a shot written as cuts (None: no cuts any more).
+USER_CHANGES = CHANGES + ('cuts',)
 NEXT = {
     'invalid_screenplay': 'Fix every listed problem and retry the request.',
     'unknown_shot': 'Use a shot id from the production view.',
@@ -647,7 +649,7 @@ def reshoot(state, shot, *, by, note=None, changes=None, takes=1, reason=None, n
         problems.append(dict(path='/changes', message='must be an object'))
     elif changes:
         for key in changes:
-            if key not in CHANGES:
+            if key not in (USER_CHANGES if by == 'user' else CHANGES):
                 problems.append(dict(path='/changes/' + str(key), message='is not an allowed shot change'))
         if 'continue' in changes and (changes['continue'] is not False or not (row['continues'] or row.get('opens_from'))):
             problems.append(dict(path='/changes/continue', message='can only be false, on a shot that continues the '
@@ -662,6 +664,8 @@ def reshoot(state, shot, *, by, note=None, changes=None, takes=1, reason=None, n
         # Keep the length the shot had: a continuing shot's default length is not a new shot's.
         changes['seconds'] = drama.shot_seconds(draft['screenplay'], source)
     source.update(deepcopy(changes))
+    if source.get('cuts', ()) is None:
+        del source['cuts']
     if opening:
         _open_from_previous(draft, row, source)
     # Recheck the complete effective screenplay, transactionally.

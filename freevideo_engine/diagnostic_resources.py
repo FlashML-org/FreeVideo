@@ -793,6 +793,11 @@ def sampling_passes(value):
         if refinement.get('schedule') in ('community-sigma3-v1', 'original-tail'):
             item['refinement'] = dict(numbers(refinement, ('base_steps', 'steps', 'start_index')),
                                       schedule=refinement['schedule'])
+        sparse = mapping(row.get('sparse_attention'))
+        if sparse:
+            item['sparse_attention'] = numbers(sparse, ('steps', 'sparse_steps', 'kept', 'work'))
+            if sparse.get('not_used') in ('rows not named', 'the video is not one run of rows', 'small picture'):
+                item['sparse_attention']['not_used'] = sparse['not_used']
         preparation = mapping(row.get('refinement_schedule_preparation'))
         if preparation.get('schedule') == 'community-sigma3-v1':
             item['schedule_cache'] = numbers(preparation, ('seconds', 'table_cache_hits'))
@@ -943,6 +948,10 @@ def attempts(rows):
         config = mapping(metrics.get('config')) or mapping(profile.get('engine'))
         item['config'] = numbers(config, ENGINE_KNOBS)
         item['config'].update({k: config[k] for k in ENGINE_KNOBS if type(config.get(k)) is bool})
+        model, shifts = mapping(config.get('model')), sequence(config.get('shifts'))
+        if model.get('attention') == 'full':    # H3 as published; the usual weights say nothing
+            asked = dict(zip(('video_shift', 'audio_shift'), shifts))
+            item['model'] = dict(attention='full', **numbers(dict(model, **asked), ('video_shift', 'audio_shift')))
         item['timing'] = numbers(metrics, ('work_seconds', 'load_seconds', 'sample_seconds',
             'latent_save_seconds', 'decode_save_seconds'))
         if 'seconds' in numbers(row, ('seconds',)):

@@ -1,0 +1,251 @@
+{
+  "schema": 1,
+  "rows": [
+    {
+      "when": {
+        "model": "vdn",
+        "tier": "light"
+      },
+      "stack": {
+        "model": [
+          "model/vdn"
+        ],
+        "precision": [
+          "precision/int8",
+          "precision/fp8",
+          "precision/bf16"
+        ],
+        "sampler": [
+          "sampler/turbo"
+        ],
+        "attention_global": [
+          "attention/sage2",
+          "attention/torch-flash",
+          "attention/cudnn",
+          "attention/fa2",
+          "attention/fa4"
+        ],
+        "attention_window": [
+          "attention/sage2",
+          "attention/torch-flash",
+          "attention/cudnn",
+          "attention/fa2",
+          "attention/fa4"
+        ]
+      },
+      "evidence": null,
+      "since": "0.7.8",
+      "params": {
+        "sampler/turbo": {
+          "steps": 8,
+          "two_pass": true,
+          "upscale": 2,
+          "refine_steps": 3
+        }
+      }
+    },
+    {
+      "when": {
+        "model": "vdn",
+        "tier": "medium"
+      },
+      "stack": {
+        "model": [
+          "model/vdn"
+        ],
+        "precision": [
+          "precision/int8",
+          "precision/fp8",
+          "precision/bf16"
+        ],
+        "sampler": [
+          "sampler/turbo"
+        ],
+        "attention_global": [
+          "attention/sage2",
+          "attention/torch-flash",
+          "attention/cudnn",
+          "attention/fa2",
+          "attention/fa4"
+        ],
+        "attention_window": [
+          "attention/sage2",
+          "attention/torch-flash",
+          "attention/cudnn",
+          "attention/fa2",
+          "attention/fa4"
+        ]
+      },
+      "evidence": null,
+      "since": "0.7.8",
+      "params": {
+        "sampler/turbo": {
+          "steps": 8,
+          "two_pass": true,
+          "upscale": 1.5,
+          "refine_steps": 3
+        }
+      }
+    },
+    {
+      "when": {
+        "model": "vdn",
+        "tier": "high"
+      },
+      "stack": {
+        "model": [
+          "model/vdn"
+        ],
+        "precision": [
+          "precision/int8",
+          "precision/fp8",
+          "precision/bf16"
+        ],
+        "sampler": [
+          "sampler/turbo"
+        ],
+        "attention_global": [
+          "attention/sage2",
+          "attention/torch-flash",
+          "attention/cudnn",
+          "attention/fa2",
+          "attention/fa4"
+        ],
+        "attention_window": [
+          "attention/sage2",
+          "attention/torch-flash",
+          "attention/cudnn",
+          "attention/fa2",
+          "attention/fa4"
+        ],
+        "step_cache": [
+          "step_cache/easycache-av"
+        ]
+      },
+      "evidence": null,
+      "since": "0.7.8",
+      "params": {
+        "sampler/turbo": {
+          "steps": 16,
+          "two_pass": false,
+          "upscale": 2,
+          "refine_steps": 3
+        }
+      }
+    },
+    {
+      "when": {
+        "model": "vdn",
+        "tier": "max"
+      },
+      "stack": {
+        "model": [
+          "model/vdn"
+        ],
+        "precision": [
+          "precision/int8",
+          "precision/fp8",
+          "precision/bf16"
+        ],
+        "sampler": [
+          "sampler/turbo"
+        ],
+        "attention_global": [
+          "attention/sage2",
+          "attention/torch-flash",
+          "attention/cudnn",
+          "attention/fa2",
+          "attention/fa4"
+        ],
+        "attention_window": [
+          "attention/sage2",
+          "attention/torch-flash",
+          "attention/cudnn",
+          "attention/fa2",
+          "attention/fa4"
+        ],
+        "step_cache": [
+          "step_cache/easycache-av"
+        ]
+      },
+      "evidence": null,
+      "since": "0.7.8",
+      "params": {
+        "sampler/turbo": {
+          "steps": 20,
+          "two_pass": false,
+          "upscale": 2,
+          "refine_steps": 3
+        }
+      }
+    },
+    {
+      "when": {
+        "model": "vdn",
+        "tier": "fast"
+      },
+      "stack": {
+        "model": [
+          "model/vdn"
+        ],
+        "precision": [
+          "precision/int8"
+        ],
+        "sampler": [
+          "sampler/pi-h3"
+        ],
+        "attention_global": [
+          "attention/sage2",
+          "attention/torch-flash",
+          "attention/cudnn",
+          "attention/fa2",
+          "attention/fa4"
+        ],
+        "attention_window": [
+          "attention/sage2",
+          "attention/torch-flash",
+          "attention/cudnn",
+          "attention/fa2",
+          "attention/fa4"
+        ]
+      },
+      "evidence": null,
+      "since": "0.7.8",
+      "params": {}
+    },
+    {
+      "when": {
+        "model": "h3-image",
+        "tier": "standard"
+      },
+      "stack": {
+        "model": [
+          "model/h3-image"
+        ],
+        "sampler": [
+          "sampler/image-6"
+        ]
+      },
+      "evidence": null,
+      "since": "0.7.8",
+      "params": {}
+    },
+    {
+      "when": {
+        "model": "h3-image",
+        "tier": "high"
+      },
+      "stack": {
+        "model": [
+          "model/h3-image"
+        ],
+        "sampler": [
+          "sampler/image-6"
+        ]
+      },
+      "evidence": null,
+      "since": "0.7.8",
+      "params": {}
+    }
+  ]
+}

@@ -764,6 +764,14 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
                 cleaned['app_page'] = page
         except Exception:
             pass
+        try:
+            # What each attempt ran with and what the recommended stack would have been: codes, numbers and yes or no,
+            # copied field by field by observe.public() (after clean(), which would take the slash of a code for a path).
+            if request.get('schemes'):
+                from .schemes.observe import public as public_schemes
+                cleaned['schemes'] = public_schemes(request['schemes'])
+        except Exception:
+            pass
         from .diagnostic_summary import summary_report
         cleaned['analysis'] = summary_report(cleaned)
         try:

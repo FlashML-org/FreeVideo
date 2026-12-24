@@ -1,0 +1,45 @@
+{
+  "id": "step_cache/easycache-av",
+  "version": 1,
+  "slots": [
+    "step_cache"
+  ],
+  "layer": "pass",
+  "bind": "none",
+  "picture": "changes",
+  "saves": [
+    "steps"
+  ],
+  "show": {
+    "name": "EasyCache",
+    "line": {
+      "words": "scheme.step_cache.easycache-av"
+    }
+  },
+  "where": {
+    "pass": [
+      1
+    ]
+  },
+  "fits": {
+    "model": [
+      "vdn"
+    ]
+  },
+  "idle": [
+    {
+      "steps_below": 5
+    }
+  ],
+  "params": {
+    "strength": {
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "step": 0.05,
+      "default": 0.5,
+      "ready": false
+    }
+  },
+  "code": 16
+}

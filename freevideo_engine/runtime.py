@@ -11,10 +11,10 @@ import types
 import torch
 
 from . import engine_preload, model_folder
-from .adaln import CachedModulation, TableCache, ScheduleCursor, schedule_embeddings, schedule_timesteps
+from .adaln import CachedModulation, StepModulation, TableCache, ScheduleCursor, schedule_embeddings, schedule_timesteps
 from .attention import WindowAttention
 from .backends import get_backend
-from .weights import skeleton
+from . import base_model
 from .paths import base_path, checkpoint_path
 from .processes import pin_attention_priority
 from .torch_compat import empty_host_cache
@@ -46,12 +46,62 @@ def _load_safetensors(path):
         return {name: handle.get_tensor(name) for name in handle.keys()}
 
 
+def modulation_task(task, adaln_task=None):
+    """Whose timesteps the sampling table of a request holds."""
+    if adaln_task not in (None, task, 'ref2va_audio') and not (task == 'ref2va' and adaln_task == 'ref2va_av'):
+        raise ValueError('Unsupported continuation modulation schedule')
+    return adaln_task or task
+
+
+def weight_headroom(canvas, *, streamed, cpu_outputs, residual_offload):
+    """Host memory the retained weights leave to the rest of a video of this size."""
+    from .system import weight_cache_headroom, residual_host_headroom
+    room = weight_cache_headroom(streamed=streamed, cpu_outputs=cpu_outputs, canvas=canvas)
+    if residual_offload:
+        # The new pageable residual must not compete with retained weights.
+        # A reference packed residual is ~0.75 GiB; reserve 1 GiB and scale
+        # with video/reference rows. The live RAM guard remains in charge.
+        room += residual_host_headroom(canvas)
+    return room
+
+
+def pass_reserves(canvas, config, *, cpu_outputs, residual_offload):
+    """(locked, RAM views): what a video of this size still allocates after the weights."""
+    from .streamed_weights import HOST_VIEW_RESERVE
+    from .system import residual_host_headroom
+    # Locked buffers allocated after the weights must also fit the Windows
+    # non-local budget: CPU attention readouts grow with this request's rows.
+    from .windows_gpu_memory import NONLOCAL_PIN_RESERVE, nonlocal_readout_bytes, nonlocal_residual_bytes
+    readouts = (nonlocal_readout_bytes(canvas, config.num_attention_heads * config.attention_head_dim) if cpu_outputs else 0)
+    residual = residual_host_headroom(canvas) if residual_offload else 0
+    # RAM views fill during the first pass; leave what the refine pass will
+    # still allocate. A 20 s request that let views take that room drove
+    # physical availability to 0.01 GiB when its full-size readouts arrived.
+    return (NONLOCAL_PIN_RESERVE + readouts + (nonlocal_residual_bytes(residual) if residual_offload else 0),
+            HOST_VIEW_RESERVE + readouts + residual)
+
+
 def refined_text_memo_capacity(canvas):
     """Stage prompts of an early-reference canvas plus the top-level prompt and one spare."""
     return len(((canvas or {}).get('early_reference') or {}).get('conditions') or []) + 2
 
 
+def table_settings(table_cache, adaln_cache=True):
+    """The entries of an engine's config that its sampling table decides."""
+    return {'adaln_mode': ('portable-model-asset' if table_cache is not None and table_cache.asset else
+                           'optional-model-asset' if table_cache is not None and table_cache.optional_loaded else
+                           'local-precompute' if adaln_cache else 'original-projections'),
+            'adaln_optional_blocks': len(table_cache.optional_loaded) if table_cache is not None else 0,
+            'adaln_downloaded_files': len(table_cache.optional_downloaded) if table_cache is not None else 0,
+            'adaln_downloaded_bytes': table_cache.optional_download_bytes if table_cache is not None else 0,
+            'adaln_table_identity': table_cache.identity if table_cache is not None else None,
+            'adaln_table_producer': table_cache.producer if table_cache is not None else None}
+
+
 class Engine:
+    model_kind = base_model.HYBRID   # base_model.describe of the prepared weights
+    shifts = base_model.shifts(base_model.HYBRID)
+
     @torch.no_grad()
     def __init__(self, cache, *, base=None, checkpoint=None,
                  attention='dense', prefetch=True, adaln_cache=False,
@@ -64,9 +114,14 @@ class Engine:
                  fp8_gemm='auto', window_varlen=False, varlen_smooth_k=True,
                  task='t2va', stream_weights=False, canvas=None, head_parallelism=1,
                  residual_offload=False, device_backend=None, gpu_allocation_bytes=None,
-                 fetch_tables=True, adaln_task=None, step_cache=None, fast_tier=None, should_stop=None):
+                 fetch_tables=True, adaln_task=None, step_cache=None, fast_tier=None, should_stop=None, shifts=None,
+                 sparse_attention=None):
         from .step_cache import requested
         requested(step_cache)  # Validate the effective selection before loading weights.
+        from . import sparse_attention as sparse
+        sparse_asked, sparse_attention = sparse_attention, sparse.requested(sparse_attention)
+        if shifts is not None and fast_tier is not None:
+            raise ValueError('The fastest mode samples on its own points')
         self.device_backend = device_backend if device_backend is not None else get_backend()
         if gpu_allocation_bytes is not None and (type(gpu_allocation_bytes) is not int or gpu_allocation_bytes < 0):
             raise ValueError('GPU allocation limit must be a nonnegative byte count')
@@ -80,10 +135,7 @@ class Engine:
         from .media_request import TASKS
         if task not in TASKS:
             raise ValueError('Unsupported Engine task: ' + str(task))
-        self.task = task
-        if adaln_task not in (None, task, 'ref2va_audio') and not (task == 'ref2va' and adaln_task == 'ref2va_av'):
-            raise ValueError('Unsupported continuation modulation schedule')
-        self.adaln_task = adaln_task or task
+        self.task, self.adaln_task = task, modulation_task(task, adaln_task)
         if type(residual_offload) is not bool:
             raise ValueError('Residual offload must be boolean')
         if residual_offload and (not projection_chunk or not inference_kernels):
@@ -91,14 +143,8 @@ class Engine:
         self.canvas = dict(canvas) if canvas is not None else None
         # Ends the Performance slider's pause after a step early (performance.step_boundary), as it stops the load.
         self.should_stop = should_stop
-        from .system import weight_cache_headroom, residual_host_headroom
-        self.weight_cache_headroom_bytes = weight_cache_headroom(
-            streamed=stream_weights, cpu_outputs=attention_cpu_outputs, canvas=self.canvas)
-        if residual_offload:
-            # The new pageable residual must not compete with retained weights.
-            # A reference packed residual is ~0.75 GiB; reserve 1 GiB and scale
-            # with video/reference rows. The live RAM guard remains in charge.
-            self.weight_cache_headroom_bytes += residual_host_headroom(self.canvas)
+        self.weight_cache_headroom_bytes = weight_headroom(self.canvas, streamed=stream_weights,
+                                                           cpu_outputs=attention_cpu_outputs, residual_offload=residual_offload)
         base = base_path() if base is None else Path(base)
         checkpoint = checkpoint_path() if checkpoint is None else Path(checkpoint)
         if linear_compute not in ('native-fp8', 'bf16-weight-only', 'int8'):
@@ -136,6 +182,7 @@ class Engine:
         self.offloader = None
         self.stream_weight_source = None
         self.stream_refiner_count = 0
+        self.rebinding = False   # True while engine_rebind changes this engine, and after a change that stopped.
         self.cache_refined_text = cache_refined_text
         self.refiner_released = False
         self.refined_text_memo = {}
@@ -176,21 +223,12 @@ class Engine:
         self.attention = WindowAttention(attention, query_chunk, window_batch,
                                          window_varlen=window_varlen,
                                          varlen_smooth_k=varlen_smooth_k, device_backend=self.device_backend)
-        model = skeleton(self.base, Path(checkpoint))
+        self.model_kind = base_model.describe(manifest)
+        self.shifts = base_model.shifts(self.model_kind, shifts)
+        model = base_model.skeleton(self.base, Path(checkpoint), self.model_kind)
         validate_catalog(manifest, len(model.transformer_blocks))
-        # Locked buffers allocated after the weights must also fit the Windows
-        # non-local budget: CPU attention readouts grow with this request's rows.
-        from .windows_gpu_memory import NONLOCAL_PIN_RESERVE, nonlocal_readout_bytes, nonlocal_residual_bytes
-        readouts = (nonlocal_readout_bytes(self.canvas, model.config.num_attention_heads * model.config.attention_head_dim)
-                    if attention_cpu_outputs else 0)
-        self.nonlocal_reserve_bytes = NONLOCAL_PIN_RESERVE + readouts + (
-            nonlocal_residual_bytes(residual_host_headroom(self.canvas)) if residual_offload else 0)
-        # RAM views fill during the first pass; leave what the refine pass will
-        # still allocate. A 20 s request that let views take that room drove
-        # physical availability to 0.01 GiB when its full-size readouts arrived.
-        from .streamed_weights import HOST_VIEW_RESERVE
-        self.host_view_reserve_bytes = HOST_VIEW_RESERVE + readouts + (
-            residual_host_headroom(self.canvas) if residual_offload else 0)
+        self.nonlocal_reserve_bytes, self.host_view_reserve_bytes = pass_reserves(
+            self.canvas, model.config, cpu_outputs=attention_cpu_outputs, residual_offload=residual_offload)
         if resident_blocks > len(model.transformer_blocks):
             raise ValueError('More resident blocks requested than the model contains')
         # Build the streamed source before binding transformer blocks.  The
@@ -311,7 +349,7 @@ class Engine:
         self.schedule_hook = None
         embeddings = None
         if adaln_cache and fast is None:
-            self.cursor = ScheduleCursor(schedule_timesteps(steps, task=self.adaln_task))
+            self.cursor = ScheduleCursor(schedule_timesteps(steps, task=self.adaln_task, **self.shifts))
         table_cache = (TableCache(self.model_folder, manifest['source_id'], steps, task=self.adaln_task, manifest=manifest,
                                  timesteps=self.cursor.timesteps, channels=model.config.hidden_size, device='cpu',
                                  fetch=fetch_tables)
@@ -344,7 +382,7 @@ class Engine:
             if fast is not None:
                 block.adaln_proj = fast.modulation(index)
             elif cache_hit:
-                block.adaln_proj = CachedModulation(table, self.cursor).to(self.device_backend.device, non_blocking=True)
+                block.adaln_proj = StepModulation(table, self.cursor)
                 table_cache_hits += 1
                 del table
             else:
@@ -354,12 +392,13 @@ class Engine:
                          _load_safetensors(self.model_folder / f'adaln/{index:02d}.safetensors').items()}
             if adaln_cache and fast is None and not cache_hit:
                 if embeddings is None:
-                    _, embeddings = schedule_embeddings(model, steps, task=self.adaln_task)
+                    _, embeddings = schedule_embeddings(model, steps, task=self.adaln_task,
+                                                        **self.shifts)
                 block.load_state_dict({name: value.to(self.device_backend.device) for name, value in adaln.items()}, strict=False, assign=True)
                 table = [block.adaln_proj(embedding) for embedding in embeddings]
-                block.adaln_proj = CachedModulation(table, self.cursor)
                 if table_cache is not None:
-                    table_cache.save(index, block.adaln_proj)
+                    table_cache.save(index, CachedModulation(table, self.cursor))
+                block.adaln_proj = StepModulation(table, self.cursor)
                 del table, adaln
             adaln_prepare_seconds += time.perf_counter() - adaln_started
             bind_started = time.perf_counter()
@@ -427,6 +466,7 @@ class Engine:
             install_delta_guard()
         set_inference_mode(model, inference_kernels)
         self.attention.install(model)
+        sparse.select(self.attention, model, sparse_attention)
         if head_chunk:
             if self.attention is None or not inference_kernels:
                 raise ValueError('Head chunks require a window policy and inference kernels')
@@ -542,14 +582,7 @@ class Engine:
         fa4_module = sys.modules.get('flash_attn.cute.flash_fwd')
         fa4_path = Path(fa4_module.__file__).resolve() if fa4_module is not None else None
         self.config = {'device_backend': self.device_backend.capabilities.name, 'task': task, 'attention': attention, 'prefetch': prefetch, 'adaln_cache': adaln_cache,
-                       'adaln_mode': ('portable-model-asset' if table_cache is not None and table_cache.asset else
-                                      'optional-model-asset' if table_cache is not None and table_cache.optional_loaded else
-                                      'local-precompute' if adaln_cache else 'original-projections'),
-                       'adaln_optional_blocks': len(table_cache.optional_loaded) if table_cache is not None else 0,
-                       'adaln_downloaded_files': len(table_cache.optional_downloaded) if table_cache is not None else 0,
-                       'adaln_downloaded_bytes': table_cache.optional_download_bytes if table_cache is not None else 0,
-                       'adaln_table_identity': table_cache.identity if table_cache is not None else None,
-                       'adaln_table_producer': table_cache.producer if table_cache is not None else None,
+                       **table_settings(table_cache, adaln_cache),
                        'fa4_dependency': ({'file': str(fa4_path), 'sha256': hashlib.sha256(fa4_path.read_bytes()).hexdigest()}
                                           if fa4_path is not None else None),
                        'precision': precision, 'fp8_linears': len(manifest.get('linears', {})),
@@ -580,8 +613,14 @@ class Engine:
                        'window_varlen': window_varlen,
                        'varlen_smooth_k': varlen_smooth_k if window_varlen else None,
                        'steps': steps, 'source_id': manifest['source_id']}
+        if self.model_kind != base_model.HYBRID:
+            self.config['model'] = dict(self.model_kind)    # Its times say nothing about the hybrid model's.
         if step_cache is not None:
             self.config['step_cache'] = step_cache
+        if shifts is not None:
+            self.config['shifts'] = list(shifts)
+        if sparse_asked is not None:
+            self.config['sparse_attention'] = sparse_asked
         if fast_tier is not None:
             self.config.update(fast_tier=fast_tier, adaln_mode='fast-tier-adapter', fast_replaced_matrices=fast_replaced)
         if self.adaln_task != self.task:
@@ -593,6 +632,87 @@ class Engine:
         if self.gpu_allocation_bytes is None or not windows():
             return 0
         return max(0, self.gpu_allocation_bytes - torch.cuda.memory_reserved())
+
+    def rebind(self, cache, resident_blocks=None):
+        """Take the LoRAs of another prepared folder of the same model, and keep another number of blocks on the card.
+
+        Raises when it cannot: the caller loads a new engine (engine_rebind.rebind)."""
+        from .engine_rebind import rebind
+        return rebind(self, cache, resident_blocks)
+
+    @torch.no_grad()
+    def set_sampling(self, steps, step_cache=None, shifts=None, task=None, adaln_task=None):
+        """Sample the next video with another step count, step cache or time shifts, or for another task (with a first frame,
+        with references); the model weights stay where they are.
+
+        Only the sampling table (a few MB per step) is read again. The new table is complete in host memory before
+        the first block changes. Raises when this engine cannot take the change: the caller loads a new one."""
+        from .step_cache import requested
+        requested(step_cache)
+        if self.closed or self.parked or self.config.get('fast_tier') is not None:
+            raise RuntimeError('This engine keeps the sampling settings it was loaded with')
+        settings, asked = {}, base_model.shifts(self.model_kind, shifts)
+        task = task or self.task
+        table_task = modulation_task(task, adaln_task)
+        if (steps != self.config.get('steps') or asked != self.shifts or table_task != self.adaln_task) and self.cursor is not None:
+            manifest = json.loads((self.cache / 'manifest.json').read_text(encoding='utf-8'))
+            cursor = ScheduleCursor(schedule_timesteps(steps, task=table_task, **asked))
+            table_cache = TableCache(self.model_folder, manifest['source_id'], steps, task=table_task, manifest=manifest,
+                                     timesteps=cursor.timesteps, channels=self.transformer.config.hidden_size,
+                                     device='cpu', fetch=self.fetch_tables)
+            blocks, tables = self.transformer.transformer_blocks, []
+            for index in range(len(blocks)):
+                table = table_cache.load(index, steps)
+                if table is None:
+                    raise LookupError('No stored sampling table for this step count; loading the model makes it')
+                tables.append(StepModulation(table, cursor))
+            # Until every block has the new table the engine has no valid step count: one stopped in between
+            # is changed again in full before it serves a video.
+            self.config['steps'] = None
+            for block, table in zip(blocks, tables):
+                block.adaln_proj = table
+            self.schedule_hook.remove()
+            self.cursor = cursor
+            self.schedule_hook = self.transformer.register_forward_pre_hook(cursor.before, with_kwargs=True)
+            if table_cache.placeholders:
+                self.table_placeholders.add(table_cache.root.name)
+            settings = dict(table_settings(table_cache), adaln_table_cache_hits=len(blocks))
+        if task != self.task:
+            self.refined_text_memo = {}
+        self.steps, self.shifts, self.task, self.adaln_task = steps, asked, task, table_task
+        self.config.update(settings, steps=steps, task=task)
+        for name in ('step_cache', 'shifts', 'adaln_task'):
+            self.config.pop(name, None)
+        if table_task != task:
+            self.config['adaln_task'] = table_task
+        if shifts is not None:
+            self.config['shifts'] = list(shifts)
+        if step_cache is not None:
+            self.config['step_cache'] = step_cache
+
+    def set_canvas(self, canvas):
+        """Make the next video in another size or length, or with other references; the model weights stay where they are.
+
+        Loading only sets aside host memory by the size. Raises when a larger video needs more of it than the weights locked
+        at load left: the caller loads a new engine, which locks fewer."""
+        if self.closed or self.config.get('fast_tier') is not None:
+            raise RuntimeError('This engine keeps the size it was loaded with')
+        chosen = dict(cpu_outputs=self.config['attention_cpu_outputs'], residual_offload=self.config['residual_offload'])
+        room = weight_headroom(canvas, streamed=self.config['stream_weights'], **chosen)
+        locked, views = pass_reserves(canvas, self.transformer.config, **chosen)
+        if self.pinned_host_allocated_bytes:
+            if room > self.weight_cache_headroom_bytes or locked > self.nonlocal_reserve_bytes:
+                raise MemoryError('The locked weights leave too little host memory for a video of this size')
+            # What a longer video needs stays set aside while weights are locked: the next one that long is made here too.
+            room, locked = self.weight_cache_headroom_bytes, self.nonlocal_reserve_bytes
+        source = self.stream_weight_source
+        if source is not None:
+            if views > self.host_view_reserve_bytes:
+                source.release_host_views()     # Read again as they are used, up to the room this size leaves.
+            source.host_view_reserve = views
+        self.weight_cache_headroom_bytes, self.nonlocal_reserve_bytes, self.host_view_reserve_bytes = room, locked, views
+        self.canvas = dict(canvas)
+        self.refined_text_memo_capacity = refined_text_memo_capacity(self.canvas)
 
     @torch.no_grad()
     def sample(self, *args, compute_options=None, **kwargs):
@@ -705,6 +825,8 @@ class Engine:
         keyframes_from = None   # a smaller first pass: whether its keyframes were encoded from the pictures
         condition_schedule = None
         sampling_kwargs = {}
+        if self.shifts != base_model.shifts(base_model.HYBRID):
+            sampling_kwargs.update(self.shifts)
         if self.task == 't2va' and (self.canvas or {}).get('early_reference'):
             # A zero-step proxy may leave an ordinary text-only request. Keep
             # that sampler and its exact RNG path, but still report the cutoff.
@@ -936,6 +1058,9 @@ class Engine:
         from .activation_staging import refusals_mark, refusals_since
         refusals_before = refusals_mark()
         attention_before = dict(self.attention.backend_calls) if self.attention is not None else None
+        sparse = getattr(self.attention, 'sparse', None)
+        if sparse is not None:
+            sparse.restart((refine_resume or {}).get('step', 0))
         gemm_before = None
         if self.config.get('fp8_gemm'):
             from .fp8_gemm import execution_counts
@@ -1061,6 +1186,7 @@ class Engine:
                                **{name: getattr(self.attention, name, 0) - count
                                   for name, count in parallel_before.items()}),
                            'text_refinement': refinement, 'step_cache': step_cache,
+                           **({} if sparse is None else {'sparse_attention': sparse.record()}),
                            'torch_peak_allocated_bytes': self.device_backend.max_memory_allocated(),
                            'torch_peak_reserved_bytes': self.device_backend.max_memory_reserved()}
                 if watch is not None:
@@ -1150,6 +1276,8 @@ class Engine:
                 implementation = Path(sys.modules[type(self.transformer).__module__].__file__)
                 identity = dict(manifest=digest(self.cache / 'manifest.json'), weights=fingerprint(self.model_folder / 'root.safetensors'),
                     engine=digest(Path(__file__)), upstream=digest(implementation), torch=str(torch.__version__),
+                    # The layers pass through the loader: a result kept before a correction there is computed again.
+                    loading=digest(Path(__file__).with_name('offload.py')),
                     arithmetic={k: self.config[k] for k in ('attention', 'linear_compute', 'fp8_gemm', 'inference_kernels', 'head_chunk', 'projection_chunk')},
                     **self.device_backend.arithmetic_identity())
                 cache = InputCache(identity, root=self.input_cache_dir, kind='refined-text')
@@ -1253,18 +1381,28 @@ class Engine:
             # .data keeps every reference to this tensor object valid, as
             # Module.to does for parameters.
             tensor.data = tensor.data.to('cpu')
+        for block in getattr(vars(self).get('cursor'), 'blocks', ()):
+            block.now = None  # The step last computed; the next one brings its own.
         self.parked = found
         gc.collect()
         self.device_backend.empty_cache()
         return moved
 
     @torch.no_grad()
-    def unpark(self):
-        """Copy parked weights back to the GPU; returns the bytes moved."""
+    def unpark(self, blocks=None):
+        """Copy parked weights back to the GPU; returns the bytes moved.
+
+        With `blocks`, only that many of the model's blocks go back: the caller gives the others their place in host
+        memory next (rebind), and the card never holds more than the new plan.
+        """
         if self.parked is None:
             return 0
         moved = 0
+        left = set() if blocks is None else {part for block in self.transformer.transformer_blocks[blocks:]
+                                             for part in block.modules()}
         for module, kind, name in self.parked:
+            if module in left:
+                continue
             tensor = getattr(module, kind)[name]
             moved += tensor.numel() * tensor.element_size()
             tensor.data = tensor.data.to(self.device_backend.device)

@@ -135,6 +135,10 @@ class Service:
         self.keep = False
         self.folder = None
         self.closed = False
+        self.settling = threading.Lock()
+        self.settler = None
+        # Pack name -> the files as they were when its content check failed.
+        self.unsettled = {}
         import atexit
         atexit.register(self.close)
 
@@ -144,16 +148,54 @@ class Service:
             state = pack.status(root)
         except (OSError, ValueError):
             return dict(ready=False, bytes=0, busy=self.busy(), backends=backends.names())
-        if wait and not state['ready']:
-            state['ready'] = pack.settle(root)
-            if state['ready']:
-                state['bytes'] = 0
         # The voice change reads the lines with the speech model of the subtitle pack, so one download brings both.
         speech = self.speech_state()
+        # Files that are all there but lost their stamp (a copy, a chmod) are not a download.
+        stale = []
+        if not state['ready'] and pack.present(root):
+            stale.append(('dubbing', lambda: [pack.directory(root) / row['file'] for row in pack.rows()],
+                          lambda: pack.settle(root)))
         if speech and not speech[0]:
+            from .. import subtitle_pack
+            if subtitle_pack.present():
+                stale.append(('speech', lambda: [subtitle_pack.base() / row['file'] for group in subtitle_pack.GROUPS
+                                                 for row in subtitle_pack.rows(group)], subtitle_pack.settle))
+        good = self.recheck(stale, wait)
+        if 'dubbing' in good:
+            state['ready'], state['bytes'] = True, 0
+        if speech and not speech[0] and 'speech' not in good:
             state['ready'], state['bytes'] = False, state['bytes'] + speech[1]
         return dict(ready=state['ready'], model=pack.NAME, license=state['license'], bytes=state['bytes'],
                     published=state['published'], supported=state['supported'], busy=self.busy(), backends=backends.names())
+
+    def recheck(self, stale, wait):
+        """Names of the packs that count as ready: settled now (`wait`), or being settled in the background."""
+        pending = []
+        for name, files, settle in stale:
+            try:
+                mark = [(s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_ino) for s in (path.stat() for path in files())]
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if self.unsettled.get(name) != mark:
+                pending.append((name, settle, mark))
+
+        def run(name, settle, mark):
+            with self.settling:
+                if self.unsettled.get(name) == mark:
+                    return False
+                if settle():
+                    self.unsettled.pop(name, None)
+                    return True
+                self.unsettled[name] = mark
+                return False
+        if wait:
+            return {row[0] for row in pending if run(*row)}
+        with self.mutex:
+            if pending and (self.settler is None or not self.settler.is_alive()):
+                self.settler = threading.Thread(target=lambda: [run(*row) for row in pending],
+                                                name='freevideo-dubbing-recheck', daemon=True)
+                self.settler.start()
+        return {row[0] for row in pending}
 
     @staticmethod
     def speech_state():
@@ -556,6 +598,8 @@ def register():
                     raise ValueError('busy')
                 if name == 'dub':
                     await asyncio.to_thread(pack.settle, service.installation()[0])
+                    from .. import subtitle_pack
+                    await asyncio.to_thread(subtitle_pack.settle)
                 result = service.start(name, value)
             return web.json_response(result)
         except (ValueError, OSError) as error:

@@ -6,7 +6,8 @@ starts a download, the others see the same progress, and a download carries on, 
 window that started it is closed. Standard library only: the installer and the page service import it before any
 engine environment exists.
 
-A *provider* knows one kind of model (video, image, fast, swap, subtitles, music, prompt, upscale): which rows it
+A *provider* knows one kind of model (video, image, fast, swap, subtitles, music, prompt, upscale; file: one of
+the files a chosen stack lacks, model_batches): which rows it
 has, how big they are, whether they are on disk, and how to fetch or remove one. The store adds the queue state and
 the actions; it never downloads by itself. The downloader process (model_downloader.py) claims queued rows and runs
 their providers.
@@ -21,7 +22,7 @@ from . import shared_file
 from .locking import runtime_lock
 
 VERSION = 1
-KINDS = ('video', 'image', 'fast', 'swap', 'subtitles', 'music', 'prompt', 'dubbing', 'upscale', 'lora')
+KINDS = ('video', 'image', 'fast', 'swap', 'subtitles', 'music', 'prompt', 'dubbing', 'upscale', 'lora', 'file')
 # absent: never chosen. queued: waits for the downloader. downloading / paused / checking: in progress.
 # ready: on disk and verified. failed: stopped with a reason. unsupported: this machine cannot use it.
 STATES = ('absent', 'queued', 'downloading', 'paused', 'checking', 'ready', 'failed', 'unsupported')
@@ -126,23 +127,27 @@ class Store:
         value.setdefault('rows', {})
         return value
 
-    def _write(self, value):
+    def _write(self, value, durable=False):
         value['updated'] = time.time()
         partial = self.path.with_name(self.path.name + '.%d.part' % os.getpid())
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
-            partial.write_text(json.dumps(value, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+            with partial.open('w', encoding='utf-8') as stream:
+                stream.write(json.dumps(value, ensure_ascii=False, indent=1) + '\n')
+                if durable:                       # what the person asked for outlives a power loss; progress need not
+                    stream.flush()
+                    os.fsync(stream.fileno())
             shared_file.replace(partial, self.path)
         except OSError as error:
             error.pack_step = 'record'          # failure_details.image_pack_write_details: which write it was
             raise
 
-    def update(self, change):
+    def update(self, change, durable=False):
         """Read, change and write under the lock; `change(value)` returns what the caller wants back."""
         with self.lock():
             value = self.read(strict=True)      # one that cannot be read is not written over as an empty one
             answer = change(value)
-            self._write(value)
+            self._write(value, durable)
             return answer
 
     # --- the table ----------------------------------------------------------------------------------------------

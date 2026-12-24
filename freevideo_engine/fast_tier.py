@@ -45,16 +45,12 @@ def setup_owed(cache):
     manifest and the same preparation code (lora_online_cache.prepare's identity) is reused, so nothing is owed.
     Anything unreadable counts as owed.
     """
-    from .media_request import digest
+    from .online_lora_folders import builders
     if not cache:
         return True
     try:
         cache = Path(cache)
-        here = Path(__file__)
-        wanted = dict(source_manifest_sha256=digest(io_path(cache / 'manifest.json')),
-                      implementation_sha256=digest(here.with_name('lora_online_cache.py')),
-                      index_sha256=digest(here.with_name('lora_cache.py')),
-                      names_sha256=digest(here.with_name('lora_names.py')))
+        wanted = builders(cache)
         for marker in sorted(io_path(cache.parent).glob('vdn-online-lora-*/manifest.json')):
             try:
                 identity = json.loads(marker.read_text(encoding='utf-8'))['lora_identity']
@@ -176,35 +172,35 @@ def built(value):
     None for anything else, which the child then checks, builds or refuses as before.
 
     The same steps as lora_online_cache.prepare when its folder is there: the adapters' files and sizes against their
-    sha256, the folder named by the same identity (which hashes lora_online_cache.py, lora_cache.py and lora_names.py,
+    sha256, the folder named by the same identity (online_lora_folders.builders,
     so a change to how folders are built never reads an older one as current), its saved identity equal, every file's
     stamp the receipt's or its sha256 the manifest's (a stamp alone renewed in the manifest), then the use recorded and
     stale folders beside it removed. A test keeps the two in step on a folder prepare built.
 
-    Only the fastest level's adapter alone (user LoRAs keep the child) and only the online placement."""
+    For any LoRAs, not only the fastest level's adapter; only the online placement. A folder is there only when all of
+    its LoRAs could be built that way, so nothing about them is asked again."""
     import hashlib
     from .media_request import digest, verify_files
     from .monitoring import save
     from . import fast_pack, model_folder, online_lora_folders
     from .storage import fingerprint
     adapters = [row for row in value.get('adapters') or [] if row.get('strength') != 0]
-    if (value.get('mode') != 'online' or len(adapters) != 1 or not adapters[0].get('only_factors')
-            or adapters[0].get('sha256') != FILES[ADAPTER][1]):
+    own = [row for row in adapters if row.get('only_factors')]
+    if (value.get('mode') != 'online' or not adapters or len(own) > 1
+            or any(row.get('sha256') != FILES[ADAPTER][1] for row in own)):
         return None
     try:
         cache = Path(value['cache']).resolve()
         # The adapter as fast_pack received it (its exact receipt) is not hashed again; otherwise as the child does.
-        row = adapters[0]
-        if not (Path(row['path']).stat().st_size == row['bytes'] and fast_pack.verified(row['path'], row['sha256'])):
-            verify_files({'loras': adapters})
+        for row in adapters:
+            if not (row in own and Path(row['path']).stat().st_size == row['bytes']
+                    and fast_pack.verified(row['path'], row['sha256'])):
+                verify_files({'loras': [row]})
         manifest = json.loads((cache / 'manifest.json').read_text(encoding='utf-8'))
         precision = manifest.get('precision')
         if manifest.get('online_lora') or precision not in ('fp8', 'int8'):
             return None
-        here = Path(__file__)
-        identity = dict(source_manifest_sha256=digest(cache / 'manifest.json'),
-            implementation_sha256=digest(here.with_name('lora_online_cache.py')),
-            index_sha256=digest(here.with_name('lora_cache.py')), names_sha256=digest(here.with_name('lora_names.py')),
+        identity = dict(online_lora_folders.builders(cache),
             adapters=[{k: v for k, v in row.items() if k != 'path'} for row in adapters],
             arithmetic=('FP8' if precision == 'fp8' else 'ConvRot int8') + ' base plus independent BF16 low-rank branches')
         key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
@@ -238,7 +234,7 @@ def built(value):
 def main():
     """The LoRA preparation child for a fast request.
 
-    The folder identity hashes lora_cache.py and lora_online_cache.py, so a change
+    The folder identity hashes lora_cache.py and names how lora_online_cache.py writes, so a change
     there would rebuild every installed LoRA folder. Only this process indexes the
     adapter row differently; user LoRA rows take the existing route.
     """

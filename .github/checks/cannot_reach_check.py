@@ -72,11 +72,11 @@ def main():
         try:
             held.append(socket.create_connection(('127.0.0.1', here), timeout=2))
         except OSError as error:
-            full = getattr(error, 'winerror', None) == 10055
+            full = getattr(error, 'winerror', None) in (10048, 10055)       # Windows says either once every port is taken
             print('after %d connections: %s' % (len(held), error), flush=True)
             break
     if full:
-        told('no port is left for a connection', here, True, ('failed_10055',))
+        told('no port is left for a connection', here, True, ('failed_10055', 'failed_10048'))
     for connection in held:
         connection.close()
     print('VERDICT:', 'FAIL' if failed else 'PASS' if full else 'CANNOT TELL (the ports were not used up)')

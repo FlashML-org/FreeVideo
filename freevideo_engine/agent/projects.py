@@ -17,7 +17,7 @@ import secrets
 import threading
 import time
 
-from .. import comfy_editor
+from .. import comfy_editor, editor_live
 from . import editor_runtime, errors, schema, spec
 from .jobs import JobError, library_id, library_view
 
@@ -49,6 +49,14 @@ def note_next(result, project, ids):
     return dict(next=NOTE_NEXT % ', '.join(missing), **result) if missing else result
 
 
+ON_EDIT = ('The user wrote this in the editor on project {id} and watches its timeline: do the work there, with operations on that project '
+           '(each change sends the `revision` it last read). A question: only answer it. `edit` is that timeline now, frames at 24 a second; '
+           '`selected`, `playhead` and `range` are what the user has there: "this" and "here" mean them. Carry it through without asking; all you '
+           'change for one message is taken back in one step, and the original files stay. Work in several small changes, so that the user can '
+           'follow. `clip_in_hand`: the user is at that part; do the rest. When it is done, say in one short sentence what was made. ')
+CLIPS_AT_HAND = 120
+
+
 def new_project(given):
     """The page's empty timeline with what the caller sent on top; a name alone is enough to start one."""
     return dict(dict(version=1, id=None, revision=0, name='', fps=comfy_editor.FPS, width=1344, height=768, settings=None, serial=0,
@@ -58,16 +66,18 @@ def new_project(given):
 class ProjectError(JobError):
     """A project error; a conflict carries the current project so the caller can retry from it."""
 
-    def __init__(self, code, message=None, *, project=None, operation=None):
+    def __init__(self, code, message=None, *, project=None, operation=None, clips=None):
         super().__init__(code, message or errors.ERRORS[code][2])
         self.status = errors.ERRORS[code][0]
-        self.project, self.operation = project, operation
+        self.project, self.operation, self.clips = project, operation, clips
 
     def view(self):
         value = errors.build(self.code, validation=True, details=[], message=self.message,
                              next_action=errors.ERRORS[self.code][3])
         if self.operation is not None:
             value['details'].append(dict(operation=self.operation))
+        if self.clips:
+            value['clips'] = list(self.clips)
         if self.project is not None:
             value['project'] = deepcopy(self.project)
             value['current_revision'] = self.project['revision']
@@ -175,6 +185,8 @@ class Projects:
             return comfy_editor.save(self.root, project, create=create, operation=operation)
         except comfy_editor.Conflict as error:
             raise ProjectError('project_changed', project=self._load(error.identity or project['id'])['project']) from error
+        except editor_live.InHand as error:
+            raise ProjectError('clip_in_hand', clips=error.clips) from error
         except comfy_editor.MissingProject as error:
             raise ProjectError('not_found', 'The project does not exist.') from error
         except comfy_editor.TooLarge as error:
@@ -197,6 +209,25 @@ class Projects:
 
     def get(self, identity):
         return self._load(identity)
+
+    def at_hand(self, messages):
+        """The timeline the newest of `messages` was written at, as it is now, to go with it; None when it was written elsewhere."""
+        context = next((row.get('context') for row in reversed(messages) if row.get('type') == 'message'), None) or {}
+        if not isinstance(context.get('project'), str):
+            return None
+        try:
+            project = self._load(context['project'])['project']
+        except (ProjectError, OSError):
+            return None         # deleted since: the message still arrives, and reading it says so
+        there = _clips(project)
+        rows = [dict(track=track['id'], id=clip['id'], start=clip['start'], frames=clip['frames'],
+                     **{key: clip[key] for key in ('note', 'in', 'length', 'speed', 'link') if clip.get(key) not in (None, '', 0)},
+                     **(dict(source=clip['source']['kind'] + ':' + clip['source']['id']) if clip.get('source') else {}))
+                for track in project['tracks'] for clip in track['clips']]
+        return dict(id=project['id'], name=project['name'], revision=project['revision'], width=project['width'], height=project['height'],
+                    selected=[clip for clip in dict.fromkeys(context.get('clips') or ()) if clip in there],
+                    **{key: context[key] for key in ('playhead', 'range') if key in context},
+                    clips=rows[:CLIPS_AT_HAND], **(dict(more_clips=len(rows) - CLIPS_AT_HAND) if len(rows) > CLIPS_AT_HAND else {}))
 
     # Whole-project writes ------------------------------------------------------------------------------
     def _lengths(self, project, stored=None):
@@ -658,8 +689,9 @@ class Projects:
     def _release(self, identity, ids):
         """A reservation whose job was refused returns to draft, as the page's failed start does."""
         try:
-            self._update(identity, lambda project: editor_runtime.runtime().deliver(
-                project=project, ids=ids, job=None, settle='draft'))
+            with editor_live.delivering(editor_live.TURN.get()):
+                self._update(identity, lambda project: editor_runtime.runtime().deliver(
+                    project=project, ids=ids, job=None, settle='draft'))
         except (JobError, OSError) as error:
             logging.getLogger(__name__).warning('Project %s parts stayed reserved (%s)', identity, type(error).__name__)
 
@@ -693,7 +725,8 @@ class Projects:
     def _apply(self, row, change):
         editor = row['editor']
         try:
-            saved = self._update(editor['project'], change)
+            with editor_live.delivering(row.get('turn')):
+                saved = self._update(editor['project'], change)
         except (JobError, OSError) as error:
             # The job goes on; the next poll tries again, and an open page fills the parts the same way.
             editor['problem'] = getattr(error, 'code', 'storage_unavailable')

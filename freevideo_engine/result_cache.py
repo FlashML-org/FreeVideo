@@ -289,12 +289,15 @@ class ResultCache:
             if row['schema'] != 1 or row['key'] != key:
                 return None
             output = _video(self.root, row['id'])
-            for suffix in ('.mp4', '.request.json', '.engine.json'):
+            from .finished_records import was
+            packed = was(_report(output))        # an older video's records were made small: what they were is in its summary
+            if packed is not None and any(packed[suffix] != row['files'][suffix] for suffix in ('.request.json', '.engine.json')):
+                return None
+            for suffix in ('.mp4',) if packed is not None else ('.mp4', '.request.json', '.engine.json'):
                 file = output.with_suffix(suffix)
                 if file.stat().st_size != row['files'][suffix]['bytes'] or _file(file, content=True, inspection=inspection) != row['files'][suffix]['sha256']:
                     return None
-            _report(output)
-            if json.loads(output.with_suffix('.engine.json').read_text(encoding='utf-8')).get('success') is not True:
+            if packed is None and json.loads(output.with_suffix('.engine.json').read_text(encoding='utf-8')).get('success') is not True:
                 return None
             return output
         except TimeoutError:

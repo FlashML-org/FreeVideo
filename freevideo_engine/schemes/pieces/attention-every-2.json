@@ -1,0 +1,24 @@
+{
+  "id": "attention/every-2",
+  "version": 1,
+  "slots": [
+    "attention_reuse"
+  ],
+  "layer": "op",
+  "bind": "none",
+  "picture": "changes",
+  "saves": [
+    "blocks"
+  ],
+  "show": {
+    "name": "Every 2 steps",
+    "line": {
+      "words": "scheme.attention.every-2"
+    }
+  },
+  "state": "planned",
+  "overlaps": [
+    "step_cache"
+  ],
+  "code": 15
+}

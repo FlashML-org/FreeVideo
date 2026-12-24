@@ -33,7 +33,9 @@ ANNOTATED = re.compile(r'^(.*) \[(output|input|temp)\]$', re.S)
 # Shown in the page: pictures, video and sound. Anything else (a page, a script, an SVG that can carry one) downloads.
 INLINE = ('image/', 'video/', 'audio/')
 NOT_INLINE = frozenset(('image/svg+xml',))
-VIEW_HEADERS = {'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': 'sandbox',
+# No script runs in a file opened by itself. It keeps this address's origin: a video in its own tab asks for its next
+# part as the page it is, not as another site (page_service.from_another_site).
+VIEW_HEADERS = {'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': 'sandbox allow-same-origin',
                 # Checked again on every use, as private_refs makes ComfyUI's /view: a deleted work is not kept.
                 'Cache-Control': 'private, no-cache'}
 # ComfyUI's model folders (folder_paths), without custom_nodes; and the files it lists in them.

@@ -5,7 +5,7 @@ from contextlib import contextmanager
 
 COMPUTE_KEYS = ('head_chunk', 'window_batch', 'ff_chunk', 'projection_chunk',
                 'attention_cpu_outputs', 'grouped_attention_outputs',
-                'fp8_ff_recompute', 'residual_offload', 'prefetch')
+                'fp8_ff_recompute', 'residual_offload', 'prefetch', 'attention', 'sparse_attention')
 
 
 @contextmanager
@@ -26,9 +26,16 @@ def configuration(engine, selected):
     methods = [(module, name, getattr(module, name)) for module, name in
                [(model, 'forward')] + [(block, 'forward') for block in model.transformer_blocks]
                + [(block.ff, 'forward') for block in model.transformer_blocks]
-               + [(module, '_hybrid_forward') for module in iter_hybrids(model)]]
+               + ([(module, '_hybrid_forward') for module in iter_hybrids(model)]
+                  or [(block.attn, 'forward') for block in model.transformer_blocks if hasattr(block, 'attn')])]
     old_prefetch, old_window = engine.prefetch, attention.window_batch
     try:
+        if 'attention' in changed:
+            # The operators alone: no weight and no compiled graph depends on them.
+            attention.select_backend(values['attention'])
+        if 'sparse_attention' in changed:
+            from .sparse_attention import select
+            select(attention, model, values['sparse_attention'])
         if changed.intersection(('head_chunk', 'attention_cpu_outputs', 'grouped_attention_outputs', 'projection_chunk')):
             from .head_chunk import install_head_chunks
             install_head_chunks(model, attention, values['head_chunk'],
@@ -52,12 +59,19 @@ def configuration(engine, selected):
             install_streamed_forward(model, values['projection_chunk'], residual_offload=values['residual_offload'])
             install_bounded_blocks(model, residual_offload=values['residual_offload'])
         engine.config = dict(previous, **values)
+        if values['sparse_attention'] is None:
+            engine.config.pop('sparse_attention')
         engine.prefetch, attention.window_batch = values['prefetch'], values['window_batch']
         attention.current_plan = attention.offsets = attention.batches = None
         yield
     finally:
         for module, name, method in methods:
             setattr(module, name, method)
+        if 'attention' in changed:
+            attention.select_backend(previous['attention'])
+        if 'sparse_attention' in changed:
+            from .sparse_attention import select
+            select(attention, model, previous.get('sparse_attention'))
         engine.config = previous
         engine.prefetch, attention.window_batch = old_prefetch, old_window
         attention.current_plan = attention.offsets = attention.batches = None

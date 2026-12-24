@@ -1,0 +1,35 @@
+{
+  "id": "precision/nvfp4",
+  "version": 1,
+  "slots": [
+    "precision"
+  ],
+  "layer": "weights",
+  "bind": "weights",
+  "picture": "changes",
+  "saves": [
+    "speed",
+    "transfer"
+  ],
+  "show": {
+    "name": "NVFP4",
+    "line": {
+      "words": "scheme.precision.nvfp4"
+    }
+  },
+  "state": "planned",
+  "needs_machine": {
+    "vendor": [
+      "nvidia"
+    ],
+    "arch": [
+      "blackwell-rtx"
+    ]
+  },
+  "fits": {
+    "model": [
+      "vdn"
+    ]
+  },
+  "code": 6
+}

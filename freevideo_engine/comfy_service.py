@@ -7,6 +7,7 @@ computer only. Other computers reach it through an SSH tunnel, or through the to
 running.
 """
 import argparse
+import contextlib
 import getpass
 import hashlib
 import ipaddress
@@ -25,11 +26,12 @@ import time
 
 from . import execution_paths
 from .monitoring import save
-from . import engine_binding, installed_files, kept_records, page_environment, uv_restore
+from . import engine_binding, installed_files, kept_records, one_service, package_updates, page_environment, uv_restore
 
 DIAGNOSE = 'If it keeps failing, run ./freevideo diagnose and send the report.'
 
 DEFAULT_PORT = 8188
+START_WAIT = 300      # seconds for a start another program is in the middle of
 RECORD = 'comfyui-cli.json'
 STATE = 'service.json'
 TOKEN = 'access-token'
@@ -127,6 +129,18 @@ def prepare_page(root, out=say):
                                'files are kept. %s' % (error, DIAGNOSE)) from error
 
 
+def _say_once(out):
+    """For engine_binding: another program (the desktop launcher) is changing this installation, and this one waits."""
+    from .bootstrap import INSTALL_WAIT
+    said = []
+
+    def waiting(other):
+        if other and not said:
+            said.append(True)
+            out(INSTALL_WAIT + ' ...')
+    return waiting
+
+
 def install(root, source, machine, port, out=say):
     """This source is the one the installation runs, with its page's environment and its files folder."""
     previous = installed(root)
@@ -141,7 +155,7 @@ def install(root, source, machine, port, out=say):
     files = files_folder(root, previous)
     prepare_page(root, out)
     if switching:
-        engine_binding.rebind(root, machine, source, restore=uv_restore.restore)
+        engine_binding.rebind(root, machine, source, restore=uv_restore.restore, waiting=_say_once(out), out=out)
     installed_files.record(files, source, root)
     from .comfy_launcher_runtime import kept_python
     record = dict(root=str(files), engine=str(Path(root)), source=str(source),
@@ -708,6 +722,37 @@ def shortcuts(root, source, out=say):
 
 # --- commands ----------------------------------------------------------------------
 
+def open_elsewhere(root):
+    """Whether the desktop launcher opened FreeVideo here. That one has no service lock, but holds the tasks."""
+    record = installed(root)
+    held = one_service.owner(record['root']) if record else None
+    if held is None:
+        return False
+    try:
+        homes = [value[15:] for value in Path('/proc/%d/environ' % held['pid']).read_bytes().split(b'\0') if value.startswith(b'FREEVIDEO_HOME=')]
+        return not homes or os.path.realpath(homes[0]) == os.path.realpath(os.fsencode(root))    # two installations can share a folder of works
+    except (OSError, KeyError, TypeError):
+        return True
+
+
+@contextlib.contextmanager
+def _unused(root, out):
+    """Whether no FreeVideo runs from this installation's packages, while no launcher starts one either. Only around a change to
+    them: the service this command starts takes the same lock itself."""
+    said, until = [], time.monotonic() + START_WAIT
+
+    def wait(seconds):
+        if not said:
+            said.append(out('Waiting for FreeVideo, which is starting ...'))
+        time.sleep(seconds)
+
+    def stopped():
+        if time.monotonic() > until:
+            raise BlockingIOError('FreeVideo is still starting in another program. Try again when it is open.')
+    with one_service.alone(root, wait=wait, stopped=stopped):
+        yield not running(root) and not open_elsewhere(root)
+
+
 def ensure_installed(root, port, out=say):
     root = Path(root).expanduser().resolve()
     source = source_root()
@@ -719,15 +764,23 @@ def ensure_installed(root, port, out=say):
                            'then opens it.' % root)
     if engine_binding.binding_unfinished(root) and not running(root):
         # A power loss or crash in the middle of an engine update: finish putting things back before starting.
-        try:
-            engine_binding.recover_binding(root)
-        except Exception:
-            pass
+        with _unused(root, out) as unused:
+            try:
+                if unused:
+                    engine_binding.recover_binding(root, waiting=_say_once(out))
+            except BlockingIOError:
+                raise       # another program is still at it: nothing starts from half-changed packages
+            except Exception:
+                pass
     record = installed(root)
     if record is None or Path(record['source']).resolve() != source:
         record = install(root, source, machine, port or (port_of(record['url']) if record else first_free_port()), out=out)
     else:
         prepare_page(root, out)
+        if not running(root) and package_updates.pending_at_start(root):
+            with _unused(root, out) as unused:
+                if unused:
+                    package_updates.update_at_start(root, out=out, restore=uv_restore.restore, waiting=_say_once(out))
         installed_files.record(record['root'], source, root)
         if port and port_of(record['url']) != port:
             record = dict(record, url='http://127.0.0.1:%d' % port)

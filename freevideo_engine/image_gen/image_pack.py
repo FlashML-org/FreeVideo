@@ -31,7 +31,7 @@ from .. import disk_space, model_repair, network, provision, shared_file
 from ..keep_awake import awake_for
 from ..locking import runtime_lock
 from ..monitoring import save
-from ..failure_details import (Redactor, error_name, image_pack_busy_lock, image_pack_error_code, image_pack_write_details,
+from ..failure_details import (DISK_DROPS, Redactor, disk_code, error_name, image_pack_busy_lock, image_pack_error_code, image_pack_write_details,
                                redacted_launcher_error)
 
 H3_TIERS = ('int8',)
@@ -58,6 +58,8 @@ GENERATION_PROBE_SECONDS = 2.
 GENERATION_PROBE_COST_FACTOR = 4
 SPEED_WINDOW_SECONDS = 10.
 STATUS_INTERVAL_SECONDS = .25
+DROP_WAITS = 3, 5, 10       # seconds before each new try after the disk dropped out (DISK_DROPS)
+DROP_PROGRESS_BYTES = 64 * 2**20    # this much more of the file since the last drop: the tries are counted anew
 OFFLINE_TRANSFER_REASONS = frozenset(('curl-5', 'curl-6', 'curl-7'))
 
 
@@ -305,6 +307,26 @@ def _follow(path):
     except (OSError, RuntimeError) as error:
         logging.warning('[FreeVideo] An image model link leads nowhere: %s', redacted_launcher_error(str(path)))
         raise PackError('broken_link', link=str(path)) from error
+
+
+def _reach(place):
+    """A folder the files go into, or one above it, may be a link that leads nowhere (_follow says so): making the folder
+    there would only fail as "already there". One that can be opened is never looked at further, and where looking itself is
+    refused (a folder above that is shut, a network drive that dropped out) nothing is said here: the step that makes the
+    folder gets the same answer and has the words for it."""
+    if os.path.isdir(place):
+        return
+    place = Path(os.path.abspath(place))
+    for folder in (*reversed(place.parents), place):
+        try:
+            if not _linked(folder):
+                continue
+            folder.resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            # Nothing there, or a link that leads round to itself (said in another way by each system and Python).
+            if isinstance(error, (FileNotFoundError, NotADirectoryError, RuntimeError)) or error.errno == errno.ELOOP or getattr(error, 'winerror', None) == 1921:
+                _follow(folder)
+            return
 
 
 def _path(folder, name, *, kind='record'):
@@ -960,6 +982,26 @@ def _transfer(plan, row, path, progress, check, background=None, diagnostic=None
         if prior_event:
             prior_event(value)
     plan['event_callback'] = event
+    drops, reached = iter(DROP_WAITS), _downloaded(path) or 0
+    def waited():
+        """The disk or network folder that holds the file dropped out for a moment: wait for a new try, which goes on with
+        what is there of the file. False when it was tried often enough."""
+        nonlocal drops, reached
+        have = _downloaded(path)
+        if have is not None and have >= reached + DROP_PROGRESS_BYTES:
+            drops, reached = iter(DROP_WAITS), have
+        wait = next(drops, None)
+        if wait is None:
+            return False
+        until = time.monotonic() + wait
+        while time.monotonic() < until:
+            time.sleep(.25)
+            try:
+                check()
+            except _GenerationPause:
+                if background is None:
+                    raise
+        return True
     while True:
         if background is not None:
             background.wait()
@@ -989,6 +1031,9 @@ def _transfer(plan, row, path, progress, check, background=None, diagnostic=None
                 raise
         except ConnectionError as error:
             raise PackError('offline') from error
+        except OSError as error:
+            if getattr(error, 'winerror', None) not in DISK_DROPS or not waited():
+                raise
         except RuntimeError as error:
             offline = failures and all(reason in OFFLINE_TRANSFER_REASONS and
                                        status in (None, '', '000') for reason, status in failures)
@@ -996,8 +1041,23 @@ def _transfer(plan, row, path, progress, check, background=None, diagnostic=None
                       else 'write_failed' if failures and failures[-1][0] == 'curl-23'
                       else 'offline' if offline else 'source_failed')
             if reason == 'write_failed':
-                raise _download_write_failure(path, row['bytes'], error)
+                # curl writes the file: a drop shows as its 23, and what the system answers to a write of our own tells.
+                failure, dropped = _download_write_failure(path, row['bytes'], error)
+                if dropped and waited():
+                    continue
+                raise failure
             raise PackError(reason) from error
+
+
+def _downloaded(path):
+    """How much of the file is here; None when that cannot be asked (its disk is away)."""
+    from ..long_paths import io_path
+    try:
+        return io_path(path.with_suffix(path.suffix + '.partial')).stat().st_size
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return None
 
 
 WRITE_CHECK_PREFIX = '.freevideo-write-check-'
@@ -1052,7 +1112,8 @@ def _write_answer(partial):
 def _download_write_failure(path, size, error):
     """curl stopped because it could not write the download (exit 23), which names no cause. A full disk is said as
     one; otherwise FreeVideo writes the same place itself, and what the system answers is the reason on the card. The
-    chain keeps curl's failure under that answer for the report."""
+    chain keeps curl's failure under that answer for the report. The second value: whether the disk only dropped out for a
+    moment (it says so, or can be written again already)."""
     partial = path.with_suffix(path.suffix + '.partial')
     try:
         have = partial.stat().st_size if partial.is_file() else 0
@@ -1062,15 +1123,15 @@ def _download_write_failure(path, size, error):
     if free is not None and free < size - have:
         failure = PackError('disk_space', needed_bytes=size - have, free_bytes=free)
         failure.__cause__ = error
-        return failure
+        return failure, False
     # A check file still held after the tries is FreeVideo's to remove (the next install clears it): the card does
     # not ask the person to delete it.
-    answer, _left = _write_answer(partial)
-    failure = PackError('write_failed', step='download', path=str(partial), curl=23)
+    answer, left = _write_answer(partial)
+    failure = PackError(answer is not None and disk_code(answer) or 'write_failed', step='download', path=str(partial), curl=23)
     if answer is not None:
         answer.__cause__ = error
     failure.__cause__ = answer or error
-    return failure
+    return failure, not left if answer is None else getattr(answer, 'winerror', None) in DISK_DROPS
 
 
 def _swap_record(folder, path, approved=None):
@@ -1199,6 +1260,9 @@ def install(root=None, progress=None, check=None, *, engine_root=None, repair=Fa
     check = check or (lambda: None)
     transfer_check = _background.check if _background is not None else check
     try:
+        _reach(base(root))
+        if any(row.get('shared') for row in rows(group=group)):
+            _reach(shared_root(root))
         with _install_lease(root, engine_root, repair, _background) as folder:
             # Check files an earlier failed write could not delete go now, wherever this install writes.
             for where in {_side(folder, row, root, '.partial').parent for row in rows(group=group)}:

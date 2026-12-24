@@ -7,7 +7,8 @@ done as they arrive (agent/jobs.py), from the data the run left in the job's met
 import json
 import re
 
-FRAME_BYTES = 12 * 1024  # of a job's 16 KB of metadata
+METADATA_BYTES = 16 * 1024  # what a job's metadata may take (agent/schema.py), counted by size
+FRAME_BYTES = 15 * 1024  # of them, for the people
 _LABEL = re.compile(r'\s*\(\s*<Picture (\d+)>\s*\)|(,?\s+(?:(?:as )?(?:shown|seen|pictured) )?(?:from|in) )?<Picture (\d+)>')
 
 
@@ -36,6 +37,36 @@ def said(text, names, instead, rows, continued):
     return cast_mention.expand_cast(text, rows, continued=continued)
 
 
+def size(value):
+    """The bytes `value` takes in a job's metadata (schema x-json-bytes): a Chinese character is six there, not three."""
+    return len(json.dumps(value))
+
+
+def undescribed(people):
+    """The same people without their descriptions, which can be long: the pictures say it."""
+    return dict(people, rows=[dict(row, cast={k: v for k, v in row['cast'].items() if k != 'description'}) if row.get('cast') else row
+                              for row in people['rows']])
+
+
+def fit(metadata):
+    """Makes a canvas job's metadata small enough to be taken, in place: a job refused for it stops the whole run. What
+    goes first is what the video does without: the words it is named by (it is then named from the whole prompt), the
+    descriptions, what the version was made from; the people last, or a prompt that is not written yet keeps its @Name."""
+    origin = metadata.get('canvas') or {}
+    words = origin.get('words') or {}
+    for step in ('prompt_text', 'descriptions', 'made_from', 'people'):
+        if size(metadata) <= METADATA_BYTES:
+            return
+        if step == 'prompt_text':
+            metadata.pop(step, None)
+        elif step == 'made_from':
+            origin.pop(step, None)
+        elif words.get('people'):
+            # A frame of its own: a run made several times shares the one it was given.
+            words = {k: v for k, v in words.items() if k != 'people'} if step == 'people' else dict(words, people=undescribed(words['people']))
+            origin['words'] = words
+
+
 def frame(labels, people=None):
     """What a job keeps to finish words that are not written yet, or None when they are sent as they come. `people` is
     said's arguments after the text, as a dict."""
@@ -43,11 +74,9 @@ def frame(labels, people=None):
     if labels:
         kept['labels'] = labels
     if people and people['names']:
-        if len(json.dumps(people, ensure_ascii=False).encode()) > FRAME_BYTES:  # long descriptions: the pictures say it
-            rows = [dict(row, cast={k: v for k, v in row['cast'].items() if k != 'description'}) if row.get('cast') else row
-                    for row in people['rows']]
-            people = dict(people, rows=rows)
-        if len(json.dumps(people, ensure_ascii=False).encode()) <= FRAME_BYTES:
+        if size(people) > FRAME_BYTES:
+            people = undescribed(people)
+        if size(people) <= FRAME_BYTES:
             kept['people'] = people
     return kept or None
 

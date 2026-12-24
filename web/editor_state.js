@@ -65,6 +65,10 @@ export function createEditorState(record, {limit = 200} = {}) {
         get canUndo() { return undo.length > 0; }, get canRedo() { return redo.length > 0; },
         // What the next undo and redo would do, for their labels.
         get undoLabel() { return undo.at(-1)?.label ?? null; }, get redoLabel() { return redo.at(-1)?.label ?? null; },
+        // And which step it is: the number it was taken at (`step`), which undo and redo leave as it is.
+        get undoAt() { return undo.at(-1)?.at ?? null; }, get redoAt() { return redo.at(-1)?.at ?? null; },
+        // Whether the step taken at that number is among those undo takes back now, or among those redo brings back.
+        holds(at) { return undo.some(entry => entry.at === at); }, undone(at) { return redo.some(entry => entry.at === at); },
         apply(label, change, {clearRange = false, checkpoint = false, selectionAfter, rangeText = null} = {}) {
             const next = retainSerial(parse(change(current))); // Validate before touching history or UI state.
             assertLockedUnchanged(current, next);
@@ -92,20 +96,30 @@ export function createEditorState(record, {limit = 200} = {}) {
             const attempt = record => { try { return retainSerial(parse(change(record))); } catch (error) { if (error instanceof EditError) return record; throw error; } };
             // With {after: mark}, the change is about a generation that took step mark: the undo steps up to and
             // including it keep what came before it, so undoing that generation still brings back the drafts.
-            const update = entry => entry.record && !(after != null && entry.at <= after) ? {...entry, record: attempt(entry.record)} : entry;
-            const next = retainSerial(parse(change(current))), nextUndo = undo.map(update), nextRedo = redo.map(update);
+            // Which steps came after it, their place in the history tells: one brought back by Redo stands after a newer number.
+            const put = entry => entry.record ? {...entry, record: attempt(entry.record)} : entry;
+            const update = entry => after != null && entry.at <= after ? entry : put(entry);
+            const from = after == null ? -1 : undo.findIndex(entry => entry.at === after);
+            const next = retainSerial(parse(change(current)));
+            const nextUndo = from < 0 ? undo.map(update) : undo.map((entry, index) => index > from ? put(entry) : entry);
+            const nextRedo = from < 0 ? redo.map(update) : redo.map(put);
             const changed = JSON.stringify(next) !== JSON.stringify(current);
             current = next; undo = nextUndo; redo = nextRedo;
             if (changed) { emit('record'); reconcile(); } return current;
         },
         // A newer version of this same edit, saved elsewhere: one step. The records kept go on from its revision, so that one
-        // brought back is saved over it. One that says the same is no step.
-        take(label, record) {
+        // brought back is saved over it. One that says the same is no step. `redone` puts what is new into the records redo
+        // brings back: they stay, as the person did nothing.
+        take(label, record, {redone = null} = {}) {
             const next = retainSerial(parse(record)), {id, revision} = next, said = value => JSON.stringify({...value, id: null, revision: 0, serial: 0});
             const same = said(next) === said(current);
             session.adopt({id, revision});
             if (same) return current;
-            remember({record: current, label}); current = next; emit('record', label); reconcile();
+            const kept = redone ? redo.map(entry => {
+                if (!entry.record) return entry;
+                try { return {...entry, record: retainSerial(parse(redone(entry.record)))}; } catch (error) { if (error instanceof EditError) return entry; throw error; }
+            }) : [];
+            remember({record: current, label}); redo = kept; current = next; emit('record', label); reconcile();
             return current;
         },
         replace(record) { const next = parse(record); maxSerial = next.serial; current = next; step++; undo = []; redo = []; selection = null; rangeDraft = null; playhead = 0; emit('record'); emit('selection'); emit('playhead'); return current; },

@@ -1,0 +1,29 @@
+{
+  "id": "precision/bf16-plain",
+  "version": 1,
+  "slots": [
+    "precision"
+  ],
+  "layer": "weights",
+  "bind": "weights",
+  "picture": "same",
+  "saves": [],
+  "show": {
+    "name": "BF16",
+    "line": {
+      "words": "scheme.precision.bf16-plain"
+    }
+  },
+  "needs_machine": {
+    "installed": [
+      "bf16-plain"
+    ]
+  },
+  "fits": {
+    "model": [
+      "vdn"
+    ]
+  },
+  "code": 20,
+  "state": "planned"
+}

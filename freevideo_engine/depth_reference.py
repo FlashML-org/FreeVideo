@@ -15,7 +15,7 @@ import tempfile
 import time
 import uuid
 
-from . import processes, video_threads
+from . import picture_size, processes, video_threads
 from .editor_frames import orientation, shown_pixels, shown_size
 from .hdr_frames import is_hdr
 from .paths import data_root
@@ -42,6 +42,8 @@ LINES_CAP = (99.5, .8, .55)
 # Thin lines led the video model to paint a stock-footage-like corner logo on one sample clip; thick lines did not
 # in 16 samples (gap-08a round 2).
 LINES_GROW = 1
+MEMORY_WAIT = 'Waiting for free memory'
+MEMORY_WAIT_SECONDS, MEMORY_POLL_SECONDS = 60, .5
 LABELS = {'depth': 'Extracting depth from the reference video', 'lines': 'Drawing lines from the reference video'}
 OUTPUT = {'depth': 'depth.mp4', 'lines': 'lines.mp4'}
 LINES_SOURCE_CHANGED = ('The reference video changed while it was being turned into lines. Try again, and leave the file '
@@ -343,8 +345,30 @@ def _line_frame(edges, size):
     ink = np.clip(_blur(edges.astype(np.float32), 1.2) * 2.2, 0, 1)
     gray = (255 * (1 - ink)).round().astype(np.uint8)
     if gray.shape[::-1] != size:
-        gray = np.asarray(Image.fromarray(gray).resize(size, Image.BILINEAR))
+        gray = np.asarray(picture_size.resize(Image.fromarray(gray), size, Image.BILINEAR))
     return np.repeat(gray[..., None], 3, axis=2)
+
+
+class _FreeMemory:
+    """Waits for system memory, MEMORY_WAIT_SECONDS over the whole conversion: FreeVideo's own idle models go first (convert
+    releases them once a worker waits; for depth they went before it began), and other programs may give some back. It goes on
+    where it was once there is room, and ends only when there still is none."""
+
+    def __init__(self, label, emit, check):
+        self.label, self.emit, self.check, self.left = label, emit, check, MEMORY_WAIT_SECONDS
+
+    def need(self, size, message):
+        import psutil
+        if psutil.virtual_memory().available >= size:
+            return
+        self.emit(label=MEMORY_WAIT, waiting_for_device=True)
+        while psutil.virtual_memory().available < size:
+            if self.left <= 0:
+                raise MemoryError(message)
+            self.check()
+            time.sleep(MEMORY_POLL_SECONDS)
+            self.left -= MEMORY_POLL_SECONDS
+        self.emit(label=self.label)
 
 
 def _lines(source, stage, video, emit, check):
@@ -352,8 +376,8 @@ def _lines(source, stage, video, emit, check):
     Clip-wide thresholds keep the lines from flickering between frames."""
     import av
     import numpy as np
-    import psutil
     from PIL import Image
+    memory = _FreeMemory(LABELS['lines'], emit, check)
     width, height = video['width'], video['height']
     scale = min(1., LINES_SHORT_SIDE / min(width, height))
     work_size = (max(1, round(width * scale)), max(1, round(height * scale)))
@@ -374,12 +398,11 @@ def _lines(source, stage, video, emit, check):
                 if (count >= video['frames'] or bgr.shape[:2] != (height, width)
                         or _rotation(frame) != video['rotation']):
                     raise ValueError(LINES_SOURCE_CHANGED)
-                if psutil.virtual_memory().available < 2**30:
-                    raise MemoryError('Turning the reference video into lines stopped to keep 1 GiB of system memory free. Close other '
-                                      'programs or use a shorter reference video, then try again.')
+                memory.need(2**30, 'Turning the reference video into lines stopped to keep 1 GiB of system memory free. Close other '
+                                   'programs, then try again.')
                 rgb = np.ascontiguousarray(bgr[..., ::-1])
                 if work_size != (width, height):
-                    rgb = np.asarray(Image.fromarray(rgb).resize(work_size, Image.BILINEAR))
+                    rgb = np.asarray(picture_size.resize(Image.fromarray(rgb), work_size, Image.BILINEAR))
                 strengths[count] = _edge_strength(rgb, sigma)
                 count += 1
                 emit(done=count, total=total, unit='frames', phase=STAGE, detail='%d/%d frames' % (count, total))
@@ -424,11 +447,10 @@ def _lines(source, stage, video, emit, check):
 def _infer(source, stage, video, weights, device, emit, check):
     import av
     import numpy as np
-    import psutil
     import torch
     # Reserve system RAM and account for live free memory before loading.
-    if psutil.virtual_memory().available < 2 * 2**30:
-        raise MemoryError('Depth reference needs 1 GiB working RAM plus 1 GiB system reserve; free memory and retry')
+    memory = _FreeMemory(LABELS['depth'], emit, check)
+    memory.need(2 * 2**30, 'Depth reference needs 1 GiB working RAM plus 1 GiB system reserve; free memory and retry')
     if device == 'cuda':
         if not torch.cuda.is_available():
             raise RuntimeError('CUDA is unavailable for depth reference; select the CPU backend to use FP32')
@@ -454,8 +476,7 @@ def _infer(source, stage, video, weights, device, emit, check):
                 if (count >= video['frames'] or bgr.shape[:2] != shape[1:]
                         or _rotation(frame) != video['rotation']):
                     raise ValueError('Source video changed during depth conversion')
-                if psutil.virtual_memory().available < 2**30:
-                    raise MemoryError('Depth reference stopped to preserve 1 GiB of free system RAM')
+                memory.need(2**30, 'Depth reference stopped to preserve 1 GiB of free system RAM')
                 with torch.inference_mode(), torch.autocast('cuda', dtype=torch.float16, enabled=device == 'cuda'):
                     depth = np.asarray(model.infer_image(bgr, 518), dtype=np.float32)
                 if depth.shape != shape[1:] or not np.isfinite(depth).all():

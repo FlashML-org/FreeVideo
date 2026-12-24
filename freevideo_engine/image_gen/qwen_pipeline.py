@@ -41,6 +41,7 @@ import numpy as np
 import torch
 from PIL import Image
 
+from .. import picture_size
 from .qwen_text import QwenTextEncoder
 
 
@@ -246,7 +247,7 @@ class QwenImageGenerator:
             width, height = round(width / 32) * 32, round(height / 32) * 32
             if min(width, height) < 32:
                 raise ValueError("Reference image aspect ratio produces an empty latent grid")
-            resized = image.resize((width, height), Image.Resampling.LANCZOS)
+            resized = picture_size.resize(image, (width, height), Image.Resampling.LANCZOS)
             pil_images.append(resized)
             # Preserve alpha for the four-channel VAE; only the encoder's copy
             # is composited over white in QwenTextEncoder.
@@ -333,7 +334,7 @@ class QwenImageGenerator:
             original = reference_images[0].convert("RGBA")
             with self._stage("encode"):
                 check_cancel()
-                resized = original.resize((width, height), Image.Resampling.LANCZOS)
+                resized = picture_size.resize(original, (width, height), Image.Resampling.LANCZOS)
                 array = np.asarray(resized, dtype=np.float32)[None] / 255.0
                 tensor = torch.from_numpy(array).permute(0, 3, 1, 2).unsqueeze(2) * 2 - 1
                 encoded = _encoded_latents(self.vae.encode(tensor.to(device=self.device, dtype=_dtype(self.vae)), tile=True))

@@ -12,6 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
+from . import picture_size
+
 REMOVE_PROMPT = ('The same scene with nothing in that place: only the background and surroundings that were '
                  'behind it, continuous with the rest of the picture, as if the thing had never been there.')
 TOO_LONG = 'This part is longer than one generation. Split it first.'
@@ -160,7 +162,7 @@ def _fill(picture, hole, scales=(16, 8, 4), iterations=120):
         if filled is None:
             values[open_] = values[~open_].mean(0) if (~open_).any() else 128
         else:
-            up = np.stack([np.asarray(Image.fromarray(filled[..., c]).resize(open_.shape[::-1], Image.Resampling.BILINEAR))
+            up = np.stack([np.asarray(picture_size.resize(Image.fromarray(filled[..., c]), open_.shape[::-1], Image.Resampling.BILINEAR))
                            for c in range(3)], -1)
             values[open_] = up[open_]
         for _ in range(iterations):
@@ -169,8 +171,8 @@ def _fill(picture, hole, scales=(16, 8, 4), iterations=120):
             values[open_] = mean[open_]
         filled = values
     size = (picture.shape[1], picture.shape[0])
-    big = np.stack([np.asarray(Image.fromarray(filled[..., c]).resize(
-        (filled.shape[1] * scales[-1], filled.shape[0] * scales[-1]), Image.Resampling.BILINEAR))
+    big = np.stack([np.asarray(picture_size.resize(
+        Image.fromarray(filled[..., c]), (filled.shape[1] * scales[-1], filled.shape[0] * scales[-1]), Image.Resampling.BILINEAR))
         for c in range(3)], -1)[:size[1], :size[0]]
     out = picture.astype(np.float32).copy()
     out[hole] = big[hole]
@@ -326,7 +328,7 @@ def compose(drawn, region, pictures, masks, total, output, kept=None):
             if index >= total:
                 break
             original = Image.fromarray(pictures[index])
-            made = made if made.size == original.size else made.resize(original.size, Image.Resampling.LANCZOS)
+            made = made if made.size == original.size else picture_size.resize(made, original.size, Image.Resampling.LANCZOS)
             pasted = paste_back([original], [made], [masks[index]])[0]
             if kept is not None:
                 # The cut-out areas are the original's pixels, hard.

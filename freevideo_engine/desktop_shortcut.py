@@ -311,17 +311,35 @@ def _place(folder, entry, target, arguments, icon):
             return dict(status='present', path=str(path), target=str(target), arguments=arguments, sha256=digest(path))
     stage = folder / ('FreeVideo-' + uuid.uuid4().hex + '.lnk')
     try:
-        write_link(stage, target, arguments, target.parent, icon)
-        os.replace(stage, path)
+        try:
+            write_link(stage, target, arguments, target.parent, icon)
+        except OSError as error:
+            text = str(error).lower()
+            error.folder_refused = isinstance(error, PermissionError) or '0x80070005' in text or 'access is denied' in text
+            raise
+        os.replace(stage, path)     # refused while the older link is open somewhere: that passes, whatever its error number
     finally:
         if stage.exists(): stage.unlink()
     return dict(status='created', path=str(path), target=str(target), arguments=arguments, sha256=digest(path))
 
 
+def _denied(error):
+    """Whether Windows let nothing new be written in the folder: only that lasts until the person allows it."""
+    return getattr(error, 'folder_refused', False)
+
+
+def _is_there(entry):
+    """Whether the link this record is about is still in its folder."""
+    try:
+        return bool(entry.get('path')) and Path(entry['path']).is_file()
+    except (OSError, TypeError, ValueError):
+        return False
+
+
 def _failure(error, menu_ready):
     """What the launcher says when the desktop refused the shortcut, in both languages."""
     text = str(error)
-    denied = isinstance(error, PermissionError) or '0x80070005' in text.lower() or 'access is denied' in text.lower()
+    denied = _denied(error)
     en = ['The desktop shortcut could not be created:']
     zh = ['桌面快捷方式没有创建成功：']
     if denied:
@@ -489,8 +507,22 @@ def create_linux(engine):
     return result
 
 
+# What is still to be said of an installation's desktop shortcut in this run of the launcher, which asks for it several times.
+_to_say = {}
+
+
+def said(engine):
+    """The person closed the hint, or asked for the shortcut again."""
+    _to_say.pop(str(Path(engine)), None)
+
+
 @plain_errors
-def create(engine, source, portable_root=None):
+def create(engine, source, portable_root=None, *, asked=False):
+    """`asked`: the person clicked Create desktop shortcut. A desktop Windows does not let FreeVideo write to is tried once,
+    then only when asked: each try is refused again, and Windows Security may tell the person of each. The record says so
+    (`desktop_failed`: 'denied', or 'other' for a cause that may pass, tried at every start). The answer's `say`: what the
+    launcher tells the person, once: 'menu' (open it from the Start menu), 'folder' (from its folder: `target`), 'blocked'
+    or 'again' after they asked; '' for nothing, as when an older icon of ours is still on the desktop."""
     if not windows():
         if sys.platform == 'darwin':
             from .macos_shortcut import create as create_mac
@@ -506,7 +538,8 @@ def create(engine, source, portable_root=None):
         previous = {}
     if not isinstance(previous, dict):
         previous = {}
-    recorded = {key: value for key, value in previous.items() if key != 'start_menu'}
+    recorded = {key: value for key, value in previous.items() if key not in ('start_menu', 'desktop_failed', 'desktop_error')}
+    before = previous.get('desktop_failed')
     from .launcher_update import current_build
     current = current_build()
     if current:
@@ -527,24 +560,41 @@ def create(engine, source, portable_root=None):
         menu = _place(start_menu_directory(), previous.get('start_menu') or {}, target, arguments, icon)
     except OSError as error:
         menu = dict(status='failed', error=str(error))
+    ready = menu['status'] in ('created', 'present')
+    if before == 'denied' and ready and not asked:
+        result = dict(recorded, start_menu=menu, desktop_failed=before, desktop_error=previous.get('desktop_error'))
+        if result != previous:
+            save(receipt, result)
+        return dict(status='refused', say=_to_say.get(str(engine), ''), target=str(target), start_menu=menu)
     try:
         desktop = _place(desktop_directory(), recorded, target, arguments, icon)
     except OSError as error:
-        en, zh = _failure(error, menu['status'] in ('created', 'present'))
-        if menu['status'] != 'failed':
-            save(receipt, dict(recorded, start_menu=menu))
-        return dict(status='failed', error=en, error_zh=zh, start_menu=menu)
+        en, zh = _failure(error, ready)
+        # With no Start menu entry either, the desktop is still tried at every start.
+        save(receipt, dict(recorded, start_menu=menu if ready else previous.get('start_menu') or {},
+                           desktop_failed='denied' if ready and _denied(error) else 'other', desktop_error=str(error)))
+        if asked:
+            _to_say[str(engine)] = 'blocked' if _denied(error) else 'again'
+        elif before is None and not _is_there(recorded):
+            _to_say[str(engine)] = 'menu' if ready else 'folder'
+        return dict(status='failed', say=_to_say.get(str(engine), ''), target=str(target), error=en, error_zh=zh, start_menu=menu)
+    _to_say.pop(str(engine), None)
     result = dict(desktop, start_menu=menu)
     if result != previous:
         save(receipt, result)
     return result
 
 
-def create_after_install(engine, source, portable_root=None):
+def create_after_install(engine, source, portable_root=None, *, asked=False):
     # An unwritable desktop must not undo a successful model installation.
     try:
-        return create(engine, source, portable_root)
+        return create(engine, source, portable_root, asked=asked)
     except (OSError, ValueError) as error:
         # A shortcut failure is its own kind, with the same cause and next step as the shortcut button.
         en, zh = _failure(error, menu_ready=False)
-        return dict(status='failed', kind='shortcut', error='Installed successfully. ' + en, error_zh='安装已完成。' + zh)
+        failed = dict(status='failed', kind='shortcut', error='Installed successfully. ' + en, error_zh='安装已完成。' + zh)
+        if windows():
+            # Neither link could be made: the program that runs is the one to open.
+            say = _to_say[str(Path(engine))] = ('blocked' if _denied(error) else 'again') if asked else 'folder'
+            failed.update(say=say, target=str(sys.executable))
+        return failed

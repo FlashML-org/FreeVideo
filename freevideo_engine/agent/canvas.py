@@ -383,6 +383,8 @@ WORK_ON = (
     'To see cards: POST /look {"cards": up to four} with the header Accept: image/jpeg answers one JPEG, the cards one under another: save it to a file and open it. '
     'Look before you change something the user calls bad. When the film is finished, look at its shots once: when the lead has changed or a shot is broken, make that shot and the film once more, not again after that. '
     'POST /undo takes back an earlier message of yours, /copy copies cards with their links, /run-set runs a group or all that is not made yet, /stop stops cards, /tidy lets the page lay the cards out (never move them by hand for that). '
+    'Something only the page can do, such as recording their voice: POST /act with their own `words` finds it (`fits` false: there is none), then `do` and `args` have the page do it; '
+    'do this at once, instead of telling them which key to press. Recording starts with a countdown they can stop; when they did stop it, do not ask again. '
     'A prompt enhance card (type "enhance"), only when the user wants one or wants prompts made richer there: link the idea (a text card) into it with use "prompt" and pictures it should describe with "reference", '
     'and link it with "prompt" to every shot or image that takes its words. It writes them by itself before those run, so run only the shots and images. To have it write again (or make richer the words you put in it, with no text linked), POST /run with that card alone; to put in words of '
     'your own or the user\'s, change its text: they are kept as they are. A shot whose rewriting did not work is made from the idea as written; say so only when the user asked for the rewriting. '

@@ -16,7 +16,7 @@ import sys
 import time
 import traceback
 
-from . import shared_file
+from . import model_batches, shared_file
 from .keep_awake import work
 from .locking import runtime_lock
 from .long_paths import io_path
@@ -101,7 +101,7 @@ def run_one(store, row_id, clock=time.monotonic):
                 refused.append(now)
 
     # A provider that waits for a generation asks whether the user wants it to go on.
-    check.anyway = lambda: store.goes_on(row_id)
+    check.anyway = lambda: store.goes_on(row_id) or model_batches.goes_on(store, row_id)
     try:
         provider.run(row_id, progress, check)
     except Exception as error:
@@ -115,7 +115,13 @@ def run_one(store, row_id, clock=time.monotonic):
             return _end(store, row_id, 'absent')
         if not isinstance(error, ModelError):
             traceback.print_exc()               # into the downloader's log
-        return _end(store, row_id, 'failed', *provider.failed(row_id, error), fetched=fetched)
+        reason, *more = provider.failed(row_id, error)
+        ended = _end(store, row_id, 'failed', reason, *more, fetched=fetched)
+        try:
+            model_batches.failed(store, row_id, reason)
+        except OSError as error:                # the file's own end is written: the others are tried, and end the same way
+            print('The rest of the batch of %s could not be ended: %s' % (row_id, error), file=sys.stderr)
+        return ended
     return _end(store, row_id, 'ready', fetched=fetched)
 
 
@@ -129,6 +135,7 @@ def serve(store, *, idle=IDLE_SECONDS, sleep=time.sleep, clock=time.monotonic):
         return False
     try:
         store.recover()
+        model_batches.mend(store)
         quiet = clock()
         while not stop_asked(store.folder):
             row_id = store.claim()

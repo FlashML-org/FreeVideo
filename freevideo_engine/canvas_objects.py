@@ -20,7 +20,7 @@ import threading
 from pathlib import Path
 from urllib.parse import urlencode
 
-from . import canvas_words
+from . import canvas_words, request_paths
 from .canvas_box import DEFAULT_FRAME, card_size
 from .canvas_store import ENHANCED_KEY, TURN, TURN_NAME
 from .media_request import MAX_MIDDLE
@@ -485,7 +485,7 @@ class Objects:
 
     def input_file(self, relative):
         """The input folder's own file `relative`: no link, nothing outside the folder; FileNotFoundError otherwise."""
-        if not isinstance(relative, str):
+        if not request_paths.relative(relative):
             raise FileNotFoundError(relative)
         root = self.input_root.resolve()
         path = self.input_root / relative
@@ -633,6 +633,16 @@ def fits_now(details):
     return fits[:4]
 
 
+def production_shot(card, canvas=None):
+    """Whether a card is a production's own shot: on the production's canvas (`canvas`, when known), with an id
+    canvas_bridge gives those (s1, s2, …). A copy made before copies left the production behind still names it, and is a
+    card of its own all the same."""
+    from .canvas_bridge import drama_canvas_id
+    mark = (card.get('settings') or {}).get('drama')
+    return (bool(mark) and re.fullmatch(r's\d+', str(card.get('id') or '')) is not None
+            and (canvas is None or canvas == drama_canvas_id(str(mark.get('production')))))
+
+
 def refs_of(document):
     """Every object reference a canvas document names (card refs and version refs), in order."""
     refs = []
@@ -656,6 +666,7 @@ RUNNABLE = ('shot', 'image')
 TEXT_CARDS = ('text', 'enhance')  # the cards whose words a prompt link carries
 FOLLOWS = ('first', 'last', 'middle', 'reference', 'sound', 'continue', 'refine', 'prompt', 'lora')
 PASSES = {'off': dict(two_pass=False), 'on': dict(two_pass=True), 'preview': dict(two_pass=True)}
+FAST = 'fast'     # agent/schema.FAST: the level that has one pass of its own steps
 # Card settings (app/API.md, Cards) and where each goes in the request; seed_after is the page's, never sent.
 TOP_SETTINGS = ('quality', 'seconds', 'aspect', 'seed', 'width', 'height', 'megapixels', 'loras', 'first_frame_reference',
                 'force_regenerate', 'single', 'block_seconds')
@@ -982,14 +993,16 @@ def enhance_request(info, canvas, ref, pictures_of):
 
 
 def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, shot_prompt=None, versions=None,
-                  mac=False, keep_problems=False, accepts=None, pictures=None, one_run=None):
+                  mac=False, keep_problems=False, accepts=None, pictures=None, one_run=None, starts=None, without_words=()):
     """(requests, rows, skipped). requests is the batch for Jobs; rows says which card and new version each request
     is (with the link problems found); skipped lists cards left out with a stable reason. `explicit` are the cards
     the person named. A locked card never runs, named or not (canvas item 23): it is skipped as locked. A card whose links ask what a request cannot take
     is skipped as invalid_links, unless `keep_problems` (plan shows them on the card's row instead). `cast_card(id)` reads a cast card; `shot_prompt(document, card, cast)` builds a
-    script shot's prompt. `one_run(request)` says whether a request is made in one generation (one_generation)."""
+    script shot's prompt. `one_run(request)` says whether a request is made in one generation (one_generation).
+    `without_words` are the shots the person agreed to make with an empty prompt, for this run alone."""
     table = card_table(document)
     into = incoming_index(document)
+    from .prompt_gaps import names_removed
     requests, rows, skipped, names = [], [], [], {}
     dropped = set()
     enhancing = {}  # {enhance card: its enhance_need or None}: one rewrite for all the shots that take its words
@@ -998,7 +1011,7 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
         reason = None
         if card['type'] not in RUNNABLE:
             reason = 'not_runnable'
-        elif (card.get('settings') or {}).get('drama'):
+        elif production_shot(card, canvas):
             reason = 'production'  # a shot of a production: retaken through its production, never as a new request
         elif card.get('locked'):
             reason = 'locked'
@@ -1028,14 +1041,19 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
                         written_first.append(enhancing[source['id']])
                 if picture and (written_first or source.get('text')):
                     break
+            # Agreed to with an empty text card linked in: the box shows that card's words, none, so words still kept on the
+            # shot itself are not sent either.
+            from_card = card
+            if identity in without_words and worded and not written_first and not (worded[-1].get('text') or '').strip():
+                from_card = dict(card, settings=dict(card.get('settings') or {}, prompt=''))
             try:
                 if picture:
                     request, cast_revisions = image_request(document, card, links, names, pictures or {}, prompts), {}
                 else:
-                    request, cast_revisions = card_request(document, card, links, names, cast_card=cast_card,
+                    request, cast_revisions = card_request(document, from_card, links, names, cast_card=cast_card,
                                                            shot_prompt=shot_prompt, accepts=accepts, unsupported=unsupported,
                                                            pictures=pictures, left_out=left_out, refused=refused,
-                                                           one_run=one_run, prompts=prompts)
+                                                           starts=starts, one_run=one_run, prompts=prompts)
             except ObjectError:
                 request, reason = None, 'missing_upstream'
             # A cast card is several references (its pictures and its voice), so the engine's number is counted on
@@ -1054,12 +1072,30 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
                 if not keep_problems:
                     reason = 'unsupported_setting'
             if request is not None and not request.get('refine_from') and not request.get('prompt'):
-                reason = 'empty_prompt'
+                if reason is None and identity in without_words and not picture and not written_first:
+                    request.update(prompt='', allow_empty_prompt=True)
+                else:
+                    reason = 'empty_prompt'
+            # The words it is made from name media that was removed: said, not generated without it. Those words only: the
+            # one linked card's that is sent (a picture's first with any, a shot's last), else its own; none for a larger
+            # copy, which sends no words, nor for a script's shot, whose words are the script's.
+            own_words = from_card.get('settings') or {}
+            wordless = (request or {}).get('refine_from') or (not picture and own_words.get('shot') and shot_prompt is not None)
+            if reason in (None, 'empty_prompt') and not wordless:
+                linked = [words for words in (prompts.get(source['id']) or source.get('text') for source in worded) if (words or '').strip()]
+                if names_removed(linked[0 if picture else -1] if linked else own_words.get('prompt')):
+                    reason = 'removed_media'
+            # Words that point at a third picture where two are sent (written by hand, or copied from another card). Not the
+            # words an enhance card is still to write from: those number that card's pictures.
+            mark = mark_without_media(request) if reason is None and not wordless and not written_first else None
+            if mark:
+                reason = 'missing_media'
         if reason is not None:
-            skipped.append(dict(card=identity, reason=reason, **({'problems': problems} if problems else {})))
+            skipped.append(dict(card=identity, reason=reason, **({'problems': problems} if problems else {}),
+                                **({'mark': mark} if reason == 'missing_media' else {})))
             # A card left out still gives what it has to the cards after it (a locked shot its current version, a
             # text card its text); only one with nothing to give takes its followers out too.
-            if reason in ('empty_prompt', 'invalid_links', 'missing_upstream') and not current_ref(card):
+            if reason in ('empty_prompt', 'removed_media', 'missing_media', 'invalid_links', 'missing_upstream') and not current_ref(card):
                 dropped.add(identity)
             continue
         name = 'c%d' % len(requests)
@@ -1575,7 +1611,7 @@ def edited_in_place(document, sources, words, size_of):
 
 
 def card_request(document, card, links, names, *, cast_card=None, shot_prompt=None, accepts=None, unsupported=None,
-                 pictures=None, left_out=None, refused=None, one_run=None, prompts=None):
+                 pictures=None, left_out=None, refused=None, one_run=None, prompts=None, starts=None):
     """One card's request and the cast cards' revisions it used. ObjectError when a source has nothing to give. Settings
     the engine does not take (`accepts`, from accepted_settings) are left out and named in `unsupported`. A picture card
     gives its file (`pictures` names a finished picture job's): Jobs reads a job as a video, and a picture job has none.
@@ -1583,9 +1619,13 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
     library can tell (a card linked for a voice it does not have, more voices linked alone than the model takes).
     The card's own prompt, or its text card's, is sent as the creation panel sends one: without the placeholders of
     media that is gone, time lines of one run as the timed prompt, and "@name" of a linked character, scene or prop
-    written out (mention_prompt)."""
+    written out (mention_prompt). A card nobody has chosen a quality on has the settings `starts` (the launcher's set in
+    use, accel_use.card_start), as its page shows it; one that has made a video, or goes on from one, does not."""
     table = card_table(document)
     settings = dict(card.get('settings') or {})
+    if starts and not card.get('versions') and not any(settings.get(key) is not None for key in ('quality', 'pass', 'sampling', *SAMPLING_SETTINGS)) \
+            and not any(link['use'] in ('continue', 'refine') and link.get('enabled') is not False for link in links):
+        settings.update(starts)
     request = dict(kind='generate')
     media, cast_revisions, cast_views = dict(references=[]), {}, []
     worded, waits, labels = None, False, {}  # the card its words come from, whether they are written first, its labels here
@@ -1802,7 +1842,9 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
         request.pop('height', None)
     passes = settings.get('pass')
     if passes in PASSES:
-        request['sampling'] = dict(PASSES[passes])
+        # The fastest level is one pass and is refused with any sampling beside it, its own `off` too, which its cards carry.
+        if request.get('quality') != FAST:
+            request['sampling'] = dict(PASSES[passes])
         request['preview'] = passes == 'preview'
     # The card keeps the panel's flat names; the request keeps steps and their companions under sampling.
     sampling = {SAMPLING_SETTINGS[key]: settings[key] for key in SAMPLING_SETTINGS if settings.get(key) is not None}
@@ -1922,6 +1964,24 @@ def relabelled(prompt, links, sent, references):
         if id(item) in heard:
             moved['<%s %d>' % (label, shown[label])] = heard[id(item)]
     return re.sub(r'<(?:Picture|Video|Audio) \d+>', lambda found: moved.get(found[0], found[0]), prompt)
+
+
+def mark_without_media(request):
+    """The first <Picture N>, <Video N> or <Audio N> of a finished request's prompt that nothing it sends can answer to, or
+    None. Everything sent is counted (a character's pictures, the frames, a video's sound too): a mark is only refused when
+    no way of counting gives it a file."""
+    from .agent import cast_mention
+    sent = collections.Counter(Picture=len(request.get('images') or ()), Video=int(bool(request.get('continue_from'))))
+    for value in (request.get('media') or {}).values():
+        for item in value if isinstance(value, list) else [value]:
+            name = item if isinstance(item, str) else item.get('file') if isinstance(item, dict) else ''
+            picture, sound = (bool(name and kind.search(name)) for kind in (cast_mention.IMAGE, cast_mention.AUDIO))
+            # What another card or a saved work gives has no file name yet: it may be either.
+            sent['Picture'] += picture or not name
+            sent['Audio'] += not picture
+            sent['Video'] += not picture and not sound
+    return next((found[0] for found in re.finditer(r'<(Picture|Video|Audio) (\d+)>', request.get('prompt') or '')
+                 if not 0 < int(found[2]) <= sent[found[1]]), None)
 
 
 def picture_places(table, links, sent, media):
@@ -2140,14 +2200,19 @@ class Runner:
         except Exception:
             return False
 
-    def compiled(self, canvas, cards, scope, document, *, keep_problems=False):
+    def compiled(self, canvas, cards, scope, document, *, keep_problems=False, without_words=None):
         if not isinstance(cards, list) or not cards or not all(isinstance(card, str) for card in cards):
             raise RunError('invalid_cards', 'cards is a list of card or segment ids')
+        if without_words is not None and not (isinstance(without_words, list) and all(isinstance(card, str) for card in without_words)):
+            raise RunError('invalid_cards', 'without_words is a list of card ids', path='/without_words')
+        from . import accel_use
+        from .comfy_bridge import installation_root
         order = expand(document, cards, scope)
         return compile_cards(document, order, canvas=canvas, explicit=cards if scope == 'card' else (),
                              cast_card=self.cast_card, shot_prompt=self.shot_prompt, mac=self.on_mac(),
-                             keep_problems=keep_problems, accepts=accepted_settings(), pictures=self.pictures(document),
-                             one_run=lambda request: one_generation(request, getattr(self.jobs, 'port', None)))
+                             keep_problems=keep_problems, accepts=accepted_settings(), pictures=self.pictures(document), starts=accel_use.card_start(installation_root),
+                             one_run=lambda request: one_generation(request, getattr(self.jobs, 'port', None)),
+                             without_words=frozenset(without_words or ()))
 
     def pictures(self, document):
         """{job ref: input file} of the finished picture jobs the picture cards' sources show (their files are what
@@ -2197,12 +2262,12 @@ class Runner:
         except (OSError, ValueError, TypeError, Image.DecompressionBombError):
             return None
 
-    def plan(self, canvas, cards, scope, *, repeat=None):
+    def plan(self, canvas, cards, scope, *, repeat=None, without_words=None):
         from .agent import spec as specs
         from .agent.routes import plan as plan_request
         count = repeat_count(repeat)
         found = self.store.get(canvas)
-        requests, rows, skipped = self.compiled(canvas, cards, scope, found['document'], keep_problems=True)
+        requests, rows, skipped = self.compiled(canvas, cards, scope, found['document'], keep_problems=True, without_words=without_words)
         # Each card's row stays one row: its times are one run's, the totals count every run (app/API.md, plan).
         repeat_check(found['document'], requests, rows, count)
         table = card_table(found['document'])
@@ -2305,7 +2370,7 @@ class Runner:
             return None
         return seconds if isinstance(seconds, (int, float)) else None
 
-    def run(self, canvas, cards, scope, key, *, base_revision=None, by=None, repeat=None, edit=None, beside=(), shows=None):
+    def run(self, canvas, cards, scope, key, *, base_revision=None, by=None, repeat=None, edit=None, beside=(), shows=None, without_words=None):
         """`shows`: {card: ref}, what the page shows on the cards linked into these; a run that would be made with anything
         else is refused. So is a key already used once what its run is made from has changed since (material_of).
         With `edit`, pictures are changed as it says: each of `cards` in place, but those in `beside` from the photo they
@@ -2315,7 +2380,7 @@ class Runner:
             answer, made = self.answers.get((canvas, key)) or (None, None)
             if answer is None:
                 made = {}
-                answer = self.run_once(canvas, cards, scope, key, base_revision=base_revision, repeat=count, edit=edit, beside=beside, by=by, shows=shows, made=made)
+                answer = self.run_once(canvas, cards, scope, key, base_revision=base_revision, repeat=count, edit=edit, beside=beside, by=by, shows=shows, made=made, without_words=without_words)
                 self.answers[(canvas, key)] = answer, made
                 while len(self.answers) > ANSWERS_KEPT:  # the oldest go first; Jobs and the store still replay them
                     self.answers.pop(next(iter(self.answers)))
@@ -2325,7 +2390,7 @@ class Runner:
         self.tick(only=canvas)
         return answer
 
-    def run_once(self, canvas, cards, scope, key, *, base_revision=None, repeat=1, edit=None, beside=(), by=None, shows=None, made=None):
+    def run_once(self, canvas, cards, scope, key, *, base_revision=None, repeat=1, edit=None, beside=(), by=None, shows=None, made=None, without_words=None):
         """`made`: receives, for each card run, what its run is made from (made_from)."""
         from .agent import spec as specs
         if self.jobs is None:
@@ -2358,7 +2423,7 @@ class Runner:
             seen = edited_in_place(document, sources, edit, lambda ref: self.picture_size(self.pictures(
                 dict(cards={'now': dict(id='now', type='image', ref=ref)})), ref))
         with waiting(ENGLISH_WAIT):
-            requests, rows, skipped = self.compiled(canvas, asked, scope, seen) if asked else ([], [], [])
+            requests, rows, skipped = self.compiled(canvas, asked, scope, seen, without_words=without_words) if asked else ([], [], [])
         skipped = skipped + [dict(card=card, reason='being_made') for card in making]
         forced = self.forced_enhance(document, cards, scope) if edit is None else []
         skipped = [row for row in skipped if row['card'] not in {info['card'] for info in forced}]
@@ -2372,6 +2437,8 @@ class Runner:
             if made is not None:
                 made.update(made_from(canvas, requests))
         infos, enhances = self.rewrites_first(canvas, document, requests, rows, forced)
+        for request in requests:    # last: nothing is added to a request's metadata after this
+            canvas_words.fit(request['metadata'])
         submitted, places = with_rewrites(requests)
         try:
             receipt, replayed = self.jobs.submit_request(dict(jobs=enhances + submitted), client='canvas', key='canvas.' + key)
@@ -2968,6 +3035,13 @@ def register(server=None):
     def cards_scope(body):
         return body.get('cards'), body.get('scope', 'card')
 
+    def shown_there(request, name):
+        """Another device sees the input folder as /view shows it there (request_paths.own_input), and what a canvas
+        uses; FileNotFoundError for any other file."""
+        from .comfy_monitor import from_this_machine
+        if not (from_this_machine(request) or request_paths.own_input(name) or canvases.store.uses('input:%s' % name)):
+            raise FileNotFoundError(name)
+
     posters = asyncio.Semaphore(2)
 
     @routes.get(PREFIX + '/inputs/poster')
@@ -2976,6 +3050,7 @@ def register(server=None):
         from aiohttp import web
         name = request.query.get('name')
         try:
+            await asyncio.to_thread(shown_there, request, name)
             large = request.query.get('edge') == str(PICTURE_LARGE)
             tag = await asyncio.to_thread(objects.input_poster_tag, name, large)
             headers = {'Cache-Control': 'private, no-cache', 'ETag': tag}
@@ -2996,6 +3071,7 @@ def register(server=None):
         from aiohttp import web
         name = request.query.get('name')
         try:
+            await asyncio.to_thread(shown_there, request, name)
             tag = await asyncio.to_thread(objects.input_poster_tag, name)
             headers = {'Cache-Control': 'private, no-cache', 'ETag': tag}
             if request.headers.get('If-None-Match') == tag:
@@ -3013,7 +3089,7 @@ def register(server=None):
         cards, scope = cards_scope(body)
         try:
             return reply(await asyncio.to_thread(runner.plan, request.match_info['id'], cards, scope,
-                                                 repeat=body.get('repeat')))
+                                                 repeat=body.get('repeat'), without_words=body.get('without_words')))
         except RunError as error:
             return failed(error)
 
@@ -3118,7 +3194,8 @@ def register(server=None):
             raise CanvasError('invalid', 'What each linked card shows: {card: its reference}.', path='/shows')
         try:
             return reply(await asyncio.to_thread(runner.run, request.match_info['id'], cards, scope, key, base_revision=base,
-                                                 by=canvases.author(request), repeat=body.get('repeat'), shows=shows))
+                                                 by=canvases.author(request), repeat=body.get('repeat'), shows=shows,
+                                                 without_words=body.get('without_words')))
         except RunError as error:
             return failed(error)
 

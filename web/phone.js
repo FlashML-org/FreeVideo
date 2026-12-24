@@ -1,5 +1,5 @@
 import {chatData, chatPoller, chatDelay, chatReadRequest, emptyChat, chatMerge, chatEntries, newId, messageTooLong} from './chat_data.js';
-import {phoneText, phoneFailure, notConnected, jobGroups, mergePhoneJobs, retryWords, queueWords, remainingWords, mediaPath, saveVideo, applyPhoneChain, phonePartWords, phoneJobKey} from './phone_model.js';
+import {phoneText, phoneFailure, notConnected, jobGroups, mergePhoneJobs, retryWords, queueWords, remainingWords, mediaPath, jobTime, saveVideo, applyPhoneChain, phonePartWords, phoneJobKey} from './phone_model.js';
 import {wordmark} from './wordmark.js';
 import {applyPreviewStyle, previewStyle, hintWanted, markHintSeen, onPreviewStyle} from './preview_style.js';
 import { skin } from './glass/library.js';
@@ -23,7 +23,7 @@ const main = el('main', 'phone-main'), log = el('ol', 'phone-log'); log.setAttri
 let convRows = [], convCurrent = '';
 const chatsButton = button('phone-chats', '', () => openSheet()); chatsButton.setAttribute('aria-label', t('Chats', '对话')); chatsButton.setAttribute('aria-haspopup', 'dialog'); chatsButton.append(icon('M4 4h16v12H9l-5 4V4zM12 7v6M9 10h6'));
 const sheet = el('div', 'phone-sheet'), sheetPanel = el('section', 'phone-sheet-panel'); sheet.hidden = true; sheetPanel.setAttribute('role', 'dialog'); sheetPanel.setAttribute('aria-label', t('Chats', '对话')); sheet.append(sheetPanel);
-const clock = seconds => { const d = new Date(Number(seconds) * 1000); if (!Number.isFinite(d.getTime()) || !seconds) return ''; const now = new Date(); return d.toDateString() === now.toDateString() ? d.toLocaleTimeString(t('en-US', 'zh-CN'), {hour: '2-digit', minute: '2-digit', hour12: false}) : d.toLocaleDateString(t('en-US', 'zh-CN'), {month: 'long', day: 'numeric'}); };
+const clock = value => { const d = new Date(jobTime(value)); if (!jobTime(value)) return ''; const now = new Date(); return d.toDateString() === now.toDateString() ? d.toLocaleTimeString(t('en-US', 'zh-CN'), {hour: '2-digit', minute: '2-digit', hour12: false}) : d.toLocaleDateString(t('en-US', 'zh-CN'), {month: 'long', day: 'numeric'}); };
 function closeSheet() { sheet.hidden = true; chatsButton.setAttribute('aria-expanded', 'false'); chatsButton.focus(); }
 function renderSheet() {
     const fresh = button('phone-sheet-new', t('New chat', '新对话'), async () => { fresh.disabled = true; await newChat(); });
@@ -290,7 +290,7 @@ function renderJobs() {
     for (const job of done.slice(0, limit)) {
         const wide = job.width > job.height; if (!grid || landscape !== wide) { landscape = wide; grid = el('div', 'phone-grid' + (wide ? ' landscape' : '')); generations.append(grid); }
         const card = button('phone-done', '', () => openResult(job)); card.setAttribute('aria-label', job.label || t('View', '查看')); card.dataset.job = job.id;
-        const time = job.finished_at ? new Date(job.finished_at * 1000).toLocaleTimeString(t('en-US', 'zh-CN'), {hour: '2-digit', minute: '2-digit', hour12: false}) : '';
+        const time = jobTime(job.finished_at) ? new Date(jobTime(job.finished_at)).toLocaleTimeString(t('en-US', 'zh-CN'), {hour: '2-digit', minute: '2-digit', hour12: false}) : '';
         card.append(picture(job), el('span', 'phone-caption', [job.seconds > 0 ? `${job.seconds} s` : '', time].filter(Boolean).join(' · '))); grid.append(card);
     }
     if (active) generations.querySelector(`[data-action="${CSS.escape(active)}"]`)?.focus({preventScroll: true});

@@ -175,7 +175,7 @@ def _run(out, caption, frames, seconds, seed, quiet, fps, server, cancelled, roo
             env.pop(resident_process.ENV, None)
         command = processes.module_command(
             'freevideo_engine.music.worker', '--root', image_pack.base(machine['model_root']) / 'music',
-            '--out', out, '--caption', caption, '--seconds', max(MIN_SECONDS, seconds), '--seed', seed,
+            '--out', out, '--seconds', max(MIN_SECONDS, seconds), '--seed', seed,
             '--frames', frames, '--fps', fps, '--quiet', json.dumps([list(span) for span in quiet]),
             '--device', machine.get('device_backend', 'cuda'), *(('--avoid', json.dumps(list(avoid))) if avoid else ()),
             *(('--mode', mode) if mode else ()))
@@ -186,9 +186,14 @@ def _run(out, caption, frames, seconds, seed, quiet, fps, server, cancelled, roo
                 # A video that started while the GPU was being freed gets it first.
                 if ACTIVE.preempted:
                     raise Preempted()
-                process = processes.popen(command, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=errors,
+                process = processes.popen(command, env=env, stdin=subprocess.PIPE, stdout=output, stderr=errors,
                                           pass_fds=(descriptor,), supervise=True, start_new_session=True)
                 ACTIVE.process = process
+            try:        # not on the command line, which every program on this computer can read
+                with process.stdin as words:
+                    words.write((json.dumps(caption) + '\n').encode())
+            except OSError:
+                pass    # it ended already: its result says why
             began, timed_out = time.monotonic(), False
             try:
                 while process.poll() is None:

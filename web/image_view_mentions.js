@@ -136,6 +136,14 @@ export function posePrompt(text, n, words, seed) {
     return `${desc ? desc + close : ''}${who ? who + (who.endsWith('.') ? ' ' : '') : ''}${lead ? lead + '。' : ''}${place ? `场景是${place}。` : ''}${POSE_SKETCH(n)}${words?.arms ? words.arms + '。' : ''}${desc && STYLE_WORDS.test(desc) ? POSE_STYLED : POSE_REAL}`;
 }
 export const brokenMentions = (text, count) => [...text.matchAll(TOKEN)].filter(([, n]) => n === '?' || Number(n) < 1 || Number(n) > count).length;
+// The first mention with no picture behind it: where it stands, and its number (null for "@图?", whose picture was taken out).
+export function brokenMention(text, count) {
+    for (const found of text.matchAll(TOKEN)) {
+        const n = found[1] === '?' ? null : Number(found[1]);
+        if (n === null || n < 1 || n > count) return {start: found.index, end: found.index + found[0].length, number: n};
+    }
+    return null;
+}
 export const hasMentions = text => new RegExp(TOKEN.source, 'u').test(text);
 
 // The marks over the box and the "@" list. pictures(): [{url, label}] in order; onAdd(anchor): the way to add one.

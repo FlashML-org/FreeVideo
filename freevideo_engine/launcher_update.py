@@ -3,6 +3,7 @@
 Executables live in a versioned user cache. The original EXE stays intact and
 forwards to a newer, explicitly approved download on subsequent starts.
 """
+from contextlib import contextmanager
 import errno
 import hashlib
 import logging
@@ -732,6 +733,32 @@ def ask_again(row):
     return time.time() - (row.get('offered_at') or time.time()) > STILL_OFFERED_AGAIN_SECONDS
 
 
+def approved(root):
+    """The version the icon opens, when it came with an update; None for a way back, for none and for a damaged record."""
+    try:
+        receipt = json.loads((io_path(root) / 'updates' / 'active.json').read_text(encoding='utf-8'))
+        if receipt.get('approved') is not True or receipt.get('rollback') is True:
+            return None
+        return manifest(receipt.get('candidate'))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def overtaken(client, row):
+    """The newer version another launcher of this installation has started since `client`'s opened, or None.
+
+    Two can be open when one is stuck (modern_launcher.own_name). The stuck one still holds what it offered before;
+    starting that would point the icon back at the older version. Each version is named once: one that was taken back
+    since does not keep this launcher from the one offered now. A version the person picked (Versions) is left alone."""
+    if 'offered_at' not in row:
+        return None
+    there = approved(client.root)
+    if there is None or there['revision'] == client.approved_before or not newer(there, row['candidate']):
+        return None
+    client.approved_before = there['revision']
+    return there
+
+
 def withdrawn(candidate, token='', *, seconds=STILL_OFFERED_SECONDS):
     """Whether the version seen earlier has been taken back: a source that offered it now offers an older one, and no
     source that answers offers it or a newer one. No answer in `seconds` (no network, a busy service, a file that is
@@ -983,6 +1010,67 @@ def download_fallbacks(candidate, token=''):
     return {'github': (API + '/releases/assets/' + str(candidate['asset']['id']), headers)}
 
 
+def _arriving(root):
+    """The partial files of updates under way, full packages and source updates, with their sizes."""
+    sizes = {}
+    for path in (io_path(root) / 'updates').glob('*/*.partial'):
+        try:
+            sizes[path.parent.name] = path.stat().st_size
+        except OSError:
+            pass
+    return sizes
+
+
+# How long the file another launcher fetches may stay the same size before this one stops waiting for it.
+OTHER_DOWNLOAD_STILL_SECONDS = 120
+
+
+@contextmanager
+def only_download(candidate, root, *, progress=None, cancel=None, poll=.5):
+    """One launcher of an installation at a time fetches an update; the other waits, shows a full package's progress, and then
+    finds the file.
+
+    Both would write the same .partial file, which then fails its check. The lock is beside the updates folder: a
+    version's own folder holds the launcher alone. Where no lock can be made the download goes ahead, as it does when the
+    other one stands still (a program that is paused keeps its lock)."""
+    from .locking import runtime_lock
+    path = io_path(root) / 'update-download.lock'
+    total, whole = candidate['asset']['bytes'], candidate['asset']['sha256']
+    began = moved = time.monotonic()
+    first, seen, lock = None, None, None
+    while lock is None:
+        try:
+            attempt = runtime_lock(path, inherit=False)
+            attempt.__enter__()
+            lock = attempt
+            break
+        except BlockingIOError:
+            pass
+        except OSError:
+            break
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError('Update stopped before activation')
+        now, sizes = time.monotonic(), _arriving(root)
+        if sizes != seen:
+            seen, moved, size = sizes, now, sizes.get(whole)
+            if size is not None:
+                first = size if first is None else first
+                speed = max(size - first, 0) / max(now - began, poll)
+                if progress:
+                    progress(dict(done=min(size, total), total=total, bytes_per_second=speed,
+                                  remaining_seconds=(total - size) / speed if speed > 0 else 0))
+        elif now - moved >= OTHER_DOWNLOAD_STILL_SECONDS:
+            log.warning('Another launcher holds the update download and its file has not grown for %d seconds; going ahead',
+                        now - moved)
+            break
+        time.sleep(poll)
+    try:
+        yield
+    finally:
+        if lock is not None:
+            lock.__exit__(None, None, None)
+
+
 @plain_errors
 def download(candidate, root, token='', *, progress=None, cancel=None, language=None):
     provenance = candidate.get('_update_sources', {})
@@ -1132,11 +1220,12 @@ def _opened_file():
     return str(appimage() or sys.executable)
 
 
-def _brought_later(exe, newer_file):
+def _brought_later(exe, newer_file, root):
     """Whether the opened launcher came here after the newer version did: it was fetched on purpose. The file somebody has
-    been opening all along, to be handed on to the newer version, is older than that and asks nothing."""
+    been opening all along, to be handed on to the newer version, is older than that and asks nothing. Nor does a copy
+    FreeVideo made: the icons' is made during the installation, when an update may be here already."""
     mine, other = _arrived(exe), _arrived(newer_file)
-    return mine is not None and other is not None and mine > other
+    return _by_hand(exe, root) and mine is not None and other is not None and mine > other
 
 
 def _newer_file(root, candidate):
@@ -1179,7 +1268,7 @@ def opened_under_update(root, ask):
             return False
         exe, (base, bundle) = _opened_file(), context
         old, new = base['build'], active['manifest']['build']
-        if not old.get('product_version') or not _brought_later(exe, Path(active['folder']) / 'receipt.json'):
+        if not old.get('product_version') or not _brought_later(exe, Path(active['folder']) / 'receipt.json', root):
             return False
         answer = _ask_older(root, old, new, ask)
         if answer == 'old':
@@ -1193,10 +1282,11 @@ def opened_under_update(root, ask):
 
 def _by_hand(exe, root):
     """Whether this is a launcher file of the person's own (a download), not one of the copies FreeVideo keeps for itself:
-    the icons start the copy in <engine>/launcher/application/<fingerprint>, an update the one below the launcher's folder."""
+    the icons start the copy in <engine>/launcher/application/<fingerprint> (application.noindex on a Mac), an update the
+    one below the launcher's folder."""
     path, home = resolved(exe), resolved(root)
     parts = [part.lower() for part in path.parts]
-    return home not in path.parents and ('launcher', 'application') not in zip(parts, parts[1:])
+    return home not in path.parents and not {('launcher', 'application'), ('launcher', 'application.noindex')} & {*zip(parts, parts[1:])}
 
 
 class _OpenNothing(Exception):
@@ -1281,7 +1371,7 @@ def forward_approved(current, root, ask=None, ask_newer=None):
             return False  # A bad release identity must never recursively launch itself.
         appimage = current.get('packaging') == 'appimage'
         if ask is not None and receipt.get('rollback') is not True and (
-                appimage or _brought_later(_opened_file(), _newer_file(root, candidate))):
+                appimage and _by_hand(_opened_file(), root) or _brought_later(_opened_file(), _newer_file(root, candidate), root)):
             answer = _ask_older(root, current, candidate, ask)
             if answer == 'cancel':
                 return True
@@ -1497,6 +1587,8 @@ class UpdateClient:
                     self.available = candidate
             except (OSError, ValueError, TypeError):
                 pass
+        # What the icon opened when this launcher started (overtaken).
+        self.approved_before = (approved(self.root) or {}).get('revision')
         self.thread = None
         self.cancelled = threading.Event()
         self.retry = None
@@ -1640,11 +1732,12 @@ class UpdateClient:
                     offered_at = time.time()
                     if self.cancelled.is_set():
                         raise InterruptedError('Update stopped before activation')
-                    target = download(selected, self.root, self.token, progress=progress, cancel=self.cancelled, language=self.language)
-                    # An incremental overlay comes back instead of the DMG; only the DMG is mounted.
-                    if self.current.get('packaging') == 'app' and Path(target) == executable_path(self.root, selected):
-                        self.state = dict(self.state, status='downloading', candidate=selected, stage='preparing')
-                        prepare_app(target)
+                    with only_download(selected, self.root, progress=progress, cancel=self.cancelled):
+                        target = download(selected, self.root, self.token, progress=progress, cancel=self.cancelled, language=self.language)
+                        # An incremental overlay comes back instead of the DMG; only the DMG is mounted.
+                        if self.current.get('packaging') == 'app' and Path(target) == executable_path(self.root, selected):
+                            self.state = dict(self.state, status='downloading', candidate=selected, stage='preparing')
+                            prepare_app(target)
                     self.state = dict(status='ready', candidate=selected, **({'offered_at': offered_at} if ask else {}))
                 self.failures = 0
             except Exception as error:

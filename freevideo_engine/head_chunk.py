@@ -87,6 +87,11 @@ def install_head_chunks(transformer, policy, chunk, cpu_outputs=False, projectio
         raise ValueError('Head parallelism must be 1, 2 or 4')
     if parallelism > 1 and (cpu_outputs or grouped_outputs):
         raise ValueError('Parallel head groups require GPU attention outputs')
+    from . import full_attention
+    if full_attention.used(transformer):
+        # Its groups run one after another; a plane grouped in host memory holds what the plain one does.
+        full_attention.install(transformer, policy, chunk, cpu_outputs=cpu_outputs, projection_chunk=projection_chunk)
+        return
     from src.models.hybrid_transform import iter_hybrids
     from src.models.softmax_attention.kernels import _qk_prep
     from src.models.ops.fp8_linear import Fp8Linear, quantize_activation

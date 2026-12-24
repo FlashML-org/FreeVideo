@@ -1,6 +1,8 @@
 """Validate the pinned VDN first/last-frame conditioning contract."""
 import torch
 
+from . import picture_size
+
 
 def first_pass_size(sampling):
     """What the encoder needs to encode a keyframe for the smaller first pass too, or None without one."""
@@ -17,7 +19,7 @@ def first_pass_picture(picture, size):
     left, top = size['left'], size['top']
     if left or top:
         picture = np.pad(picture, ((top, top), (left, left), (0, 0)), mode='edge')
-    return np.array(Image.fromarray(picture).resize((size['width'], size['height']), Image.Resampling.LANCZOS))
+    return np.array(picture_size.resize(Image.fromarray(picture), (size['width'], size['height']), Image.Resampling.LANCZOS))
 
 
 def used_pictures(encoded, conditions, canvas):

@@ -1,21 +1,17 @@
 name: Installation and launchers
-# Pull requests run the installation checks. The launchers are built and published only when this
-# workflow is run with "release" checked: main becomes the stable release vX.Y.Z and users get an
-# update notice; Windows signing then waits for the release environment. A merge to main builds nothing.
-# A release can also go in two runs, so that what users get is the file that was tested: "stage" builds and
-# signs the launchers and keeps them (and their SHA-256 list) for 7 days without publishing anything; the
-# release checks test those files; then "promote_run" (that run's ID) with "expected_sha256" (the tested
-# files) publishes the same files from that run, rebuilding nothing, and stops if any byte differs.
+# Pull requests run the installation checks; a merge to main builds nothing. A stable release vX.Y.Z of main takes
+# three runs of this workflow, so that what users get is the file that was tested, and tried from its real addresses:
+# 1. "stage" builds and signs the launchers (signing waits for the release environment) and keeps them, with their
+#    SHA-256 list, for 7 days; nothing is published. The release checks test those files.
+# 2. "promote_run" (that run's ID) with "expected_sha256" (the tested files) publishes the same files, rebuilding
+#    nothing, and stops if any byte differs. The release is public, and no launcher offers it yet.
+# 3. The same inputs with "offer" checked make it the latest release, and launchers show the update notice.
 on:
   pull_request:
     paths-ignore:
       - '**/*.md'
   workflow_dispatch:
     inputs:
-      release:
-        description: 'Publish main as the stable release vX.Y.Z named in release_notes.json; users get an update notice'
-        type: boolean
-        default: false
       defender_baseline:
         description: 'Also diagnose the currently published package before rebuilding'
         type: boolean
@@ -32,11 +28,15 @@ on:
         description: 'With promote_run: the tested files, one "<sha256>  <file name>" line each; any other bytes stop the release'
         type: string
         default: ''
+      offer:
+        description: 'With promote_run, once that release is public and an update to it was tried: make it Latest, so that launchers offer it'
+        type: boolean
+        default: false
 permissions:
   contents: read
 # Stable runs have their own group: a later merge must not replace a pending release.
 concurrency:
-  group: freevideo-public-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && (inputs.release || inputs.stage || inputs.promote_run != '') && 'stable' || 'build' }}
+  group: freevideo-public-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && (inputs.stage || inputs.promote_run != '') && 'stable' || 'build' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   installation:
@@ -68,22 +68,22 @@ jobs:
       - name: Check that one kind of release run was asked for
         if: github.event_name == 'workflow_dispatch'
         env:
-          RELEASE: ${{ inputs.release }}
           STAGE: ${{ inputs.stage }}
           PROMOTE: ${{ inputs.promote_run }}
           EXPECTED: ${{ inputs.expected_sha256 }}
+          OFFER: ${{ inputs.offer }}
         run: |
           kinds=0
-          [ "$RELEASE" = true ] && kinds=$((kinds + 1))
           [ "$STAGE" = true ] && kinds=$((kinds + 1))
           [ -n "$PROMOTE" ] && kinds=$((kinds + 1))
-          if [ "$kinds" -gt 1 ]; then echo "::error::Choose one of release, stage and promote_run."; exit 1; fi
+          if [ "$kinds" -gt 1 ]; then echo "::error::Choose either stage or promote_run."; exit 1; fi
           if [ -n "$PROMOTE" ] && { ! [[ "$PROMOTE" =~ ^[0-9]+$ ]] || [ -z "$EXPECTED" ]; }; then
             echo "::error::promote_run is a run ID and needs expected_sha256 (the tested files)."; exit 1
           fi
+          if [ "$OFFER" = true ] && [ -z "$PROMOTE" ]; then echo "::error::offer goes with promote_run."; exit 1; fi
       # Fail a stable run before anyone is asked to approve signing.
       - name: Check that this version is not released yet
-        if: github.event_name == 'workflow_dispatch' && (inputs.release || inputs.stage || inputs.promote_run != '')
+        if: github.event_name == 'workflow_dispatch' && (inputs.stage || (inputs.promote_run != '' && !inputs.offer))
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -95,7 +95,7 @@ jobs:
           echo "Publishing v$version"
   windows:
     # Built only for a release; pull requests run the installation checks only.
-    if: github.event_name == 'workflow_dispatch' && (inputs.release || inputs.stage)
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
     needs: [installation]
     runs-on: windows-2025
     timeout-minutes: 60
@@ -103,7 +103,7 @@ jobs:
       contents: read
       id-token: write
     # Only stable releases are signed. They use the release environment, whose reviewers decide who can mint the OIDC token Azure trusts for signing.
-    environment: ${{ github.event_name == 'workflow_dispatch' && (inputs.release || inputs.stage) && github.repository == 'FlashML-org/FreeVideo' && 'release' || '' }}
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.stage && github.repository == 'FlashML-org/FreeVideo' && 'release' || '' }}
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -133,7 +133,7 @@ jobs:
           # new final bytes must pass the mandatory protection gate below.
           exit 0
       - name: Azure login (OIDC)
-        if: github.event_name == 'workflow_dispatch' && (inputs.release || inputs.stage) && github.repository == 'FlashML-org/FreeVideo'
+        if: github.event_name == 'workflow_dispatch' && inputs.stage && github.repository == 'FlashML-org/FreeVideo'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -141,13 +141,13 @@ jobs:
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       # The GitHub OIDC assertion behind the login expires after 5 minutes (azure-cli#29063). A signing token fetched now is cached by az for the whole job.
       - name: Fetch the signing token
-        if: github.event_name == 'workflow_dispatch' && (inputs.release || inputs.stage) && github.repository == 'FlashML-org/FreeVideo'
+        if: github.event_name == 'workflow_dispatch' && inputs.stage && github.repository == 'FlashML-org/FreeVideo'
         run: |
           az account get-access-token --scope https://codesigning.azure.net/.default --output none
           if ($LASTEXITCODE -ne 0) { throw 'Could not get a codesigning.azure.net token' }
       # The launcher runs these scripts from its unpacked tree, where the executable's signature does not cover them. Sign the checkout's copies before the build bundles them.
       - name: Sign bundled PowerShell scripts
-        if: github.event_name == 'workflow_dispatch' && (inputs.release || inputs.stage) && github.repository == 'FlashML-org/FreeVideo'
+        if: github.event_name == 'workflow_dispatch' && inputs.stage && github.repository == 'FlashML-org/FreeVideo'
         uses: azure/trusted-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: https://eus.codesigning.azure.net/
@@ -168,7 +168,7 @@ jobs:
           python scripts/build_windows.py --out build/windows-exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Sign Windows launchers
-        if: github.event_name == 'workflow_dispatch' && (inputs.release || inputs.stage) && github.repository == 'FlashML-org/FreeVideo'
+        if: github.event_name == 'workflow_dispatch' && inputs.stage && github.repository == 'FlashML-org/FreeVideo'
         uses: azure/trusted-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: https://eus.codesigning.azure.net/
@@ -182,7 +182,7 @@ jobs:
           timestamp-digest: SHA256
       # Check the copies that ship: the folder layout exposes every bundled script on disk, and the one-file launcher is built from the same inputs.
       - name: Verify signatures and rebuild the folder ZIP around the signed launcher
-        if: github.event_name == 'workflow_dispatch' && (inputs.release || inputs.stage) && github.repository == 'FlashML-org/FreeVideo'
+        if: github.event_name == 'workflow_dispatch' && inputs.stage && github.repository == 'FlashML-org/FreeVideo'
         shell: pwsh
         run: |
           $scripts = @(Get-ChildItem build/windows-folder/dist -Recurse -Filter *.ps1 | ForEach-Object FullName)
@@ -527,7 +527,6 @@ jobs:
               main()
           TWOINSTALLS
           python -B "$RUNNER_TEMP/twoinstalls.py" "$PWD" "$RUNNER_TEMP/two"
-
   windows-packages:
     # A stage run's check on Windows: setup's own uv takes the package this release ships already built and builds nothing.
     # Without a graphics card or models; a few small packages are downloaded.
@@ -594,7 +593,6 @@ jobs:
           '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'packages.py') -Encoding utf8
           python -B (Join-Path $env:RUNNER_TEMP 'packages.py') $env:GITHUB_WORKSPACE (Join-Path $env:RUNNER_TEMP 'packages')
           exit $LASTEXITCODE
-
   windows-video-join:
     # A stage run's check on Windows: videos of other shapes join into one, with the versions setup installs there. Its
     # result is read before the release is promoted; it does not stop the stage.
@@ -613,7 +611,6 @@ jobs:
         with:
           python-version: '3.12'
       - name: Tall, wide, square and phone videos in one
-        continue-on-error: true
         shell: pwsh
         run: |
           @'
@@ -736,7 +733,6 @@ jobs:
           if ($LASTEXITCODE -eq 0) { python -B (Join-Path $env:RUNNER_TEMP 'join.py') $PWD (Join-Path $env:RUNNER_TEMP 'join') }
           if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The video-join check failed on Windows; read it before promoting.' }
           exit $LASTEXITCODE
-
   windows-code-folders:
     # A stage run's check on Windows: the code folders of official launchers and of this run's, whole and holding two
     # versions, as this run's launcher takes them. It is read before the release is promoted; it does not stop the stage.
@@ -760,7 +756,6 @@ jobs:
           name: windows-launcher
           path: new
       - name: Whole and mixed code folders
-        continue-on-error: true
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -768,7 +763,7 @@ jobs:
           @'
           """Release check: which installed code folders this launcher takes as whole, and which as holding two versions.
 
-              python folders.py <work folder> <new FreeVideo.exe> <0.6.29 FreeVideo.exe> <0.7.3 FreeVideo.exe> <0.7.4 FreeVideo.exe> <0.7.5 FreeVideo.exe> <0.7.6 FreeVideo.exe> <0.7.7 FreeVideo.exe>
+              python folders.py <work folder> <new FreeVideo.exe> <0.6.29 FreeVideo.exe> <0.7.3 FreeVideo.exe> <0.7.4 FreeVideo.exe> <0.7.5 FreeVideo.exe> <0.7.6 FreeVideo.exe> <0.7.7 FreeVideo.exe> <0.7.8 FreeVideo.exe>
 
           Each launcher's own code writes its folder, as at an installation. A whole folder taken for a damaged one would be
           installed again at every start; a mixed one taken for whole does not start.
@@ -818,7 +813,7 @@ jobs:
           def main():
               work = Path(sys.argv[1]).resolve() / 'Free Video \u4e2d\u6587 (1)'
               os.environ.update(FREEVIDEO_LAUNCHER_HOME=str(work / 'launcher-home'))
-              new, *earlier = [unpack(Path(p).resolve(), work / name) for name, p in zip(('new', '0.6.29', '0.7.3', '0.7.4', '0.7.5', '0.7.6', '0.7.7'), sys.argv[2:9])]
+              new, *earlier = [unpack(Path(p).resolve(), work / name) for name, p in zip(('new', '0.6.29', '0.7.3', '0.7.4', '0.7.5', '0.7.6', '0.7.7', '0.7.8'), sys.argv[2:10])]
               sys.path.insert(0, str(new))
               from freevideo_engine import installed_files
               from freevideo_engine.desktop_runtime import compare_source, own_code_broken, source_damaged
@@ -830,7 +825,7 @@ jobs:
               deep = deploy(new, work / ('long ' * 24).strip() / 'engine')
               check('also below a long path (%d characters)' % len(str(deep)), not source_damaged(deep) and not source_damaged(deep, ours), deep)
               folders = {}
-              for name, bundle in zip(('0.6.29', '0.7.3', '0.7.4', '0.7.5', '0.7.6', '0.7.7'), earlier):
+              for name, bundle in zip(('0.6.29', '0.7.3', '0.7.4', '0.7.5', '0.7.6', '0.7.7', '0.7.8'), earlier):
                   folders[name] = folder = deploy(bundle, work / ('engine ' + name))
                   check('the folder %s wrote is whole, and other code than ours' % name,
                         not source_damaged(folder) and not source_damaged(folder, ours) and compare_source(ours, folder) is False, folder)
@@ -866,7 +861,7 @@ jobs:
               check('an offline installation of 0.6.29 gets this code before it starts', first(folders['0.6.29']) is True)
               check('a mixed one too', first(halfway) is True)
               check('one that has it starts as it is, not again and again', not first(again) and not first(ours))
-              for name in ('0.7.3', '0.7.4', '0.7.5', '0.7.6', '0.7.7'):
+              for name in ('0.7.3', '0.7.4', '0.7.5', '0.7.6', '0.7.7', '0.7.8'):
                   check('one of %s starts as it is' % name, not first(folders[name]) and installed_files.runs_alone(folders[name]))
               print('%d failed' % len(failed), flush=True)
               sys.exit(1 if failed else 0)
@@ -875,15 +870,14 @@ jobs:
           if __name__ == '__main__':
               main()
           '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'folders.py') -Encoding utf8
-          foreach ($tag in 'v0.6.29', 'v0.7.3', 'v0.7.4', 'v0.7.5', 'v0.7.6', 'v0.7.7') {
+          foreach ($tag in 'v0.6.29', 'v0.7.3', 'v0.7.4', 'v0.7.5', 'v0.7.6', 'v0.7.7', 'v0.7.8') {
             gh release download $tag -R FlashML-org/FreeVideo -p FreeVideo.exe -D (Join-Path $env:RUNNER_TEMP $tag)
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
-          python -B (Join-Path $env:RUNNER_TEMP 'folders.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe (Join-Path $env:RUNNER_TEMP 'v0.6.29/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.3/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.4/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.5/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.6/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.7/FreeVideo.exe')
+          python -B (Join-Path $env:RUNNER_TEMP 'folders.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe (Join-Path $env:RUNNER_TEMP 'v0.6.29/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.3/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.4/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.5/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.6/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.7/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.8/FreeVideo.exe')
           if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The code-folder check failed on Windows; read it before promoting.' }
           exit $LASTEXITCODE
-
   windows-own-cache:
     # A stage run's check on Windows: another program's compiler settings on this account do not reach FreeVideo, and its
     # folder of compiled kernels can be renewed under a long path. No graphics card. It does not stop the stage.
@@ -910,7 +904,6 @@ jobs:
           python -m pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
           exit $LASTEXITCODE
       - name: Compiled kernels stay in FreeVideo's own folder
-        continue-on-error: true
         shell: pwsh
         run: |
           @'
@@ -1091,7 +1084,6 @@ jobs:
           $env:FV_SOURCE = $env:GITHUB_WORKSPACE
           python -B (Join-Path $env:RUNNER_TEMP 'own_cache_check.py') -v
           exit $LASTEXITCODE
-
   windows-launcher-two:
     # A stage run's check on Windows: pressing Launch again keeps a running FreeVideo open with its Stop key, and the files folder
     # the launcher recorded stays the one in use. Its result is read before the release is promoted.
@@ -1296,7 +1288,6 @@ jobs:
           python -B (Join-Path $env:RUNNER_TEMP 'launcher_two_check.py') -v
           if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The launcher check failed on Windows; read it before promoting.' }
           exit $LASTEXITCODE
-
   windows-one-service:
     # A stage run's check on Windows: one installation has one page service, and another one is closed only when it has
     # nothing to do. Its result is read before the release is promoted.
@@ -1323,7 +1314,6 @@ jobs:
           exit $LASTEXITCODE
       - name: One page service for one installation
         if: always()
-        continue-on-error: true
         shell: pwsh
         run: |
           @'
@@ -1753,7 +1743,6 @@ jobs:
           exit $LASTEXITCODE
       - name: Another FreeVideo is closed only when it has nothing to do
         if: always()
-        continue-on-error: true
         shell: pwsh
         run: |
           @'
@@ -2000,7 +1989,6 @@ jobs:
           $env:FV_SOURCE = $env:GITHUB_WORKSPACE; $env:PYTHONPATH = $env:GITHUB_WORKSPACE
           python -B (Join-Path $env:RUNNER_TEMP 'other_service_check.py') -v
           exit $LASTEXITCODE
-
   windows-performance-slider:
     # A stage run's check on Windows: a video keeps one CPU thread count, and the process priority follows the Performance
     # slider. No graphics card. Its result is read before the release is promoted; it does not stop the stage.
@@ -2027,7 +2015,6 @@ jobs:
           python -m pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
           exit $LASTEXITCODE
       - name: The Performance slider in a real process
-        continue-on-error: true
         shell: pwsh
         run: |
           @'
@@ -2115,7 +2102,6 @@ jobs:
           $env:FV_SOURCE = $env:GITHUB_WORKSPACE
           python -B (Join-Path $env:RUNNER_TEMP 'slider_check.py') -v
           exit $LASTEXITCODE
-
   windows-retained-attempt:
     # A stage run's check on Windows: a video tried again goes on while the stopped attempt's log is still open in another process.
     # No graphics card. Its result is read before the release is promoted.
@@ -2788,7 +2774,6 @@ jobs:
           python -B -m unittest discover -v -s $folder
           if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The retry check failed on Windows; read it before promoting.' }
           exit $LASTEXITCODE
-
   windows-folder-owner:
     # A stage run's check on Windows: this run's launcher downloads and checks the model code on an exFAT drive and in
     # folders other accounts own, starts a worker that another program put threads in, and asks Windows to stay awake.
@@ -2813,7 +2798,6 @@ jobs:
           name: windows-launcher
           path: new
       - name: The model code in folders of other owners
-        continue-on-error: true
         timeout-minutes: 10
         shell: pwsh
         env:
@@ -2940,7 +2924,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: A worker that holds threads of another program
-        continue-on-error: true
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           @'
@@ -3020,7 +3004,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Windows lists the request to stay awake
-        continue-on-error: true
+        if: ${{ !cancelled() }}
         timeout-minutes: 5
         shell: pwsh
         run: |
@@ -3101,7 +3085,6 @@ jobs:
           python -B (Join-Path $env:RUNNER_TEMP 'awake.py') (Join-Path $env:RUNNER_TEMP 'fv')
           if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The stay-awake check failed on Windows; read it before promoting.' }
           exit $LASTEXITCODE
-
   windows-offline-first:
     # A stage run's check on Windows: the published environment package alone makes a first offline installation that starts
     # without a video model and keeps one added later. It is read before the release is promoted; it does not stop the stage.
@@ -3110,16 +3093,49 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 45
     permissions:
-      contents: read
+      contents: write   # a draft can be read only with it; one step below is given the token, and nothing is written
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
       # The environment package of this release (its size and SHA-256 as in the offline packages' list).
-      PACKAGE: https://modelscope.cn/models/BowenXue/FreeVideo-releases/resolve/master/offline/FreeVideo-%E8%BF%90%E8%A1%8C%E7%8E%AF%E5%A2%83.zip
-      PACKAGE_BYTES: '2339943913'
-      PACKAGE_SHA256: 10beaf70f6ed71b387a8b6fc81bb2f736457951d2092fc141159866bb4d13c21
+      PACKAGE_BYTES: '2263226126'
+      PACKAGE_SHA256: 4f7eaf346f41586a68317f8c0de79c2d38a87acc914a32c391f1f53383210515
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the environment package
+        timeout-minutes: 20
+        shell: pwsh
+        env:
+          DRAFT_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = Join-Path $env:RUNNER_TEMP 'environment-package.zip'
+          $parts = @()
+          foreach ($asset in '935495168', '935468531') {
+            $part = Join-Path $env:RUNNER_TEMP ('environment-part-' + $asset)
+            'header = "Authorization: Bearer ' + $env:DRAFT_TOKEN + '"' | curl.exe -q --config - --fail --silent --show-error --location --proto '=https' `
+              --retry 5 --retry-all-errors --connect-timeout 30 --speed-limit 10000 --speed-time 60 --header 'Accept: application/octet-stream' `
+              --output $part ('https://api.github.com/repos/${{ github.repository }}/releases/assets/' + $asset)
+            if ($LASTEXITCODE) { Write-Output "::error::part $asset was not fetched (curl $LASTEXITCODE)"; exit 1 }
+            $parts += $part
+          }
+          Move-Item $parts[0] $package
+          $whole, $rest = [IO.File]::Open($package, 'Append'), [IO.File]::OpenRead($parts[1])
+          try { $rest.CopyTo($whole, 4MB) } finally { $rest.Dispose(); $whole.Dispose() }
+          Remove-Item $parts[1]
+          $bytes, $sha = (Get-Item $package).Length, (Get-FileHash $package -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Output "$bytes bytes, sha256 $sha"
+          if ("$bytes" -cne $env:PACKAGE_BYTES -or $sha -cne $env:PACKAGE_SHA256) { Write-Output '::error::this is not the package of this release'; exit 1 }
+      - name: No token is left for the steps that follow
+        shell: pwsh
+        run: |
+          $left = @(Get-ChildItem env: | Where-Object { $_.Name -match 'TOKEN' -or $_.Value -match 'gh[opsur]_[A-Za-z0-9]{10}|github_pat_' } | ForEach-Object Name)
+          $left += @(git config --show-origin --get-regexp 'extraheader|includeif' | ForEach-Object { 'git configuration' })
+          Write-Output ('left: ' + ($left -join ', '))
+          if ($left) { exit 1 }
+          exit 0
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
@@ -3129,7 +3145,6 @@ jobs:
           name: windows-launcher
           path: new
       - name: The environment package alone
-        continue-on-error: true
         timeout-minutes: 40
         shell: pwsh
         run: |
@@ -3332,20 +3347,21 @@ jobs:
               sys.exit(1 if failed else 0)
           '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'offline_first.py') -Encoding utf8
           $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
-          python -B (Join-Path $env:RUNNER_TEMP 'offline_first.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe $env:PACKAGE $env:PACKAGE_BYTES $env:PACKAGE_SHA256
+          python -B (Join-Path $env:RUNNER_TEMP 'offline_first.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe (Join-Path $env:RUNNER_TEMP 'environment-package.zip')
           if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The offline first installation check failed on Windows; read it before promoting.' }
           exit $LASTEXITCODE
 
       - name: What the installation holds
         if: ${{ !cancelled() }}
-        continue-on-error: true
         timeout-minutes: 5
         shell: pwsh
         run: |
           foreach ($folder in Get-ChildItem -Directory (Join-Path $env:RUNNER_TEMP 'fv')) {
             Write-Output ('== ' + $folder.Name)
             python -I .github/checks/big_files.py $folder.FullName
+            if ($LASTEXITCODE) { Write-Output 'not listed' }
           }
+          exit 0
   windows-update:
     # A stage run's check on Windows: earlier official launchers update to the launcher of this run by their own update
     # code, open it, and the works and settings stay. The release feed is this runner itself, under a throwaway
@@ -3360,7 +3376,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        from: [v0.6.17, v0.6.18, v0.7.3, v0.7.4, v0.7.5, v0.7.6, v0.7.7]
+        from: [v0.6.17, v0.6.18, v0.7.3, v0.7.4, v0.7.5, v0.7.6, v0.7.7, v0.7.8]
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -3643,8 +3659,7 @@ jobs:
           exit $LASTEXITCODE
       - name: The small update, made here, in place of the whole launcher
         # Decides only whether the small update is offered (read its log before that); the stage goes on without it.
-        if: matrix.from == 'v0.7.7' && !cancelled()
-        continue-on-error: true
+        if: matrix.from == 'v0.7.8' && !cancelled()
         shell: pwsh
         timeout-minutes: 8
         run: |
@@ -3770,8 +3785,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The small update failed its check on Windows; do not offer it.' }
           exit $LASTEXITCODE
       - name: The desktop icon opens and names the new launcher
+        if: ${{ !cancelled() }}
         # Its log is read before the release; the stage goes on without it.
-        continue-on-error: true
         shell: pwsh
         timeout-minutes: 8
         run: |
@@ -3926,7 +3941,6 @@ jobs:
             ${{ runner.temp }}/up/logs
             ${{ runner.temp }}/up/opened *
           retention-days: 7
-
   macos-older-app:
     # Opening an earlier version again on a Mac loses nothing. Its log is read before the release.
     if: github.event_name == 'workflow_dispatch' && inputs.stage
@@ -4325,7 +4339,7 @@ jobs:
             mkdir -p "$RUNNER_TEMP/rel/$2"
             for name in FreeVideo-Mac-arm64.dmg update-macos.json; do curl -fsSL --retry 3 -o "$RUNNER_TEMP/rel/$2/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$1/$name"; done
           }
-          fetch v0.7.7 v0.7.7
+          fetch v0.7.8 v0.7.8
           cat > "$RUNNER_TEMP/check/back_check.py" <<'EOF'
           """Going back to the previous version, with the packages themselves (Windows and Linux).
 
@@ -4711,7 +4725,7 @@ jobs:
               sys.exit(main())
           EOF
           python -B "$RUNNER_TEMP/check/back_check.py" describe new/FreeVideo-Mac-arm64.dmg new/launcher-build.json "$RUNNER_TEMP/rel/new"
-          python -B "$RUNNER_TEMP/check/older_app.py" "$RUNNER_TEMP/older" "$RUNNER_TEMP/rel/v0.7.7" "$RUNNER_TEMP/rel/new"
+          python -B "$RUNNER_TEMP/check/older_app.py" "$RUNNER_TEMP/older" "$RUNNER_TEMP/rel/v0.7.8" "$RUNNER_TEMP/rel/new"
   windows-back-to-previous:
     # Going back to the previous version with the real launchers and icons. Its log is read before the release: anything but VERDICT: PASS is red.
     if: github.event_name == 'workflow_dispatch' && inputs.stage
@@ -4764,9 +4778,9 @@ jobs:
           python -B .github/checks/back_check.py describe $exe $build $rel/new
           if ($LASTEXITCODE) { throw 'the new package was not described' }
           $versions = switch ($env:CASE) {
-            { $_ -in 'small', 'gone' } { 'v0.7.6', 'v0.7.7' }
+            { $_ -in 'small', 'gone' } { 'v0.7.7', 'v0.7.8' }
             'old' { , 'v0.6.18' }
-            default { , 'v0.7.7' }
+            default { , 'v0.7.8' }
           }
           foreach ($v in $versions) { fetch $v }
           $folders = @($versions | ForEach-Object { "$rel/$_" }) + "$rel/new"
@@ -4812,7 +4826,7 @@ jobs:
           path: new
       - name: Back, opened twice, and forward again
         run: |
-          versions=(v0.7.7); if [ "$CASE" = fetched ]; then versions=(v0.7.6 v0.7.7); fi
+          versions=(v0.7.8); if [ "$CASE" = fetched ]; then versions=(v0.7.7 v0.7.8); fi
           folders=()
           for v in "${versions[@]}"; do
             mkdir -p "$RUNNER_TEMP/rel/$v"; folders+=("$RUNNER_TEMP/rel/$v")
@@ -4871,15 +4885,15 @@ jobs:
           $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
           python -B .github/checks/back_check.py describe $exe $build $rel/new
           if ($LASTEXITCODE) { throw 'the new package was not described' }
-          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.7.7.zip"
+          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.7.8.zip"
           if ($LASTEXITCODE) { throw 'the source was not downloaded' }
           Expand-Archive "$env:RUNNER_TEMP/source.zip" "$env:RUNNER_TEMP/source"
           $source = (Get-ChildItem "$env:RUNNER_TEMP/source" -Directory | Select-Object -First 1).FullName
-          fetch 'v0.7.7'
-          python -B .github/checks/source_layout_check.py $env:CASE $env:RUNNER_TEMP/walk $source "$rel/v0.7.7" "$rel/new"
+          fetch 'v0.7.8'
+          python -B .github/checks/source_layout_check.py $env:CASE $env:RUNNER_TEMP/walk $source "$rel/v0.7.8" "$rel/new"
           exit $LASTEXITCODE
   windows-after-stuck:
-    # The earlier launcher does not answer and is ended; the new file opened by hand takes over. Its log is read before the release: anything but VERDICT: PASS is red.
+    # The earlier launcher does not answer; the new file opened by hand takes over. Its log is read before the release: anything but VERDICT: PASS is red.
     if: github.event_name == 'workflow_dispatch' && inputs.stage
     needs: [installation, windows]
     runs-on: windows-2025
@@ -4890,7 +4904,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [ended]
+        case: [ended, beside]
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -4929,8 +4943,57 @@ jobs:
           $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
           python -B .github/checks/back_check.py describe $exe $build $rel/new
           if ($LASTEXITCODE) { throw 'the new package was not described' }
-          fetch 'v0.7.7'
-          python -B .github/checks/stuck_check.py $env:CASE $env:RUNNER_TEMP/walk "$rel/v0.7.7" "$rel/new"
+          fetch 'v0.7.8'
+          python -B .github/checks/stuck_check.py $env:CASE $env:RUNNER_TEMP/walk "$rel/v0.7.8" "$rel/new"
+          exit $LASTEXITCODE
+  windows-package-updates:
+    # The packages of the engine follow the new version. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [plain, deep, held, killed, failed]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: The new version replaces them
+        shell: pwsh
+        run: |
+          python -m pip install uv
+          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.7.8.zip"
+          if ($LASTEXITCODE) { throw 'the source was not downloaded' }
+          Expand-Archive "$env:RUNNER_TEMP/source.zip" "$env:RUNNER_TEMP/source"
+          $source = (Get-ChildItem "$env:RUNNER_TEMP/source" -Directory | Select-Object -First 1).FullName
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          python -B -c "import sys; sys.path.insert(0, '.github/checks'); from pathlib import Path; from back_check import unpack; unpack(sys.argv[1], Path(sys.argv[2]))" $exe $env:RUNNER_TEMP/bundle
+          if ($LASTEXITCODE) { throw 'the source of the new version was not read' }
+          python -B .github/checks/packages_check.py $source $env:RUNNER_TEMP/bundle/engine-source $env:RUNNER_TEMP/walk (Get-Command uv).Source $env:CASE
           exit $LASTEXITCODE
   windows-cannot-reach:
     # What the launcher makes of an address of this computer that can not be reached. Its log is read before the release: anything but VERDICT: PASS is red.
@@ -5063,6 +5126,179 @@ jobs:
           if ($LASTEXITCODE) { throw 'the source of the new version was not read' }
           python -B .github/checks/windows_shared_file_check.py $env:RUNNER_TEMP/bundle/engine-source $env:RUNNER_TEMP/shared
           exit $LASTEXITCODE
+  windows-held-file:
+    # Works are deleted, and what earlier ones left is cleared, while another program has a file open. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [works]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: Refused while it stays open, deleted once it is closed
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          python -B -c "import sys; sys.path.insert(0, '.github/checks'); from pathlib import Path; from back_check import unpack; unpack(sys.argv[1], Path(sys.argv[2]))" $exe $env:RUNNER_TEMP/bundle
+          if ($LASTEXITCODE) { throw 'the source of the new version was not read' }
+          python -B .github/checks/unit_check.py $env:RUNNER_TEMP/bundle/engine-source test_held_works
+          $works = $LASTEXITCODE
+          python -B .github/checks/unit_check.py $env:RUNNER_TEMP/bundle/engine-source test_held_inputs
+          exit ($works -bor $LASTEXITCODE)
+  windows-two-launchers:
+    # Two launchers are open: an update is fetched once, and the icon never goes back to an older version. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [both]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: Both press update, one is ended, one answers again
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          python -B -c "import sys; sys.path.insert(0, '.github/checks'); from pathlib import Path; from back_check import unpack; unpack(sys.argv[1], Path(sys.argv[2]))" $exe $env:RUNNER_TEMP/bundle
+          if ($LASTEXITCODE) { throw 'the source of the new version was not read' }
+          python -B .github/checks/unit_check.py $env:RUNNER_TEMP/bundle/engine-source test_two_launchers
+          exit $LASTEXITCODE
+  windows-denied-loopback:
+    # The launcher may connect to no address of this computer, and FreeVideo opens all the same. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [both]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: Refused by the system, open all the same
+        shell: pwsh
+        run: |
+          $env:FV_SOURCE = $env:GITHUB_WORKSPACE
+          python -B .github/checks/unit_check.py $env:GITHUB_WORKSPACE test_denied_loopback
+          exit $LASTEXITCODE
+  windows-deep-download:
+    # A model file whose folder is too deep for curl is written where it belongs. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [both]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: Cut short and gone on with, and without a short name
+        shell: pwsh
+        run: |
+          python -B .github/checks/unit_check.py $env:GITHUB_WORKSPACE test_deep_download
+          exit $LASTEXITCODE
   windows-model-folders:
     # The folders of an image model are made by its download. Its log is read before the release: anything but VERDICT: PASS is red.
     if: github.event_name == 'workflow_dispatch' && inputs.stage
@@ -5102,10 +5338,333 @@ jobs:
       - name: A new, a moved and an emptied model folder
         shell: pwsh
         run: |
+          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' LongPathsEnabled 0 -Type DWord   # as on most computers
+          python -I .github/checks/deep_refused.py $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { exit 1 }
           python -B .github/checks/unit_check.py $env:GITHUB_WORKSPACE test_image_pack_folders
           exit $LASTEXITCODE
+  windows-curl-repair:
+    # No curl of the computer starts and curl.se cannot be reached: a copy is made ready and works. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [repair]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: A copy from the other address
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          python -B -c "import sys; sys.path.insert(0, '.github/checks'); from pathlib import Path; from back_check import unpack; unpack(sys.argv[1], Path(sys.argv[2]))" $exe $env:RUNNER_TEMP/bundle
+          if ($LASTEXITCODE) { throw 'the source of the new version was not read' }
+          python -B .github/checks/unit_check.py $env:RUNNER_TEMP/bundle/engine-source test_curl_repaired
+          exit $LASTEXITCODE
+  windows-cache-copy:
+    # The package cache is a second copy on a drive without hard links, and shares its files on one with them. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [drives]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: An exFAT drive and the usual one
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          python -B -c "import sys; sys.path.insert(0, '.github/checks'); from pathlib import Path; from back_check import unpack; unpack(sys.argv[1], Path(sys.argv[2]))" $exe $env:RUNNER_TEMP/bundle
+          if ($LASTEXITCODE) { throw 'the source of the new version was not read' }
+          $versions = Get-Content (Join-Path $env:RUNNER_TEMP 'bundle/engine-source/freevideo_engine/bootstrap_versions.json') -Raw | ConvertFrom-Json
+          python -m pip install --quiet ('uv==' + $versions.uv.version)
+          if ($LASTEXITCODE) { throw 'uv was not installed' }
+          $disk = Join-Path $env:RUNNER_TEMP 'exfat.vhdx'
+          @("create vdisk file=`"$disk`" maximum=2048 type=expandable", "select vdisk file=`"$disk`"", 'attach vdisk',
+            'create partition primary', 'format fs=exfat quick label=FV', 'assign letter=X') | Set-Content (Join-Path $env:RUNNER_TEMP 'disk.txt') -Encoding ascii
+          diskpart /s (Join-Path $env:RUNNER_TEMP 'disk.txt')
+          if ((Get-Volume X).FileSystem -ne 'exFAT') { Write-Host 'VERDICT: CANNOT TELL (no exFAT drive could be made)'; exit 1 }
+          $env:FV_NO_LINKS = 'X:/'
+          python -B .github/checks/unit_check.py $env:RUNNER_TEMP/bundle/engine-source test_cache_copy
+          exit $LASTEXITCODE
+  windows-no-git:
+    # Without Git: the model code of a new installation, going back to the version before, its repair, and forward again. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 25
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [walk]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: There and back with this machine's Git put away
+        shell: pwsh
+        run: |
+          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/before.exe" 'https://github.com/FlashML-org/FreeVideo/releases/download/v0.7.8/FreeVideo.exe'
+          if ($LASTEXITCODE) { throw 'the version before was not downloaded' }
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          foreach ($row in @($exe, 'bundle'), @("$env:RUNNER_TEMP/before.exe", 'before')) {
+            python -B -c "import sys; sys.path.insert(0, '.github/checks'); from pathlib import Path; from back_check import unpack; unpack(sys.argv[1], Path(sys.argv[2]))" $row[0] "$env:RUNNER_TEMP/$($row[1])"
+            if ($LASTEXITCODE) { throw "$($row[1]) was not read" }
+          }
+          $env:FV_BEFORE = "$env:RUNNER_TEMP/before/engine-source"
+          $code = 1
+          Rename-Item (Join-Path $env:ProgramFiles 'Git') 'Git away'
+          $env:PATH = (@($env:PATH -split ';') | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'git.exe')) }) -join ';'
+          try { python -B .github/checks/unit_check.py $env:RUNNER_TEMP/bundle/engine-source test_no_git; $code = $LASTEXITCODE }
+          finally { Rename-Item (Join-Path $env:ProgramFiles 'Git away') 'Git' }
+          exit $code
   windows-protected-folder:
-    # What Windows answers when its folder protection stops a program. It measures and decides nothing: no result of it holds a release.
+    # An image model is installed into a folder that Windows protects. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [install]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: The card says it, and the installation goes on once it is allowed
+        shell: pwsh
+        run: |
+          python -B .github/checks/unit_check.py $env:GITHUB_WORKSPACE test_protected_install
+          exit $LASTEXITCODE
+  windows-version-question:
+    # The question of which version to open, answered with the mouse; the version pressed is the one that runs. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 60
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [key-en, key-zh, own-en, own-zh]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: Asked, answered, and opened
+        shell: pwsh
+        run: |
+          function fetch($version) {
+            New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/rel/$version" | Out-Null
+            foreach ($name in 'FreeVideo.exe', 'update-windows.json') {
+              curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/rel/$version/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$version/$name"
+              if ($LASTEXITCODE) { throw "$version $name was not downloaded" }
+            }
+          }
+          $rel = Join-Path $env:RUNNER_TEMP 'rel'
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
+          python -B .github/checks/back_check.py describe $exe $build $rel/new
+          if ($LASTEXITCODE) { throw 'the new package was not described' }
+          fetch 'v0.7.8'
+          $case, $language = $env:CASE -split '-'
+          python -B .github/checks/version_question.py $case $language $env:RUNNER_TEMP/walk "$rel/v0.7.8" "$rel/new"
+          exit $LASTEXITCODE
+      - name: The pictures of every question
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-version-question-${{ matrix.case }}
+          path: |
+            ${{ runner.temp }}/walk/screens
+            ${{ runner.temp }}/walk/logs
+          if-no-files-found: error
+          retention-days: 7
+  windows-icon-question:
+    # After an update the icons ask nothing, and an older file downloaded afterwards does. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, windows]
+    runs-on: windows-2025
+    timeout-minutes: 60
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [en, zh]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+      - name: The icons, the file opened all along, and a new download of the earlier version
+        shell: pwsh
+        run: |
+          function fetch($version) {
+            New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/rel/$version" | Out-Null
+            foreach ($name in 'FreeVideo.exe', 'update-windows.json') {
+              curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/rel/$version/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$version/$name"
+              if ($LASTEXITCODE) { throw "$version $name was not downloaded" }
+            }
+          }
+          $rel = Join-Path $env:RUNNER_TEMP 'rel'
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
+          python -B .github/checks/back_check.py describe $exe $build $rel/new
+          if ($LASTEXITCODE) { throw 'the new package was not described' }
+          fetch 'v0.7.8'
+          python -B .github/checks/icon_question.py $env:CASE $env:RUNNER_TEMP/walk "$rel/v0.7.8" "$rel/new"
+          exit $LASTEXITCODE
+      - name: The pictures of every question
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-icon-question-${{ matrix.case }}
+          path: |
+            ${{ runner.temp }}/walk/screens
+            ${{ runner.temp }}/walk/logs
+          if-no-files-found: error
+          retention-days: 7
+  windows-ps-parse:
+    # Every PowerShell script of the source is read by both PowerShells. Its log is read before the release: anything but VERDICT: PASS is red.
     if: github.event_name == 'workflow_dispatch' && inputs.stage
     needs: [installation, windows]
     runs-on: windows-2025
@@ -5116,7 +5675,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [measure]
+        case: [both]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -5124,16 +5683,13 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
-      - name: A new folder and a new file in a protected folder
+      - name: Windows PowerShell 5.1 and PowerShell 7
         shell: pwsh
-        env:
-          PYTHONUTF8: '1'
         run: |
-          python -I -B .github/checks/windows_protected_folder_check.py
-          if ($LASTEXITCODE -eq 2) { Write-Host 'not measured on this machine'; exit 0 }
+          pwsh -NoProfile -File .github/checks/parse_ps.ps1 $env:GITHUB_WORKSPACE
           exit $LASTEXITCODE
   macos:
-    if: github.event_name == 'workflow_dispatch' && (inputs.release || inputs.stage)
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
     needs: [installation]
     runs-on: macos-15
     timeout-minutes: 30
@@ -5216,7 +5772,6 @@ jobs:
           name: macos-launcher
           path: new
       - name: Earlier apps update to this one and open it
-        continue-on-error: true
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
@@ -5229,7 +5784,7 @@ jobs:
           ver() { /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$1/Contents/Info.plist" 2>/dev/null; }
           count() { pgrep -f "$1/Contents/MacOS/" | wc -l | tr -d ' '; }
           stop() { for p in $(pgrep -f "$1/Contents/MacOS/"); do kill "$p" 2>/dev/null; done; }
-          for v in v0.6.17 v0.6.18 v0.7.3 v0.7.4 v0.7.5 v0.7.6 v0.7.7; do
+          for v in v0.6.17 v0.6.18 v0.7.3 v0.7.4 v0.7.5 v0.7.6 v0.7.7 v0.7.8; do
             W="$WORK/$v"; APP="$W/FreeVideo.app"; U="$W/home/updates/x"; mkdir -p "$U" "$W/docs" "$W/mnt" "$W/old"
             gh release download $v -R FlashML-org/FreeVideo -p FreeVideo-Mac-arm64.dmg -p SHA256SUMS.txt -D "$W/old"
             want=$(awk '$2 ~ /FreeVideo-Mac-arm64.dmg$/ {print $1}' "$W/old/SHA256SUMS.txt"); have=$(shasum -a 256 "$W/old/FreeVideo-Mac-arm64.dmg" | cut -c1-64)
@@ -5255,6 +5810,7 @@ jobs:
           done
           [ $bad = 0 ] && echo "all passed" || exit 1
       - name: This run's app and its code
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p "$RUNNER_TEMP/mnt" "$RUNNER_TEMP/app"
           hdiutil attach -nobrowse -readonly -quiet -mountpoint "$RUNNER_TEMP/mnt" new/FreeVideo-Mac-arm64.dmg
@@ -5263,7 +5819,7 @@ jobs:
           cp -R "$RUNNER_TEMP/app/FreeVideo.app/Contents/Resources/engine-source" "$RUNNER_TEMP/code"
           df -h "$RUNNER_TEMP" | tail -1; sysctl -n machdep.cpu.brand_string hw.memsize
       - name: The desktop shortcut
-        continue-on-error: true
+        if: ${{ !cancelled() }}
         timeout-minutes: 8
         run: |
           cat > "$RUNNER_TEMP/shortcut.py" <<'EOF'
@@ -5331,7 +5887,7 @@ jobs:
           EOF
           PYTHONPATH="$RUNNER_TEMP/code" PYTHONDONTWRITEBYTECODE=1 python -B "$RUNNER_TEMP/shortcut.py" "$RUNNER_TEMP/fv-shortcut" "$RUNNER_TEMP/app/FreeVideo.app"
       - name: A first installation sets up the environment
-        continue-on-error: true
+        if: ${{ !cancelled() }}
         timeout-minutes: 30
         run: |
           rm -rf "$RUNNER_TEMP/fv-shortcut"
@@ -5422,15 +5978,14 @@ jobs:
           python -B "$RUNNER_TEMP/first.py" "$RUNNER_TEMP/fv-first" "$RUNNER_TEMP/code"
       - name: What the installation holds
         if: ${{ !cancelled() }}
-        continue-on-error: true
         timeout-minutes: 5
         run: |
           for folder in "$RUNNER_TEMP/fv-first/FreeVideo/FreeVideo-engine" "$RUNNER_TEMP/fv-first/launcher" "$RUNNER_TEMP/fv-first/home"; do
             echo "== ${folder#"$RUNNER_TEMP/"}"
-            [ ! -d "$folder" ] || python3 -I .github/checks/big_files.py "$folder"
+            [ ! -d "$folder" ] || python3 -I .github/checks/big_files.py "$folder" || echo "not listed"
           done
   linux:
-    if: github.event_name == 'workflow_dispatch' && (inputs.release || inputs.stage)
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
     needs: [installation]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -5489,43 +6044,11 @@ jobs:
             ${{ runner.temp }}/freevideo-smoke/launcher.png
           if-no-files-found: ignore
           retention-days: 1
-  publish:
-    # Release assets use Releases storage, not the Actions artifact quota.
-    if: github.event_name == 'workflow_dispatch' && inputs.release && github.repository == 'FlashML-org/FreeVideo' && github.ref == 'refs/heads/main'
-    needs: [windows, macos, linux]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: '3.12'
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: windows-launcher
-          path: build/windows
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: macos-launcher
-          path: build/macos
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: linux-launcher
-          path: build/linux
-      - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: >-
-          python scripts/publish_release.py --track stable
-          --windows build/windows --macos build/macos --linux build/linux --sha ${{ github.sha }}
   stage-sums:
     # A stage run ends here. The release checks download these launchers with this list and test them; promote_run
     # later publishes the same files from this run.
     if: github.event_name == 'workflow_dispatch' && inputs.stage
-    needs: [windows, windows-whitebox, macos, linux]
+    needs: [windows, macos, linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -5627,11 +6150,11 @@ jobs:
         env:
           EXPECTED: ${{ inputs.expected_sha256 }}
         run: printf '%s\n' "$EXPECTED" > build/tested-SHA256SUMS.txt
-      - name: Publish the tested launchers
+      - name: ${{ inputs.offer && 'Offer the published release to launchers' || 'Publish the tested launchers' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: >-
           python scripts/publish_release.py --track stable
           --windows build/windows --macos build/macos --linux build/linux --sha ${{ github.sha }}
-          --expected-sha256 build/tested-SHA256SUMS.txt
+          --expected-sha256 build/tested-SHA256SUMS.txt --step ${{ inputs.offer && 'offer' || 'publish' }}

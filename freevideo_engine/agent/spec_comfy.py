@@ -370,7 +370,8 @@ def from_comfy(source, *, resolve=None):
         media['references'] = references
 
     loras, seen, link = [], set(), inputs.get('loras')
-    while _link(link) and str(link[0]) not in seen:
+    # A request takes at most 32 (comfy_assets.resolve_loras): what comes after one too many is not read.
+    while _link(link) and str(link[0]) not in seen and len(loras) <= 32:
         seen.add(str(link[0]))
         node = graph.get(str(link[0])) or {}
         if node.get('class_type') != 'FreeVideoLoRAStack':

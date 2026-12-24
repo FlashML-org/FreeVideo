@@ -58,23 +58,74 @@ def uses(text):
     return tokens(text) | {('folder', name) for name in FOLDER_NAMED.findall(text)}
 
 
-def release_folders(input_root, folders, elsewhere, *, canvas=None):
-    """Remove a deleted conversation's folders that nothing else names. ``elsewhere()`` reads what the conversations and
-    jobs say, and the canvases are read here; a folder a record written after that reading names stays. An unreadable
-    canvas file raises, so every folder stays. Returns the folders removed."""
+def release_folders(context, folders, elsewhere, *, session=None):
+    """Remove a deleted conversation's folders that nothing else needs. ``elsewhere()`` reads what the other conversations
+    and their jobs say. The rest is read here (``context`` as for release_attachments): canvases, saved works and those in
+    Recently deleted, edits, cards, the page's drafts, what works and open pages hold, and the queue. ``session`` is the
+    deleted conversation, whose own jobs hold nothing. A record written after that reading keeps its folder too. Any
+    record that cannot be read raises, so every folder stays. Returns the folders removed."""
+    if not folders:
+        return []
     from . import private_store
     from .canvas_store import held_texts
-    since = private_store.mark()
-    text, removed = elsewhere() + ''.join(held_texts(canvas_path() if canvas is None else canvas)), []
-    for folder in sorted(folders):
-        if folder in text:
-            continue
+    canvas, queue = context.get('canvas') or canvas_path(), context.get('queue')
+    since, waiting = private_store.mark(), set(folders)
+
+    def keep(texts):
+        texts = iter(texts)
+        while waiting and (text := next(texts, None)) is not None:    # nothing more is read once every folder stays
+            text = re.sub(r'\\+', '/', text)     # a Windows path in a record, once or twice escaped
+            waiting.difference_update([folder for folder in waiting if folder in text])
+    # The queue first: a request that finishes meanwhile leaves it and writes its record, which is read after it.
+    keep(_queue_texts(queue))
+    keep([elsewhere()])
+    keep(held_texts(canvas))
+    keep(_other_records(context, folders, session))
+    held = set(context.get('extra', ())) | private_store.pinned()
+    for record in private_store.owners().values():
+        held.update(private_store.classify(name) for name in record['refs'])
+    waiting -= {'freevideo/agent/' + token[1] for token in held if token and token[0] == 'agent'}
+    removed = []
+    for folder in sorted(waiting):
         with private_store.LOCK:
-            if private_store.claimed(('folder', folder), since):
+            keep(_queue_texts(queue))
+            if (folder not in waiting or private_store.claimed(('folder', folder), since)
+                    or private_store.claimed(('agent', folder.rsplit('/', 1)[-1]), since)):
                 continue
-            shutil.rmtree(Path(input_root) / folder, ignore_errors=True)
+            shutil.rmtree(Path(context['input_root']) / folder, ignore_errors=True)
         removed.append(folder)
     return removed
+
+
+def _other_records(context, folders, session):
+    """What the records of release_folders say. Those of the deleted conversation itself are left out: its jobs and the
+    image-editing sessions that go with their folder. Conversations are read by the caller."""
+    gone = {folder.rsplit('/', 1)[-1] for folder in folders}
+    for folder in context.get('roots', ()):
+        for path in _walk(Path(folder), ('.json', '.jsonl')):
+            if '/cast/.deleted/' not in Path(path).as_posix():
+                yield _read_text(path)
+    if context.get('user_root') is not None:
+        for path in _walk(Path(context['user_root']), ('.json',)):
+            yield _read_text(path)
+    if context.get('output_root') is None:
+        return
+    root = Path(context['output_root']) / 'FreeVideo'
+    for path in _walk(root, ('.json', '.jsonl'), skip=('.private',)):
+        relative = Path(path).relative_to(root).as_posix()
+        if (relative.startswith(('.agent/sessions/', '.agent/jobs/cast/.deleted/'))
+                or relative.startswith('.agent/images/') and Path(path).stem in gone):
+            continue
+        text = _read_text(path)
+        if re.fullmatch(r'\.agent/jobs/[bj][0-9a-f]+\.json', relative) and text:
+            try:
+                value = json.loads(text)
+            except ValueError as error:
+                raise ScanIncomplete('Unreadable record %s' % Path(path).name) from error
+            rows = value['jobs'] if isinstance(value, dict) and isinstance(value.get('jobs'), list) else [value]
+            text = json.dumps([row for row in rows
+                               if session is None or not isinstance(row, dict) or row.get('session') != session])
+        yield text
 
 
 def _plain_dir(path):
@@ -106,14 +157,36 @@ def _read_text(path):
 
 
 def _walk(folder, suffixes, *, skip=()):
-    """Files under ``folder`` with one of ``suffixes``, never through a link or junction."""
-    if not _plain_dir(folder):
+    """Files under ``folder`` with one of ``suffixes``. A folder kept elsewhere through a link or junction is read too, once:
+    its records use files like any other. A link that leads nowhere now (a drive that is off) raises."""
+    seen = set()
+
+    def reads(path):
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return False
+        if not _plain_dir(path) and not os.path.exists(path):
+            raise ScanIncomplete('Unreadable link %s' % Path(path).name)
+        real = os.path.normcase(os.path.realpath(path))
+        if real in seen or not os.path.isdir(path):
+            return False
+        seen.add(real)
+        return True
+    if not reads(folder):
         return
-    for parent, folders, files in os.walk(folder):
-        folders[:] = [name for name in folders if name not in skip and _plain_dir(os.path.join(parent, name))]
+
+    def failed(error):
+        if not isinstance(error, FileNotFoundError):    # gone meanwhile: it names nothing any more
+            raise ScanIncomplete('Unreadable folder of records') from error
+    for parent, folders, files in os.walk(folder, onerror=failed, followlinks=True):
+        folders[:] = [name for name in folders if name not in skip and reads(os.path.join(parent, name))]
         for leaf in files:
+            path = os.path.join(parent, leaf)
             if leaf.endswith(suffixes):
-                yield os.path.join(parent, leaf)
+                yield path
+            elif os.path.islink(path) and not os.path.exists(path):
+                raise ScanIncomplete('Unreadable link %s' % leaf)
 
 
 # The creation draft the standalone page keeps in the engine's user store (app/src/studio/keep): the same draft as
@@ -258,15 +331,17 @@ def scan(*, output_root=None, user_root=None, queue=None, extra=(), roots=(), ca
 
 
 def _queued(queue):
-    found = set()
-    if queue is not None:
-        try:
-            running, pending = queue.get_current_queue_volatile()
-        except AttributeError:
-            running, pending = queue.get_current_queue()
-        for row in list(running) + list(pending):
-            found |= tokens(json.dumps(row, default=str))
-    return found
+    return set().union(*map(tokens, _queue_texts(queue)))
+
+
+def _queue_texts(queue):
+    if queue is None:
+        return []
+    try:
+        running, pending = queue.get_current_queue_volatile()
+    except AttributeError:
+        running, pending = queue.get_current_queue()
+    return [json.dumps(row, default=str) for row in list(running) + list(pending)]
 
 
 def released(output_root):
@@ -603,12 +678,21 @@ def register_routes(server, web, folder_paths, context):
             return web.json_response({'error': str(error)}, status=400, headers=headers)
         return web.json_response(result, headers=headers)
 
+    def here(request):
+        # The pictures in the input folder itself may be the user's own: shown and deleted on this computer only. To
+        # another device the calls are not there, and its Settings does not show the group.
+        from .comfy_monitor import from_this_machine
+        if not from_this_machine(request):
+            raise web.HTTPNotFound(headers=headers)
+
     @server.routes.get('/freevideo/private/legacy')
     async def private_legacy(request):
+        here(request)
         return web.json_response(dict(items=await asyncio.to_thread(legacy, context()['input_root'])), headers=headers)
 
     @server.routes.get('/freevideo/private/legacy-view')
     async def private_legacy_view(request):
+        here(request)
         # One of the listed pictures, for Settings to show before it is deleted, on either host (FreeVideo's own page
         # service has no /view). Read-only; any other name is not found; the browser keeps no copy. Another site's page
         # (its <img>) may neither show one nor learn whether a name is there: only the page's own requests read.
@@ -691,6 +775,7 @@ def register_routes(server, web, folder_paths, context):
 
     @server.routes.post('/freevideo/private/legacy-delete')
     async def private_legacy_delete(request):
+        here(request)
         try:
             value = await request.json()
             result = await asyncio.to_thread(legacy_delete, context(), value.get('name') if isinstance(value, dict) else None)

@@ -6,6 +6,7 @@ must reproduce exactly. A change to one is a change to both."""
 import re
 
 from . import drama
+from ..reference_words import told
 
 IMAGE = re.compile(r'\.(png|jpe?g|webp|bmp|tiff?)$', re.I)
 AUDIO = re.compile(r'\.(wav|mp3|flac|ogg|m4a|aac|opus)$', re.I)
@@ -47,7 +48,7 @@ def _people(rows):
 
 
 def _described(kind, thing, number, shows):
-    description = str(thing['description']).strip().rstrip('.')
+    description = told(str(thing['description']), kind=kind).rstrip('.')
     return '%s: %s%s. <Picture %d> shows the %s.' % (kind, thing['name'], ': ' + description if description else '', number, shows)
 
 
@@ -95,7 +96,8 @@ def expand_cast(text, rows, *, continued=False):
                 pictures[-1][1] = number
             else:
                 pictures.append([number, number])
-        subjects.append(dict(name=person['name'], description=person['description'], pictures=pictures,
-                             audio=sounds.index(person['voice']) + 1 if person['voice'] in sounds else None))
+        heard = person['voice'] in sounds
+        subjects.append(dict(name=person['name'], description=told(person['description'], heard=heard), pictures=pictures,
+                             audio=sounds.index(person['voice']) + 1 if heard else None))
     definitions = ([drama.subject_definitions(subjects)] if subjects else []) + described
     return ' '.join(definitions) + '\n\n' + result

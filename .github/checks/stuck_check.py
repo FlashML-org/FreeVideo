@@ -21,9 +21,20 @@ import shutil
 import sys
 import time
 
-from back_check import FACTS, INSTALL, LAUNCHER, WINDOWS, CannotTell, Computer, Version, free_port, name_of
+from back_check import FACTS, FROZEN, INSTALL, LAUNCHER, WINDOWS, CannotTell, Computer, Version, free_port, name_of
 from source_layout_check import STEP
 
+# What a person sets, by the version's own code. `set` changes some of it first; an update may only change where its code is.
+SETTINGS = FROZEN + '''
+from freevideo_engine.launcher_settings import Store
+what, models = sys.argv[4:6]
+store = Store(home); saved = store.read()
+if what == 'set':
+    values = {k: v for k, v in saved.items() if k not in ('language', 'installation', 'setup', 'saved_at_ns')}
+    store.write(dict(values, model_dirs=[models]), 'zh', saved['installation'])
+    saved = store.read()
+print(json.dumps(dict({k: v for k, v in saved.items() if k not in ('installation', 'setup', 'saved_at_ns')},
+                      installation={k: v for k, v in saved['installation'].items() if k not in ('source', 'python')})))'''
 SOON = 90       # seconds from the click to a window: it unpacks itself and asks the stuck one for a while
 
 
@@ -96,6 +107,18 @@ def main():
             (folder / 'one').mkdir(parents=True, exist_ok=True)
             (folder / 'one' / ('a file %d.mp4' % number)).write_bytes(os.urandom(300_000))
         kept = files_of(own)
+        def settings(version, what='read'):
+            done = computer.code(version, SETTINGS, what, own[1])
+            if done.returncode or not done.stdout.strip():
+                raise CannotTell('the settings were not read: ' + done.stderr[-1500:])
+            return json.loads(done.stdout.splitlines()[-1])
+        chosen = settings(first, 'set')
+        if chosen.get('model_dirs') != [str(own[1])] or chosen.get('language') not in ('zh', 'zh-Hans'):
+            raise CannotTell('the settings were not taken: %s' % chosen)
+        def settings_kept(when):
+            now = settings(newest)
+            computer.check('%s the settings are as they were' % when, all(name in now and now[name] == value for name, value in chosen.items()),
+                           {name: (value, now.get(name)) for name, value in chosen.items() if now.get(name) != value})
 
         revision = computer.opened(computer.file(first.runs))
         if revision != first.revision:
@@ -143,6 +166,8 @@ def main():
         computer.check('works and models are unchanged', bool(kept) and all(now.get(name) == value for name, value in kept.items()),
                        [name for name, value in kept.items() if now.get(name) != value][:6])
 
+        settings_kept('installed and opened,')
+
         end(stuck)              # the person closes the white window
         computer.check('%s opens again' % newest.name, computer.opened(computer.file(newest.runs)) == newest.revision, 'it did not')
         before = {process.pid for process in computer.launchers()}
@@ -152,6 +177,7 @@ def main():
         while (after := {process.pid for process in computer.launchers()}) != before and time.monotonic() < end_of_wait:
             time.sleep(1)
         computer.check('opened again, the window that is there comes up and no second one', bool(before) and after == before, 'before', before, 'after', after)
+        settings_kept('in the end')
         verdict = 'FAIL' if computer.failed else 'PASS'
     except CannotTell as error:
         print('STOPPED', error, flush=True)

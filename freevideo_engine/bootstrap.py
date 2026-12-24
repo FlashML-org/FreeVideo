@@ -23,7 +23,7 @@ import urllib.request
 import zipfile
 from urllib.parse import unquote, urlsplit
 
-from . import build_temp, execution_paths, model_places, prebuilt_wheels
+from . import build_temp, execution_paths, model_code, model_places, prebuilt_wheels
 from .log_tail import tail as log_tail
 from .hardware import Hardware, GiB, cgroup_capacity
 from . import __version__, subprocess_output
@@ -501,6 +501,11 @@ GIT_MIRRORS = {'npmmirror': 'https://registry.npmmirror.com/-/binary/git-for-win
 def git_mirrors(url):
     release = url.partition('/git-for-windows/git/releases/download/')[2]
     return [(name, base + release) for name, base in GIT_MIRRORS.items()] if release else []
+
+
+def needs_git(root, system):
+    """Only model code from Git checkouts, and on Linux the acceleration package built from its source, need Git."""
+    return system in ('Linux', 'Darwin') or model_code.folder(root).name == 'vdn'
 
 
 def usable_git(path=None, env=None):
@@ -1156,10 +1161,11 @@ def plan(args, *, local_progress=None, stage=None):
             'verification': getattr(args, 'verify', 'auto'),
             'build': build,
             'kernel_install': 'Pinned Windows Triton / Sage2 wheels; actual kernels checked before readiness' if windows_target else 'Local Sage2 source build / ABI-keyed wheel cache',
-            'git_install': ('Reuse detected Git' if snapshot.get('git') else
+            'git_install': ('Not needed: the model code is one checked package' if not needs_git(root, system) else
+                            'Reuse detected Git' if snapshot.get('git') else
                             ('Install verified portable MinGit locally' if windows_target else
                              'Install verified portable Git from conda-forge locally') + (
-                                ' (the detected Git is older than %d.%d)' % git_floor(hardware.system)
+                                ' (the detected Git is older than %d.%d)' % git_floor(system)
                                 if snapshot.get('git_found') else '')),
             'wheel_cache': str(Path(getattr(args, 'wheel_cache', None) or saved.get('wheel_cache') or root / 'wheels').expanduser().resolve()),
             'rebuild_sage': getattr(args, 'rebuild_sage', False),
@@ -1599,6 +1605,16 @@ def reusable_kernel_receipt(path, hardware_data):
         return None
 
 
+def installed_beside(root):
+    """The models installed beside this installation's own, as machine.json names them just now (chosen_model)."""
+    from .long_paths import io_path
+    try:
+        models = json.loads(io_path(Path(root) / 'machine.json').read_text(encoding='utf-8')).get('models')
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {'models': models} if isinstance(models, dict) and models else {}
+
+
 class Installer:
     def __init__(self, value, ui=None):
         self.locks = ExitStack()
@@ -1656,7 +1672,7 @@ class Installer:
         from .triton_compat import without_foreign_settings
         given = dict(os.environ) if self.system == 'Darwin' else without_foreign_settings(dict(os.environ))
         self.env = dict(given, FREEVIDEO_HOME=str(self.root),
-            FREEVIDEO_VDN_ROOT=str(self.root / 'vendor' / 'vdn'),
+            FREEVIDEO_VDN_ROOT=str(model_code.folder(self.root)),
             FREEVIDEO_MODEL_ROOT=value['model_dir'],
             FREEVIDEO_COMFY_ROOT=str(self.root / 'vendor' / 'h3-text-encoder'),
             FREEVIDEO_COMFY_PYTHON=str(self.pythons['encoder']),
@@ -1999,7 +2015,7 @@ class Installer:
         def task(name, run, after=(), writes=()):
             tasks[name] = dict(run=run, after=tuple(after), writes=tuple(writes))
         task('python', lambda: self.python_install(uv))
-        task('git', self.install_git)
+        task('git', self.install_git if self.needs_git() else lambda: None)
         # This entry imports only stdlib engine code from the bootstrap Python.
         # It can fetch the exact source trees while large Torch wheels download.
         task('vdn-source', lambda: self.command('vdn-source', [sys.executable, '-c',
@@ -2229,6 +2245,17 @@ class Installer:
         from .torch_download import release_cache
         release_cache(self.root)
         return result
+
+    def release_used_up(self, uv, sage):
+        """The installation works and is written down: what only making it needed goes. Whatever happens here, it stays installed."""
+        from . import installation_cleanup
+        try:
+            if self.system == 'Linux' and not self.plan.get('rebuild_sage'):
+                installation_cleanup.drop_used_up(self.root, self.versions['cuda_toolkits'], sage)
+            if installation_cleanup.cache_is_a_copy(self.root):
+                self.release_package_cache(uv)
+        except Exception as error:
+            self.ui.write('Files that setup no longer needs could not all be deleted (%s).\n' % type(error).__name__)
 
     def clone(self, name, url, commit, sparse=None):
         return network.clone(self.root / 'vendor' / name, url, commit, sparse=sparse, run=self.command,
@@ -2602,6 +2629,9 @@ class Installer:
         save(self.run_dir / 'sage-wheel.json', record)
         return manifest
 
+    def needs_git(self):
+        return needs_git(self.root, self.system)
+
     def install_git(self):
         if self.system == 'Windows':
             self.install_git_windows()
@@ -2765,7 +2795,7 @@ class Installer:
             'platform_validation': 'Local dependency and small GPU probes passed; full consumer-GPU validation comes from user test reports.',
             'kernel_capabilities': str(self.root / 'kernel-capabilities.json'),
             'python': str(python), 'comfy_python': str(encoder_python), 'comfy_root': str(comfy),
-            'vdn_root': str(self.root / 'vendor' / 'vdn'), 'model_root': self.plan['model_dir'],
+            'vdn_root': str(model_code.folder(self.root)), 'model_root': self.plan['model_dir'],
             'encoder_model_root': self.plan['encoder_dir'], 'wheel_cache': self.plan['wheel_cache'],
             'base': str(Path(self.plan['model_dir']) / 'h3-base'),
             'checkpoint': str(Path(self.plan['model_dir']) / 'stage-dmd-step-250'),
@@ -2777,7 +2807,7 @@ class Installer:
             'vram_gib': self.plan.get('vram_gib'), 'ram_gib': self.plan.get('ram_gib'),
             'model_revision': self.spec['models']['vdn_revision'],
             'prepared_format': self.plan.get('prepared_format', 'fp8'),
-            'setup_run': str(self.run_dir), 'ready': True}
+            'setup_run': str(self.run_dir), 'ready': True, **installed_beside(self.root)}
 
     def device_configuration(self):
         return {'gpu_uuid': self.plan['inventory']['selected_gpu']['uuid']}
@@ -2898,6 +2928,7 @@ class Installer:
             raise RuntimeError(self.state.get('resource_guard', 'Installation monitoring did not stop cleanly.'))
         save(self.root / 'machine.json', configuration, durable=True)
         kept_records.mend(self.root)
+        self.release_used_up(uv, results.get('sage'))
         self.ui.phase('Setup complete', total, total)
         return configuration
 

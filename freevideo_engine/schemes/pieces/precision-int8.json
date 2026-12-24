@@ -1,0 +1,31 @@
+{
+  "id": "precision/int8",
+  "version": 1,
+  "slots": [
+    "precision"
+  ],
+  "layer": "weights",
+  "bind": "weights",
+  "picture": "changes",
+  "saves": [
+    "speed",
+    "transfer"
+  ],
+  "show": {
+    "name": "INT8",
+    "line": {
+      "words": "scheme.precision.int8"
+    }
+  },
+  "needs_machine": {
+    "installed": [
+      "int8"
+    ]
+  },
+  "fits": {
+    "model": [
+      "vdn"
+    ]
+  },
+  "code": 5
+}

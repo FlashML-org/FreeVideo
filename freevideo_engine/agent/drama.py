@@ -16,11 +16,13 @@ description, retakes weak shots with new seeds (with the shots that continue
 from them), keeps the best take of each and assembles the cut.
 """
 import json
+import math
 import re
 import time
 
 from . import spec as specs
 from ..chain_plan import CONTINUE_SECONDS, BLOCK_SECONDS, MAX_SECONDS
+from ..reference_words import told as described  # told() below is a whole shot in words
 
 EXAMPLE = {
     'title': '末班车', 'name': 'the-last-train', 'aspect': '9:16', 'quality': 'light',
@@ -157,7 +159,7 @@ def check(play, single_seconds=BLOCK_SECONDS):
     if not any(p['path'] in ('/aspect', '/megapixels') for p in problems):
         validate(specs.canvas_size, {key: play[key] for key in ('aspect', 'megapixels') if key in play})
     if 'seconds' in play:
-        validate(specs._number, play['seconds'], '/seconds', 1.625, MAX_SECONDS)
+        validate(specs._number, play['seconds'], '/seconds', SHORTEST, MAX_SECONDS)
     names = set()
     for i, shot in enumerate(play.get('shots', []) if isinstance(play.get('shots'), list) else []):
         path = '/shots/%d' % i
@@ -190,7 +192,7 @@ def check(play, single_seconds=BLOCK_SECONDS):
             if field in shot:
                 validate(specs._int, shot[field], path + '/' + field, low, high)
         if 'seconds' in shot:
-            validate(specs._number, shot['seconds'], path + '/seconds', 1.625, MAX_SECONDS)
+            validate(specs._number, shot['seconds'], path + '/seconds', SHORTEST, MAX_SECONDS)
         # A continuing shot starts from the previous one and may add reference pictures, never a first frame.
         if shot.get('first') is not None and (shot.get('continue') or shot.get('references')):
             problem(path, 'first is exclusive with continue and references')
@@ -283,6 +285,7 @@ def _check_cuts(shot, path, characters, seconds, problem, validate):
                 validate(specs._text, line.get('line'), '%s/lines/%d/line' % (here, k))
 
 
+SHORTEST = 1.625         # seconds of the shortest shot
 CUT_FIELDS = ('at', 'framing', 'action', 'camera', 'lines')
 
 
@@ -324,6 +327,78 @@ def cut_words(shot):
         framing = (cut.get('framing') or '').strip().rstrip('.')
         rows.append(' '.join(x for x in (row, framing and framing + '.', (cut.get('action') or '').strip()) if x))
     return '\n'.join(rows) or None
+
+
+def _seconds(stamp):
+    """The seconds of a time written as in cut_words (00:03.000, 0:03 or 3), or None for anything else."""
+    found = re.fullmatch(r'(?:(\d+):)?(\d+(?:\.\d+)?)', stamp)
+    return round(int(found[1] or 0) * 60 + float(found[2]), 3) if found else None
+
+
+def cuts_within(cuts, before, seconds):
+    """The cuts of a shot `before` seconds long, for `seconds`: as they are while each still starts within it, else each
+    moved to the same part of the new length."""
+    if max((cut.get('at') or 0 for cut in cuts), default=0) < seconds:
+        return cuts
+    return [dict(cut, at=round(cut['at'] * seconds / before, 3)) if cut.get('at') else dict(cut) for cut in cuts]
+
+
+def seconds_range(play, shot, single_seconds=BLOCK_SECONDS):
+    """(shortest, longest) whole seconds check() takes for this shot: one that carries pictures, or in a one-pass film,
+    is made in one generation."""
+    longest = MAX_SECONDS
+    if play.get('quality') in specs.QUALITY and not specs.QUALITY[play['quality']][0]:
+        longest = 15
+    if shot.get('first') is not None or not shot.get('continue') and (shot.get('references') or _carded(play, shot)):
+        longest = min(longest, single_seconds)
+    return math.ceil(SHORTEST), math.floor(longest)
+
+
+def cuts_reworded(shot, text):
+    """The cuts of the shot with what happens in each, and when it starts, put as `text` says it (cut_words, edited), their
+    camera and lines kept; None when `text` no longer has those cuts one by one."""
+    parts = _parts(shot)
+    rows = re.split(r'(?m)^[ \t]*\[Shot (\d+)\](?:[ \t]*At ([\d:.]+),)?[ \t]*', text.strip())
+    if shot in parts or rows[0].strip() or [int(n) for n in rows[1::3]] != list(range(1, len(parts) + 1)):
+        return None
+    changed = []
+    for number, (cut, when, said) in enumerate(zip(parts, rows[2::3], (row.strip() for row in rows[3::3]))):
+        framing = (cut.get('framing') or '').strip().rstrip('.')
+        cut = dict(cut)
+        at = _seconds(when) if number and when else None
+        if at is not None and when != _stamp(cut.get('at') or 0):
+            cut['at'] = at
+        if framing and said.startswith(framing):
+            said = said[len(framing):].lstrip('. ')
+        else:
+            cut.pop('framing', None)
+        if not said and not cut.get('framing'):
+            return None
+        cut['action'] = said
+        changed.append(cut)
+    return changed
+
+
+def told(play, shot):
+    """All of the shot in plain words, for a card that is made on its own: what happens, the camera, and who says what."""
+    if shot.get('prompt'):
+        return shot['prompt'].strip()
+    characters, people, parts = play.get('characters') or {}, cast(play, shot), _parts(shot)
+    rows = []
+    for number, part in enumerate(parts, 1):
+        row = []
+        if part is not shot:
+            at = part.get('at')
+            row.append('[Shot %d]' % number + (' At %s,' % _stamp(at) if number > 1 and isinstance(at, (int, float)) else ''))
+        framing = (part.get('framing') or '').strip().rstrip('.')
+        happens = part.get('action') or (part.get('idea') if part is shot else None) or ''
+        row += [framing and framing + '.', named(dict(characters=characters), people, happens).strip(), (part.get('camera') or '').strip()]
+        for line in part.get('lines') or ():
+            who, how = _cap((characters.get(line['who']) or {}).get('name') or line['who']), (line.get('how') or '').strip()
+            chinese = guess(line['line']) == 'Chinese'
+            row.append('%s说：“%s”' % (who, line['line']) if chinese else '%s %s: “%s”' % (who, how or 'says', line['line']))
+        rows.append(' '.join(x for x in row if x))
+    return '\n'.join(row for row in rows if row) or None
 
 
 def cast(play, shot):
@@ -585,7 +660,8 @@ def cast_references(play, shot, cards, *, continues=False):
             clips.append(dict(card['voice']['clip']))
             result['clip_seconds'].append(card['voice'].get('end', 15.) - card['voice'].get('start', 0.))
         person = characters[key]
-        subject = dict(name=person.get('name') or key, description=card.get('description'),
+        subject = dict(name=person.get('name') or key,
+                       description=described(card.get('description'), kind=card.get('kind', 'character'), shown=bool(images), heard=voice),
                        pictures=(picture + 1, picture + len(images)) if images else None,
                        audio=len(clips) if voice else None)
         picture += len(images)

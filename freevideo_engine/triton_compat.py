@@ -157,6 +157,7 @@ FOREIGN_NAMES = frozenset(('CUDA_LAUNCH_BLOCKING', 'CUDA_FORCE_PTX_JIT', 'CUDA_D
 FOREIGN_KEPT = frozenset(('TORCH_HOME', 'PYTORCH_ALLOC_CONF', 'PYTORCH_CUDA_ALLOC_CONF'))
 CACHE_ENV = 'FREEVIDEO_COMPILER_CACHE'  # another folder for FreeVideo's compiled kernels (the offline package, measurements)
 RENEWED = 'renewed.json'
+GOING = 'going-'
 LEFT_OUT_ENV = 'FREEVIDEO_SETTINGS_LEFT_OUT'  # the names FreeVideo's processes started without, for the check and the report
 
 
@@ -252,6 +253,46 @@ def discard_replaced(root, environ=None):
             folder = cache / (name + suffix)
             if folder.is_dir() and not folder.is_symlink():
                 shutil.rmtree(folder, ignore_errors=True)
+
+
+KERNELS_KEPT = 1 << 30          # one installation's kernels take 0.1 to 0.2 GB; each update of PyTorch or the driver adds as many
+
+
+def limit_kernels(root, environ=None, most=KERNELS_KEPT):
+    """Remove the kernels compiled longest ago once they take more than `most`, down to three quarters of it. Called before
+    anything compiles. A kernel is one folder and goes as a whole, renamed first: half of one is an error, none is compiled
+    again. Returns the bytes freed."""
+    import shutil
+    from .long_paths import io_path
+    cache = io_path(cache_folder(root, environ))
+    count = _renewals(cache)
+    folder = cache / ('triton' + (f'-{count}' if count else ''))
+    found = []
+    try:
+        if folder.is_symlink():
+            return 0
+        for one in os.scandir(folder):
+            if one.name.startswith(GOING):
+                shutil.rmtree(one.path, ignore_errors=True)
+            elif one.is_dir(follow_symlinks=False):
+                found.append((one.stat(follow_symlinks=False).st_mtime, one.path,
+                              sum(file.stat(follow_symlinks=False).st_size for file in os.scandir(one.path))))
+    except OSError:
+        return 0
+    held, freed = sum(size for _, _, size in found), 0
+    if held <= most:
+        return 0
+    for _, path, size in sorted(found):
+        if held - freed <= most * 3 // 4:
+            break
+        going = folder / (GOING + os.path.basename(path))
+        try:
+            os.rename(path, going)
+        except OSError:         # Windows, a kernel in use
+            continue
+        shutil.rmtree(going, ignore_errors=True)
+        freed += size
+    return freed
 
 
 def environment(root, environ):

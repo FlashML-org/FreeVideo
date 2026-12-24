@@ -3,6 +3,7 @@ import atexit
 import logging
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 import time
@@ -88,6 +89,26 @@ def install(engine):
     return CURRENT
 
 
+KEPT = 9        # with the one being started, as many as the launcher keeps of its own (comfy_launcher_runtime.RUNS_KEPT)
+NAME = re.compile(r'connected-(\d{1,20})-\d{1,10}')
+
+
+def prune(root):
+    """Of the logs kept here at earlier starts only the newest stay: they can hold file names and prompts. Only a folder
+    named here with nothing but its log goes; one still open on Windows stays for a later start."""
+    try:
+        found = sorted((int(match[1]), item) for item in Path(root).iterdir() if (match := NAME.fullmatch(item.name)))
+    except OSError:
+        return
+    for _, folder in found[:-KEPT]:
+        try:
+            if not folder.is_symlink() and [item.name for item in folder.iterdir()] in ([], ['comfy.log']):
+                (folder / 'comfy.log').unlink(missing_ok=True)
+                folder.rmdir()
+        except OSError:
+            pass
+
+
 def _install(engine):
     root = Path(engine).resolve() / 'launcher/comfy-runs'
     managed = os.environ.get('FREEVIDEO_COMFY_LOG')
@@ -103,6 +124,7 @@ def _install(engine):
     capture = getattr(sys, '_freevideo_console', None)
     if capture is None:
         path = root / ('connected-%s-%s' % (time.time_ns(), os.getpid())) / 'comfy.log'
+        prune(root)
         capture = Capture(path)
         sys._freevideo_console = capture
         atexit.register(capture.close)

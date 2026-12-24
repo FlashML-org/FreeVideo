@@ -33,7 +33,8 @@ from .desktop_runtime import materialize_source, own_code_broken, source_release
 from .monitoring import replace_bytes, save
 from .long_paths import io_path, resolved, plain, plain_error, plain_errors
 from .app_entry import base_url, page_url
-from . import engine_binding, engine_install, installed_files, kept_records, page_environment, processes, lan_password
+from .bootstrap import INSTALL_WAIT
+from . import engine_binding, engine_install, installed_files, kept_records, package_updates, page_environment, processes, lan_password
 from . import uv_restore
 
 PROTOCOL = 1
@@ -65,10 +66,11 @@ def announce_stop(url, reason=None, timeout=2):
                           headers={'Content-Type': 'application/json'}, method='POST')
         with build_opener(ProxyHandler({})).open(request, timeout=timeout):
             pass
-        # The message is sent from the server's own loop: give it a moment before the process ends.
-        time.sleep(.3)
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as error:
+        if not ask_unreachable(url, error, 'stopping', timeout=timeout, reason=reason):
+            return
+    # The message is sent from the server's own loop: give it a moment before the process ends.
+    time.sleep(.3)
 
 
 def cancel_running_generation(url):
@@ -287,6 +289,10 @@ def server_info(url):
         reason = 'not_freevideo'
     except (OSError, ValueError) as error:
         reason = no_answer_reason(error)
+        note = _note(url) if unreachable(error) else None
+        value = note and note.info()
+        if value:
+            return dict(value, status='freevideo')
     try:
         value = get_json(url + '/system_stats')
         if isinstance(value, dict) and 'system' in value:
@@ -316,6 +322,41 @@ def no_answer_reason(error):
         return 'unreadable'
     number = getattr(reason, 'winerror', None) or getattr(reason, 'errno', None)
     return 'failed_%s' % (number if isinstance(number, int) else type(reason if isinstance(reason, Exception) else error).__name__)
+
+
+def unreachable(error):
+    """Whether a request never got to the address, for a reason of the system's own (cannot_reach): Windows lets this program
+    make no such connection, say, while the browser may."""
+    return isinstance(error, OSError) and no_answer_reason(error).startswith('failed')
+
+
+def _note(url):
+    """What this launcher and the service it started at `url` tell each other without a connection, or None."""
+    from . import service_note
+    return service_note.of(urlsplit(loopback_url(url)).port or 80)
+
+
+def ask_unreachable(url, error, what, *, timeout=2, **more):
+    """After `error` from asking the service at `url`: what it answers in the folder of its start (service_note), when this
+    program cannot connect to it at all; else None."""
+    note = _note(url) if url and unreachable(error) else None
+    return None if note is None else note.ask(what, timeout, **more)
+
+
+def _work_unreachable(url, timeout):
+    """queue_state's answer when this program cannot connect to the address: what the service says in the folder of its
+    start, and 'unknown' when it gives no answer there; while it did not say that it is open, and without a start of this
+    launcher, 'idle' when nothing listens, else 'unknown'."""
+    note = _note(url)
+    if note is not None and note.info() is not None:
+        working = note.ask('work', timeout)
+        return 'unknown' if working is None else 'busy' if working else 'idle'
+    try:
+        # Asked for every address and for this one: Windows gives 127.0.0.1 to a second program where another has them all.
+        bind_check('0.0.0.0', urlsplit(loopback_url(url)).port or 80)
+        return 'idle'
+    except OSError:
+        return 'unknown'
 
 
 def cannot_reach(info):
@@ -547,18 +588,25 @@ def queue_state(url, timeout=3):
     """'busy' while ComfyUI is running or holding jobs, a video is being made in parts, or a pool has not confirmed
     every executor idle; 'idle' when nothing is running (a refused connection means nothing listens, so there is no
     job); 'unknown' when the queue, the pool or the videos in parts cannot be read, a timeout included."""
+    return _queue_state(url, timeout)[0]
+
+
+def _queue_state(url, timeout):
+    """queue_state, and whether this program can connect to the address at all."""
     from .gpu_pool import pool_enabled
     try:
         value = get_json(loopback_url(url) + '/queue', timeout=timeout)
         if value.get('queue_running') or value.get('queue_pending'):
-            return 'busy'
+            return 'busy', True
         if pool_enabled():
             state = get_json(loopback_url(url) + '/freevideo/pool', timeout=timeout)
             if state.get('busy') is not False or state.get('confirmed') is not True:
-                return 'busy'
+                return 'busy', True
     except (OSError, ValueError, AttributeError) as error:
-        return 'idle' if _refused(error) else 'unknown'
-    return chains_state(url, timeout)
+        if unreachable(error):
+            return _work_unreachable(url, timeout), False
+        return 'idle' if _refused(error) else 'unknown', True
+    return chains_state(url, timeout), True
 
 
 def _paused_queue(url, timeout):
@@ -611,10 +659,11 @@ def work_running(url):
 
 
 def queue_busy(url, timeout=3):
-    """Preserve the legacy check; a pool must confirm every executor is idle, so an unreadable pool counts as busy."""
+    """Preserve the legacy check; a pool must confirm every executor is idle, so an unreadable pool counts as busy. So does
+    an address this program cannot connect to at all: something listens there, and a video may be under way."""
     from .gpu_pool import pool_enabled
-    state = queue_state(url, timeout)
-    return state == 'busy' or state == 'unknown' and pool_enabled()
+    state, reached = _queue_state(url, timeout)
+    return state == 'busy' or state == 'unknown' and (pool_enabled() or not reached)
 
 
 @plain_errors
@@ -1416,16 +1465,25 @@ class Controller:
         # The engine's Python imports the source its editable install names (commands, direct runs):
         # move it to this source too. Only a real switch stops our idle service first.
         machine = json.loads((io_path(selected['engine']) / 'machine.json').read_text(encoding='utf-8'))
+        # The packages are replaced only where the service was stopped for it; otherwise the next start does that.
+        stopped_for_it = not selected['ready']
         if engine_binding.pending(machine, selected['source']):
+            stopped_for_it = True
             # Whoever started it (another launcher, the freevideo command), a FreeVideo of this installation
             # that is generating keeps its packages: the switch waits for the job.
             if queue_busy(loopback_url(self.server_address or self.selection['url'])):
                 raise RuntimeError(ENGINE_UPDATE_WAITS + '. Try again after it finishes; the job is left running.')
             self._stop_server_for_setup(selected['url'])
         self.stage('files', label='Finishing the installation')
+
+        def waiting(other):
+            stopped()
+            self.stage('files', label=INSTALL_WAIT if other else 'Finishing the installation')
         # A uv that security software removed is downloaded again, as the installer does.
-        engine_binding.rebind(selected['engine'], machine, selected['source'],
-                              restore=lambda root, system: uv_restore.restore(root, system, cancelled=stopped))
+        engine_binding.rebind(selected['engine'], machine, selected['source'], waiting=waiting,
+                              restore=lambda root, system: uv_restore.restore(root, system, cancelled=stopped),
+                              packages=stopped_for_it,
+                              out=lambda label: self.stage('files', label=label), cancelled=self.cancelled.is_set)
         if selected.pop('repair_page', False) and self.own_page_environment:
             # Windows cannot replace packages an open page has loaded.
             self._stop_server_for_setup(selected['url'])
@@ -1498,19 +1556,33 @@ class Controller:
         self.state = dict(self.state, selection=dict(self.selection))
         return True
 
-    def switch_source(self, selected, source):
+    def switch_source(self, selected, source, waiting=None):
         """Make the installation use `source` (another version's engine source, possibly an older one): the
         engine's own packages are bound to it, then the installation's record names it. Used only when going
-        back to the previous version (update_rollback); a running generation is left alone and refuses."""
+        back to the previous version (update_rollback); a running generation is left alone and refuses. `waiting`: see
+        engine_binding.rebind."""
         alone = installed_files.runs_alone(source)
         if not alone and not installed_files.is_comfyui(selected['root']):
             raise ValueError('The other version runs inside ComfyUI, and this installation has none. Nothing was changed.')
         machine = json.loads((io_path(selected['engine']) / 'machine.json').read_text(encoding='utf-8'))
-        if engine_binding.pending(machine, source):
+        unfinished = package_updates.unfinished(selected['engine'])
+        if unfinished or engine_binding.pending(machine, source):
             if queue_busy(loopback_url(self.server_address or selected['url'])):
                 raise RuntimeError(ENGINE_UPDATE_WAITS + '. Try again after it finishes; the job is left running.')
             self._stop_server_for_setup(selected['url'])
-        engine_binding.rebind(selected['engine'], machine, source, restore=lambda root, system: uv_restore.restore(root, system))
+        if unfinished:
+            # The version gone back to may not know the note of a package update that stopped midway: finished here,
+            # from the files kept on this computer.
+            with engine_binding._alone(selected['engine'], waiting):
+                try:
+                    package_updates.recover(selected['engine'])
+                except Exception as error:   # going back is the way out: it goes on, and a repair there installs them
+                    logging.warning('[FreeVideo] The packages could not be put back before going back: %s', error)
+        from . import model_code
+        model_code.serve_earlier(selected['engine'], source)
+        # The packages stay as they are: the earlier version works with this one's, and nothing is downloaded to go back.
+        engine_binding.rebind(selected['engine'], machine, source, waiting=waiting, restore=lambda root, system: uv_restore.restore(root, system),
+                              packages=False)
         if not alone:
             deploy(selected['root'], source, selected['engine'])
         # Last: a step that fails leaves the record naming the version that still runs.
@@ -1538,15 +1610,15 @@ class Controller:
         if self.owns_server():
             self.stop_owned_server()
 
-    def ensure_shortcut(self):
+    def ensure_shortcut(self, **asked):
         from .desktop_shortcut import create_after_install
         self.state = dict(self.state, shortcut=create_after_install(
-            self.selection['engine'], self.selection['source'], portable_root=getattr(self, 'shortcut_root', None)))
+            self.selection['engine'], self.selection['source'], portable_root=getattr(self, 'shortcut_root', None), **asked))
 
     def _shortcut(self, previous_status='ready'):
         if not self.selection or not self.selection.get('ready'):
             raise ValueError('A completed installation is required to create its shortcut')
-        self.ensure_shortcut()
+        self.ensure_shortcut(asked=True)
         self.state = dict(self.state, status='open' if previous_status == 'open' else 'ready')
 
     def _configure_access(self, values, *, connect=False):
@@ -1723,12 +1795,19 @@ class Controller:
         self.ensure_shortcut()
         shield_engine(selected['engine'])
         url = loopback_url(selected['url'])
+
+        def waiting(other):
+            self._stopped()
+            self.stage('open', label=INSTALL_WAIT if other else 'Open FreeVideo')
         if engine_binding.binding_unfinished(selected['engine']) and server_info(url)['status'] == 'offline':
-            # A power loss or crash in the middle of an update: put back what is not intact before starting.
+            # A power loss or crash in the middle of an update: put back what is not intact before starting. An update that
+            # another launcher is still making is waited for: FreeVideo never starts from half-changed packages.
             try:
-                engine_binding.recover_binding(selected['engine'])
+                engine_binding.recover_binding(selected['engine'], waiting=waiting)
+            except BlockingIOError:
+                raise
             except Exception:
-                pass
+                self._stopped()
         self.stage('open', label='Open FreeVideo')
         info = server_info(url)
         if not self.owns_server():
@@ -1820,6 +1899,14 @@ class Controller:
                     continue
                 raise ValueError(PORT_TAKEN) from error
         bring_works_back(selected)
+        if package_updates.pending_at_start(selected['engine']) and (not (moves or moved) or package_updates.unfinished(selected['engine'])):
+            # An update that was offline or stopped midway left packages behind. Nothing of this installation runs here: what
+            # held the address before a move may be an earlier FreeVideo of it that cannot be asked, so that start replaces
+            # none, and only puts back what stopped midway.
+            self.stage('open', label=package_updates.LABEL)
+            package_updates.update_at_start(selected['engine'], cancelled=self.cancelled.is_set, waiting=waiting,
+                                            restore=lambda root, system: uv_restore.restore(root, system))
+            self.stage('open', label='Open FreeVideo')
         # Before anything is started: a folder Windows needs a short name for and cannot give one stops here.
         view = launch_view.for_engine(selected['engine'])
         python = self._page_python(selected)
@@ -1842,6 +1929,8 @@ class Controller:
             env = bypass_local(env, parsed.hostname)
         env['FREEVIDEO_COMFY_LOG'] = str(self.server_log)
         token = env[START_TOKEN_ENV] = secrets.token_hex(8)
+        from . import service_note
+        env[service_note.ENV] = plain(directory)
         from .engine_exit import SESSION_ENV
         env[SESSION_ENV] = self.launcher_session
         from .proxy_identity import ENV as HOP
@@ -1875,6 +1964,7 @@ class Controller:
             server = processes.popen(command, cwd=selected['source'], env=env, stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True, supervise=True)
             self.server = server
+            service_note.started(directory, token, urlsplit(url).port or 80, lambda: server.poll() is None)
             self.unanswered_start = None
             # When it was started, so a crash record of Windows can be matched to this run (crash_event).
             self.server_started_at = time.time()
@@ -1891,8 +1981,10 @@ class Controller:
         waiting_since = time.monotonic()
         # What the checks found, so a start that runs out says whether the service ever answered (launch.json, details).
         checks, answered = {}, False
-        # Since when every check was answered, but not by this start (wrong_answer), or never got there (cannot_reach).
+        # Since when every check was answered, but not by this start (wrong_answer), or never got there (cannot_reach). A
+        # service that writes down when it is open has only not opened yet: another port would change nothing for it.
         wrong_since = None
+        says_open = service_note.written_by(selected['source'])
         extended = False
         shown = 0.
         # Start-up has no countable steps. The bar creeps through the last section and stays below the
@@ -1933,7 +2025,7 @@ class Controller:
             info = server_info(url)
             check = start_check(info, selected['root'], selected['engine'], selected['source'], token)
             checks[check] = checks.get(check, 0) + 1
-            if wrong_answer(info, token) or cannot_reach(info):
+            if wrong_answer(info, token) or cannot_reach(info) and not says_open:
                 wrong_since = now if wrong_since is None else wrong_since
             else:
                 wrong_since = None

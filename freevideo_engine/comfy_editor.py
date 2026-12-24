@@ -529,6 +529,7 @@ def _write(path, record, *, limit=None):
 
 
 def save(output_directory, record, create=None, operation=None):
+    from . import editor_live
     from .comfy_library import _RELEASING
     record = validate(record)
     if create is not None and (not isinstance(create, str) or not re.fullmatch(r'[0-9a-f]{32}', create)):
@@ -567,13 +568,15 @@ def save(output_directory, record, create=None, operation=None):
                 stored = _read_project(output_directory, record['id'])
             except FileNotFoundError as error:
                 raise MissingProject('Saved project unavailable') from error
-            receipt = _read_json(path, PROJECT_BYTES).get('_save', {})
+            written = _read_json(path, PROJECT_BYTES)
+            receipt = written.get('_save', {})
             if operation is not None and receipt.get('operation') == operation:
                 if receipt.get('digest') != digest:
                     raise ValueError('Save operation reused with different content')
                 return stored
             if stored['revision'] != record['revision']:
                 raise Conflict(stored['revision'], stored['id'])
+            begun = editor_live.LIVE.checked(stored, record, lambda turn, before: editor_live.keep_before(path.parent, turn, before, _write, written.get('_turn')))
             record['revision'] += 1
         # The last receipt and the project commit in one atomic replace. One receipt
         # suffices: clients resolve an uncertain write before sending the next one.
@@ -581,6 +584,8 @@ def save(output_directory, record, create=None, operation=None):
         retained = validate(record)
         if operation is not None:
             retained['_save'] = dict(operation=operation, digest=digest)
+        if editor_live.TURN.get() is not None:
+            retained['_turn'] = editor_live.TURN.get()
         try:
             if fresh:
                 _write(staging / 'project.json', retained, limit=PROJECT_BYTES)
@@ -589,11 +594,22 @@ def save(output_directory, record, create=None, operation=None):
                 _project_path(output_directory, record['id'])
                 os.rename(staging, path.parent)
             else:
-                _write(path, retained, limit=PROJECT_BYTES)
+                try:
+                    _write(path, retained, limit=PROJECT_BYTES)
+                except BaseException:
+                    if begun is not None:       # the sentence changed nothing: there is nothing of it to take back
+                        begun.unlink(missing_ok=True)
+                    raise
         finally:
             if fresh and staging.exists():
                 shutil.rmtree(staging)
+    editor_live.LIVE.saved(None if fresh else stored, record)
     return record
+
+
+def last_turn(root, identity):
+    """The sentence the newest version of the edit was made for; None when it was not an assistant's change."""
+    return _read_json(_project_path(root, identity), PROJECT_BYTES).get('_turn')
 
 
 def _projects(root, *, strict=False, unreadable=None, damaged=None):
@@ -1971,7 +1987,7 @@ async def _body(request):
 
 def register():
     from aiohttp import web
-    from . import host
+    from . import editor_live, host
     folder_paths = host.folders()
     server = host.server()
     if server is None or getattr(server, '_freevideo_editor', False):
@@ -2044,6 +2060,7 @@ def register():
     @endpoint('post', '/freevideo/editor/project')
     async def persist(request):
         body = await _body(request)
+        person = editor_live.PERSON.set(True)
         try:
             result = await asyncio.to_thread(save, root(), body.get('project'), body.get('create'), body.get('operation'))
         except MissingProject:
@@ -2052,7 +2069,11 @@ def register():
             # A missing staging directory is a retryable write error, not 404.
             _log_storage_failure(error, 'post', '/freevideo/editor/project', _log_places())
             return web.json_response(dict(saved=False, retry=True, **_disk_full(error)), status=503, headers=_HEADERS)
+        finally:
+            editor_live.PERSON.reset(person)
         return web.json_response(dict(project=result), headers=_HEADERS)
+
+    editor_live.register(endpoint, server, root, _body, _HEADERS, _local_page)
 
     @endpoint('get', '/freevideo/editor/project/residue')
     async def project_leftovers(request):

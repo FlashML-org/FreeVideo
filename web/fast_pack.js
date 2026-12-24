@@ -4,6 +4,8 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 // As the editor writes a download's size (editor_genbar.js).
 const size = bytes => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(0, Math.round((bytes || 0) / 1e6))} MB`;
 const POLL_MS = 500, DONE_MS = 4000;
+// A disk that failed or dropped out (failure_details.py): the files could not be saved either.
+const DISK = new Set(['disk_failed', 'disk_away']);
 
 function failureText(reason, t) {
     return t(...({
@@ -14,7 +16,7 @@ function failureText(reason, t) {
         disk_space: ['Not enough disk space to download the Fast level. Free up space and try again.', '磁盘空间不足，无法下载极速档。请释放空间后重试。'],
         busy: ['The Fast level is already downloading. Try again shortly.', '极速档正在下载，请稍后重试。'],
         not_published: ['The Fast level files are not published yet, so they cannot be downloaded. Switched back to Light.', '极速档的文件尚未发布，目前无法下载。已改回轻量档。'],
-    }[reason] || ['The Fast level did not finish downloading. Try again.', '极速档未能下载完成，请重试。']));
+    }[DISK.has(reason) ? 'write_failed' : reason] || ['The Fast level did not finish downloading. Try again.', '极速档未能下载完成，请重试。']));
 }
 
 export function fastPackControl({t, api, onChange = () => {}, onResize = () => {}}) {

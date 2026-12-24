@@ -292,9 +292,9 @@ const LINE_START = '(?:\\[?(?:\\d{4}-\\d\\d-\\d\\d[ T])?\\d\\d:\\d\\d:\\d\\d(?:[
 const MEDIA_BEFORE_SENTENCE = new RegExp('((?:^[ \\t]*|(?<=["\']))' + LINE_START + '(?:(?:[A-Za-z_][\\w.]*(?:Error|Exception)|Error|invalid_media): )*)'
     + '([^"\\n<>/\\\\]{1,200}?)(\\.' + MEDIA_EXT + ')(?= (?:has no (?:video|audio) stream|contains no frames|is not an? (?:image|video|audio) file)\\b)', 'gim');
 // The upload's refusal of a file type (web/media_upload.js; long_paths.MEDIA_REFUSED).
-const MEDIA_REFUSED = new RegExp(String.raw`(FreeVideo (?:cannot use \\?"|kann „|no puede usar \\?"|ne peut pas utiliser «\s?|tidak dapat menggunakan “|`
-    + String.raw`не может использовать «|не може використати «|“)|O FreeVideo não pode usar \\?"|无法使用“|無法使用「)([^\n]{1,300}?)`
-    + String.raw`(?=\\?": (?:this file type|este tipo)|“ nicht verwenden|\s?»\s?: ce type|”: jenis|»: (?:этот|цей) тип|` + '”'
+const MEDIA_REFUSED = new RegExp(String.raw`(FreeVideo (?:cannot use \\?"|kann „|no puede usar (?:\\?"|“)|ne peut pas utiliser «\s?|tidak dapat menggunakan “|`
+    + String.raw`не может использовать «|не може використати «|“)|O FreeVideo não pode usar (?:\\?"|“)|无法使用“|無法使用「)([^\n]{1,300}?)`
+    + String.raw`(?=(?:\\?"|”): (?:this file type|este tipo)|“ nicht verwenden|\s?»\s?: ce type|”: jenis|»: (?:этот|цей) тип|` + '”'
     + String.raw` dosyasını|”：不支持|」：不支援)`, 'g');
 // A file under folders (a/b.mp4): the folders are the person's too. One run of path characters at a time, so a long
 // unbroken blob costs no more than its length (long_paths.PATH_TOKEN).
@@ -650,7 +650,7 @@ const REFERENCE_FAILURES = [
     [/Depth reference needs 1 GiB working RAM|Depth reference stopped to preserve 1 GiB|Turning the reference video into lines stopped to keep 1 GiB/i,
         'reference-ram', ['Not enough memory to convert the reference video', '内存不足，参考视频未能转换完成'],
         ['FreeVideo stopped converting the reference video to keep the computer responsive.', '为保证电脑正常运行，FreeVideo 停止了参考视频的转换。'],
-        ['Use a shorter reference video, then try again.', '请换一段更短的参考视频，然后重试。']],
+        ['Try again.', '请重试。']],
     [/Not enough disk space to stage (?:depth|line) frames/i,
         'reference-disk', ['Not enough disk space', '磁盘空间不足'],
         ['Converting the reference video needs temporary space on the drive that holds FreeVideo\'s data.', '转换参考视频需要在 FreeVideo 数据所在的磁盘上临时占用一些空间。'],

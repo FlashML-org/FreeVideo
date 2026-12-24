@@ -69,7 +69,8 @@ const active = row => row.enabled !== false && Number(row.strength) > 0;
 
 // Makes the adapters list carry one working replace-person row. Returns {ok, adapters, record}; record says how to undo
 // what was done (a row added, or a row of the user's switched on) and stays as it was when the row is already working.
-// ok is false with reason 'missing' (not installed), 'ambiguous' (several installed, none chosen) or 'unreadable'.
+// The same file in several folders: the one in use, else the one listed, else the one nearest the top; no question.
+// ok is false with reason 'missing' (not installed), 'ambiguous' (two copies switched on by the user) or 'unreadable'.
 export function prepareSwapLora(adapters, names, previous = null) {
     let rows; try { rows = JSON.parse(adapters || '[]'); } catch { return {ok: false, reason: 'unreadable'}; }
     if (!Array.isArray(rows)) return {ok: false, reason: 'unreadable'};
@@ -79,9 +80,8 @@ export function prepareSwapLora(adapters, names, previous = null) {
     if (!name) {
         const used = [...new Set(rows.filter(row => found.includes(row.name) && active(row)).map(row => row.name))];
         const listed = [...new Set(rows.filter(row => found.includes(row.name)).map(row => row.name))];
-        const pick = used.length ? used : listed;
-        if (pick.length !== 1) return {ok: false, reason: 'ambiguous'};
-        name = pick[0];
+        if (used.length > 1) return {ok: false, reason: 'ambiguous'};
+        name = used[0] ?? listed[0] ?? [...found].sort((a, b) => a.split(/[\\/]/).length - b.split(/[\\/]/).length || (a < b ? -1 : 1))[0];
     }
     const index = rows.findIndex(row => row.name === name), keep = previous?.name === name ? previous : null;
     if (index < 0) return {ok: true, adapters: JSON.stringify([...rows, {name, strength: 1, enabled: true}]), record: keep || {name, added: true}};

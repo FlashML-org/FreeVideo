@@ -142,6 +142,12 @@ def main():
                           help='Sample a smaller canvas, upscale latents and refine (default: on; 8 + 3 steps)')
     generate.add_argument('--step-cache', choices=('easycache-av', 'fbcache'),
                           help='Approximate reuse between sampling steps (disabled by default)')
+    generate.add_argument('--shifts', type=float, nargs=2, metavar=('VIDEO', 'AUDIO'),
+                          help='Time shifts a LoRA for fewer steps was trained at (default: those of the model)')
+    generate.add_argument('--model-lora', type=Path, metavar='FILE',
+                          help='Acceleration LoRA of the model itself, put on before the LoRAs of --media')
+    generate.add_argument('--sparse-attention', type=Path, metavar='FILE',
+                          help='JSON settings of a block-sparse attention: its selector file and what it keeps (default: none)')
     generate.add_argument('--fast-mode', choices=('fast2',),
                           help='Fastest mode: two steps with an additional adapter, pixels without the video VAE')
     generate.add_argument('--base-steps', type=int, choices=(*range(1, 33), 50), metavar='1..32',
@@ -210,6 +216,10 @@ def main():
         raise ValueError('Redrawing an area is not available on Mac yet')
     if sys.platform == 'darwin' and args.command == 'generate' and args.upscale_from is not None:
         raise ValueError('Upscaling a finished video is not available on Mac yet')
+    if sys.platform == 'darwin' and args.command == 'generate' and args.shifts is not None:
+        raise ValueError('Time shifts are not available on Mac yet')
+    if sys.platform == 'darwin' and args.command == 'generate' and args.sparse_attention is not None:
+        raise ValueError('Sparse attention is not available on Mac yet')
     if sys.platform == 'darwin' and args.command in ('plan', 'generate', 'encode', 'doctor'):
         from .macos_generate import dispatch
         return dispatch(args)

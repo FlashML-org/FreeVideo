@@ -84,10 +84,11 @@ def source_files(root):
 
 
 def package_data_files(root):
-    """Resources also read by the frozen GUI itself, outside engine-source."""
+    """Resources also read by the frozen GUI itself, outside engine-source. The model code package is setup's only."""
+    pictures = root / 'freevideo_engine/assets'      # what the launcher's own pages show
     return sorted(p for p in (root / 'freevideo_engine').rglob('*')
-                  if p.is_file() and (p.suffix in ('.json', '.ps1', '.svg', '.png', '.ico', '.qml')
-                     or p.name == 'build-version.txt' or (p.suffix == '.txt' and 'licenses' in p.parts)))
+                  if p.is_file() and p.name != 'model_code.tar.gz.json' and (p.suffix in ('.json', '.ps1', '.svg', '.png', '.ico', '.qml')
+                     or p.suffix == '.webp' and p.is_relative_to(pictures) or p.name == 'build-version.txt' or (p.suffix == '.txt' and 'licenses' in p.parts)))
 
 
 def compare_source(bundled, installed):

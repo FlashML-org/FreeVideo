@@ -815,6 +815,8 @@ def _run(args):
     from .preview import validate_flags, source as preview_source
     validate_flags(preview, getattr(args, 'refine_from', None), two_pass, requested_steps)
     refine_source = preview_source(args.refine_from) if getattr(args, 'refine_from', None) else None
+    # Whether the preview still has its first pass; if not, it is sampled again here, as the preview's own request was.
+    first_pass_kept = refine_source is not None and refine_source['input'] is not None
     if upscale_work:
         if preview or getattr(args, 'refine_from', None) or continue_from is not None or not two_pass:
             raise ValueError('An upscale of a finished video is a request of its own')
@@ -928,6 +930,13 @@ def _run(args):
     if fast_spec is not None:
         # First, so its branch order does not depend on which user LoRAs are on.
         active_loras = [fast_tier.adapter_row(fast_spec), *active_loras]
+    model_lora = None
+    if getattr(args, 'model_lora', None):
+        if fast_spec is not None:
+            raise ValueError('The fastest mode brings its own adapter')
+        from .chosen_model import lora_row
+        model_lora = lora_row(args.model_lora)
+        active_loras = [model_lora, *active_loras]
     if media:
         inferred_task = task_for(media)
         structural = any(media.get(k) for k in ('first', 'last', 'references', 'conditioning_info'))
@@ -974,6 +983,15 @@ def _run(args):
                        engine=profile['engine'], decoder=profile['decoder'],
                        allocator_config=profile['allocator_config'], policy=profile)
     base_steps = requested_steps if requested_steps is not None else profile['engine'].get('steps', 8)
+    if getattr(args, 'shifts', None):
+        from .base_model import HYBRID, shifts
+        shifts(HYBRID, args.shifts)  # Two usable numbers, before anything is loaded.
+        if getattr(args, 'fast_mode', None):
+            raise ValueError('The fastest mode samples on its own points')
+    sparse = None
+    if getattr(args, 'sparse_attention', None):
+        from .sparse_attention import for_weights
+        sparse = for_weights(args.sparse_attention, args.cache)     # before anything is loaded
     validate_steps(base_steps, refine_steps, two_pass, unaccelerated=_unaccelerated(args.cache))
     profile['engine']['steps'] = base_steps
     if args.profile and getattr(args, 'step_cache', None):
@@ -993,6 +1011,8 @@ def _run(args):
     if args.out.suffix.lower() != '.mp4':
         raise ValueError('--out must name an MP4 file')
     manifest = read_manifest(args.cache)
+    from .base_model import check_request
+    check_request(manifest, getattr(args, 'fast_mode', None))
     if continuation is not None:
         from .two_pass import plan as continuation_plan
         validate_route(task=profile['engine'].get('task', 't2va'), anchor=anchored,
@@ -1048,6 +1068,8 @@ def _run(args):
     if fast_spec is not None:
         # From here on, so that a failure while preparing the adapter is reported as this mode's.
         report['fast_tier'] = dict(mode=fast_spec['mode'], adapter_sha256=fast_spec['adapter_sha256'])
+    if model_lora is not None:
+        report['model_lora'] = dict(sha256=model_lora['sha256'], bytes=model_lora['bytes'])
     if continuation is not None:
         report['continuation'] = continuation_summary(continuation, hide_tail_frames=hide_tail_frames)
         if 'tail' in continuation:
@@ -1108,8 +1130,8 @@ def _run(args):
                 print(json.dumps(dict(event='lora_prepare_start', **({'tier': 'fast2'} if fast_spec is not None else {}))),
                       flush=True)
                 online_lora_folders.renew(args.cache.resolve().parent)
-                # The fastest level's adapter folder already built: read here, without the child's Torch import.
-                prepared = fast_tier.built(json.loads(lora_request.read_text(encoding='utf-8'))) if fast_spec is not None else None
+                # The folder of these LoRAs already built: read here, without the child's Torch import.
+                prepared = fast_tier.built(json.loads(lora_request.read_text(encoding='utf-8')))
                 if prepared is not None:
                     with destination.with_suffix('.lora.log').open('w', encoding='utf-8') as stream:
                         stream.writelines(json.dumps(row) + '\n' for row in prepared.pop('removed'))
@@ -1213,7 +1235,7 @@ def _run(args):
                        PYTORCH_ALLOC_CONF=allocator, PYTORCH_CUDA_ALLOC_CONF=allocator)
             env[LOCK_ENV] = str(descriptor)
             condition = temporary / 'conditioning.pt'
-            if refine_source:
+            if first_pass_kept:
                 # The preview's own conditioning: the exact file its first pass used.
                 condition = Path(refine_source['conditioning'])
                 if refine_source['report'].get('encoding'):
@@ -1221,7 +1243,7 @@ def _run(args):
                 print(json.dumps({'event': 'conditioning_reused', 'source': 'preview'}), flush=True)
             elif args.conditioning:
                 shutil.copyfile(args.conditioning, condition)
-            if args.prompt_file and not refine_source:
+            if args.prompt_file and not first_pass_kept:
                 prompt_text = args.prompt_file.read_text(encoding='utf-8')
                 # Checked before any cache lookup: a cached conditioning never stands in for the explicit permission.
                 if not prompt_text.strip() and getattr(args, 'allow_empty_prompt', False) is not True:
@@ -1255,7 +1277,7 @@ def _run(args):
                     from .two_pass import plan as plan_first_pass
                     first_pass = first_pass_size(plan_first_pass(
                         canvas, two_pass, task_for(media), base_steps=base_steps, refine_steps=refine_steps,
-                        staged=bool(preview), scale=upscale_factor(args)))
+                        staged=bool(preview or refine_source), scale=upscale_factor(args)))
                     if first_pass:
                         encoding['first_pass'] = first_pass
                 conditioning_key = cache_key(encoding['prompt'], media, canvas, first_pass)
@@ -1412,7 +1434,8 @@ def _run(args):
             if preview:
                 report['preview'] = dict(geometry=dict(sampling_plan['first'], fps=canvas['fps']))
             if refine_source:
-                report['upscaled_preview'] = dict(output=refine_source['output'])
+                report['upscaled_preview'] = dict(output=refine_source['output'], **({} if first_pass_kept else dict(
+                    first_pass_reused=False, reason='The preview no longer had its first pass; it was sampled again.')))
             if sampling_plan['enabled'] or sampling_plan['version'] == 2:
                 canvas['sampling_plan'] = sampling_plan
             print(json.dumps(dict(event='sampling_plan', **sampling_plan, **({'preview': True} if preview else {}))), flush=True)
@@ -1554,7 +1577,7 @@ def _run(args):
             # An upscale reuses its preview's first pass unless a later attempt
             # retains a newer checkpoint, or the current inputs no longer match.
             preview_pass = ({key: refine_source[key] for key in ('input', 'metrics', 'request')}
-                            if refine_source else None)
+                            if first_pass_kept else None)
             # Keep explicit dependency overlays while keeping the snapshotted engine first.
             engine_env = dict(env, PYTHONPATH=os.pathsep.join((str(repo), str(vdn_root()),
                                                               env.get('PYTHONPATH', ''))))
@@ -1580,6 +1603,10 @@ def _run(args):
                                     else ANCHOR_ADALN_TASK if anchored else ADALN_TASK))
                 if fast_spec is not None:
                     selected['engine'] = dict(selected['engine'], fast_tier=fast_spec['mode'])
+                if getattr(args, 'shifts', None):
+                    selected['engine'] = dict(selected['engine'], shifts=list(args.shifts))
+                if sparse is not None:
+                    selected['engine'] = dict(selected['engine'], sparse_attention=sparse)
                 request.update(engine_options=selected['engine'], decoder_options=selected['decoder'],
                                ram_budget_bytes=round(selected['inference_ram_budget_gb'] * 1e9),
                                ram_budget_is_estimate=ram_budget_is_estimate(args),
@@ -1654,6 +1681,22 @@ def _run(args):
                     save(request_path, request)
                     request['region_clean'] = str(run_process(request_path, request, request_path, selected_env))
                 save(request_path, request)
+                try:   # A note of what the schemes would have chosen (schemes/observe.py); it changes nothing.
+                    from .schemes import observe
+                    from .tiers import TIERS
+                    plan, factor = request['sampling_plan'], upscale_factor(args)
+                    tier = next((n for n, t in TIERS.items() if (t['steps'], t['two_pass']) == (plan['base_steps'], plan['enabled'])
+                                 and (not t['two_pass'] or t['upscale'] == factor)), 'other')
+                    offered = next((r['attention_backends']['offered'] for r in reversed(report.get('resource_planning', [])) if 'attention_backends' in r), [])
+                    applies = dict(profile=args.profile, compatibility=compatibility_state['level'],
+                        history=applied or any(report.get(k, {}).get('applied') for k in ('history_placement', 'recovered_compute')))
+                    observe.record(report, engine=selected['engine'], sampling=plan, tier=tier, fast=fast_spec is not None,
+                        precision=manifest.get('precision', 'bf16'), asked=bool(getattr(args, 'step_cache', None)),
+                        step_cache=selected['engine'].get('step_cache'), loras=active_loras, attempt=len(report.get('resource_attempts', [])),
+                        reasons={k for k, v in applies.items() if v},
+                        machine=dict(vendor='nvidia', arch=None, installed=manifest.get('precision', 'bf16'), kernels=offered))
+                except Exception as error:   # noqa: BLE001
+                    report.setdefault('schemes', []).append({'schema': 1, 'error': type(error).__name__})
                 # The epoch pairs with the worker's own events to time its start.
                 print(json.dumps({'event': 'decode_resume' if resume_decode else 'video_start', 'resource_attempt': attempt,
                                   'engine': selected['engine'], 'decoder': selected['decoder'],

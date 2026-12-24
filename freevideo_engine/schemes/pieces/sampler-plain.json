@@ -1,0 +1,86 @@
+{
+  "id": "sampler/plain",
+  "version": 1,
+  "slots": [
+    "sampler"
+  ],
+  "layer": "steps",
+  "bind": "none",
+  "picture": "changes",
+  "saves": [
+    "steps"
+  ],
+  "show": {
+    "name": "Original",
+    "line": {
+      "words": "scheme.sampler.plain"
+    }
+  },
+  "fits": {
+    "model": [
+      "vdn"
+    ]
+  },
+  "params": {
+    "steps": {
+      "type": "int",
+      "min": 1,
+      "max": 32,
+      "step": 1,
+      "default": 20,
+      "ready": true
+    },
+    "two_pass": {
+      "type": "bool",
+      "default": false,
+      "ready": true
+    },
+    "refine_steps": {
+      "type": "int",
+      "min": 1,
+      "max": 31,
+      "step": 1,
+      "default": 3,
+      "ready": true
+    },
+    "upscale": {
+      "type": "choice",
+      "choices": [
+        1.2,
+        1.5,
+        2
+      ],
+      "default": 2,
+      "ready": true
+    }
+  },
+  "rules": [
+    {
+      "rule": "two_pass_needs_steps",
+      "steps": 8,
+      "source": {
+        "file": "two_pass.py",
+        "says": "TWO_PASS_BASE_STEPS = 8"
+      }
+    },
+    {
+      "rule": "second_fewer_than_first",
+      "unless": 3,
+      "source": {
+        "file": "two_pass.py",
+        "says": "Second-pass steps must be fewer than first-pass steps"
+      }
+    },
+    {
+      "rule": "also_steps",
+      "steps": 50,
+      "weights": "unaccelerated",
+      "source": {
+        "file": "two_pass.py",
+        "says": "UNACCELERATED_STEPS = 50"
+      }
+    }
+  ],
+  "code": 18,
+  "state": "planned"
+}

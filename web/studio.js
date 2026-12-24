@@ -1394,7 +1394,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     // to show; runs one at a time.
     let swapLoraBusy = Promise.resolve('');
     const swapLoraText = reason => reason === 'ambiguous'
-        ? t('More than one Replace person model was found. Add the one to use under "LoRA".', '找到多个替换人物模型，请在“LoRA”一栏添加要使用的那个。')
+        ? t('Two copies of the Replace person file are switched on under "LoRA". Turn one off.', '“LoRA”一栏里同时开了两份“替换人物”的文件，请关闭其中一份。')
         : t('Could not read the LoRA list. Try again.', '无法读取 LoRA 列表，请重试。');
     let swapPanel = null;
     const swapDownload = swapLoraDownload({t, api, onReady: () => ensureSwapLora().then(problem => swapPanel?.notify(problem))});

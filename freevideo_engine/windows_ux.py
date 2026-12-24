@@ -41,6 +41,36 @@ def open_folder(folder):
     return True
 
 
+def reveal_file(path):
+    """Show `path` selected in this computer's file manager (Windows), or its folder elsewhere; False when that cannot
+    be done. Here, with the standard library only: the packaged launcher has no numpy and shows files too."""
+    if not windows():
+        return open_folder(os.path.dirname(path))
+    import subprocess
+    try:
+        with external_python():
+            # Windows' names cannot hold a quote, so the path needs no escaping inside one.
+            subprocess.Popen('explorer.exe /select,"%s"' % os.path.normpath(path), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except OSError:
+        return False
+    return True
+
+
+def open_security():
+    """Open Windows Security where Controlled folder access is set, else its first page; False when neither opens."""
+    if not windows():
+        return False
+    for page in ('windowsdefender://RansomwareProtection', 'windowsdefender:'):
+        try:
+            with external_python():
+                os.startfile(page)
+            return True
+        except OSError:
+            continue
+    return False
+
+
 def open_browser(url):
     """Use Windows' URL association directly and retain its actionable errors."""
     with external_python():

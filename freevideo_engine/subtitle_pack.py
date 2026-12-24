@@ -142,6 +142,42 @@ def ready(group, root=None, spec=None):
     return _unpacked(root, spec) if group == 'runtime' else True
 
 
+def present(groups=GROUPS, root=None):
+    """Every file of the groups has its size (and the runtime is unpacked); no hashing, no stamps."""
+    try:
+        claim(root)
+        spec = catalog()
+        folder = base(root)
+        if 'runtime' in groups and not (wheel_row(spec) and _unpacked(root, spec)):
+            return False
+        return all((folder / row['file']).is_file() and (folder / row['file']).stat().st_size == row['bytes']
+                   for group in groups for row in rows(group, spec))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def settle(groups=GROUPS, root=None):
+    """True when the groups are ready, hashing files that lost their stamp (a copied folder) once; never downloads.
+    For request handlers, never for a UI thread or under a lock."""
+    try:
+        if all(ready(group, root) for group in groups):
+            return True
+        if not present(groups, root):
+            return False
+        from . import provision
+        from .monitoring import save
+        spec = catalog()
+        folder = base(root)
+        ledger = _ledger(folder)
+        found = all(provision.verified(folder / row['file'], row, ledger)
+                    for group in groups for row in rows(group, spec))
+        if found:
+            save(folder / LEDGER, ledger)
+        return found
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def missing_bytes(group, root=None, spec=None):
     claim(root)
     spec = spec or catalog()
