@@ -12,7 +12,8 @@ packaged one, not an ordinary Python: nothing else has these variables.
   package  newer came to earlier as a whole package, and its next version, the same source under a later number, as a small update.
            The way back starts launcher_update.launch_download.
   before   the control: earlier with its own next version, so earlier's own code goes back.
-  real     earlier, the official file with nothing changed, updates itself to newer from the real addresses, and newer goes back.
+  real     earlier, the official file with nothing changed, fetches newer from the real addresses by itself and asks first, as it does the
+           first time; "Restart & update" is pressed in its window, as a person does, and newer goes back.
 
 An update that is not released yet has no release signature, and FreeVideo.exe takes no other. So in all but `real` the small update is
 made and signed here, and one constant in a copy of FreeVideo.exe, the public key, is the one of this check; every other byte is as packaged,
@@ -27,7 +28,8 @@ What must hold: the version gone back to opens, from files it unpacked itself, a
 desktop icon and the Start menu open that version, twice each, with their files whole.
 
 A version whose code has no PYINSTALLER_RESET_ENVIRONMENT there cannot pass `before` or `real`: those two then only say what happened, and
-whether the fault was seen, and the last line is DONE. Otherwise the last line is VERDICT: PASS, FAIL or CANNOT TELL; 0 for PASS or DONE."""
+whether the fault was seen, and the last line is DONE. Otherwise the last line is VERDICT: PASS, FAIL, NOT PRESSED (real: the key of the offered version was not
+found), NOT CLOSED (an earlier launcher still ran) or CANNOT TELL; 0 for PASS or DONE."""
 import json
 import os
 from http.client import HTTPException
@@ -42,7 +44,7 @@ import urllib.request
 import zlib
 
 import back_check
-from back_check import AUTO, FROZEN, OPENS, CannotTell, Version, name_of, sha, take
+from back_check import AUTO, FROZEN, OPENS, CannotTell, NotClosed, Version, name_of, sha, take
 import clicks
 from clicks import Person, Red, new_folder, throwaway
 
@@ -189,6 +191,10 @@ def resets(folder):
         (code / 'launcher_update.py').read_text(encoding='utf-8').partition('\ndef launch_download(')[2].partition('\ndef ')[0]))
 
 
+class NotPressed(CannotTell):
+    """The key that takes the offered version was not there, or belongs to another version: what comes after it was not tried."""
+
+
 # --- the computer ------------------------------------------------------------------------------------------------------------------
 
 def files_in(folder):
@@ -202,7 +208,7 @@ class Watcher(Person):
         rows, mine = [], {os.getpid(), *(process.pid for process in psutil.Process().parents())}
         for process in psutil.process_iter():
             try:
-                if process.pid not in mine and process.environ().get('FREEVIDEO_LAUNCHER_HOME', '').removeprefix('\\\\?\\') == str(self.home):
+                if process.pid not in mine and back_check.plain(process.environ().get('FREEVIDEO_LAUNCHER_HOME', '')) == back_check.plain(self.home):
                     self.recorded.setdefault((process.pid, process.create_time()), process.exe())
                     rows.append(process)
             except (psutil.Error, OSError):
@@ -260,6 +266,25 @@ class Watcher(Person):
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             row, good = 'window.ps1 left no answer: %s' % error, False
         return self.check('%s: its window is there%s' % (how, ', and shows %s when they are clicked' % press.replace(',', ', ') if press else ''), good, row)
+
+    def offered(self, how, version, look=False, seconds=420):
+        """The window of `version` offers a downloaded one: the key is found, and pressed unless this only looks."""
+        self.step += 1
+        out, picture = self.logs / ('offer %02d.json' % self.step), self.screens / ('%02d %s.png' % (self.step, how))
+        env = {key: value for key, value in os.environ.items() if key.upper() not in ('PSMODULEPATH', 'FREEVIDEO_LAUNCHER_HOME')}
+        program = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        try:
+            done = subprocess.run([str(program), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(HERE / 'restart.ps1'), '-Exe', str(version.runs),
+                                   '-Key', 'Restart & update', '-Beside', 'Later', '-Picture', str(picture), '-Result', str(out), '-Seconds', str(seconds), *(['-Look'] if look else [])],
+                                  env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds + 120)
+            row = json.loads(out.read_text(encoding='utf-8'))
+            good = done.returncode == 0 and row.get('done') is True
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            row, good = 'restart.ps1 left no answer: %s' % error, False
+        if not good:
+            raise NotPressed('%s: %s' % (how, row))
+        print('   %s: after %s s, %s' % (how, row.get('waited'), 'in the panel' if row.get('panel') else 'on the page'), flush=True)
+        return row
 
     # --- FreeVideo itself ---
 
@@ -467,10 +492,33 @@ def official(person, work, folders, versions):
     if person.code(first, AUTO, 'on').returncode:
         raise CannotTell('automatic updates could not be switched on')
     person.click(first.runs)
-    came = until(900, lambda: person.ledger().get('last') == new.revision, 2)
+    row = person.offered('the new version is offered', first, look=True)
+    updates = person.home / 'updates'
+    try:
+        shown = json.loads((updates / 'available.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError) as error:
+        shown = {'why': repr(error)}
+    shown = shown.get('candidate') or shown
+    if shown.get('revision') != new.revision:
+        raise NotPressed('the version the window offers is not %s: %s' % (new.name, str(shown)[:600]))
+    text = (row.get('text') or '').lower()
+    # As it stands, and with the spaces taken out that a reader may put into a number.
+    named = {name for words in (text, re.sub(r'\s+', '', text)) for name in re.findall(r'(?<![\d.])[o0-9]+\.[o0-9]+\.[o0-9]+(?![\d.])', words)}
+    named = {name.replace('o', '0') for name in named} - {first.name}
+    named = {name for name in named if name.split('.')[0] == new.name.split('.')[0]}       # other programs' numbers may stand around the window
+    if new.name in named:
+        print('   the window says v' + new.name, flush=True)
+    elif row.get('reader') == 'read' and named:
+        raise NotPressed('the window names %s, not %s: look at the picture' % (sorted(named), new.name))
+    else:
+        print('   NOTE v%s was not read from the window itself (%s); the version it offers, by its own record, is that one: look at the picture' % (new.name, row.get('reader')), flush=True)
+    time.sleep(20)
+    person.check('%s asks first: it is not changed before the key is pressed' % first.name, person.ledger().get('last') == first.revision and bool(person.running()), person.ledger())
+    person.offered('Restart & update is pressed', first)
+    came = until(300, lambda: person.ledger().get('last') == new.revision, 2)
     person.picture('after its own update')
-    if not came:
-        raise CannotTell('%s did not update itself to %s in 900 s' % (first.name, new.name))
+    if not person.check('pressed, %s became %s' % (first.name, new.name), came, person.ledger().get('last'), person.running()):
+        raise Red('the press')
     small = [path.name for path in (person.home / 'overlay').glob(new.name + '-*')]
     if not small or not all(clicks.same(path, first.runs) for path in person.running()):
         raise CannotTell('%s came as a whole package, not as a small update: %s' % (new.name, list(person.running())))
@@ -502,9 +550,10 @@ def main():
         verdict = 'FAIL' if person.failed else 'PASS'
     except Red as error:
         print('STOPPED after', error, flush=True)
-        verdict = 'CANNOT TELL' if seen is None else 'FAIL'      # before going back nothing of what is asked here was tried
+        verdict = 'CANNOT TELL' if seen is None and case != 'real' else 'FAIL'      # before going back nothing of what the others ask was tried
     except CannotTell as error:
         print('STOPPED', error, flush=True)
+        verdict = 'NOT PRESSED' if isinstance(error, NotPressed) else 'NOT CLOSED' if isinstance(error, NotClosed) else verdict
     except Exception:
         import traceback
         traceback.print_exc()
@@ -513,10 +562,10 @@ def main():
             person.close()
         except CannotTell as error:
             print(error, flush=True)
-            verdict = 'CANNOT TELL'
+            verdict = 'NOT CLOSED'
     for text in person.failed:
         print('failed:', text)
-    if facts and verdict != 'CANNOT TELL':
+    if facts and verdict in ('PASS', 'FAIL'):
         print('DONE, only told: with the code from before the repair the fault is %s' % (
             'seen' if seen else 'NOT seen, so a PASS of the other cases says nothing about it'), flush=True)
         return 0

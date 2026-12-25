@@ -1,10 +1,11 @@
 # The launcher's page: what of the asked words can be seen on it (UI Automation), a picture, and one key pressed with the mouse.
 #
-#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File card.ps1 -Exe <the launcher that runs> -Words <json: until, names, press>
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File card.ps1 -Exe <the launcher that runs> -Words <json: until, names, press[, under]>
 #       -Picture <png> -Result <json> [-Seconds 90]
 #
 # Windows PowerShell 5.1. until: words that must come into sight first; the page is scrolled until they do. names: words to look for once
-# the page stands still. press: the key to click, or empty. A word counts as seen only when an element of that name is on the screen and
+# the page stands still. press: the key to click, or empty. until may be a list: any of them. under: those of the names that count only
+# close below the found one, as what belongs to it; the same word elsewhere, such as Close on the window itself, is not meant. A word counts as seen only when an element of that name is on the screen and
 # the point in its middle belongs to the launcher: an element that is there but hidden does not count.
 # Exit 0 when `until` was found and the key, if one was asked for, was clicked. This file stays ASCII: 5.1 reads a file without a mark
 # in the computer's own code page.
@@ -46,8 +47,8 @@ function Get-Launcher {
   }
 }
 
-function Get-Seen($Window, [string]$Name) {
-  # The first element of this name that is in sight, and whether there is one at all.
+function Get-Seen($Window, [string]$Name, $Above = $null) {
+  # The first element of this name that is in sight, and whether there is one at all. $Above: only close below that one.
   $called = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $Name)
   $there = $false
   foreach ($element in $Window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $called)) {
@@ -57,13 +58,21 @@ function Get-Seen($Window, [string]$Name) {
       if ($element.Current.IsOffscreen -or $place.IsEmpty -or $place.Width -lt 4 -or $place.Height -lt 4) { continue }
       $point = [System.Windows.Point]::new([int]($place.X + $place.Width / 2), [int]($place.Y + $place.Height / 2))
       if (-not $Window.Current.BoundingRectangle.Contains($point)) { continue }
+      if ($Above -and ($place.Y -lt $Above.Bottom - 2 -or $place.Y -gt $Above.Bottom + 3 * $Above.Height)) { continue }
       if ([System.Windows.Automation.AutomationElement]::FromPoint($point).Current.ProcessId -ne $Window.Current.ProcessId) { continue }
-      return [pscustomobject]@{ There = $true; Point = $point; Bottom = $place.Bottom }
+      return [pscustomobject]@{ There = $true; Point = $point; Bottom = $place.Bottom; Height = $place.Height }
     } catch {
       $answer.trouble = "$($_.Exception.Message)"    # it went away while it was read
     }
   }
-  [pscustomobject]@{ There = $there; Point = $null; Bottom = 0 }
+  [pscustomobject]@{ There = $there; Point = $null; Bottom = 0; Height = 0 }
+}
+
+function Get-Mark($Window) {
+  foreach ($name in @($say.until)) {
+    $row = Get-Seen $Window $name
+    if ($row.Point) { return $row }
+  }
 }
 
 try {
@@ -95,10 +104,10 @@ try {
     $window = Get-Launcher
     if (-not $window) { Start-Sleep -Milliseconds 500; continue }
     $frame = $window.Current.BoundingRectangle
-    $mark = Get-Seen $window $say.until
+    $mark = Get-Mark $window
     # With room below it for the line that belongs to it.
-    if ($mark.Point -and $mark.Bottom -lt $frame.Bottom - $frame.Height / 3) { $answer.found = $true; break }
-    if ($mark.Point -and $answer.scrolled -ge 40) { $answer.found = $true; break }          # the page ends there
+    if ($mark -and $mark.Bottom -lt $frame.Bottom - $frame.Height / 3) { $answer.found = $true; break }
+    if ($mark -and $answer.scrolled -ge 40) { $answer.found = $true; break }          # the page ends there
     if ($answer.scrolled -ge 80) { break }
     [void][Card.Native]::SetCursorPos([int]($frame.X + $frame.Width / 2), [int]($frame.Y + $frame.Height / 2))
     [Card.Native]::mouse_event(0x0800, 0, 0, -120, [UIntPtr]::Zero)
@@ -111,14 +120,19 @@ try {
   $any = [System.Windows.Automation.Condition]::TrueCondition
   $answer.names = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $any) | ForEach-Object { try { $_.Current.Name } catch { '' } } |
       Where-Object { $_ } | Select-Object -Unique -First 80)
+  $mark = Get-Mark $window
+  $under = @($say.PSObject.Properties | Where-Object { $_.Name -eq 'under' } | ForEach-Object { $_.Value })
   foreach ($name in $say.names) {
-    $row = Get-Seen $window $name
+    if ($under -ccontains $name) {
+      if (-not $mark) { continue }
+      $row = Get-Seen $window $name $mark
+    } else { $row = Get-Seen $window $name }
     if ($row.Point) { $answer.seen += $name } elseif ($row.There) { $answer.hidden += $name }
   }
   Save-Picture $Picture
   if (-not $answer.found) { throw 'the words that show the place on the page were not found' }
   if ($say.press) {
-    $row = Get-Seen $window $say.press
+    if ($under -ccontains $say.press) { $row = Get-Seen $window $say.press $mark } else { $row = Get-Seen $window $say.press }
     if (-not $row.Point) { throw 'the key to press is not in sight' }
     if (-not [Card.Native]::SetCursorPos([int]$row.Point.X, [int]$row.Point.Y)) { throw 'the mouse did not move' }
     Start-Sleep -Milliseconds 250
